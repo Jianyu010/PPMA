@@ -218,7 +218,7 @@ async function boot() {
   const settle = () => {
     if (settled || !feedListed || linked === null || !shell?.pageReady) return;
     settled = true;
-    requestAnimationFrame(() => requestAnimationFrame(() => shell.pageReady()));
+    shell.pageReady(); // no animation frame: the window is hidden until this arrives (#1150 F1)
   };
   const feedView = renderFeed(feedRoot, {
     openApps: () => openSheet("apps"), linked: () => linked, notice: h("div", {}, activityRoot, notifyRoot, blocksRoot),

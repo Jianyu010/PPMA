@@ -336,7 +336,7 @@ function closeStartup() {
 const PAGE_SETTLE_MS = 8000;
 
 function revealWhenSettled(target) {
-  let timer = null;
+  let timer;
   const reveal = () => {
     if (pageSettled !== reveal) return;
     pageSettled = null;
@@ -348,9 +348,8 @@ function revealWhenSettled(target) {
     }
   };
   pageSettled = reveal;
-  target.webContents.once("did-finish-load", () => {
-    timer = setTimeout(reveal, PAGE_SETTLE_MS);
-  });
+  // Armed now, not on did-finish-load: a load that stalls must not keep the splash up (#1150 F2).
+  timer = setTimeout(reveal, PAGE_SETTLE_MS);
   target.webContents.once("did-fail-load", reveal);
 }
 
@@ -391,6 +390,7 @@ code{font:12px ui-monospace,Menlo,monospace;color:#6f6a60;word-break:break-all}
 function showWindow() {
   if (startupFailed) return;
   if (!win || win.isDestroyed()) createWindow();
+  else if (pageSettled) pageSettled(); // reveal now, once: no later pop-up or focus steal (#1150 F3)
   else {
     win.show();
     win.focus();

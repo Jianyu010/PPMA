@@ -589,6 +589,11 @@ def test_desktop_shows_the_startup_screen_while_ppma_loads_behind_it() -> None:
     assert 'ipcMain.on("ppma:page-ready", (event) => {' in main
     assert "event.sender === win.webContents && fromPage(event)" in main
     assert "timer = setTimeout(reveal, PAGE_SETTLE_MS);" in main
+    assert 'once("did-finish-load"' not in main[main.index("function revealWhenSettled(") :][:900]
+    assert "else if (pageSettled) pageSettled();" in main
+    gui = (DESKTOP.parent / "src/ppma/api/gui_assets/js/main.js").read_text(encoding="utf-8")
+    assert "shell.pageReady();" in gui
+    assert "requestAnimationFrame(() => shell.pageReady" not in gui
     reveal = main[main.index("function revealWhenSettled(") :]
     assert reveal.index("closeStartup();") < reveal.index("target.show();")
     preload = (DESKTOP / "preload.js").read_text(encoding="utf-8")
