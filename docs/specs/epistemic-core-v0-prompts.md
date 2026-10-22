@@ -742,3 +742,17 @@ then `NOW`.
 
 Answer shape: free text. (ADR-0020 moves chat to agents using PPMA's memory; until that door
 exists, the API's `/converse` is answered here.)
+
+**The reply's language follows the turn (#931).** After the framing above (this one or the
+request box's, #653/ADR-0040), the request carries one more instruction naming the reply's
+language. An explicit request in the turn (`请用英文回答`, `Please respond in Chinese`) wins; else
+the turn's own language — Han characters carry the sentence, so embedded technical English does
+not flip it, and a turn that is only code, a URL or a number shows none; else the conversation's
+last clear turn, read from the space's newest ledger window; else English, the default. A turn
+with a Traditional-only character is Traditional; characters shared by both scripts read as
+Simplified, and asking for "Chinese" without a script inherits the turn's own. The instruction
+says to write the *whole* reply in that language whatever language the rest of the request is
+written in, and never to translate identifiers, tool names, JSON property names, command
+arguments, code or quoted text. The policy lives in `ppma.core.reply_language`; it governs the
+reply text only — UI labels and the Commander's `ui.notify`/`ui.ask`/`ui.deliver_brief`
+commands are separate.

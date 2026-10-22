@@ -266,6 +266,24 @@ async def test_converse_without_correlation_id_threads_one_through_the_turn(
 
 
 @pytest.mark.anyio
+async def test_converse_answers_in_the_language_of_the_turn(tmp_path: Path) -> None:
+    """#931: a converse turn's framing carries the reply's language — here a Traditional
+    Chinese turn — whatever language the surface and the guide are written in."""
+    agent = helpers.fake_agent({"converse.reply": "好的。"})
+    built = helpers.build_runtime(tmp_path, agent=agent)
+    await built.runtime.start()
+    try:
+        request = ConverseRequest(app="notes", text="幫我看看今天有什麼安排")
+        async for _ in built.runtime.converse(_SPACE, request):
+            pass
+        (ask,) = [r for r in agent.requests if r.task == "converse.reply"]
+        assert "Traditional Chinese" in ask.instructions
+        assert "whatever language the rest of this request" in ask.instructions
+    finally:
+        await built.runtime.stop()
+
+
+@pytest.mark.anyio
 async def test_stop_returns_promptly_while_a_dispatch_is_inflight(tmp_path: Path) -> None:
     slow = _SlowHarness()
     built = helpers.build_runtime(

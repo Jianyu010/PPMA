@@ -22,6 +22,7 @@ from ppma.core.asking import Asks, Cost, now_block, text_block
 from ppma.core.commander.tools import awaits_answer, holding_tool, load_manifests
 from ppma.core.commander.wakes import APP_REF_PREFIX
 from ppma.core.commander.work import WorkRecord
+from ppma.core.commit import CONVERSE_TURN
 from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, BasisRef, DecisionKind, Delta
 from ppma.core.dispatch_diagnostics import failure_fields
@@ -45,6 +46,7 @@ from ppma.core.records import (
     decision_delta,
     flow_sources,
 )
+from ppma.core.reply_language import instruction, needs_recent, select
 from ppma.core.surface.entry import UNKNOWN_SOURCE, JsonValue
 from ppma.core.surface.render import render_surface, split
 from ppma.core.surface.size import SIZE_KEY, next_trigger
@@ -110,6 +112,14 @@ REQUEST_BOX_FRAMING = (
 )
 """The converse framing for the PPMA app's request box (ADR-0040): the answer comes first, the
 request's intake and the Commander run beside it."""
+
+RECENT_TURN_WINDOW = 500
+"""How many of the space's newest ledger entries one reply looks back into for the language of
+its turn's conversation (#931): the last clear turn decides the reply's language when the turn
+itself (an "OK") shows none."""
+
+RECENT_TURNS_KEPT = 6
+"""How many of those turns reach the selection: the newest clear one is the one that counts."""
 
 
 def skip_gate(message: Message) -> bool:
@@ -985,11 +995,19 @@ class Events:
         external, _ = split(entries.values(), await self._commit.registry.thresholds())
         basis = [BasisRef("converse", turn_id)]
         rationale = "Answered in conversation"
+        framing = REQUEST_BOX_FRAMING if request.app == INBOX_APP else CONVERSE_FRAMING
+        # The reply follows the turn's language (#931): an explicit request wins, else the
+        # turn itself, else the conversation's last clear turn — never the surface's English.
+        # The ledger is read only for a turn that shows no language of its own (review F3).
+        chosen = select(
+            request.text,
+            recent=await self._recent_turns(space, turn_id) if needs_recent(request.text) else (),
+        )
         try:
             # The turn is the user's own words, unlabelled: it carries every sensitive label.
             text, answer = await self._asks.labelled(SENSITIVE).text(
                 Task.CONVERSE_REPLY,
-                REQUEST_BOX_FRAMING if request.app == INBOX_APP else CONVERSE_FRAMING,
+                f"{framing}\n\n{instruction(chosen)}",
                 "Reply to the user's turn.",
                 context=[
                     now_block(self._commit.clock()),
@@ -1029,6 +1047,32 @@ class Events:
             causation_id=turn_id,
             correlation_id=request.correlation_id,
         )
+
+    async def _recent_turns(self, space: str, turn_id: str) -> list[str]:
+        """The space's earlier user turns, oldest first, for the reply-language fallback
+        (#931). One bounded read of the ledger's newest window: a turn that shows no language
+        of its own ("OK") is answered in the language of the newest clear one. Only this space
+        is read, so nothing leaks across users, and a read that fails leaves the fallback
+        empty rather than failing the reply."""
+        turns: list[str] = []
+        try:
+            head = await self._ledger.head(space)
+            page = await self._ledger.read(
+                space, after=max(0, head - RECENT_TURN_WINDOW), limit=RECENT_TURN_WINDOW
+            )
+            for entry in page:
+                message = entry.message
+                text = message.payload.get("text")
+                if (
+                    message.id != turn_id
+                    and message.type == CONVERSE_TURN
+                    and message.payload.get("role") == "user"
+                    and isinstance(text, str)
+                ):
+                    turns.append(text)
+        except Exception:
+            logger.warning("could not read the earlier turns for the reply's language")
+        return turns[-RECENT_TURNS_KEPT:]
 
     # ------------------------------------------------------------------ after a commit
     async def after_entries(self, space: str, handled: Handled, *, trigger: str) -> Handled:

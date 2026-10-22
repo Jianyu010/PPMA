@@ -15,6 +15,7 @@ and wall time.
 import asyncio
 import json
 import os
+import re
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -333,6 +334,61 @@ async def test_a_user_request_is_answered(tmp_path: Path) -> None:
         assert command.payload.get("title") != "Request received"
         assert "ingest.gate" not in [request.task for request in agent.requests]
     print(agent.report("user_request", time.monotonic() - started))
+
+
+_HAN = re.compile(r"[㐀-䶿一-鿿]")
+_LATIN_WORD = re.compile(r"[A-Za-z]+")
+
+
+def _latin_prose(body: str) -> bool:
+    """Whether a reply's prose is Latin: Latin words must carry it, quoted Han aside — an
+    English reply may quote the Chinese it was asked about (#931 review F9)."""
+    return len(_LATIN_WORD.findall(body)) > len(_HAN.findall(body))
+
+
+async def _wait_answers(app: Any, count: int, *, timeout: float = 240.0) -> list[Any]:
+    """The feed's answers, once it holds ``count`` of them."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        feed = await _request(app, "GET", "/_local/feed")
+        answers = [item for item in feed.json() if item["kind"] == "answer"]
+        if len(answers) >= count:
+            return answers
+        await asyncio.sleep(1.0)
+    raise TimeoutError(f"the feed never held {count} answers")
+
+
+@pytest.mark.anyio
+async def test_the_reply_matches_the_language_of_each_turn(tmp_path: Path) -> None:
+    """#931, live: the request box answers in the language of each turn — Simplified Chinese,
+    then English, then Simplified Chinese again — with no setting or restart in between, and
+    the streamed reply text follows it (identifiers and technical terms stay as written)."""
+    started = time.monotonic()
+    async with live_backend(tmp_path) as (app, agent):
+        answers: list[Any] = []
+        for text in ("我平时运动多吗？", "What about my sleep?", "再用中文总结一下。"):  # noqa: RUF001
+            response = await helpers.request(
+                app,
+                "POST",
+                "/_local/requests",
+                headers={**AUTH, **JSON},
+                body=helpers.json_body({"text": text}),
+            )
+            assert response.status == 202, response.body
+            answers = await _wait_answers(app, len(answers) + 1)
+        assert await app.state.runtime.settle(600.0), "PPMA did not settle"
+
+        asked = [r for r in agent.requests if r.task == "converse.reply"]
+        assert len(asked) == 3, [r.task for r in agent.requests]
+        assert "Simplified Chinese" in asked[0].instructions
+        assert "English" in asked[1].instructions
+        assert "Chinese" not in asked[1].instructions
+        assert "Simplified Chinese" in asked[2].instructions
+        print("\n[live] replies:", [str(a["body"])[:80] for a in answers])
+        assert _HAN.search(str(answers[0]["body"])), answers[0]["body"]
+        assert _latin_prose(str(answers[1]["body"])), answers[1]["body"]
+        assert _HAN.search(str(answers[2]["body"])), answers[2]["body"]
+    print(agent.report("reply_language", time.monotonic() - started))
 
 
 @pytest.mark.anyio
