@@ -680,6 +680,28 @@ async def test_a_sync_waits_for_a_move_so_its_echo_is_never_a_user_edit(
 
 
 @pytest.mark.anyio
+async def test_a_user_edit_that_keeps_title_and_instants_is_still_a_fact(tmp_path: Path) -> None:
+    """A tentative or recurring block is a user change even though its effect looks like ours."""
+    north, upstream = North(), FakeCalendar()
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        identifier = await _add(upstream, runtime, connector)
+        await runtime.deliver_outbox()
+        assert await connector.sync()  # the insert's own echo
+        await runtime.deliver_outbox()
+        upstream.edit(identifier, status="tentative", recurrence=["RRULE:FREQ=WEEKLY"])
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        news = [m for m in north.messages.values() if m["type"] == "gcal.event_changed"]
+        assert len(news) == 1
+        assert news[0]["payload"]["status"] == "tentative"
+        assert news[0]["payload"]["recurrence"] == ["RRULE:FREQ=WEEKLY"]
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
 async def test_a_replayed_pre_move_revision_is_not_a_user_edit(tmp_path: Path) -> None:
     """A cursor from before the block existed replays every PPMA revision, none as a fact."""
     north, upstream = North(), FakeCalendar()

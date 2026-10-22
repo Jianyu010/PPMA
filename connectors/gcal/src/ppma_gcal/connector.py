@@ -270,17 +270,23 @@ class CalendarConnector:
         if not isinstance(command_id, str) or private.get("ppma_instance") != self.instance:
             return None
         with self.runtime.transaction() as conn:
-            receipt = conn.execute(
-                "SELECT command_id FROM gcal_writes WHERE id=? AND revision=?",
-                (event.id, event.revision),
-            ).fetchone()
-        if receipt is not None:
-            # Every revision PPMA wrote has a receipt, so a replay of an older one is still its
-            # own echo; the receipt names the command whose outcome it belongs to (#1001 F4).
-            outcome = self.runtime.recorded_outcome(str(receipt[0]))
-            if outcome is None:
-                raise PendingEcho
-            return outcome
+            receipts = conn.execute(
+                "SELECT revision, command_id FROM gcal_writes WHERE id=?", (event.id,)
+            ).fetchall()
+        for revision, writer in receipts:
+            if str(revision) == event.revision:
+                # Every revision PPMA wrote has a receipt, so a replay of an older one is still
+                # its own echo; the receipt names the command whose outcome it belongs to
+                # (#1001 F4, F7).
+                outcome = self.runtime.recorded_outcome(str(writer))
+                if outcome is None:
+                    raise PendingEcho
+                return outcome
+        if receipts:
+            # PPMA wrote this event, but never this revision: the user changed it. Its effect
+            # may look like the add's (a recurring or tentative block keeps title and instants),
+            # and it still has to become a fact.
+            return None
         command = self.runtime.known_command(command_id)
         if command is None or event.id != self.upstream_id(command_id):
             return None
