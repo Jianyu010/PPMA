@@ -511,10 +511,15 @@ def _normalize(slot: Slot, value: EngineUpdate) -> dict[str, Any]:
         if value.api_key or value.base_url or value.model:
             raise ValueError("An unconfigured slot cannot have API settings")
         return {"kind": None}
+    if value.session is not None and value.kind != "codex":
+        raise ValueError("Only the codex backend has a session mode")
     if value.kind in {"claude-code", "codex", "opencode"}:
         if value.api_key or value.base_url:
             raise ValueError("CLI models use local login, not an API URL or key")
         model = value.model.strip() if value.model else None
+        if value.kind == "codex":
+            # A codex Core ask resumes its task's session unless the owner chose fresh (#1199).
+            return {"kind": "codex", "model": model or None, "session": value.session or "same"}
         return {"kind": value.kind, "model": model or None}
     if not value.base_url or not value.model or not value.model.strip():
         raise ValueError("OpenAI-compatible engines require a base URL and model")
@@ -596,6 +601,7 @@ class EngineManager:
                 clock=self._clock,
                 hidden=(self.path.parent,),
                 files=self._files,
+                session=value.get("session", "same") == "same",
             )
         client = LLMClient(base_url=value["base_url"], model=value["model"], api_key=secret)
         return OpenAIAgent(client, clock=self._clock, files=self._files)
@@ -631,6 +637,7 @@ class EngineManager:
                         base_url=raw.get("base_url"),
                         model=raw.get("model"),
                         allow_insecure_http=raw.get("allow_insecure_http", False),
+                        session=raw.get("session") if raw.get("kind") == "codex" else None,
                     ),
                 )
                 if config["kind"] is not None:
@@ -804,6 +811,7 @@ class EngineManager:
             model=current.get("model"),
             has_api_key=self._has_key[slot] and current["kind"] == "openai",
             allow_insecure_http=current.get("allow_insecure_http", False),
+            session=current.get("session"),
             status=self._status[slot],
             detail=self._detail[slot],
             trust=self._trust(current).level.value,

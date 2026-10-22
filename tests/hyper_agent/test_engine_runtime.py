@@ -16,7 +16,9 @@ from fastapi.testclient import TestClient
 
 from ppma.api.engine_settings import router_for
 from ppma.bootstrap.engine_runtime import EngineManager
+from ppma.hyper_agent.adapters.agents.cli_agents import CliAgent
 from ppma.hyper_agent.adapters.agents.runtime import RuntimeAgent
+from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.ports.ask import (
     Agent,
     AskAnswer,
@@ -2028,3 +2030,36 @@ def test_a_disconnected_slot_binds_a_plain_key_to_its_remembered_url(tmp_path: P
     )
     EngineManager(path=path, secrets=keychain)
     assert json.loads(keychain.data["main"]) == {"base_url": url, "key": "legacy-plain-key"}
+
+
+def _codex_inner(manager: EngineManager) -> CliAgent:
+    selected = manager.agent.selected("main")
+    inner = selected.inner if isinstance(selected, ClearedAgent) else selected
+    assert isinstance(inner, CliAgent)
+    return inner
+
+
+def test_codex_session_mode_belongs_to_the_codex_backend(tmp_path: Path) -> None:
+    """#1199: codex resumes one session per task unless the owner picks fresh; the choice is
+    codex's own, kept across switching the slot to another backend and back, and a restart."""
+    path = tmp_path / "engines.json"
+    manager = EngineManager(path=path, secrets=MemorySecrets())
+    view = manager.update("main", EngineUpdate(kind="codex", model="gpt-6-luna"))
+    assert view.session == "same"
+    assert _codex_inner(manager)._sessions is not None
+
+    view = manager.update("main", EngineUpdate(kind="codex", model="gpt-6-luna", session="fresh"))
+    assert view.session == "fresh"
+    assert _codex_inner(manager)._sessions is None
+
+    view = manager.update("main", EngineUpdate(kind="claude-code", model="opus"))
+    assert view.session is None
+    assert view.remembered["codex"].session == "fresh"
+    with pytest.raises(ValueError, match="Only the codex backend"):
+        manager.update("main", EngineUpdate(kind="claude-code", session="same"))
+
+    reopened = EngineManager(path=path, secrets=MemorySecrets())
+    assert reopened.views()[0].remembered["codex"].session == "fresh"
+    back = reopened.update("main", EngineUpdate(kind="codex", model="gpt-6-luna", session="fresh"))
+    assert back.session == "fresh"
+    assert json.loads(path.read_text(encoding="utf-8"))["slots"]["main"]["session"] == "fresh"

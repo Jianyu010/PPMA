@@ -166,7 +166,8 @@ behind the same `RuntimeAgent.ask` port. Changing the GUI selection and pressing
 Save persists the choice and replaces the agent used by *subsequent* Core/Mission
 requests immediately; in-flight requests finish on their previously selected
 adapter. No PPMA restart, synthetic profile or new North Contract route is used.
-Codex uses `codex exec --json --ephemeral --sandbox read-only ... -`;
+Codex uses `codex exec --json --ephemeral --sandbox read-only ... -` (a Core ask in
+*same session* mode resumes instead: see "Codex sessions" below);
 opencode uses `opencode run --format json --agent plan`. Prompts travel via
 stdin and run in the existing protected subprocess sandbox; credentials stay
 in the respective CLI's own authenticated session. CLI JSONL responses use the
@@ -186,6 +187,46 @@ will read Disconnected until support for an alternate safe check is added;
 manual **Test connection** still performs an actual inference. Successful
 discovery/login is not a guarantee that a later full inference will succeed.
 No automatic 1-Hz paid inference is performed.
+
+### Codex sessions (#1199)
+
+Codex tags each request with a prompt-cache key tied to its session, and the provider looks for
+a cached prefix by that key. One `codex exec --ephemeral` per ask is a new session every time, so
+nothing past Codex's own ~15k-token preamble was ever cached, whatever PPMA's prompt order (#783)
+or surface layout (#677) did: on 2026-10-22 jurisdiction and decide asks were 3% cached on codex
+against 85–92% on an OpenAI-compatible URL.
+
+The codex backend therefore has a **session mode**, saved with the backend like its model
+(`EngineUpdate.session`, `"same"` by default, or `"fresh"`; any other backend refuses the field,
+and a slot remembers it across switching backends, #904). In `same` mode a Core ask
+(`cli_agents.py`, `_codex_session.py`):
+
+- **resumes its partition's session** (`codex exec … resume <id> -`). A partition is the stable
+  working-directory slot (#951), the task, the model, the reasoning effort and the ask's
+  sensitivity labels, so an ask never resumes a session that holds material labelled
+  differently from its own (ADR-0033).
+- **sends only what changed** since that session last saw each section (instructions, every
+  context block, tools). An identical section is named `unchanged`; a section that grew at its
+  end, like the surface layout's changes log, is sent as "the previous version without its last
+  *k* lines, then these lines"; anything else (`NOW`, the event, a rewritten block) is sent
+  whole and replaces the old one. The question and the answer shape are always sent.
+- **starts a fresh session** when the new material would be at least half of a fresh prompt (the
+  surface rebased: a flush), when the history has grown past the first turn by half, after 64
+  asks, after 10 idle minutes (the provider's cache is cold by then), or after a failed turn.
+- **charges each ask its own turn.** Codex reports a resumed session's usage as running totals
+  since it started; the session subtracts what earlier turns reported.
+- **deletes the session's rollout file** (`$CODEX_HOME/sessions/…/rollout-…-<id>.jsonl`) when the
+  session retires, and every open one when PPMA exits.
+
+Every Core codex ask, in either mode, runs with `--disable plugins`. PPMA's asks need none of the
+owner's plugins, and the skills list they inject differs from run to run: on each resume Codex
+rebuilt it at the start of the prompt, so a resumed turn missed the cache entirely. Asks with
+attachments or history and mission dispatches (their own workspace, plugins kept) stay
+ephemeral, as does every ask in `fresh` mode.
+
+Measured with codex-cli 0.163.0 (`gpt-6-luna`): an identical ~66k-token prompt cached 15,872
+tokens on each ephemeral run. Through this adapter, five asks of one task over a ~97k-token
+growing surface cached 12% on the first (fresh) ask and 100% on each of the next four.
 
 **CLI evidence precedence (#536):** CLI auth-status checks are only non-generating
 readiness hints; they can fail in situations where the actual model invocation

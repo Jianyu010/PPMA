@@ -474,7 +474,7 @@ export function renderModel(root) {
     );
 
   const summaryKey = (view) =>
-    JSON.stringify([view?.kind, view?.base_url, view?.model, Boolean(view?.has_api_key)]);
+    JSON.stringify([view?.kind, view?.base_url, view?.model, Boolean(view?.has_api_key), view?.session]);
 
   const modelSummary = (slot, view, meta) => {
     const rows = [summaryRow(t("Backend"), meta?.label ?? t("Not configured"))];
@@ -484,6 +484,10 @@ export function renderModel(root) {
       rows.push(summaryRow(t("API key"), view.has_api_key ? t("Saved in keychain") : t("Not set")));
     } else if (view.kind) {
       rows.push(summaryRow(t("Model"), String(view.model ?? "").trim() || t("CLI default")));
+      if (view.kind === "codex") {
+        rows.push(summaryRow(t("Sessions"),
+          view.session === "fresh" ? t("A fresh session for every ask") : t("Same session per task")));
+      }
     }
     return h("div", { class: "model-summary", "data-engine-summary": slot }, rows);
   };
@@ -561,6 +565,7 @@ export function renderModel(root) {
             cliModelDiscovery(slot, kind),
             h("p", { class: "hint" },
               t("Choose an explicit model to control cost. Leaving this blank uses the CLI's default, which may be expensive.")),
+            kind === "codex" && sessionField(slot, saved),
           ]
         : [];
 
@@ -695,6 +700,33 @@ export function renderModel(root) {
     );
   };
 
+  // #1199: codex's session mode, kept per backend like its model (#904).
+  const sessionField = (slot, saved) => {
+    const current = form[slot].session ?? saved.session ?? "same";
+    return h("div", {},
+      h("label", { class: "field" },
+        h("span", { class: "field-label" }, t("Sessions")),
+        h("select", {
+          class: "input",
+          name: "session",
+          "data-engine-session": slot,
+          onchange: (event) => {
+            form[slot].session = event.target.value;
+            state.message = null;
+            draw();
+          },
+        },
+        h("option", { value: "same", selected: current === "same" },
+          t("Same session per task (cached, much cheaper)")),
+        h("option", { value: "fresh", selected: current === "fresh" },
+          t("A fresh session for every ask")),
+        ),
+      ),
+      h("p", { class: "hint" },
+        t("Codex caches a prompt only within one session. With the same session, each ask sends only what changed; a new session starts when the surface is rebuilt or the session grows.")),
+    );
+  };
+
   const field = (slot, name, label, type, placeholder, value) => {
     const input = h("input", {
       class: "input",
@@ -765,7 +797,9 @@ export function renderModel(root) {
     if (kind === null) return { kind: null };
     const saved = savedFor(slot, kind);
     if (kind !== "openai") {
-      return { kind, model: (values.model ?? saved.model ?? "").trim() || null };
+      const change = { kind, model: (values.model ?? saved.model ?? "").trim() || null };
+      if (kind === "codex") change.session = values.session ?? saved.session ?? "same";
+      return change;
     }
     const change = {
       kind,
@@ -784,7 +818,8 @@ export function renderModel(root) {
     const saved = state[slot] ?? { kind: null };
     if (shown.kind !== saved.kind) return true;
     if (shown.kind !== "openai") {
-      return shown.kind !== null && shown.model !== (saved.model ?? null);
+      return shown.kind !== null && (shown.model !== (saved.model ?? null)
+        || (shown.kind === "codex" && shown.session !== (saved.session ?? "same")));
     }
     return shown.base_url !== (saved.base_url ?? null)
       || shown.model !== (saved.model ?? null)
