@@ -253,11 +253,38 @@ def _negated(question: str) -> bool:
     return _NEGATION.search(_NOT_NEGATING.sub(" ", question.lower())) is not None
 
 
+_REASSURING = re.compile(
+    r"\b(?:no\s+(?:problem|worries|doubt)|not\s+a\s+problem|why\s+not|of\s+course\s+not)\b"
+)
+"""Idioms with a negation word that go ahead rather than deny (#1119 F2)."""
+
+_CLAUSE = re.compile(r"[,;:.!?\u2014\u2013]+|\s-\s|\bbut\b")
+"""Where an answer's clauses split."""
+
+_BARE_NO = re.compile(r"^\s*(?:no|nope|nah|never|not)\b")
+"""An answer that opens by refusing: "No, …", "Never", "Not me"."""
+
+_FILLER = frozenset({"thanks", "thank you", "please", "ok", "okay", "cheers", "thx"})
+"""Clauses that add nothing to an answer's meaning."""
+
+
+def denies(answer: str) -> bool:
+    """Whether ``answer`` refuses the premise it was asked about (#1119 F1, F2): it opens with a
+    bare no, or every clause that says something negates. "Move tennis to 5:30, not 4:30", "No
+    problem, book it" and "I can't do 2pm, move it to 5:30" go ahead; "No, I never sent that"
+    and "don't book it, thanks" deny."""
+    text = _REASSURING.sub(" ", answer.lower())
+    if _BARE_NO.match(text):
+        return True
+    clauses = [c.strip() for c in _CLAUSE.split(text) if c.strip()]
+    meant = [c for c in clauses if c not in _FILLER]
+    return bool(meant) and all(_NEGATION.search(c) for c in meant)
+
+
 def accounts_for(ask: PastAsk) -> bool:
     """Whether the user's answer to ``ask`` accounts for what it asked about (ADR-0032 Amendment
-    2): it ended ``answered``, with an answer that negates nothing. "No, I never sent that" or
-    "don't book it" answer the ask but deny the entry, so they place nothing (#1119 F1)."""
-    return ask.ended == "answered" and bool(ask.answer) and not _negated(ask.answer or "")
+    2): it ended ``answered``, with an answer that does not deny it (:func:`denies`)."""
+    return ask.ended == "answered" and bool(ask.answer) and not denies(ask.answer or "")
 
 
 def _offerable(answer: str) -> bool:

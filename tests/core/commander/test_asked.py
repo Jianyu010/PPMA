@@ -1,12 +1,16 @@
-"""``asked``: how a ``ui.ask`` ended, which new ask repeats one left unanswered (#690), and
+"""``asked``: how a ``ui.ask`` ended, whether its answer accounts for what it asked about
+(ADR-0032 Amendment 2), which new ask repeats one left unanswered (#690), and
 which past answers a similar question offers as quick choices (#1045)."""
 
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import pytest
+
 from ppma.core.commander.asked import (
     ANSWER_CHARS,
     ASKED_LIMIT,
+    accounts_for,
     past_asks,
     recent,
     repeated,
@@ -290,3 +294,43 @@ def test_an_or_not_before_a_verb_still_negates() -> None:
     assert suggested_answers(past, negated, (), NOW) == ()
     both_ways = "Should I include the invoice in the email or not?"
     assert suggested_answers(past, both_ways, (), NOW) == ("yes",)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Move tennis to 5:30\u20136:30 PM tonight",
+        "Take the PPMA meeting; move or drop tennis",
+        "Move tennis to 5:30, not 4:30",
+        "No problem, book it",
+        "I can't do 2pm, move it to 5:30",
+        "Yes",
+    ],
+)
+def test_an_answer_that_goes_ahead_accounts_for_the_entry(answer: str) -> None:
+    """A negation that governs a slot, a time or a reassurance is no denial (#1119 F2)."""
+    (ask,) = past_asks([_answered("a1", "Book the 2pm slot?", answer, about=("e1",))])
+    assert accounts_for(ask)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "No, I never sent that",
+        "No",
+        "Never",
+        "don't book it",
+        "Don't book it, thanks",
+        "I didn't send that invite.",
+        "Not me",
+    ],
+)
+def test_a_denial_accounts_for_nothing(answer: str) -> None:
+    """The answer refuses the premise: it opens with a bare no, or only negates (#1119 F1)."""
+    (ask,) = past_asks([_answered("a1", "Book the 2pm slot?", answer, about=("e1",))])
+    assert not accounts_for(ask)
+
+
+def test_an_ask_left_unanswered_accounts_for_nothing() -> None:
+    (ask,) = past_asks([_ask("a1", "silent", about=("e1",))])
+    assert not accounts_for(ask)
