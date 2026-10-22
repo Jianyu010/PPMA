@@ -1,0 +1,585 @@
+"""Bounded, privacy-first scanner for explicitly selected Markdown vaults.
+
+This module is deliberately filesystem-only: it has no PPMA, model, network, or write access.
+The connector persists each resulting snapshot and its queued events in one SDK transaction.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import hashlib
+import json
+import logging
+import os
+import re
+from dataclasses import asdict, dataclass, field, replace
+from datetime import UTC, datetime
+from pathlib import Path, PurePosixPath
+from typing import Any
+from uuid import uuid4
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_MAX_FILES = 5000
+DEFAULT_MAX_NOTE_BYTES = 1_000_000
+MAX_EXCERPT_CHARS = 800
+MAX_LINKS = 100
+MAX_TAGS = 100
+MAX_IGNORE_BYTES = 64 * 1024
+_ALWAYS_SKIP = frozenset({".obsidian", ".trash", ".git", "node_modules", "__pycache__"})
+_FRONTMATTER = re.compile(r"\A---\r?\n(.*?)\r?\n---\r?\n?", re.DOTALL)
+_PRIVATE_FRONTMATTER = re.compile(
+    r"(?im)^\s*(?:private|ppma_private|exclude_from_ppma)\s*:\s*(?:true|yes|1)\s*$"
+)
+_WIKI_LINK = re.compile(r"(?<!!)\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]")
+_MD_LINK = re.compile(r"(?<!!)\[([^\]]+)\]\(([^)\s]+)(?:\s+[^)]*)?\)")
+_TAG = re.compile(r"(?<![\w])#([A-Za-z0-9_/-]{1,64})")
+_H1 = re.compile(r"^\s*#\s+(.+?)\s*#*\s*$")
+_FENCED_CODE = re.compile(r"(?ms)^\s{0,3}(\x60{3,}|~~~+).*?^\s{0,3}\1[^\n]*$")
+_SECRET = re.compile(
+    r"(?i)\b(api[_ -]?key|access[_ -]?token|client[_ -]?secret|password|authorization)"
+    r"(\s*[:=]\s*)([^\s,;]+)"
+)
+_BEARER = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")
+
+
+class ScanError(RuntimeError):
+    """A vault could not be scanned completely within the configured safety bounds."""
+
+
+Signature = tuple[int, int, int, int]
+
+
+@dataclass(frozen=True)
+class FileMeta:
+    """A safe relative path and its filesystem signature, without reading note content."""
+
+    path: Path
+    relative: str
+    signature: Signature
+    file_id: str | None
+    modified_at: str
+
+
+@dataclass(frozen=True)
+class NoteRecord:
+    """A bounded local representation of one note; never stores the complete note body."""
+
+    note_id: str
+    path: str
+    title: str
+    modified_at: str
+    signature: Signature
+    file_id: str | None
+    content_hash: str
+    tags: tuple[str, ...]
+    links: tuple[str, ...]
+    relations: tuple[dict[str, Any], ...]
+    excerpt: str | None
+
+
+@dataclass(frozen=True)
+class Change:
+    """One declared event and the source time to preserve in the north-contract envelope."""
+
+    type: str
+    payload: dict[str, Any]
+    occurred_at: datetime
+
+
+@dataclass
+class VaultState:
+    """Durable cursor for one selected vault, including debounce and deletion grace state."""
+
+    initialized: bool = False
+    include_excerpts: bool | None = None
+    notes: dict[str, NoteRecord] = field(default_factory=dict)
+    pending: dict[str, dict[str, Any]] = field(default_factory=dict)
+    missing: dict[str, int] = field(default_factory=dict)
+
+    def dump(self) -> str:
+        """Serialize only bounded note metadata and excerpts, never full source files."""
+        return json.dumps(
+            {
+                "initialized": self.initialized,
+                "include_excerpts": self.include_excerpts,
+                "notes": {path: asdict(note) for path, note in self.notes.items()},
+                "pending": self.pending,
+                "missing": self.missing,
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+
+    @classmethod
+    def load(cls, raw: str | None) -> VaultState:
+        """Restore saved state; corrupt state fails closed instead of triggering a false history."""
+        if raw is None:
+            return cls()
+        try:
+            value = json.loads(raw)
+            notes: dict[str, NoteRecord] = {}
+            for path, item in value["notes"].items():
+                signature_values = tuple(int(part) for part in item["signature"])
+                if len(signature_values) != 4:
+                    raise ValueError("invalid signature")
+                signature: Signature = (
+                    signature_values[0],
+                    signature_values[1],
+                    signature_values[2],
+                    signature_values[3],
+                )
+                notes[path] = NoteRecord(
+                    note_id=str(item["note_id"]),
+                    path=str(item["path"]),
+                    title=str(item["title"]),
+                    modified_at=str(item["modified_at"]),
+                    signature=signature,
+                    file_id=item.get("file_id"),
+                    content_hash=str(item["content_hash"]),
+                    tags=tuple(str(tag) for tag in item["tags"]),
+                    links=tuple(str(link) for link in item["links"]),
+                    relations=tuple(dict(relation) for relation in item["relations"]),
+                    excerpt=item.get("excerpt"),
+                )
+            return cls(
+                initialized=bool(value["initialized"]),
+                include_excerpts=value.get("include_excerpts"),
+                notes=notes,
+                pending=dict(value.get("pending", {})),
+                missing={str(path): int(count) for path, count in value.get("missing", {}).items()},
+            )
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise ScanError("saved Obsidian state is invalid; refusing to reset the cursor") from exc
+
+
+@dataclass(frozen=True)
+class ScanResult:
+    """The next durable cursor and the events that must commit with it."""
+
+    state: VaultState
+    changes: tuple[Change, ...]
+    files: int
+
+
+@dataclass(frozen=True)
+class IgnoreRule:
+    """One exclusion-only ignore rule scoped to the directory that declared it."""
+
+    base: str
+    pattern: str
+    directory_only: bool
+
+
+class Scanner:
+    """Poll one explicitly selected vault without following symlinks or indexing config files."""
+
+    def __init__(
+        self,
+        root: Path,
+        *,
+        max_files: int = DEFAULT_MAX_FILES,
+        max_note_bytes: int = DEFAULT_MAX_NOTE_BYTES,
+        include_excerpts: bool = False,
+        excludes: tuple[str, ...] = (),
+    ) -> None:
+        if max_files < 1 or max_note_bytes < 1:
+            raise ValueError("scan limits must be positive")
+        try:
+            resolved = root.expanduser().resolve(strict=True)
+        except OSError as exc:
+            raise ScanError("selected vault does not exist or cannot be resolved") from exc
+        if not resolved.is_dir():
+            raise ScanError("each --vault path must be a directory")
+        self.root = resolved
+        self.vault_id = hashlib.sha256(str(resolved).casefold().encode("utf-8")).hexdigest()[:24]
+        self.max_files = max_files
+        self.max_note_bytes = max_note_bytes
+        self.include_excerpts = include_excerpts
+        self.excludes = tuple(pattern for pattern in excludes if pattern.strip())
+
+    def count_markdown(self) -> int:
+        """Count eligible Markdown files without reading their content or emitting events."""
+        return len(self._walk())
+
+    def observe(self, previous: VaultState) -> ScanResult:
+        """Observe stable changes; a cursor advances only after its events can be committed."""
+        entries = self._walk()
+        new_pending: dict[str, dict[str, Any]] = {}
+        new_missing: dict[str, int] = {}
+        stable_notes: dict[str, NoteRecord] = {}
+        new_paths: set[str] = set()
+        excluded: dict[str, str] = {}
+        mode_changed = (
+            previous.include_excerpts is not None
+            and previous.include_excerpts != self.include_excerpts
+        )
+
+        for relative, meta in entries.items():
+            old = previous.notes.get(relative)
+            if old is not None and old.signature == meta.signature and not mode_changed:
+                stable_notes[relative] = old
+                continue
+
+            pending = previous.pending.get(relative)
+            same_pending = pending is not None and tuple(pending.get("signature", ())) == meta.signature
+            seen = int(pending.get("seen", 0)) + 1 if same_pending else 1
+            if seen < 2:
+                new_pending[relative] = {"signature": list(meta.signature), "seen": seen}
+                if old is not None:
+                    stable_notes[relative] = old
+                continue
+
+            note, reason, stable = self._read_note(meta)
+            if not stable:
+                new_pending[relative] = {"signature": list(meta.signature), "seen": 1}
+                if old is not None:
+                    stable_notes[relative] = old
+                continue
+            if note is None:
+                excluded[relative] = reason or "oversized"
+                continue
+            if old is not None:
+                note = replace(note, note_id=old.note_id)
+            else:
+                new_paths.add(relative)
+            stable_notes[relative] = note
+
+        removed: dict[str, NoteRecord] = {}
+        for relative, old in previous.notes.items():
+            if relative in entries or relative in stable_notes or relative in excluded:
+                continue
+            if self._exists_but_excluded(relative):
+                excluded[relative] = "ignored_or_symlink"
+                continue
+            seen_missing = previous.missing.get(relative, 0) + 1
+            if seen_missing < 2:
+                stable_notes[relative] = old
+                new_missing[relative] = seen_missing
+            else:
+                removed[relative] = old
+
+        renamed: dict[str, tuple[str, NoteRecord]] = {}
+        unmatched_removed = dict(removed)
+        unmatched_new = {path: stable_notes[path] for path in new_paths if path in stable_notes}
+        for attribute in ("file_id", "content_hash"):
+            old_groups: dict[str, list[str]] = {}
+            new_groups: dict[str, list[str]] = {}
+            for path, note in unmatched_removed.items():
+                key = getattr(note, attribute)
+                if key:
+                    old_groups.setdefault(str(key), []).append(path)
+            for path, note in unmatched_new.items():
+                key = getattr(note, attribute)
+                if key:
+                    new_groups.setdefault(str(key), []).append(path)
+            for key, old_paths in old_groups.items():
+                new_paths_for_key = new_groups.get(key, [])
+                if len(old_paths) != 1 or len(new_paths_for_key) != 1:
+                    continue
+                old_path = old_paths[0]
+                new_path = new_paths_for_key[0]
+                old_note = unmatched_removed.pop(old_path)
+                new_note = replace(unmatched_new.pop(new_path), note_id=old_note.note_id)
+                stable_notes[new_path] = new_note
+                renamed[new_path] = (old_path, old_note)
+
+        changes: list[Change] = []
+        for relative, reason in excluded.items():
+            old = previous.notes.get(relative)
+            if old is not None:
+                changes.append(
+                    Change(
+                        "obsidian.note_excluded",
+                        {
+                            "vault_id": self.vault_id,
+                            "note_id": old.note_id,
+                            "path": relative,
+                            "reason": reason,
+                        },
+                        datetime.now(UTC),
+                    )
+                )
+
+        for relative, note in stable_notes.items():
+            old = previous.notes.get(relative)
+            if old is not None:
+                if old.content_hash != note.content_hash or old.excerpt != note.excerpt:
+                    changes.append(
+                        Change(
+                            "obsidian.note_updated",
+                            self._payload(note),
+                            _as_time(note.modified_at),
+                        )
+                    )
+                continue
+            if relative in renamed:
+                old_path, _ = renamed[relative]
+                changes.append(
+                    Change(
+                        "obsidian.note_renamed",
+                        {**self._payload(note), "old_path": old_path},
+                        _as_time(note.modified_at),
+                    )
+                )
+            elif relative in new_paths:
+                type_ = "obsidian.note_observed" if not previous.initialized else "obsidian.note_created"
+                changes.append(Change(type_, self._payload(note), _as_time(note.modified_at)))
+
+        now = datetime.now(UTC)
+        for relative, note in unmatched_removed.items():
+            changes.append(
+                Change(
+                    "obsidian.note_deleted",
+                    {
+                        "vault_id": self.vault_id,
+                        "note_id": note.note_id,
+                        "path": relative,
+                        "title": note.title,
+                        "deleted_at": now.isoformat(),
+                    },
+                    now,
+                )
+            )
+
+        initialized = previous.initialized or not new_pending
+        state = VaultState(
+            initialized=initialized,
+            include_excerpts=self.include_excerpts,
+            notes=stable_notes,
+            pending=new_pending,
+            missing=new_missing,
+        )
+        changes.sort(key=lambda change: (change.occurred_at, str(change.payload.get("path", ""))))
+        return ScanResult(state=state, changes=tuple(changes), files=len(entries))
+
+    def _walk(self) -> dict[str, FileMeta]:
+        """Walk without following symlinks; any bound or I/O failure aborts the whole scan."""
+        result: dict[str, FileMeta] = {}
+        extra_rules = tuple(
+            IgnoreRule("", pattern.strip().lstrip("!").lstrip("/"), pattern.strip().endswith("/"))
+            for pattern in self.excludes
+            if pattern.strip()
+        )
+
+        def visit(directory: Path, base: str, inherited: tuple[IgnoreRule, ...]) -> None:
+            rules = (*inherited, *self._read_ignore_file(directory, base))
+            try:
+                entries = sorted(os.scandir(directory), key=lambda entry: entry.name.casefold())
+            except OSError as exc:
+                raise ScanError("a vault directory could not be read completely") from exc
+            for entry in entries:
+                name = entry.name
+                if name.startswith(".") or name in _ALWAYS_SKIP:
+                    continue
+                relative = f"{base}/{name}" if base else name
+                try:
+                    if entry.is_symlink():
+                        continue
+                    is_dir = entry.is_dir(follow_symlinks=False)
+                except OSError as exc:
+                    raise ScanError("a vault entry could not be inspected") from exc
+                if self._ignored(relative, rules, extra_rules):
+                    continue
+                if is_dir:
+                    visit(Path(entry.path), relative, rules)
+                    continue
+                if not entry.is_file(follow_symlinks=False) or Path(name).suffix.casefold() != ".md":
+                    continue
+                if len(result) >= self.max_files:
+                    raise ScanError(
+                        f"vault exceeds the {self.max_files} Markdown-file limit; no cursor advanced"
+                    )
+                path = Path(entry.path)
+                try:
+                    resolved = path.resolve(strict=True)
+                    resolved.relative_to(self.root)
+                    info = entry.stat(follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                except (OSError, ValueError):
+                    continue
+                signature = _signature(info)
+                inode = int(getattr(info, "st_ino", 0))
+                file_id = f"{int(info.st_dev)}:{inode}" if inode else None
+                modified = datetime.fromtimestamp(info.st_mtime, UTC).isoformat()
+                result[relative] = FileMeta(path, relative, signature, file_id, modified)
+
+        visit(self.root, "", ())
+        return result
+
+    def _read_ignore_file(self, directory: Path, base: str) -> tuple[IgnoreRule, ...]:
+        """Read a bounded .gitignore only; Obsidian configuration is never opened."""
+        path = directory / ".gitignore"
+        if not path.is_file():
+            return ()
+        try:
+            if path.stat().st_size > MAX_IGNORE_BYTES:
+                raise ScanError(".gitignore exceeds the 64 KiB safety limit")
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeError) as exc:
+            raise ScanError("a .gitignore file could not be read safely") from exc
+        rules: list[IgnoreRule] = []
+        for line in lines:
+            pattern = line.strip()
+            if not pattern or pattern.startswith("#"):
+                continue
+            pattern = pattern.lstrip("!").lstrip("/")
+            if pattern:
+                rules.append(IgnoreRule(base, pattern.rstrip("/"), line.rstrip().endswith("/")))
+        return tuple(rules)
+
+    @staticmethod
+    def _ignored(
+        relative: str, rules: tuple[IgnoreRule, ...], extra: tuple[IgnoreRule, ...]
+    ) -> bool:
+        """Apply conservative gitignore-style exclusions; negations never re-include a path."""
+        for rule in (*rules, *extra):
+            if rule.base and relative != rule.base and not relative.startswith(rule.base + "/"):
+                continue
+            local = relative[len(rule.base) + 1 :] if rule.base else relative
+            pattern = rule.pattern
+            if rule.directory_only:
+                if local == pattern or local.startswith(pattern + "/"):
+                    return True
+                continue
+            if "/" in pattern:
+                if fnmatch.fnmatchcase(local, pattern) or local.startswith(pattern.rstrip("*") + "/"):
+                    return True
+            elif any(fnmatch.fnmatchcase(part, pattern) for part in local.split("/")):
+                return True
+        return False
+
+    def _read_note(self, meta: FileMeta) -> tuple[NoteRecord | None, str | None, bool]:
+        """Read at most one note's configured byte cap, checking its identity before and after."""
+        try:
+            if meta.path.is_symlink():
+                return None, "ignored_or_symlink", True
+            resolved = meta.path.resolve(strict=True)
+            resolved.relative_to(self.root)
+            before = meta.path.stat(follow_symlinks=False)
+            if _signature(before) != meta.signature:
+                return None, None, False
+            with meta.path.open("rb") as stream:
+                raw = stream.read(self.max_note_bytes + 1)
+            after = meta.path.stat(follow_symlinks=False)
+            if _signature(after) != meta.signature or meta.path.is_symlink():
+                return None, None, False
+        except FileNotFoundError:
+            return None, None, False
+        except (OSError, ValueError):
+            return None, None, False
+
+        if len(raw) > self.max_note_bytes:
+            return None, "oversized", True
+        text = raw.decode("utf-8-sig", errors="replace")
+        frontmatter = _FRONTMATTER.match(text)
+        metadata = frontmatter.group(1) if frontmatter else ""
+        if _PRIVATE_FRONTMATTER.search(metadata) or "private" in {
+            tag.casefold() for tag in _TAG.findall(text)
+        }:
+            return None, "private", True
+
+        body = text[frontmatter.end() :] if frontmatter else text
+        title = next(
+            (match.group(1).strip() for line in body.splitlines() if (match := _H1.match(line))),
+            meta.path.stem,
+        )
+        tags = tuple(dict.fromkeys(tag for tag in _TAG.findall(body) if tag.casefold() != "private"))[
+            :MAX_TAGS
+        ]
+        links: list[str] = []
+        relations: list[dict[str, Any]] = []
+        for line_number, line in enumerate(body.splitlines(), start=1):
+            targets = [match.group(1).strip() for match in _WIKI_LINK.finditer(line)]
+            for match in _MD_LINK.finditer(line):
+                target = match.group(2).strip()
+                if target and not target.startswith(("#", "http://", "https://", "mailto:", "data:")):
+                    targets.append(target)
+            for target in targets:
+                target = target.split("#", 1)[0].strip()
+                if not target or target in links:
+                    continue
+                links.append(target)
+                relations.append(
+                    {
+                        "kind": "links_to",
+                        "target": target,
+                        "source_path": meta.relative,
+                        "line": line_number,
+                        "evidence": line.strip()[:160],
+                    }
+                )
+                if len(links) >= MAX_LINKS:
+                    break
+            if len(links) >= MAX_LINKS:
+                break
+
+        excerpt = _safe_excerpt(body) if self.include_excerpts else None
+        note = NoteRecord(
+            note_id=uuid4().hex,
+            path=meta.relative,
+            title=title[:200],
+            modified_at=meta.modified_at,
+            signature=meta.signature,
+            file_id=meta.file_id,
+            content_hash=hashlib.sha256(raw).hexdigest(),
+            tags=tags,
+            links=tuple(links),
+            relations=tuple(relations),
+            excerpt=excerpt,
+        )
+        return note, None, True
+
+    def _exists_but_excluded(self, relative: str) -> bool:
+        """Distinguish a deletion from a file now hidden by privacy/ignore/symlink boundaries."""
+        candidate = self.root.joinpath(*PurePosixPath(relative).parts)
+        try:
+            if not candidate.exists() and not candidate.is_symlink():
+                return False
+            resolved = candidate.resolve(strict=True)
+            resolved.relative_to(self.root)
+            return True
+        except (OSError, ValueError):
+            return candidate.exists() or candidate.is_symlink()
+
+    def _payload(self, note: NoteRecord) -> dict[str, Any]:
+        """Build the bounded event payload; the content hash and full note body stay local."""
+        payload: dict[str, Any] = {
+            "vault_id": self.vault_id,
+            "note_id": note.note_id,
+            "path": note.path,
+            "title": note.title,
+            "modified_at": note.modified_at,
+            "tags": list(note.tags),
+            "links": list(note.links),
+            "relations": [dict(relation) for relation in note.relations],
+        }
+        if note.excerpt is not None:
+            payload["excerpt"] = note.excerpt
+        return payload
+
+
+def _signature(info: os.stat_result) -> Signature:
+    """Return the signature used for change detection and atomic-save reconciliation."""
+    return (
+        int(getattr(info, "st_mtime_ns", int(info.st_mtime * 1_000_000_000))),
+        int(info.st_size),
+        int(info.st_dev),
+        int(getattr(info, "st_ino", 0)),
+    )
+
+
+def _as_time(value: str) -> datetime:
+    """Parse the aware UTC modification timestamp saved in a note record."""
+    parsed = datetime.fromisoformat(value)
+    return parsed.astimezone(UTC) if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
+def _safe_excerpt(body: str) -> str:
+    """Return a redacted, code-free excerpt capped below one kilobyte."""
+    without_code = _FENCED_CODE.sub("[code block omitted]", body)
+    compact = " ".join(without_code.split())
+    compact = _SECRET.sub(r"\1\2[redacted]", compact)
+    compact = _BEARER.sub("Bearer [redacted]", compact)
+    return compact[:MAX_EXCERPT_CHARS]
