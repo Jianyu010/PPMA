@@ -472,6 +472,14 @@ entry and is not a deterministic merge rule. Promotion, TTL, salience and pin po
   answered ask is not a failure (`ASKED` shows it), and neither is
   an expired, dismissed or silent command: the block is the evidence for the framing's ask
   bullet (prompts doc §5), and rule 17 reads the same records.
+- **Effect notices** (#1091): a notice may say something is done only after its
+  `command.outcome` says `executed`. In a decision that issues an effect command, the Core
+  withholds a model-written `ui.notify` or `ui.deliver_brief` about the same work (the same app,
+  or the PPMA inbox naming a shared `about` entry): the effect has not run yet. When a command
+  the user chose through an answered ask (the path ask -> answer -> command, read by issue time
+  and a shared entry) comes back `failed` or `rejected`, the Core sends one plain-words
+  `ui.notify` with the reason, even when `RECENT_FAILURES` keeps the model from asking again:
+  that rule is about asks, not notices.
 
 ### 8.3 Tool choice
 

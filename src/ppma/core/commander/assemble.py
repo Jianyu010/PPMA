@@ -80,6 +80,15 @@ that failed or was rejected on an entry that ask served, and no newer successful
 same tool served that entry (``commander.failures``): PPMA does not ask a question whose answer
 it cannot act on. The decide framing judges this first, with ``RECENT_FAILURES`` as evidence;
 this rule is the Core's backstop, recorded like any held-back ask.
+
+Rule 18 (#1091): in a decision that issues an effect command (not a ``ui.*`` command, a query or
+a hold change), a model-written ``ui.notify`` or ``ui.deliver_brief`` about the same work (the
+same app, or the PPMA inbox naming a shared ``about`` entry) is withheld as unmet: the effect has
+not run yet, and a notice must not say it happened before its ``command.outcome`` says
+``executed``. On the outcome wake, a command the user chose through an answered ask
+(``ask -> answer -> command``, by issue time and a shared entry) that came back failed or
+rejected gets one Core ``ui.notify`` in plain words with the reason, even when
+``RECENT_FAILURES`` keeps the model from asking again: that rule is about asks, not notices.
 """
 
 import logging
@@ -88,7 +97,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
 from ppma.core.asking import Cost
-from ppma.core.commander import asked, failures
+from ppma.core.commander import allowlist, asked, failures
 from ppma.core.commander.answers import (
     CommandAnswer,
     CommanderAnswer,
@@ -115,6 +124,7 @@ from ppma.core.commander.tools import (
     awaits_answer,
     check_command,
     holding_tool,
+    is_query,
     qualified_type,
     user_target,
 )
@@ -158,6 +168,23 @@ PPMA's own record of why, written over the whole surface, not an answer for the 
 RULE_2_TITLE = "About your request"
 """The rule 2 notice's title."""
 
+FAILED_EFFECT_TITLE = "That did not go through"
+"""The Core notice's title when a command the user chose fails (#1091)."""
+
+FAILED_EFFECT_RATIONALE = (
+    "core rule: a command the user chose through an answer failed; the user is told once"
+)
+"""Rationale of the failure notice the Core adds for a failed user-chosen command (#1091)."""
+
+WAITING_FOR_EFFECT = (
+    "withheld: an effect command in this decision changes the same work; its outcome is not in "
+    "yet, so a notice about it may not say the effect happened"
+)
+"""Why a model-written notice about an effect's own work is not sent with that effect (#1091)."""
+
+NOTICE_TYPES = frozenset({UI_NOTIFY, UI_DELIVER_BRIEF})
+"""Commands that tell the user something, never change an app's data."""
+
 
 @dataclass(frozen=True, slots=True)
 class Settings:
@@ -171,6 +198,9 @@ class Settings:
     """The most a Commander-set ``ui.ask`` deadline may reach (#1043): the expiry policy's own
     lifetime for it, so a model may only shorten a question's life, never stretch it — the
     desktop window closes at the expiry it is given, reads or no reads."""
+    fast: bool = False
+    """An early wake (#405): only what its allowlist lets through is actually issued, so an
+    effect the allowlist withholds does not hold back a notice about the same work (#1091)."""
 
 
 class _Assembly:
@@ -440,6 +470,144 @@ class _Assembly:
         for entry_id in self.rule15.released_by(answered.target, answered.type, bound):
             self.holds.append(HoldChange(entry_id, "release", index))
         return True
+
+    def _is_effect(self, target: str, type_: str) -> bool:
+        """Whether a command changes an app's data: not ``ui.*``, a query or a hold change."""
+        if type_.startswith(UI_PREFIX):
+            return False
+        manifests = self._view.manifests
+        return (
+            not is_query(target, type_, manifests)
+            and holding_tool(target, type_, manifests) is None
+        )
+
+    def wait_for_effects(self) -> None:
+        """Rule 18 (#1091): a model-written notice about work an effect command changes waits.
+
+        The effect has not run when the decision is made, so a notice about the same work could
+        say it happened (a cleared tennis match that eventkit then refused). The notice is
+        withheld with its reason; the user hears about the effect from its outcome, and a failure
+        gets the Core's own notice (:meth:`tell_failed`).
+        """
+        effects = [
+            draft
+            for draft in self.commands
+            if self._is_effect(draft.target, draft.type)
+            # A command past its deadline is withheld at commit, and an early wake's allowlist
+            # may drop it: either changes nothing, so a notice about the work is still free to
+            # go out (#1091).
+            and (draft.expires_at is None or draft.expires_at > self._settings.now)
+            and (
+                not self._settings.fast
+                or allowlist.fast_withheld(draft.target, draft.type, self._view.manifests) is None
+            )
+        ]
+        if not effects:
+            return
+        dropped = [
+            index
+            for index, draft in enumerate(self.commands)
+            if draft.type in NOTICE_TYPES
+            and any(self._same_work(draft, effect) for effect in effects)
+        ]
+        for index in dropped:
+            draft = self.commands[index]
+            self.miss(f"{draft.target}.{draft.type}", WAITING_FOR_EFFECT)
+        self._drop(dropped)
+
+    @staticmethod
+    def _same_work(notice: CommandDraft, effect: CommandDraft) -> bool:
+        """Whether a notice and an effect concern the same work.
+
+        The same app always does (a shared entry, or either bound to no entry: the model left
+        ``about`` out). The PPMA inbox does too when it names a shared entry: in the owner's
+        space ``ui.*`` is routed there, so the notice still tells the same work (#738, #1091).
+        A notice to another app about the same entry is not held: telling that app its own
+        information is not claiming the effect (the flow-policy tests).
+        """
+        shared = set(notice.about) & set(effect.about)
+        if notice.target == effect.target:
+            return bool(shared) or not notice.about or not effect.about
+        return notice.target == INBOX_APP and bool(shared)
+
+    def _drop(self, indexes: Sequence[int]) -> None:
+        """Remove ``indexes`` from the proposal and keep the holds pointing at their commands."""
+        dropped = set(indexes)
+        remap: dict[int, int] = {}
+        kept: list[CommandDraft] = []
+        for old, draft in enumerate(self.commands):
+            if old in dropped:
+                continue
+            remap[old] = len(kept)
+            kept.append(draft)
+        self.commands[:] = kept
+        self.holds = [
+            replace(change, command=remap.get(change.command, change.command))
+            if change.command is not None
+            else change
+            for change in self.holds
+        ]
+
+    def tell_failed(self) -> None:
+        """A plain-words notice for a failed command the user chose through an answer (#1091).
+
+        The command came back ``failed`` or ``rejected`` on the wake that showed its outcome,
+        and an answered ask it serves came first: the user picked this, so PPMA tells them once
+        that it did not happen and why. ``RECENT_FAILURES`` is about asks, not notices: it never
+        silences this one, and the next failure is told too.
+        """
+        for outcome in self._view.outcomes:
+            if outcome.id not in self._woke_by.plain_refs or outcome.ok:
+                continue
+            if outcome.kind != "command" or not self._failed_effect(outcome):
+                continue
+            ask = self._chosen_after_answer(outcome)
+            if ask is None:
+                continue
+            target = tell_target(self._view.space, ask.target)
+            if not can_tell(self._view.space, ask.target, UI_NOTIFY, self._view.manifests):
+                self.miss(UI_NOTIFY, f"{ask.target} cannot show the user the failed command")
+                continue
+            self.command(
+                CommandAnswer(
+                    target=target,
+                    type=UI_NOTIFY,
+                    args={
+                        "title": FAILED_EFFECT_TITLE,
+                        "body": _failed_body(outcome.reason),
+                        "severity": "warning",
+                    },
+                    about=outcome.about,
+                    confidence=1.0,
+                ),
+                rationale=FAILED_EFFECT_RATIONALE,
+                fixed_text=True,
+            )
+
+    def _failed_effect(self, outcome: failures.PastOutcome) -> bool:
+        """Whether ``outcome`` is a command that changes an app's data (not a notice or query)."""
+        record = self._view.work.get(outcome.id)
+        if record is None or record.target is None or record.type is None:
+            return not outcome.tool.startswith(UI_PREFIX)
+        return self._is_effect(record.target, record.type)
+
+    def _chosen_after_answer(self, outcome: failures.PastOutcome) -> asked.PastAsk | None:
+        """The answered ask a failed command was issued to follow, or ``None``.
+
+        The command must have been issued after the ask was answered and serve one of its
+        entries: the path ask -> answer -> command. Merely sharing an entry is not enough (an
+        earlier command on the same work was not the user's choice); the issue time is.
+        """
+        record = self._view.work.get(outcome.id)
+        issued = record.issued_at if record is not None else outcome.at
+        for ask in asked.within(self._view.asked, self._settings.now):
+            if ask.ended != "answered" or ask.answered_at is None:
+                continue
+            if issued <= ask.answered_at:
+                continue
+            if set(outcome.about) & set(ask.about):
+                return ask
+        return None
 
     def _capped(self, answered: CommandAnswer) -> datetime | None:
         """The answer's ``expires_at``, a ``ui.ask`` one capped at the default lifetime (#1043):
@@ -921,6 +1089,13 @@ class _Assembly:
         return tuple(dict.fromkeys(keys))
 
 
+def _failed_body(reason: str) -> str:
+    """The Core's plain-words failure notice: what did not happen and the app's reason."""
+    if reason:
+        return f"PPMA could not do what you chose: {reason}"
+    return "PPMA could not do what you chose."
+
+
 def answered_missions(work: Iterable[WorkRecord]) -> tuple[str, ...]:
     """The entries of the dispatches whose reports the Commander sees: a report carries what its
     dispatch was decided on, so it flows with those entries (their sources, never ``ppma``)."""
@@ -987,11 +1162,13 @@ def assemble(
     work = _Assembly(space_view, woke_by, settings)
     for answered in answer.commands:
         work.command(answered)
+    work.wait_for_effects()
     issued_by_model = len(work.commands)
     dispatch = work.dispatch(answer.dispatch)
     plans = work.plans(answer)
     filter_ops = work.filters(answer)
     work.holding()
+    work.tell_failed()
     work.fallback(acted=bool(dispatch is not None or plans or filter_ops))
     work.tell_unplaced()
     if _repeats_feed_answer(work.commands, issued_by_model, woke_by, dispatch, plans):

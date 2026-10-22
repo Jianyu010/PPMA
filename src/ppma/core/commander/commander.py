@@ -177,6 +177,7 @@ class Commander:
             default_deadline=self._expiry.default,
             ask_lifetime=self._expiry.lifetime(UI_ASK),
             mission_seconds=self._mission_seconds,
+            fast=fast,
         )
         if refresh is not None:
             woke_by = await refresh()
