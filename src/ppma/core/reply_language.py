@@ -170,16 +170,31 @@ someone (#931 review F12, round 5)."""
 
 _FIRST_PERSON_ASK = re.compile(
     r"^(?:我|咱).{0,12}?(?:请|請|想|希望|要求|需要|建议|建議|让|讓)"
-    r"(?:你|您|你们|你們)(?:来|來|帮忙|幫忙)?$"
+    r"(?:你|您|你们|你們)(?:来|來|帮忙|幫忙|帮我|幫我)?$"
 )
 """A first-person clause that asks PPMA itself: ``我希望你用英文回答``, ``我想让你用英文
-回答`` — the addressee closes it, so it is an ask, not a statement about the speaker
-(``我妈妈请我用英文回答`` has no addressee and stays one, #931 review F17)."""
+回答``, ``我想你帮我用英文回答`` — the addressee closes it, so it is an ask, not a
+statement about the speaker (``我妈妈请我用英文回答`` has no addressee and stays one, #931
+review F17)."""
 
-_EVALUATIVE = re.compile(r"(?:很|太|挺|蛮|蠻|非常|特別|特别|十分|比较|比較|更|也|都|极|極)")
-"""An evaluative word straight after a bare name-plus-verb pair makes the pair a topic being
-judged — ``英文回答很好``, ``英文回答也很好`` — not an ask; ``英文回复即可`` and ``英文
-回答这个问题`` still ask (#931 review F12, round 7)."""
+_FIRST_PERSON_REFUSED = re.compile(
+    r"^(?:我|咱).{0,12}?(?:不|(?<![特區区分差識級级性告類类])[别別]|没|沒)"
+    r"(?:请|請|想|希望|要求|需要|建议|建議|让|讓)"
+)
+"""A negation straight before the wish verb of a first-person clause refuses the ask:
+``我不希望你用英文回答``, ``我不想让你用英文回答``, ``我没让你用英文回答`` — honouring it
+would answer in exactly the language the user refused. The 别 of a word that merely ends
+in it — ``我特别希望你用英文回答`` is an intensified ask, ``这个特别要求`` a demand — is no
+negation (#931 review F20)."""
+
+_EVALUATIVE = re.compile(
+    r"(?:很|太|挺|蛮|蠻|非常|特別|特别|十分|比较|比較|更|也|都|极|極"
+    r"|和|與|与|跟|或者|或|还是|還是)"
+)
+"""An evaluative or contrastive word straight after a bare name-plus-verb pair makes the
+pair a topic — judged (``英文回答很好``, ``英文回答也很好``) or weighed against another
+(``英文回答和中文回答有什么区别``, ``英文回答还是中文回答``) — not an ask; ``英文回复
+即可`` and ``英文回答这个问题`` still ask (#931 review F12, rounds 7 and 8)."""
 
 _STATEMENT_SUBJECT = re.compile(r"[我他她它俺咱]")
 """A clause opening with a first- or third-person pronoun is that person speaking of themselves
@@ -194,16 +209,22 @@ _CHINESE_SPOKEN = re.compile(
 (#931 review F11)."""
 
 _CHINESE_BARE = re.compile(
-    rf"(?:請|请|麻烦|麻煩)(?:用|以|使用)({_CHINESE_NAMES})(?=[。！？，、,.!?\n]|$)"  # noqa: RUF001
+    rf"(?:請|请|麻烦|麻煩)(?:用|以|使用)({_CHINESE_NAMES})(?=[吧啊呀嘛呢。！？，、,.!?\n]|$)"  # noqa: RUF001
 )
-"""A language request in Chinese that ends at the name: ``请用英文``. The name must end the
-ask — ``请用英文词典查一下`` is about the dictionary, not the reply (#931 review F11)."""
+"""A language request in Chinese that ends at the name: ``请用英文``. A sentence-final
+particle may follow the name (``请用英文吧``, #931 review F22), but the ask must still end
+there — ``请用英文词典查一下`` is about the dictionary, not the reply (#931 review F11)."""
 
-_VERBS = "reply|answer|respond|write|speak|talk|say|use|give|translate|do"
-"""The verbs an English language request is built on — the name after them (``Speak
-Chinese``) or an ``in`` before it (``respond in Chinese``, ``Say it in Chinese``, ``Can you
-do it in Chinese?``). The negation check looks for the same ones between a negation and the
-request it might govern."""
+_VERBS = (
+    "reply|replying|answer|answering|respond|responding|write|writing|speak|speaking"
+    "|talk|talking|say|saying|use|using|give|giving|translate|translating|do|doing"
+)
+"""The verbs an English language request is built on, gerunds included — ``Would you mind
+replying in Chinese?`` — with the name after them (``Speak Chinese``) or an ``in`` before it
+(``respond in Chinese``, ``Say it in Chinese``, ``Can you do it in Chinese?``). A gerund
+alone at the head of its clause opens a phrase about the language (``Speaking Chinese is
+hard``), not a bare imperative, and the request loop drops those. The negation check looks
+for the same verbs between a negation and the request it might govern."""
 
 _ENGLISH_NAMES = r"simplified\s+chinese|traditional\s+chinese|chinese|english|mandarin"
 
@@ -226,8 +247,8 @@ answer in Chinese`` asks the opposite — so the match is no request at all; the
 negates is found separately and judged by ``_negated``."""
 
 _ENGLISH_DESIRE = re.compile(
-    rf"(?:\bI\s+(?:want|need|prefer|would\s+like)\b|\bI[’']d\s+like\b)"  # noqa: RUF001
-    rf"[^.!?\n;]{{0,40}}?\b(?:in|into)\s+(?P<name>{_ENGLISH_NAMES})\b",
+    rf"(?P<wish>\bI\s+(?:want|need|prefer|would\s+like)\b|\bI[’']d\s+like\b)"  # noqa: RUF001
+    rf"(?P<gap>[^.!?\n;]{{0,40}}?)\b(?:in|into)\s+(?P<name>{_ENGLISH_NAMES})\b",
     re.IGNORECASE,
 )
 """A first-person wish that names the reply's language: ``I want it in Chinese``, ``I'd like
@@ -235,17 +256,25 @@ the answer in English``. The wish itself is the ask's cue, so it needs no other 
 statement about someone else's wishes (``My parents want it in Chinese``) does not open with
 ``I`` and never matches (#931 review F10, round 7)."""
 
+_DESIRE_ABOUT = re.compile(r"\b(?:know|check|see|whether|if)\b", re.IGNORECASE)
+"""The words that make a first-person wish about content, not the reply: to know, to check,
+to see, whether, if — ``I want to know if the email is in Chinese`` asks about the email, so
+the wish is no request (#931 review F21)."""
+
 _ENGLISH_PLEASE = re.compile(
-    rf"(?:^|[,.!?;:，。！？；：\n]\s*)(?:(?P<refuse>no)\s+)?(?:in\s+)?"  # noqa: RUF001
-    rf"(?P<name>{_ENGLISH_NAMES})(?:\s+(?:only|alone|just))?"
-    rf"\s*,?\s*please"
+    rf"(?:^|[,.!?;:，。！？；：\n]\s*)"  # noqa: RUF001
+    rf"(?:(?:(?P<refuse>no)\s+)?(?:in\s+)?(?P<name>{_ENGLISH_NAMES})"
+    rf"(?:\s+(?:only|alone|just))?\s*,?\s*please"
+    rf"|please\s*,?\s*(?:in\s+)?(?P<first>{_ENGLISH_NAMES})"
+    rf"(?:\s+(?:only|alone|just))?)"
     r"(?:\s*[.!?。！？\n]|$)",  # noqa: RUF001
     re.IGNORECASE | re.MULTILINE,
 )
-"""A verbless request: a language named at the start of its clause with a clause-final
-``please`` — ``Chinese, please.``, ``English only, please.`` — where a ``no`` before the
-name refuses it instead: ``No English, please.`` names what the user does not want, so the
-request is dropped, not honoured (#931 review F6 and F10, round 7)."""
+"""A verbless request: a language named with a clause-final ``please`` — ``Chinese,
+please.``, ``English only, please.`` — or a ``please`` that leads the name itself
+(``Please, in English.``, #931 review F10, round 8) — where a ``no`` before the name
+refuses it instead: ``No English, please.`` names what the user does not want, so the
+request is dropped, not honoured (#931 review F6, round 7)."""
 
 _NAMED: dict[str, str | None] = {
     "简体中文": HANS,
@@ -369,6 +398,12 @@ _GAP_ADVERB = re.compile(r"^\s*(?:ever|really|just|simply|always)\b\s*", re.IGNO
 English`` — without ending its reach, so the gap check strips it before it looks for the
 parenthetical comma (#931 review F6, round 7)."""
 
+_NEGATION_OWNED = re.compile(r"\b(?:forget|hesitate|fail)\b", re.IGNORECASE)
+"""A verb that owns the negation before it and carries the request as its own object:
+``Don't forget to reply in Chinese`` asks for Chinese — remember to — as do ``Don't
+hesitate to answer in Chinese`` and ``Don't fail to reply in Chinese``, so the negation is
+that verb's, not the request's (#931 review F6, round 8)."""
+
 _REQUEST_VERB = re.compile(rf"\b(?:{_VERBS})\b", re.IGNORECASE)
 
 _BOUNDARY = re.compile(r"[,.!?;:，。！？；：\n]")  # noqa: RUF001  (fullwidth clause ends, verbatim)
@@ -437,18 +472,22 @@ def _asked(text: str, match: re.Match[str]) -> bool:
     """Whether a ``_CHINESE_REQUEST`` match is an ask, not a word or a statement: a leading
     请 or 麻烦, or a 用 before the name whose clause is an ask — empty (``用简体中文总结一下``),
     addressing PPMA (``你用英文回答``), ending in a verb that carries the ask or asking PPMA
-    itself (``这个特别要求用英文回答``, ``我不得不用英文回答``, ``我希望你用英文回答``) or
-    opening with anyone but a first- or third-person subject (``这两者的区别`` is the topic,
-    ``我的邮箱`` the speaker, ``我妈妈请我`` reports her) — or a reply verb whose name opens
-    its own clause and judges nothing (``英文回复即可`` and ``英文回答这个问题`` ask;
-    ``他的英文回答很好``, ``英文回答很好`` and ``英文回答也很好`` evaluate the phrase, #931
-    review F12; the first-person asks are #931 review F17)."""
+    itself (``这个特别要求用英文回答``, ``我不得不用英文回答``, ``我希望你用英文回答``,
+    ``我想你帮我用英文回答``) or opening with anyone but a first- or third-person subject
+    (``这两者的区别`` is the topic, ``我的邮箱`` the speaker, ``我妈妈请我`` reports her) —
+    or a reply verb whose name opens its own clause and judges nothing (``英文回复即可`` and
+    ``英文回答这个问题`` ask; ``他的英文回答很好``, ``英文回答很好``, ``英文回答也很好``
+    and ``英文回答和中文回答有什么区别`` evaluate or contrast the phrase). A negation
+    before the wish verb refuses the ask (``我不希望你用英文回答``, #931 review F20); the
+    first-person asks are #931 review F17."""
     if match.group("ask") is not None:
         return True
     if match.group("use") is not None:
         subject = _BOUNDARY.split(text[: match.start("use")])[-1].strip()
         if not subject or subject in _ADDRESSEE:
             return True
+        if _FIRST_PERSON_REFUSED.search(subject) is not None:
+            return False
         if (
             _CHINESE_ASK_CARRY.search(subject) is not None
             or _FIRST_PERSON_ASK.match(subject) is not None
@@ -468,12 +507,14 @@ def _negated(text: str, start: int) -> bool:
     ``不得不``), or an English one that governs the request's verb — the last ``don't`` /
     ``do not`` / ``never`` of its own sentence, with no request verb and at most three words
     in between (an intensifying adverb first does not count, ``do not ever answer in
-    English``), and a comma in between only directly after the negation, where it opens a
-    parenthetical of any length (``do not, under any circumstances whatsoever, answer in
-    English``): ``I don't know,`` and ``Never mind,`` complete their own clause before the
-    comma, so the request that follows is not theirs to void. A
-    negation before an earlier request verb is that verb's (``Don't answer in English,
-    answer in Chinese``), and one far above the request belongs to another verb too."""
+    English``), unless an owning verb carries the request as its own object (``Don't
+    forget to reply in Chinese`` asks for Chinese), and a comma in between only directly
+    after the negation, where it opens a parenthetical of any length (``do not, under any
+    circumstances whatsoever, answer in English``): ``I don't know,`` and ``Never mind,``
+    complete their own clause before the comma, so the request that follows is not theirs
+    to void. A negation before an earlier request verb is that verb's (``Don't answer in
+    English, answer in Chinese``), and one far above the request belongs to another verb
+    too."""
     before = text[:start]
     if before.endswith(_CHINESE_NEGATED):
         return True
@@ -486,6 +527,10 @@ def _negated(text: str, start: int) -> bool:
     if not found:
         return False
     gap = _GAP_ADVERB.sub("", sentence[found[-1].end() :], count=1)
+    if _NEGATION_OWNED.search(gap):
+        # The negation is forget's (``Don't forget to reply in Chinese``): remembering to is
+        # the ask, so the request rides on it (#931 review F6, round 8).
+        return False
     if "," in gap and not gap.lstrip().startswith(","):
         return False
     if gap.lstrip().startswith(","):
@@ -513,16 +558,23 @@ def _explicit(text: str) -> str | None:
     for match in _ENGLISH_REQUEST.finditer(text):
         if _VERB_NEGATED.match(text, match.end("verb")) is not None:
             continue
-        if not _cued(_BOUNDARY.split(text[: match.start()])[-1]):
+        clause = _BOUNDARY.split(text[: match.start()])[-1]
+        verb = str(match.group("verb"))
+        # A gerund alone at the head of its clause is a phrase about the language
+        # (``Speaking Chinese is hard``), not a bare imperative (#931 review F10, round 8).
+        if not _cued(clause) or (verb.endswith("ing") and not clause.strip()):
             continue
         name = match.group("named") or match.group("bare")
         requests.append((match.start(), _spaced(str(name))))
     for match in _ENGLISH_DESIRE.finditer(text):
+        if _DESIRE_ABOUT.search(str(match.group("gap"))):
+            continue
         requests.append((match.start(), _spaced(str(match.group("name")))))
     for match in _ENGLISH_PLEASE.finditer(text):
         if match.group("refuse") is not None:
             continue
-        requests.append((match.start(), _spaced(str(match.group("name")))))
+        name = match.group("name") or match.group("first")
+        requests.append((match.start(), _spaced(str(name))))
     # A request that names no script inherits the turn's own — the script of the turn's
     # prose, not whatever a code span, URL or quoted example inside it happens to use
     # (#931 review F18).

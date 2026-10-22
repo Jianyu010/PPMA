@@ -317,6 +317,61 @@ def test_more_chinese_negations_drop_the_request() -> None:
     assert select("没必要用英文回答") == Selection(HANS, "turn")
 
 
+def test_a_negated_first_person_wish_is_not_a_request_for_the_refused_language() -> None:
+    """#931 review F20: 我不希望你 / 我不需要你 / 我不想让你 / 我不建议你 refuse the
+    language — the negation sits before the wish verb, where the addressee before 用 no
+    longer hides it, and the wish verb's own negation drops the ask."""
+    assert select("我不希望你用英文回答") == Selection(HANS, "turn")
+    assert select("我不需要你用英文回答") == Selection(HANS, "turn")
+    assert select("我不想让你用英文回答") == Selection(HANS, "turn")
+    assert select("我不建议你用英文回答") == Selection(HANS, "turn")
+
+
+def test_a_first_person_ask_for_help_is_honoured() -> None:
+    """#931 review F17, round 8: 我希望你帮我 / 我想你帮我 — the addressee followed by a
+    help phrase still addresses PPMA, not the speaker."""
+    assert select("我希望你帮我用英文回答") == Selection(ENGLISH, "explicit")
+    assert select("我想你帮我用英文回答") == Selection(ENGLISH, "explicit")
+
+
+def test_a_bare_name_and_verb_contrasted_with_another_is_not_an_ask() -> None:
+    """#931 review F12, round 8: 英文回答和中文回答有什么区别 asks about the two answers —
+    a contrast straight after the verb makes the pair a topic, not an ask."""
+    assert select("英文回答和中文回答有什么区别") == Selection(HANS, "turn")
+    assert select("英文回答还是中文回答？") == Selection(HANS, "turn")  # noqa: RUF001
+
+
+def test_a_negation_before_an_owning_verb_does_not_reach_the_request() -> None:
+    """#931 review F6, round 8: Don't forget to reply in Chinese asks for Chinese — the
+    negation is forget's, and the request rides on it."""
+    assert select("Don't forget to reply in Chinese") == Selection(HANS, "explicit")
+
+
+def test_a_gerund_request_and_a_leading_please_are_asks() -> None:
+    """#931 review F10, round 8: Would you mind replying in Chinese? and Please, in English.
+    are requests too — a gerund builds on the request verbs, and a please before the name
+    asks as much as one after it."""
+    assert select("Would you mind replying in Chinese?") == Selection(HANS, "explicit")
+    assert select("Please, in English.") == Selection(ENGLISH, "explicit")
+    # A gerund opening its own clause is a phrase about the language, not an imperative.
+    assert select("Speaking Chinese is hard for me") == Selection(ENGLISH, "turn")
+
+
+def test_a_wish_about_content_being_in_a_language_is_not_a_request() -> None:
+    """#931 review F21: I want to know if the email is in Chinese asks about the email —
+    the wish's object is the content, not the reply."""
+    assert select("I want to know if the email is in Chinese") == Selection(ENGLISH, "turn")
+    assert select("I need to check whether the UI is in Chinese") == Selection(ENGLISH, "turn")
+    assert select("I want it in Chinese") == Selection(HANS, "explicit")
+
+
+def test_a_bare_chinese_ask_with_a_final_particle_still_asks() -> None:
+    """#931 review F22: 请用英文吧 and 请用英文啊 — a sentence-final particle after the name
+    does not end the ask."""
+    assert select("请用英文吧") == Selection(ENGLISH, "explicit")
+    assert select("请用英文啊") == Selection(ENGLISH, "explicit")
+
+
 def test_negation_tokens_inside_unrelated_words_do_not_void_a_request() -> None:
     """#931 review F2: 别 inside 特别, a 不用 about something else, an English "not" in an
     earlier clause — none of them touch the request that follows. A Chinese negation must
