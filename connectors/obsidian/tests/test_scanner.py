@@ -112,7 +112,7 @@ def test_rename_preserves_identity_and_atomic_identical_replace_is_noop(tmp_path
     temporary.write_text("# Same\n", encoding="utf-8")
     os.replace(temporary, old)
     state, changes = _stable(scanner, state)
-    assert changes == ()
+    assert changes == []
 
     old.rename(root / "renamed.md")
     first = scanner.observe(state)
