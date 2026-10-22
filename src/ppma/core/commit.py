@@ -274,15 +274,16 @@ class Committer:
             self._observed(LedgerObserved(entry=result.entry))
         # A duplicate is noted too: a retry repairs a record a failed first attempt left out.
         # The ledger's own copy is noted, never a re-sent payload it refused (review F10).
-        await self._note_changeability(result.entry.message)
+        await self.note_changeability(result.entry.message)
         return result
 
-    async def _note_changeability(self, message: Message) -> None:
+    async def note_changeability(self, message: Message) -> None:
         """Keep the newest changeability report of the event's item, before any lane takes the
         event in, so the newest report wins however far intake lags behind (#1123).
 
         The event is already on the ledger, so a failure here never fails its ingress: it is
-        logged, and intake still applies the event's own report when it reaches it.
+        logged, and intake notes the event again before it takes it in, so a record a failed
+        write left out is repaired there (review F14). Noting an event twice changes nothing.
         """
         report = changeability.report_of(message)
         if report is None:

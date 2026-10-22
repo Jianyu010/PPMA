@@ -123,6 +123,7 @@ def _report(writable: bool, at: datetime) -> Message:
 class Built:
     core: EpistemicCore
     state: InMemoryStateStore
+    committer: Committer
 
 
 async def _build() -> Built:
@@ -139,7 +140,7 @@ async def _build() -> Built:
         ids=new_ulid,
     ).core
     await core.register_manifest(EVENTKIT_MANIFEST)
-    return Built(core=core, state=state)
+    return Built(core=core, state=state, committer=committer)
 
 
 async def _handle(built: Built, message: Message) -> Handled:
@@ -220,3 +221,39 @@ async def test_the_newest_report_wins_however_many_events_came_after_it() -> Non
     woken = await _wake(built, handled, read_only)
     assert woken is not None
     assert [draft.type for draft in woken.decision.commands] == [MOVE]
+
+
+async def test_intake_repairs_a_record_a_failed_receipt_write_left_out() -> None:
+    """Review F14: the view never keeps trusting an older record the newest report missed."""
+    from ppma.core import changeability
+    from ppma.core.records import SYSTEM_SPACE
+
+    built = await _build()
+    first = _report(True, NOW)
+    await _handle(built, first)
+
+    real = built.committer.commit_system
+
+    async def broken(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("state store down")
+
+    built.committer.commit_system = broken  # type: ignore[method-assign]  # one failed write
+    read_only = _report(False, NOW + timedelta(minutes=1))
+    ingested = await built.core.ingest(read_only)
+    built.committer.commit_system = real  # type: ignore[method-assign]  # the store is back
+
+    key = changeability.record_key(SPACE, EVENTKIT, ITEM)
+    stale = await built.state.get(SYSTEM_SPACE, key)
+    assert stale is not None
+    assert stale.value["writable"] is True
+
+    handled = await built.core.handle(
+        EventTrigger(SPACE, ingested.entry.seq, read_only), BACKGROUND
+    )
+    repaired = await built.state.get(SYSTEM_SPACE, key)
+    assert repaired is not None
+    assert repaired.value["writable"] is False
+
+    woken = await _wake(built, handled, read_only)
+    assert woken is not None
+    assert [draft.type for draft in woken.decision.commands] == []
