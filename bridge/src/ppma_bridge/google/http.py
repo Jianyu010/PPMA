@@ -126,8 +126,13 @@ class GoogleHTTP:
         *,
         params: Mapping[str, str | int | Sequence[str | int]] | None = None,
         body: dict[str, Any] | None = None,
+        headers: Mapping[str, str] | None = None,
     ) -> dict[str, Any]:
-        """One bounded request; refresh once on 401, using the same provider idempotency key."""
+        """One bounded request; refresh once on 401, using the same provider idempotency key.
+
+        ``headers`` adds conditional or representation headers (an ``If-Match`` etag); the
+        bearer token is always this transport's own.
+        """
         try:
             async with httpx.AsyncClient(
                 trust_env=False,
@@ -144,7 +149,7 @@ class GoogleHTTP:
                         self.base_url + path,
                         params=params,
                         json=body,
-                        headers={"Authorization": f"Bearer {token}"},
+                        headers={**(headers or {}), "Authorization": f"Bearer {token}"},
                     ) as response:
                         content = bytearray()
                         async for chunk in response.aiter_bytes():

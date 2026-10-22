@@ -28,6 +28,8 @@ class FakeCalendar:
         self.requests: list[tuple[str, str]] = []
         self.drop_insert_response = False
         self.crash_after_insert = False
+        self.drop_update_response = False
+        self.crash_after_update = False
         self.unavailable: int | None = None
         self.server: ThreadingHTTPServer | None = None
         self.worker: threading.Thread | None = None
@@ -101,6 +103,23 @@ class FakeCalendar:
         if request.method == "GET" and path.startswith(root + "/"):
             found = self.records.get(path.removeprefix(root + "/"))
             return httpx.Response(200 if found else 404, json=found or {"error": "not found"})
+        if request.method == "PATCH" and path.startswith(root + "/"):
+            # A patch names the fields that change; the event's other fields and private tags stay.
+            identifier = path.removeprefix(root + "/")
+            if identifier not in self.records:
+                return httpx.Response(404, json={"error": "not found"})
+            conditional = request.headers.get("If-Match")
+            if conditional is not None and conditional != self.records[identifier].get("etag"):
+                # Google refuses a conditional write whose etag is stale: someone else changed it.
+                return httpx.Response(412, json={"error": "precondition failed"})
+            record = self.edit(identifier, **json.loads(request.content))
+            if self.crash_after_update:
+                self.crash_after_update = False
+                raise asyncio.CancelledError
+            if self.drop_update_response:
+                self.drop_update_response = False
+                return httpx.Response(503, json={"error": "response lost after update"})
+            return httpx.Response(200, json=record)
         if path != root or request.method != "GET":
             return httpx.Response(404, json={"error": "unsupported fake route"})
         query = request.url.params
@@ -137,6 +156,9 @@ class FakeCalendar:
 
             def do_POST(self) -> None:
                 self._respond("POST")
+
+            def do_PATCH(self) -> None:
+                self._respond("PATCH")
 
             def _respond(self, method: str) -> None:
                 body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
