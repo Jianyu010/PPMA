@@ -33,6 +33,9 @@ from ppma.core.expiry import ExpiryPolicy
 from ppma.core.facade.bursts import Bursts
 from ppma.core.facade.catch_up import CatchUp
 from ppma.core.facade.commits import Commit, decision
+from ppma.core.facade.episode_until import DECISION as EPISODE_DECISION
+from ppma.core.facade.episode_until import MIGRATION as EPISODE_MIGRATION
+from ppma.core.facade.episode_until import backfill as backfill_episode_until
 from ppma.core.facade.events import PPMA_MISSION_REPORTED, REFUSALS_PREFIX, Events, mission_message
 from ppma.core.facade.filtering import Filtering
 from ppma.core.facade.flow import Flows
@@ -52,6 +55,7 @@ from ppma.core.facade.zones import Zones
 from ppma.core.filters import HoldResult, IntakeFilter
 from ppma.core.history import legacy_deltas
 from ppma.core.ingestor.ingestor import Ingestor
+from ppma.core.ingestor.surfaces import load_entries
 from ppma.core.plugins.records import PluginKind, plugin_key
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.records import SPACES_PREFIX, SYSTEM_SPACE
@@ -224,6 +228,7 @@ class EpistemicCore:
         for space in spaces:
             await self._externalise_history(space)
             await self._backfill_streams(space)
+            await self._backfill_episode_until(space)
             await self._imports.restore(space)
             self._resumed.extend(await self._recovery.resume_dispatches(space))
             # A Worker still ``running`` a dispatch whose record is final: its review commit was
@@ -289,6 +294,34 @@ class EpistemicCore:
             )
 
         await self._commit.apply(space, build, trigger=f"migration:{STREAMS_MIGRATION}")
+
+    async def _backfill_episode_until(self, space: str) -> None:
+        """Give each app episode with no ``until`` one, once (``facade.episode_until``): the
+        owner's one-time exemption from rule 10, decided on #1148."""
+        now = self._commit.clock()
+        # The tolerant reader: an unparseable record is skipped and logged, never a failed start.
+        deltas = await backfill_episode_until(
+            self._state, space, await load_entries(self._state, space), now
+        )
+        if not deltas:
+            return
+        decision_id = self._ids()
+        episodes = (len(deltas) - 1) // 2
+
+        async def build(version: int) -> ActivationDecision:
+            return decision(
+                decision_id,
+                rationale=(
+                    f"the owner's one-time backfill ({EPISODE_DECISION}): {episodes} app "
+                    "episodes with no until get first seen + 7 days, as situations, so they can "
+                    "leave the surfaces"
+                ),
+                basis=(BasisRef("migration", EPISODE_MIGRATION),),
+                deltas=deltas,
+                expected_version=version,
+            )
+
+        await self._commit.apply(space, build, trigger=f"migration:{EPISODE_MIGRATION}")
 
     async def _seed(self, seed: PluginSeed) -> None:
         stored = await self._state.get(SYSTEM_SPACE, plugin_key(PluginKind(seed.kind), seed.name))

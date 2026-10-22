@@ -113,6 +113,12 @@ clearly marked, so the Commander makes fewer mistakes." Added:
 8. Rule 10 still protects only `origin: app`: missions' and plan steps' situations and every
    extracted, inferred or user situation stay retirable when the Core judges them stale.
 
+**Exception (owner, 2026-10-22, #1148).** Rule 10 has one owner-decided exemption, once: the
+startup migration `core/facade/episode_until.py` gives each app `episode` that existed without an
+`until` one end, as a situation, at first seen + 7 days, through
+`primitives.owner_backfill_until`. Episodes made before #1158 had no `until` and no way to leave
+the surfaces. The rule itself is unchanged for every other record and every later change.
+
 ## Amendment 2 (Accepted 2026-10-22, owner, #1032)
 
 Accepted by the owner: "Accept ADR-0025 Amendment 1 as proposed in #1109." (Proposed in #1109 as
