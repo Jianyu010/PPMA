@@ -1,0 +1,55 @@
+# Obsidian — local notes, read-only
+
+The standalone obsidian connector reports bounded, traceable knowledge-change events from
+explicitly selected Markdown vaults. PPMA's Core decides what to remember or suggest. The connector
+has no Obsidian write tools and never edits, renames, or deletes notes.
+
+## Run on Windows
+
+From a PPMA checkout in PowerShell:
+
+~~~powershell
+uv run --project connectors/obsidian ppma-obsidian --vault 'D:\Notes\My Vault'
+~~~
+
+Repeat --vault PATH to opt in to another vault. The connector binds only to loopback and appears in
+PPMA's Link your apps flow. It does not discover vaults automatically. Use --check to count eligible
+Markdown files without starting the connector or emitting events:
+
+~~~powershell
+uv run --project connectors/obsidian ppma-obsidian --vault 'D:\Notes\My Vault' --check
+~~~
+
+The default scan limit is 5,000 Markdown files and 1,000,000 bytes per note. Raise the limits
+explicitly only if the selected vault needs it. Exclusion patterns may be repeated with --exclude.
+The scanner honors conservative .gitignore exclusions, skips hidden files and directories,
+.obsidian, .trash, .git, node_modules, and all symlinks. Ignore negations never re-include a path.
+An unreadable directory or an exceeded file-count bound fails the whole scan without advancing the
+cursor, rather than producing mass false deletions.
+
+## Privacy and data flow
+
+- Vault selection is explicit. No parent/sibling traversal, vault discovery, Obsidian configuration
+  reads, network calls, credentials, or writes to the vault.
+- Only Markdown notes are considered. Frontmatter marked private: true, ppma_private: true,
+  exclude_from_ppma: true, or tagged #private is excluded. Files hidden by ignore rules or symlink
+  boundaries are not followed.
+- Note bodies are read locally to compute a content hash and parse explicit tags and links. Full
+  bodies and hashes stay local. Event excerpts are off by default; --include-excerpts opts in to a
+  redacted excerpt of at most 800 characters, with fenced code omitted. Common key/token/password
+  fields and bearer tokens are redacted before an excerpt is emitted.
+- Events carry the relative path, stable note identity, modification time, explicit tags and
+  Markdown/Wikilinks. A relation is emitted only when a link exists in source text; it includes
+  source path, line number, and a bounded exact source line as provenance. No model-derived concept
+  is claimed.
+- All event types are labelled personal under PPMA's flow policy. PPMA's existing app/engine
+  clearance rules still decide where that data may flow. There is no implicit whole-vault prompt.
+- Initial files are reported as note_observed at their original modification times. File changes
+  require two stable polls, unchanged content is not re-reported, missing paths require two scans,
+  and the snapshot plus queued events commit atomically to the SDK outbox. A stable note identity
+  survives renames where the filesystem identity or a unique content fingerprint permits matching.
+
+The connector stores only its bounded cursor/snapshot and optional excerpts in its own SDK app.db,
+outside the vault. Deleting a note is reported with detection time because the source cannot provide
+the exact deletion time. A real Windows + Obsidian run with a throwaway vault is still required for
+the platform acceptance; PR CI uses temporary directories and makes no network or model calls.
