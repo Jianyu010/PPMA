@@ -240,7 +240,7 @@ def test_link_provenance_does_not_copy_unrelated_secrets(tmp_path: Path) -> None
     root = tmp_path / "vault"
     root.mkdir()
     (root / "safe.md").write_text(
-        "# Safe\\n[[Algebra]] password=sensitive-123 #math\\n", encoding="utf-8"
+        "# Safe\n[[Algebra]] password=sensitive-123 #math\n", encoding="utf-8"
     )
     scanner = Scanner(root)
     _, changes = _stable(scanner, VaultState())
