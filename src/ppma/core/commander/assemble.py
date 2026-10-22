@@ -1085,6 +1085,7 @@ class _Assembly:
             self._view.filters,
             ids=self._settings.ids,
             by_user=bool(USER_WAKE_KINDS.intersection(self._woke_by.kinds)),
+            manifests=self._view.manifests,
         )
         for ref in unmet:
             self.unmet.append(f"{ref.ref}: {ref.note}")

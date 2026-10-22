@@ -32,6 +32,7 @@ from ppma.core.commander.plan_ops import KEY_RULE, KEY_SAFE
 from ppma.core.decisions import BasisRef, Delta
 from ppma.core.surface.entry import EventSource
 from ppma.storage.ports.read import StateReader
+from ppma_contracts.manifest import AppManifest
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,11 +191,13 @@ def validate(
     *,
     ids: Callable[[], str],
     by_user: bool = False,
+    manifests: Mapping[str, AppManifest] | None = None,
 ) -> tuple[tuple[FilterOp, ...], tuple[BasisRef, ...]]:
     """The valid ops, in order, and an unmet ref naming each one dropped and why.
 
     ``by_user``: the wake carries the user's own words (:data:`USER_WAKE_KINDS`), the only wake
-    that may install a user's filter or lift one."""
+    that may install a user's filter or lift one. ``manifests``: the registered apps, whose
+    declared event types tell whether a user's ``app:*`` filter would hold anything (#1138)."""
     ops: list[FilterOp] = []
     unmet: list[BasisRef] = []
     # Only lifts that will be accepted free their pattern for an install in the same answer.
@@ -253,7 +256,7 @@ def validate(
         filter_id = item.filter_id.strip() or ids()
         if item.requested:
             problem = (
-                _user_install_problem(item, filter_id, view, lifting)
+                _user_install_problem(item, filter_id, view, lifting, manifests or {})
                 if by_user
                 else "`requested` installs only on the user's own request or answer"
             )
@@ -290,10 +293,15 @@ def validate(
 
 
 def _user_install_problem(
-    item: FilterOpAnswer, filter_id: str, view: FilterView, lifting: set[str]
+    item: FilterOpAnswer,
+    filter_id: str,
+    view: FilterView,
+    lifting: set[str],
+    manifests: Mapping[str, AppManifest],
 ) -> str | None:
     """What keeps a user's filter from installing: unlike a learned one it needs no root and may
-    name a pattern not seen yet, but it must be well formed, and its exceptions of the same app."""
+    name a pattern not seen yet, but it must be well formed, its exceptions of the same app, and
+    it must hold something: no exception, nor all of them together, may keep its whole match."""
     if not KEY_SAFE.fullmatch(filter_id):
         return f"filter_id {filter_id!r} {KEY_RULE}"
     if filter_id in view.filters:
@@ -310,6 +318,13 @@ def _user_install_problem(
             return f"exception {exception!r} is not a narrower pattern of {item.match!r}"
         if intake.holds_all(exception, (), item.match):
             return f"exception {exception!r} covers every event of {item.match!r}"
+    manifest = manifests.get(app)
+    declared = [event.type for event in manifest.emits] if manifest is not None else []
+    if intake.holds_nothing(item.match, item.except_, declared):
+        return (
+            f"the exceptions together cover every event of {item.match!r} "
+            f"({app} declares only {', '.join(sorted(set(declared)))})"
+        )
     for other in view.active():
         if other.filter_id not in lifting and other.match == item.match:
             return f"filter {other.filter_id} already holds {item.match!r}"
