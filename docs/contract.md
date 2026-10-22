@@ -152,8 +152,9 @@ AppManifest {
   `openWorldHint = (effect in (external, send))`; `idempotentHint` is not derived.
 - `effect: send` is a message delivered to other people in the user's name (mail, a chat
   message). `external` is any other effect outside the app's own store (an upstream write, a
-  private draft). Fallback (ADR-0024): an unknown `effect` is read as `send`, so it is always
-  asked; a reader from before `send` rejects the tool rather than reading it as `external`.
+  private draft). Fallback (ADR-0024): an unknown, well-formed `effect` (lowercase letters and
+  `_`) is read as `send`, so it is always asked; a malformed one fails validation. A reader from
+  before `send` (contracts ≤ 0.6.0) rejects the tool rather than reading it as `external`.
 - `sensitivity` (`health | financial | personal | general`, optional) labels the information an
   event type carries, for flow policy (§6a). An event type without one is unlabelled, which PPMA
   treats as `health`, `financial` and `personal` at once: a connector or app that wants its

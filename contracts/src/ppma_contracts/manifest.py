@@ -9,6 +9,8 @@ are produced by that bridge, not by these models: on the wire we stay snake_case
 with the envelope.
 """
 
+import logging
+import re
 from enum import StrEnum
 from typing import Any, Self
 
@@ -24,6 +26,9 @@ from ppma_contracts.base import (
     UtcDatetime,
 )
 from ppma_contracts.flow import Sensitivity
+
+logger = logging.getLogger(__name__)
+_EFFECT_VALUE = re.compile(r"[a-z][a-z_]*")
 
 JsonSchema = dict[str, Any]
 """A JSON Schema document. In v0 it is validated only as a JSON object, not schema-checked."""
@@ -41,9 +46,16 @@ class ToolEffect(StrEnum):
     """A message delivered to other people in the user's name: always asked (§6, PPMA#1033)."""
 
     @classmethod
-    def _missing_(cls, value: object) -> "ToolEffect":
+    def _missing_(cls, value: object) -> "ToolEffect | None":
         """ADR-0024 fallback: an effect this reader does not know is read as ``send``, the
-        strictest effect, so it is always asked and never more permissive than ``external``."""
+        strictest effect, so it is always asked and never more permissive than ``external``.
+
+        Only a well-formed value (lowercase letters and ``_``) falls back, and it is logged; a
+        wrong-case, empty or non-string value still fails validation (#1108 review F4).
+        """
+        if not isinstance(value, str) or _EFFECT_VALUE.fullmatch(value) is None:
+            return None
+        logger.warning("unknown tool effect %r read as 'send' (always asked)", value)
         return cls.SEND
 
 

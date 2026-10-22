@@ -1,7 +1,5 @@
-from enum import StrEnum
-
 import pytest
-from pydantic import BaseModel, ValidationError
+from pydantic import ValidationError
 
 from ppma_contracts.manifest import (
     PolicyEntry,
@@ -131,21 +129,20 @@ def test_an_unknown_effect_reads_as_send_and_is_always_asked() -> None:
     assert should_auto_execute(1.0, PolicyEntry.from_tool(tool), tool) is False
 
 
-def test_a_reader_from_before_send_refuses_it_rather_than_reading_it_as_external() -> None:
-    # contracts 0.6.0 knew no `send` and had no fallback: it rejects the tool, so an older SDK can
-    # never route a send down the threshold path that `external` takes.
-    class OldEffect(StrEnum):
-        NONE = "none"
-        CREATE = "create"
-        UPDATE = "update"
-        DELETE = "delete"
-        EXTERNAL = "external"
-
-    class OldTool(BaseModel):
-        effect: OldEffect
-
+@pytest.mark.parametrize("effect", ["None", "CREATE", "", None, 3])
+def test_a_malformed_effect_still_fails_validation(effect: object) -> None:
+    # #1108 review F4: only a well-formed unknown value falls back to `send`; a wrong-case,
+    # empty or non-string effect is a producer mistake and fails loudly.
     with pytest.raises(ValidationError):
-        OldTool.model_validate({"effect": "send"})
+        ToolDecl.model_validate(
+            {
+                "name": "calendar.x",
+                "description": "x",
+                "input_schema": {},
+                "effect": effect,
+                "reversible": True,
+            }
+        )
 
 
 def test_the_rule_is_default_deny_for_effects_it_does_not_route() -> None:
