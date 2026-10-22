@@ -21,7 +21,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from contextlib import suppress
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, BinaryIO, cast
 
@@ -158,18 +158,27 @@ def redact(text: str) -> str:
         r"\1[REDACTED]",
         text,
     )
-    text = re.sub(
-        r"""(?im)((?:["']?)(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password)(?:["']?)\s*[:=]\s*(?:["']?))[^\s"',}\]]+""",
-        r"\1[REDACTED]",
-        text,
-    )
-    text = re.sub(
-        r"(?i)([?&](?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|key|secret|password)=)[^&#\s]+",
-        r"\1[REDACTED]",
-        text,
-    )
-    text = re.sub(r"(?i)(https?://)[^/@\s]+@", r"\1[REDACTED]@", text)
+    text = _KEY_VALUE.sub(_redacted_pair, text)
+    # Any scheme's userinfo, not only http(s): ``postgres://user:pass@host`` leaks the password.
+    text = re.sub(r"(?i)([a-z][a-z0-9+.-]{0,30}://)[^/\s@]+@", r"\1[REDACTED]@", text)
     return text[-200_000:]
+
+
+_KEY_VALUE = re.compile(
+    r"""(?i)(?<![A-Za-z0-9_.-])(?P<quote>["']?)(?P<key>[A-Za-z0-9_.-]{1,96})(?P=quote)\s*"""
+    r"""(?P<sep>[:=])(?!//)\s*(?P<value_quote>["']?)[^\s"',}\]&]+"""
+)
+"""A ``key: value`` / ``key=value`` pair whose key starts a token. Bounded and anchored on the
+token start so a long credential-free line cannot backtrack quadratically (#988 F18)."""
+
+
+def _redacted_pair(match: re.Match[str]) -> str:
+    """Redact the value only when the key names a credential; keep punctuation as it was."""
+    key = match.group("key")
+    if not _sensitive_key(key):
+        return match.group(0)
+    quote = match.group("quote")
+    return f"{quote}{key}{quote}{match.group('sep')} [REDACTED]"
 
 
 def _redact_json(value: Any) -> Any:
@@ -185,13 +194,8 @@ def _redact_json(value: Any) -> Any:
     return value
 
 
-def _sensitive_key(value: str) -> bool:
-    normalized = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", value)
-    words = re.sub(r"[^A-Za-z0-9]+", "_", normalized).strip("_").lower().split("_")
-    if not words:
-        return False
-    compact = "".join(words)
-    return compact in {"apikey", "credentials"} or words[-1] in {
+_SENSITIVE_WORDS = frozenset(
+    {
         "auth",
         "authorization",
         "cookie",
@@ -202,6 +206,26 @@ def _sensitive_key(value: str) -> bool:
         "secret",
         "token",
     }
+)
+"""Words that make a structured key a credential (#988 F18). Matched as whole words: a
+``tokenizer`` or a ``keyboard`` entry is not a credential, but ``token_value`` and ``auth_header``
+are once the qualifier below is removed."""
+
+_QUALIFIERS = frozenset({"hash", "header", "value"})
+"""A trailing qualifier that names the *form* of a credential, not its kind."""
+
+
+def _sensitive_key(value: str) -> bool:
+    normalized = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", value)
+    words = re.sub(r"[^A-Za-z0-9]+", "_", normalized).strip("_").lower().split("_")
+    if not words:
+        return False
+    if len(words) > 1 and words[-1] in _QUALIFIERS:
+        words.pop()
+    last = words[-1]
+    if last.endswith("s") and last[:-1] in _SENSITIVE_WORDS:  # ``secrets``, ``tokens``
+        last = last[:-1]
+    return "".join(words) in {"apikey", "credentials"} or last in _SENSITIVE_WORDS
 
 
 def _drain_tail(stream: BinaryIO, tail: bytearray, errors: list[str]) -> None:
@@ -291,8 +315,21 @@ def _soak_assertions(
     return assertions, problems
 
 
-def verify_current(receipt: Any, *, sha: str, source: str, fingerprint: str) -> str:
-    """Return the current receipt verdict, making changed evidence inputs explicitly STALE."""
+def verify_current(
+    receipt: Any,
+    *,
+    sha: str,
+    source: str,
+    fingerprint: str,
+    issue: int | None = None,
+    route: str | None = None,
+) -> str:
+    """Return the current receipt verdict, making changed evidence inputs explicitly STALE.
+
+    ``issue`` and ``route`` bind the receipt to the question being asked: a PASS for one issue's
+    route is not evidence for another's at the same commit (#988 F19). They are optional so an
+    unbound query still verifies the commit, source and fingerprint.
+    """
     if not isinstance(receipt, dict) or receipt.get("schema") != SCHEMA:
         return "BLOCKED"
     result = receipt.get("result")
@@ -302,6 +339,8 @@ def verify_current(receipt: Any, *, sha: str, source: str, fingerprint: str) -> 
         receipt.get("tested_sha") != sha
         or receipt.get("source_digest") != source
         or receipt.get("acceptance_fingerprint") != fingerprint
+        or (issue is not None and receipt.get("issue") != issue)
+        or (route is not None and receipt.get("route") != route)
     ):
         return "STALE"
     return str(result)
@@ -355,7 +394,9 @@ def _write_receipt(
         "artifact_files": artifact_map,
         "artifact_digest": _digest_bytes(_canonical(artifact_map)),
         "issue_acceptance_verified": False,
-        "created_at": datetime.now(UTC).isoformat(),
+        # ``timezone.utc``, not the ``datetime.UTC`` alias: this module also runs on the
+        # executor's system python3 before the locked venv exists, which may be 3.10 (#988 F20).
+        "created_at": datetime.now(timezone.utc).isoformat(),  # noqa: UP017
     }
     args.receipt.parent.mkdir(parents=True, exist_ok=True)
     args.receipt.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -497,8 +538,13 @@ def _run(args: argparse.Namespace) -> int:
         if log_thread is not None:
             log_thread.join(timeout=15)
             if log_thread.is_alive() and process is not None and process.stdout is not None:
+                # Never call ``process.stdout.close()`` here: the drain thread holds the buffer
+                # lock while blocked in ``read()``, so close() waits for that lock instead of
+                # unblocking the read and the coordinator hangs (#988 F21). Close the descriptor
+                # so the read fails, then leave the daemon to finish; the receipt is written
+                # either way.
                 with suppress(OSError):
-                    process.stdout.close()
+                    os.close(process.stdout.fileno())
                 log_thread.join(timeout=1)
             if log_thread.is_alive():
                 drain_errors.append("test output stream did not close after process termination")

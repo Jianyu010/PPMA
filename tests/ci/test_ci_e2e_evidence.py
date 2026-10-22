@@ -180,11 +180,32 @@ def test_changed_sha_or_inputs_make_an_old_pass_stale() -> None:
         "tested_sha": SHA,
         "source_digest": "one",
         "acceptance_fingerprint": FINGERPRINT,
+        "issue": 988,
+        "route": "offline-check",
     }
     assert verify_current(receipt, sha=SHA, source="one", fingerprint=FINGERPRINT) == "PASS"
     assert verify_current(receipt, sha="b" * 40, source="one", fingerprint=FINGERPRINT) == "STALE"
     assert verify_current(receipt, sha=SHA, source="two", fingerprint=FINGERPRINT) == "STALE"
     assert verify_current(receipt, sha=SHA, source="one", fingerprint="e" * 64) == "STALE"
+    assert (
+        verify_current(receipt, sha=SHA, source="one", fingerprint=FINGERPRINT, issue=988) == "PASS"
+    )
+    assert (
+        verify_current(
+            receipt, sha=SHA, source="one", fingerprint=FINGERPRINT, route="offline-check"
+        )
+        == "PASS"
+    )
+    assert (
+        verify_current(receipt, sha=SHA, source="one", fingerprint=FINGERPRINT, issue=989)
+        == "STALE"
+    )
+    assert (
+        verify_current(
+            receipt, sha=SHA, source="one", fingerprint=FINGERPRINT, route="synthetic-soak"
+        )
+        == "STALE"
+    )
     assert (
         verify_current(
             {"schema": "forged", "result": "PASS"},
@@ -280,7 +301,15 @@ def test_redacted_log_removes_common_credentials_and_is_bounded() -> None:
         + "{'Authorization': 'Bearer quotedsecret', \"api_key\": \"jsonsecret\"}\n"
         + "https://example.test/v1?token=querysecret&safe=yes\n"
         + "https://name:password@example.test/v1\n"
+        + "PRIVATE_KEY=privatekeysecret\nAWS_SECRET_ACCESS_KEY=awssecretvalue\n"
+        + "postgres://user:pgpassword@db.test/app\n"
+        + "tokenizer=kept monkey=banana\n"
     )
+    assert "privatekeysecret" not in clean
+    assert "awssecretvalue" not in clean
+    assert "pgpassword" not in clean
+    assert "tokenizer=kept" in clean
+    assert "monkey=banana" in clean
     assert "topsecret" not in clean
     assert "legacyscheme" not in clean
     assert "digestsecret" not in clean
@@ -309,6 +338,12 @@ def test_report_details_are_redacted_before_publication() -> None:
             {"apikey": "apikeysecret"},
             {"auth": "authvaluesecret"},
             {"proxy-authorization": "proxysecret"},
+            {"auth_header": "authheadersecret"},
+            {"token_value": "tokenvaluesecret"},
+            {"password_hash": "passwordhashsecret"},
+            {"secrets": "pluralsecret"},
+            {"tokens": "tokenssecret"},
+            {"tokenizer": "tokenizerkept"},
         ],
     }
     clean = _redact_json(report)
@@ -327,6 +362,12 @@ def test_report_details_are_redacted_before_publication() -> None:
     assert "apikeysecret" not in published
     assert "authvaluesecret" not in published
     assert "proxysecret" not in published
+    assert "authheadersecret" not in published
+    assert "tokenvaluesecret" not in published
+    assert "passwordhashsecret" not in published
+    assert "pluralsecret" not in published
+    assert "tokenssecret" not in published
+    assert "tokenizerkept" in published
     assert "[REDACTED]" in published
 
 
