@@ -1,0 +1,29 @@
+[project]
+name = "ppma-connector-obsidian"
+version = "0.1.0"
+description = "Read-only PPMA connector for local Obsidian Markdown vaults."
+requires-python = ">=3.12"
+dependencies = [
+    "ppma-contracts",
+    "ppma-bridge>=0.1.0",
+    "fastapi>=0.115",
+    "uvicorn>=0.32",
+]
+
+[project.scripts]
+ppma-obsidian = "ppma_obsidian.main:main"
+
+# A standalone, read-only App SDK connector; starting it requires an explicit vault selection.
+[tool.ppma-connector]
+kind = "standalone"
+login = "manual"
+
+[tool.uv.sources]
+ppma-bridge = { path = "../../bridge", editable = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ppma_obsidian"]
