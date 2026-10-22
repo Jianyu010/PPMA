@@ -21,7 +21,7 @@ from ppma_bridge.sdk.pairing import NativePairing
 from ppma_obsidian import __version__
 from ppma_obsidian.connector import Connector
 from ppma_obsidian.manifest import APP, MANIFEST
-from ppma_obsidian.scanner import DEFAULT_MAX_FILES, DEFAULT_MAX_NOTE_BYTES, Scanner
+from ppma_obsidian.scanner import DEFAULT_MAX_FILES, DEFAULT_MAX_NOTE_BYTES, ScanError, Scanner
 
 DEFAULT_PORT = 8793
 DEFAULT_POLL = 2.0
@@ -170,7 +170,7 @@ def main() -> None:
             port=args.port,
             log_level="warning",
         )
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, ScanError) as exc:
         parser.error(str(exc))
 
 
