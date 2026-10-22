@@ -99,8 +99,13 @@ def _count(result: Replay, folded: Folded) -> None:
     result.merged.update(change.type for change in folded.merged)
 
 
+def _shown(type_: str) -> str:
+    """How a type shows in the report; an older report's omissions recorded none (#1234)."""
+    return "type not recorded" if type_ == "unknown" else f"`{type_}`"
+
+
 def render(result: Replay, *, asks_per_event: float, entries_per_event: float) -> str:
-    """The replay as a short Markdown report."""
+    """The replay as a short Markdown report: a row for every type any column counted."""
     total_before = sum(result.before.values())
     total_after = sum(result.after.values())
     lines = [
@@ -109,10 +114,16 @@ def render(result: Replay, *, asks_per_event: float, entries_per_event: float) -
         "|---|---:|---:|---:|---:|---:|---:|",
     ]
     dropped = Counter(change.type for change in result.dropped)
-    for type_, count in result.before.most_common():
+    order = [type_ for type_, _ in result.before.most_common()]
+    order += sorted(
+        {*result.after, *result.folded, *result.omitted, *result.merged, *dropped}
+        - set(result.before)
+    )
+    for type_ in order:
         lines.append(
-            f"| `{type_}` | {count} | {result.after[type_]} | {result.folded[type_]} "
-            f"| {result.omitted[type_]} | {result.merged[type_]} | {dropped[type_]} |"
+            f"| {_shown(type_)} | {result.before[type_]} | {result.after[type_]} "
+            f"| {result.folded[type_]} | {result.omitted[type_]} | {result.merged[type_]} "
+            f"| {dropped[type_]} |"
         )
     lines.append(
         f"| **all** | **{total_before}** | **{total_after}** "
@@ -121,6 +132,13 @@ def render(result: Replay, *, asks_per_event: float, entries_per_event: float) -
     )
     lost = [t for t in URGENT if dropped[t]]
     left_out = sorted(t for t in URGENT if result.omitted[t])
+    counted = sorted(
+        (type_ for type_, count in result.omitted.items() if count),
+        key=lambda type_: (-result.omitted[type_], type_),
+    )
+    left_out_counts = (
+        ", ".join(f"{_shown(type_)} {result.omitted[type_]}" for type_ in counted) or "none"
+    )
     lines += [
         "",
         f"Core asks at {asks_per_event} per event: {total_before * asks_per_event:.0f} before, "
@@ -129,6 +147,7 @@ def render(result: Replay, *, asks_per_event: float, entries_per_event: float) -
         f" before, {total_after * entries_per_event:.0f} after.",
         f"Urgent changes dropped: {', '.join(lost) if lost else 'none'}; "
         f"left out of `also`: {', '.join(left_out) if left_out else 'none'}.",
+        f"Left out of `also`: {left_out_counts}",
         "",
         "Dropped as superseded (a later change of the same item says it newer):",
     ]
