@@ -112,6 +112,19 @@ class BudgetSpent(Exception):
     """The sweep's time is up; the call was not made."""
 
 
+def _graphql_is_read(query: str) -> bool:
+    """True when a GraphQL document reads: a ``query`` operation or anonymous shorthand.
+
+    Leading whitespace and ``#`` comment lines do not decide it (#1218); a ``mutation``, a
+    ``subscription`` and anything else stay un-retried.
+    """
+    rest = query.lstrip()
+    while rest.startswith("#"):
+        _, _, rest = rest.partition("\n")
+        rest = rest.lstrip()
+    return rest.startswith("query") or rest.startswith("{")
+
+
 class GitHub:
     """The few REST calls the gate needs."""
 
@@ -119,14 +132,15 @@ class GitHub:
         self.repo = repo
         self.token = token
         self.deadline: float | None = None  # ``time.monotonic()`` after which no call is made
+        self._open_pulls: list[dict[str, Any]] | None = None  # the fallback listing, made once
 
     def call(self, method: str, path: str, body: Any = None) -> Any:
         """One REST call; returns parsed JSON (None for an empty body).
 
         A read GitHub answers with a transient 5xx is retried with a short backoff: reads are
-        idempotent (every ``GET``, and a GraphQL ``query``, never a ``mutation``), so another
-        try cannot double an effect. A write is never retried — it may have landed — and nor is
-        a 4xx: GitHub answered, and the answer stands.
+        idempotent (every ``GET``, and a GraphQL read — a ``query`` or anonymous shorthand,
+        never a ``mutation``), so another try cannot double an effect. A write is never retried —
+        it may have landed — and nor is a 4xx: GitHub answered, and the answer stands.
         """
         url = path if path.startswith("http") else f"{API}/repos/{self.repo}{path}"
         data = json.dumps(body).encode() if body is not None else None
@@ -137,7 +151,7 @@ class GitHub:
         fail_closed = path.startswith("/statuses/") and (body or {}).get("state") != "success"
         deadline = None if fail_closed else self.deadline
         query = str(body.get("query") or "") if isinstance(body, dict) else ""
-        reads = method == "GET" or query.startswith("query")
+        reads = method == "GET" or _graphql_is_read(query)
         backoffs = RETRY_DELAYS_S if reads else ()
         attempt = 0
         while True:
@@ -190,18 +204,22 @@ class GitHub:
             time.sleep(5)
         return data
 
-    def open_pulls_with_head(self, sha: str) -> list[int]:
+    def open_pulls_with_head(self, sha: str, fresh: bool = False) -> list[int]:
         """Numbers of the open PRs whose head commit is ``sha``.
 
         ``/commits/{sha}/pulls`` is the cheap read, but GitHub has answered it with a 5xx for
-        every try while other routes worked (#1208): then the open PRs are listed instead.
+        every try while other routes worked (#1208): then the open PRs are listed instead —
+        once per run, so every later fallback reuses that listing (#1218). A ``fresh`` read,
+        the check after a write, lists them again: a PR may have opened since.
         """
         try:
             data = self.call("GET", f"/commits/{sha}/pulls?per_page=100") or []
         except urllib.error.HTTPError as exc:
             if exc.code not in RETRY_5XX:
                 raise
-            data = self.pages("/pulls?state=open")
+            if self._open_pulls is None or fresh:
+                self._open_pulls = self.pages("/pulls?state=open")
+            data = self._open_pulls
         return sorted(
             int(pr["number"])
             for pr in data
@@ -958,7 +976,9 @@ def _post(
         # A second PR opened with this head meanwhile shares this commit's status; the gate never
         # passes such a commit (auto_problems), so a success is checked against it too.
         others = (
-            [n for n in gh.open_pulls_with_head(sha) if n != number] if state == "success" else []
+            [n for n in gh.open_pulls_with_head(sha, fresh=True) if n != number]
+            if state == "success"
+            else []
         )
     except Exception:
         # An unchecked success does not stand, whatever stopped the check (the deadline, GitHub);
