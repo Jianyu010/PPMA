@@ -596,6 +596,14 @@ def test_desktop_shows_the_startup_screen_while_ppma_loads_behind_it() -> None:
     assert "requestAnimationFrame(() => shell.pageReady" not in gui
     reveal = main[main.index("function revealWhenSettled(") :]
     assert reveal.index("closeStartup();") < reveal.index("target.show();")
+    # #1161: only a main-frame, non-cancelled failure reveals; a quit or failed start never does.
+    assert 'once("did-fail-load"' not in main
+    assert "if (isMainFrame && errorCode !== -3) reveal();" in reveal
+    assert 'target.webContents.on("did-fail-load", failed);' in reveal
+    assert 'removeListener("did-fail-load", failed);' in reveal
+    guard = reveal.index("if (quitting || startupFailed) return;")
+    assert reveal.index("pageSettled = null;") < guard < reveal.index("closeStartup();")
+    assert reveal.index("clearTimeout(timer);") < guard
     preload = (DESKTOP / "preload.js").read_text(encoding="utf-8")
     assert 'pageReady: () => ipcRenderer.send("ppma:page-ready"),' in preload
     zh = (DESKTOP / "i18n-zh.js").read_text(encoding="utf-8")
