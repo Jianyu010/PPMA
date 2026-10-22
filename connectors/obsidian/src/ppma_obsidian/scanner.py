@@ -594,9 +594,11 @@ class Scanner:
         if any(part.casefold() in private_dirs for part in parts[:-1]):
             return True
         name = parts[-1].casefold() if parts else ""
-        return name in {"private.md", "secret.md", "secrets.md", "confidential.md"} or name.startswith(
-            ("private-", "private_")
-        ) or name.endswith(("_private.md", "_secret.md"))
+        return (
+            name in {"private.md", "secret.md", "secrets.md", "confidential.md"}
+            or name.startswith(("private-", "private_"))
+            or name.endswith(("_private.md", "_secret.md"))
+        )
 
     def _exists_but_excluded(self, relative: str) -> bool:
         """Distinguish a deletion from a file now hidden by privacy/ignore/symlink boundaries."""
