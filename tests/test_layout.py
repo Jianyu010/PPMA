@@ -68,6 +68,7 @@ COMPONENTS = [
     "ppma.core.ingestor.gate",
     "ppma.core.ingestor.ingestor",
     "ppma.core.ingestor.jurisdiction",
+    "ppma.core.ingestor.liveness",
     "ppma.core.ingestor.prompts",
     "ppma.core.ingestor.proposal",
     "ppma.core.ingestor.runner",
