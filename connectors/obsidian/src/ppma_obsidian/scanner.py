@@ -40,14 +40,18 @@ _MD_LINK = re.compile(r"(?<!!)\[([^\]]+)\]\(([^)\s]+)(?:\s+[^)]*)?\)")
 _TAG = re.compile(r"(?<![\w])#([A-Za-z0-9_/-]{1,64})")
 _H1 = re.compile(r"^\s*#\s+(.+?)\s*#*\s*$")
 _FENCED_CODE = re.compile(r"(?ms)^\s{0,3}(\x60{3,}|~~~+).*?^\s{0,3}\1[^\n]*$")
-_AUTH = re.compile(r"(?i)\b(authorization|proxy-authorization)(\s*[:=]\s*)[^\r\n]*")
+# A field name may be wrapped in quotes and, when it is, its own closing quote comes
+# before the separator, so an inline JSON/config snippet is redacted as well
+# (#1000 review F18).
+_AUTH = re.compile(r"(?i)\b([\"']?(?:authorization|proxy-authorization)[\"']?)(\s*[:=]\s*)[^\r\n]*")
 _SECRET = re.compile(
     # No leading boundary and a whole-line value: openai_api_key, db_password and other
     # underscore-prefixed names are matched, and a multi-word value is dropped whole
-    # (#1000 review F15).
-    r"(?i)(api[_ -]?key|access[_ -]?token|client[_ -]?secret"
+    # (#1000 review F15). A bare ``key`` is only redacted when it is quoted: unquoted
+    # prose such as "the key: it matters" must survive (#1000 review F18).
+    r"(?i)([\"']?(?:api[_ -]?key|access[_ -]?token|client[_ -]?secret"
     r"|[a-z0-9]+[_-]key|[a-z0-9]+[_-]token|[a-z0-9]+[_-]secret"
-    r"|token|secret|passw(?:or)?d)"
+    r"|token|secret|passw(?:or)?d)[\"']?|[\"']key[\"'])"
     r"(\s*[:=]\s*)[^\r\n]*"
 )
 _BEARER = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")
@@ -248,6 +252,9 @@ class Scanner:
         earlier_spellings: dict[str, list[str]] = {}
         for path in previous.notes:
             earlier_spellings.setdefault(path.casefold(), []).append(path)
+        entry_spellings: dict[str, list[str]] = {}
+        for path in entries:
+            entry_spellings.setdefault(path.casefold(), []).append(path)
         handled_earlier: dict[str, str] = {}
         excluded_from: dict[str, NoteRecord] = {}
 
@@ -271,7 +278,18 @@ class Scanner:
 
         def carry(relative: str, old: NoteRecord, earlier: str | None) -> NoteRecord:
             """Keep a note's identity while only its path spelling settles (#1000 review F11)."""
-            note = replace(old, path=relative) if old.path != relative else old
+            if old.path != relative:
+                note = replace(
+                    old,
+                    path=relative,
+                    # Relations cite the path they were read from, so a carried note must
+                    # not keep the old spelling in its provenance (#1000 review F21).
+                    relations=tuple(
+                        {**relation, "source_path": relative} for relation in old.relations
+                    ),
+                )
+            else:
+                note = old
             if earlier is not None:
                 renamed[relative] = (earlier, old)
                 handled_earlier[earlier] = relative
@@ -363,6 +381,21 @@ class Scanner:
             if relative in handled_earlier:
                 # The same file is present under another spelling and carried its
                 # identity, exclusion or owed read through the loop above.
+                continue
+            spellings = entry_spellings.get(relative.casefold(), [])
+            alias = (
+                spellings[0] if len(spellings) == 1 and spellings[0] not in previous.notes else None
+            )
+            if alias is not None and self._names_same_file(relative, alias):
+                # The entry still names this file under another letter case, but the file
+                # was replaced in the same poll (or the filesystem exposes no stable id),
+                # so the identity check above could not match it. Keep the note's identity
+                # and its spelling instead of a false exclusion (#1000 review F19).
+                if alias in excluded:
+                    excluded_from[alias] = old
+                elif alias not in new_excluded:
+                    new_paths.discard(alias)
+                    stable_notes[alias] = carry(alias, old, relative)
                 continue
             if self._exists_but_excluded(relative):
                 excluded[relative] = "ignored_or_symlink"
@@ -741,6 +774,15 @@ class Scanner:
             or name.startswith(("private-", "private_"))
             or name.endswith(("_private.md", "_secret.md"))
         )
+
+    def _names_same_file(self, relative: str, other: str) -> bool:
+        """Whether two spellings name one file, as a case-insensitive filesystem folds them."""
+        first = self.root.joinpath(*PurePosixPath(relative).parts)
+        second = self.root.joinpath(*PurePosixPath(other).parts)
+        try:
+            return first.samefile(second)
+        except OSError:
+            return False
 
     def _exists_but_excluded(self, relative: str) -> bool:
         """Distinguish a deletion from a file now hidden by privacy/ignore/symlink boundaries."""

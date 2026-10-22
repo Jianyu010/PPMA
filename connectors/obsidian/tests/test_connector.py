@@ -143,6 +143,60 @@ def test_repeated_scanner_errors_back_off_without_log_spam(monkeypatch: pytest.M
     assert delays == [4.0, 8.0, 16.0, 32.0, 60.0]
 
 
+def test_one_failing_vault_does_not_stop_the_other_vaults(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A vault that cannot be scanned is reported for that vault alone; the others keep
+    polling instead of backing off behind it (#1000 review F20)."""
+    healthy = tmp_path / "healthy"
+    healthy.mkdir()
+    (healthy / "note.md").write_text("# Note\n", encoding="utf-8")
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    (broken / "note.md").write_text("# Broken\n", encoding="utf-8")
+    client = ContractClient(
+        "http://127.0.0.1:8765",
+        "unpaired",
+        space=DEFAULT_SPACE,
+        app=APP,
+        app_version=VERSION,
+        trust_env=False,
+    )
+    runtime = AppRuntime(MANIFEST, client, tmp_path / "runtime" / "app.db")
+    failing = Scanner(broken)
+    working = Scanner(healthy)
+    original = failing.observe
+
+    def fail(_: object) -> None:
+        raise ScanError("vault exceeds the 5000 Markdown-file limit")
+
+    try:
+        connector = Connector(runtime, [failing, working])
+        monkeypatch.setattr(failing, "observe", fail)
+        assert asyncio.run(connector.sync_once()) == 0
+        assert connector.last_errors == {failing.vault_id: "ScanError"}
+        assert connector.last_error == "ScanError"
+        assert connector.last_success_at is None, "not every vault scanned successfully"
+
+        assert asyncio.run(connector.sync_once()) == 1
+        assert connector.last_errors == {failing.vault_id: "ScanError"}
+        assert connector.vault_failures[failing.vault_id] == 2
+        with runtime.transaction() as conn:
+            messages = [
+                json.loads(row[0]) for row in conn.execute("SELECT payload FROM outbox").fetchall()
+            ]
+        assert [message["payload"]["path"] for message in messages] == ["note.md"]
+
+        monkeypatch.setattr(failing, "observe", original)
+        assert asyncio.run(connector.sync_once()) == 0
+        assert connector.last_errors == {}
+        assert connector.last_error is None
+        assert connector.last_success_at is not None
+    finally:
+        runtime.close()
+        asyncio.run(client.aclose())
+
+
 def test_switching_ppma_install_reimports_history_into_new_outbox(tmp_path: Path) -> None:
     vault = tmp_path / "vault"
     vault.mkdir()

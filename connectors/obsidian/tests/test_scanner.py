@@ -496,6 +496,81 @@ def test_non_bearer_authorization_credentials_are_not_leaked(tmp_path: Path) -> 
     assert "[redacted]" in excerpts["basic.md"]
 
 
+def test_quoted_json_style_credential_fields_are_redacted(tmp_path: Path) -> None:
+    """A quoted field name is closed by its own quote before the separator, so inline
+    JSON/config snippets and a bare quoted key are redacted too (#1000 review F18)."""
+    root = tmp_path / "vault"
+    root.mkdir()
+    (root / "note.md").write_text(
+        "# Heading\n"
+        'API: {"api_key": "sk-live-abc"}\n'
+        'AUTH: {"Authorization": "Basic dXNlcjpwYXNz"}\n'
+        'BARE: {"key": "hunter-two-words"}\n'
+        "KEEP: ordinary prose stays\n",
+        encoding="utf-8",
+    )
+    _, changes = _stable(Scanner(root, include_excerpts=True), VaultState())
+    excerpt = changes[0].payload["excerpt"]
+    for credential in ("sk-live-abc", "dXNlcjpwYXNz", "hunter-two-words"):
+        assert credential not in excerpt
+    assert "ordinary prose stays" in excerpt
+    assert "[redacted]" in excerpt
+
+
+def test_a_carried_rename_rewrites_relation_provenance(tmp_path: Path) -> None:
+    """A carried note's relations must cite the spelling the note now has, not the one it
+    was last read under (#1000 review F21)."""
+    root = tmp_path / "vault"
+    root.mkdir()
+    note = root / "note.md"
+    note.write_text("# Note\n[[Algebra]] #math\n", encoding="utf-8")
+    scanner = Scanner(root)
+    state, _ = _stable(scanner, VaultState())
+
+    note.rename(root / "Note.md")
+    _, changes = _stable(scanner, state)
+    assert _types(changes) == ["obsidian.note_renamed"]
+    assert changes[0].payload["path"] == "Note.md"
+    assert {relation["source_path"] for relation in changes[0].payload["relations"]} == {"Note.md"}
+
+
+def test_a_case_only_rename_of_a_replaced_file_keeps_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An editor that replaces the file in the same poll as the case-only rename must not
+    produce a false exclusion plus a duplicate identity (#1000 review F19)."""
+    root = tmp_path / "vault"
+    root.mkdir()
+    note = root / "note.md"
+    note.write_text("# Same\n", encoding="utf-8")
+    scanner = Scanner(root)
+    state, initial = _stable(scanner, VaultState())
+    note_id = initial[0].payload["note_id"]
+
+    # Two steps so the case change lands on every filesystem, then an atomic replace as
+    # an editor or sync client does it: a new file identity and new content in the poll
+    # that first sees the other spelling.
+    note.rename(root / "settle.tmp.md")
+    (root / "settle.tmp.md").rename(root / "Note.md")
+    replacement = root / "replacement.tmp"
+    replacement.write_text("# Changed\n", encoding="utf-8")
+    os.replace(replacement, root / "Note.md")
+    # A case-insensitive host resolves the retired spelling to the same file, which is what
+    # the scanner asks; state that so the branch also runs on a case-sensitive filesystem.
+    monkeypatch.setattr(Scanner, "_names_same_file", lambda _self, _first, _second: True)
+
+    _, changes = _stable(scanner, state)
+    assert "obsidian.note_excluded" not in _types(changes)
+    renamed = [change for change in changes if change.type == "obsidian.note_renamed"]
+    assert len(renamed) == 1
+    assert renamed[0].payload["path"] == "Note.md"
+    assert renamed[0].payload["old_path"] == "note.md"
+    assert renamed[0].payload["note_id"] == note_id
+    updated = [change for change in changes if change.type == "obsidian.note_updated"]
+    assert [change.payload["note_id"] for change in updated] == [note_id]
+    assert [change.payload["title"] for change in updated] == ["Changed"]
+
+
 def test_a_case_only_rename_keeps_identity_without_a_false_exclusion(tmp_path: Path) -> None:
     """Paths are matched case-folded plus by file identity, so a case-only rename keeps
     the note on Windows and on macOS, never an exclusion plus a new note

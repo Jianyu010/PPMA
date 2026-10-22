@@ -40,13 +40,15 @@ cursor, rather than producing mass false deletions.
 - Note bodies are read locally to compute a content hash and parse explicit tags and links. Full
   bodies and hashes stay local. Event excerpts are off by default; --include-excerpts opts in to a
   redacted excerpt of at most 800 characters, with fenced code omitted. Common key/token/secret/
-  password fields — including underscore-prefixed names such as openai_api_key or db_password — and
-  whole authorization headers (Bearer and every other scheme) are redacted, value to end of line,
-  before an excerpt is emitted.
+  password fields — including underscore-prefixed names such as openai_api_key or db_password and
+  quoted JSON/config names such as `"api_key"` or `{"key": ...}` — and whole authorization headers
+  (Bearer and every other scheme, quoted or not) are redacted, value to end of line, before an
+  excerpt is emitted.
 - Events carry the relative path, stable note identity, modification time, explicit tags and
   Markdown/Wikilinks. Link and tag relations are emitted only when the source text supports them;
-  each includes the physical source line number and only its bounded, redacted link/tag token
-  as evidence (not unrelated text on that line). No model-derived concept is claimed.
+  each includes the physical source line number, the note's own path as its source, and only its
+  bounded, redacted link/tag token as evidence (not unrelated text on that line). No model-derived
+  concept is claimed.
 - All event types are labelled personal under PPMA's flow policy. PPMA's existing app/engine
   clearance rules still decide where that data may flow. There is no implicit whole-vault prompt.
 - Initial files are reported as note_observed at their original modification times. File changes
@@ -54,14 +56,17 @@ cursor, rather than producing mass false deletions.
   and the snapshot plus queued events commit atomically to the SDK outbox. A stable note identity
   survives renames where the filesystem identity or a unique content fingerprint permits matching.
   A rename that only changes a path's letter case keeps the note's identity on a case-insensitive
-  Windows or macOS filesystem. Rename and deletion events use detection time; note `modified_at`
+  Windows or macOS filesystem, including when an editor or sync client replaces the file in the
+  same poll. Rename and deletion events use detection time; note `modified_at`
   stays the original content timestamp. Idle scans do not rewrite unchanged SQLite snapshots;
   stable exclusions are cached (keyed to the byte cap that produced them), and transient read
   failures retry with bounded backoff. Changing --include-excerpts or the per-note byte cap
   rewrites the snapshot without reporting the unchanged notes as edited.
 
-The pairing-key-protected /_obsidian/status route reports link/connection state, last successful
-scan, per-vault counts, and the last error without returning note content. The connector stores only
+The pairing-key-protected /_obsidian/status route reports link/connection state, the last scan in
+which every vault succeeded, per-vault counts and each vault's last error, plus the most recent
+error, without returning note content. A vault that fails to scan is reported for that vault alone:
+the other selected vaults keep polling at their normal interval. The connector stores only
 its bounded cursor/snapshot and optional excerpts in its own SDK app.db, outside the vault. Deleting
 a note is reported with detection time because the source cannot provide
 the exact deletion time. A real Windows + Obsidian run with a throwaway vault is still required for

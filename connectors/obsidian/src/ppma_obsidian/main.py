@@ -100,8 +100,12 @@ def build(
             "last_success_at": connector.last_success_at,
             "last_error": connector.last_error,
             "vaults": [
-                {"vault_id": vault_id, **counts}
-                for vault_id, counts in sorted(connector.last_counts.items())
+                {
+                    "vault_id": vault_id,
+                    **connector.last_counts.get(vault_id, {}),
+                    "error": connector.last_errors.get(vault_id),
+                }
+                for vault_id in sorted(set(connector.last_counts) | set(connector.last_errors))
             ],
         }
 

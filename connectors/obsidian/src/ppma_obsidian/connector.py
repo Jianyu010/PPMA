@@ -38,7 +38,10 @@ class Connector:
         self.last_attempt_at: str | None = None
         self.last_success_at: str | None = None
         self.last_error: str | None = None
+        # The last error per vault, so one vault cannot hide another's health (#1000 F20).
+        self.last_errors: dict[str, str] = {}
         self.last_counts: dict[str, dict[str, int]] = {}
+        self.vault_failures: dict[str, int] = {}
         with runtime.transaction() as conn:
             conn.execute(
                 f"CREATE TABLE IF NOT EXISTS {_STATE_TABLE} "
@@ -61,63 +64,88 @@ class Connector:
         self.states = {vault_id: VaultState() for vault_id in self.scanners}
         self.saved_payloads = {vault_id: None for vault_id in self.scanners}
         self.last_counts.clear()
+        self.last_errors.clear()
+        self.vault_failures.clear()
         self.last_success_at = None
+
+    async def _sync_vault(self, vault_id: str, scanner: Scanner) -> int:
+        """Scan one vault and queue its events with the matching cursor in one transaction."""
+        previous = self.states[vault_id]
+        result = await asyncio.to_thread(scanner.observe, previous)
+        # A reset during the threaded scan invalidates this snapshot.
+        if self.states[vault_id] is not previous:
+            return 0
+        counts = {
+            "files": result.files,
+            "tracked_notes": len(result.state.notes),
+            "pending_files": len(result.state.pending),
+            "missing_files": len(result.state.missing),
+        }
+        if result.state == previous:
+            self.last_counts[vault_id] = counts
+            return 0
+        new_payload = await asyncio.to_thread(result.state.dump)
+        with self.runtime.transaction() as conn:
+            if self.states[vault_id] is not previous:
+                return 0
+            # A reset can happen while the filesystem scanner runs in a thread.
+            # Never commit an old-install snapshot into the new install's outbox.
+            row = conn.execute(
+                f"SELECT payload FROM {_STATE_TABLE} WHERE vault_id = ?",
+                (vault_id,),
+            ).fetchone()
+            saved = None if row is None else str(row[0])
+            expected = self.saved_payloads[vault_id]
+            if saved != expected:
+                return 0
+            for change in result.changes:
+                self.runtime.queue_event(
+                    conn,
+                    change.type,
+                    change.payload,
+                    occurred_at=change.occurred_at,
+                )
+            conn.execute(
+                f"INSERT INTO {_STATE_TABLE} (vault_id, payload) VALUES (?, ?) "
+                "ON CONFLICT(vault_id) DO UPDATE SET payload = excluded.payload",
+                (vault_id, new_payload),
+            )
+        self.states[vault_id] = result.state
+        self.saved_payloads[vault_id] = new_payload
+        self.last_counts[vault_id] = counts
+        return len(result.changes)
 
     async def sync_once(self) -> int:
         """Poll each vault and commit its events and new cursor in the same SQLite transaction."""
         self.last_attempt_at = datetime.now(UTC).isoformat()
         queued = 0
-        try:
-            for vault_id, scanner in self.scanners.items():
-                previous = self.states[vault_id]
-                result = await asyncio.to_thread(scanner.observe, previous)
-                # A reset during the threaded scan invalidates this snapshot.
-                if self.states[vault_id] is not previous:
-                    continue
-                counts = {
-                    "files": result.files,
-                    "tracked_notes": len(result.state.notes),
-                    "pending_files": len(result.state.pending),
-                    "missing_files": len(result.state.missing),
-                }
-                if result.state == previous:
-                    self.last_counts[vault_id] = counts
-                    continue
-                new_payload = await asyncio.to_thread(result.state.dump)
-                with self.runtime.transaction() as conn:
-                    if self.states[vault_id] is not previous:
-                        continue
-                    # A reset can happen while the filesystem scanner runs in a thread.
-                    # Never commit an old-install snapshot into the new install's outbox.
-                    row = conn.execute(
-                        f"SELECT payload FROM {_STATE_TABLE} WHERE vault_id = ?",
-                        (vault_id,),
-                    ).fetchone()
-                    saved = None if row is None else str(row[0])
-                    expected = self.saved_payloads[vault_id]
-                    if saved != expected:
-                        continue
-                    for change in result.changes:
-                        self.runtime.queue_event(
-                            conn,
-                            change.type,
-                            change.payload,
-                            occurred_at=change.occurred_at,
-                        )
-                    conn.execute(
-                        f"INSERT INTO {_STATE_TABLE} (vault_id, payload) VALUES (?, ?) "
-                        "ON CONFLICT(vault_id) DO UPDATE SET payload = excluded.payload",
-                        (vault_id, new_payload),
+        failure: Exception | None = None
+        failed = 0
+        for vault_id, scanner in self.scanners.items():
+            try:
+                queued += await self._sync_vault(vault_id, scanner)
+            except Exception as exc:
+                # One failing vault must neither stop the others nor back off their
+                # polling; only a pass in which nothing worked reaches run()'s backoff
+                # (#1000 review F20).
+                failed += 1
+                self.last_errors[vault_id] = type(exc).__name__
+                failures = self.vault_failures.get(vault_id, 0) + 1
+                self.vault_failures[vault_id] = failures
+                if failures == 1 or failures & (failures - 1) == 0:
+                    logger.exception(
+                        "Obsidian vault %s scan failed (%s attempts)", vault_id, failures
                     )
-                self.states[vault_id] = result.state
-                self.saved_payloads[vault_id] = new_payload
-                self.last_counts[vault_id] = counts
-                queued += len(result.changes)
-        except Exception as exc:
-            self.last_error = type(exc).__name__
-            raise
-        self.last_success_at = datetime.now(UTC).isoformat()
-        self.last_error = None
+                if failure is None:
+                    failure = exc
+                continue
+            self.last_errors.pop(vault_id, None)
+            self.vault_failures.pop(vault_id, None)
+        self.last_error = next(iter(self.last_errors.values()), None)
+        if failure is not None and failed == len(self.scanners):
+            raise failure
+        if not self.last_errors:
+            self.last_success_at = datetime.now(UTC).isoformat()
         return queued
 
     async def run(self) -> None:
