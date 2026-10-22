@@ -35,13 +35,27 @@ def _names_item(entry: Entry, item_id: str) -> bool:
     )
 
 
-def _with_fact_text(text: str, fact: str) -> str:
+def _without_fact(text: str, data: Mapping[str, JsonValue]) -> str:
+    """``text`` without the read-only sentence. The container the entry stores is matched as it
+    is first, so a name with a dot (``jianyu010@gmail.com``) loses its clause too (review F17)."""
+    for kind in ("calendar", "list"):
+        container = data.get(kind)
+        if isinstance(container, str) and container:
+            own = re.compile(
+                rf"\s*In your {re.escape(container)} {kind}; PPMA can read it but not change it\.?",
+                re.IGNORECASE,
+            )
+            text = own.sub("", text)
+    return _FACT_SENTENCE.sub("", text).rstrip()
+
+
+def _with_fact_text(text: str, fact: str, data: Mapping[str, JsonValue]) -> str:
     sentence = fact[0].upper() + fact[1:]
     if not sentence.endswith((".", "!", "?")):
         sentence += "."
     if sentence in text:
         return text
-    base = _FACT_SENTENCE.sub("", text).rstrip()
+    base = _without_fact(text, data)
     if base and not base.endswith((".", "!", "?")):
         base += "."
     return f"{base} {sentence}" if base else sentence
@@ -54,7 +68,7 @@ def _annotated(
     wanted: dict[str, JsonValue] = {"id": item_id, "changeable": False, "ppma": False}
     if container is not None and kind is not None:
         wanted[kind] = container
-    text = _with_fact_text(entry.claim.text, fact)
+    text = _with_fact_text(entry.claim.text, fact, entry.claim.data)
     changed = any(data.get(key) != value for key, value in wanted.items())
     if not changed and text == entry.claim.text:
         return None
@@ -76,7 +90,7 @@ def _cleared(entry: Entry) -> Entry:
         for key, value in entry.claim.data.items()
         if key not in ("changeable", "ppma", "calendar", "list")
     }
-    text = _FACT_SENTENCE.sub("", entry.claim.text).rstrip()
+    text = _without_fact(entry.claim.text, entry.claim.data)
     return entry.model_copy(update={"claim": Claim(text=text, data=data)})
 
 

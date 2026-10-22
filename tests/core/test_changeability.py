@@ -1,6 +1,7 @@
 """#1123: the newest changeability report per item, kept when the event is recorded."""
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -175,3 +176,27 @@ def test_on_a_timestamp_tie_intake_follows_the_recorded_report() -> None:
     key = (tied.app, changeability.item_key(tied.item_id))
     mark_unchangeable(entries, [first], before=frozenset(entries), newest={key: tied})
     assert entries["e1"].claim.data.get("changeable") is not False
+
+
+def test_a_container_name_with_a_dot_loses_its_clause_when_cleared_or_restamped() -> None:
+    """Review F17: an email-address calendar, as in the #1123 showcase."""
+    read_only = changeability.report_of(_report(False, 0))
+    switched_on = changeability.report_of(_report(True, 2))
+    assert read_only is not None
+    assert switched_on is not None
+    on_mail = replace(read_only, container="jianyu@example.com")
+    entries = {"e1": _entry("e1", {"id": "ev-1"})}
+    apply_newest(entries, [on_mail])
+    assert entries["e1"].claim.text == (
+        "Tennis with Alex. In your jianyu@example.com calendar; PPMA can read it but not change it."
+    )
+
+    apply_newest(entries, [replace(on_mail, container="Work", at=NOW + timedelta(minutes=1))])
+    assert entries["e1"].claim.text == (
+        "Tennis with Alex. In your Work calendar; PPMA can read it but not change it."
+    )
+
+    entries = {"e1": _entry("e1", {"id": "ev-1"})}
+    apply_newest(entries, [on_mail])
+    apply_newest(entries, [switched_on])
+    assert entries["e1"].claim.text == "Tennis with Alex."
