@@ -7,6 +7,7 @@ re-read. Under the app tiles every app's filters show; an app's details show onl
 """
 
 import json
+import re
 import shutil
 import subprocess
 
@@ -22,12 +23,22 @@ class TestNode {
     this.isConnected = true;
   }
   setAttribute(k, v) { this.attrs[k] = v; }
+  getAttribute(k) { return this.attrs[k] ?? null; }
   addEventListener(name, cb) { this.events[name] = cb; }
   append(child) { this.children.push(child); }
   replaceChildren() { this.children = []; }
   closest() { return null; }
   flatten() { return [this, ...this.children.flatMap((n) => n.flatten ? n.flatten() : [])]; }
   get textContent() { return this.text ?? this.children.map((c) => c.textContent).join(""); }
+  querySelectorAll(selector) {
+    if (!selector.startsWith(".")) return [];
+    const wanted = selector.slice(1);
+    return this.flatten().filter((n) => String(n.className ?? "").split(/\\s+/).includes(wanted));
+  }
+  // A details' open state, reflected the way the browser does (#1188): setting it is what a
+  // click does at once, before the queued toggle event fires, and a redraw reads it back.
+  get open() { return this.attrs.open !== undefined; }
+  set open(value) { if (value) this.attrs.open = ""; else delete this.attrs.open; }
 }
 globalThis.Node = TestNode;
 globalThis.document = {
@@ -229,10 +240,18 @@ shown.reload(); // nothing changed: the section is not rebuilt (F3)
 await settle(); await settle();
 const kept = details() === first;
 // #1176: an app's group the owner opened stays open across a redraw; the others stay folded.
+// A click opens the group at once and only queues its toggle event (#1188), so both are set.
 const groupOf = (app) => root.flatten().find((n) => n.attrs["data-filters-app"] === app);
-await groupOf("code").events.toggle({ target: { open: true } });
+const clicked = groupOf("code");
+clicked.open = true;
+await clicked.events.toggle({ target: clicked });
 shown.redraw();
 const appOpen = { code: "open" in groupOf("code").attrs, gmail: "open" in groupOf("gmail").attrs };
+// #1188: a poll that redraws between the click and the queued toggle event keeps the group open.
+const lagging = groupOf("gmail");
+lagging.open = true; // the click opened it; the toggle event has not fired yet
+shown.redraw();
+const withoutToggle = "open" in groupOf("gmail").attrs;
 held = "wait";
 shown.reload(); // this read answers only after the lift's own read (F4)
 await settle();
@@ -242,7 +261,7 @@ await settle(); await settle();
 held();
 await settle(); await settle();
 const open = "open" in details().attrs;
-console.log(JSON.stringify({ kept, appOpen, open, text: root.textContent }));
+console.log(JSON.stringify({ kept, appOpen, withoutToggle, open, text: root.textContent }));
 """
 )
 
@@ -265,6 +284,7 @@ def test_a_poll_keeps_the_section_and_a_late_read_never_undoes_a_lift() -> None:
     assert seen["kept"], "a poll that finds nothing new leaves the section as it is"
     assert seen["open"], "the stopped filters stay open across redraws"
     assert seen["appOpen"] == {"code": True, "gmail": False}, "#1176: an opened app stays open"
+    assert seen["withoutToggle"], "#1188: a redraw before the toggle event keeps the group open"
     assert "Holding back code events" not in seen["text"], "the late read did not undo the lift"
     assert "2 stopped filters" in seen["text"]
 
@@ -273,18 +293,24 @@ STACK = (
     PAGE.split("const calls = [];")[0]
     + """
 let reads = 0;
-let lifted = false;
+let hold = true; // the gate that holds poll reads: while it is set, a GET never answers
+let posted = false; // the owner's lift: only then do reads answer with the filter lifted
 const never = new Promise(() => {});
 globalThis.fetch = async (path, init) => {
   if (init.method === "POST") {
-    lifted = true;
+    posted = true;
+    hold = false;
     const answer = { filter_id: "routine-code", decision_id: "D", released: 0 };
     return new Response(JSON.stringify(answer));
   }
   reads += 1;
-  if (!lifted) await never; // a slow route: the poll's read never answers
+  if (hold) await never; // a slow route: the poll's read never answers
   const body = JSON.parse(JSON.stringify(rows));
-  body[0].status = "lifted";
+  if (posted) {
+    body[0].status = "lifted";
+    body[0].lifted_at = new Date().toISOString();
+    body[0].lifted_reason = "the owner stopped this filter in Configure app";
+  }
   return new Response(JSON.stringify({ space: "me", filters: body }));
 };
 const settle = () => new Promise((r) => setTimeout(r, 0));
@@ -297,29 +323,35 @@ await settle();
 for (let i = 0; i < 5; i++) { shown.reload(); await settle(); }
 const polled = reads;
 // That section never got rows to lift, so the lift runs in a second one whose first read answers.
-lifted = true;
+hold = false;
 const other = new TestNode("section");
 const second = renderFilters(other);
 await settle(); await settle();
-lifted = false;
+const active = other.textContent.includes("Holding back code events"); // active until the lift
+hold = true;
 const before = reads;
 second.reload(); // a poll read that never answers
 await settle();
-const row = other.flatten().find((n) => n.attrs["data-filter"] === "shop-promos");
+const row = other.flatten().find((n) => n.attrs["data-filter"] === "routine-code");
 await row.flatten().find((n) => n.tag === "button").events.click();
 await settle(); await settle();
 const afterLift = reads - before;
 second.reload(); // the lift's read answered: polls run again even though the old read hangs
 await settle(); await settle();
 const resumed = reads - before;
-console.log(JSON.stringify({ polled, afterLift, resumed, text: other.textContent }));
+console.log(JSON.stringify({ polled, active, afterLift, resumed, text: other.textContent }));
 """
 )
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
 def test_a_poll_starts_no_second_read_while_one_is_pending() -> None:
-    """#1167: a slow route never stacks reads; a lift still reads and shows its result."""
+    """#1167: a slow route never stacks reads; a lift still reads and shows its result.
+
+    #1192: the stub answers with the filter active until the owner's lift and lifted only
+    after, so the final assertions can fail — the old stub marked it lifted on every
+    answered GET and ``"Holding back code events" not in text`` passed vacuously.
+    """
     script = STACK.replace("__CLIENT__", json.dumps((ASSETS / "js" / "client.js").as_uri()))
     script = script.replace("__FILTERS__", json.dumps((ASSETS / "js" / "filters.js").as_uri()))
     result = subprocess.run(
@@ -333,15 +365,93 @@ def test_a_poll_starts_no_second_read_while_one_is_pending() -> None:
     assert result.returncode == 0, result.stderr
     seen = json.loads(result.stdout)
     assert seen["polled"] == 1, "five polls over a pending read start no second read"
+    assert seen["active"], "the section reads the filter as active until the owner lifts it"
     assert seen["afterLift"] == 2, "the poll's read, then the lift's own read despite it"
     assert seen["resumed"] == 3, "once the lift's read answered, a poll reads again"
     assert "Holding back code events" not in seen["text"], "the lift's read is shown"
+    assert "PPMA reads code events again from now on." in seen["text"], "the lift's message shows"
+
+
+HUNG = (
+    PAGE.split("const calls = [];")[0]
+    + """
+let reads = 0;
+let hung = true;
+globalThis.fetch = (path, init) =>
+  new Promise((resolve, reject) => {
+    reads += 1;
+    if (!hung) {
+      resolve(new Response(JSON.stringify({ space: "me", filters: rows })));
+      return;
+    }
+    hung = false;
+    // #1190: a route that never answers; only the read's own bound can end it.
+    init.signal?.addEventListener("abort", () => reject(init.signal.reason));
+  });
+const settle = () => new Promise((r) => setTimeout(r, 0));
+const client = await import(__CLIENT__);
+client.setSetupToken("owner-token");
+const { renderFilters, FILTER_READ_TIMEOUT_MS } = await import(__FILTERS__);
+const root = new TestNode("section");
+const shown = renderFilters(root, { readTimeoutMs: 20 });
+await new Promise((r) => setTimeout(r, 150)); // the hung read is abandoned after its bound
+const failed = root.textContent;
+shown.reload(); // the pending read cleared, so the next poll reads again
+await settle(); await settle();
+console.log(JSON.stringify({ reads, failed, after: root.textContent, FILTER_READ_TIMEOUT_MS }));
+"""
+)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_a_hung_filters_read_times_out_and_the_next_poll_reads_again() -> None:
+    """#1190: a GET /_local/filters that never settles is abandoned after a bound.
+
+    ``reload()`` skips while a read is pending and the flag clears only in ``load()``'s
+    ``finally``, so a route that never answers would stop the polls forever. The read
+    carries a timeout signal threaded through the client; once it fires, the pending flag
+    clears and the next poll reads again.
+    """
+    script = HUNG.replace("__CLIENT__", json.dumps((ASSETS / "js" / "client.js").as_uri()))
+    script = script.replace("__FILTERS__", json.dumps((ASSETS / "js" / "filters.js").as_uri()))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    seen = json.loads(result.stdout)
+    assert seen["FILTER_READ_TIMEOUT_MS"] == 30000, "the bound is a named 30 s constant"
+    assert seen["reads"] == 2, "the timed-out read cleared the pending flag, so the next poll reads"
+    assert "PPMA could not show its filters" in seen["failed"], "the abandoned read says so"
+    assert "Holding back code events" in seen["after"], "the next poll's read is shown"
 
 
 def test_the_filters_under_the_tiles_keep_their_distance() -> None:
     """#1176: the filters section does not touch the last row of app tiles."""
-    css = (ASSETS / "styles.css").read_text()
-    assert '.slot[data-apps="filters"] { margin-top:' in css
+    css = (ASSETS / "styles.css").read_text(encoding="utf-8")
+    rule = css.split('.slot[data-apps="filters"] {', 1)[1].split("}", 1)[0]
+    assert re.search(r"margin-top:\s*28px", rule)
+
+
+def test_each_app_fold_carries_its_own_disclosure_chevron() -> None:
+    """#1188: ``display: flex`` removed the details' default triangle; the fold shows its own.
+
+    The closed fold carries ▸ and the open one ▾, and the default marker is suppressed
+    twice — ``list-style`` and the WebKit pseudo-element — so it never doubles.
+    """
+    css = (ASSETS / "styles.css").read_text(encoding="utf-8")
+    summary = css.split(".filter-app summary {", 1)[1].split("}", 1)[0]
+    assert "list-style: none" in summary
+    marker = css.split("::-webkit-details-marker", 1)[1].split("}", 1)[0]
+    assert "display: none" in marker
+    closed = css.split(".filter-app summary::after", 1)[1].split("}", 1)[0]
+    assert 'content: "▸"' in closed
+    opened = css.split(".filter-app[open] summary::after", 1)[1].split("}", 1)[0]
+    assert 'content: "▾"' in opened
 
 
 def test_a_long_filter_wraps_inside_the_panel() -> None:
