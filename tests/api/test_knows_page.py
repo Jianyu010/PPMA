@@ -331,3 +331,125 @@ def test_a_plan_without_updated_at_shows_no_date() -> None:
     # The meta line is the status tag alone: no date in any timezone (#836 review F4).
     assert observed["handMetas"] == ["Planned"]
     assert "Race on Saturday" in observed["atHand"]
+
+
+CORRECT_SCRIPT = """
+import assert from "node:assert/strict";
+const st = (id, text, origin, editable = true) => ({
+  id, text, origin, confidence: origin === "user" ? 1 : 0.7, editable,
+  updated_at: "2026-10-17T08:00:00Z",
+});
+let statements = [
+  st("u1", "Vegetarian.", "user"), st("l1", "Runs at 07:00.", "inferred"),
+  st("l2", "Prefers tea.", "app"), st("l3", "Holds issue 718.", "app", false),
+];
+const sent = [];
+globalThis.fetch = async (path, init = {}) => {
+  let body = null;
+  if (path === "/v0/spaces/me/memory/views") {
+    if (!__LIVE__) return new Response("{}", { status: 404 });
+    body = { views: [{ view: "about_me", version: 3 }] };
+  }
+  else if (path === "/v0/spaces/me/memory/views/about_me")
+    body = { view: "about_me", version: 3, statements };
+  else if (path === "/v0/spaces/me/dispatches") body = { dispatches: [] };
+  else if (path === "/v0/spaces/me/plans") body = { space: "me", items: [] };
+  else if (path === "/_local/feed") body = [];
+  else if (path === "/_local/corrections" && init.method === "POST") {
+    const posted = JSON.parse(init.body);
+    sent.push(posted);
+    return new Response(JSON.stringify({ id: "m" + sent.length, ...posted }), { status: 202 });
+  }
+  return new Response(JSON.stringify(body), { status: 200 });
+};
+const root = await boot();
+const items = () => root.flatten().filter((n) => n.tag === "li");
+const itemOf = (text) => items().find((li) => li.textContent.includes(text));
+const buttonIn = (node, label) =>
+  node.flatten().find((n) => n.tag === "button" && n.textContent === label);
+const labels = (node) =>
+  node.flatten().filter((n) => n.tag === "button").map((n) => n.textContent);
+cardOf(root, "What PPMA has worked out").events.click();
+__BODY__
+console.log(JSON.stringify(sent));
+"""
+
+
+def _correct_run(body: str, *, live: bool = True) -> list[dict[str, Any]]:
+    script = PREFIX + CORRECT_SCRIPT.replace("__LIVE__", json.dumps(live)).replace("__BODY__", body)
+    sent: list[dict[str, Any]] = json.loads(_run(script))
+    return sent
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_each_editable_statement_offers_edit_wrong_and_forget() -> None:
+    """#1032: the three corrections on every editable statement; held work offers none."""
+    sent = _correct_run(
+        """
+assert.deepEqual(labels(itemOf("Runs at 07:00.")), ["Edit", "That's wrong", "Forget this"]);
+assert.deepEqual(labels(itemOf("Holds issue 718.")), [], "held work is corrected in its app");
+"""
+    )
+    assert sent == []
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_thats_wrong_sends_a_correction_naming_the_statement() -> None:
+    sent = _correct_run(
+        """
+buttonIn(itemOf("Runs at 07:00."), "That's wrong").events.click();
+for (let i = 0; i < 4; i++) await settle();
+assert.ok(itemOf("Runs at 07:00.").textContent.includes("taking in your correction"));
+// PPMA took it in: the next read no longer holds the statement, and the panel follows it.
+statements = statements.filter((s) => s.id !== "l1");
+statements.push(st("u2", "Not true: Runs at 07:00.", "user"));
+await new Promise((r) => setTimeout(r, 1100));
+for (let i = 0; i < 6; i++) await settle();
+assert.equal(itemOf("Runs at 07:00.")?.textContent.includes("taking in"), undefined);
+"""
+    )
+    assert sent == [{"statement_id": "l1", "action": "wrong", "text": "Not true: Runs at 07:00."}]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_edit_saves_the_new_text_as_a_replacement() -> None:
+    sent = _correct_run(
+        """
+buttonIn(itemOf("Runs at 07:00."), "Edit").events.click();
+const field = root.flatten().find((n) => n.tag === "input");
+assert.equal(field.attrs.value, "Runs at 07:00.");
+field.events.input({ target: { value: "  Runs at 06:00.  " } });
+buttonIn(root, "Save").events.click();
+for (let i = 0; i < 4; i++) await settle();
+"""
+    )
+    assert sent == [{"statement_id": "l1", "action": "replace", "text": "Runs at 06:00."}]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_forget_asks_first_and_cancel_sends_nothing() -> None:
+    sent = _correct_run(
+        """
+buttonIn(itemOf("Prefers tea."), "Forget this").events.click();
+assert.ok(itemOf("Prefers tea.").textContent.includes("no longer hold this"));
+buttonIn(itemOf("Prefers tea."), "Cancel").events.click();
+assert.deepEqual(labels(itemOf("Prefers tea.")), ["Edit", "That's wrong", "Forget this"]);
+buttonIn(itemOf("Prefers tea."), "Forget this").events.click();
+buttonIn(itemOf("Prefers tea."), "Forget this").events.click();
+for (let i = 0; i < 4; i++) await settle();
+"""
+    )
+    assert sent == [{"statement_id": "l2", "action": "forget", "text": "Forget: Prefers tea."}]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_the_preview_offers_no_corrections() -> None:
+    """Without a live PPMA the panel shows samples: nothing to correct, nothing sent."""
+    sent = _correct_run(
+        """
+assert.ok(root.textContent.includes("sample content"), "the panel is in preview");
+assert.equal(root.flatten().filter((n) => n.textContent === "Edit").length, 0);
+""",
+        live=False,
+    )
+    assert sent == []

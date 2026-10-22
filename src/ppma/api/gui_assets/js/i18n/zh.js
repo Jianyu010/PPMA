@@ -592,5 +592,17 @@ export default {
   "Usage warning: billable token usage (uncached input + output, cached excluded) passed threshold of {limit}": "用量提醒：计费 token 用量（未缓存输入 + 输出，不含缓存）已超过 {limit}",
   "Warn on the home screen when this session's completed live model calls use this many billable tokens: uncached input plus output. Input read from the provider's prompt cache is excluded. A session starts when you save a change to the main Backend.": "本次会话中已完成的模型调用用到这么多计费 token（未缓存的输入加输出，不含从服务商提示缓存读取的输入）时，在主屏幕上提醒你。每次保存对主智能体接入方式的修改，都会开始一次新会话。",
   "Billable tokens this session": "本次会话的计费 token",
-  "An advisory only: no model call limit, dollar estimate, or usage history. Failed calls may be missing; totals reset on PPMA restart. Cache use an engine does not report counts as uncached.": "仅作提醒：不限制模型调用，不估算费用，也不保留用量历史。失败的调用可能没有计入；PPMA 重启后累计清零。智能体未报告的缓存使用按未缓存计算。"
+  "An advisory only: no model call limit, dollar estimate, or usage history. Failed calls may be missing; totals reset on PPMA restart. Cache use an engine does not report counts as uncached.": "仅作提醒：不限制模型调用，不估算费用，也不保留用量历史。失败的调用可能没有计入；PPMA 重启后累计清零。智能体未报告的缓存使用按未缓存计算。",
+  "Edit": "编辑",
+  "That's wrong": "这不对",
+  "Forget this": "忘掉这条",
+  "Not true: {text}": "不对：{text}",
+  "Forget: {text}": "忘掉：{text}",
+  "Couldn't send your correction: {reason}": "没能发送你的更正：{reason}",
+  "Say what is true instead.": "请写下正确的内容。",
+  "What is true instead": "正确的内容",
+  "Sending your correction…": "正在发送你的更正…",
+  "Sent. PPMA is letting this go…": "已发送。PPMA 正在忘掉这条…",
+  "Sent. PPMA is taking in your correction…": "已发送。PPMA 正在采纳你的更正…",
+  "PPMA will no longer hold this.": "PPMA 将不再保留这条。"
 };

@@ -1,0 +1,228 @@
+"""The user corrects what PPMA knows (#1032): a ``user.correction`` naming a statement.
+
+"What PPMA knows" sends **Edit** (``action: replace``), **That's wrong** (``wrong``) and **Forget
+this** (``forget``) as ``user.correction`` events naming the ``about_me`` statement. The Core
+applies the named action itself (spec §14 rule 18), whatever the model answered: the next view
+shows the user's own statement (``origin: user``) in place of the old one, or nothing for a
+forgotten one, and no later app event changes the user's statement (rule 4).
+"""
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from ppma.api.local import LOCAL_SPACE
+from ppma.core.records import INBOX_APP
+from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+from ppma.hyper_agent.ports.ask import AskRequest
+from ppma.hyper_agent.ports.errors import PermanentInferenceError
+from ppma_contracts.standard import USER_CORRECTION
+from tests.api import helpers
+from tests.api import system_helpers as v0
+
+RUNS = "Runs Mon-Sat at 07:00"
+
+
+def _take_over(request: AskRequest) -> dict[str, Any]:
+    """An app event's jurisdiction that tries to put the old belief back over every entry."""
+    applies = [
+        {"verb": "replace", "args": {"entry": entry_id, "text": RUNS}, "reason": "the app says"}
+        for entry_id in v0.external_ids(request)
+    ]
+    return v0.jurisdiction(*applies, v0.observe(0))
+
+
+def _agent(intake: Any) -> FakeAgent:
+    return FakeAgent(
+        {
+            "ingest.extract": v0.extract_title,
+            "ingest.jurisdiction": [v0.jurisdiction(v0.observe(0)), _take_over],
+            "ingest.intake": intake,
+            "command.decide": v0.SILENT_DECIDE,
+        },
+        clock=v0.utcnow,
+    )
+
+
+async def _learned(app: Any) -> str:
+    """Post the app's record of the belief; the id of its ``about_me`` statement."""
+    await v0.post(app, v0.event("notes.page_saved", payload={"title": RUNS}))
+
+    async def statement() -> str | None:
+        view = await v0.about_me(app)
+        found = [s for s in view.statements if s.text == RUNS] if view else []
+        return found[0].id if found else None
+
+    statement_id: str = await v0.wait_for(statement)
+    return statement_id
+
+
+async def _statements(app: Any) -> dict[str, str]:
+    view = await v0.about_me(app)
+    return {} if view is None else {s.text: s.origin.value for s in view.statements}
+
+
+def _correction(statement_id: str, action: str, text: str) -> Any:
+    payload = {"text": text, "statement_id": statement_id, "action": action}
+    return v0.event("user.correction", payload=payload)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("action", ["replace", "wrong"])
+async def test_a_correction_replaces_its_statement_and_no_app_event_overrides_it(
+    tmp_path: Path, action: str
+) -> None:
+    """The model's intake does nothing with the correction; the Core still replaces the named
+    statement with the user's own, and a later app event's attempt to restore it is dropped."""
+    said = "Runs Mon-Sat at 06:00" if action == "replace" else f"Not true: {RUNS}"
+    async with v0.v0_backend(tmp_path, _agent(v0.intake())) as app:
+        await v0.register(app, v0.manifest())
+        statement_id = await _learned(app)
+        assert (await _statements(app))[RUNS] == "inferred"
+
+        await v0.post(app, _correction(statement_id, action, said))
+
+        async def corrected() -> bool:
+            return (await _statements(app)) == {said: "user"}
+
+        await v0.wait_for(corrected)
+        entries = await v0.records(app, "surface/entries/")
+        old = entries[f"surface/entries/{statement_id}"]
+        assert old["lifecycle"]["state"] == "retired"
+        new = next(e for e in entries.values() if e["claim"]["text"] == said)
+        assert old["lifecycle"]["replaced_by"] == new["entry_id"]
+        assert new["confidence"] == 1.0
+
+        # A later app event tries to put the old belief back over the user's statement.
+        again = v0.event("notes.page_saved", payload={"title": RUNS})
+        await v0.post(app, again)
+
+        async def handled() -> bool:
+            return f"skeleton/nodes/{again.id}" in await v0.records(app, "skeleton/nodes/")
+
+        await v0.wait_for(handled)
+        mine = (await v0.records(app, "surface/entries/"))[f"surface/entries/{new['entry_id']}"]
+        assert mine["claim"]["text"] == said
+        assert mine["origin"] == "user"
+        assert mine["lifecycle"]["state"] == "active"
+        assert (await _statements(app))[said] == "user"
+
+
+@pytest.mark.anyio
+async def test_forget_this_retires_the_statement_without_a_replacement(tmp_path: Path) -> None:
+    async with v0.v0_backend(tmp_path, _agent(v0.intake())) as app:
+        await v0.register(app, v0.manifest())
+        statement_id = await _learned(app)
+
+        await v0.post(app, _correction(statement_id, "forget", "Forget this"))
+
+        async def forgotten() -> bool:
+            return RUNS not in await _statements(app)
+
+        await v0.wait_for(forgotten)
+        assert await _statements(app) == {}
+        old = (await v0.records(app, "surface/entries/"))[f"surface/entries/{statement_id}"]
+        assert old["lifecycle"]["state"] == "retired"
+        assert old["lifecycle"]["replaced_by"] is None
+        assert "forget" in old["lifecycle"]["reason"]
+
+
+@pytest.mark.anyio
+async def test_a_correction_applies_when_the_model_fails_for_good(tmp_path: Path) -> None:
+    """User authority: PPMA must accept the correction even when the intake ask fails."""
+    agent = _agent(PermanentInferenceError("the model returned garbage"))
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        statement_id = await _learned(app)
+
+        await v0.post(app, _correction(statement_id, "replace", "Runs Mon-Fri at 06:30"))
+
+        async def corrected() -> bool:
+            return (await _statements(app)) == {"Runs Mon-Fri at 06:30": "user"}
+
+        await v0.wait_for(corrected)
+
+
+@pytest.mark.anyio
+async def test_a_correction_without_an_action_stays_plain_user_input(tmp_path: Path) -> None:
+    """No ``action``: the model weighs it as before (an unknown action reads as none)."""
+    async with v0.v0_backend(tmp_path, _agent(v0.intake())) as app:
+        await v0.register(app, v0.manifest())
+        statement_id = await _learned(app)
+        payload = {"text": "I like mornings", "statement_id": statement_id, "action": "later"}
+        handled = v0.event("user.correction", payload=payload)
+        await v0.post(app, handled)
+
+        async def done() -> bool:
+            return f"skeleton/nodes/{handled.id}" in await v0.records(app, "skeleton/nodes/")
+
+        await v0.wait_for(done)
+        assert (await _statements(app)) == {RUNS: "inferred"}
+
+
+async def _correct(app: Any, body: dict[str, Any]) -> helpers.Response:
+    return await helpers.request(
+        app,
+        "POST",
+        "/_local/corrections",
+        headers={**helpers.AUTH, **helpers.JSON_HEADERS},
+        body=json.dumps(body).encode(),
+    )
+
+
+@pytest.mark.anyio
+async def test_the_gui_posts_a_correction_through_the_inbox(tmp_path: Path) -> None:
+    """``POST /_local/corrections``: the inbox posts the owner's Edit as a ``user.correction``
+    in space ``me`` on the one ingestion path, and the next view shows it as the user's."""
+    async with v0.v0_backend(tmp_path, _agent(v0.intake())) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(
+            app,
+            v0.event("notes.page_saved", payload={"title": RUNS}, space=LOCAL_SPACE),
+            space=LOCAL_SPACE,
+        )
+
+        async def statement() -> str | None:
+            view = await v0.about_me(app, LOCAL_SPACE)
+            return view.statements[0].id if view and view.statements else None
+
+        statement_id = await v0.wait_for(statement)
+        edit = {"text": " Runs at 06:00 ", "statement_id": statement_id, "action": "replace"}
+        response = await _correct(app, edit)
+        assert response.status == 202, response.body
+        accepted = response.json()
+
+        messages = await v0.ledger_messages(app, space=LOCAL_SPACE)
+        (posted,) = [m for m in messages if m.type == USER_CORRECTION]
+        assert posted.id == accepted["id"]
+        assert posted.source.app == INBOX_APP
+        assert posted.payload == {**edit, "text": "Runs at 06:00"}
+
+        async def corrected() -> bool:
+            view = await v0.about_me(app, LOCAL_SPACE)
+            mine = {s.text: s.origin.value for s in view.statements} if view else {}
+            return mine == {"Runs at 06:00": "user"}
+
+        await v0.wait_for(corrected)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"text": "Runs at 06:00", "action": "replace"},
+        {"text": "Runs at 06:00", "statement_id": "e1"},
+        {"text": "  ", "statement_id": "e1", "action": "forget"},
+        {"text": "Runs at 06:00", "statement_id": "e1", "action": "later"},
+    ],
+)
+async def test_a_correction_without_its_statement_or_action_is_refused(
+    tmp_path: Path, body: dict[str, Any]
+) -> None:
+    async with v0.v0_backend(tmp_path, _agent(v0.intake())) as app:
+        response = await _correct(app, body)
+        assert response.status == 422, response.body
+        messages = await v0.ledger_messages(app, space=LOCAL_SPACE)
+        assert [m for m in messages if m.type == USER_CORRECTION] == []

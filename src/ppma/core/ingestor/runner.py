@@ -30,6 +30,7 @@ from ppma.core.ingestor.applying import (
     mark_unplaced,
     user_request_fallback,
 )
+from ppma.core.ingestor.corrections import apply_correction
 from ppma.core.ingestor.holding import apply_holding
 from ppma.core.ingestor.liveness import apply_stream_liveness
 from ppma.core.ingestor.proposal import Replay, SurfaceProposal, build
@@ -218,6 +219,13 @@ class Runner:
             # Rule 14 (#691): the user's newer word replaces what it contradicts, once.
             lines.extend(supersede_contradicted(surfaces.entries, surfaces.before, actor))
             lines.extend(merge_restatements(surfaces.entries, surfaces.before, actor))
+        actors = {item.actor.event_id: item.actor for item in replay.pending}
+        for message in replay.events:
+            # Rule 18 (#1032): a correction naming its statement does what it says, model or not.
+            actor = actors.get(message.id) or actor_for(message, at=now)
+            lines.extend(
+                apply_correction(surfaces.entries, surfaces.before, message, actor, ids=self.ids)
+            )
         if replay.fallback is not None:
             message, actor = replay.fallback
             entry = user_request_fallback(surfaces.entries, message, actor, ids=self.ids, now=now)

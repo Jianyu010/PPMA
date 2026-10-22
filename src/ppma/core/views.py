@@ -1,10 +1,10 @@
 """Read-only renderers behind the API's snapshot reads (docs/contract.md §8; spec §16).
 
-``about_me`` is the external surface: the space's active entries at or above the surface
-threshold (statement id = entry id, text = the claim text, ``user``/``app`` origins as stated,
-everything else ``inferred``, nothing editable: v0 has no pins); its version is the space
-version. ``explain`` reads the skeleton for the readable summary and steps. Dispatches and
-manifests read their state records.
+``about_me`` is the external surface: the space's active entries at or above the surface threshold
+(statement id = entry id, text = the claim text, ``user``/``app`` origins as stated, everything
+else ``inferred``; ``editable`` unless it is work its app holds, since the owner may correct any
+other statement, #1032); its version is the space version. ``explain`` reads the skeleton for the
+readable summary and steps. Dispatches and manifests read their state records.
 """
 
 from collections.abc import Iterable, Mapping, Sequence
@@ -113,7 +113,7 @@ class Views:
                 text=entry.claim.text,
                 confidence=entry.confidence,
                 origin=_ORIGINS.get(entry.origin, StatementOrigin.INFERRED),
-                editable=False,
+                editable=entry.hold is None,
                 updated_at=entry.times.last_changed,
             )
             for entry in sorted(entries, key=lambda entry: entry.times.last_changed)

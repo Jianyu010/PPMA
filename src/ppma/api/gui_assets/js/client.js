@@ -677,7 +677,8 @@ async function readEvents(path, onData, signal) {
 //
 // The owner's read of the space: the about_me memory view (statements with their origin), the
 // dispatches and the plans (work at hand, work done). All are owner-only routes of the north
-// contract.
+// contract. The one write is a correction of a statement (#1032): the inbox posts it as a
+// user.correction, and the Core decides what it does to memory.
 
 const MEMORY_SPACE = "me";
 
@@ -692,6 +693,12 @@ export const memory = {
       preview.memory.aboutMe,
     );
   },
+  /**
+   * Correct one statement: action "replace" (text is what is true instead), "wrong" or "forget".
+   * Only on a live PPMA: a preview has nothing to correct, and sends nothing.
+   */
+  correct: (statementId, action, text) =>
+    call("POST", "/_local/corrections", { statement_id: statementId, action, text }),
   dispatches: () =>
     // Its own area: a backend without the dispatch route must not turn about_me into preview.
     live("work", () => call("GET", `/v0/spaces/${MEMORY_SPACE}/dispatches`), preview.memory.dispatches, PROBE).then(

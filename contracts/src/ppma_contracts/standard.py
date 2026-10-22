@@ -11,9 +11,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import Field, ValidationError, model_validator
+from pydantic import BeforeValidator, Field, ValidationError, model_validator
 
 from ppma_contracts.base import (
     RESERVED_NAMESPACES,
@@ -136,12 +136,36 @@ class CommandOutcomePayload(ContractModel):
         return self
 
 
+class CorrectionAction(StrEnum):
+    """What a correction naming a statement does to it (docs/contract.md §4, PPMA#1032).
+
+    ``replace``: ``text`` is what is true instead. ``wrong``: the statement is false and ``text``
+    says so. ``forget``: PPMA lets the statement go, with nothing in its place. An unknown value
+    reads as no action (ADR-0024): the correction is then plain user input.
+    """
+
+    REPLACE = "replace"
+    WRONG = "wrong"
+    FORGET = "forget"
+
+
+def _known_action(value: object) -> object:
+    """An unknown ``action`` reads as none (tolerant reader, ADR-0024)."""
+    if isinstance(value, str) and value not in CorrectionAction._value2member_map_:
+        return None
+    return value
+
+
 class UserCorrectionPayload(ContractModel):
     """A user's authoritative assertion about themselves or a project."""
 
     text: NonEmptyStr
     statement_id: str | None = Field(default=None, description="Statement being corrected.")
     structured: dict[str, Any] | None = Field(default=None, description="Structured form.")
+    action: Annotated[CorrectionAction | None, BeforeValidator(_known_action)] = Field(
+        default=None,
+        description="With ``statement_id``: replace, wrong or forget that statement.",
+    )
 
 
 class UserRequestPayload(ContractModel):

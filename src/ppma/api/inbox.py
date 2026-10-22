@@ -11,14 +11,16 @@ doorbell behind ``POST /v0/spaces/{space}/messages``, as ``inbox``). It **never 
   asked``), a dismissal ``dismissed``; one still open at its ``expires_at`` is ``expired``;
 - anything else (``resources.read``, another app's tool) is ``rejected``: the inbox has nothing.
 
-The owner's request box (#653) is the inbox's one event of its own: ``request`` posts the text as
-a ``user.request`` on the same path, so the Commander wakes with ``came_in: inbox`` and its
-replies land in the feed. The inbox keeps the newest ``REQUESTS_KEPT`` requests it posted, so the
-feed shows each at once, with no model call (``requests``, #695); after a start it reads them
-and their answers back from the ledger (``_restore``). Each request is also asked as a converse
-turn on the interactive lane, which takes no ingest lock and makes one model call over what PPMA
-holds, so a question is answered while the request is still being taken in (ADR-0040, #662);
-the answer is kept with the request and its converse decision explains it. Converse stays
+The owner's request box (#653) and the corrections in "What PPMA knows" (#1032) are the inbox's
+events of its own: ``correct`` posts a ``user.correction`` naming its statement, and ``request``
+posts the text as a ``user.request`` on the same path, so the Commander wakes with
+``came_in: inbox`` and its replies land in the feed. The inbox keeps the newest ``REQUESTS_KEPT``
+requests it posted, so the feed shows each at once, with no model call (``requests``, #695);
+after a start it reads them and their answers back from the ledger (``_restore``). Each request
+is also asked as a
+converse turn on the interactive lane, which takes no ingest lock and makes one model call over
+what PPMA holds, so a question is answered while the request is still being taken in (ADR-0040,
+#662); the answer is kept with the request and its converse decision explains it. Converse stays
 answer-only: it changes nothing and acts on nothing.
 
 What the feed shows is read back from the Core's records (``Views.feed_items``). A question the
@@ -58,11 +60,13 @@ from ppma_contracts.standard import (
     UI_ASK,
     UI_DELIVER_BRIEF,
     UI_NOTIFY,
+    USER_CORRECTION,
     USER_REQUEST,
     CommandOutcomePayload,
     OutcomePath,
     OutcomeStatus,
     UiAskResult,
+    UserCorrectionPayload,
     UserRequestPayload,
 )
 
@@ -194,6 +198,21 @@ class Inbox:
         for old in list(self._requests)[:-REQUESTS_KEPT]:
             del self._requests[old]
         self._spawn(self._answer(kept, request.text))
+        return message
+
+    async def correct(self, correction: UserCorrectionPayload) -> Message:
+        """Post the owner's correction of a statement as a ``user.correction`` from ``inbox``
+        (#1032); the recorded message. The Core decides what it does to memory (rule 18)."""
+        message = Message(
+            id=new_ulid(),
+            kind=Kind.EVENT,
+            type=USER_CORRECTION,
+            space=self._space,
+            source=Source(app=INBOX_APP, app_version=PPMA_VERSION),
+            occurred_at=datetime.now(UTC),
+            payload=correction.model_dump(mode="json", exclude_none=True),
+        )
+        await self._ingest(message)
         return message
 
     async def requests(self) -> list[dict[str, Any]]:

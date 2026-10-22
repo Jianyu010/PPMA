@@ -300,8 +300,8 @@ def test_about_me_is_the_external_surface() -> None:
     assert view is not None
     assert view.version == asyncio.run(state.version(_SPACE))
     assert {s.id: (s.text, s.origin, s.editable) for s in view.statements} == {
-        "e1": ("Weight 78.4 kg", StatementOrigin.APP, False),
-        "e2": ("Prefers morning runs", StatementOrigin.USER, False),
+        "e1": ("Weight 78.4 kg", StatementOrigin.APP, True),
+        "e2": ("Prefers morning runs", StatementOrigin.USER, True),
     }
     assert "secret replica" not in view.model_dump_json()
     assert asyncio.run(views.memory_view(_SPACE, "project:x")) is None
