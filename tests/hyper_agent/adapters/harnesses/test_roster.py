@@ -751,3 +751,20 @@ async def test_a_follow_up_stays_on_the_worker_model(tmp_path: Path) -> None:
     assert claude_calls == [(tmp_path, "opus")]
     assert result.engine == preferred, "the same engine: the Core sees no engine change"
     assert (result.model, result.trust_generation) == ("opus", LOCAL.generation)
+
+
+@pytest.mark.anyio
+async def test_an_engine_stored_with_a_trust_suffix_still_names_the_same_engine(
+    tmp_path: Path,
+) -> None:
+    """An older Worker stored `` trust=<n>`` inside the string; the roster reads past it."""
+    claude_calls: list[tuple[Path, str | None]] = []
+    harness, _fallback = _harness(FixedSource([_cli("claude-code")]), claude_calls=claude_calls)
+    envelope = replace(
+        _envelope(difficulty="medium", workspace=tmp_path),
+        preferred_engine="claude-code:sonnet trust=1763445118",
+        preferred_trust_generation=LOCAL.generation,
+    )
+    result = await harness.run(envelope)
+    assert claude_calls == [(tmp_path, "sonnet")]
+    assert (result.engine, result.model) == ("claude-code:sonnet", "sonnet")
