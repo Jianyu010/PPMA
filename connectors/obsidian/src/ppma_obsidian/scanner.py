@@ -201,6 +201,8 @@ class IgnoreRule:
 
     base: str
     pattern: str
+    # Every path is tested directly, so a trailing slash needs no separate branch; the flag
+    # is kept because it is part of how one ignore line is read.
     directory_only: bool
     # Git anchors a pattern with a leading or embedded slash to its own directory; a
     # slash-free pattern matches a name at any depth (#1000 review F28).
@@ -221,24 +223,47 @@ def _parse_ignore_pattern(raw: str) -> tuple[str, bool, bool] | None:
 
 
 @lru_cache(maxsize=256)
-def _match_candidates(pattern: str) -> tuple[str, ...]:
-    """Every spelling of a pattern whose `**/` segments match zero or more directories.
+def _pattern_tokens(pattern: str) -> tuple[str, ...]:
+    """Split an anchored pattern into the path segments it matches one at a time."""
+    return tuple(pattern.split("/"))
 
-    Git reads `**/` as zero or more directories, but fnmatch keeps the following slash
-    literal, so `docs/**/generated` would never match `docs/generated` (#1000 review F29).
+
+def _close_double_stars(reachable: list[bool], tokens: tuple[str, ...]) -> None:
+    """Let each `**` advance over zero path segments, marking the segments it can reach."""
+    for index, token in enumerate(tokens):
+        if reachable[index] and token == "**":
+            reachable[index + 1] = True
+
+
+def _matches_anchored(local: str, pattern: str) -> bool:
+    """Whether an anchored pattern matches `local` or one of its ancestor directories.
+
+    Git reads `**` as zero or more directories, but fnmatch keeps each slash literal, so
+    `docs/**/generated` would never match `docs/generated`. Expanding every
+    zero-directory spelling missed patterns that combine two or more `**/` segments
+    (#1000 reviews F29/F31), so this walks the pattern segment by segment and lets a
+    `**` segment consume as many of them as it needs.
     """
-    candidates = {pattern}
-    pending = [pattern]
-    while pending and len(candidates) < 32:
-        current = pending.pop()
-        index = current.find("**/")
-        if index < 0:
-            continue
-        shorter = current[:index] + current[index + 3 :]
-        if shorter not in candidates:
-            candidates.add(shorter)
-            pending.append(shorter)
-    return tuple(candidates)
+    tokens = _pattern_tokens(pattern)
+    reachable = [False] * (len(tokens) + 1)
+    reachable[0] = True
+    _close_double_stars(reachable, tokens)
+    for part in local.split("/"):
+        following = [False] * (len(tokens) + 1)
+        for index, token in enumerate(tokens):
+            if not reachable[index]:
+                continue
+            if token == "**":
+                following[index] = True
+            elif fnmatch.fnmatchcase(part, token):
+                following[index + 1] = True
+        _close_double_stars(following, tokens)
+        reachable = following
+        # A fully consumed pattern also excludes everything below the directory it named,
+        # which covers both file rules and directory rules.
+        if reachable[len(tokens)]:
+            return True
+    return reachable[len(tokens)]
 
 
 def _rules_from(patterns: tuple[str, ...]) -> tuple[IgnoreRule, ...]:
@@ -678,13 +703,10 @@ class Scanner:
             if rule.anchored:
                 # Anchored patterns are relative to the rule's own directory and may still
                 # glob-match a whole path, such as `**/drafts/` or `docs/*/generated/`
-                # (#1000 review F27). Each `**/` also matches zero directories (F29).
-                for candidate in _match_candidates(pattern):
-                    if fnmatch.fnmatchcase(local, candidate):
-                        return True
-                    prefix = candidate if rule.directory_only else candidate.rstrip("*")
-                    if local.startswith(prefix + "/"):
-                        return True
+                # (#1000 review F27). Each `**` segment also matches zero directories
+                # (#1000 reviews F29/F31).
+                if _matches_anchored(local, pattern):
+                    return True
                 continue
             # An unanchored pattern names a path segment at any depth, as in Git, so
             # `drafts/` also excludes `notes/drafts/note.md` (#1000 review F26).

@@ -302,9 +302,12 @@ try {
     }
     $requestedConnectors = @($env:PPMA_CONNECTORS -split '[,;\s]+' | Where-Object { $_ })
     try {
+        # The connector script throws exactly when a connector named in PPMA_CONNECTORS
+        # failed, so its own error is the only signal to act on. A native command it
+        # swallowed leaves $LASTEXITCODE non-zero, and checking that here would abort an
+        # install over a connector nobody asked for (#1000 review F30).
         & (Join-Path $sourceDir 'scripts\install-connectors.ps1') `
             -SourceDir $sourceDir -WheelDir $wheelDir -UvExecutable $uv -ToolBin $toolBin
-        if ($LASTEXITCODE -ne 0) { throw 'The standalone connector installer failed.' }
     } catch {
         if ('code' -in $requestedConnectors -or 'obsidian' -in $requestedConnectors) { throw }
         Write-Warning "Standalone connector setup did not finish: $_"

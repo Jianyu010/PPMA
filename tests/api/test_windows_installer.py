@@ -46,6 +46,10 @@ def test_windows_connector_installer_only_fails_for_a_requested_connector() -> N
     assert "$unmet = @($failed | Where-Object { $_ -in $requested })" in script
     assert "The requested connector(s) could not be installed" in script
     assert script.count("Write-Warning") >= 2
+    # The caller must rely on that throw, not on a $LASTEXITCODE that a swallowed native
+    # failure leaves behind (#1000 review F30).
+    stale = "$LASTEXITCODE -ne 0) { throw 'The standalone connector installer failed."
+    assert stale not in INSTALLER.read_text(encoding="utf-8")
 
 
 def test_windows_uninstall_keeps_owner_settings_and_data() -> None:

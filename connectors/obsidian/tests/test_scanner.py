@@ -471,6 +471,27 @@ def test_an_interior_double_star_matches_zero_directories(tmp_path: Path) -> Non
     assert [change.payload["path"] for change in excluded] == ["docs/kept.md"]
 
 
+def test_every_double_star_segment_matches_zero_directories(tmp_path: Path) -> None:
+    """A pattern with two `**` segments expands every combination, not just the ones
+    reached by dropping the first (#1000 review F31)."""
+    root = tmp_path / "vault"
+    hidden = ("a/x/b/c", "a/b/c", "a/x/b/y/c", "build/tmp", "build/deep/tmp")
+    for directory in hidden:
+        (root / directory).mkdir(parents=True, exist_ok=True)
+        (root / directory / "hidden.md").write_text("# Hidden\n", encoding="utf-8")
+    (root / "build" / "kept.md").write_text("# Kept\n", encoding="utf-8")
+    (root / ".gitignore").write_text("a/**/b/**/c/\n**/build/**/tmp/\n", encoding="utf-8")
+
+    _, changes = _stable(Scanner(root), VaultState())
+    assert [change.payload["path"] for change in changes] == ["build/kept.md"]
+
+    (root / ".gitignore").unlink()
+    _, excluded = _stable(
+        Scanner(root, excludes=("a/**/b/**/c/", "**/build/**/tmp/")), VaultState()
+    )
+    assert [change.payload["path"] for change in excluded] == ["build/kept.md"]
+
+
 def test_a_leading_slash_anchors_a_directory_pattern_to_its_own_directory(
     tmp_path: Path,
 ) -> None:
