@@ -31,6 +31,8 @@ _FRONTMATTER = re.compile(r"\A---\r?\n(.*?)\r?\n---\r?\n?", re.DOTALL)
 _PRIVATE_FRONTMATTER = re.compile(
     r"(?im)^\s*(?:private|ppma_private|exclude_from_ppma)\s*:\s*(?:true|yes|1)\s*$"
 )
+_TAG_FIELD = re.compile(r"(?i)^\s*tags?\s*:\s*(.*)$")
+_PRIVATE_WORD = re.compile(r"(?i)(?<![\w-])#?private(?![\w-])")
 _WIKI_LINK = re.compile(r"(?<!!)\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]")
 _MD_LINK = re.compile(r"(?<!!)\[([^\]]+)\]\(([^)\s]+)(?:\s+[^)]*)?\)")
 _TAG = re.compile(r"(?<![\w])#([A-Za-z0-9_/-]{1,64})")
@@ -475,7 +477,7 @@ class Scanner:
         text = raw.decode("utf-8-sig", errors="replace")
         frontmatter = _FRONTMATTER.match(text)
         metadata = frontmatter.group(1) if frontmatter else ""
-        if _PRIVATE_FRONTMATTER.search(metadata) or "private" in {
+        if _PRIVATE_FRONTMATTER.search(metadata) or _frontmatter_is_private(metadata) or "private" in {
             tag.casefold() for tag in _TAG.findall(text)
         }:
             return None, "private", True
@@ -485,9 +487,13 @@ class Scanner:
             (match.group(1).strip() for line in body.splitlines() if (match := _H1.match(line))),
             meta.path.stem,
         )
-        tags = tuple(dict.fromkeys(tag for tag in _TAG.findall(body) if tag.casefold() != "private"))[
-            :MAX_TAGS
-        ]
+        tags = tuple(
+            dict.fromkeys(
+                tag
+                for tag in (*_frontmatter_tags(metadata), *_TAG.findall(body))
+                if tag.casefold() != "private"
+            )
+        )[:MAX_TAGS]
         links: list[str] = []
         relations: list[dict[str, Any]] = []
         for line_number, line in enumerate(body.splitlines(), start=1):
@@ -558,6 +564,51 @@ class Scanner:
         if note.excerpt is not None:
             payload["excerpt"] = note.excerpt
         return payload
+
+
+def _frontmatter_is_private(metadata: str) -> bool:
+    """Fail closed for simple YAML tags: [private] and multiline tag lists."""
+    if _PRIVATE_WORD.search(next(
+        (match.group(1) for line in metadata.splitlines() if (match := _TAG_FIELD.match(line))),
+        "",
+    )):
+        return True
+    in_tags = False
+    for line in metadata.splitlines():
+        match = _TAG_FIELD.match(line)
+        if match:
+            value = match.group(1)
+            in_tags = not bool(value.strip())
+            if _PRIVATE_WORD.search(value):
+                return True
+            continue
+        if in_tags and line[:1].isspace():
+            value = line.strip().lstrip("-").strip().strip("'\"")
+            if _PRIVATE_WORD.fullmatch(value):
+                return True
+        elif line.strip():
+            in_tags = False
+    return False
+
+
+def _frontmatter_tags(metadata: str) -> tuple[str, ...]:
+    """Extract only explicit YAML tag fields; arbitrary metadata words are not tags."""
+    tags: list[str] = []
+    in_tags = False
+    for line in metadata.splitlines():
+        match = _TAG_FIELD.match(line)
+        if match:
+            value = match.group(1)
+            in_tags = not bool(value.strip())
+            tags.extend(re.findall(r"(?<![\w-])#?([A-Za-z0-9_/-]{1,64})(?![\w-])", value))
+            continue
+        if in_tags and line[:1].isspace():
+            value = line.strip().lstrip("-").strip().strip("'\"")
+            if value:
+                tags.extend(re.findall(r"(?<![\w-])#?([A-Za-z0-9_/-]{1,64})(?![\w-])", value))
+        elif line.strip():
+            in_tags = False
+    return tuple(tags)
 
 
 def _signature(info: os.stat_result) -> Signature:
