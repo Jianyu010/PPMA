@@ -1,0 +1,254 @@
+"""A refused ask retried once with less context (#447, ADR-0033 decision 9).
+
+An engine is never sent a label it is not cleared for. When what it may not see is surface
+entries, the stage asks again from a rendering of the permitted entries alone — never with a
+lower stamp on the same content — and the decision's basis names what it left out. Everything
+the ask carries besides the surface (the event, its attachments, a question, open work's
+answers) keeps the refusal: those are not the Core's to drop.
+"""
+
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+import pytest
+
+from ppma.core.decisions import Delta
+from ppma.core.flow.state import label_delta
+from ppma.core.ingestor import Ingestor, SurfaceProposal
+from ppma.core.plugins.registry import PluginRegistry
+from ppma.core.records import SYSTEM_SPACE, manifest_key
+from ppma.core.surface.entry import Entry, EventSource, Link, LinkKind
+from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
+from ppma.hyper_agent.ports import EngineTrust, TrustLevel
+from ppma.storage.adapters.memory import InMemoryStateStore
+from ppma_contracts.envelope import Message, ResourceRef
+from ppma_contracts.manifest import AppManifest, EventTypeDecl
+from tests.core.ingestor.helpers import (
+    DECISION,
+    SPACE,
+    at,
+    clock,
+    entry,
+    extract,
+    gate,
+    ids,
+    intake,
+    jurisdiction,
+    message,
+    observe,
+    record,
+    seed,
+    tasks,
+    user_request,
+    write,
+)
+
+MEAL = EventSource(app="diet", type="diet.meal_logged")
+VISIT = EventSource(app="clinic", type="clinic.visit")
+
+
+def _manifest(app: str, kind: str, sensitivity: str) -> AppManifest:
+    declared = EventTypeDecl(
+        type=kind, description="An event.", payload_schema={}, sensitivity=sensitivity
+    )
+    return AppManifest(app=app, version="1", display_name=app.title(), emits=(declared,))
+
+
+def _build(
+    script: Mapping[str, Any],
+) -> tuple[Ingestor, FakeAgent, InMemoryStateStore]:
+    """An Ingestor behind a general-only engine: only ``general`` asks are sent."""
+    store = InMemoryStateStore(clock=clock)
+    agent = FakeAgent(script, clock=clock)
+    ingestor = Ingestor(
+        store,
+        ClearedAgent(agent, EngineTrust.of(TrustLevel.CLOUD)),
+        PluginRegistry(store),
+        clock=clock,
+        ids=ids(),
+    )
+    return ingestor, agent, store
+
+
+async def _seed(state: InMemoryStateStore, *entries: Entry, work: Sequence[Delta] = ()) -> None:
+    await write(
+        state,
+        SYSTEM_SPACE,
+        [
+            Delta(
+                manifest_key("diet"), _manifest("diet", "diet.meal_logged", "general").model_dump()
+            ),
+            Delta(
+                manifest_key("clinic"), _manifest("clinic", "clinic.visit", "health").model_dump()
+            ),
+        ],
+    )
+    await seed(state, *entries)
+    # The owner's label for the user's own words: general, else they count as sensitive.
+    await write(state, SPACE, [label_delta("user.request", "general", at=at()), *work])
+
+
+async def _ingest(
+    script: Mapping[str, Any],
+    *entries: Entry,
+    message_: Message | None = None,
+    skip_gate: bool = False,
+    work: Sequence[Delta] = (),
+) -> tuple[SurfaceProposal, FakeAgent]:
+    ingestor, agent, state = _build(script)
+    await _seed(state, *entries, work=work)
+    proposal = await ingestor.ingest(
+        SPACE, message_ or message(), skip_gate=skip_gate, decision_id=DECISION
+    )
+    return proposal, agent
+
+
+def _sent(agent: FakeAgent) -> str:
+    """Everything the engine physically received: block content and question."""
+    return "\n".join(
+        "\n".join([request.question, *(block.content for block in request.context)])
+        for request in agent.requests
+    )
+
+
+def _meal_entry() -> Entry:
+    return entry("e-meal", text="Lunch of 1200 kcal").model_copy(update={"shaped_by": (MEAL,)})
+
+
+def _health_entry() -> Entry:
+    return entry("e-health", text="HbA1c 7.1 percent").model_copy(update={"shaped_by": (VISIT,)})
+
+
+def _withheld(proposal: SurfaceProposal) -> list[str]:
+    return [ref.ref for ref in proposal.basis if ref.kind == "withheld"]
+
+
+def _script() -> dict[str, Any]:
+    return {
+        "ingest.gate": gate("digest", ["fact"]),
+        "ingest.extract": extract(record("fact", "Lunch of 1200 kcal")),
+        "ingest.jurisdiction": jurisdiction(observe(0)),
+    }
+
+
+@pytest.mark.anyio
+async def test_a_mixed_surface_is_asked_without_its_health_entries() -> None:
+    proposal, agent = await _ingest(_script(), _meal_entry(), _health_entry())
+    assert proposal.skipped is None
+    assert tasks(agent) == ["ingest.gate", "ingest.extract", "ingest.jurisdiction"]
+    sent = _sent(agent)
+    assert "e-health" not in sent
+    assert "HbA1c" not in sent
+    assert "e-meal" in sent, "the permitted entry is still shown"
+    refs = _withheld(proposal)
+    assert refs, "the basis names what the ask left out"
+    assert all("e-health" in ref and "health" in ref for ref in refs)
+    assert [ref.note for ref in proposal.basis if ref.kind == "withheld"] == [
+        "decided with less context"
+    ] * len(refs)
+
+
+@pytest.mark.anyio
+async def test_jurisdiction_alone_is_retried_without_the_health_entry() -> None:
+    proposal, agent = await _ingest(_script(), _meal_entry(), _health_entry(), skip_gate=True)
+    assert proposal.skipped is None
+    assert tasks(agent) == ["ingest.extract", "ingest.jurisdiction"]
+    assert "e-health" not in _sent(agent)
+    assert any("e-health" in ref for ref in _withheld(proposal))
+
+
+@pytest.mark.anyio
+async def test_the_users_own_event_is_answered_from_the_permitted_entries() -> None:
+    script = {"ingest.intake": intake(record("fact", "Lunch of 1200 kcal"))}
+    proposal, agent = await _ingest(
+        script,
+        _meal_entry(),
+        _health_entry(),
+        message_=user_request("What did I eat?"),
+        skip_gate=True,
+    )
+    assert proposal.skipped is None
+    assert tasks(agent) == ["ingest.intake"]
+    assert "e-health" not in _sent(agent)
+    assert any("e-health" in ref for ref in _withheld(proposal))
+
+
+@pytest.mark.anyio
+async def test_a_linked_sensitive_entry_is_left_out_with_the_entry_naming_it() -> None:
+    linked = _meal_entry().model_copy(update={"links": (Link(kind=LinkKind.ABOUT, to="e-health"),)})
+    water = entry("e-water", text="Drank 2 litres").model_copy(update={"shaped_by": (MEAL,)})
+    proposal, agent = await _ingest(_script(), linked, _health_entry(), water)
+    assert proposal.skipped is None
+    sent = _sent(agent)
+    assert "e-health" not in sent
+    assert "e-meal" not in sent, "an entry that links a sensitive one carries it too"
+    assert "e-water" in sent
+    refs = _withheld(proposal)
+    assert any("e-meal" in ref for ref in refs)
+    assert any("e-health" in ref for ref in refs)
+
+
+@pytest.mark.anyio
+async def test_an_entry_with_no_provenance_is_left_out() -> None:
+    untraced = entry("e-old", text="Something from before provenance")
+    proposal, agent = await _ingest(_script(), _meal_entry(), untraced)
+    assert proposal.skipped is None
+    sent = _sent(agent)
+    assert "e-old" not in sent
+    assert "Something from before provenance" not in sent
+    assert any("e-old" in ref for ref in _withheld(proposal))
+
+
+@pytest.mark.anyio
+async def test_an_uncleared_event_is_a_zero_egress_refusal() -> None:
+    clinical = message(kind="clinic.visit", app="clinic", payload={"hba1c": 7.1})
+    proposal, agent = await _ingest(_script(), _meal_entry(), _health_entry(), message_=clinical)
+    assert proposal.skipped is not None
+    assert proposal.refusal is not None
+    assert proposal.refusal.missing == ("health",)
+    assert agent.requests == [], "the event alone keeps the ask impossible to send"
+    assert _withheld(proposal) == []
+
+
+@pytest.mark.anyio
+async def test_an_untraceable_event_is_a_zero_egress_refusal() -> None:
+    unknown = message(kind="mystery.happened", app="mystery")
+    proposal, agent = await _ingest(_script(), _meal_entry(), _health_entry(), message_=unknown)
+    assert proposal.skipped is not None
+    assert agent.requests == []
+
+
+@pytest.mark.anyio
+async def test_an_attachment_keeps_the_refusal() -> None:
+    with_file = message(
+        resources=(ResourceRef(uri="file:///labs.pdf", mime_type="application/pdf"),)
+    )
+    proposal, agent = await _ingest(_script(), _meal_entry(), _health_entry(), message_=with_file)
+    assert proposal.skipped is not None
+    assert agent.requests == [], "an attachment is never proven piece by piece"
+
+
+def _answered(target: str) -> Delta:
+    value: dict[str, Any] = {
+        "kind": "command",
+        "id": "c1",
+        "about": ["e-meal"],
+        "target": target,
+        "type": f"{target}.read",
+        "title": "a query",
+        "issued_at": at(-2).isoformat(),
+        "status": "answered",
+        "answer": {"status": "executed", "result": {"bp": 150}},
+        "answered_at": at(-1).isoformat(),
+    }
+    return Delta("surface/work/c1", value)
+
+
+@pytest.mark.anyio
+async def test_a_sensitive_open_work_answer_keeps_the_refusal() -> None:
+    proposal, agent = await _ingest(
+        _script(), _meal_entry(), _health_entry(), work=(_answered("clinic"),)
+    )
+    assert proposal.skipped is not None
+    assert agent.requests == [], "open work stays in a reduced surface, so its answer decides"

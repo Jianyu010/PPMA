@@ -39,7 +39,7 @@ Format: copy `template.md`, next number, kebab-case title.
 | [0030](0030-auth-v0-owner-and-app-tokens.md) | Auth v0: one owner per install, app tokens bound to `source_app` | Accepted |
 | [0031](0031-one-real-default-path-and-fake.md) | One real default path and `fake`; the demo profile is removed | Accepted (points 4, 5 Proposed) |
 | [0032](0032-responses-ppma-cannot-place.md) | Responses PPMA cannot place, and premises on commands | Accepted |
-| [0033](0033-flow-policy-labels-clearances-engine-trust.md) | Flow policy: sensitivity labels, clearances and engine trust | Accepted (amended) |
+| [0033](0033-flow-policy-labels-clearances-engine-trust.md) | Flow policy: sensitivity labels, clearances and engine trust | Accepted; Amendments 1–2 accepted, Amendment 3 proposed (retry with less, #447) |
 | [0035](0035-personal-data-at-rest.md) | Personal data at rest: backup and export first; the rest when PPMA grows | Accepted; Amendment 1 accepted (a synthetic soak cassette may be published as a CI artifact, 30 days, #900) |
 | [0036](0036-intake-reads-app-resources.md) | Intake reads an event's app resources before asking the model | Accepted |
 | [0037](0037-standalone-connectors-install-and-login.md) | Standalone connectors: installed on request, kept running by a LaunchAgent | Proposed |

@@ -4,16 +4,29 @@
 (``surface/work/*``) through the ``StateReader``; ``Surfaces`` splits the entries by threshold and
 renders the two blocks. A stored record that no longer parses is skipped with a WARNING, never
 raised: one bad record must not stop intake (spec §14 rule 11).
+
+``Surfaces.part`` renders the same blocks as one :class:`SurfacePart`, which the Core can show
+with less when an engine refuses the ask (ADR-0033 decision 9, #447): a fresh rendering from the
+entries whose own and linked provenance the engine's trust permits, naming what it left out.
 """
 
 import logging
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
 from pydantic import ValidationError
 
+from ppma.core.asking import Withheld
+from ppma.core.flow.labels import (
+    Labeller,
+    active_sources,
+    entry_labels,
+    kept_labels,
+    permitted,
+    withheld_of,
+)
 from ppma.core.ingestor.prompts import stable_surface_blocks, surface_blocks
 from ppma.core.surface.entry import Entries, Entry, ensure_utc
 from ppma.core.surface.layout import SurfaceLayouts
@@ -199,6 +212,57 @@ class Surfaces:
             for entry_id, entry in sorted(self.entries.items())
             if self.before.get(entry_id) != entry
         )
+
+    def part(self, labeller: Labeller, *, now: datetime, task: str) -> "SurfacePart":
+        """The whole surface as a reducible part (#447): the blocks as they render now, and a
+        re-render from the entries whose provenance the engine's trust permits.
+
+        The re-render is plain, never the stable layout: its base and changes log were built
+        from what a previous, differently cleared ask could see, so a reduced ask renders the
+        permitted entries afresh. Open work stays: its answers are the ask's fixed material, and
+        a refusal over them is never reduced away.
+        """
+        blocks = self.blocks(now=now, task=task)
+        labels = labeller.sensitivity(active_sources(self.entries))
+        external, internal = self.split()
+        shown = tuple(entry.entry_id for entry in (*external, *internal))
+        every = entry_labels(self.entries, labeller)
+
+        def less(
+            allowed: frozenset[str],
+        ) -> tuple[tuple[ContextBlock, ...], frozenset[str], Withheld]:
+            kept = permitted(every, allowed)
+            entries = {entry_id: self.entries[entry_id] for entry_id in kept}
+            external_kept, internal_kept = split(entries.values(), self.thresholds, self.open_work)
+            return (
+                surface_blocks(external_kept, internal_kept, self.open_work),
+                kept_labels(kept),
+                withheld_of(shown, every, kept),
+            )
+
+        return SurfacePart(self, blocks, labels, less)
+
+
+@dataclass(frozen=True, slots=True)
+class SurfacePart:
+    """One ask's surface blocks, and how to render them from permitted entries (#447).
+
+    ``surfaces`` is the working copy the ask read (a stage reads its size and resistance);
+    ``blocks`` what it carries now; ``labels`` what the surface adds to its stamp; ``render``
+    re-renders it from the material whose labels are all in the set it is given.
+    """
+
+    surfaces: Surfaces
+    blocks: tuple[ContextBlock, ...]
+    labels: frozenset[str]
+    render: Callable[[frozenset[str]], tuple[tuple[ContextBlock, ...], frozenset[str], Withheld]]
+
+    def less(
+        self, allowed: frozenset[str]
+    ) -> tuple[tuple[ContextBlock, ...], frozenset[str], Withheld]:
+        """The blocks from material whose labels are all in ``allowed``, its labels and what it
+        left out (an empty block tuple when nothing is permitted)."""
+        return self.render(allowed)
 
 
 async def load(

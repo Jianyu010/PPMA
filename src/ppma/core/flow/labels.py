@@ -7,9 +7,10 @@ transitively; an entry stored before ``shaped_by`` existed is an unknown source.
 caller hands in the manifests and the owner's labels.
 """
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
+from ppma.core.asking import Withheld
 from ppma.core.surface.entry import UNKNOWN_SOURCE, Entry, EventSource
 from ppma_contracts.manifest import AppManifest
 
@@ -128,3 +129,39 @@ def active_sources(entries: Mapping[str, Entry]) -> frozenset[EventSource]:
     """The sources of every active entry and what they link to: both surfaces, as a model that
     is shown them whole sees them."""
     return entry_sources(entries, [e.entry_id for e in entries.values() if e.active])
+
+
+def entry_labels(entries: Mapping[str, Entry], labeller: Labeller) -> dict[str, frozenset[str]]:
+    """Each entry's labels: its own sources' and those of every entry it links to (#447).
+
+    An entry stored before provenance was recorded, or with an empty record, carries every
+    sensitive label, so it is never permitted.
+    """
+    return {
+        entry_id: labeller.sensitivity(entry_sources(entries, [entry_id])) for entry_id in entries
+    }
+
+
+def permitted(
+    labels: Mapping[str, frozenset[str]], allowed: frozenset[str]
+) -> dict[str, frozenset[str]]:
+    """The entries whose labels are all in ``allowed``, with those labels."""
+    return {entry_id: found for entry_id, found in labels.items() if found <= allowed}
+
+
+def kept_labels(kept: Mapping[str, frozenset[str]]) -> frozenset[str]:
+    """The union of the labels of the entries a reduced view keeps."""
+    return frozenset().union(*kept.values())
+
+
+def withheld_of(
+    shown: Sequence[str],
+    labels: Mapping[str, frozenset[str]],
+    kept: Mapping[str, frozenset[str]],
+) -> Withheld:
+    """What a reduced view of ``shown`` left out: the dropped entries and their labels."""
+    dropped = [entry_id for entry_id in shown if entry_id not in kept]
+    return Withheld(
+        labels=tuple(sorted(frozenset().union(*(labels[entry_id] for entry_id in dropped)))),
+        entries=tuple(sorted(dropped)),
+    )

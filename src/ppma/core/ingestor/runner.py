@@ -107,11 +107,17 @@ class Runner:
         return answer_sources((await load_work(self.state, space)).values())
 
     async def surface_labels(
-        self, space: str, labeller: Labeller, surfaces: Surfaces
+        self,
+        space: str,
+        labeller: Labeller,
+        surfaces: Surfaces,
+        answers: Sequence[EventSource] | None = None,
     ) -> frozenset[str]:
         """What both surfaces carry when an ask shows them whole: every active entry and what it
-        links to, and the answers their open work renders (an answering app's own information)."""
-        answers = await self.work_answers(space)
+        links to, and the answers their open work renders (an answering app's own information).
+
+        ``answers`` is ``work_answers(space)`` when the caller already read it."""
+        answers = await self.work_answers(space) if answers is None else answers
         return labeller.sensitivity((*active_sources(surfaces.entries), *answers))
 
     async def filter_rows(self, space: str) -> tuple[list[dict[str, Any]], tuple[EventSource, ...]]:

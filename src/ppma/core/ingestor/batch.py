@@ -10,7 +10,7 @@ the facade wakes the Commander once when the batch ends.
 
 from collections.abc import Sequence
 
-from ppma.core.asking import Cost
+from ppma.core.asking import Cost, Reduction, Withheld
 from ppma.core.decisions import BasisRef
 from ppma.core.flow.import_labels import source_for
 from ppma.core.ingestor import prompts
@@ -65,7 +65,9 @@ async def ingest_chunk(
     labeller = await runner.labeller(space)
     sources = {message.id: await source_for(runner.state, space, message) for message in ordered}
     own = labeller.sensitivity(sources.values())
+    answers = labeller.sensitivity(await runner.work_answers(space))
     seen = own | await runner.surface_labels(space, labeller, surfaces)
+    withheld: list[Withheld] = []
     stage = prompts.BATCH_EXTRACT
     try:
         extracted, spent = await run_batch_extract(
@@ -86,8 +88,14 @@ async def ingest_chunk(
                 surfaces=surfaces,
                 verbs=registered.verbs,
                 categories=registered.categories,
+                reduction=Reduction(
+                    part=surfaces.part(labeller, now=now, task=prompts.BATCH_JURISDICTION),
+                    fixed=own | answers,
+                    record=withheld.append,
+                ),
             )
             cost = cost.add(spent)
+            basis.extend(item.basis() for item in withheld)
         else:
             # Jurisdiction can only act on extracted evidence in a history chunk.
             # Empty/invalid records cannot justify a new entry or a pattern.

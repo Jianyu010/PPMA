@@ -9,7 +9,7 @@ the same shape with its own framing and no records (prompts doc §7).
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 
-from ppma.core.asking import Asks, Cost, json_block, now_block
+from ppma.core.asking import Asks, Cost, Reduction, json_block, now_block
 from ppma.core.ingestor import prompts
 from ppma.core.ingestor.answers import BurstJurisdictionAnswer, JurisdictionAnswer
 from ppma.core.ingestor.surfaces import Surfaces
@@ -29,9 +29,13 @@ async def run_jurisdiction(
     surfaces: Surfaces,
     verbs: Mapping[str, Verb],
     categories: Mapping[str, Category],
+    reduction: Reduction,
 ) -> tuple[JurisdictionAnswer, Cost]:
-    """One ``ingest.jurisdiction`` ask over the event's records and both surfaces."""
-    external, internal = surfaces.blocks(now=now, task=prompts.JURISDICTION)
+    """One ``ingest.jurisdiction`` ask over the event's records and both surfaces.
+
+    ``reduction`` is the ask's surface part and its fixed labels: a refusal over the surface is
+    retried once from the permitted entries (#447).
+    """
     level = surfaces.resistance()
     answer, raw = await asks.json(
         prompts.JURISDICTION,
@@ -40,14 +44,14 @@ async def run_jurisdiction(
         JurisdictionAnswer,
         context=[
             now_block(now),
-            external,
-            internal,
+            *reduction.part.blocks,
             prompts.event_summary_block(message, summary),
             prompts.records_block(records),
             prompts.verbs_block(verbs.values()),
             prompts.categories_block(categories.values(), full=True),
         ],
         budget=prompts.JURISDICTION_BUDGET,
+        reduction=reduction,
     )
     return answer, Cost().plus(raw)
 
@@ -96,14 +100,15 @@ async def run_burst_jurisdiction(
     surfaces: Surfaces,
     verbs: Mapping[str, Verb],
     categories: Mapping[str, Category],
+    reduction: Reduction,
 ) -> tuple[BurstJurisdictionAnswer, Cost]:
     """One ``ingest.burst_jurisdiction`` ask over a burst's records and both surfaces (#859).
 
     ``records`` are indexed across the whole burst and each names its ``event_id``; the answer's
     ``unplaced`` is per event too. A permanent failure propagates to the facade, which judges
-    each member alone on today's path.
+    each member alone on today's path. ``reduction`` is the ask's surface part and fixed labels
+    (#447).
     """
-    external, internal = surfaces.blocks(now=now, task=prompts.BURST_JURISDICTION)
     level = surfaces.resistance()
     answer, raw = await asks.json(
         prompts.BURST_JURISDICTION,
@@ -112,14 +117,14 @@ async def run_burst_jurisdiction(
         BurstJurisdictionAnswer,
         context=[
             now_block(now),
-            external,
-            internal,
+            *reduction.part.blocks,
             burst_events_block(messages, summaries),
             prompts.records_block(records),
             prompts.verbs_block(verbs.values()),
             prompts.categories_block(categories.values(), full=True),
         ],
         budget=prompts.burst_jurisdiction_budget(len(messages)),
+        reduction=reduction,
     )
     return answer, Cost().plus(raw)
 
@@ -133,9 +138,9 @@ async def run_batch_jurisdiction(
     surfaces: Surfaces,
     verbs: Mapping[str, Verb],
     categories: Mapping[str, Category],
+    reduction: Reduction,
 ) -> tuple[JurisdictionAnswer, Cost]:
     """One ``ingest.batch_jurisdiction`` ask over the chunk's records and both surfaces."""
-    external, internal = surfaces.blocks(now=now, task=prompts.BATCH_JURISDICTION)
     level = surfaces.resistance()
     answer, raw = await asks.json(
         prompts.BATCH_JURISDICTION,
@@ -144,14 +149,14 @@ async def run_batch_jurisdiction(
         JurisdictionAnswer,
         context=[
             now_block(now),
-            external,
-            internal,
+            *reduction.part.blocks,
             chunk_summary_block(messages),
             prompts.records_block(records),
             prompts.verbs_block(verbs.values()),
             prompts.categories_block(categories.values(), full=True),
         ],
         budget=prompts.BATCH_BUDGET,
+        reduction=reduction,
     )
     return answer, Cost().plus(raw)
 

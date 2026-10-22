@@ -99,7 +99,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
 from ppma.core import filters as intake
-from ppma.core.asking import Cost
+from ppma.core.asking import Cost, Withheld
 from ppma.core.commander import allowlist, asked, failures
 from ppma.core.commander.answers import (
     CommandAnswer,
@@ -1469,8 +1469,12 @@ def assemble(
     *,
     cost: Cost,
     settings: Settings,
+    withheld: Sequence[Withheld] = (),
 ) -> CommandProposal:
-    """The proposal for ``answer`` over ``space_view``."""
+    """The proposal for ``answer`` over ``space_view``.
+
+    ``withheld`` is what a retried ask left out to fit the engine's clearance (#447): named in
+    the basis, never its content."""
     work = _Assembly(space_view, woke_by, settings)
     work.issue_commands(answer.commands)
     issued_by_model = len(work.commands)
@@ -1503,6 +1507,7 @@ def assemble(
     if work.notes:
         review = f"{review} [{'; '.join(work.notes)}]" if review else "; ".join(work.notes)
     basis: list[BasisRef] = [BasisRef("memory", entry_id) for entry_id in work.about]
+    basis.extend(item.basis() for item in withheld)
     basis.extend(BasisRef("plugin", ref) for ref in space_view.plugin_refs)
     basis.extend(work.unmet_refs)
     basis.extend(work.rule15.refs)

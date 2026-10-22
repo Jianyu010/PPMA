@@ -641,7 +641,13 @@ class fails at startup instead of routing silently to the default agent. **Engin
 what informed it (`ports/trust.py`; unstamped counts as every sensitive label), and the engine
 behind each agent sits in a `ClearedAgent` that refuses, before sending, a request its trust level
 (`local`, `approved-cloud`, `cloud`; `--agent-trust`, `--agent-clear`) is not cleared for; the
-refusal is a permanent failure the Core records. The fake agent is used by
+refusal is a permanent failure the Core records. A stage that asks over a space's surface may
+retry such a refusal **once with less** (ADR-0033 Amendment 3, #447): the same ask over a
+rendering of the permitted entries alone, labels recomputed from what the retry carries and
+checked again by `ClearedAgent`, and the withheld entry ids and labels recorded in the decision's
+basis as "decided with less context". Nothing fixed is dropped: an uncleared or untraceable
+event, an attachment, history, a sensitive wake ref or open-work answer, or a stable layout keeps
+the refusal. The fake agent is used by
 all tests and by `ppma serve --profile fake`, the mock backend app repos develop against. The
 ports are internal and unversioned until they need to be published.
 

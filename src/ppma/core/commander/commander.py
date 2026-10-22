@@ -12,7 +12,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 from datetime import datetime
 
-from ppma.core.asking import Asks, Cost
+from ppma.core.asking import Asks, Cost, Reduction, Withheld
 from ppma.core.commander import assemble, call, exit_check, filter_ops, prompts
 from ppma.core.commander.answers import CommanderAnswer
 from ppma.core.commander.plans import Plan, Step
@@ -92,7 +92,11 @@ class Commander:
                 EventSource(app=event.source.app, type=event.type) for event in events
             ),
         )
-        blocks = call.decide_blocks(space_view, woke_by, now=now, fast=fast, layouts=self._layouts)
+        part = call.surface_part(space_view, now=now, layouts=self._layouts)
+        blocks = call.decide_blocks(
+            space_view, woke_by, now=now, fast=fast, layouts=self._layouts, part=part
+        )
+        withheld: list[Withheld] = []
         if events:
             event_blocks = tuple(event_prompts.event_block(event) for event in events)
             blocks = (
@@ -117,6 +121,17 @@ class Commander:
         try:
             # A label failure is a contained skipped decision, as before #861.
             labels = call.decide_labels(space_view, woke_by, now=now, fast=fast)
+            reduction = (
+                None
+                if part is None
+                else Reduction(
+                    part=part,
+                    fixed=call.decide_labels(
+                        space_view, woke_by, now=now, fast=fast, external=False
+                    ),
+                    record=withheld.append,
+                )
+            )
             # Early wakes cannot dispatch (#405). Roster inspection must not prevent deciding.
             capabilities = ""
             if self._dispatch_capabilities is not None and not fast:
@@ -164,6 +179,7 @@ class Commander:
                     for event in events
                     for attachment in event_prompts.message_attachments(event)
                 ),
+                reduction=reduction,
             )
         except TransientInferenceError:
             raise
@@ -189,7 +205,12 @@ class Commander:
         if refresh is not None:
             woke_by = await refresh()
         return assemble.assemble(
-            space_view, woke_by, answer, cost=Cost().plus(raw), settings=settings
+            space_view,
+            woke_by,
+            answer,
+            cost=Cost().plus(raw),
+            settings=settings,
+            withheld=tuple(withheld),
         )
 
     async def exit_check(self, space: str, entry_id: str) -> exit_check.ExitVerdict:

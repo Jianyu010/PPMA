@@ -4,24 +4,38 @@ import asyncio
 import json
 import logging
 from datetime import UTC, datetime
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
 from pydantic import BaseModel
 
 from ppma.common.trace import TRACE_TOKEN
-from ppma.core.asking import PREAMBLE, Asks, Cost, instructions, json_block, now_block, text_block
+from ppma.core.asking import (
+    PREAMBLE,
+    Asks,
+    Cost,
+    Reduction,
+    Withheld,
+    instructions,
+    json_block,
+    now_block,
+    text_block,
+)
 from ppma.core.user_zone import USER_ZONE
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
+from ppma.hyper_agent.ports import EngineTrust, TrustLevel
 from ppma.hyper_agent.ports.ask import (
     AskAnswer,
     AskRequest,
     Attachment,
     ContextBlock,
+    HistoryMessage,
     JsonShape,
     TextShape,
 )
-from ppma.hyper_agent.ports.errors import AnswerShapeError
+from ppma.hyper_agent.ports.errors import AnswerShapeError, NotClearedError
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
 NOW = datetime(2026, 10, 16, 8, 0, tzinfo=UTC)
@@ -384,3 +398,199 @@ def test_now_names_the_weekday_in_the_users_zone() -> None:
         }
     finally:
         USER_ZONE.reset(token)
+
+
+# --- A refused ask, retried once with less (#447, ADR-0033 decision 9) ---------------------
+
+
+class _Refusing:
+    """An agent that refuses every ask before sending, naming the same labels (#159)."""
+
+    def __init__(self, missing: frozenset[str] = frozenset({"health"})) -> None:
+        self.requests: list[AskRequest] = []
+        self._missing = missing
+
+    @property
+    def name(self) -> str:
+        return "refusing"
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        self.requests.append(request)
+        raise NotClearedError(
+            "refused", engine="refusing", level="cloud", missing=self._missing, task=request.task
+        )
+
+
+class _Part:
+    """A reducible part whose reduced rendering the test fixes (#447)."""
+
+    def __init__(
+        self,
+        blocks: tuple[ContextBlock, ...],
+        labels: frozenset[str],
+        reduced: tuple[tuple[ContextBlock, ...], frozenset[str], Withheld],
+    ) -> None:
+        self._blocks = blocks
+        self._labels = labels
+        self._reduced = reduced
+        self.allowed: frozenset[str] | None = None
+
+    @property
+    def blocks(self) -> tuple[ContextBlock, ...]:
+        return self._blocks
+
+    @property
+    def labels(self) -> frozenset[str]:
+        return self._labels
+
+    def less(
+        self, allowed: frozenset[str]
+    ) -> tuple[tuple[ContextBlock, ...], frozenset[str], Withheld]:
+        self.allowed = allowed
+        return self._reduced
+
+
+HEALTH_BLOCK = ContextBlock("SURFACE_INTERNAL", '[{"id":"e-health"}]')
+MEAL_BLOCK = ContextBlock("SURFACE_EXTERNAL", '[{"id":"e-meal"}]')
+LEFT_OUT = Withheld(labels=("health",), entries=("e-health",))
+
+
+def _reduced() -> tuple[tuple[ContextBlock, ...], frozenset[str], Withheld]:
+    return ((MEAL_BLOCK,), frozenset({"general"}), LEFT_OUT)
+
+
+def _part(labels: frozenset[str] = frozenset({"health"})) -> _Part:
+    return _Part((HEALTH_BLOCK,), labels, _reduced())
+
+
+async def _refused(labels: frozenset[str] | None, refused: _Refusing, **extra: Any) -> None:
+    """Ask past ``refused`` (labelled ``labels``, or unstamped) and expect the refusal.
+
+    ``extra`` is a keyword of ``json`` (an attachment, a history, ``reduction`` overrides)."""
+    reduction = extra.pop("reduction", Reduction(part=_part()))
+    asks = Asks(refused, clock=_clock)
+    if labels is not None:
+        asks = asks.labelled(labels)
+    with pytest.raises(NotClearedError):
+        await asks.json(
+            "ingest.gate",
+            "Decide.",
+            "noise?",
+            Verdict,
+            context=(now_block(NOW), HEALTH_BLOCK),
+            reduction=reduction,
+            **extra,
+        )
+
+
+@pytest.mark.anyio
+async def test_a_refused_ask_is_retried_once_with_less_and_says_what_it_left_out() -> None:
+    inner = FakeAgent({"ingest.gate": {"verdict": "digest"}}, clock=_clock)
+    part = _part()
+    recorded: list[Withheld] = []
+    answer, _raw = await (
+        Asks(ClearedAgent(inner, EngineTrust.of(TrustLevel.CLOUD)), clock=_clock)
+        .labelled({"general", "health"})
+        .json(
+            "ingest.gate",
+            "Decide.",
+            "noise?",
+            Verdict,
+            context=(now_block(NOW), HEALTH_BLOCK),
+            reduction=Reduction(part=part, record=recorded.append),
+        )
+    )
+    assert answer.verdict == "digest"
+    assert recorded == [LEFT_OUT]
+    assert part.allowed == frozenset({"general"})
+    assert len(inner.requests) == 1, "the refused ask was never sent; only the retry was"
+    sent = inner.requests[0]
+    assert sent.sensitivity == frozenset({"general"})
+    assert [block.label for block in sent.context] == ["SURFACE_EXTERNAL", "NOW"]
+    assert "e-health" not in "".join(block.content for block in sent.context)
+
+
+@pytest.mark.anyio
+async def test_a_second_refusal_propagates_and_the_core_retries_at_most_once() -> None:
+    refusing = _Refusing()
+    await _refused(frozenset({"general", "health"}), refusing)
+    assert len(refusing.requests) == 2
+
+
+@pytest.mark.anyio
+async def test_an_unstamped_ask_is_never_retried() -> None:
+    refusing = _Refusing()
+    await _refused(None, refusing)
+    assert len(refusing.requests) == 1
+
+
+@pytest.mark.anyio
+async def test_an_attachment_keeps_the_refusal() -> None:
+    refusing = _Refusing()
+    await _refused(
+        frozenset({"general", "health"}),
+        refusing,
+        attachments=(Attachment(name="labs.pdf", mime_type="application/pdf", data=b"%PDF"),),
+    )
+    assert len(refusing.requests) == 1
+
+
+@pytest.mark.anyio
+async def test_a_history_keeps_the_refusal() -> None:
+    refusing = _Refusing()
+    await _refused(
+        frozenset({"general", "health"}),
+        refusing,
+        history=(HistoryMessage(role="user", text="earlier"),),
+    )
+    assert len(refusing.requests) == 1
+
+
+@pytest.mark.anyio
+async def test_a_missing_label_the_part_does_not_carry_is_never_retried() -> None:
+    refusing = _Refusing()
+    await _refused(
+        frozenset({"general", "health"}),
+        refusing,
+        reduction=Reduction(part=_part(frozenset({"general"}))),
+    )
+    assert len(refusing.requests) == 1
+
+
+@pytest.mark.anyio
+async def test_a_fixed_label_the_engine_may_not_see_is_never_retried() -> None:
+    refusing = _Refusing()
+    await _refused(
+        frozenset({"general", "health"}),
+        refusing,
+        reduction=Reduction(part=_part(), fixed=frozenset({"health"})),
+    )
+    assert len(refusing.requests) == 1
+
+
+@pytest.mark.anyio
+async def test_a_part_that_drops_nothing_is_never_retried() -> None:
+    refusing = _Refusing()
+    nothing_dropped = ((MEAL_BLOCK,), frozenset({"general"}), Withheld(labels=("health",)))
+    await _refused(
+        frozenset({"general", "health"}),
+        refusing,
+        reduction=Reduction(part=_Part((HEALTH_BLOCK,), frozenset({"health"}), nothing_dropped)),
+    )
+    assert len(refusing.requests) == 1
+
+
+@pytest.mark.anyio
+async def test_a_retry_that_would_still_carry_the_label_is_never_sent() -> None:
+    refusing = _Refusing()
+    still_private = (
+        (ContextBlock("SURFACE_INTERNAL", "still private", sensitivity=frozenset({"health"})),),
+        frozenset({"general"}),
+        LEFT_OUT,
+    )
+    await _refused(
+        frozenset({"general", "health"}),
+        refusing,
+        reduction=Reduction(part=_Part((HEALTH_BLOCK,), frozenset({"health"}), still_private)),
+    )
+    assert len(refusing.requests) == 1

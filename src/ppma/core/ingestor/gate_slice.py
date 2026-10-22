@@ -17,9 +17,19 @@ import json
 import re
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
 
+from ppma.core.asking import Withheld
+from ppma.core.flow.labels import (
+    Labeller,
+    active_sources,
+    entry_labels,
+    kept_labels,
+    permitted,
+    withheld_of,
+)
 from ppma.core.ingestor.prompts import surface_blocks
-from ppma.core.ingestor.surfaces import Surfaces
+from ppma.core.ingestor.surfaces import SurfacePart, Surfaces
 from ppma.core.surface.entry import Entry
 from ppma.core.surface.render import (
     OpenWorkItem,
@@ -180,3 +190,34 @@ def blocks(surfaces: Surfaces, message: Message) -> tuple[ContextBlock, ContextB
     """``SURFACE_EXTERNAL`` and ``SURFACE_INTERNAL`` for the gate: the slice, same rendering."""
     external, internal = select(surfaces, message)
     return surface_blocks(external, internal, surfaces.open_work)
+
+
+def part(surfaces: Surfaces, labeller: Labeller, message: Message) -> SurfacePart:
+    """The gate's slice as a reducible part (#447): on a retry the slice is chosen again from
+    the permitted entries, still under the same budget, never from the whole surface.
+
+    ``labels`` covers every active entry and its links, the slice or not: that is what the
+    gate's stamp adds (``Runner.surface_labels``), so a label the slice does not carry is still
+    one the Core can drop by reducing the surface.
+    """
+    external, internal = select(surfaces, message)
+    shown = tuple(entry.entry_id for entry in (*external, *internal))
+    labels = labeller.sensitivity(active_sources(surfaces.entries))
+    every = entry_labels(surfaces.entries, labeller)
+
+    def less(
+        allowed: frozenset[str],
+    ) -> tuple[tuple[ContextBlock, ...], frozenset[str], Withheld]:
+        kept = permitted(every, allowed)
+        entries = {entry_id: surfaces.entries[entry_id] for entry_id in kept}
+        reduced = replace(surfaces, entries=entries)
+        external_kept, internal_kept = select(reduced, message)
+        return (
+            surface_blocks(external_kept, internal_kept, reduced.open_work),
+            kept_labels(kept),
+            withheld_of(shown, every, kept),
+        )
+
+    return SurfacePart(
+        surfaces, surface_blocks(external, internal, surfaces.open_work), labels, less
+    )
