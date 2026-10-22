@@ -30,7 +30,7 @@ MAX_IGNORE_BYTES = 64 * 1024
 _ALWAYS_SKIP = frozenset({".obsidian", ".trash", ".git", "node_modules", "__pycache__"})
 _FRONTMATTER = re.compile(r"\A---\r?\n(.*?)\r?\n---\r?\n?", re.DOTALL)
 _PRIVATE_FRONTMATTER = re.compile(
-    r"(?im)^\s*(?:private|ppma_private|exclude_from_ppma)\s*:\s*(?:true|yes|1)\s*$"
+    r"(?im)^\s*(?:private|ppma_private|exclude_from_ppma)\s*:\s*(?:true|yes|1)\s*(?:#.*)?$"
 )
 _TAG_FIELD = re.compile(r"(?i)^\s*tags?\s*:\s*(.*)$")
 _PRIVATE_WORD = re.compile(r"(?i)(?<![\w-])#?private(?![\w-])")
@@ -326,7 +326,7 @@ class Scanner:
                     Change(
                         "obsidian.note_renamed",
                         {**self._payload(note), "old_path": old_path},
-                        _as_time(note.modified_at),
+                        datetime.now(UTC),
                     )
                 )
             elif relative in new_paths:
@@ -368,7 +368,11 @@ class Scanner:
         """Walk without following symlinks; any bound or I/O failure aborts the whole scan."""
         result: dict[str, FileMeta] = {}
         extra_rules = tuple(
-            IgnoreRule("", pattern.strip().lstrip("!").lstrip("/"), pattern.strip().endswith("/"))
+            IgnoreRule(
+                "",
+                pattern.strip().lstrip("!").lstrip("/").rstrip("/"),
+                pattern.strip().endswith("/"),
+            )
             for pattern in self.excludes
             if pattern.strip()
         )
@@ -519,6 +523,7 @@ class Scanner:
         ):
             return None, "private", True
 
+        line_offset = text[: frontmatter.end()].count("\n") if frontmatter else 0
         body = text[frontmatter.end() :] if frontmatter else text
         title = next(
             (match.group(1).strip() for line in body.splitlines() if (match := _H1.match(line))),
@@ -554,7 +559,7 @@ class Scanner:
                         "kind": "links_to",
                         "target": target,
                         "source_path": meta.relative,
-                        "line": line_number,
+                        "line": line_number + line_offset,
                         "evidence": _safe_evidence(evidence),
                     }
                 )
@@ -578,7 +583,7 @@ class Scanner:
                         "kind": "tagged_with",
                         "target": target,
                         "source_path": meta.relative,
-                        "line": line_number,
+                        "line": line_number + line_offset,
                         "evidence": _safe_evidence(match.group(0)),
                     }
                 )
@@ -709,13 +714,13 @@ def _as_time(value: str) -> datetime:
 
 def _safe_evidence(token: str) -> str:
     """Cite only the actual Markdown link/tag token, never unrelated source-line secrets."""
-    return _BEARER.sub("Bearer [redacted]", _SECRET.sub(r"\1\2[redacted]", token))[:160]
+    return _SECRET.sub(r"\1\2[redacted]", _BEARER.sub("Bearer [redacted]", token))[:160]
 
 
 def _safe_excerpt(body: str) -> str:
     """Return a redacted, code-free excerpt capped below one kilobyte."""
     without_code = _FENCED_CODE.sub("[code block omitted]", body)
     compact = " ".join(without_code.split())
-    compact = _SECRET.sub(r"\1\2[redacted]", compact)
     compact = _BEARER.sub("Bearer [redacted]", compact)
+    compact = _SECRET.sub(r"\1\2[redacted]", compact)
     return compact[:MAX_EXCERPT_CHARS]
