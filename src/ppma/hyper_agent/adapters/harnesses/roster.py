@@ -105,14 +105,18 @@ class FallbackEngine:
     """
 
     kind: str = "fallback"
+    slot: str | None = None
+    """The slot, when the kind names more than one engine (an ``openai`` slot); ``None`` when
+    the kind is the identity, as a CLI's is."""
     model: str | None = None
     trust_generation: int = 0
 
     @property
     def engine(self) -> str:
-        """The engine identity, in the roster's own form: ``<kind>[:<model>]``."""
+        """The engine identity, in the roster's own form: ``<kind>[@<slot>][:<model>]``."""
+        slot = f"@{self.slot}" if self.slot and self.slot != self.kind else ""
         model = f":{self.model}" if self.model else ""
-        return f"{self.kind}{model}"
+        return f"{self.kind}{slot}{model}"
 
 
 class RosterSource(Protocol):
@@ -337,16 +341,21 @@ class RosterHarness:
         hidden: Sequence[Path] = (),
         files: FileResolver | None = None,
         wrap: Callable[[Agent], Agent] = lambda agent: agent,
-        fallback_engine: FallbackEngine | None = None,
+        fallback_engine: FallbackEngine | Callable[[], FallbackEngine] | None = None,
     ) -> None:
         """``claude`` builds the bare tool-using Claude Code agent of a workspace and model
         (``wiring.mission_agent_for``); ``cli_sandbox`` the mission sandbox of a codex or
         opencode workspace. ``wrap`` adds what every mission agent gets (the call tally).
         ``fallback_engine`` names the engine a fallback run is recorded as (#1054): the default
-        is the main agent, so bootstrap passes the one engine it knows where it is known."""
+        is the main agent, so bootstrap passes the one engine it knows where it is known. A
+        callable is read before each fallback run, so a configured main engine whose model or
+        trust changes at runtime is recorded as the engine it then is."""
         self._source = source
         self._fallback = fallback
-        self._fallback_engine = fallback_engine or FallbackEngine()
+        if isinstance(fallback_engine, FallbackEngine):
+            self._fallback_engine: Callable[[], FallbackEngine] = lambda: fallback_engine
+        else:
+            self._fallback_engine = fallback_engine or FallbackEngine
         self._clock = clock
         self._claude = claude
         self._cli_sandbox = cli_sandbox
@@ -455,7 +464,7 @@ class RosterHarness:
         result = await self._fallback.run(envelope)
         if result.engine is not None:
             return result
-        named = self._fallback_engine
+        named = self._fallback_engine()
         return replace(
             result,
             engine=named.engine,

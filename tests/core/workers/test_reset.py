@@ -4,7 +4,7 @@ import asyncio
 from typing import Any
 
 from ppma.core.workers import OwedReason, Partition, TranscriptMessage
-from ppma.core.workers.compact import reset, reset_reason
+from ppma.core.workers.compact import repartition, reset, reset_reason
 from ppma.core.workers.model import MessageKind
 from ppma.core.workers.review import Review, Verdict
 from ppma.core.workers.stats import STATS_KEY
@@ -282,6 +282,28 @@ def test_an_idle_worker_with_narrower_clearance_resets_and_drops_an_uncovered_no
         assert after.running == "d2"
 
     asyncio.run(scenario())
+
+
+def test_a_legacy_trust_suffix_is_not_a_model_reset() -> None:
+    legacy = GENERAL.model_copy(
+        update={
+            "engine": "claude-code:sonnet trust=3",
+            "model": "sonnet",
+            "trust_generation": 3,
+        }
+    )
+    filled, reason = repartition(
+        legacy, engine="claude-code:sonnet", model="sonnet", trust_generation=3
+    )
+    assert reason is None
+    assert filled.engine == "claude-code:sonnet"
+    assert filled.trust_generation == 3
+    # The suffix is an older spelling of the same engine: only the generation moving is trust.
+    renamed = legacy.model_copy(update={"engine": "claude-code:sonnet"})
+    assert reset_reason(legacy, renamed) is OwedReason.PARTITION
+    assert (
+        reset_reason(legacy, renamed.model_copy(update={"trust_generation": 4})) is OwedReason.TRUST
+    )
 
 
 def test_reset_reasons_and_which_keep_the_note() -> None:

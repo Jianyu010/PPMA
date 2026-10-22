@@ -437,4 +437,10 @@ beside `preferred_engine`). `reset_reason` compares engine and model first and t
 only when both agree: a pin is meaningless across engines, and the fallback's zero against a
 roster engine's fingerprint would otherwise always land on the trust branch. The roster still
 accepts a partition stored by the earlier form, dropping a trailing ` trust=<n>` when it parses
-the identity, so a Worker written before this amendment keeps its engine.
+the identity; the Core's write-back drops it too, before comparing, so a Worker written before
+this amendment keeps its engine and is not reset by a spelling difference on its first review.
+
+Where bootstrap has the engine manager, the fallback's identity is read from the configured main
+engine before each fallback run rather than fixed at construction. That engine's model and trust
+can change at runtime (settings update the proxy without a restart), so a run names the engine it
+actually ran; an `openai` slot keeps its slot in the identity (`openai@main:<model>`).

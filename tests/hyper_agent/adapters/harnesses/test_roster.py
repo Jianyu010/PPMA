@@ -558,6 +558,42 @@ async def test_a_fallback_run_names_the_engine_it_is_configured_as() -> None:
 
 
 @pytest.mark.anyio
+async def test_a_callable_fallback_engine_is_read_before_each_run() -> None:
+    """The configured main engine can change at runtime (#1054 F2): each run names the current."""
+    engines = iter(
+        [
+            FallbackEngine(kind="claude-code", model="sonnet", trust_generation=1),
+            FallbackEngine(kind="claude-code", model="opus", trust_generation=2),
+        ]
+    )
+    harness = RosterHarness(
+        FixedSource([]),
+        StubHarness(),
+        clock=lambda: datetime.now(UTC),
+        claude=lambda workspace, model: RecordingAgent("unused"),
+        cli_sandbox=lambda kind, workspace: lambda argv, hidden, *, environ: tuple(argv),
+        fallback_engine=lambda: next(engines),
+    )
+    first = await harness.run(_envelope(difficulty="medium"))
+    second = await harness.run(_envelope(difficulty="medium"))
+    assert (first.engine, first.model, first.trust_generation) == (
+        "claude-code:sonnet",
+        "sonnet",
+        1,
+    )
+    assert (second.engine, second.model, second.trust_generation) == (
+        "claude-code:opus",
+        "opus",
+        2,
+    )
+
+
+def test_a_fallback_openai_slot_keeps_its_slot_in_the_identity() -> None:
+    assert FallbackEngine(kind="openai", slot="main", model="m").engine == "openai@main:m"
+    assert FallbackEngine(kind="claude-code", slot="claude-code").engine == "claude-code"
+
+
+@pytest.mark.anyio
 async def test_a_fallback_that_names_its_own_engine_keeps_it() -> None:
     source = FixedSource([])
     result = await RosterHarness(

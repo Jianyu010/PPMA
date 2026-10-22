@@ -83,6 +83,7 @@ from ppma.hyper_agent.adapters.harnesses.roster import FallbackEngine, RosterHar
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.hyper_agent.ports.harness import Harness
+from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
 from ppma.missions.sandbox import Sandbox
 from ppma.runtime.lanes import DEFAULT_RETRY, RetryPolicy
 from ppma.runtime.observe.activity import ActivityBoard
@@ -716,9 +717,26 @@ def build(
             except ValueError as exc:
                 logger.warning("dispatch: workspace missions unavailable: %s", exc)
                 manager.set_mission_sandbox_problem("The mission sandbox does not run on this host")
+
+            def main_fallback_engine() -> FallbackEngine:
+                # The configured main engine is the fallback, and its model or trust can change
+                # at runtime (the proxy updates without a restart). Read it per run so a Worker
+                # records the engine it actually ran, not the one it was built with (#1054 F2).
+                view = next(view for view in manager.views() if view.slot == "main")
+                if view.kind is None:
+                    return FallbackEngine()
+                trust = EngineTrust.of(TrustLevel(view.trust), view.cleared)
+                return FallbackEngine(
+                    kind=view.kind,
+                    slot="main" if view.kind == "openai" else None,
+                    model=view.model,
+                    trust_generation=trust.generation,
+                )
+
             missions = RosterHarness(
                 manager,
                 fallback=AskHarness(built_agent, clock=_utcnow),
+                fallback_engine=main_fallback_engine,
                 clock=_utcnow,
                 claude=roster_claude,
                 cli_sandbox=cli_mission_sandbox,

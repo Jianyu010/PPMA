@@ -99,6 +99,17 @@ def reset(
     return rebuilt.model_copy(update={"partition": partition, "rejected_in_row": 0})
 
 
+def _identity(engine: str) -> str:
+    """``engine`` without the `` trust=<n>`` suffix older builds stored (#1054).
+
+    The generation travels in ``Partition.trust_generation`` now. A Worker persisted before that
+    change still names the same engine, so comparing its raw string with a new identity would
+    report a spurious ``model`` reset on its first review after the upgrade.
+    """
+    head, sep, tail = engine.rpartition(" trust=")
+    return head if sep and tail.isdigit() else engine
+
+
 def reset_reason(old: Partition, new: Partition) -> OwedReason:
     """Why a Worker in ``old`` must reset to run in ``new`` (point 7).
 
@@ -107,7 +118,7 @@ def reset_reason(old: Partition, new: Partition) -> OwedReason:
     when both engines' pins differ. ``trust`` is reported only when the engine and model are the
     same and the pin moved: the same engine re-pinned, so its transcript must be re-checked.
     """
-    if (old.engine, old.model) != (new.engine, new.model):
+    if (_identity(old.engine), old.model) != (_identity(new.engine), new.model):
         return OwedReason.MODEL
     if old.trust_generation != new.trust_generation:
         return OwedReason.TRUST
@@ -130,15 +141,18 @@ def repartition(
     """
     if engine is None:
         return partition, None
-    filled = partition.model_copy(
+    # Compare identities, not raw strings: a partition stored before #1054 still carries a
+    # `` trust=<n>`` suffix that the roster has already dropped from ``engine``.
+    current = partition.model_copy(update={"engine": _identity(partition.engine)})
+    filled = current.model_copy(
         update={"engine": engine, "model": model, "trust_generation": trust_generation}
     )
-    if filled == partition:
-        return partition, None
-    placeholder = partition.engine == ENGINE and partition.model is None
-    if placeholder and partition.trust_generation == 0:
+    if filled == current:
+        return current, None
+    placeholder = current.engine == ENGINE and current.model is None
+    if placeholder and current.trust_generation == 0:
         return filled, None
-    return filled, reset_reason(partition, filled)
+    return filled, reset_reason(current, filled)
 
 
 @dataclass(frozen=True, slots=True)
