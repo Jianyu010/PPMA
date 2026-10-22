@@ -298,6 +298,10 @@ class EpistemicCore:
     async def _backfill_episode_until(self, space: str) -> None:
         """Give each app episode with no ``until`` one, once (``facade.episode_until``): the
         owner's one-time exemption from rule 10, decided on #1148."""
+        # The marker first, so a done store never lists its entries for it again (#1178 F2). No
+        # wall-clock expiry: a late upgrade still gets its one backfill (#1184 F1).
+        if await self._state.get(space, EPISODE_MIGRATION) is not None:
+            return
         now = self._commit.clock()
         # The tolerant reader: an unparseable record is skipped and logged, never a failed start.
         deltas = await backfill_episode_until(

@@ -94,3 +94,15 @@ def test_only_episodes_from_before_the_cutoff_qualify() -> None:
         update={"times": old.times.model_copy(update={"first_seen": CUTOFF + timedelta(hours=1)})}
     )
     assert not eligible(later)
+
+
+def test_episodes_past_their_natural_end_leave_one_a_minute() -> None:
+    # #1178 F1: a late start must not put every old episode's exit check on one instant.
+    from ppma.core.facade.episode_until import STAGGER, due
+
+    old = entry("old", category="episode", origin=Origin.APP, source_app="code")
+    now = old.times.first_seen + LIFETIME + timedelta(days=30)
+    assert due(old, now, 0) == now + MIN_DELAY
+    assert due(old, now, 3) == now + MIN_DELAY + 3 * STAGGER
+    fresh_now = old.times.first_seen + timedelta(days=1)
+    assert due(old, fresh_now, 5) == old.times.first_seen + LIFETIME, "no stagger when ahead"

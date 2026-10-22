@@ -496,12 +496,21 @@ def test_owner_backfill_until_is_the_core_s_narrow_exemption_from_rule_10() -> N
     add(entries, app_actor("code"), entry_id="f", origin=Origin.APP, source_app="code")
     with pytest.raises(NotAuthorized):
         set_until(entries, core_actor(), "ep", at(24))  # rule 10 is unchanged
+    from ppma.core.surface.primitives import BACKFILL_ACTOR
+
+    migration = core_actor(event_id=BACKFILL_ACTOR)
     with pytest.raises(NotAuthorized):
         owner_backfill_until(entries, user_actor(), "ep", at(24))
+    with pytest.raises(NotAuthorized):  # #1178 F3: only the migration's own Core actor
+        owner_backfill_until(entries, core_actor(), "ep", at(24))
+    with pytest.raises(NotAuthorized):  # #1184 F3: another migration's ref is not enough
+        owner_backfill_until(entries, core_actor(event_id="migration:other"), "ep", at(24))
+    with pytest.raises(InvalidValue):  # #1178 F3: never an end already reached
+        owner_backfill_until(entries, migration, "ep", migration.at)
     with pytest.raises(InvalidValue):
-        owner_backfill_until(entries, core_actor(), "f", at(24))
-    done = owner_backfill_until(entries, core_actor(), "ep", at(24))
+        owner_backfill_until(entries, migration, "f", at(24))
+    done = owner_backfill_until(entries, migration, "ep", at(24))
     assert done.tier is Tier.SITUATION
     assert done.until == at(24)
-    with pytest.raises(InvalidValue):
-        owner_backfill_until(entries, core_actor(), "ep", at(48))  # once: it has an until now
+    with pytest.raises(InvalidValue):  # once: it has an until now
+        owner_backfill_until(entries, migration, "ep", at(48))
