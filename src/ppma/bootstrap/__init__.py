@@ -722,16 +722,7 @@ def build(
                 # The configured main engine is the fallback, and its model or trust can change
                 # at runtime (the proxy updates without a restart). Read it per run so a Worker
                 # records the engine it actually ran, not the one it was built with (#1054 F2).
-                view = next(view for view in manager.views() if view.slot == "main")
-                if view.kind is None:
-                    return FallbackEngine()
-                trust = EngineTrust.of(TrustLevel(view.trust), view.cleared)
-                return FallbackEngine(
-                    kind=view.kind,
-                    slot="main" if view.kind == "openai" else None,
-                    model=view.model,
-                    trust_generation=trust.generation,
-                )
+                return _fallback_engine_from(manager)
 
             missions = RosterHarness(
                 manager,
@@ -813,6 +804,25 @@ def _with_cassette(agent: Agent, store: CassetteStore | None, inference: str) ->
 def _tally(agent: Agent) -> Callable[[], Any] | None:
     """The agent's call tally for ``/_local/status`` (PPMA#324)."""
     return agent.snapshot if isinstance(agent, TallyAgent) else None
+
+
+def _fallback_engine_from(manager: EngineManager) -> FallbackEngine:
+    """The configured main engine as a fallback identity (#1054).
+
+    A manager with no ``main`` view -- before the slot is materialised, or a state that keys
+    slots otherwise -- reads like an unconfigured slot: the fallback run goes on and records the
+    bare identity, never a ``StopIteration`` that fails the mission on an identity lookup (F5).
+    """
+    view = next((item for item in manager.views() if item.slot == "main"), None)
+    if view is None or view.kind is None:
+        return FallbackEngine()
+    trust = EngineTrust.of(TrustLevel(view.trust), view.cleared)
+    return FallbackEngine(
+        kind=view.kind,
+        slot="main" if view.kind == "openai" else None,
+        model=view.model,
+        trust_generation=trust.generation,
+    )
 
 
 def _refusal_engines(

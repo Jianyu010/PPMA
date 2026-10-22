@@ -11,8 +11,31 @@ from pathlib import Path
 
 import pytest
 
-from ppma.hyper_agent.ports.settings import DispatchCheckIn, EngineUpdate
+from ppma.bootstrap import _fallback_engine_from
+from ppma.hyper_agent.adapters.harnesses.roster import FallbackEngine
+from ppma.hyper_agent.ports.settings import DispatchCheckIn, EngineUpdate, EngineView
 from tests.hyper_agent.test_dispatch_roster import _manager, _openai, _which
+
+
+class _Views:
+    """A manager whose only part the lookup uses is ``views()``."""
+
+    def __init__(self, *views: EngineView) -> None:
+        self._views = list(views)
+
+    def views(self) -> list[EngineView]:
+        return self._views
+
+
+def test_the_fallback_engine_is_the_main_slot_or_none_at_all() -> None:
+    """No ``main`` view reads like an unconfigured slot, never StopIteration (#1054 F5)."""
+    assert _fallback_engine_from(_Views()) == FallbackEngine()  # type: ignore[arg-type]
+    unconfigured = EngineView(slot="main", kind=None, status="not_configured")
+    assert _fallback_engine_from(_Views(unconfigured)) == FallbackEngine()  # type: ignore[arg-type]
+    named = _fallback_engine_from(  # type: ignore[arg-type]
+        _Views(EngineView(slot="main", kind="openai", model="llama", status="works"))
+    )
+    assert (named.kind, named.slot, named.model) == ("openai", "main", "llama")
 
 
 def test_the_api_engine_is_a_checkable_dispatch_agent(

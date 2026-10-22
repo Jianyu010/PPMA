@@ -8,4 +8,6 @@
   and the configured main engine's fallback identity is read before each run, so its runtime model
   or trust changes are recorded and a change made mid-mission cannot rename the engine that
   answered. A queued dispatch record from before the change still gates the roster's keep on the
-  generation inside its stored engine string.
+  generation inside its stored engine string. An engine manager with no `main` view reads like an
+  unconfigured slot: the fallback run goes on with the bare identity instead of failing the
+  mission on an identity lookup.
