@@ -5,5 +5,7 @@
   (`preferred_trust_generation`, ADR-0041 Amendment 2) instead of inside it, so an engine switch
   is never misreported as a `trust` reset; `reset_reason` compares engine and model first. A
   Worker stored with the older ` trust=<n>` suffix keeps its engine through the Core's write-back,
-  and the configured main engine's fallback identity is read per run, so its runtime model or
-  trust changes are recorded.
+  and the configured main engine's fallback identity is read before each run, so its runtime model
+  or trust changes are recorded and a change made mid-mission cannot rename the engine that
+  answered. A queued dispatch record from before the change still gates the roster's keep on the
+  generation inside its stored engine string.

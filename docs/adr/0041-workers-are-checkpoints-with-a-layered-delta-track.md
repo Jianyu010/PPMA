@@ -441,6 +441,10 @@ the identity; the Core's write-back drops it too, before comparing, so a Worker 
 this amendment keeps its engine and is not reset by a spelling difference on its first review.
 
 Where bootstrap has the engine manager, the fallback's identity is read from the configured main
-engine before each fallback run rather than fixed at construction. That engine's model and trust
-can change at runtime (settings update the proxy without a restart), so a run names the engine it
-actually ran; an `openai` slot keeps its slot in the identity (`openai@main:<model>`).
+engine before each fallback run — before the mission starts, so a settings change during a long
+mission cannot rename the engine that answered — rather than fixed at construction. That engine's
+model and trust can change at runtime (settings update the proxy without a restart), so a run
+names the engine it actually ran; an `openai` slot keeps its slot in the identity
+(`openai@main:<model>`). A dispatch record written before this amendment carries the generation
+only inside `preferred_engine`; when `preferred_trust_generation` is absent the roster reads it
+from the old suffix, so the keep is still gated by the pin the record was built under.

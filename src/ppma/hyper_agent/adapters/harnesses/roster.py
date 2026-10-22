@@ -196,16 +196,14 @@ def _preferred(
     change is no keep, so the usual pick decides."""
     if not preferred_engine:
         return None
-    kind, slot, model = _parse_engine(preferred_engine)
+    kind, slot, model, legacy = _parse_engine(preferred_engine)
+    generation = preferred_trust_generation if preferred_trust_generation is not None else legacy
     for candidate in usable:
         if candidate.kind != kind or _kept_model(candidate, model) != model:
             continue
         if slot is not None and candidate.id != slot:
             continue  # another slot of that kind: its endpoint shares no cache with the Worker
-        if (
-            preferred_trust_generation is not None
-            and preferred_trust_generation != candidate.trust.generation
-        ):
+        if generation is not None and generation != candidate.trust.generation:
             continue  # the engine's trust changed: its transcript must be re-checked, so reset
         if not _at_or_above(candidate, model, usable, level):
             return None
@@ -219,18 +217,20 @@ def _preferred(
     return None
 
 
-def _parse_engine(engine: str) -> tuple[str, str | None, str | None]:
-    """Split an engine identity back into kind, slot and model.
+def _parse_engine(engine: str) -> tuple[str, str | None, str | None, int | None]:
+    """Split an engine identity back into kind, slot, model and any legacy generation.
 
     The slot is named only where it is not the kind (an ``openai`` slot). A `` trust=<n>``
-    suffix that an earlier version stored is dropped: the generation now travels beside the
-    identity (#1054), and an older Worker's string still names the same engine.
+    suffix that an earlier version stored is returned rather than merely dropped: the
+    generation now travels beside the identity (#1054), and a dispatch record written by the
+    previous build carries it only in the string, so the keep's pin check still sees it.
     """
     head, sep, tail = engine.rpartition(" trust=")
-    named = head if sep and tail.isdigit() else engine
+    legacy = int(tail) if sep and tail.isdigit() else None
+    named = head if legacy is not None else engine
     name, _, model = named.partition(":")
     kind, _, slot = name.partition("@")
-    return kind, (slot or None), (model or None)
+    return kind, (slot or None), (model or None), legacy
 
 
 def _at_or_above(
@@ -461,10 +461,12 @@ class RosterHarness:
         never count the switch. Naming it here makes the write-back and the ``model`` reset see
         it; a fallback that names an engine itself is left alone.
         """
+        # Read before the run, not after: a live settings change landing during a minutes-long
+        # mission must not rename the engine that actually answered (#1054 F3).
+        named = self._fallback_engine()
         result = await self._fallback.run(envelope)
         if result.engine is not None:
             return result
-        named = self._fallback_engine()
         return replace(
             result,
             engine=named.engine,

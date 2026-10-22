@@ -588,6 +588,33 @@ async def test_a_callable_fallback_engine_is_read_before_each_run() -> None:
     )
 
 
+@pytest.mark.anyio
+async def test_a_fallback_run_records_the_engine_configured_before_it_started() -> None:
+    """A live settings change mid-mission must not rename the engine that answered (#1054 F3)."""
+    current = [FallbackEngine(kind="claude-code", model="sonnet", trust_generation=1)]
+
+    class Switching(StubHarness):
+        async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
+            result = await super().run(envelope)
+            current[0] = FallbackEngine(kind="claude-code", model="opus", trust_generation=2)
+            return result
+
+    harness = RosterHarness(
+        FixedSource([]),
+        Switching(),
+        clock=lambda: datetime.now(UTC),
+        claude=lambda workspace, model: RecordingAgent("unused"),
+        cli_sandbox=lambda kind, workspace: lambda argv, hidden, *, environ: tuple(argv),
+        fallback_engine=lambda: current[0],
+    )
+    result = await harness.run(_envelope(difficulty="medium"))
+    assert (result.engine, result.model, result.trust_generation) == (
+        "claude-code:sonnet",
+        "sonnet",
+        1,
+    )
+
+
 def test_a_fallback_openai_slot_keeps_its_slot_in_the_identity() -> None:
     assert FallbackEngine(kind="openai", slot="main", model="m").engine == "openai@main:m"
     assert FallbackEngine(kind="claude-code", slot="claude-code").engine == "claude-code"
@@ -804,3 +831,25 @@ async def test_an_engine_stored_with_a_trust_suffix_still_names_the_same_engine(
     result = await harness.run(envelope)
     assert claude_calls == [(tmp_path, "sonnet")]
     assert (result.engine, result.model) == ("claude-code:sonnet", "sonnet")
+
+
+def test_a_legacy_generation_in_the_engine_string_still_gates_the_keep() -> None:
+    """A dispatch record from the previous build carries the pin only in the string (#1054 F4)."""
+    kept = choose(
+        [_cli("claude-code")],
+        "easy",
+        frozenset({"general"}),
+        f"claude-code:opus trust={LOCAL.generation}",
+        None,
+    )
+    assert kept is not None
+    assert kept.model == "opus"
+    moved = choose(
+        [_cli("claude-code")],
+        "easy",
+        frozenset({"general"}),
+        f"claude-code:opus trust={LOCAL.generation - 1}",
+        None,
+    )
+    assert moved is not None
+    assert moved.model == "haiku", "the pin moved: the roster does not keep the old engine"
