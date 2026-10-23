@@ -873,11 +873,22 @@ async function readFeed() {
     if (!feedTrusted) return null;
   }
   try {
-    const response = await fetch(`${ORIGIN}/_local/feed`, {
-      headers: { Accept: "application/json", Authorization: `Bearer ${token}`, "X-PPMA-Setup-Token": token },
+    const headers = { Accept: "application/json", Authorization: `Bearer ${token}`, "X-PPMA-Setup-Token": token };
+    const response = await fetch(`${ORIGIN}/_local/interruptions/poll`, {
+      method: "POST",
+      headers,
       signal: AbortSignal.timeout(5000),
     });
     if (response.ok) return await response.json();
+    if (response.status === 404 || response.status === 405) {
+      // An older PPMA (or a trust-attached one) has no budgeted poll route: read the plain
+      // feed so notifications and question windows keep working, unbudgeted as before.
+      const fallback = await fetch(`${ORIGIN}/_local/feed`, {
+        headers,
+        signal: AbortSignal.timeout(5000),
+      });
+      if (fallback.ok) return await fallback.json();
+    }
   } catch {
     /* PPMA restarting, or not PPMA any more: prove it again before the next read */
   }
@@ -1122,7 +1133,7 @@ if (!app.requestSingleInstanceLock()) {
     }
     ppmaReady = true;
     try {
-      notices = await startNotices({ notify: showNotice, ask: showAsk, claim: claimOnce });
+      notices = await startNotices({ notify: showNotice, ask: showAsk, claim: claimOnce, defer: (notice) => Boolean(notice.ref) && Notification.isSupported() });
     } catch (error) {
       // Connectors then use macOS's own dialogs; PPMA itself is unaffected.
       console.error(`Connector notices are off: ${error?.message ?? error}`);

@@ -35,6 +35,8 @@ def feed_items(
     labels: Mapping[str, Mapping[str, Any]],
     answers: Mapping[str, Mapping[str, Any]],
     now: datetime,
+    *,
+    limit: int | None = FEED_LIMIT,
 ) -> list[dict[str, Any]]:
     """The feed, oldest first: ``commands`` are ``(record value, updated_at)`` pairs, ``labels``
     the outcome labels by command id and ``answers`` the ``UiAskResult`` of answered questions."""
@@ -44,7 +46,9 @@ def feed_items(
         if item is not None:
             items.append(item)
     items.sort(key=lambda item: (item["created_at"], item["id"]))
-    kept = {id(item) for item in items[-FEED_LIMIT:]}
+    if limit is None:
+        return items
+    kept = {id(item) for item in items[-limit:]}
     return [item for item in items if id(item) in kept or _open(item)]
 
 
@@ -160,7 +164,7 @@ def _question(
     if value.get("target") != records.INBOX_APP or not isinstance(question, str):
         return None
     options = args.get("options")
-    expires = _instant(value.get("expires_at"))
+    expires = instant(value.get("expires_at"))
     if status is None:
         state = "expired" if expires is not None and expires <= now else "pending"
     elif status in _ANSWERED:
@@ -183,7 +187,7 @@ def _question(
     }
 
 
-def _instant(raw: Any) -> datetime | None:
+def instant(raw: Any) -> datetime | None:
     """An ISO instant (naive reads as UTC, as the Core writes them), or ``None``."""
     if not isinstance(raw, str):
         return None

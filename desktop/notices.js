@@ -130,7 +130,7 @@ function writeDiscovery(file, port, token) {
  * `ask(q, signal)` shows a question and resolves to {status, answer?}; `signal` aborts when the
  * connector stops waiting. Resolves to {port, token, close()}.
  */
-function startNotices({ notify, ask, claim = () => true, discovery = DEFAULT_DISCOVERY, host = "127.0.0.1" }) {
+function startNotices({ notify, ask, claim = () => true, defer = () => false, discovery = DEFAULT_DISCOVERY, host = "127.0.0.1" }) {
   const token = crypto.randomBytes(32).toString("hex");
   const reply = (response, status, body) => {
     response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
@@ -148,6 +148,8 @@ function startNotices({ notify, ask, claim = () => true, discovery = DEFAULT_DIS
     if (request.url === "/v1/notify") {
       const notice = parseNotify(body);
       if (!notice) return reply(response, 422, { error: "a notification needs a title" });
+      // Referenced Core notices are already in the feed; its budgeted watcher owns display.
+      if (defer(notice)) return reply(response, 202, { status: "shown" });
       if (notice.ref && !claim(notice.ref)) return reply(response, 202, { status: "shown" }); // the feed's copy was
       return (await notify(notice)) ? reply(response, 202, { status: "shown" }) : reply(response, 503, { error: "notifications are not available" });
     }

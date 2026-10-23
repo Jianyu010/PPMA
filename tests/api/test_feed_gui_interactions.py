@@ -616,8 +616,12 @@ def test_request_box_spins_shows_the_request_at_once_and_keeps_text_on_failure()
         createElementNS:(_,t)=>new TestNode(t), createTextNode:t=>new TestNode("text",t)};
       globalThis.CSS = {escape:v=>v};
       globalThis.window = {location:{search:""}, setTimeout, clearTimeout};
-      let post = null, feedReads = 0, holdFeed = null;
+      let post = null, feedReads = 0, holdFeed = null, budgetWrites = [];
       globalThis.fetch = async (url, init = {}) => {
+        if (url === "/_local/interruptions") {
+          if (init.method === "PUT") budgetWrites.push(JSON.parse(init.body));
+          return Response.json({ pinned_cap: 4 });
+        }
         if (url === "/_local/requests") return new Promise((resolve) => { post = resolve; });
         if (url === "/_local/feed") {
           feedReads += 1;
@@ -673,6 +677,17 @@ def test_request_box_spins_shows_the_request_at_once_and_keeps_text_on_failure()
       await flush();
       assert.equal(input().attrs.value, "Book the dentist", "a failed send keeps the text");
       assert.ok(box().textContent.includes("Not sent: PPMA is restarting"));
+      type("Don't bother me before 8"); submit();
+      const proposal = {pinned_quiet_hours: {start:"22:00", end:"08:00"}, pinned_cap:0};
+      post(Response.json({proposal}, {status:202}));
+      await flush();
+      assert.equal(budgetWrites.length, 0, "a proposal never changes the owner's setting");
+      const confirm = box().flatten().find(
+        n => n.tag === "button" && n.textContent === "Confirm quiet hours");
+      assert.ok(confirm, "the proposal offers an explicit confirmation");
+      await confirm.events.click(); await flush();
+      assert.deepEqual(budgetWrites, [{...proposal, pinned_cap:4}],
+        "confirmation preserves a cap pin changed since the proposal");
       app.dispose(); console.log("ok");
     """.replace("__FEED__", json.dumps(feed)).replace("__CLIENT__", json.dumps(client))
     result = subprocess.run(

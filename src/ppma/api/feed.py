@@ -23,6 +23,8 @@ from fastapi.responses import StreamingResponse
 
 from ppma.api.inbox import Inbox, NotOpen, UnfitAnswer
 from ppma.api.local import LOCAL_SPACE
+from ppma.core.core import Core
+from ppma.core.interruptions import proposal
 from ppma.core.readable import readable
 from ppma.core.views import Views
 from ppma_contracts.standard import UiAskResult, UserCorrectionPayload, UserRequestPayload
@@ -196,12 +198,22 @@ def feed_router(
         return item | {"status": "dismissed"}
 
     @router.post("/_local/requests", status_code=202)
-    async def request(body: UserRequestPayload) -> dict[str, Any]:
+    async def request(body: UserRequestPayload, http: Request) -> dict[str, Any]:
         if inbox is None:
             raise HTTPException(status_code=409, detail="This server has no PPMA inbox.")
         text = body.text.strip()
         if not readable(text):
             raise HTTPException(status_code=422, detail="Say what PPMA should do.")
+        budget = await cast(Core, http.app.state.core).interruption_budget(LOCAL_SPACE)
+        proposed = proposal(text, budget["quiet_hours"])
+        if proposed is not None:
+            return {
+                "proposal": {
+                    "pinned_quiet_hours": proposed,
+                    "pinned_cap": budget.get("pinned_cap"),
+                },
+                "text": text,
+            }
         message = await inbox.request(body.model_copy(update={"text": text}))
         snapshot.invalidate()
         return {"id": message.id, "text": message.payload["text"]}

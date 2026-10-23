@@ -185,6 +185,7 @@ class Commit:
         causation_id: str | None = None,
         correlation_id: str | None = None,
         attempts: int = ATTEMPTS,
+        initial: ActivationDecision | None = None,
     ) -> Handled:
         """Commit the decision ``build(version)`` returns, rebuilding it on a stale version.
 
@@ -192,12 +193,17 @@ class Commit:
         ``expected_version=version``; a ``StaleDecision`` re-reads and rebuilds (rule 4). The
         space is marked first (rule 8). ``confidences`` are the commands' priors from ``issue``;
         each build's commands are learned from the space's labels before they are committed
-        (#821), with their ``calibration/issued/`` records.
+        (#821), with their ``calibration/issued/`` records. ``initial`` is a build a caller made
+        for the same version just before calling; it is reused when nothing changed since, and
+        rebuilt otherwise.
         """
         await self.committer.mark_space(space)
         version = await self.state.version(space)
         priors = tuple(confidences)
-        built, confidences = await self._learned(space, await build(version), priors)
+        if initial is not None and initial.expected_version == version:
+            built, confidences = await self._learned(space, initial, priors)
+        else:
+            built, confidences = await self._learned(space, await build(version), priors)
         # Keep the initial build optimistic. On contention, serialize the fresh
         # rebuild and commit so other facade writers cannot exhaust its retries.
         # Model proposal calls happen in the handlers, outside this section.
