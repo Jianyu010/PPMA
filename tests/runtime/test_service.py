@@ -8,7 +8,7 @@ lifecycle, a converse turn streams, an issued command's expiry fires, and ``stop
 
 import asyncio
 import logging
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
@@ -20,7 +20,7 @@ from ppma.core.expiry import ExpiryPolicy
 from ppma.hyper_agent.ports.ask import AskRequest
 from ppma.hyper_agent.ports.harness import DispatchEnvelope, DispatchResult
 from ppma.missions.sandbox import Sandbox
-from ppma.runtime.service import Runtime
+from ppma.runtime.service import INTERACTIVE_REPLY_SECONDS, Runtime
 from ppma_contracts.converse import ConverseDelta, ConverseDone, ConverseRequest
 from ppma_contracts.ingest import MessageBatch
 from ppma_contracts.manifest import AppManifest
@@ -238,6 +238,35 @@ async def test_converse_streams_deltas_that_join_to_the_reply(tmp_path: Path) ->
         assert done.correlation_id is not None
         explanation = await built.views.explanation(_SPACE, done.decision_id)
         assert explanation is not None
+    finally:
+        await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_the_converse_reply_is_bounded_from_when_the_turn_arrived(tmp_path: Path) -> None:
+    """#773 §15: one interactive bound, computed when the server accepts the turn.
+
+    The reply's ask inherits that absolute instant instead of a bound of its own, so queueing
+    inside the runtime spends the same 30 seconds the user is waiting, and the bound is the
+    documented maximum rather than something longer.
+    """
+    arrived = datetime(2026, 10, 23, 9, 0, tzinfo=UTC)
+
+    def frozen() -> datetime:
+        """A clock that does not move, so the inherited instant is exact."""
+        return arrived
+
+    built = helpers.build_runtime(
+        tmp_path, agent=helpers.fake_agent({"converse.reply": "hi"}, clock=frozen), clock=frozen
+    )
+    await built.runtime.start()
+    try:
+        request = ConverseRequest(app="notes", text="hello")
+        async for _ in built.runtime.converse(_SPACE, request):
+            pass
+        (ask,) = [r for r in built.agent.requests if r.task == "converse.reply"]
+        assert INTERACTIVE_REPLY_SECONDS <= 30.0
+        assert ask.deadline == arrived + timedelta(seconds=INTERACTIVE_REPLY_SECONDS)
     finally:
         await built.runtime.stop()
 

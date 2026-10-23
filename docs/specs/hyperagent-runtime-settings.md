@@ -149,6 +149,10 @@ waited five seconds in the queue has twenty-five left, never thirty. Splitting t
 answer; a remainder too small to hold a usable slice starts no target at all and the caller gets
 an explicit failure instead of a late answer.
 
+Every reply a user waits for takes that one path: the contract's converse route and the inbox
+request box's answer both call `Runtime.converse`, so no endpoint can answer a waiting user
+outside the bound, and a new one would have to bypass converse to do it (#773).
+
 **The local engine is a separate binding, never a third slot.** It has its own provider, loopback
 endpoint, model and trust, and it joins no dispatch roster and no mission. `PUT
 /_local/routing/local` accepts only a loopback IP literal (`127.0.0.1` or `[::1]`), refuses
