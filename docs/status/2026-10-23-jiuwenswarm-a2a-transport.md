@@ -1,0 +1,12 @@
+- 2026-10-23 — **A bounded HTTP transport exists for the JiuwenSwarm A2A harness, still unwired
+  (#807)**: `adapters/harnesses/jiuwenswarm_http.py` resolves the gateway host once, classifies
+  every answer and connects to the admitted address while TLS still verifies the host name, so a
+  later DNS answer cannot move a dispatch; remote endpoints must be `https` and public (plain
+  `http` only for an all-loopback gateway behind an explicit switch), embedded credentials,
+  queries, fragments and zone ids are refused, a 3xx is a refusal rather than a second request
+  to a `Location` host, environment proxies are ignored, responses are read to a fixed cap, and
+  the bearer token never enters an error. `DeploymentAttestation` refuses to construct the
+  transport or probe the Agent Card unless the owner attests tools disabled/read-only and
+  reasoning not exposed; `fetch_agent_card` admits only a same-origin card naming the pinned
+  protocol version. Nothing in `bootstrap` builds it and no test opens a non-loopback socket;
+  live server-side verification, task reconciliation and usage accounting remain open.

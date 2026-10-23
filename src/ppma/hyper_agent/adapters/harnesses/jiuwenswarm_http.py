@@ -1,0 +1,503 @@
+"""Pinned, bounded HTTP egress for the JiuwenSwarm A2A gateway (Issue #807).
+
+This is the concrete transport behind ``JiuwenSwarmA2AHarness``. It is still **unwired**:
+nothing in ``bootstrap`` builds it, no engine slot offers it, and no test opens a non-loopback
+socket. What it fixes in code, rather than in prose, is the set of admission rules the plan
+(``docs/plans/2026-10-19-jiuwenswarm-a2a-integration.md``) requires before any dispatch may
+leave PPMA:
+
+- **Endpoint policy.** Only ``https`` for a remote gateway; plain ``http`` is accepted only when
+  every resolved address is loopback, which is how a local gateway listens by default. Embedded
+  credentials, fragments, queries, zone ids and non-ASCII hosts are refused.
+- **Pinned address.** The host is resolved once, every resolved address is classified, and the
+  connection is made to that pinned address while TLS still verifies the *host name* (SNI and
+  certificate, ``server_hostname``). A DNS answer that changes after admission cannot move the
+  request to another address. Private, loopback (for a remote name), link-local, multicast and
+  reserved answers are refused, so the gateway cannot be rebound onto the metadata service or an
+  unapproved internal host.
+- **No redirects, bounded bytes.** One POST per dispatch; a 3xx is a refusal, never a second
+  request to a ``Location`` host, and the response is read to a fixed cap.
+- **Bearer auth.** An owner token is sent only as ``Authorization``; it never appears in an
+  error, a log line or a URL.
+- **Deployment attestation.** The transport refuses to exist unless the owner attests that the
+  pinned gateway runs with tools disabled or read-only and does not expose reasoning as
+  working state. This is an attestation, not remote proof; it exists so a deployment that
+  cannot accept remote effects is never wired by accident.
+
+The upstream release this client was written against is ``PINNED_VERSION``; the protocol
+version it requires in the Agent Card is ``PROTOCOL_VERSION``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import socket
+import ssl
+import urllib.error
+import urllib.request
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from functools import partial
+from http.client import HTTPConnection, HTTPSConnection
+from ipaddress import ip_address
+from typing import Any, Literal
+from urllib.parse import urlsplit
+
+from ppma.hyper_agent.ports.errors import PermanentInferenceError
+
+PINNED_VERSION = "v0.2.7"
+"""The JiuwenSwarm release whose A2A gateway shape this client was written against."""
+PROTOCOL_VERSION = "1.0.0"
+"""The A2A protocol version the pinned gateway advertises by default."""
+AGENT_CARD_PATH = "/.well-known/agent-card.json"
+MAX_RESPONSE_BYTES = 32_768
+MAX_ENDPOINT_CHARS = 2_048
+MAX_ADDRESSES = 8
+
+Resolver = Callable[[str, int], Iterable[str]]
+"""``(host, port) -> addresses``; injectable so tests never touch a real resolver."""
+
+ToolsProfile = Literal["disabled", "read-only", "enabled"]
+
+
+class A2AEgressError(PermanentInferenceError):
+    """Egress failed or was refused; the message never carries the endpoint, token or payload."""
+
+
+def _refuse(message: str) -> A2AEgressError:
+    """A refusal that happened before a request left PPMA, or a non-retryable reply."""
+    error = A2AEgressError(message)
+    error.calls = 0
+    return error
+
+
+def _default_resolve(host: str, port: int) -> tuple[str, ...]:
+    """Resolve once, deduplicating addresses, so one admission pins one destination."""
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError) as exc:
+        raise _refuse("A2A endpoint host does not resolve") from exc
+    addresses: list[str] = []
+    for info in infos:
+        address = info[4][0]
+        if isinstance(address, str) and address not in addresses:
+            addresses.append(address)
+    if not addresses:
+        raise _refuse("A2A endpoint host has no address")
+    if len(addresses) > MAX_ADDRESSES:
+        raise _refuse("A2A endpoint host resolves to too many addresses")
+    return tuple(addresses)
+
+
+def _is_loopback_address(address: str) -> bool:
+    try:
+        return ip_address(address).is_loopback
+    except ValueError:
+        return False
+
+
+def _is_public_address(address: str) -> bool:
+    """Only globally routable unicast qualifies; metadata and intranet ranges are refused."""
+    try:
+        parsed = ip_address(address)
+    except ValueError:
+        return False
+    return parsed.is_global and not (
+        parsed.is_private
+        or parsed.is_loopback
+        or parsed.is_link_local
+        or parsed.is_multicast
+        or parsed.is_reserved
+        or parsed.is_unspecified
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class A2AEndpoint:
+    """One admitted gateway endpoint and the address requests are pinned to."""
+
+    url: str
+    host: str
+    port: int
+    address: str
+    loopback: bool
+
+    @property
+    def origin(self) -> str:
+        """``scheme://host:port``, the only origin an Agent Card may name."""
+        host = f"[{self.host}]" if ":" in self.host else self.host
+        return f"{urlsplit(self.url).scheme}://{host}:{self.port}"
+
+    @classmethod
+    def parse(
+        cls,
+        raw: str,
+        *,
+        resolve: Resolver = _default_resolve,
+        allow_plain_http: bool = False,
+    ) -> A2AEndpoint:
+        """Admit ``raw`` or raise ``A2AEgressError``; never returns a partially checked URL.
+
+        ``allow_plain_http`` exists for an owner who deliberately speaks plain HTTP to a
+        *loopback* gateway; it can never admit plain HTTP to a remote host.
+        """
+        if not isinstance(raw, str) or not raw or len(raw) > MAX_ENDPOINT_CHARS:
+            raise _refuse("A2A endpoint must be a bounded non-empty string")
+        if not raw.isascii() or any(char.isspace() for char in raw):
+            raise _refuse("A2A endpoint must be ASCII without whitespace")
+        try:
+            parts = urlsplit(raw)
+            port = parts.port
+        except ValueError as exc:
+            raise _refuse("A2A endpoint is not a valid URL") from exc
+        if parts.scheme not in {"http", "https"}:
+            raise _refuse("A2A endpoint must be http(s)")
+        if parts.username is not None or parts.password is not None:
+            raise _refuse("A2A endpoint must not embed credentials")
+        if parts.fragment or parts.query:
+            raise _refuse("A2A endpoint must not carry a fragment or query")
+        host = parts.hostname or ""
+        if not host or "%" in host:
+            raise _refuse("A2A endpoint needs a plain host name")
+        if port is None:
+            port = 443 if parts.scheme == "https" else 80
+        if port == 0:
+            raise _refuse("A2A endpoint port is invalid")
+        try:
+            addresses = tuple(resolve(host, port))
+        except A2AEgressError:
+            raise
+        except (OSError, UnicodeError, ValueError) as exc:
+            raise _refuse("A2A endpoint host does not resolve") from exc
+        if not addresses or len(addresses) > MAX_ADDRESSES:
+            raise _refuse("A2A endpoint host has no usable address")
+        loopback = all(_is_loopback_address(address) for address in addresses)
+        if loopback:
+            if parts.scheme == "http" and not allow_plain_http:
+                raise _refuse("plain HTTP is only admitted for a loopback gateway when enabled")
+        elif not all(_is_public_address(address) for address in addresses):
+            raise _refuse("A2A endpoint resolves to a non-public address")
+        elif parts.scheme != "https":
+            raise _refuse("a remote A2A endpoint must use https")
+        return cls(url=raw, host=host, port=port, address=addresses[0], loopback=loopback)
+
+
+@dataclass(frozen=True, slots=True)
+class DeploymentAttestation:
+    """The owner's statement about the pinned gateway's enforced profile (never remote proof).
+
+    ``tools`` must be ``disabled`` or ``read-only``: a remote agent that can take effects is
+    outside what a text-only dispatch may authorize. ``reasoning_exposed`` mirrors
+    ``A2A_SERVER_EXPOSE_REASONING``; the pinned gateway defaults it on, so the owner must turn
+    it off before admission.
+    """
+
+    version: str
+    tools: ToolsProfile
+    reasoning_exposed: bool = True
+
+    def admit(self) -> None:
+        """Refuse a deployment whose enforced profile this client cannot accept."""
+        if not self.version.strip() or not self.version.isascii():
+            raise _refuse("A2A deployment version must be named")
+        if self.tools not in ("disabled", "read-only"):
+            raise _refuse("A2A deployment must run with tools disabled or read-only")
+        if self.reasoning_exposed:
+            raise _refuse("A2A deployment must not expose reasoning as working state")
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Fail closed: a dispatch request must never forward its bearer token by redirect."""
+
+    def redirect_request(
+        self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str
+    ) -> None:
+        return None
+
+    def http_error_302(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str | None = None,
+    ) -> None:
+        raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
+
+    http_error_301 = http_error_302
+    http_error_303 = http_error_302
+    http_error_307 = http_error_302
+    http_error_308 = http_error_302
+
+
+class _PinnedHTTPConnection(HTTPConnection):
+    """Connect to the admitted address, not to whatever DNS answers now."""
+
+    def __init__(self, host: str, *, pinned: str, port: int | None = None, timeout: Any = None):
+        super().__init__(host, port, timeout=timeout)
+        self._pinned = pinned
+
+    def connect(self) -> None:
+        self.sock = socket.create_connection((self._pinned, self.port), self.timeout)
+
+
+class _PinnedHTTPSConnection(HTTPSConnection):
+    """Connect to the admitted address while TLS still verifies the configured host name."""
+
+    def __init__(
+        self,
+        host: str,
+        *,
+        pinned: str,
+        port: int | None = None,
+        timeout: Any = None,
+        context: ssl.SSLContext | None = None,
+    ):
+        admitted = context or ssl.create_default_context()
+        super().__init__(host, port, timeout=timeout, context=admitted)
+        self._pinned = pinned
+        self._admitted_context = admitted
+
+    def connect(self) -> None:
+        self.sock = socket.create_connection((self._pinned, self.port), self.timeout)
+        self.sock = self._admitted_context.wrap_socket(self.sock, server_hostname=self.host)
+
+
+class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+    """``http://`` opens a connection pinned to ``address``."""
+
+    def __init__(self, address: str) -> None:
+        super().__init__()
+        self._address = address
+
+    def http_open(self, req: urllib.request.Request) -> Any:
+        return self.do_open(partial(_PinnedHTTPConnection, pinned=self._address), req)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    """``https://`` opens a connection pinned to ``address`` with host-name verification."""
+
+    def __init__(self, address: str) -> None:
+        super().__init__()
+        self._address = address
+
+    def https_open(self, req: urllib.request.Request) -> Any:
+        return self.do_open(partial(_PinnedHTTPSConnection, pinned=self._address), req)
+
+
+def _opener(address: str) -> urllib.request.OpenerDirector:
+    """One opener for one endpoint: pinned handlers, no redirects, no environment proxy."""
+    return urllib.request.build_opener(
+        _NoRedirect(),
+        _PinnedHTTPHandler(address),
+        _PinnedHTTPSHandler(address),
+        urllib.request.ProxyHandler({}),
+    )
+
+
+def _read_json(
+    opener: urllib.request.OpenerDirector,
+    request: urllib.request.Request,
+    timeout: float,
+) -> object:
+    """One bounded read: a fixed byte cap and a one-byte overflow probe."""
+    try:
+        response = opener.open(request, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        # Release the open socket a refused 3xx or error response still carries.
+        exc.close()
+        raise A2AEgressError("A2A gateway refused the request") from None
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        raise A2AEgressError("A2A gateway could not be reached") from exc
+    with response:
+        chunks: list[bytes] = []
+        remaining = MAX_RESPONSE_BYTES
+        while remaining:
+            chunk = response.read(min(64 * 1024, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        if remaining == 0 and response.read(1):
+            raise A2AEgressError("A2A gateway response exceeds the allowed byte size")
+    try:
+        return json.loads(b"".join(chunks).decode("utf-8"))
+    except (ValueError, RecursionError):
+        raise A2AEgressError("A2A gateway response is not valid JSON") from None
+
+
+def post_json(
+    endpoint: A2AEndpoint,
+    headers: Mapping[str, str],
+    body: bytes,
+    timeout: float,
+) -> object:
+    """Default POST: one request to the pinned address, no redirect, bounded response."""
+    request = urllib.request.Request(
+        endpoint.url,
+        data=body,
+        headers={"Content-Type": "application/json", **headers},
+        method="POST",
+    )
+    return _read_json(_opener(endpoint.address), request, timeout)
+
+
+def get_card_json(endpoint: A2AEndpoint, headers: Mapping[str, str], timeout: float) -> object:
+    """Default GET of the pinned gateway's Agent Card from the same admitted origin."""
+    request = urllib.request.Request(
+        endpoint.origin + AGENT_CARD_PATH, headers=dict(headers), method="GET"
+    )
+    return _read_json(_opener(endpoint.address), request, timeout)
+
+
+Post = Callable[[A2AEndpoint, Mapping[str, str], bytes, float], object]
+Get = Callable[[A2AEndpoint, Mapping[str, str], float], object]
+
+
+def _admit_token(token: str | None) -> None:
+    """A bearer token is one header value: no empty, non-ASCII or line-breaking text."""
+    if token is not None and (not token or not token.isascii() or "\r" in token or "\n" in token):
+        raise ValueError("A2A bearer token must be non-empty ASCII without line breaks")
+
+
+def _headers(token: str | None) -> dict[str, str]:
+    """The one header policy both a dispatch and an Agent Card probe use."""
+    headers = {"Accept": "application/json", "User-Agent": "ppma-jiuwenswarm-a2a/1"}
+    if token is not None:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+class A2AHttpTransport:
+    """One POST per dispatch to an admitted JiuwenSwarm gateway; never retries or redirects."""
+
+    def __init__(
+        self,
+        endpoint: A2AEndpoint,
+        *,
+        attestation: DeploymentAttestation,
+        token: str | None = None,
+        timeout: float = 30.0,
+        post: Post = post_json,
+    ) -> None:
+        attestation.admit()
+        if timeout <= 0:
+            raise ValueError("A2A transport timeout must be positive")
+        _admit_token(token)
+        self._endpoint = endpoint
+        self._token = token
+        self._timeout = timeout
+        self._post = post
+
+    @property
+    def endpoint(self) -> A2AEndpoint:
+        """The admitted endpoint this transport may contact."""
+        return self._endpoint
+
+    async def __call__(self, payload: Mapping[str, Any]) -> object:
+        """Send ``payload`` once; the harness decides what a failure means."""
+        try:
+            body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        except (TypeError, ValueError, OverflowError, RecursionError):
+            raise _refuse("A2A request cannot be encoded") from None
+        return await asyncio.to_thread(
+            self._post, self._endpoint, _headers(self._token), body, self._timeout
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class AgentCard:
+    """The admitted fields of a gateway Agent Card; never a place to trust the remote."""
+
+    name: str
+    version: str | None
+    protocol_version: str | None
+    url: str | None
+
+
+def _card_urls(card: Mapping[str, Any]) -> list[str]:
+    """Every URL a card names for its JSON-RPC service, in both documented shapes."""
+    urls: list[str] = []
+    single = card.get("url")
+    if isinstance(single, str):
+        urls.append(single)
+    for key in ("supported_interfaces", "supportedInterfaces"):
+        interfaces = card.get(key)
+        if isinstance(interfaces, list):
+            for interface in interfaces:
+                if isinstance(interface, Mapping) and isinstance(interface.get("url"), str):
+                    urls.append(interface["url"])
+    return urls
+
+
+def _card_protocol_versions(card: Mapping[str, Any]) -> list[str]:
+    versions: list[str] = []
+    for key in ("protocolVersion", "protocol_version"):
+        value = card.get(key)
+        if isinstance(value, str):
+            versions.append(value)
+    for key in ("supported_interfaces", "supportedInterfaces"):
+        interfaces = card.get(key)
+        if isinstance(interfaces, list):
+            for interface in interfaces:
+                if isinstance(interface, Mapping):
+                    for version_key in ("protocolVersion", "protocol_version"):
+                        value = interface.get(version_key)
+                        if isinstance(value, str):
+                            versions.append(value)
+    return versions
+
+
+def _same_origin(url: str, endpoint: A2AEndpoint) -> bool:
+    try:
+        parts = urlsplit(url)
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+    except ValueError:
+        return False
+    return (
+        parts.scheme == urlsplit(endpoint.url).scheme
+        and (parts.hostname or "").lower() == endpoint.host.lower()
+        and port == endpoint.port
+    )
+
+
+def read_agent_card(card: object, endpoint: A2AEndpoint) -> AgentCard:
+    """Admit a card from the pinned gateway or refuse it; never follow a card-supplied host."""
+    if not isinstance(card, Mapping):
+        raise _refuse("A2A Agent Card is not an object")
+    name = card.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise _refuse("A2A Agent Card has no name")
+    urls = _card_urls(card)
+    if not urls:
+        raise _refuse("A2A Agent Card names no JSON-RPC endpoint")
+    if any(not _same_origin(url, endpoint) for url in urls):
+        raise _refuse("A2A Agent Card names another origin")
+    versions = _card_protocol_versions(card)
+    if any(version != PROTOCOL_VERSION for version in versions):
+        raise _refuse("A2A Agent Card names an unsupported protocol version")
+    version = card.get("version")
+    return AgentCard(
+        name=name.strip(),
+        version=version if isinstance(version, str) else None,
+        protocol_version=versions[0] if versions else None,
+        url=urls[0],
+    )
+
+
+def fetch_agent_card(
+    endpoint: A2AEndpoint,
+    *,
+    attestation: DeploymentAttestation,
+    token: str | None = None,
+    timeout: float = 10.0,
+    get: Get = get_card_json,
+) -> AgentCard:
+    """Read and admit the pinned gateway's Agent Card; no dispatch and no user context."""
+    attestation.admit()
+    if timeout <= 0:
+        raise ValueError("A2A Agent Card timeout must be positive")
+    _admit_token(token)
+    return read_agent_card(get(endpoint, _headers(token), timeout), endpoint)

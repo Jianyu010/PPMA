@@ -158,6 +158,15 @@ adapter PR.
       concurrent contexts and worker failure staging. Tests are **committed, not run**.
 - [ ] Implement a real, bounded HTTP transport only after the target version, server-side
       effect-disablement, auth, DNS/redirect policy and task reconciliation are verified.
+      **Partly done, still unwired:** `adapters/harnesses/jiuwenswarm_http.py` now holds the
+      transport *policy* — resolve once and pin the address (TLS still verifies the host name),
+      `https`-only for a remote gateway with every answer required to be public, plain `http`
+      only for an all-loopback gateway behind an explicit switch, no redirects and no
+      environment proxies, a fixed response byte cap, bearer auth that never reaches an error,
+      a `DeploymentAttestation` gate (tools disabled/read-only, reasoning not exposed) and a
+      same-origin, pinned-protocol Agent Card probe. Nothing builds it from `bootstrap`, and
+      the target version, server-side effect-disablement and task reconciliation are unverified
+      against a live gateway, so this item stays open.
 - [ ] Keep A2A SDK imports (if needed) inside `hyper_agent.adapters`, under an optional
       `pyproject.toml` extra; no new `core`, `missions` or contract imports of vendor SDKs.
 - [x] Map a text-only mission envelope -> fresh `SendMessage` request and a validated
