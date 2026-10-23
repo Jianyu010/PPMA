@@ -736,9 +736,9 @@ the scenarios replacing them have proved themselves.
 | nightly retry | 1, predicate or judge failures only | never for hard invariants |
 | weekly bar | at least 1 counted case passes; warn below 2/3 | |
 | biweekly bar | at least 2/3 per row, plus manual sign-offs | per-scenario override with reason |
-| metric regression bar | ±5% of baseline | blocks only the biweekly |
+| metric regression bar | 5%: a token or latency increase, an accuracy drop | blocks only the biweekly; a token drop beyond 5% only warns |
 | critical metric warning | more than 20% | files a critical issue on any cadence |
-| latency bar | ±5%, widened only after measuring noise | that metric only |
+| latency bar | a 5% increase, widened only after measuring noise | that metric only |
 | baseline | median of last 5 green runs, same key | NO_BASELINE below 5 |
 | nightly budget | 300 model calls, 45 minutes (with retry reserve) | revise after the first measured weeks |
 | quarantine | at most 14 days; expired counts again | renewal needs a new reason |
