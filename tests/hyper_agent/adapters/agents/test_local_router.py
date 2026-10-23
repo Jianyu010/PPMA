@@ -1,11 +1,12 @@
 """#773 D2: one interactive ask, two targets, at most one switch, one reply bound.
 
-The §20 cases this file carries by name: R06 (the local-first set never grows as the dial rises,
-and a tie at the midpoint is the API's), R07/R08 (a second failure ends the ask rather than looping
-back to the first target), R09 (a budget refusal is the owner's policy: never a network fault and
-never a reason to swap targets), R12 (off restores the old answer for every task spelling), R17 (no
-fallback exists and the router says so instead of inventing one), S01 (no send for a label the
-target may not see), plus the H cases the shadow offers are counted under.
+The §20 cases this file carries by name: R01 (the feature off is the legacy path at every dial and
+measures nothing), R06 (the local-first set never grows as the dial rises, and a tie at the midpoint
+is the API's), R07/R08 (a second failure ends the ask rather than looping back to the first target),
+R09 (a budget refusal is the owner's policy: never a network fault and never a reason to swap
+targets), R12 (off restores the old answer for every task spelling), R17 (no fallback exists and the
+router says so instead of inventing one), S01 (no send for a label the target may not see), plus the
+H cases the shadow offers are counted under.
 
 Offline: both legs are recording stand-ins; no socket and no provider is involved.
 """
@@ -744,15 +745,19 @@ def test_with_no_local_a_failure_is_the_apis_own_and_not_a_fake_answer() -> None
     assert len(api.seen) == 1, "one attempt, no retry loop of the router's own"
 
 
-def test_the_shadow_follows_its_own_switch_not_the_dial() -> None:
-    # §18: two switches, two meanings. Turning routing off stops PPMA choosing the local model;
-    # it does not stop measuring it, which is what an owner who left learning on asked for.
+@pytest.mark.parametrize("dial", [0, 50, 100])
+def test_off_measures_nothing_at_any_dial(dial: int) -> None:
+    # §20 R01: with the local feature off, every dial is the legacy path — the API answers, the
+    # local engine is never called, and nothing is measured. "Disable local" stops routing and
+    # shadow tasks alike (§8.2), so the shadow's own switch (§18) decides whether an enabled
+    # feature measures; it cannot keep measuring a feature the owner switched off.
     api, local, sink = ApiLeg("api"), Leg("local"), Sink()
-    router = _router(api, local, _view(enabled=False, shadow=True), shadow=sink)
+    router = _router(api, local, _view(enabled=False, strictness=dial, shadow=True), shadow=sink)
     answer = _run(router)
     assert answer.provenance.adapter == "api"
-    assert [pair.request_id for pair, _ in sink.offers] == ["req-1"]
-    assert sink.skips == []
+    assert local.seen == []
+    assert sink.offers == []
+    assert sink.skips == ["routing-off"]
 
 
 def test_a_pair_the_store_cannot_keep_does_not_cost_the_owners_reply() -> None:

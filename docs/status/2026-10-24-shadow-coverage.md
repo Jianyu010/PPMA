@@ -4,8 +4,10 @@
   now counts a skip with a short reason — `switched-off`, `no-local`, `not-drawn`,
   `other-task`, `unnamed` — and `GET /_local/routing/diagnostics` carries a `shadow` block
   with `stored`, `held`, `pending`, `settled`, `answered`, `failed`, `duplicates`,
-  `busy_skips`, `dropped`, `closed_skips` and those reasons. Two rules fell out of it: the
-  shadow is its own switch, so a request the router delegates straight to the API is still
-  offered (the dial being off is not the owner withdrawing the measurement), and the delegated
-  path now counts `no-local` instead of returning before the shadow sees anything. The block
-  is integers and words, never a request id, label, prompt or answer.
+  `busy_skips`, `dropped`, `closed_skips` and those reasons. One rule fell out of it: the
+  delegated path counts `no-local` instead of returning before the shadow sees anything. The
+  other rule this entry first stated — that the shadow is its own switch, so a request the
+  router delegates with the feature off is still offered — was wrong and was corrected the
+  same day: the feature switch off stops routing and measurement alike and is counted
+  `routing-off` (handoff §20 R01, §8.2). The block is integers and words, never a request id,
+  label, prompt or answer.

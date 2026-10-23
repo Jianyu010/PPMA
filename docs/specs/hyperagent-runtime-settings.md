@@ -281,8 +281,8 @@ the cohort holds 50 comparable pairs the warmup rate applies (1.0), after that t
 (0.1); both are the handoff's starting points, not measurements. The decision carries the rate in
 force, so a report divides by the chance each request had of being drawn instead of describing
 only the requests that happened to be sampled — the difference between "the local model was fast
-and right" and an estimate over the traffic. A skip records which kind it was: the owner's
-switch, no attached engine, or the draw.
+and right" and an estimate over the traffic. A skip records which kind it was: the feature being
+off, the owner's switch, no attached engine, or the draw.
 
 A drawn pair is then actually run. The router offers it to
 `hyper_agent/adapters/agents/shadow_pairs.py` only after the API has answered, and only for the
@@ -308,11 +308,14 @@ are process-local and describe, they never decide: routing reads the dial and re
 counts. The answer carries a `shadow` block beside them, and it is the one that can say *why there
 is no sample*: `stored` is how many pairs were kept, `held`/`pending`/`settled`/`answered`/`failed`
 follow them through the run, and `skips` is a short reason per request that never got a run —
-`switched-off`, `no-local`, `not-drawn`, `other-task`, `unnamed`. A zero with no reason would be
-indistinguishable from a broken shadow, which is exactly what a coverage claim must not be, so the
-two switches stay separate in the counting too: turning routing off does not stop the measurement
-(the shadow switch does), and with no engine attached every request is counted `no-local` rather
-than quietly disappearing. The counts are still integers and words, never a request id, a label, a
+`routing-off`, `switched-off`, `no-local`, `not-drawn`, `other-task`, `unnamed`. A zero with no
+reason would be indistinguishable from a broken shadow, which is exactly what a coverage claim must
+not be, so the two switches keep their own meanings in the counting too: the feature switch off
+means nothing is routed *or* measured (`routing-off`, handoff §20 R01 — "disable local" stops
+routing and shadow tasks alike, §8.2), while with the feature on but its own switch off nothing is
+measured either (`switched-off`); only an enabled feature measures, and with no engine attached
+every request is counted `no-local` rather than quietly disappearing. The counts are still integers
+and words, never a request id, a label, a
 prompt or an answer.
 numbers, so a restart starting at zero cannot change how a reply is answered. A reason is recorded
 against the answering leg and a request that both engines refused is counted as failed with the last

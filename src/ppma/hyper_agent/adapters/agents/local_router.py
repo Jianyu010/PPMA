@@ -59,6 +59,9 @@ never re-run for a sample (H04).
 SHADOW_SKIP_SWITCHED_OFF = "switched-off"
 """The owner has the shadow switch off, so nothing was drawn (H03)."""
 
+SHADOW_SKIP_ROUTING_OFF = "routing-off"
+"""The local feature itself is off, so nothing is routed *or* measured (R01, §8.2)."""
+
 SHADOW_SKIP_NO_LOCAL = "no-local"
 """No local engine is attached, so there is nothing to run a pair on."""
 
@@ -299,14 +302,26 @@ class LocalRouterAgent:
                 "shadow: the pair for %s was not kept (%s)", request_id, type(exc).__name__
             )
 
+    def _note_routing_off(self) -> None:
+        """Count that the feature, not the sample, is why nothing was drawn (§20 R01)."""
+        sink = self._shadow
+        if sink is not None:
+            sink.note_skip(SHADOW_SKIP_ROUTING_OFF)
+
     async def ask(self, request: AskRequest) -> AskAnswer:
         view = self._state()
-        if not view.settings.enabled or self._local() is None:
-            # Off, or nothing local to try: the API leg answers exactly as it did before (#773).
+        if not view.settings.enabled:
+            # The feature is off (§20 R01): the API leg answers exactly as it did before #773 and
+            # nothing is measured. "Disable local" stops routing *and* shadow tasks (§8.2), so the
+            # owner's shadow switch does not outvote the feature switch — only the reason is
+            # counted, so a diagnostics page with no pairs can say why.
             answer = await self._inner.ask(request)
-            # The shadow is its own switch (§18): what it measures is the local model's answer to
-            # a question the API answered anyway, not the dial. So a request is offered here too,
-            # and with the switch off, no engine or no request id the reason is counted instead.
+            self._note_routing_off()
+            return answer
+        if self._local() is None:
+            # Routing is on but there is nothing local to try: the API answers, and the missing
+            # engine is counted rather than a sample being silently lost (§18, H03).
+            answer = await self._inner.ask(request)
             await self._maybe_shadow(request, answer, view)
             return answer
         order = self._order(view)

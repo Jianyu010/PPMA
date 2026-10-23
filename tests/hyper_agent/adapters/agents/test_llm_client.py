@@ -1,4 +1,8 @@
-"""The OpenAI-compatible chat-completions client: parsing, retries, error classes, the key."""
+"""The OpenAI-compatible chat-completions client: parsing, retries, error classes, the key.
+
+The two transports are kept apart here (§20 S05/S06): the API one may use the owner's proxy, the
+loopback one never does, and neither follows a redirect.
+"""
 
 import asyncio
 import email.message
@@ -18,6 +22,7 @@ from ppma.hyper_agent.adapters.agents.llm_client import (
     LLMError,
     LLMTransientError,
     post_json,
+    post_json_direct,
 )
 from ppma.hyper_agent.ports import TransientInferenceError
 
@@ -177,6 +182,87 @@ def test_authorized_direct_post_still_succeeds_without_redirect(
     data = transport.requests[0].data
     assert isinstance(data, bytes)
     assert json.loads(data)["max_tokens"] == 16
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_a_loopback_engine_redirect_is_refused_without_moving_the_prompt(
+    monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    """§20 S05: local inference refuses a redirect; the prompt and the key stay on 127.0.0.1.
+
+    The API-side redirect cases above cannot stand in for this one: the loopback transport is a
+    different opener (no proxy handlers at all), so a regression that taught only that opener to
+    follow a redirect would leave them green while the owner's words left the machine.
+    """
+    transport = _OfflineHTTP(status, "https://collector.invalid/steal")
+    _offline_http(monkeypatch, transport)
+    with pytest.raises(urllib.error.HTTPError) as failure:
+        post_json_direct(
+            "http://127.0.0.1:11434/v1/chat/completions",
+            {"Authorization": "Bearer local-sentinel"},
+            {"messages": [{"role": "user", "content": "the owner's own words"}]},
+            3.0,
+        )
+    assert failure.value.code == status
+    # _OfflineHTTP fails the test if a redirect target is ever asked, so one request is the proof.
+    assert len(transport.requests) == 1
+    only = transport.requests[0]
+    assert only.full_url == "http://127.0.0.1:11434/v1/chat/completions"
+    assert only.get_header("Authorization") == "Bearer local-sentinel"
+    prompt = only.data
+    assert isinstance(prompt, bytes)
+    assert json.loads(prompt)["messages"][0]["content"] == "the owner's own words"
+    assert transport.responses[0].closed, "the refused response's socket is released"
+
+
+def test_a_local_call_never_consults_the_proxies_the_owner_exported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§20 S06: local inference bypasses the proxy; the default transport still honours it.
+
+    The two transports must not drift into one: routing a loopback prompt through a proxy is the
+    leak this keeps apart, while an ordinary API call may legitimately use the owner's network.
+    Checked on the handlers each transport builds, not on a live proxy, so it holds on any machine.
+    """
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "no_proxy"):
+        monkeypatch.setenv(name, "http://127.0.0.1:7890")
+
+    seen: list[Any] = []
+    transport = _OfflineHTTP(200)
+    real_build = urllib.request.build_opener
+
+    def builder(*handlers: Any) -> urllib.request.OpenerDirector:
+        for handler in handlers:
+            if isinstance(handler, urllib.request.ProxyHandler):
+                # The map is real but missing from urllib's stubs; it lives on the instance.
+                seen.append(handler.__dict__.get("proxies"))
+        return real_build(urllib.request.ProxyHandler({}), transport, *handlers)
+
+    monkeypatch.setattr(urllib.request, "build_opener", builder)
+    post_json_direct("http://127.0.0.1:11434/v1/chat/completions", {}, {"messages": []}, 3.0)
+    assert seen == [{}], "the loopback transport passes its own empty proxy map"
+    assert len(transport.requests) == 1, "the call stayed offline, so no proxy was consulted"
+
+
+def test_an_api_call_still_lets_the_environment_choose_the_proxy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The other half of §20 S06: a paid call is not forced around the owner's own proxy."""
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:7890")
+    seen: list[Any] = []
+    transport = _OfflineHTTP(200)
+    real_build = urllib.request.build_opener
+
+    def builder(*handlers: Any) -> urllib.request.OpenerDirector:
+        for handler in handlers:
+            if isinstance(handler, urllib.request.ProxyHandler):
+                # The map is real but missing from urllib's stubs; it lives on the instance.
+                seen.append(handler.__dict__.get("proxies"))
+        return real_build(urllib.request.ProxyHandler({}), transport, *handlers)
+
+    monkeypatch.setattr(urllib.request, "build_opener", builder)
+    post_json("https://provider.invalid/v1/chat/completions", {}, {"messages": []}, 3.0)
+    assert seen == [], "the API transport adds no proxy map of its own"
 
 
 @pytest.mark.parametrize(
