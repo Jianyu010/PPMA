@@ -60,6 +60,7 @@ from ppma.runtime.mission_delivery import (
     MissionDelivery,
     build_mission_delivery,
 )
+from ppma.runtime.mission_registration import MissionRegistration
 from ppma.runtime.observe.activity import ActivityBoard
 from ppma.runtime.observe.liveness import Liveness
 from ppma.runtime.observe.owed import OwedAnswers
@@ -160,6 +161,16 @@ def _log_drain_failure(what: str, error: BaseException, failures: int, delay: fl
         logger.warning("%s (%s); retrying in %gs", what, error, delay, exc_info=error)
     else:
         logger.warning("%s again (%d in a row: %s); retrying in %gs", what, failures, error, delay)
+
+
+_REGISTRATION_ROUNDS = 64
+"""Passes one space's registration drain may run back to back before leaving the rest (§14.1).
+
+One pass reads at most ``inputs.scan_room`` entries per route, so a backlog larger than that is
+continued by the next pass in the same drain. The cursor advances by exactly what a pass read, so
+the loop ends on its own; this bound only stops a cursor that fails to advance from spinning the
+drain forever.
+"""
 
 
 class _DrainPass(StrEnum):
@@ -330,12 +341,23 @@ class Runtime:
         )
         self._mission_spaces: tuple[str, ...] = ()
         self._mission_drain: asyncio.Task[None] | None = None
-        # The sender is a mission consumer too: an intent committed after start must wake its
-        # drain, or the outbox would wait on a signal nothing raises. It is composed above, so a
-        # Runtime without a transport registers the bridge alone (handoff §14.2, §15).
+        # The registration pass is the producer half of §14.1 and it needs no transport: with no
+        # Missions inbox the input it registers stays pending, which is exactly what a pause or a
+        # missing peer must look like (§6.2). It is composed where missions are composed — the
+        # committer the sender reports through says this Runtime serves missions — so a Runtime
+        # that does not speak the protocol pays nothing for it.
+        self.mission_registration: MissionRegistration | None = (
+            MissionRegistration() if mission_committer is not None else None
+        )
+        self._registration_drain: asyncio.Task[None] | None = None
+        # Both mission consumers are woken by the doorbell: the sender and the registrar. An
+        # intent or a recorded message committed after start must wake its drain, or the work
+        # would wait on a signal nothing raises (handoff §14.2, §15).
         consumers: list[MissionFanout] = [self.missions]
         if self.mission_delivery is not None:
             consumers.append(self.mission_delivery)
+        if self.mission_registration is not None:
+            consumers.append(self.mission_registration)
         self.doorbell = Doorbell(
             core, router, lanes, filters=IntakeFilters(core), missions=tuple(consumers)
         )
@@ -465,6 +487,12 @@ class Runtime:
             # raised even with no space marked yet: a space can be created while the runtime is
             # serving, and the drain picks it up on its next pass (§15, F4).
             self._mission_drain = asyncio.create_task(self._drain_missions())
+        if self.mission_registration is not None:
+            # Same bargain for the producer: whatever the delivering routes should have scanned
+            # while PPMA was down is registered before the drain settles, then it waits on the
+            # doorbell. Its cursor is committed, so this first pass replays exactly the events no
+            # earlier pass covered (§14.1, §17 step 5).
+            self._registration_drain = asyncio.create_task(self._drain_registrations())
         # A dispatch a restart cut off runs again from the envelope its record kept (#171).
         for resumed in resumed_dispatches:
             task = asyncio.create_task(self._dispatches.resume_dispatch(resumed))
@@ -686,6 +714,10 @@ class Runtime:
             self._mission_drain.cancel()
             await asyncio.gather(self._mission_drain, return_exceptions=True)
             self._mission_drain = None
+        if self._registration_drain is not None:
+            self._registration_drain.cancel()
+            await asyncio.gather(self._registration_drain, return_exceptions=True)
+            self._registration_drain = None
         self.delivery.close()
         if self.backups is not None:
             await self.backups.stop()  # a run in progress finishes before the stores close
@@ -700,6 +732,75 @@ class Runtime:
             await asyncio.gather(*tasks, return_exceptions=True)
         for close in self._close:
             await close()
+
+    async def _drain_registrations(self) -> None:
+        """Register what the delivering routes match in every marked space, then wait (§14.1).
+
+        The pass is attempt-then-wait for the same reason the sender is: a restart owes whatever
+        was committed while PPMA was down, and the committed cursor is what says how much. Each
+        space is drained until a pass records nothing new, because one pass reads at most
+        ``inputs.scan_room`` entries per route: a backlog past that bound is continued here, or it
+        would wait for a signal that may never ring.
+
+        The wake is only a hint. ``register_mission_inputs`` decides from committed state, so this
+        loop may run late, run twice, or miss a wake entirely without losing or duplicating input.
+
+        This task is fire-and-forget like the sender's drain, so an escaping exception would stop
+        registration for the process's life: the whole pass is guarded and retried on the same
+        ladder (:func:`_mission_drain_delay`), the traceback only on the first failure of a streak.
+        One space's failure delays the spaces after it by that rung rather than skipping them: the
+        pass restarts from the first marked space and serves all of them again, because a pass that
+        raises lost nothing (the cursor it read is committed) and the next one reads the same
+        records.
+
+        A pass that hit :data:`_REGISTRATION_ROUNDS` with work still due does NOT wait: a backlog
+        larger than the bound would otherwise sit until an unrelated doorbell rang. It continues at
+        once, yielding to the loop between rounds so a stop or an unrelated task is never starved.
+        """
+        registration = self.mission_registration
+        if registration is None:
+            return
+        failures = 0
+        while True:
+            prior = failures
+            try:
+                left = False
+                for space in await self._mission_spaces_now():
+                    left = await self._register_space(space) or left
+                failures = 0
+                if left:
+                    await asyncio.sleep(0)
+                else:
+                    await registration.wait_for_wake()
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                # A pass that failed once advances the streak once, whatever layer reported it:
+                # the space read is as fallible as the registration itself.
+                failures = prior + 1
+                delay = _mission_drain_delay(failures)
+                _log_drain_failure("a mission registration pass failed", error, failures, delay)
+                await asyncio.sleep(delay)
+
+    async def _register_space(self, space: str) -> bool:
+        """Register in ``space`` until a pass records nothing new; ``True`` when work is left.
+
+        A pass writes only what its committed cursor does not already cover, so the loop ends on
+        its own: the cursor moves forward by exactly the entries read. The round bound is a safety
+        net against a cursor that stops advancing (a bug, not a state the protocol allows) and a
+        cap for a backlog far past one batch: the rest stays durable and the drain continues from
+        wherever it stopped, so stopping early delays input but can never lose it.
+        """
+        for _ in range(_REGISTRATION_ROUNDS):
+            result = await self._core.register_mission_inputs(space)
+            if not result.inputs and not result.deliveries and not result.scans:
+                return False
+        logger.warning(
+            "mission registration in %s still had work after %d passes; continuing",
+            space,
+            _REGISTRATION_ROUNDS,
+        )
+        return True
 
     async def _drain_missions(self) -> None:
         """Send what the outbox owes in every marked space, then wait for the next wake (§15).

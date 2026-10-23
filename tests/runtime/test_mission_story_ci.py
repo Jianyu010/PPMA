@@ -7,16 +7,15 @@ event the Core decides for itself; an acknowledgement and a processed claim that
 a late event for an old SHA that starts no competing fix; and a request beyond the grant that is
 refused rather than narrowed.
 
-One step of the story has no producer in this checkout, and the suite says so instead of imitating
-it: nothing copies a ledger event into a mission input. ``OutboxKind.EVENT_INPUT`` has no writer,
-``MissionInput`` records are never registered by any Runtime or Core path, and
-:meth:`ppma.runtime.mission_bridge.MissionBridge.ingest_recorded` only accepts envelopes whose
-type is a mission type — an app event is not one. So the doorbell fan-out records the CI event for
-the Core and hands nothing to the Missions side, which is asserted directly (``missions.recorded``
-stays 0, no input or send intent appears). Where a test needs a committed input to exercise a
-seam that does exist (the ACK and claim handlers of ``ppma.core.facade.mission_messages``), it
-seeds the committed input records the missing producer would have written and says so; it never
-creates a producer, and it never claims the loop ran when only the seeded records did.
+One step of the story used to have no producer in this checkout, and the suite said so instead of
+imitating it. It has one now: :class:`ppma.core.facade.mission_inputs.MissionInputRegistration`
+turns a recorded event that a committed route matches into durable mission input, and
+:class:`ppma.runtime.mission_registration.MissionRegistration` is the doorbell wake that runs the
+pass. Step 3 asserts that producer directly — one input for the recorded event, and no send intent
+while the task has no live attempt, which is what a pause must look like (§6.2) — and the steps
+after it let the same producer write the input their ACK and claim then move. What stays seeded is
+the committed Core state a story has to start from (the task, its grant, its resource lock and its
+execution attempt), never the input under test.
 
 Every positive assertion is a committed record read back from the store or a stream fact, never a
 sleep: the tests use no timers and no wall-clock windows, so a slow machine cannot change them.
@@ -27,9 +26,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import anyio
 import pytest
 
 from ppma.common.mission_protocol import (
+    CoreToMission,
+    EventInputPayload,
     ExecutionBinding,
     ExecutionCapabilities,
     ExecutionCondition,
@@ -40,19 +42,23 @@ from ppma.common.mission_protocol import (
     MissionReportPayload,
     MissionToCore,
     RouteOperation,
+    RouteRef,
     RouteRequestPayload,
     RouteState,
     SubmitStatus,
     TaskLifecycle,
+    body_digest,
+    parse_mission_message,
 )
-from ppma.core.mission_control import inputs, keys
+from ppma.core.mission_control import inputs, keys, routes
 from ppma.core.mission_control.models import (
-    MissionInput,
-    MissionInputAttempt,
+    MissionAttempt,
     MissionRecord,
     MissionResourceLock,
     MissionScope,
     MissionTask,
+    OutboxKind,
+    OutboxState,
 )
 from ppma.core.mission_control.plan import MissionCommit
 from ppma.core.triggers import MissionMessageTrigger, is_model_free
@@ -87,7 +93,12 @@ def _now() -> datetime:
 
 
 def _grant() -> MissionMatcher:
-    """The committed grant: this repo's CI for this pull request, and nothing else."""
+    """The committed grant: this repo's CI for this pull request at this revision, and nothing else.
+
+    The revision is pinned as a ``resource_version`` clause, so the old-SHA event of step 6 is
+    outside the grant by the matcher's own language rather than by arrival order: a fix written for
+    one revision must never be started by a CI run of another.
+    """
     return MissionMatcher(
         clauses=(
             MatchClause(
@@ -95,9 +106,28 @@ def _grant() -> MissionMatcher:
                 event_type="code.ci_finished",
                 group=f"repo={REPO}",
                 resource_id=str(PULL),
+                resource_version=CURRENT_SHA,
             ),
         )
     )
+
+
+def _ci_payload(sha: str) -> dict[str, object]:
+    """A ``code.ci_finished`` payload for one revision of the pull request.
+
+    ``pull``/``sha``/``conclusion`` are the app's own fields. ``resource_id``/``resource_version``
+    are the event schema's identity, which is what :class:`MatchClause` pins and what
+    :func:`ppma.core.mission_control.routes.facts_of` reads, so the grant can name the revision
+    without the matcher inventing a field the envelope does not carry.
+    """
+    return {
+        "repo": REPO,
+        "pull": PULL,
+        "sha": sha,
+        "conclusion": "failure",
+        "resource_id": str(PULL),
+        "resource_version": sha,
+    }
 
 
 def _narrower() -> MissionMatcher:
@@ -153,6 +183,26 @@ def _task(
         resource_locks=(f"code/repo={REPO}",),
         created_at=when,
         updated_at=when,
+    )
+
+
+def _attempt(at: datetime) -> MissionAttempt:
+    """The committed execution start the task's binding names, still live.
+
+    Registration delivers only to an attempt the task is bound to and that may still run, so a
+    story that expects a send intent must start from this record — the same one a real
+    ``mission.execution`` report would have written (§6.1).
+    """
+    return MissionAttempt(
+        attempt_id=ATTEMPT,
+        task_id=TASK,
+        dispatch_id=DISPATCH,
+        owner_epoch=0,
+        condition=ExecutionCondition.RUNNING,
+        status_sequence=1,
+        start_revision=1,
+        capabilities=ExecutionCapabilities(inspect=True, stop=True),
+        created_at=at,
     )
 
 
@@ -229,6 +279,21 @@ async def _committed(built: helpers.Built, key: str) -> dict[str, Any] | None:
     return None if record is None else dict(record.value)
 
 
+async def _await_input(built: helpers.Built, key: str) -> dict[str, Any]:
+    """Poll until the registration pass records ``key``, then return its committed JSON body.
+
+    The pass runs in the Runtime's own drain, woken by the doorbell recording rather than by this
+    test, so the wait is for the committed record — never for a fixed delay — and a pass that
+    never comes fails the test through the timeout instead of fooling it.
+    """
+    with anyio.fail_after(5.0):
+        while True:
+            record = await built.state.get(SPACE, key)
+            if record is not None:
+                return dict(record.value)
+            await anyio.sleep(0.01)
+
+
 async def _missions_of(built: helpers.Built, prefix: str) -> list[str]:
     """The keys of every committed record under one mission prefix, for absence assertions."""
     return [record.key for record in await built.state.list(SPACE, prefix=prefix)]
@@ -278,27 +343,36 @@ async def test_a_route_inside_the_grant_is_installed_by_the_subset_proof_with_no
 
 
 @pytest.mark.anyio
-async def test_the_core_decides_a_ci_event_and_the_missions_receipt_is_a_separate_fact(
+async def test_a_matched_ci_event_becomes_durable_input_and_waits_for_a_live_attempt(
     tmp_path: Path,
 ) -> None:
-    """Step 3: the Core commits its own decision; the Mission never receives the event as one.
+    """Steps 1 to 3: the committed route registers the recorded event; nothing is sent yet.
 
-    A recorded CI event reaches the Core through the doorbell. The Core's decision is its own
-    durable record under ``decisions/``. The Missions side gets no receipt and records no input,
-    because nothing in this checkout copies a ledger event to a Mission (``OutboxKind.EVENT_INPUT``
-    has no writer): the Mission's receipt of that event would be a separate durable fact, and the
-    Core's decision is never a substitute for it.
+    The Core decides the event for itself — that decision is its own record under ``decisions/``,
+    never a substitute for the Mission's receipt — and the route the grant approved registers the
+    same event as input for the task. The task has no live attempt here, so the input is recorded
+    ``received`` and unassigned and no send intent is written: a task that is not running buffers
+    its input instead of racing a delivery nobody could accept (§6.2). Nothing was dropped, which
+    a later live attempt picks up (``OutboxKind.EVENT_INPUT`` is written only from that attempt).
+
+    The Missions peer receives nothing: registration is Core-side, the input is a fact in this
+    space, and ``missions.recorded`` (the bridge's own counter) stays 0 because no envelope was
+    handed to Missions. That is why no ACK exists to read back and the Core's decision is not one.
     """
     built = helpers.build_runtime(tmp_path)
     await _seed(built, _task(), _scope())
     await built.runtime.start()
     try:
         before = {record.key for record in await built.state.list(SPACE, prefix="decisions/")}
+        approval = await built.runtime.missions.submit(_route_request(_narrower()))
+        assert approval.status is SubmitStatus.COMMITTED
+
         event = helpers.event(
             SPACE,
             "code.ci_finished",
             app="code",
-            payload={"repo": REPO, "pull": PULL, "sha": CURRENT_SHA, "conclusion": "failure"},
+            payload=_ci_payload(CURRENT_SHA),
+            message_id=EVENT,
         )
         await built.runtime.doorbell.ingest(SPACE, _batch([event]))
 
@@ -307,14 +381,95 @@ async def test_the_core_decides_a_ci_event_and_the_missions_receipt_is_a_separat
         assert fresh, "the Core decides a recorded CI event for itself"
         assert any(str(event.id) in str(record.value.get("trigger")) for record in fresh)
 
-        # The Missions side of the same fact does not exist: no receipt, no input, no send intent.
+        registered = await _await_input(built, INPUT_KEY)
+        assert registered["task_id"] == TASK
+        assert registered["event_id"] == str(event.id)
+        assert registered["input_kind"] == "event"
+        assert registered["route_refs"] == [ROUTE]
+        assert registered["phase"] == InputPhase.RECEIVED.value
+        assert registered["ledger_seq"] == _seq_of(
+            await built.ledger.read(SPACE, after=0, limit=10), str(event.id)
+        )
+        # No assignment and no intent: an input with no live attempt is buffered, not delivered.
+        assert registered["assignment"] is None
+        assert await _missions_of(built, keys.OUTBOX_PREFIX) == []
+        assert await _missions_of(built, keys.INPUT_ATTEMPTS_PREFIX) == []
         assert built.runtime.missions.recorded == 0
         assert (
             await built.core.mission_receipt(SPACE, str(event.id), sender_key=f"task:{TASK}")
             is None
         )
-        assert await _missions_of(built, keys.INPUTS_PREFIX) == []
-        assert await _missions_of(built, keys.OUTBOX_PREFIX) == []
+    finally:
+        await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_a_live_attempt_turns_the_registered_input_into_a_durable_send_intent(
+    tmp_path: Path,
+) -> None:
+    """Step 3, continued: with a live attempt the producer also writes the send intent.
+
+    The same recorded event, the same route and the same registration pass, with one difference:
+    the task is bound to a live attempt. The pass then writes, in its one commit, the assignment
+    (``mission_input_attempts``) and the outbox row whose body is the actual wire message, so the
+    input is deliverable and the Host has nothing left to decide. The body is parsed back with
+    ``parse_mission_message`` — the same validator the sender runs before it blocks a row — and it
+    names the delivery key, the matched route's revision and the event's ledger position, which is
+    what makes the retry idempotent and the provenance honest (§14.3, §15).
+
+    Delivery itself is not asserted here: ``tests/runtime/test_mission_delivery.py`` owns that hop
+    over these same committed shapes.
+    """
+    built = helpers.build_runtime(tmp_path)
+    await _seed(built, _task(), _scope(), _attempt(_now()))
+    await built.runtime.start()
+    try:
+        approval = await built.runtime.missions.submit(_route_request(_narrower()))
+        assert approval.status is SubmitStatus.COMMITTED
+
+        event = helpers.event(
+            SPACE,
+            "code.ci_finished",
+            app="code",
+            payload=_ci_payload(CURRENT_SHA),
+            message_id=EVENT,
+        )
+        await built.runtime.doorbell.ingest(SPACE, _batch([event]))
+
+        registered = await _await_input(built, INPUT_KEY)
+        assert registered["assignment"] == "e0:" + DISPATCH + ":" + ATTEMPT
+        assignment = await _committed(built, DELIVERY_KEY)
+        assert assignment is not None
+        assert assignment["phase"] == InputPhase.RECEIVED.value
+        assert assignment["task_id"] == TASK
+        assert assignment["attempt_id"] == ATTEMPT
+
+        rows = await built.state.list(SPACE, prefix=keys.OUTBOX_PREFIX)
+        assert len(rows) == 1, "one live assignment is one durable send intent"
+        outbox = dict(rows[0].value)
+        message = parse_mission_message(outbox["body"])
+        assert isinstance(message, CoreToMission)
+        assert message.type == "event.input"
+        assert message.task_id == TASK
+        assert message.dispatch_id == DISPATCH
+        assert message.attempt_id == ATTEMPT
+        payload = message.payload
+        assert isinstance(payload, EventInputPayload)
+        assert payload.delivery_key == keys.delivery_key(TASK, str(event.id), "event")
+        assert payload.event_id == str(event.id)
+        route = await _committed(built, keys.route_key(ROUTE))
+        assert route is not None
+        assert payload.routes == (
+            RouteRef(route_id=ROUTE, route_revision=int(route["route_revision"])),
+        )
+        assert payload.ledger_seq == registered["ledger_seq"]
+        # The row names the route the send is authorized by and the input it delivers, and its
+        # hash is the digest of exactly the bytes it will send.
+        assert outbox["route_id"] == ROUTE
+        assert outbox["input_key"] == keys.input_key(str(event.id), "event")
+        assert outbox["body_hash"] == body_digest(message)
+        assert outbox["kind"] == OutboxKind.EVENT_INPUT.value
+        assert outbox["state"] == OutboxState.PENDING.value
     finally:
         await built.runtime.stop()
 
@@ -323,39 +478,37 @@ async def test_the_core_decides_a_ci_event_and_the_missions_receipt_is_a_separat
 async def test_an_acknowledgement_and_a_processed_claim_are_not_processing(tmp_path: Path) -> None:
     """Steps 4 and 5: receipt is transport, a claim is unverified, and neither moves the input.
 
-    The two seams under test are real: ``input.progress`` and ``mission.report`` are handled by the
-    Core. What is seeded is the committed input and its assignment, the records the missing
-    ledger→mission copy would have written. An ACK leaves both phases where they were; a claim that
-    an input was processed is recorded as ``claim-unverified`` on the assignment only and never
-    becomes ``processed`` on the logical input.
+    The input and its assignment are not seeded: the producer writes them from a recorded event and
+    a live attempt, which is what makes the ACK's delivery key the one registration committed. The
+    two seams under test are real too: ``input.progress`` and ``mission.report`` are handled by the
+    Core. An ACK leaves both phases where they were; a claim that an input was processed is
+    recorded as ``claim-unverified`` on the assignment only and never becomes ``processed`` on the
+    logical input.
     """
     built = helpers.build_runtime(tmp_path)
-    now = _now()
-    await _seed(
-        built,
-        _task(),
-        _scope(),
-        MissionInput(
-            task_id=TASK,
-            event_id=EVENT,
-            input_kind="event",
-            ledger_seq=1,
-            registered_at=now,
-            updated_at=now,
-        ),
-        MissionInputAttempt(
-            input_key=keys.input_key(EVENT, "event"),
-            task_id=TASK,
-            binding="e0:" + DISPATCH + ":" + ATTEMPT,
-            owner_epoch=0,
-            dispatch_id=DISPATCH,
-            attempt_id=ATTEMPT,
-            send_message_id=new_ulid(),
-            created_at=now,
-        ),
-    )
+    await _seed(built, _task(), _scope(), _attempt(_now()))
     await built.runtime.start()
     try:
+        approval = await built.runtime.missions.submit(_route_request(_narrower()))
+        assert approval.status is SubmitStatus.COMMITTED
+        await built.runtime.doorbell.ingest(
+            SPACE,
+            _batch(
+                [
+                    helpers.event(
+                        SPACE,
+                        "code.ci_finished",
+                        app="code",
+                        payload=_ci_payload(CURRENT_SHA),
+                        message_id=EVENT,
+                    )
+                ]
+            ),
+        )
+        registered = await _await_input(built, INPUT_KEY)
+        assert registered["assignment"] == "e0:" + DISPATCH + ":" + ATTEMPT
+        assert await _committed(built, DELIVERY_KEY) is not None
+
         ack = _message(
             InputProgressPayload(delivery_keys=(DELIVERY_KEY,), phase=InputPhase.RECEIVED)
         )
@@ -398,11 +551,17 @@ async def test_an_acknowledgement_and_a_processed_claim_are_not_processing(tmp_p
 async def test_a_late_event_for_an_old_revision_starts_no_competing_fix(tmp_path: Path) -> None:
     """Step 6: a CI event for the previous SHA dispatches nothing and registers no new input.
 
-    The route was installed at a pinned boundary, so an event older than that boundary is outside
-    what the route may scan (``scan_window`` is empty) and the task's work key still names the
-    current SHA. The observable is the absence of mission work: no new input, no new send intent,
-    no new route and no new Core dispatch. The Core's own decision about the recorded event is not
-    a fix: it is the Core deciding, and this test does not read it as one.
+    Being inside the route's live window is not enough to become input: the grant pins the revision
+    the fix was authorized for, so an event of the same pull request at the previous SHA is outside
+    the matcher by the matcher's own language. The registration pass runs here and records the
+    scan, and registers no input — the observable is the absence of mission work (no input, no send
+    intent, no new route) and no new Core dispatch, with the pass's own result read back rather
+    than inferred from a race the test would not have seen.
+
+    The backfill stretch is checked too: the install pinned a boundary the commit chose and that
+    boundary never moves, so nothing recorded before the install can ever be scanned as backfill.
+    The Core's own decision about the recorded event is not a fix — it is the Core deciding — and
+    this test does not read it as one.
     """
     built = helpers.build_runtime(tmp_path)
     await _seed(built, _task(), _scope())
@@ -419,28 +578,31 @@ async def test_a_late_event_for_an_old_revision_starts_no_competing_fix(tmp_path
         routes_before = await _missions_of(built, keys.ROUTES_PREFIX)
         dispatches_before = await built.state.list(SPACE, prefix="dispatches/")
 
-        late = helpers.event(
-            SPACE,
-            "code.ci_finished",
-            app="code",
-            payload={"repo": REPO, "pull": PULL, "sha": OLD_SHA, "conclusion": "failure"},
-        )
+        late = helpers.event(SPACE, "code.ci_finished", app="code", payload=_ci_payload(OLD_SHA))
         await built.runtime.doorbell.ingest(SPACE, _batch([late]))
         await helpers.await_decisions(built.state, SPACE)
+
+        # A pass of our own runs to completion here, so the absence below is what the pass
+        # decided, not what a test raced ahead of: it reads the ledger and registers nothing.
+        pass_result = await built.core.register_mission_inputs(SPACE)
+        assert pass_result.inputs == ()
+        assert pass_result.deliveries == ()
 
         assert await _missions_of(built, keys.INPUTS_PREFIX) == inputs_before
         assert await _missions_of(built, keys.OUTBOX_PREFIX) == outbox_before
         assert await _missions_of(built, keys.ROUTES_PREFIX) == routes_before
         assert await built.state.list(SPACE, prefix="dispatches/") == dispatches_before
 
-        # The install pinned a boundary the commit chose, and that boundary never moves. It sits
-        # before the late event, so the backfill stretch a route may scan ends before it: the
-        # pinned window is empty here. A late event could reach the task only through live
-        # delivery, which a running task is authorized to join — and no producer turns a matched
-        # ledger event into a mission input (see the module docstring), so it was never copied.
         late_seq = _seq_of(await built.ledger.read(SPACE, after=0, limit=100), str(late.id))
         assert late_seq > boundary
         assert inputs.scan_window(boundary, boundary, room=10).empty is True
+        # The revision is what excludes it: the same matcher accepts the current SHA and refuses
+        # the old one, so the negative is the grant's pin and not an unrelated mismatch.
+        assert routes.matcher_matches(_narrower(), routes.facts_of(late)) is False
+        current = helpers.event(
+            SPACE, "code.ci_finished", app="code", payload=_ci_payload(CURRENT_SHA)
+        )
+        assert routes.matcher_matches(_narrower(), routes.facts_of(current)) is True
         assert inputs.joins_live(TaskLifecycle.RUNNING, ExecutionCondition.RUNNING) is True
         reread = await _committed(built, keys.route_key(ROUTE))
         assert reread is not None

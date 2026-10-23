@@ -117,6 +117,7 @@ def build_runtime(
     workers: bool = False,
     worker_settings: WorkerSettings | None = None,
     parking: bool = False,
+    missions: bool = True,
     missions_inbox: MissionInbox | None = None,
 ) -> Built:
     """Wire the real Core + Runtime over fresh in-memory stores and the fake agent.
@@ -128,7 +129,10 @@ def build_runtime(
     ``parking`` sleeps timers on a ``ParkingSleep`` as the bootstrap does, so ``settle`` treats a
     command's pending expiry as idle. ``missions_inbox`` is the Missions peer the outbox sends
     through; without one the Runtime composes no outbox sender, exactly as the bootstrap does
-    when no peer is wired (§15), so ``runtime.mission_delivery`` is ``None``.
+    when no peer is wired (§15), so ``runtime.mission_delivery`` is ``None``. ``missions`` is
+    whether the Runtime is composed for missions at all: the bootstrap always passes the committer,
+    so the registration drain runs there, while a test that wants a Runtime with no mission
+    consumer passes ``missions=False``.
     """
     ledger, state, boundary = in_memory_storage(clock=clock)
     committer = Committer(
@@ -163,7 +167,7 @@ def build_runtime(
         state=state,
         sleep=sleeper if sleeper is not None else default_sleep,
         parked=parked,
-        mission_committer=committer,
+        mission_committer=committer if missions else None,
         mission_inbox=missions_inbox,
     )
     return Built(

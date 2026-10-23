@@ -603,8 +603,20 @@ Missions stays its own component and reaches PPMA only over that protocol.
   commits with no engine goes on the `missions` lane, while one that may have to wait for a model
   (`mission.report`, `decision.request`) goes on `background`, so a parked item never holds a stop
   confirmation behind it.
-- **Planned:** the route-scan worker that copies ledger events to Missions as `event.input`
-  intents, and the fenced-epoch confirmation of #1152.
+- **Registration** (`core/facade/mission_inputs.py`, `core/mission_control/routes.py`,
+  `core/mission_control/registration.py`, `runtime/mission_registration.py`): the doorbell's
+  producer half. A recording only wakes a bounded, model-free pass; the pass reads each *delivering*
+  route's committed cursor, matches the committed ledger events with the pure predicate in
+  `routes.py` (a clause pins app, type, the event's own grouping field, and the schema's work URI
+  and resource id/version, failing closed on a fact the envelope does not carry), and records in ONE
+  mission commit the `MissionInput` per `(task, event, kind)`, the `MissionInputAttempt` for the
+  attempt the task is bound to now, and that attempt's `event.input` outbox intent. With no live
+  attempt the input is recorded pending and nothing is sent, so a pause buffers input instead of
+  racing a delivery nobody could accept; dedupe is the composed key, never a timestamp, so
+  overlapping routes and repeated passes converge on one record. The intent's body is the rendered
+  `CoreToMission` itself — Host validates it with `parse_mission_message` and blocks anything that
+  is not a committed Core → Missions message.
+- **Planned:** the fenced-epoch confirmation of #1152.
 - **Not here:** the Missions process itself, review verdicts and model questions (the Core's
   Commander), lanes and timers (the Runtime).
 
