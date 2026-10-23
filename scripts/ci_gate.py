@@ -438,18 +438,21 @@ def tier1_problems(runs: list[dict[str, Any]], required: list[str]) -> list[str]
     return problems
 
 
-def targets_default_branch(pull: dict[str, Any]) -> bool:
-    """Whether the PR merges into the repository's default branch (#1298).
+# The merger (``scripts/ci_merge.py``) lists only PRs into this branch. The gate uses the same
+# literal, so the two sides of the contract cannot drift apart when the repository's default
+# branch is renamed (#1298, review F7).
+TARGET_BRANCH = "main"
 
-    ``merge-gate`` and the OpenCode review qualify a merge into the default branch. A PR into an
-    integration branch gets tier 1 only; the merger never merges it (``ci_merge.py`` lists only
-    PRs into ``main``). Missing base facts read as the default branch, so an unreadable base
-    never skips the gate.
+
+def targets_main(pull: dict[str, Any]) -> bool:
+    """Whether the PR merges into ``main``, the one branch the merger merges (#1298).
+
+    ``merge-gate`` and the OpenCode review qualify a merge into ``main``. A PR into an
+    integration branch gets tier 1 only, and the merger never lists it. A missing base ref reads
+    as ``main``, so an unreadable base never skips the gate.
     """
-    base = pull.get("base") or {}
-    ref = str(base.get("ref") or "")
-    default = str((base.get("repo") or {}).get("default_branch") or "")
-    return not ref or not default or ref == default
+    ref = str((pull.get("base") or {}).get("ref") or "")
+    return not ref or ref == TARGET_BRANCH
 
 
 def note_non_default(gh: GitHub, sha: str, run_url: str) -> None:
@@ -924,7 +927,7 @@ def _judge(
 ) -> bool:
     """One judgement of ``auto``; True when only GitHub recomputing ``mergeable`` stopped it."""
     pull = gh.pull(number, wait=wait)
-    if not targets_default_branch(pull):
+    if not targets_main(pull):
         base = (pull.get("base") or {}).get("ref")
         note_non_default(gh, pull["head"]["sha"], run_url)  # a stale verdict cannot stand
         print(f"auto: #{number} targets `{base}`, not the default branch; tier 1 only")
@@ -1098,6 +1101,7 @@ NON_DEFAULT = "targets a non-default branch; tier 1 only"
 SWEEP_BUDGET_S = 120.0
 SWEEP_GRACE_S = 30.0
 WRITE_TIMEOUT_S = 10.0
+REVOKE_LOOKUP_S = 60.0  # the revoke job's lookup for the head's PRs, before the reset must land
 SWEEP_SLOT_S = 900  # the schedule's interval; the starting PR moves on by one each slot
 
 
@@ -1161,17 +1165,21 @@ def guard(gh: GitHub, event: dict[str, Any], required: list[str], run_url: str) 
     pr = event["pull_request"]
     number, sha = int(pr["number"]), pr["head"]["sha"]
     labels = {label["name"] for label in pr.get("labels", [])}
-    if not targets_default_branch(pr):
+    if not targets_main(pr):
         base = (pr.get("base") or {}).get("ref")
         if action == "edited" and "base" in (event.get("changes") or {}):
-            # A PR retargeted away from the default branch would keep the verdict its old base
-            # earned: replace it, so a hand-merge into the integration branch never reads a
-            # `main` verdict. The sweep evaluates the head again if the base moves back (#1298).
+            # A PR retargeted away from `main` would keep the verdict its old base earned:
+            # replace it, so a hand-merge into the integration branch never reads a `main`
+            # verdict. The sweep evaluates the head again if the base moves back (#1298).
             note_non_default(gh, sha, run_url)
+            note = ""
+            if LABEL in labels:  # it approved a merge into `main`, which this PR no longer is
+                gh.remove_label(number)
+                note = f" `{LABEL}` was removed."
             gh.comment(
                 number,
-                f"This PR targets `{base}`, not the default branch, so it has no "
-                "`merge-gate`: tier 1 is its requirement and its maintainer merges it.",
+                f"This PR targets `{base}`, not `main`, so it has no `merge-gate`: tier 1 is "
+                f"its requirement and its maintainer merges it.{note}",
             )
         print(f"guard: #{number} targets `{base}`, not the default branch; tier 1 only")
         return False
@@ -1184,8 +1192,8 @@ def guard(gh: GitHub, event: dict[str, Any], required: list[str], run_url: str) 
         # other state (a failure from revoke, a pending gate) already blocks the merge and stays.
         if "base" in (event.get("changes") or {}):
             description = gh.gate_description(sha)
-            if description == NON_DEFAULT:
-                auto(gh, number, required, run_url)  # back on the default branch: judge the head
+            if description in ("", NON_DEFAULT):
+                auto(gh, number, required, run_url)  # back on `main`: judge the head
             elif description == AUTO_SUCCESS:
                 gh.status(sha, "pending", f"{AUTO_PENDING}{BASE_CHANGED}", run_url)
                 # revoke may have failed the gate between the read and this write; a failed
@@ -1260,7 +1268,7 @@ def finish(
 ) -> None:
     """Post ``merge-gate`` for the commit the scenario gate ran on."""
     pr = gh.pull(number, wait=False)
-    if not targets_default_branch(pr):
+    if not targets_main(pr):
         base = (pr.get("base") or {}).get("ref")
         print(f"finish: #{number} targets `{base}`, not the default branch; no merge-gate")
         return
@@ -1295,14 +1303,20 @@ def revoke(gh: GitHub, sha: str, workflow: str, conclusion: str, run_url: str) -
     if conclusion == "success":
         return
     try:
+        # The revoke job has 5 minutes, two of them for the script fetch: bound the lookup so a
+        # slow GitHub cannot use up the time the failure reset needs. ``call`` never holds a
+        # non-success status write back by the deadline, so the reset still lands.
+        gh.deadline = time.monotonic() + REVOKE_LOOKUP_S
         pulls = [gh.pull(number, wait=False) for number in gh.open_pulls_with_head(sha)]
     except (OSError, ValueError, http.client.HTTPException, BudgetSpent):
         # An unreadable base is not a reason to skip: today's reset must land, or a green gate
         # would outlive the tier-1 run that failed on its head. OSError covers URLError and a
         # timeout; the rest covers what ``call`` also raises (a truncated body, #1270, a reset
-        # during the read, a non-JSON 200) and a spent budget.
+        # during the read, a non-JSON 200) and the bound above.
         pulls = []
-    if pulls and not any(targets_default_branch(pull) for pull in pulls):
+    finally:
+        gh.deadline = None
+    if pulls and not any(targets_main(pull) for pull in pulls):
         base = (pulls[0].get("base") or {}).get("ref")
         print(f"revoke: {sha[:7]} targets `{base}`, not the default branch; tier 1 only")
         return

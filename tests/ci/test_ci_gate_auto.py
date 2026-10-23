@@ -464,7 +464,7 @@ def test_a_pr_with_ready_is_left_to_the_human_route() -> None:
     assert _state(gh) == "none"
 
 
-INTEGRATION = {"sha": OLD, "ref": "integration/missions", "repo": {"default_branch": "main"}}
+INTEGRATION = {"sha": OLD, "ref": "integration/missions"}
 
 
 def test_a_pr_into_an_integration_branch_gets_no_gate() -> None:
@@ -475,13 +475,13 @@ def test_a_pr_into_an_integration_branch_gets_no_gate() -> None:
     assert _state(gh) == "none"
 
 
-def test_unknown_base_facts_still_take_the_gate() -> None:
+def test_an_unreadable_base_still_takes_the_gate() -> None:
     # Fail strict: an unreadable base never skips the review or the gate.
     gh = FakeGitHub()
     gh.pr["base"] = {"sha": OLD}
     assert _state(gh) == "success"
     gh = FakeGitHub()
-    gh.pr["base"] = {"sha": OLD, "ref": "integration/missions"}
+    gh.pr["base"] = {"sha": OLD, "ref": "main"}
     assert _state(gh) == "success"
 
 
@@ -517,6 +517,21 @@ def test_revoke_resets_the_gate_when_the_base_cannot_be_read(error: Exception) -
     assert gh.posted == [(SHA, "failure", "CI concluded failure; fix it and push")]
 
 
+def test_revoke_bounds_the_lookup_and_clears_the_bound() -> None:
+    seen: list[float | None] = []
+
+    class Bounded(FakeGitHub):
+        def open_pulls_with_head(self, sha: str, fresh: bool = False) -> list[int]:
+            seen.append(self.deadline)
+            return []
+
+    gh = Bounded()
+    ci_gate.revoke(gh, SHA, "CI", "failure", "run")
+    assert len(seen) == 1  # a slow read spends its budget, then the reset lands
+    assert seen[0] is not None
+    assert gh.deadline is None
+
+
 def test_guard_leaves_a_pr_into_another_branch_alone() -> None:
     gh = FakeGitHub()
     event = {
@@ -526,7 +541,7 @@ def test_guard_leaves_a_pr_into_another_branch_alone() -> None:
             "number": 7,
             "head": {"sha": SHA},
             "labels": [],
-            "base": {"ref": "integration/missions", "repo": {"default_branch": "main"}},
+            "base": {"ref": "integration/missions"},
         },
     }
     assert guard(gh, event, REQUIRED, "run") is False
@@ -542,7 +557,7 @@ def _edited(base: str) -> dict[str, Any]:
             "number": 7,
             "head": {"sha": SHA},
             "labels": [],
-            "base": {"ref": base, "repo": {"default_branch": "main"}},
+            "base": {"ref": base},
         },
     }
 
@@ -559,6 +574,27 @@ def test_a_pr_retargeted_back_is_judged_again() -> None:
     gh.gates[SHA] = NON_DEFAULT
     assert guard(gh, _edited("main"), REQUIRED, "run") is False
     assert gh.posted[-1][1] == "success"
+    gh = FakeGitHub()  # born into an integration branch: no description at all
+    assert guard(gh, _edited("main"), REQUIRED, "run") is False
+    assert gh.posted[-1][1] == "success"
+
+
+def test_a_pr_retargeted_away_loses_ready() -> None:
+    class Recorder(FakeGitHub):
+        def __init__(self) -> None:
+            super().__init__()
+            self.removed: list[int] = []
+
+        def remove_label(self, number: int) -> None:
+            self.removed.append(number)
+
+    gh = Recorder()
+    gh.gates[SHA] = AUTO_SUCCESS  # the verdict `ready` earned, now for the wrong base
+    event = _edited("integration/missions")
+    event["pull_request"]["labels"] = [{"name": LABEL}]
+    assert guard(gh, event, REQUIRED, "run") is False
+    assert gh.removed == [7]
+    assert gh.posted == [(SHA, "pending", NON_DEFAULT)]
 
 
 def test_auto_for_a_sha_needs_exactly_one_open_pr() -> None:

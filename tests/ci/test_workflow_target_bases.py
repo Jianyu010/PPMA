@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-TARGET = "github.event.pull_request.base.ref == github.event.repository.default_branch"
+TARGET = "github.event.pull_request.base.ref == 'main'"
 
 
 def _source(workflow: str) -> str:
@@ -22,7 +22,7 @@ def _job_if(source: str, job: str) -> str:
     return " ".join(found.group(1).split())
 
 
-def test_the_automatic_review_runs_only_for_the_default_branch() -> None:
+def test_the_automatic_review_runs_only_for_main() -> None:
     condition = _job_if(_source("opencode-review.yml"), "review")
     assert TARGET in condition
     # The label and a dispatch stay explicit overrides for any base.
@@ -30,5 +30,5 @@ def test_the_automatic_review_runs_only_for_the_default_branch() -> None:
     assert "github.event_name == 'workflow_dispatch'" in condition
 
 
-def test_the_gate_runs_only_for_the_default_branch() -> None:
+def test_the_gate_runs_only_for_main() -> None:
     assert TARGET in _job_if(_source("gate.yml"), "guard")
