@@ -108,12 +108,43 @@ SETTLE_POLL_S = 0.005
 """Wall seconds between ``settle``'s checks."""
 
 MISSION_DRAIN_RETRY_S = 1.0
-"""Wall seconds a failed mission drain pass waits before trying again (§15).
+"""Wall seconds the *first* failed mission drain pass waits before trying again (§15).
 
 A failed pass leaves the records it never attempted still due, and ``next_due_at`` skips a due
 time that has already passed, so those records contribute no timer at all. The retry is bounded
-and short: it brings owed work back without turning a persistent storage failure into a hot loop.
+and short: most failures (a locked database, a restarting peer) clear on the next pass.
 """
+
+MISSION_DRAIN_BACKOFF_MAX_S = 30.0
+"""Ceiling of the mission drain's retry ladder, in wall seconds (§15).
+
+A failure that survives every pass is not transient, so retrying it at a fixed rate would rebuild
+the whole due set and log a traceback once a second for the rest of the process's life. The wait
+therefore doubles per consecutive failure up to this ceiling, which still returns owed work within
+half a minute of the cause clearing.
+"""
+
+
+def _mission_drain_delay(failures: int) -> float:
+    """Wall seconds to wait before the next drain pass after ``failures`` failures in a row (§15).
+
+    The first rung is :data:`MISSION_DRAIN_RETRY_S`; each further consecutive failure doubles it,
+    and :data:`MISSION_DRAIN_BACKOFF_MAX_S` caps the ladder.
+    """
+    return min(MISSION_DRAIN_RETRY_S * 2.0 ** max(0, failures - 1), MISSION_DRAIN_BACKOFF_MAX_S)
+
+
+def _log_drain_failure(what: str, error: BaseException, failures: int, delay: float) -> None:
+    """Report a failed drain pass, keeping the traceback for the streak's first failure (§15).
+
+    A persistent cause fails every pass, so a traceback each time repeats the same hundred lines
+    once a second until it buries the rest of the log. The first failure of a streak names the bug;
+    the ones after it only say it is still happening and how long the drain now waits.
+    """
+    if failures == 1:
+        logger.warning("%s (%s); retrying in %gs", what, error, delay, exc_info=error)
+    else:
+        logger.warning("%s again (%d in a row: %s); retrying in %gs", what, failures, error, delay)
 
 
 def _utcnow() -> datetime:
@@ -648,21 +679,34 @@ class Runtime:
         escaping a pass would end mission delivery for the rest of the process's life. The whole
         pass is guarded, because the space read and the timer computation are as fallible as the
         sends themselves, and it is retried after a bounded pause rather than abandoned.
+
+        ``failures`` counts consecutive failed passes. It paces the retry (the ladder in
+        :func:`_mission_drain_delay`), and it decides how loud the log is: the first failure of a
+        streak carries its traceback, later ones a single line, because a persistent cause would
+        otherwise print the same traceback once a second forever.
         """
         delivery = self.mission_delivery
         if delivery is None:
             return
+        failures = 0
         while True:
+            failed = False
             try:
-                failed = False
                 for space in await self._mission_spaces_now():
-                    failed = await self._drain_space(delivery, space) or failed
-                await self._wait_for_mission_work(delivery, retry_soon=failed)
+                    failed = await self._drain_space(delivery, space, failures=failures) or failed
+                failures = failures + 1 if failed else 0
+                await self._wait_for_mission_work(
+                    delivery, cap=None if failures == 0 else _mission_drain_delay(failures)
+                )
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                logger.warning("a mission drain pass failed", exc_info=True)
-                await asyncio.sleep(MISSION_DRAIN_RETRY_S)
+            except Exception as error:
+                # A space that failed already advanced the streak and reported it, so this counts
+                # one failed pass once however many layers reported it.
+                failures = failures if failed else failures + 1
+                delay = _mission_drain_delay(failures)
+                _log_drain_failure("a mission drain pass failed", error, failures, delay)
+                await asyncio.sleep(delay)
 
     async def _mission_spaces_now(self) -> tuple[str, ...]:
         """Every space the mission drain must cover, refreshed from the committed marks (§15).
@@ -685,7 +729,7 @@ class Runtime:
         return self._mission_spaces
 
     async def _wait_for_mission_work(
-        self, delivery: MissionDelivery, *, retry_soon: bool = False
+        self, delivery: MissionDelivery, *, cap: float | None = None
     ) -> None:
         """Wait for a doorbell recording, but never past the next scheduled retry (§15).
 
@@ -694,9 +738,10 @@ class Runtime:
         sleep is capped at the soonest of those moments and then the drain runs again. When nothing
         is parked there is no deadline and the wait is unbounded, which is what a doorbell is for.
 
-        ``retry_soon`` says the pass before this one failed. The records it never attempted are
-        still due, and a due moment already in the past contributes no deadline at all, so without
-        a bounded wait those records would sit owed until an unrelated doorbell rang.
+        ``cap`` bounds the wait when the pass before this one failed. The records it never attempted
+        are still due, and a due moment already in the past contributes no deadline at all, so
+        without a bounded wait those records would sit owed until an unrelated doorbell rang. The
+        caller passes the ladder's rung for the current streak, or ``None`` once a pass succeeded.
         """
         soonest: datetime | None = None
         for space in self._mission_spaces:
@@ -706,16 +751,17 @@ class Runtime:
         timeout = None
         if soonest is not None:
             timeout = max(0.0, (soonest - delivery.now()).total_seconds())
-        if retry_soon:
-            soonest_wait = MISSION_DRAIN_RETRY_S
-            timeout = soonest_wait if timeout is None else min(timeout, soonest_wait)
+        if cap is not None:
+            timeout = cap if timeout is None else min(timeout, cap)
         try:
             await asyncio.wait_for(delivery.wait_for_wake(), timeout)
         except TimeoutError:
             # The deadline is what woke us: the next pass retries what the ladder parked.
             return
 
-    async def _drain_space(self, delivery: MissionDelivery, space: str) -> bool:
+    async def _drain_space(
+        self, delivery: MissionDelivery, space: str, *, failures: int = 0
+    ) -> bool:
         """Drain one space until nothing more is due now, so a backlog past ``batch`` continues.
 
         ``MissionDelivery.drain`` stops at its ``batch`` (32), while a restart can owe one control
@@ -732,7 +778,8 @@ class Runtime:
         space's turn too, and the other spaces still get theirs.
 
         Returns whether the pass failed, which tells the drain to come back on its own: a failed
-        pass leaves due records that no ``next_due_at`` deadline covers.
+        pass leaves due records that no ``next_due_at`` deadline covers. ``failures`` is the streak
+        the drain has already recorded, so this pass knows how loudly to report its own failure.
         """
         try:
             while True:
@@ -744,8 +791,14 @@ class Runtime:
                     return False
         except asyncio.CancelledError:
             raise
-        except Exception:
-            logger.warning("a mission delivery pass failed in %s", space, exc_info=True)
+        except Exception as error:
+            streak = failures + 1
+            _log_drain_failure(
+                f"a mission delivery pass failed in {space}",
+                error,
+                streak,
+                _mission_drain_delay(streak),
+            )
             return True
 
     async def _handle(

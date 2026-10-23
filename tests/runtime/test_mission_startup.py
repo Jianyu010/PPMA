@@ -8,6 +8,8 @@ for the transport (handoff 2026-10-22 §15, §17, §20 slice 6).
 """
 
 import asyncio
+import logging
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -34,6 +36,8 @@ from ppma.core.mission_control.models import (
 )
 from ppma.core.mission_control.plan import MissionCommit
 from ppma.core.mission_control.survey import MissionResumption
+from ppma.runtime import service
+from ppma.runtime.mission_delivery import MissionDelivery
 from ppma_contracts.ids import new_ulid
 from tests.mission_contract import fixtures
 from tests.runtime import helpers
@@ -378,9 +382,89 @@ def test_a_failed_pass_waits_a_bounded_moment_not_for_a_doorbell(tmp_path: Path)
         delivery = built.runtime.mission_delivery
         assert delivery is not None
         started = asyncio.get_running_loop().time()
-        await built.runtime._wait_for_mission_work(delivery, retry_soon=True)
+        await built.runtime._wait_for_mission_work(delivery, cap=service.MISSION_DRAIN_RETRY_S)
         waited = asyncio.get_running_loop().time() - started
         assert waited < 5, f"a failed pass waited {waited:.1f}s for a wake that never comes"
+
+    _run(scenario())
+
+
+def test_a_repeated_drain_failure_backs_off_to_a_ceiling() -> None:
+    """A failure that survives every pass must not be retried at a fixed one-hertz rate (§15).
+
+    The first retry stays short because most failures are transient (a locked database, a
+    restarting peer), but a persistent one would otherwise log a traceback and rebuild the whole
+    due set once a second for the rest of the process's life.
+    """
+    delays = [service._mission_drain_delay(failures) for failures in range(1, 8)]
+    assert delays == [1.0, 2.0, 4.0, 8.0, 16.0, service.MISSION_DRAIN_BACKOFF_MAX_S, 30.0]
+    assert service.MISSION_DRAIN_BACKOFF_MAX_S == 30.0
+
+
+def test_only_the_first_failure_of_a_streak_logs_a_traceback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One traceback names the bug; a million copies of it bury it (§15)."""
+    inbox = _Inbox()
+    built = helpers.build_runtime(tmp_path, missions_inbox=inbox)
+    delivery = built.runtime.mission_delivery
+    assert delivery is not None
+
+    async def broken_due(space: str) -> tuple[MissionOutbox, ...]:
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(delivery, "due", broken_due)
+
+    async def scenario() -> None:
+        with caplog.at_level(logging.WARNING, logger="ppma.runtime.service"):
+            assert await built.runtime._drain_space(delivery, "team", failures=0) is True
+            assert await built.runtime._drain_space(delivery, "team", failures=1) is True
+        logged = [record for record in caplog.records if record.name == "ppma.runtime.service"]
+        assert [record.exc_info is not None for record in logged] == [True, False]
+        assert "2 in a row" in logged[1].getMessage()
+
+    _run(scenario())
+
+
+def test_a_recovered_drain_drops_the_backoff_it_had_climbed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pass that succeeded must clear the streak, or one bad minute would slow delivery for hours.
+
+    The cap the drain waits under is the run's own record of that streak, so this drives the loop
+    itself: two failing passes, then a clean one, then another clean one.
+    """
+    inbox = _Inbox()
+    built = helpers.build_runtime(tmp_path, missions_inbox=inbox)
+    delivery = built.runtime.mission_delivery
+    assert delivery is not None
+    failing = {"armed": True}
+    caps: list[float | None] = []
+
+    async def always_this_space() -> tuple[str, ...]:
+        return ("team",)
+
+    async def flaky_due(space: str) -> tuple[MissionOutbox, ...]:
+        if failing["armed"]:
+            raise RuntimeError("database is locked")
+        return ()
+
+    async def record_cap(awaitable: MissionDelivery, *, cap: float | None = None) -> None:
+        caps.append(cap)
+        if len(caps) == 2:
+            failing["armed"] = False
+        if len(caps) == 4:
+            raise asyncio.CancelledError
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(built.runtime, "_mission_spaces_now", always_this_space)
+    monkeypatch.setattr(built.runtime, "_wait_for_mission_work", record_cap)
+    monkeypatch.setattr(delivery, "due", flaky_due)
+
+    async def scenario() -> None:
+        with suppress(asyncio.CancelledError):
+            await built.runtime._drain_missions()
+        assert caps == [1.0, 2.0, None, None]
 
     _run(scenario())
 
