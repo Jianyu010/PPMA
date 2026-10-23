@@ -9,6 +9,14 @@ check exists to catch: the deployment must attest ``v0.2.7``, tools ``disabled``
 (``PPMA_A2A_LIVE_TOOLS``, default ``read-only``) and no reasoning exposure. Plain ``http`` is
 offered only to a loopback endpoint; the transport still refuses it for every remote host.
 
+Trust is not hard-coded: a loopback gateway runs ``local``, and a remote one must name its level
+in ``PPMA_A2A_LIVE_TRUST`` (``approved-cloud`` or ``cloud``), because attesting a remote backend
+as local would let this check pass on a trust path no deployment would grant it.
+
+``PPMA_A2A_LIVE_TIMEOUT`` (seconds, default 30) bounds one request; the dispatch budget adds
+``DISPATCH_HEADROOM`` to it, so the socket deadline can expire first and the harness reports the
+gateway's own timeout rather than a budget the request never had.
+
 ``PPMA_A2A_LIVE_RECORD=<dir>`` writes what the gateway actually served — its Agent Card and the
 dispatch reply — so the fixtures the issue asks for are recorded from the wire, not from reading
 the upstream source.
@@ -48,9 +56,24 @@ pytestmark = [
 ENDPOINT = os.environ.get("PPMA_A2A_LIVE_ENDPOINT", "")
 TOKEN = os.environ.get("PPMA_A2A_LIVE_TOKEN") or None
 RECORD = os.environ.get("PPMA_A2A_LIVE_RECORD")
-TIMEOUT = float(os.environ.get("PPMA_A2A_LIVE_TIMEOUT", "30"))
-"""One request's wall limit, and the dispatch budget: a slow first answer still has to fit."""
 GOAL = "Reply with the single word: pong"
+DISPATCH_HEADROOM = 30
+"""Seconds the dispatch budget keeps over the request deadline: connect, TLS, thread start and
+parsing happen outside the socket read, so the request must be able to expire first."""
+
+
+def _timeout() -> float:
+    """One request's wall limit, read when a test runs so a typo cannot fail collection."""
+    raw = os.environ.get("PPMA_A2A_LIVE_TIMEOUT", "30")
+    try:
+        value = float(raw)
+    except ValueError:
+        raise pytest.UsageError(
+            f"PPMA_A2A_LIVE_TIMEOUT must be a number of seconds, not {raw!r}"
+        ) from None
+    if value <= 0:
+        raise pytest.UsageError("PPMA_A2A_LIVE_TIMEOUT must be positive")
+    return value
 
 
 def _tools() -> ToolsProfile:
@@ -61,6 +84,22 @@ def _tools() -> ToolsProfile:
     if value == "disabled":
         return "disabled"
     raise pytest.UsageError("PPMA_A2A_LIVE_TOOLS must be 'read-only' or 'disabled'")
+
+
+def _trust(endpoint: A2AEndpoint) -> EngineTrust:
+    """``local`` only for a loopback gateway; a remote one must be granted its level explicitly."""
+    if endpoint.loopback:
+        return EngineTrust.of(TrustLevel.LOCAL)
+    raw = os.environ.get("PPMA_A2A_LIVE_TRUST", "")
+    try:
+        level = TrustLevel(raw)
+    except ValueError:
+        raise pytest.UsageError(
+            "set PPMA_A2A_LIVE_TRUST to 'approved-cloud' or 'cloud' for a non-loopback gateway"
+        ) from None
+    if level is TrustLevel.LOCAL:
+        raise pytest.UsageError("a non-loopback gateway cannot be attested local")
+    return EngineTrust.of(level)
 
 
 @pytest.fixture(scope="module")
@@ -76,6 +115,12 @@ def attestation() -> DeploymentAttestation:
     return DeploymentAttestation(version="v0.2.7", tools=_tools(), reasoning_exposed=False)
 
 
+@pytest.fixture(scope="module")
+def timeout() -> float:
+    """One request's wall limit, so the dispatch budget can be set above it."""
+    return _timeout()
+
+
 def _record(name: str, served: object) -> None:
     """Write one served document where the owner asked, so it can be committed as a fixture."""
     if not RECORD:
@@ -88,18 +133,18 @@ def _record(name: str, served: object) -> None:
 
 
 def test_the_gateway_serves_an_admittable_card(
-    endpoint: A2AEndpoint, attestation: DeploymentAttestation
+    endpoint: A2AEndpoint, attestation: DeploymentAttestation, timeout: float
 ) -> None:
     """The real card is admitted by the same rules the offline tests use hand-built cards for."""
     served: list[object] = []
 
-    def get(where: A2AEndpoint, headers: Mapping[str, str], timeout: float) -> object:
-        card = get_card_json(where, headers, timeout)
+    def get(where: A2AEndpoint, headers: Mapping[str, str], limit: float) -> object:
+        card = get_card_json(where, headers, limit)
         served.append(card)
         return card
 
     card = fetch_agent_card(
-        endpoint, attestation=attestation, token=TOKEN, timeout=TIMEOUT, get=get
+        endpoint, attestation=attestation, token=TOKEN, timeout=timeout, get=get
     )
     print(f"[live] card: {card}")
     assert card.protocol_version == PROTOCOL_VERSION
@@ -109,10 +154,10 @@ def test_the_gateway_serves_an_admittable_card(
 
 
 def test_a_dispatch_returns_a_bounded_answer(
-    tmp_path: Path, endpoint: A2AEndpoint, attestation: DeploymentAttestation
+    tmp_path: Path, endpoint: A2AEndpoint, attestation: DeploymentAttestation, timeout: float
 ) -> None:
     """One full harness round trip against the pinned release; the reply is the gateway's."""
-    transport = A2AHttpTransport(endpoint, attestation=attestation, token=TOKEN, timeout=TIMEOUT)
+    transport = A2AHttpTransport(endpoint, attestation=attestation, token=TOKEN, timeout=timeout)
     replies: list[object] = []
 
     async def recording(payload: Mapping[str, Any]) -> object:
@@ -120,14 +165,14 @@ def test_a_dispatch_returns_a_bounded_answer(
         replies.append(response)
         return response
 
-    harness = JiuwenSwarmA2AHarness(recording, trust=EngineTrust.of(TrustLevel.LOCAL))
+    harness = JiuwenSwarmA2AHarness(recording, trust=_trust(endpoint))
     envelope = DispatchEnvelope(
         dispatch_id="live-807",
         goal=GOAL,
         completion_criteria=("one word",),
         context=(),
         tool_scope=(),
-        budget=Budget(max_wall_seconds=max(int(TIMEOUT), 30)),
+        budget=Budget(max_wall_seconds=int(timeout) + DISPATCH_HEADROOM),
         deadline=None,
         stop_conditions=(),
         workspace=tmp_path,
