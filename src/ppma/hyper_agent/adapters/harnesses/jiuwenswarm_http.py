@@ -480,6 +480,8 @@ def read_agent_card(card: object, endpoint: A2AEndpoint) -> AgentCard:
     if any(not _same_origin(url, endpoint) for url in urls):
         raise _refuse("A2A Agent Card names another origin")
     versions = _card_protocol_versions(card)
+    if not versions:
+        raise _refuse("A2A Agent Card names no protocol version")
     if any(version != PROTOCOL_VERSION for version in versions):
         raise _refuse("A2A Agent Card names an unsupported protocol version")
     version = card.get("version")

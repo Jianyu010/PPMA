@@ -307,6 +307,7 @@ def test_agent_card_accepts_the_interface_shape() -> None:
         _card(url="http://gateway.example/a2a"),
         _card(url="https://gateway.example:444/a2a"),
         _card(protocolVersion="0.3.0"),
+        _card(protocolVersion=None),
         _card(name=""),
         {},
     ],
