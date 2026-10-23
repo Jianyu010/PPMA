@@ -8,6 +8,9 @@
   #1287 (baselines), #1284 (cadence orchestration), #1288 (platform matrix and human sign-off),
   #988 (E2E evidence runner), #1291 (manual long-trace cases), #1292 (feature-PR gate), #1293
   (GUI automation).
+- Standard: [`docs/standards/release-and-regression-testing.md`](../standards/release-and-regression-testing.md)
+  holds the product-neutral rules. This spec is PPMA's application of them; where the two differ
+  (the refinements tracked in #1295), the standard wins.
 - Source: the 2026-10-23 proposal *Release cadence and regression testing for PPMA and Tweakie*,
   and the owner's design review the same day.
 
