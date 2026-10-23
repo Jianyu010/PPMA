@@ -748,6 +748,7 @@ def _request(
     message_id: str = "M1",
     dispatch_id: str | None = None,
     attempt_id: str | None = None,
+    required_refs: tuple[str, ...] = (),
 ) -> EgressRequest:
     return EgressRequest(
         space=_SPACE,
@@ -759,7 +760,7 @@ def _request(
         attempt_id=attempt_id,
         route_id=route_id,
         control_id=control_id,
-        required_refs=(),
+        required_refs=required_refs,
         body={},
     )
 
@@ -806,6 +807,42 @@ async def test_a_route_scoped_send_needs_a_still_delivering_route(clock: ManualC
     missing = await egress(_request(kind=OutboxKind.EVENT_INPUT, route_id="R9"))
     assert missing.allowed is False
     assert missing.retryable is True
+
+
+@pytest.mark.anyio
+async def test_a_send_backed_by_two_routes_needs_one_of_them_still_delivering(
+    clock: ManualClock,
+) -> None:
+    """A multi-route send carries no single route id, so the recheck runs over the keys it names.
+
+    An input two routes matched is still one send, and the outbox row can name only the set. If
+    egress checked nothing in that case, input would go out after every route that authorized it was
+    withdrawn — the one direction the module says cannot be undone (§14.1).
+    """
+    harness = Harness(clock=clock)
+    await harness.seed(_task(), _route(route_id="R1"), _route(route_id="R2"))
+    egress = CommittedEgress(harness.state)
+    named = (keys.route_key("R1"), keys.route_key("R2"))
+    request = _request(kind=OutboxKind.EVENT_INPUT, required_refs=named)
+
+    both = await egress(request)
+    assert both.allowed is True, "two live routes authorize the send"
+
+    await harness.seed(_route(route_id="R1", state=RouteState.RETIRED))
+    one = await egress(request)
+    assert one.allowed is True, "one route still delivering is enough"
+
+    await harness.seed(_route(route_id="R2", state=RouteState.REJECTED))
+    none = await egress(request)
+    assert none.allowed is False, "no live route means the send may not leave"
+    assert none.retryable is False, "a withdrawn subscription is terminal, not transient"
+    assert "still delivering" in (none.reason or "")
+
+    uncommitted = await egress(
+        _request(kind=OutboxKind.EVENT_INPUT, required_refs=(keys.route_key("R9"),))
+    )
+    assert uncommitted.allowed is False, "a ref that names no committed route authorizes nothing"
+    assert uncommitted.retryable is True, "a route not committed yet may still be committed later"
 
 
 @pytest.mark.anyio

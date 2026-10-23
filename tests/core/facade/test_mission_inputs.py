@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -64,6 +64,7 @@ from ppma.core.mission_control.models import (
 )
 from ppma.core.mission_control.plan import MissionCommit
 from ppma.storage.adapters.memory import in_memory_storage
+from ppma.storage.ports.read import StateReader, StateRecord
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.flow import Sensitivity
 from ppma_contracts.ids import new_ulid
@@ -76,6 +77,11 @@ ATTEMPT_ID = new_ulid()
 ROUTE_ID = "route-ci"
 OTHER_ROUTE_ID = "route-ci-again"
 SCOPE_ID = "scope-code"
+# A second task, for the cases where the same event is input to two of them: the outbox key is
+# not task-scoped, so the two sends collide on it unless the lookup also names the task.
+OTHER_TASK_ID = new_ulid()
+OTHER_DISPATCH_ID = new_ulid()
+OTHER_ATTEMPT_ID = new_ulid()
 
 CI_PAYLOAD: dict[str, Any] = {
     "repo": "A",
@@ -828,3 +834,158 @@ def test_an_inert_route_with_something_to_replay_is_reported_too(
 
     logged = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert any("requires flow labels" in message for message in logged), logged
+
+
+def _second_task() -> tuple[MissionTask, MissionAttempt]:
+    """A second live task, bound to its own execution pair, for the cross-task cases."""
+    task = _task(
+        task_id=OTHER_TASK_ID,
+        binding=ExecutionBinding(
+            dispatch_id=OTHER_DISPATCH_ID,
+            attempt_id=OTHER_ATTEMPT_ID,
+            status=ExecutionCondition.RUNNING,
+            status_sequence=1,
+            start_revision=0,
+        ),
+    )
+    attempt = _attempt(
+        attempt_id=OTHER_ATTEMPT_ID,
+        task_id=OTHER_TASK_ID,
+        dispatch_id=OTHER_DISPATCH_ID,
+    )
+    return task, attempt
+
+
+def test_widening_one_tasks_send_never_rewrites_another_tasks_pending_row() -> None:
+    """Two tasks' routes can match one event, and their sends collide on the outbox's input key.
+
+    ``input_key`` names the event and the kind but deliberately omits the task, so the two pending
+    rows are indistinguishable to a lookup that forgets the task: widening one task's input would
+    then rewrite the other task's row — clearing the route id egress checks and adding refs it was
+    never authorized by — while the row that needed the widened route kept its old one and would be
+    refused once that route retired (over-delivery one way, lost input the other).
+    """
+    harness = Harness()
+    # Pin the two send ids, smallest first, so the row that must stay untouched is the one a
+    # task-blind lookup finds first — whichever order the store happens to list them in.
+    pinned = sorted(new_ulid() for _ in range(4))
+    harness.ids = (value for value in pinned)
+
+    async def scenario() -> None:
+        event = _event()
+        await harness.append(event)
+        second_task, second_attempt = _second_task()
+        await harness.seed(_task(), _attempt(), _route(route_id="aaa"))
+        await harness.seed(
+            second_task, second_attempt, _route(route_id="bbb", task_id=OTHER_TASK_ID)
+        )
+
+        await harness.register()
+        # The first pass wrote one send per task; the first row in key order is the first task's.
+        first_pass = {send.task_id: send for send in await harness.outbox()}
+        assert set(first_pass) == {TASK_ID, OTHER_TASK_ID}
+        untouched = first_pass[TASK_ID]
+
+        # A route for the SECOND task replays the same event: only that task's send may change.
+        await harness.seed(_route(route_id="zzz", task_id=OTHER_TASK_ID))
+        await harness.register()
+
+        sends = {send.task_id: send for send in await harness.outbox()}
+        assert len(sends) == 2, "widening rewrites a row, it never adds one"
+        still = sends[TASK_ID]
+        assert still.message_id == untouched.message_id
+        assert still.route_id == "aaa", "the other task's send keeps the one route id it earned"
+        assert still.required_refs == (keys.route_key("aaa"),)
+        assert still.body == untouched.body, "nor may its delivered body change under it"
+
+        widened = sends[OTHER_TASK_ID]
+        assert widened.route_id is None, "two routes back this input, so no single id is honest"
+        assert widened.required_refs == (keys.route_key("bbb"), keys.route_key("zzz"))
+
+    _run(scenario())
+
+
+def test_a_widened_send_carries_a_body_that_names_the_widened_routes() -> None:
+    """The Host delivers the body, and a Mission reads provenance from it, so it must agree."""
+    harness = Harness()
+
+    async def scenario() -> None:
+        event = _event()
+        await harness.append(event)
+        await harness.seed(_task(), _attempt(), _route())
+        await harness.register()
+        (before,) = await harness.outbox()
+        original = parse_mission_message(before.body)
+        assert isinstance(original.payload, EventInputPayload)
+        assert [ref.route_id for ref in original.payload.routes] == [ROUTE_ID]
+
+        await harness.seed(_route(route_id=OTHER_ROUTE_ID))
+        await harness.register()
+
+        (after,) = await harness.outbox()
+        delivered = parse_mission_message(after.body)
+        assert isinstance(delivered.payload, EventInputPayload)
+        assert after.body_hash == body_digest(delivered), (
+            "the hash follows the body it was made for"
+        )
+        assert [ref.route_id for ref in delivered.payload.routes] == sorted(
+            (ROUTE_ID, OTHER_ROUTE_ID)
+        )
+        assert after.message_id == before.message_id, "widening never re-keys the deliverable"
+        assert delivered.payload.event_id == event.id
+
+    _run(scenario())
+
+
+def test_a_route_replaying_many_events_lists_the_outbox_once() -> None:
+    """Widening N registered events must not cost N scans of the family that grows forever.
+
+    The outbox is read on demand, and a backfilled route can match every event another route
+    already registered. A lookup per event would make the pass quadratic in delivery history while
+    it holds the space's registration lock, so one index per pass answers them all (§15).
+    """
+    harness = Harness()
+    counter = _ListingCounter(harness.state)
+    harness.registration = MissionInputRegistration(
+        harness.committer,
+        counter,
+        harness.ledger,
+        ids=lambda: next(harness.ids),
+        clock=_now,
+    )
+
+    async def scenario() -> None:
+        for _ in range(3):
+            await harness.append(_event())
+        await harness.seed(_task(), _attempt(), _route())
+        await harness.register()
+        assert len(await harness.outbox()) == 3
+
+        # A second route replays all three, so every held input wants its pending send widened.
+        await harness.seed(_route(route_id=OTHER_ROUTE_ID))
+        counter.lists = 0
+        result = await harness.register()
+
+        assert len(result.deliveries) == 3, "each widened send is reported as work to do"
+        assert counter.lists == 1, "one listing answers every widening in the pass"
+
+    _run(scenario())
+
+
+class _ListingCounter:
+    """A ``StateReader`` proxy that counts how often one prefix is listed."""
+
+    def __init__(self, inner: StateReader) -> None:
+        self._inner = inner
+        self.lists = 0
+
+    async def list(self, space: str, *, prefix: str = "") -> Sequence[StateRecord]:
+        if prefix == keys.OUTBOX_PREFIX:
+            self.lists += 1
+        return await self._inner.list(space, prefix=prefix)
+
+    async def get(self, space: str, key: str) -> StateRecord | None:
+        return await self._inner.get(space, key)
+
+    async def version(self, space: str) -> int:
+        return await self._inner.version(space)

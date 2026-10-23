@@ -7,6 +7,7 @@ composes no registrar at all (handoff 2026-10-22 §14.1, §14.2).
 """
 
 import asyncio
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -32,6 +33,7 @@ from ppma.core.mission_control.models import (
 )
 from ppma.core.mission_control.plan import MissionCommit
 from ppma.runtime.mission_registration import MissionRegistration
+from ppma.runtime.service import _Registered
 from ppma_contracts.envelope import Message
 from ppma_contracts.ids import new_ulid
 from ppma_contracts.ingest import MessageBatch
@@ -210,3 +212,46 @@ async def test_the_pass_wakes_the_sender_for_the_intent_it_just_committed(tmp_pa
         assert sent.task_id == TASK
     finally:
         await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_a_space_that_fails_does_not_swallow_the_wake_for_an_intent_already_committed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The wake for one space's committed intent must not ride on the whole loop succeeding.
+
+    The registration drain notifies the sender after the pass that committed an intent, and a later
+    space in the same pass can raise. The retry then reports nothing new — the input is already
+    committed, so the pass writes neither an input nor a delivery — and the row would wait in the
+    outbox for an unrelated recording (§14.2, §15).
+    """
+    built = helpers.build_runtime(tmp_path, missions_inbox=_Inbox())
+    runtime = built.runtime
+    delivery = runtime.mission_delivery
+    assert delivery is not None
+    woken: list[str] = []
+
+    async def spaces() -> tuple[str, ...]:
+        return ("first", "second")
+
+    async def register(space: str) -> _Registered:
+        if space == "second":
+            raise RuntimeError("database is locked")
+        return _Registered(left=False, delivered=True)
+
+    monkeypatch.setattr(runtime, "_mission_spaces_now", spaces)
+    monkeypatch.setattr(runtime, "_register_space", register)
+    monkeypatch.setattr(delivery, "notify", woken.append)
+
+    async def scenario() -> None:
+        drain = asyncio.create_task(runtime._drain_registrations())
+        try:
+            await asyncio.sleep(0.05)
+        finally:
+            drain.cancel()
+            with suppress(asyncio.CancelledError):
+                await drain
+
+    await scenario()
+
+    assert len(woken) == 1, "the intent committed before the failure still woke the sender"
