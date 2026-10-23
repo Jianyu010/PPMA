@@ -588,15 +588,21 @@ Missions stays its own component and reaches PPMA only over that protocol.
 - **Restart** (`core/facade/mission_recovery.py`): a model-free survey of the committed records,
   then at most one ordered resume commit — inspect what is active or unconfirmed first, re-arm what
   is still owed under its own message id, and hand a route's scan over with its committed boundary
-  untouched. Nothing is fabricated: an ACK is not processing, a timeout is not a stop, and a
-  missing liveness record stays missing.
+  untouched. A resume also allocates the new dispatch/attempt pair it authorizes and commits the
+  task bound to it, because a start/resume control carries a fresh pair and the Host has nothing to
+  execute until the Core has committed that binding; the body it hands the delivery side is the
+  rendered `task.control` itself. Nothing is fabricated: an ACK is not processing, a timeout is not
+  a stop, and a missing liveness record stays missing.
 - **Host transport** (`runtime/mission_bridge.py`, `runtime/mission_delivery.py`): the bridge is the
   gateway Missions submits to and reads snapshots from; it queues a message on the model-free
   `missions` lane and reads the receipt back, so it never invents an acceptance. The doorbell fans
   a recorded envelope out to the mission consumers before the intake filter screens it (§14.2). The
   delivery side drains the committed outbox, rechecks egress per operation against committed state,
   and commits every outcome through the Core; the retry ladder settles at 30 s and the data budget
-  is 120/hour with a burst of 10, both durable.
+  is 120/hour with a burst of 10, both durable. The lane follows the work: a message the Core
+  commits with no engine goes on the `missions` lane, while one that may have to wait for a model
+  (`mission.report`, `decision.request`) goes on `background`, so a parked item never holds a stop
+  confirmation behind it.
 - **Planned:** the route-scan worker that copies ledger events to Missions as `event.input`
   intents, and the fenced-epoch confirmation of #1152.
 - **Not here:** the Missions process itself, review verdicts and model questions (the Core's
