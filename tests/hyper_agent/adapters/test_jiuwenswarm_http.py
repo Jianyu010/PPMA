@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -33,6 +34,7 @@ from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_http import (
     fetch_agent_card,
     read_agent_card,
 )
+from ppma.hyper_agent.ports.errors import PermanentInferenceError
 from ppma.hyper_agent.ports.harness import Budget, DispatchEnvelope
 from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
 
@@ -44,6 +46,8 @@ class _Reply:
     status: int = 200
     body: bytes = b"{}"
     headers: dict[str, str] = field(default_factory=dict)
+    drip: float | None = None
+    """Seconds to wait between body bytes, so a slow-dripping gateway can be exercised."""
 
 
 def _attested(**updates: Any) -> DeploymentAttestation:
@@ -90,7 +94,13 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header(key, value)
         self.send_header("Content-Length", str(len(reply.body)))
         self.end_headers()
-        self.wfile.write(reply.body)
+        if reply.drip is None:
+            self.wfile.write(reply.body)
+            return
+        for byte in reply.body:
+            self.wfile.write(bytes([byte]))
+            self.wfile.flush()
+            time.sleep(reply.drip)
 
     do_GET = _answer
     do_POST = _answer
@@ -209,6 +219,7 @@ def test_a_name_without_an_address_is_refused() -> None:
         _attested(tools="enabled"),
         _attested(reasoning_exposed=True),
         _attested(version=" "),
+        _attested(version="v0.2.6"),
     ],
 )
 def test_transport_refuses_a_deployment_that_can_leak_or_act(
@@ -239,9 +250,41 @@ def test_a_redirect_is_refused_and_never_forwarded() -> None:
     replies = [_Reply(status=302, headers={"Location": "https://elsewhere.example/a2a"})]
     with _gateway(replies) as server:
         transport = _transport(server, token="OWNER_TOKEN")
-        with pytest.raises(A2AEgressError):
+        with pytest.raises(A2AEgressError) as caught:
             asyncio.run(transport({"jsonrpc": "2.0", "id": "r1"}))
         assert len(server.requests) == 1
+    assert (caught.value.status, caught.value.transient) == (302, False)
+
+
+def test_a_rate_limited_reply_is_reported_as_transient_but_stays_permanent() -> None:
+    with _gateway([_Reply(status=429)]) as server:
+        transport = _transport(server)
+        with pytest.raises(A2AEgressError) as caught:
+            asyncio.run(transport({"jsonrpc": "2.0", "id": "r1"}))
+    error = caught.value
+    assert (error.status, error.transient) == (429, True)
+    assert isinstance(error, PermanentInferenceError)
+
+
+def test_an_unreachable_gateway_is_reported_as_transient() -> None:
+    with _gateway() as server:
+        transport = _transport(server)
+        asyncio.run(transport({"jsonrpc": "2.0", "id": "r1"}))
+        # The gateway is closed below, so the second request finds no listener.
+    with pytest.raises(A2AEgressError) as caught:
+        asyncio.run(transport({"jsonrpc": "2.0", "id": "r2"}))
+    assert (caught.value.status, caught.value.transient) == (None, True)
+
+
+def test_a_dripped_response_cannot_hold_the_call_past_the_timeout() -> None:
+    replies = [_Reply(body=b'{"ok":true}', drip=0.05)]
+    with _gateway(replies) as server:
+        transport = A2AHttpTransport(_endpoint(server), attestation=_attested(), timeout=0.2)
+        started = time.monotonic()
+        with pytest.raises(A2AEgressError):
+            asyncio.run(transport({"jsonrpc": "2.0", "id": "r1"}))
+        elapsed = time.monotonic() - started
+    assert elapsed < 1.0
 
 
 def test_a_token_never_appears_in_a_transport_error() -> None:
@@ -306,6 +349,10 @@ def test_agent_card_accepts_the_interface_shape() -> None:
         _card(url="https://elsewhere.example/a2a"),
         _card(url="http://gateway.example/a2a"),
         _card(url="https://gateway.example:444/a2a"),
+        _card(url="https://gateway.example:0/a2a"),
+        _card(url="https://user:secret@gateway.example/a2a"),
+        _card(url="https://gateway.example/a2a?token=secret"),
+        _card(url="https://gateway.example/a2a#fragment"),
         _card(protocolVersion="0.3.0"),
         _card(protocolVersion=None),
         _card(name=""),

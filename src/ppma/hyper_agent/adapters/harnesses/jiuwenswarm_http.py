@@ -31,9 +31,11 @@ version it requires in the Agent Card is ``PROTOCOL_VERSION``.
 from __future__ import annotations
 
 import asyncio
+import http.client
 import json
 import socket
 import ssl
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping
@@ -63,11 +65,26 @@ ToolsProfile = Literal["disabled", "read-only", "enabled"]
 
 
 class A2AEgressError(PermanentInferenceError):
-    """Egress failed or was refused; the message never carries the endpoint, token or payload."""
+    """Egress failed or was refused; the message never carries the endpoint, token or payload.
+
+    ``status`` is the gateway's HTTP status when a reply was read, else ``None``.
+    ``transient`` records that the cause looked temporary (429, 5xx, a timeout or a dropped
+    connection) so an operator can tell rate limiting from a bad request. It is a diagnostic
+    only: the class stays permanent, because the request may already have been accepted and is
+    never replayed.
+    """
+
+    status: int | None = None
+    transient: bool = False
+
+    def __init__(self, message: str, *, status: int | None = None, transient: bool = False) -> None:
+        super().__init__(message)
+        self.status = status
+        self.transient = transient
 
 
 def _refuse(message: str) -> A2AEgressError:
-    """A refusal that happened before a request left PPMA, or a non-retryable reply."""
+    """A refusal proven to happen before any request left PPMA, so it reports no egress."""
     error = A2AEgressError(message)
     error.calls = 0
     return error
@@ -188,10 +205,12 @@ class A2AEndpoint:
 class DeploymentAttestation:
     """The owner's statement about the pinned gateway's enforced profile (never remote proof).
 
-    ``tools`` must be ``disabled`` or ``read-only``: a remote agent that can take effects is
-    outside what a text-only dispatch may authorize. ``reasoning_exposed`` mirrors
-    ``A2A_SERVER_EXPOSE_REASONING``; the pinned gateway defaults it on, so the owner must turn
-    it off before admission.
+    ``version`` must be exactly ``PINNED_VERSION``: the request, reply and Agent Card shapes
+    here were read off that release, so admitting another one would claim compatibility this
+    client has not been written or tested for. ``tools`` must be ``disabled`` or ``read-only``:
+    a remote agent that can take effects is outside what a text-only dispatch may authorize.
+    ``reasoning_exposed`` mirrors ``A2A_SERVER_EXPOSE_REASONING``; the pinned gateway defaults
+    it on, so the owner must turn it off before admission.
     """
 
     version: str
@@ -200,8 +219,8 @@ class DeploymentAttestation:
 
     def admit(self) -> None:
         """Refuse a deployment whose enforced profile this client cannot accept."""
-        if not self.version.strip() or not self.version.isascii():
-            raise _refuse("A2A deployment version must be named")
+        if self.version != PINNED_VERSION:
+            raise _refuse(f"A2A deployment version must be pinned to {PINNED_VERSION}")
         if self.tools not in ("disabled", "read-only"):
             raise _refuse("A2A deployment must run with tools disabled or read-only")
         if self.reasoning_exposed:
@@ -303,26 +322,44 @@ def _read_json(
     request: urllib.request.Request,
     timeout: float,
 ) -> object:
-    """One bounded read: a fixed byte cap and a one-byte overflow probe."""
+    """One bounded read: a wall-clock deadline, a fixed byte cap and a one-byte overflow probe."""
+    deadline = time.monotonic() + timeout
     try:
         response = opener.open(request, timeout=timeout)
     except urllib.error.HTTPError as exc:
         # Release the open socket a refused 3xx or error response still carries.
+        status = exc.code
         exc.close()
-        raise A2AEgressError("A2A gateway refused the request") from None
-    except (urllib.error.URLError, OSError, ValueError) as exc:
-        raise A2AEgressError("A2A gateway could not be reached") from exc
-    with response:
-        chunks: list[bytes] = []
-        remaining = MAX_RESPONSE_BYTES
-        while remaining:
-            chunk = response.read(min(64 * 1024, remaining))
-            if not chunk:
-                break
-            chunks.append(chunk)
-            remaining -= len(chunk)
-        if remaining == 0 and response.read(1):
-            raise A2AEgressError("A2A gateway response exceeds the allowed byte size")
+        raise A2AEgressError(
+            f"A2A gateway refused the request (HTTP {status})",
+            status=status,
+            transient=status in {408, 425, 429} or status >= 500,
+        ) from None
+    except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError) as exc:
+        raise A2AEgressError("A2A gateway could not be reached", transient=True) from exc
+    # A socket timeout bounds one operation, not the whole body: a gateway that drips bytes
+    # would otherwise hold the call far past `timeout`. Check a monotonic deadline per read.
+    chunks: list[bytes] = []
+    remaining = MAX_RESPONSE_BYTES
+    try:
+        with response:
+            while remaining:
+                if time.monotonic() >= deadline:
+                    # The request already left PPMA, so this is not a zero-call refusal.
+                    raise A2AEgressError(
+                        "A2A gateway response exceeded the time budget", transient=True
+                    )
+                chunk = response.read(min(64 * 1024, remaining))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                remaining -= len(chunk)
+            if remaining == 0 and response.read(1):
+                raise A2AEgressError("A2A gateway response exceeds the allowed byte size")
+    except A2AEgressError:
+        raise
+    except (OSError, http.client.HTTPException, ValueError) as exc:
+        raise A2AEgressError("A2A gateway could not be reached", transient=True) from exc
     try:
         return json.loads(b"".join(chunks).decode("utf-8"))
     except (ValueError, RecursionError):
@@ -455,11 +492,22 @@ def _card_protocol_versions(card: Mapping[str, Any]) -> list[str]:
 
 
 def _same_origin(url: str, endpoint: A2AEndpoint) -> bool:
+    """Exactly the admitted origin: same scheme, host and port, and no decoration of its own."""
     try:
         parts = urlsplit(url)
-        port = parts.port or (443 if parts.scheme == "https" else 80)
+        port = parts.port
     except ValueError:
         return False
+    if (
+        parts.username is not None
+        or parts.password is not None
+        or parts.query
+        or parts.fragment
+        or port == 0
+    ):
+        return False
+    if port is None:
+        port = 443 if parts.scheme == "https" else 80
     return (
         parts.scheme == urlsplit(endpoint.url).scheme
         and (parts.hostname or "").lower() == endpoint.host.lower()
