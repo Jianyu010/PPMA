@@ -41,6 +41,13 @@ def test_workflow_never_checks_out_or_executes_pr_code() -> None:
     assert "github.event.pull_request.head" not in source
 
 
+def test_workflow_runs_on_the_trusted_self_hosted_pool() -> None:
+    parsed = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    # Hosted runners are billing-blocked for this repository (#342); this job runs trusted-main
+    # code only, so it belongs on the same never-PR-code pool as the gate (#1081).
+    assert parsed["jobs"]["reconcile"]["runs-on"] == ["self-hosted", "ppma-gate"]
+
+
 def test_workflow_serializes_duplicate_events_and_is_bounded() -> None:
     source = WORKFLOW.read_text(encoding="utf-8")
     assert "group: e2e-closure-coordinator" in source

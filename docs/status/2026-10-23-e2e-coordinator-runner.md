@@ -1,0 +1,1 @@
+- 2026-10-23 — **The E2E closure coordinator runs on the trusted self-hosted pool (#988)**: the coordinator's first real run failed without starting because hosted runners are billing-blocked, so the job now uses `[self-hosted, ppma-gate]` like the gate and PR status workflows, keeping the same trusted-main-only guarantee.

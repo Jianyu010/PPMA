@@ -40,7 +40,7 @@ jobs:
           && (github.event_name != 'pull_request_target'
               || (github.event.pull_request.merged == true
                   && github.event.pull_request.base.ref == 'main')) }}
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, ppma-gate] # hosted runners are billing-blocked (#342)
     timeout-minutes: 20
     steps:
       - name: Fetch trusted coordinator scripts at the workflow commit
