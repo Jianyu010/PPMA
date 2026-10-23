@@ -36,6 +36,7 @@ import asyncio
 import contextlib
 import http.client
 import json
+import math
 import socket
 import ssl
 import threading
@@ -446,6 +447,12 @@ def _admit_token(token: str | None) -> None:
         raise ValueError("A2A bearer token must be non-empty ASCII without line breaks")
 
 
+def _admit_timeout(timeout: float, *, label: str) -> None:
+    """Reject a deadline the socket layer cannot represent safely."""
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError(f"{label} must be finite and positive")
+
+
 def _headers(token: str | None) -> dict[str, str]:
     """The one header policy both a dispatch and an Agent Card probe use."""
     headers = {
@@ -482,8 +489,7 @@ class A2AHttpTransport:
         post: Post = post_json,
     ) -> None:
         attestation.admit()
-        if timeout <= 0:
-            raise ValueError("A2A transport timeout must be positive")
+        _admit_timeout(timeout, label="A2A transport timeout")
         _admit_token(token)
         self._endpoint = endpoint
         self._token = token
@@ -695,8 +701,7 @@ def fetch_agent_card(
 ) -> AgentCard:
     """Read and admit the pinned gateway's Agent Card; no dispatch and no user context."""
     attestation.admit()
-    if timeout <= 0:
-        raise ValueError("A2A Agent Card timeout must be positive")
+    _admit_timeout(timeout, label="A2A Agent Card timeout")
     _admit_token(token)
     card = get(endpoint, _headers(token), timeout)
     try:

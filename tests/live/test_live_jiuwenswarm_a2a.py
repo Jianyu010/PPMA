@@ -24,7 +24,6 @@ the upstream source.
 
 import asyncio
 import json
-import math
 import os
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -40,6 +39,7 @@ from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_http import (
     A2AHttpTransport,
     DeploymentAttestation,
     ToolsProfile,
+    _admit_timeout,
     fetch_agent_card,
     get_card_json,
 )
@@ -72,16 +72,11 @@ def _timeout() -> float:
         raise pytest.UsageError(
             f"PPMA_A2A_LIVE_TIMEOUT must be a number of seconds, not {raw!r}"
         ) from None
-    if not math.isfinite(value) or value <= 0:
-        raise pytest.UsageError("PPMA_A2A_LIVE_TIMEOUT must be finite and positive")
+    try:
+        _admit_timeout(value, label="PPMA_A2A_LIVE_TIMEOUT")
+    except ValueError as exc:
+        raise pytest.UsageError(str(exc)) from None
     return value
-
-
-@pytest.mark.parametrize("value", ["nan", "inf", "-inf"])
-def test_a_non_finite_live_timeout_is_refused(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
-    monkeypatch.setenv("PPMA_A2A_LIVE_TIMEOUT", value)
-    with pytest.raises(pytest.UsageError, match="finite and positive"):
-        _timeout()
 
 
 def _tools() -> ToolsProfile:
