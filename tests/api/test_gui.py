@@ -1807,6 +1807,12 @@ def test_cli_model_discovery_keeps_manual_choice_and_save_semantics() -> None:
     assert observed["requests"] == [
         "GET /_local/engines",
         "GET /_local/engines/dispatch",
+        # The model page also shows the local preference card (#773), so it reads what routing is
+        # set to, which candidates this machine offers and whether an install is already running.
+        # Those three reads fail in this stub and the card renders empty; the page keeps working.
+        "GET /_local/routing",
+        "GET /_local/routing/local/candidates",
+        "GET /_local/routing/local/install",
         "GET /_local/engines/models?kind=opencode",
         "PUT /_local/engines/main",
         "GET /_local/engines/models?kind=opencode",
