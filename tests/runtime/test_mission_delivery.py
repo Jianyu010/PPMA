@@ -8,6 +8,7 @@ model and no network anywhere: the Missions peer is a ``FakeInbox`` that answers
 import asyncio
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -38,6 +39,7 @@ from ppma.core.mission_control.models import (
     OutboxState,
     key_of,
 )
+from ppma.core.mission_control.plan import MissionCommit
 from ppma.runtime.mission_delivery import (
     DATA_QUOTA_BURST,
     DATA_QUOTA_PER_HOUR,
@@ -56,7 +58,9 @@ from ppma.storage.ports.read import CommitProvenance
 from ppma.storage.ports.write import StateChange
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid
+from ppma_contracts.ingest import MessageBatch
 from tests.mission_contract import fixtures
+from tests.runtime import helpers
 from tests.runtime.manual_clock import ManualClock
 
 _SPACE = fixtures.SPACE
@@ -64,6 +68,9 @@ _TASK = "01JGF7V3B6Q0K3M5N7P9R1T2V4"
 _TASK_TWO = "01JGF7V3B6Q0K3M5N7P9R1T2V5"
 _AT = datetime(2026, 10, 13, 6, 0, tzinfo=UTC)
 """The ``ManualClock`` start; seeded records are created at or before the current instant."""
+
+_BATCH = 32
+"""The sender's default batch: how many owed sends one ``drain`` attempt covers (§15)."""
 
 
 def _provenance(at: datetime) -> CommitProvenance:
@@ -242,6 +249,22 @@ class FakeInbox:
                 )
             return answer
         return DeliveryReceipt(message_id=message.message_id, status=DeliveryStatus.RECEIVED)
+
+
+class _WatchedInbox(FakeInbox):
+    """A fake peer that sets ``reached`` once every watched message id has arrived (§14.2)."""
+
+    def __init__(self, wanted: Sequence[str]) -> None:
+        super().__init__()
+        self._wanted = set(wanted)
+        self.reached = asyncio.Event()
+
+    async def deliver(self, message: CoreToMission) -> DeliveryReceipt:
+        """Record the delivery as the peer does, then signal when nothing watched is missing."""
+        receipt = await super().deliver(message)
+        if self._wanted <= {sent.message_id for sent in self.sent}:
+            self.reached.set()
+        return receipt
 
 
 class Harness:
@@ -860,3 +883,82 @@ async def test_the_doorbell_signal_only_wakes_the_durable_scan(clock: ManualCloc
         await asyncio.sleep(0)
     assert not check.done(), "the signal is consumed once, never sticky"
     check.cancel()
+
+
+@pytest.mark.anyio
+async def test_a_wake_before_the_first_wait_is_remembered(clock: ManualClock) -> None:
+    """The wake event exists from construction, so a signal raised before any wait is not lost.
+
+    The Runtime first attempts what a restart owed and only then waits, so a message recorded in
+    that window has to be kept: with an event created on the first wait, that recording would be
+    dropped and the outbox would sleep through the work it announced.
+    """
+    harness = Harness(clock=clock)
+
+    harness.delivery.ingest_recorded(_SPACE, _app_event(new_ulid()), 7)
+
+    await asyncio.wait_for(harness.delivery.wait_for_wake(), timeout=1.0)
+    assert harness.delivery.woken == 1
+
+
+# ---------------------------------------------------------------- the runtime's wake loop (§15)
+
+
+@pytest.mark.anyio
+async def test_the_runtime_drains_a_backlog_larger_than_one_batch(tmp_path: Path) -> None:
+    """A start delivers a backlog past ``batch``: the loop keeps draining while work is due.
+
+    A restart can owe one control plus one intent per resumed task, while ``drain`` stops at its
+    batch (32). Sending one batch per wake would leave the 8 intents past it owed with no signal
+    coming, so the runtime's loop drains until ``due`` is empty.
+    """
+    backlog = 40
+    intents = tuple(
+        _intent(
+            fixtures.task_snapshot_message(task_id=_TASK),
+            kind=OutboxKind.SNAPSHOT,
+            created_at=_AT + timedelta(milliseconds=index),
+        )
+        for index in range(backlog)
+    )
+    inbox = _WatchedInbox([intent.message_id for intent in intents])
+    built = helpers.build_runtime(tmp_path, missions_inbox=inbox)
+
+    async def scenario() -> None:
+        assert built.committer is not None
+        await built.committer.commit_mission(
+            _SPACE, MissionCommit(records=(_task(),), intents=intents), trigger="test.seed"
+        )
+        await built.runtime.start()
+        try:
+            await asyncio.wait_for(inbox.reached.wait(), timeout=5.0)
+        finally:
+            await built.runtime.stop()
+
+    await scenario()
+
+    delivered = {message.message_id for message in inbox.sent}
+    watched = {intent.message_id for intent in intents}
+    assert len(watched & delivered) > _BATCH, "one batch per wake would have drained only 32"
+    assert watched <= delivered, "every intent committed before the start was delivered"
+
+
+@pytest.mark.anyio
+async def test_a_runtime_with_a_transport_registers_the_sender_as_a_mission_consumer(
+    tmp_path: Path,
+) -> None:
+    """The doorbell fan-out reaches the sender, so a recorded message wakes the outbox drain.
+
+    Registering only the bridge leaves ``ingest_recorded`` uncalled, which is exactly the wake the
+    drain waits for; a recorded message must therefore reach the sender too (§14.2).
+    """
+    built = helpers.build_runtime(tmp_path, missions_inbox=FakeInbox())
+    delivery = built.runtime.mission_delivery
+    assert delivery is not None
+    assert delivery in built.runtime.doorbell.missions
+
+    await built.runtime.doorbell.ingest(
+        _SPACE, MessageBatch(messages=[helpers.event(_SPACE, "notes.page_saved")])
+    )
+
+    assert delivery.woken == 1

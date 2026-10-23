@@ -42,7 +42,7 @@ from ppma.missions.sandbox import Sandbox
 from ppma.runtime.delivery import Delivery
 from ppma.runtime.dispatches import DispatchRunner
 from ppma.runtime.filter import IntakeFilters
-from ppma.runtime.ingress.doorbell import Doorbell
+from ppma.runtime.ingress.doorbell import Doorbell, MissionFanout
 from ppma.runtime.ingress.router import Routing
 from ppma.runtime.lanes import (
     DEFAULT_RETRY,
@@ -257,8 +257,14 @@ class Runtime:
         )
         self._mission_spaces: tuple[str, ...] = ()
         self._mission_drain: asyncio.Task[None] | None = None
+        # The sender is a mission consumer too: an intent committed after start must wake its
+        # drain, or the outbox would wait on a signal nothing raises. It is composed above, so a
+        # Runtime without a transport registers the bridge alone (handoff §14.2, §15).
+        consumers: list[MissionFanout] = [self.missions]
+        if self.mission_delivery is not None:
+            consumers.append(self.mission_delivery)
         self.doorbell = Doorbell(
-            core, router, lanes, filters=IntakeFilters(core), missions=(self.missions,)
+            core, router, lanes, filters=IntakeFilters(core), missions=tuple(consumers)
         )
         self.delivery = Delivery(ledger)
         self.liveness = Liveness(ledger, self.delivery, self.doorbell, clock)
@@ -633,13 +639,37 @@ class Runtime:
             return
         while True:
             for space in self._mission_spaces:
-                try:
-                    await delivery.drain(space)
-                except asyncio.CancelledError:
-                    raise
-                except Exception:
-                    logger.warning("a mission delivery pass failed in %s", space, exc_info=True)
+                await self._drain_space(delivery, space)
             await delivery.wait_for_wake()
+
+    async def _drain_space(self, delivery: MissionDelivery, space: str) -> None:
+        """Drain one space until nothing more is due now, so a backlog past ``batch`` continues.
+
+        ``MissionDelivery.drain`` stops at its ``batch`` (32), while a restart can owe one control
+        plus one intent per resumed task; a single batch per wake would leave the rest waiting for
+        a signal that may never come, so each wake keeps draining until ``due`` is empty.
+
+        Each pass normally shrinks the due set: an attempt settles its record either into a
+        terminal transport state (acked, blocked, done) or onto a later ``next_due_at`` — the retry
+        ladder starts at one second and the clock is read afresh on each pass — so the same record
+        is not due twice in a row. The one way a whole pass can leave every due record due is a
+        clock that stepped backwards between ``due`` and the attempt (an attempt that finds its
+        record not due commits nothing), so that case stops after this one pass instead of
+        spinning; the records stay owed and the next wake retries them. A failed pass ends this
+        space's turn too, and the other spaces still get theirs.
+        """
+        try:
+            while True:
+                before = {record.message_id for record in await delivery.due(space)}
+                if not before:
+                    return
+                await delivery.drain(space)
+                if {record.message_id for record in await delivery.due(space)} == before:
+                    return
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("a mission delivery pass failed in %s", space, exc_info=True)
 
     async def _handle(
         self,

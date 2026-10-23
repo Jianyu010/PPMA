@@ -16,6 +16,7 @@ from ppma.common.mission_protocol import (
     DeliveryReceipt,
     DeliveryStatus,
     ExecutionCondition,
+    TaskControlPayload,
     TaskLifecycle,
 )
 from ppma.core import records
@@ -43,9 +44,13 @@ class _Inbox:
 
     def __init__(self) -> None:
         self.delivered: list[str] = []
+        self.messages: list[CoreToMission] = []
+        self.received = asyncio.Event()
 
     async def deliver(self, message: CoreToMission) -> DeliveryReceipt:
         self.delivered.append(message.message_id)
+        self.messages.append(message)
+        self.received.set()
         return DeliveryReceipt(message_id=message.message_id, status=DeliveryStatus.RECEIVED)
 
 
@@ -111,6 +116,53 @@ def test_startup_surveys_and_resumes_the_work_a_crash_left_behind(tmp_path: Path
             intents = await built.state.list(SPACE, prefix=keys.OUTBOX_PREFIX)
             assert [intent.key for intent in intents] == [keys.outbox_key(control.message_id)]
             assert MissionOutbox.model_validate(dict(intents[0].value)).state is OutboxState.PENDING
+        finally:
+            await built.runtime.stop()
+
+    _run(scenario())
+
+
+def test_a_recovered_start_is_delivered_with_the_pair_the_commit_bound(tmp_path: Path) -> None:
+    """§2's order, end to end: the Core commits the binding, then the Host delivers the control.
+
+    A control that only exists as an internal summary renders as nothing and is never delivered at
+    all; one delivered without a committed binding names an execution the Core has no record of.
+    So the delivered message must be a ``task.control`` whose pair is the pair the same commit
+    bound, and the outbox record must move to ``acked`` on the peer's receipt.
+    """
+    inbox = _Inbox()
+    built = helpers.build_runtime(tmp_path, missions_inbox=inbox)
+
+    async def scenario() -> None:
+        assert built.committer is not None
+        await built.committer.commit_mission(
+            SPACE, MissionCommit(records=(_task(),)), trigger="test.seed"
+        )
+        await built.runtime.start()
+        try:
+            await asyncio.wait_for(inbox.received.wait(), timeout=5)
+            controls = await built.state.list(SPACE, prefix=keys.CONTROLS_PREFIX)
+            control = MissionControl.model_validate(dict(controls[0].value))
+
+            message = inbox.messages[0]
+            assert message.type == "task.control"
+            assert message.message_id == control.message_id
+            payload = message.payload
+            assert isinstance(payload, TaskControlPayload)
+            assert payload.control_id == control.control_id
+            assert payload.operation is control.operation
+
+            # The pair on the wire is the pair committed before delivery, never a later invention.
+            record = await built.state.get(SPACE, keys.task_key(TASK_ID))
+            assert record is not None
+            task = MissionTask.model_validate(dict(record.value))
+            assert task.current_pair is not None
+            assert (message.dispatch_id, message.attempt_id) == task.current_pair
+            assert task.execution is ExecutionCondition.STARTING
+
+            sent = await built.state.get(SPACE, keys.outbox_key(control.message_id))
+            assert sent is not None
+            assert MissionOutbox.model_validate(dict(sent.value)).state is OutboxState.ACKED
         finally:
             await built.runtime.stop()
 

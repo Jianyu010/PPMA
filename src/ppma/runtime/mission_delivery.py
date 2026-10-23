@@ -344,7 +344,12 @@ class DeliveryFact:
 
 
 class MissionDelivery:
-    """Delivers committed outbox intents to Missions and commits what actually happened (§15)."""
+    """Delivers committed outbox intents to Missions and commits what actually happened (§15).
+
+    The Runtime registers it with the doorbell as a mission consumer, so a recorded message wakes
+    its drain (``ingest_recorded``) instead of leaving new outbox work to a signal nobody sends.
+    The wake is only a hint: what is owed is read from the durable outbox, never from the signal.
+    """
 
     def __init__(
         self,
@@ -365,7 +370,10 @@ class MissionDelivery:
         self._batch = max(1, batch)
         self._cap = cap
         self._locks: dict[str, asyncio.Lock] = {}
-        self._wake: asyncio.Event | None = None
+        # Created here, not on the first wait: the doorbell may record a message (and the Runtime
+        # may commit an intent) before the drain reaches ``wait_for_wake``, and a signal that
+        # arrived then must not be dropped (§14.2).
+        self._wake = asyncio.Event()
         self._woken = 0
 
     @property
@@ -378,17 +386,21 @@ class MissionDelivery:
 
         The signal is only a wake-up: the scan cursor is durable, so the consumer re-reads the
         ledger from its committed position and never depends on this call for correctness. It
-        therefore never awaits anything and never waits on Missions.
+        therefore never awaits anything and never waits on Missions. The event exists from
+        construction, so a wake raised here before the drain's first ``wait_for_wake`` is kept
+        rather than lost.
         """
         logger.debug("mission scan woken by %s at seq %s in %s", message.id, seq, space)
-        if self._wake is not None:
-            self._wake.set()
+        self._wake.set()
         self._woken += 1
 
     async def wait_for_wake(self) -> None:
-        """Block until the doorbell records a message; the durable cursor is the real source."""
-        if self._wake is None:
-            self._wake = asyncio.Event()
+        """Block until the doorbell records a message; the durable outbox is the real source.
+
+        The event is created at construction and only cleared once a wait consumes it, so a
+        message recorded before this first call still wakes the caller: the owed work it may
+        have committed is attempted instead of waiting for a later signal that need never come.
+        """
         await self._wake.wait()
         self._wake.clear()
 

@@ -34,11 +34,19 @@ from ppma.common.mission_protocol import (
     SnapshotReadStatus,
     SubmitReceipt,
     SubmitStatus,
+    body_digest,
     error_of,
     parse_mission_to_core,
     rejected_submit,
 )
-from ppma.core.triggers import MISSIONS, MissionMessageTrigger, Profile, Trigger
+from ppma.core.triggers import (
+    BACKGROUND,
+    MISSIONS,
+    MissionMessageTrigger,
+    Profile,
+    Trigger,
+    is_model_free,
+)
 from ppma.runtime.lanes import LaneItem, Lanes
 from ppma_contracts.envelope import Message
 
@@ -71,12 +79,14 @@ def sender_key_of(task_id: str) -> str:
 def mission_lane_profile(trigger: Trigger) -> Profile | None:
     """The lane profile a mission message must run on, or ``None`` when this is not one.
 
-    Returns ``ppma.core.triggers.MISSIONS`` for a ``MissionMessageTrigger``, so the Runtime can
-    route it to its own lane instead of a lane whose items may be waiting on a model. The offline
+    A message the Core commits with no engine at all goes to ``MISSIONS``, which exists so such a
+    commit never queues behind a model. One that needs an engine (``mission.report`` needs the
+    Ingestor's review, ``decision.request`` the Commander) goes to ``BACKGROUND``: it may have to
+    wait for that engine, and the missions lane must never be the place where it waits. The
     exemption itself is ``ppma.core.triggers.is_model_free(trigger)``; never re-derive either list.
     """
     if isinstance(trigger, MissionMessageTrigger):
-        return MISSIONS
+        return MISSIONS if is_model_free(trigger) else BACKGROUND
     return None
 
 
@@ -95,9 +105,13 @@ class MissionCore(Protocol):
     """
 
     async def mission_receipt(
-        self, space: str, message_id: str, *, sender_key: str
+        self, space: str, message_id: str, *, sender_key: str, body_hash: str | None = None
     ) -> SubmitReceipt | None:
-        """The durable receipt already committed for ``message_id``, or ``None``."""
+        """The durable receipt already committed for ``message_id``, or ``None``.
+
+        ``body_hash`` is the digest of the message asking, so the same id used for other content
+        comes back as an ``idempotency_conflict`` refusal rather than as a duplicate (§9.1).
+        """
         ...
 
     async def get_mission_snapshot(
@@ -121,16 +135,21 @@ async def _settled(future: Awaitable[Any]) -> None:
 
 
 class LaneTriggerSink:
-    """The real sink: a ``MissionMessageTrigger`` on the lane built from ``MISSIONS`` (§16)."""
+    """The real sink: a ``MissionMessageTrigger`` on the lane its own work needs (§16)."""
 
     def __init__(self, lanes: Lanes) -> None:
         self._lanes = lanes
 
     def queue(self, space: str, message: MissionToCore) -> Awaitable[None]:
-        """Submit the trigger; the returned awaitable settles when the lane's handler settles."""
-        future = self._lanes[MISSIONS.name].submit(
-            LaneItem(trigger=MissionMessageTrigger(space=space, message=message))
-        )
+        """Submit the trigger; the returned awaitable settles when the lane's handler settles.
+
+        The lane is the one ``mission_lane_profile`` names, so a message that must park until an
+        engine is ready parks on the background lane and never on the missions lane: a parked item
+        there would hold every stop confirmation and every receipt behind it (§16).
+        """
+        trigger = MissionMessageTrigger(space=space, message=message)
+        profile = mission_lane_profile(trigger) or BACKGROUND
+        future = self._lanes[profile.name].submit(LaneItem(trigger=trigger))
         return _settled(future)
 
 
@@ -229,10 +248,19 @@ class MissionBridge:
         recorded as an app message, its ``type`` is the mission type and its ``payload`` is the
         envelope body. The ledger already deduplicated on ``message.id``, so this is the only call
         for that id and the idempotency record is keyed by it.
+
+        The four keys the Host owns are written last, so a body carrying its own ``message_id``,
+        ``space`` or ``type`` cannot rename the message it is, nor file it under another space: an
+        app message is data, and this is the boundary where it stops being able to speak for the
+        transport (§14.1).
         """
         if message.type not in MISSION_TO_CORE_TYPES:
             return None
-        return {"type": message.type, "message_id": message.id, "space": space, **message.payload}
+        if self._space is not None and space != self._space:
+            # A bridge pinned to one space serves that space's envelopes and no other, so a
+            # recorded message from elsewhere is left to the space that owns it.
+            return None
+        return {**message.payload, "type": message.type, "message_id": message.id, "space": space}
 
     def ingest_recorded(self, space: str, message: Message, seq: int) -> None:
         """The doorbell fan-out hook: accept one recorded envelope WITHOUT blocking (§14.2).
@@ -284,10 +312,16 @@ class MissionBridge:
     async def _accept(self, message: MissionToCore) -> SubmitReceipt:
         """Dedupe against the durable receipt, queue the trigger, then read the receipt back."""
         sender = sender_key_of(message.task_id)
+        digest = body_digest(message)
         recorded = await self._core.mission_receipt(
-            message.space, message.message_id, sender_key=sender
+            message.space, message.message_id, sender_key=sender, body_hash=digest
         )
         if recorded is not None:
+            # A stored refusal is returned as it was committed; a stored acceptance is the answer
+            # to a retry of the same content, so only that one reads as a duplicate. Neither
+            # queues anything: the id already has its answer (§9.1).
+            if recorded.status is SubmitStatus.REJECTED:
+                return recorded
             return recorded.model_copy(update={"duplicate": True})
         try:
             await self._sink.queue(message.space, message)
@@ -306,18 +340,24 @@ class MissionBridge:
                     f"the missions lane did not settle: {exc}",
                 ),
             )
-        receipt = await self._read_back(message.space, message.message_id, sender=sender)
+        receipt = await self._read_back(
+            message.space, message.message_id, sender=sender, body_hash=digest
+        )
         if receipt is None:
             # The trigger settled without a committed receipt: durable pending, never approval.
             return SubmitReceipt(message_id=message.message_id, status=SubmitStatus.RECORDED)
         return receipt
 
-    async def _read_back(self, space: str, message_id: str, *, sender: str) -> SubmitReceipt | None:
+    async def _read_back(
+        self, space: str, message_id: str, *, sender: str, body_hash: str
+    ) -> SubmitReceipt | None:
         """Wait, bounded, for the Core's durable receipt, then read it; never fabricate one."""
         for attempt in range(self._receipt_polls):
             if attempt:
                 await self._wait(self._receipt_interval)
-            receipt = await self._core.mission_receipt(space, message_id, sender_key=sender)
+            receipt = await self._core.mission_receipt(
+                space, message_id, sender_key=sender, body_hash=body_hash
+            )
             if receipt is not None:
                 return receipt
         return None

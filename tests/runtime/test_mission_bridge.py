@@ -7,7 +7,8 @@ things it must never do: compute a receipt, accept on a lane failure, or answer 
 """
 
 import logging
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
+from datetime import timedelta
 
 import pytest
 
@@ -20,9 +21,24 @@ from ppma.common.mission_protocol import (
     SnapshotReadStatus,
     SubmitReceipt,
     SubmitStatus,
+    body_digest,
+    error_of,
+    rejected_submit,
 )
-from ppma.core.triggers import MISSIONS, EventTrigger, MissionMessageTrigger
+from ppma.core.commit import Applied
+from ppma.core.core import Handled
+from ppma.core.decisions import ActivationDecision, DecisionKind
+from ppma.core.triggers import (
+    BACKGROUND,
+    MISSIONS,
+    EventTrigger,
+    MissionMessageTrigger,
+    Profile,
+    Trigger,
+)
+from ppma.runtime.lanes import Lane
 from ppma.runtime.mission_bridge import (
+    LaneTriggerSink,
     MissionBridge,
     build_mission_bridge,
     mission_lane_profile,
@@ -35,6 +51,7 @@ from tests.runtime.helpers import event
 from tests.runtime.manual_clock import ManualClock
 
 _TASK = "01JGF7V3B6Q0K3M5N7P9R1T2V4"
+_LATER = timedelta(minutes=1)
 _SPACE = fixtures.SPACE
 
 
@@ -53,15 +70,29 @@ class FakeCore:
 
     def __init__(self) -> None:
         self.receipts: dict[tuple[str, str], SubmitReceipt] = {}
+        self.digests: dict[tuple[str, str], str] = {}
         self.receipt_calls: list[tuple[str, str, str]] = []
         self.snapshot_calls: list[tuple[str, str, int | None]] = []
         self.snapshot = SnapshotRead(status=SnapshotReadStatus.NOT_FOUND)
 
     async def mission_receipt(
-        self, space: str, message_id: str, *, sender_key: str
+        self, space: str, message_id: str, *, sender_key: str, body_hash: str | None = None
     ) -> SubmitReceipt | None:
+        """Answer from the committed record, as the Core does: a changed body is a conflict."""
         self.receipt_calls.append((space, message_id, sender_key))
-        return self.receipts.get((space, message_id))
+        recorded = self.receipts.get((space, message_id))
+        if recorded is None:
+            return None
+        stored = self.digests.get((space, message_id))
+        if body_hash is not None and stored is not None and body_hash != stored:
+            return rejected_submit(
+                message_id,
+                error_of(
+                    MissionErrorCode.IDEMPOTENCY_CONFLICT,
+                    "the same id was already answered with different content",
+                ),
+            )
+        return recorded
 
     async def get_mission_snapshot(
         self, space: str, task_id: str, *, min_revision: int | None = None
@@ -94,6 +125,7 @@ class FakeSink:
             raise self._fail
         if self._receipt is not None:
             self._core.receipts[(space, message.message_id)] = self._receipt
+            self._core.digests[(space, message.message_id)] = body_digest(message)
 
 
 def _bridge(
@@ -107,6 +139,16 @@ def _bridge(
     """A bridge with one receipt poll: the receipt is already committed or it is not."""
     return MissionBridge(
         core, sink, clock=clock.now, wait=clock.sleep, receipt_polls=polls, space=space
+    )
+
+
+def _handled(decision_id: str) -> Handled:
+    """The smallest settled ``Handled`` a lane worker can return."""
+    return Handled(
+        decision=ActivationDecision(
+            decision_id=decision_id, kind=DecisionKind.NOOP, rationale="test", basis=()
+        ),
+        applied=Applied(version=1, commands=(), events=()),
     )
 
 
@@ -125,6 +167,59 @@ def test_the_missions_lane_profile_covers_only_a_mission_message() -> None:
 
     other = EventTrigger(space=_SPACE, seq=1, message=event(_SPACE, "notes.page_saved"))
     assert mission_lane_profile(other) is None
+
+
+def test_a_message_that_needs_an_engine_never_shares_the_missions_lane() -> None:
+    """``mission.report`` needs the Ingestor, so its trigger is not model-free (§16).
+
+    The missions lane exists so that a stop confirmation or a route commit never waits behind a
+    model. A report has to be reviewed by an engine, so parking it there would undo exactly that.
+    """
+    pair = fixtures.binding()
+    report = fixtures.mission_report(
+        task_id=_TASK, dispatch_id=pair.dispatch_id, attempt_id=pair.attempt_id
+    )
+    assert mission_lane_profile(MissionMessageTrigger(space=_SPACE, message=report)) is BACKGROUND
+
+    status = MissionMessageTrigger(space=_SPACE, message=_status())
+    assert mission_lane_profile(status) is MISSIONS
+
+
+@pytest.mark.anyio
+async def test_the_sink_puts_each_message_on_the_lane_its_own_work_needs() -> None:
+    """The sink picks the lane per message: two lanes, two kinds of work, no shared queue."""
+    seen: dict[str, list[str]] = {MISSIONS.name: [], BACKGROUND.name: []}
+
+    def lane(name: str, profile: Profile) -> Lane:
+        async def handler(
+            trigger: Trigger,
+            ignored: Profile,
+            on_delta: Callable[[str], Awaitable[None]] | None,
+        ) -> Handled:
+            assert isinstance(trigger, MissionMessageTrigger)
+            seen[name].append(trigger.message.type)
+            return _handled(trigger.message.message_id)
+
+        return Lane(name, profile, 1, handler)
+
+    lanes = {profile.name: lane(profile.name, profile) for profile in (MISSIONS, BACKGROUND)}
+    for each in lanes.values():
+        await each.start()
+    try:
+        sink = LaneTriggerSink(lanes)
+        status = _status()
+        await sink.queue(_SPACE, status)
+        pair = fixtures.binding()
+        report = fixtures.mission_report(
+            task_id=_TASK, dispatch_id=pair.dispatch_id, attempt_id=pair.attempt_id
+        )
+        await sink.queue(_SPACE, report)
+    finally:
+        for each in lanes.values():
+            await each.stop()
+
+    assert seen[MISSIONS.name] == ["execution.status"]
+    assert seen[BACKGROUND.name] == ["mission.report"]
 
 
 def test_the_sender_namespace_is_derived_from_the_message_task() -> None:
@@ -197,6 +292,31 @@ async def test_a_replayed_envelope_is_a_duplicate_without_a_second_queue(
     assert answer.duplicate is True
     assert answer.status is SubmitStatus.COMMITTED
     assert sink.queued == [], "a replay that already has a receipt is never queued again"
+
+
+@pytest.mark.anyio
+async def test_the_same_id_with_a_different_body_is_answered_as_a_conflict(
+    clock: ManualClock,
+) -> None:
+    """An id is answered once: reusing it for other content is a conflict, not a duplicate."""
+    core = FakeCore()
+    message = _status()
+    committed = SubmitReceipt(
+        message_id=message.message_id, status=SubmitStatus.COMMITTED, commit_ref="commit-1"
+    )
+    sink = FakeSink(core, receipt=committed)
+    bridge = _bridge(core, sink, clock)
+    assert (await bridge.submit(message)).status is SubmitStatus.COMMITTED
+
+    altered = message.model_copy(update={"occurred_at": message.occurred_at + _LATER})
+    answer = await bridge.submit(altered)
+
+    assert answer.status is SubmitStatus.REJECTED
+    assert answer.error is not None
+    assert answer.error.code is MissionErrorCode.IDEMPOTENCY_CONFLICT
+    assert answer.commit_ref is None, "the first answer is the only one there is"
+    assert answer.duplicate is False, "a conflict is not the original answering itself"
+    assert len(sink.queued) == 1, "a conflicted id is never queued a second time"
 
 
 @pytest.mark.anyio
