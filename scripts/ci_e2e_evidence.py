@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -49,6 +50,12 @@ INPUT_FILES = (
     ".github/workflows/e2e-evidence.yml",
     "scripts/ci_e2e_evidence.py",
 )
+_GENERATED_PARTS = frozenset(
+    {"__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".venv", "node_modules"}
+)
+_GENERATED_SUFFIXES = (".pyc", ".pyo")
+"""Local build artefacts are not source inputs: hashing them would make the same commit digest
+differently between the fresh tarball and a warmed checkout (#988 F32)."""
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -90,7 +97,13 @@ def source_digest(root: Path) -> tuple[str | None, list[str]]:
         if not base.is_dir():
             missing.append(name)
             continue
-        files.extend(path for path in base.rglob("*") if path.is_file())
+        files.extend(
+            path
+            for path in base.rglob("*")
+            if path.is_file()
+            and path.suffix not in _GENERATED_SUFFIXES
+            and not _GENERATED_PARTS.intersection(path.relative_to(root).parts)
+        )
     if missing:
         return None, sorted(set(missing))
     entries = [
@@ -132,7 +145,9 @@ def gateway_problem(base_url: str, *, api_key: str | None, probe: bool = True) -
             response.read(1)
     except urllib.error.HTTPError as exc:
         return f"model gateway probe returned HTTP {exc.code}"
-    except (OSError, urllib.error.URLError, TimeoutError) as exc:
+    except (OSError, urllib.error.URLError, TimeoutError, http.client.HTTPException) as exc:
+        # A malformed gateway reply (``BadStatusLine``, ``IncompleteRead``) is an
+        # ``HTTPException``, not an ``OSError``; it must become BLOCKED, not a traceback (#988 F33).
         return f"model gateway probe failed ({type(exc).__name__})"
     return None
 
@@ -151,6 +166,27 @@ def route_problem(route: str, runner_os: str) -> str | None:
     return None
 
 
+_TUPLE_PAIR = re.compile(
+    # ``('Authorization', 'Bearer ...')``: a header or credential printed as a tuple/list item,
+    # with no ``:``/``=`` between the key and its value (#988 F31).
+    r"""(?i)(?P<open>[\(\[]\s*)(?P<quote>["'])(?P<key>[A-Za-z0-9_.-]{1,96})(?P=quote)"""
+    r"""\s*,\s*(?P<value_quote>["'])(?P<value>(?:[^\\\n]|\\.)*?)(?P=value_quote)"""
+)
+_BEARER = re.compile(r"(?i)(?P<prefix>\bbearer\s+)(?P<token>[A-Za-z0-9._~+/=-]{8,})")
+
+
+def _redacted_tuple(match: re.Match[str]) -> str:
+    """Redact the second element of a tuple/list pair whose key names a credential."""
+    if not _sensitive_key(match.group("key")):
+        return match.group(0)
+    quote = match.group("quote")
+    value_quote = match.group("value_quote")
+    return (
+        f"{match.group('open')}{quote}{match.group('key')}{quote}, "
+        f"{value_quote}[REDACTED]{value_quote}"
+    )
+
+
 def redact(text: str) -> str:
     """Bound and redact a log before it may leave the executor."""
     text = re.sub(
@@ -158,7 +194,11 @@ def redact(text: str) -> str:
         r"\1[REDACTED]",
         text,
     )
+    text = _TUPLE_PAIR.sub(_redacted_tuple, text)
     text = _redact_pairs(text, _MAX_REDACTION_DEPTH)
+    # An ``Authorization`` header printed as a tuple or a bare ``Bearer`` token has no ``:``/``=``
+    # for the pair passes to anchor on (#988 F31).
+    text = _BEARER.sub(r"\g<prefix>[REDACTED]", text)
     # Any scheme's userinfo, not only http(s): ``postgres://user:pass@host`` leaks the password.
     text = re.sub(r"(?i)([a-z][a-z0-9+.-]{0,30}://)[^/\s@]+@", r"\1[REDACTED]@", text)
     return text[-200_000:]
@@ -176,14 +216,16 @@ inside a serialized document: ``{"Authorization": ...}``, one level of escaping
 (#988 F27, F28)."""
 
 _QUOTED_VALUE = re.compile(
-    # ``\\.`` keeps an escaped quote inside the value (``{"env": "API_KEY=\"sk-...\""}``), and no
-    # newline is crossed: a quote that opens on one line never pairs with one on another.
-    # ``(?<!\\)`` on the closing quote: a quote that closes a value never sits at the end of a
-    # backslash run, so an escaped quote inside the value is never mistaken for its end (the
-    # value then keeps the escape it opened with, at whatever depth, #988 F28).
+    # ``\\.`` consumes an escaped character pair, including an escaped quote
+    # (``{"env": "API_KEY=\"sk-...\""}``), and no newline is crossed: a quote that opens on one
+    # line never pairs with one on another.  The value is greedy, so among the line's quotes the
+    # last one that ends a token wins: an escaped quote inside a serialized or repr'd value is
+    # followed by more payload (``\\"api_key\\":``) or closes a nested object (``\\"}"``), while
+    # the value's own close ends the token or the line.  A value that ends in an escaped
+    # backslash can therefore close too (#988 F28, F29).
     _KEY_PAIR_START
-    + r"""(?P<value_quote>\\*["'])(?P<value>(?:[^\\\n]|\\.)*?)"""
-    + r"""(?<!\\)(?P=value_quote)"""
+    + r"""(?P<value_quote>\\*["'])(?P<value>(?:[^\\\n]|\\.)*)"""
+    + r"""(?P=value_quote)(?=[\s,;)\]}&#'"/\\|]|\Z)"""
 )
 
 _PLAIN_VALUE = re.compile(
@@ -249,17 +291,37 @@ _SENSITIVE_WORDS = frozenset(
         "credential",
         "credentials",
         "key",
+        "pass",
+        "passphrase",
+        "passwd",
         "password",
+        "pwd",
         "secret",
         "token",
     }
 )
-"""Words that make a structured key a credential (#988 F18). Matched as whole words: a
+"""Words that make a structured key a credential (#988 F18, F30). Matched as whole words: a
 ``tokenizer`` or a ``keyboard`` entry is not a credential, but ``token_value`` and ``auth_header``
 are once the qualifier below is removed."""
 
-_QUALIFIERS = frozenset({"hash", "header", "value"})
-"""A trailing qualifier that names the *form* of a credential, not its kind."""
+_SENSITIVE_SUFFIXES = frozenset(
+    {"pass", "passphrase", "passwd", "password", "pwd", "secret", "token"}
+)
+"""A run-together key such as ``PGPASSWORD`` or ``clientsecret`` names a credential too (#988 F30).
+Only the pass-family and secret/token are suffix-matched: ``monkey``, ``keyboard`` and ``tokenizer``
+stay readable, which a suffix rule for ``key`` or a prefix rule for ``token`` would break."""
+
+_QUALIFIERS = frozenset({"alias", "hash", "header", "id", "name", "value"})
+"""A trailing qualifier that names the *form* of a credential, not its kind. ``_id`` is included
+so ``AWS_ACCESS_KEY_ID``/``accessKeyId`` is recognised by its ``key`` word (#988 F30)."""
+
+
+def _sensitive_word(word: str) -> bool:
+    if word in _SENSITIVE_WORDS:
+        return True
+    if word.endswith("s") and word[:-1] in _SENSITIVE_WORDS:  # ``secrets``, ``tokens``
+        return True
+    return any(word.endswith(suffix) for suffix in _SENSITIVE_SUFFIXES)
 
 
 def _sensitive_key(value: str) -> bool:
@@ -267,12 +329,12 @@ def _sensitive_key(value: str) -> bool:
     words = re.sub(r"[^A-Za-z0-9]+", "_", normalized).strip("_").lower().split("_")
     if not words:
         return False
-    if len(words) > 1 and words[-1] in _QUALIFIERS:
+    while len(words) > 1 and words[-1] in _QUALIFIERS:
         words.pop()
     last = words[-1]
     if last.endswith("s") and last[:-1] in _SENSITIVE_WORDS:  # ``secrets``, ``tokens``
         last = last[:-1]
-    return "".join(words) in {"apikey", "credentials"} or last in _SENSITIVE_WORDS
+    return "".join(words) in {"apikey", "credentials"} or _sensitive_word(last)
 
 
 def _drain_tail(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import signal
@@ -82,6 +83,30 @@ def test_missing_locked_source_is_blocked_input(tmp_path: Path) -> None:
     digest, missing = source_digest(tmp_path)
     assert digest is None
     assert missing == ["uv.lock"]
+
+
+def test_source_digest_ignores_generated_local_files(tmp_path: Path) -> None:
+    """The same commit digests identically in a fresh tarball and a warmed checkout (#988 F32)."""
+    _source(tmp_path)
+    first, _ = source_digest(tmp_path)
+    cache = tmp_path / "src/__pycache__"
+    cache.mkdir()
+    (cache / "sentinel.cpython-313.pyc").write_bytes(b"compiled")
+    (tmp_path / "connectors/leftover.pyc").write_bytes(b"compiled")
+    assert source_digest(tmp_path)[0] == first
+
+
+def test_gateway_probe_turns_a_malformed_reply_into_blocked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``BadStatusLine``/``IncompleteRead`` are ``HTTPException``, not ``OSError`` (#988 F33)."""
+    opener = Mock()
+    opener.open.side_effect = http.client.BadStatusLine("junk")
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *_args: opener)
+
+    problem = gateway_problem("https://gateway.example/v1", api_key="secret", probe=True)
+
+    assert problem == "model gateway probe failed (BadStatusLine)"
 
 
 def test_plaintext_remote_gateway_is_refused_but_executor_local_relay_is_allowed() -> None:
@@ -366,6 +391,63 @@ def test_redacted_log_removes_common_credentials_and_is_bounded() -> None:
     assert "querysecret" not in clean
     assert "name:password" not in clean
     assert len(clean) == 200_000
+
+
+def test_quoted_values_ending_in_an_escaped_backslash_are_redacted() -> None:
+    clean = redact('password="abc\\\\"\napi_key="tail\\\\"\n')
+    assert "abc" not in clean
+    assert "tail" not in clean
+    assert clean.count("[REDACTED]") == 2
+
+
+def test_run_together_and_environment_credential_names_are_redacted() -> None:
+    clean = redact(
+        "DB_PASS=dbsecret PGPASSWORD=pgsecret PASSWD=passwdsecret MYSQL_PWD=mysqlsecret "
+        "PASSPHRASE=phrasesecret AWS_ACCESS_KEY_ID=akiasecret accessKeyId=camelsecret\n"
+        "monkey=banana tokenizer=kept\n"
+    )
+    for secret in (
+        "dbsecret",
+        "pgsecret",
+        "passwdsecret",
+        "mysqlsecret",
+        "phrasesecret",
+        "akiasecret",
+        "camelsecret",
+    ):
+        assert secret not in clean
+    assert "monkey=banana" in clean
+    assert "tokenizer=kept" in clean
+
+
+def test_tuple_list_and_bare_bearer_credentials_are_redacted() -> None:
+    clean = redact(
+        "('Authorization', 'Bearer tuplesecret')\n"
+        "['api_key', 'listsecret']\n"
+        "sent Bearer baresecret123 to host\n"
+    )
+    assert "tuplesecret" not in clean
+    assert "listsecret" not in clean
+    assert "baresecret123" not in clean
+
+
+def test_structured_environment_credential_keys_are_redacted() -> None:
+    clean = _redact_json(
+        {
+            "DB_PASS": "dbsecret",
+            "PGPASSWORD": "pgsecret",
+            "AWS_ACCESS_KEY_ID": "akiasecret",
+            "accessKeyId": "camelsecret",
+            "host_id": "kept",
+        }
+    )
+    assert clean == {
+        "DB_PASS": "[REDACTED]",
+        "PGPASSWORD": "[REDACTED]",
+        "AWS_ACCESS_KEY_ID": "[REDACTED]",
+        "accessKeyId": "[REDACTED]",
+        "host_id": "kept",
+    }
 
 
 def test_report_details_are_redacted_before_publication() -> None:
