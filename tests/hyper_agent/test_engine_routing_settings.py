@@ -27,8 +27,10 @@ from ppma.api.engine_settings import router_for
 from ppma.bootstrap import engine_runtime as engine_module
 from ppma.bootstrap.engine_runtime import EngineManager
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
+from ppma.hyper_agent.adapters.agents.local_router import LocalRouterAgent
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.local.catalog import CATALOG
+from ppma.hyper_agent.ports.ask import AskAnswer, AskBudget, AskRequest, TextShape
 from ppma.hyper_agent.ports.local_benchmark import Measurement, SyntheticAsk, SyntheticCheck
 from ppma.hyper_agent.ports.local_install import (
     CandidateList,
@@ -46,6 +48,7 @@ from ppma.hyper_agent.ports.settings import (
     RoutingUpdate,
     ShadowUpdate,
 )
+from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 from ppma.runtime.local_benchmark import plan
 from ppma.runtime.local_install import InstallJobs
 from tests.hyper_agent.test_engine_runtime import MemorySecrets, ReplyAgent
@@ -2012,3 +2015,134 @@ def test_a_reply_that_outlives_its_own_bound_is_reported_rather_than_cut(
         # Nothing was removed, and the record still names the model as installed.
         assert any(held.model == PINNED.model for held in runtime.models())
         assert client.get("/_local/routing").json()["local"]["installed_model"] == PINNED.model
+
+
+# --- a deleted binding stops the next local send (S12, §8.1) -------------------------------
+
+
+class _CountingAgent:
+    """A stand-in engine that answers at once and says how often it was asked."""
+
+    def __init__(self, label: str) -> None:
+        self._label = label
+        self.calls = 0
+
+    @property
+    def name(self) -> str:
+        return self._label
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        self.calls += 1
+        return AskAnswer(
+            text=f"an answer from the {self._label} engine",
+            json=None,
+            options=None,
+            calibrated=False,
+            provenance=ModelProvenance(
+                adapter=self._label, model=f"{self._label}-model", at=datetime.now(UTC)
+            ),
+            usage=Usage(),
+        )
+
+
+def _reply_request() -> AskRequest:
+    """One interactive reply, the task routing is bound to (§11)."""
+    return AskRequest(
+        task="converse.reply",
+        instructions="Reply to the owner.",
+        question="hello",
+        shape=TextShape(),
+        budget=AskBudget(max_seconds=30),
+    )
+
+
+def test_after_the_model_is_deleted_the_next_reply_never_reaches_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S12/§8.1: a deleted binding stops the next local send, even at a local-first dial."""
+    _fixed_machine(monkeypatch)
+    runtime = _FakeRuntime()
+    manager = _manager(tmp_path / "engines.json", monkeypatch, install_runtime=runtime)
+    app = FastAPI()
+    app.include_router(router_for(manager, setup_token=manager.setup_token))
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 1)) as client:
+        client.headers.update({"X-PPMA-Setup-Token": manager.setup_token})
+        client.put(
+            "/_local/engines/main",
+            json={"kind": "openai", "base_url": API_URL.base_url, "model": API_URL.model},
+        )
+        # The dial sits left of the midpoint, so the local engine is the one tried first.
+        client.put(
+            "/_local/routing",
+            json={"enabled": True, "strictness": 20, "interactive_deadline_seconds": 30},
+        )
+        _installed(client, runtime)
+        assert manager.local_agent is not None, "the install bound a local engine to delete"
+        assert manager.routing().settings.strictness == 20
+
+        api = _CountingAgent("api")
+        local = _CountingAgent("local")
+
+        def router() -> LocalRouterAgent:
+            """The same wiring before and after: the stand-in answers only while one is bound."""
+            return LocalRouterAgent(
+                api,
+                lambda: local if manager.local_agent is not None else None,
+                state=manager.routing,
+                sends=manager.local_sends,
+            )
+
+        # With the binding still there the dial's first target is the one that answers, so the
+        # stand-in below is reachable and the contrast after the delete is a real one.
+        before = asyncio.run(router().ask(_reply_request()))
+        assert before.provenance.adapter == "local"
+        assert (local.calls, api.calls) == (1, 0)
+
+        client.delete("/_local/routing/local/model")
+        assert manager.local_agent is None, "the deleted model is no longer a target"
+
+        after = asyncio.run(router().ask(_reply_request()))
+        assert after.provenance.adapter == "api"
+        assert local.calls == 1, "nothing was sent to a model that is no longer bound"
+        assert api.calls == 1
+
+    assert all(held.model != PINNED.model for held in runtime.models())
+
+
+def test_turning_routing_off_does_not_pretend_to_withdraw_a_permission(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S12: the switch stops the sends; it is not a clearance change and must not read as one."""
+    _fixed_machine(monkeypatch)
+    runtime = _FakeRuntime()
+    manager = _manager(tmp_path / "engines.json", monkeypatch, install_runtime=runtime)
+    app = FastAPI()
+    app.include_router(router_for(manager, setup_token=manager.setup_token))
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 1)) as client:
+        client.headers.update({"X-PPMA-Setup-Token": manager.setup_token})
+        _installed(client, runtime)
+        attached = client.get("/_local/routing").json()["local"]
+        assert attached["trust"] == "local"
+        cleared = attached["cleared"]
+        assert cleared, "the install cleared the local engine for the sensitive labels"
+
+        client.put("/_local/routing", json={"enabled": False})
+        off = client.get("/_local/routing").json()
+        assert off["settings"]["enabled"] is False
+        # Off is a routing preference: the engine stays bound and keeps every label it was
+        # cleared for, so turning it back on needs no new grant and off is never a revoke.
+        assert off["local"]["trust"] == "local"
+        assert off["local"]["cleared"] == cleared
+        assert manager.local_agent is not None
+
+        api = _CountingAgent("api")
+        local = _CountingAgent("local")
+        router = LocalRouterAgent(
+            api,
+            lambda: local if manager.local_agent is not None else None,
+            state=manager.routing,
+            sends=manager.local_sends,
+        )
+        answer = asyncio.run(router.ask(_reply_request()))
+        assert answer.provenance.adapter == "api"
+        assert (local.calls, api.calls) == (0, 1)
