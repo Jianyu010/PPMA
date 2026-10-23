@@ -5,6 +5,7 @@ over the ASGI test client. No model call, no clock move.
 """
 
 import platform
+import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -288,6 +289,39 @@ def test_install_record_reads_what_the_installer_wrote(tmp_path: Path) -> None:
     }
     record.write_text("[]")
     assert install_record(record) is None
+    record.write_text('{"version": "", "channel": null}')  # #1324: a record naming nothing
+    assert install_record(record) is None
+
+
+@pytest.mark.parametrize(
+    ("release", "version", "shown"),
+    [("10", "10.0.22631", "11"), ("10", "10.0.19045", "10"), ("11", "10.0.26100", "11")],
+)
+def test_windows_11_reads_as_windows_11(
+    monkeypatch: pytest.MonkeyPatch, release: str, version: str, shown: str
+) -> None:
+    """#1324: Python may report Windows 11 as release 10; the build number tells them apart."""
+    monkeypatch.setattr(platform, "system", lambda: "Windows")
+    monkeypatch.setattr(platform, "release", lambda: release)
+    monkeypatch.setattr(platform, "version", lambda: version)
+    assert local_routes.about()["os"] == {"name": "Windows", "version": shown}
+
+
+@pytest.mark.anyio
+async def test_about_runs_off_the_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1324: the first call from a checkout runs git, which must not block other requests."""
+    seen: list[bool] = []
+
+    def about() -> dict[str, Any]:
+        seen.append(threading.current_thread() is threading.main_thread())
+        return {}
+
+    monkeypatch.setattr(local_routes, "about", about)
+    async with running(tmp_path, "fake") as app:
+        await _get(app, "/_local/about")
+    assert seen == [False]
 
 
 @pytest.mark.anyio

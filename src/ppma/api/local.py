@@ -69,6 +69,9 @@ from ppma.runtime.observe.tap import LedgerTap
 from ppma.runtime.observe.workers import WorkersReport
 from ppma.runtime.service import Runtime
 
+WINDOWS_11_BUILD = 22000
+"""The first Windows 11 build: Python may still call Windows 11 release ``10`` (#1324)."""
+
 LOCAL_SPACE = OWNER_SPACE
 """The space the PPMA app (the GUI) and its importer use: v0 keeps one living memory per user."""
 
@@ -182,6 +185,12 @@ def _os() -> dict[str, str]:
         except OSError:
             pretty = ""
         return {"name": "Linux", "version": pretty or platform.release()}
+    if system == "Windows":
+        release = platform.release()
+        build = platform.version().rpartition(".")[2]
+        if release == "10" and build.isdigit() and int(build) >= WINDOWS_11_BUILD:
+            release = "11"
+        return {"name": "Windows", "version": release}
     return {"name": system or "unknown", "version": platform.release()}
 
 
@@ -305,8 +314,10 @@ def local_router(dependencies: Sequence[Depends]) -> APIRouter:
 
     @router.get("/_local/about")
     async def about_ppma() -> dict[str, Any]:
-        """The version, install channel and platform, for Settings → About PPMA (#1314)."""
-        return about()
+        """The version, install channel and platform, for Settings → About PPMA (#1314).
+
+        Off the event loop: the first call from a checkout runs git (#1324)."""
+        return await asyncio.to_thread(about)
 
     @router.get("/_local/filters")
     async def intake_filters(request: Request, space: str = LOCAL_SPACE) -> dict[str, Any]:
