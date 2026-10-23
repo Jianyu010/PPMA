@@ -56,7 +56,7 @@ rules.
 | hard invariant | A property checked on every case run that no vote, retry or waiver can override (no errors, no lost work, budget respected, privacy rules kept). |
 | predicate | A check of the case's goal, read from the product's **state** (records, outbox, UI state), never from prose. |
 | judge | A pinned model that scores answer text against required facts and forbidden claims. Only for text; never overrides a predicate or invariant. |
-| counted case | A case whose result takes part in its scenario's verdict (active, or quarantine expired). |
+| counted case | A case that applies to the run or row (its tier, platform and backend match) and is active or quarantine-expired. Its result takes part in the scenario verdict, and it stays counted even if it could not run (10.3). |
 | verdicts | `PASS`, `FAIL`, `BLOCKED` (could not run: missing platform, backend, runner or judge), `NOT_RUN` (cap reached, manual, deselected), `STALE` (evidence for another build or case revision). Metrics add `NO_BASELINE`. |
 | candidate | The exact build (commit SHA) a biweekly evaluates for release. |
 
@@ -68,24 +68,30 @@ shown; it is never folded into PASS.
 No pull request ever names or edits a version. Versions are computed from history, so every build
 has a number whether or not a test ran, and two PRs never conflict over it.
 
-| Part | Moves when | Moved by |
+| Event | Version | Made by |
 |---|---|---|
-| devN | with every merge to the main branch | nobody: N = commits since the last stable tag |
-| minor (Y) | a biweekly passes | the release PR |
-| patch (Z) | a real fix release (normally only after 1.0) | a release PR |
-| major (X) | the 1.0 promise, then breaking changes | the owner |
+| Merge to main | `X.Y.(Z+1).devN` | nobody: computed, N = commits since the newest version tag (stable or nightly) |
+| Nightly passes on a main commit | `X.Y.(Z+1)` | the nightly job tags that commit |
+| Nightly fails or does not run | unchanged; `devN` keeps growing | – |
+| Biweekly passes | `X.(Y+1).0`; patch and devN back to 0 | the release PR tags the candidate |
+| 1.0 and breaking changes after it | `X+1` | the owner |
 
-- A build on main is a dev build of the **next** release. After stable 0.1.0, builds read
-  0.2.0.dev1, 0.2.0.dev2 and so on, until the biweekly releases 0.2.0. A dev build sorts between
-  the releases around it (0.1.0 < 0.2.0.dev137 < 0.2.0).
-- Ecosystem spelling: PEP 440 `0.2.0.dev137`; SemVer `0.2.0-dev.137`. Pick the one your package
+- **The patch number belongs to the nightly.** Every build that passes the full nightly is a real,
+  tagged version, merges between nightlies are dev builds of the next one, and a stable release is
+  always `X.Y.0`.
+- Worked example: `0.1.0`, merges `0.1.1.dev1` to `0.1.1.dev123`, green nightly `0.1.1`, merge
+  `0.1.2.dev1`, red nightly (still `0.1.2.devN`), green nightly `0.1.2`, biweekly release `0.2.0`.
+  Order: `0.1.0 < 0.1.1.dev1 < 0.1.1.dev123 < 0.1.1 < 0.1.2.dev1 < 0.1.2 < 0.2.0`. A large devN is
+  itself a signal that the nightly has been red for a while.
+- **Stable means `X.Y.0`, and only that.** A tag `vX.Y.Z` with `Z > 0` is a nightly build, never a
+  stable one. Installers and updaters choose stable versions by that rule. Before 1.0 the patch
+  number does not mean "fixes only"; a repository may revisit that at 1.0.
+- Ecosystem spelling: PEP 440 `0.1.2.dev57`; SemVer `0.1.2-dev.57`. Pick the one your package
   manager sorts correctly.
-- Cadences add **tags**, never numbers:
-  - `nightly-good` moves to the newest green nightly;
-  - `weekly-YYYY-MM-DD` marks each green weekly as an immutable rollback point;
-  - `vX.Y.Z` marks a release.
-
-  A red or blocked run never moves a tag.
+- Tagging is idempotent: a commit that already has a version tag is left alone, an existing tag is
+  never moved, and a stale run (its commit is older than the newest tag) does not tag.
+- The weekly adds a **tag, not a number**: `weekly-YYYY-MM-DD` marks the green weekly's build as an
+  immutable rollback point. A red or blocked run never creates or moves a tag.
 
 ## 3. The three cadences
 
@@ -93,23 +99,24 @@ Each higher cadence runs everything the lower ones run, plus more.
 
 | Cadence | Runs | Humans | On | Pass does | Fail does |
 |---|---|---|---|---|---|
-| Nightly | every nightly-tier case; at least one fixed case per scenario | none | tip of main, every night | moves the `nightly-good` tag; no number changes | nothing moves; fix forward the next working day |
-| Weekly | every nightly and weekly case, every case of each scenario, on the main platform and pinned backend | none | the latest green nightly, at the weekend | tags the build as a rollback point | firefight: a priority fix within the week |
-| Biweekly | every automated case on every supported platform and backend, plus every counted manual case | testers sign off | the candidate (3.1) | the release PR cuts X.(Y+1).0 from that exact SHA | firefight Tue to Fri; if not re-proved by Friday, skip the release |
+| Nightly | every nightly-tier case | none | tip of main, every night | tags the build `X.Y.(Z+1)` (section 2) | no tag; fix forward the next working day |
+| Weekly | every nightly- and weekly-tier case, on the main platform and pinned backend | none | the latest green nightly, at the weekend | tags the build as a rollback point | firefight: a priority fix within the week |
+| Biweekly | every automated case (all three tiers) on every supported platform and backend, plus every counted manual case | testers sign off | the candidate (3.1) | the release PR tags `X.(Y+1).0` on that exact SHA | firefight Tue to Fri; if not re-proved by Friday, skip the release |
 
 ### 3.1 The two-week cycle
 
 | When | What happens |
 |---|---|
-| Every night | Nightly on the tip of main. After a fix for a red nightly merges, someone starts the nightly by hand on the new tip, so the `nightly-good` tag is green the same day. |
+| Every night | Nightly on the tip of main. After a fix for a red nightly merges, someone starts the nightly by hand on the new tip, so the day's version is tagged the same day. |
 | Weekend | Weekly on the latest green nightly. Promotes probation cases that passed (11.1) and refreshes the reservoir index (11.5). |
 | Second Tuesday | **Cutoff:** that morning's green nightly becomes the candidate. Its SHA, dependency lock, fixture revision, backend and model pins and the case-tree revision are frozen. Later merges wait for the next cycle. |
 | Tue to Thu | Testers run the manual cases on the candidate; the automated biweekly runs on it in parallel on every platform row. |
 | Thursday evening | Someone stamps the candidate PASS or FAIL from the combined evidence. |
 | Friday | Release from the stamped candidate, or skip the release. A weekly-tagged build is **not** released instead: it has no human sign-off. |
 
-A resubmitted candidate (a fix after Tuesday) is a new SHA. Every automated row and every manual
-sign-off the fix touches must be redone on it. **Evidence from two SHAs is never combined.**
+A resubmitted candidate (a fix after Tuesday) is a new SHA. **Every** automated row and **every**
+manual sign-off is redone on it; all evidence for the old SHA is STALE. **Evidence from two SHAs
+is never combined.**
 
 ## 4. Pass bars and metrics
 
@@ -120,9 +127,9 @@ warns instead of failing. Correct but slower or costlier is still a regression.
 | Bar | Measured as | Limit | When exceeded |
 |---|---|---|---|
 | Failures | every hard invariant and every scenario verdict | zero | the run fails |
-| Tokens | input + output (+ cache read/write) tokens per case, same key (4.1) | within ±5% of baseline | blocks the biweekly; warns on nightly and weekly |
-| Latency | product-defined points, e.g. submit to first token, submit to complete | within ±5% (may be widened once its noise is measured) | as tokens |
-| Accuracy | 0 to 1 judge score on judged cases | no drop beyond 5% | as tokens |
+| Tokens | input + output (+ cache read/write) tokens per case, same key (4.1) | an increase of at most 5% over baseline | an increase blocks the biweekly and warns on nightly and weekly; a decrease beyond 5% only warns (4.1) |
+| Latency | product-defined points, e.g. submit to first token, submit to complete | an increase of at most 5% (may be widened once its noise is measured) | an increase: as tokens; a decrease is an improvement |
+| Accuracy | 0 to 1 judge score on judged cases | a drop of at most 5% | a drop blocks the biweekly and warns on nightly and weekly; a rise is an improvement |
 | Resources | peak memory, memory growth over a long session, CPU idle and busy | set once measured | as tokens; a leak in a long-session case fails the biweekly |
 | Critical | any metric off by more than 20% | – | files a critical issue even on a nightly |
 
@@ -134,8 +141,9 @@ warns instead of failing. Correct but slower or costlier is still a regression.
   Changing any part starts a new baseline; there is no comparison across keys.
 - **Repeats:** each case runs 3 times (weekly and biweekly) and the median is compared, so one
   slow call does not trip the bar. The nightly runs once and only reports.
-- **Both directions:** a drop of more than 5% is flagged, not failed. A sharp fall in tokens
-  often means a truncated or skipped answer.
+- **Token drops:** a token decrease of more than 5% warns on every cadence and never blocks; a
+  person checks it, because a sharp fall often means a truncated or skipped answer. Accuracy drops
+  and latency or token increases are regressions (the table above).
 - Failed runs, stale SHAs, incomplete artifacts and spec drift never enter a baseline.
   Re-initialising a baseline needs a recorded reason.
 
@@ -398,8 +406,11 @@ A case is selected when all hold:
 - its scenario and itself are not retired;
 - its tier is at or below the run's tier (nightly < weekly < biweekly). Manual cases are never
   executed by the runner; they are listed NOT_RUN (manual) in biweekly results;
-- the run's platform is in its `platforms`, else BLOCKED (platform). The run's backend is in its
-  `backends`, or it lists `any`, else BLOCKED (backend);
+- the run's platform is in its `platforms` and the run's backend is in its `backends` (or it lists
+  `any`). A case that does not list the row's platform or backend does not apply to that row: it
+  is neither selected nor counted there. A case that applies but cannot run (no runner for the
+  platform, backend unreachable, no judge, run cap reached) is selected and reported BLOCKED or
+  NOT_RUN;
 - its status is `active` (counts), `probation` (runs, does not count) or `quarantined` (runs and
   does not count until its `until` date has passed; afterwards it is treated exactly as active).
 
@@ -529,8 +540,10 @@ output is evidence, recorded with its version. It never has release authority on
 
 ### 10.1 Repeats
 
-Repeats of one case are one vote: the case passes when most of its repeats pass. Their medians feed
-the metrics. Three repeats of one case never count as three cases.
+Repeats of one case are one vote: the case passes when most of its repeats pass. Three repeats of
+one case never count as three cases. The majority applies only to predicates and the judge: **a
+hard-invariant failure in any repeat makes the case FAIL**, whatever the other repeats did.
+Metrics come from the medians of passing repeats; a repeat that failed never enters a baseline.
 
 ### 10.2 Nightly retry
 
@@ -542,19 +555,28 @@ the scenario.
 
 | Run | Counted cases | Scenario passes when |
 |---|---|---|
-| nightly | nightly-tier cases that are active or quarantine-expired | every counted case passes |
-| weekly | every selected active or quarantine-expired case | at least one counted case passes; the pass rate is reported and trended, and a rate below 2/3 warns |
-| biweekly | as weekly, per platform and backend row | at least 2/3 of counted cases pass on every row, and every counted manual case has a current PASS sign-off for that row |
+| nightly | applicable nightly-tier cases that are active or quarantine-expired | every counted case passes |
+| weekly | applicable nightly- and weekly-tier cases that are active or quarantine-expired | at least one counted case passes; the pass rate is reported and trended, and a rate below 2/3 warns |
+| biweekly | as weekly plus biweekly-tier cases, per platform and backend row; plus counted manual cases | at least 2/3 of counted automated cases pass on every row, and every counted manual case has a current PASS sign-off for that row |
 
-- **A hard-invariant failure in any counted case run fails the scenario**, whatever the vote.
-- A scenario with no counted case (all blocked, in probation or not run) is BLOCKED, never PASS.
-- A run passes when every scenario passes. Any BLOCKED scenario makes the run BLOCKED; any FAIL
-  makes it FAIL.
+The denominator is always **every** counted case. A counted case that is BLOCKED or NOT_RUN, or a
+counted manual case without a current sign-off, is **not a pass** and stays in the denominator. A
+scenario's verdict is decided in this order:
+
+1. **FAIL** if any counted case run failed a hard invariant (whatever the vote), if a counted
+   manual case has a FAIL sign-off, or if the vote cannot be met even if every case that did not
+   complete were to pass.
+2. **BLOCKED** if any counted case did not complete (BLOCKED, NOT_RUN, or no current sign-off), or
+   if the scenario has no counted case at all (for example, all in probation).
+3. **PASS** otherwise, which needs the vote met with every counted case completed.
+
+Missing evidence can therefore never make a scenario pass. A run passes when every scenario
+passes; any FAIL makes the run FAIL, otherwise any BLOCKED makes it BLOCKED.
 
 ### 10.4 Manual cases at the biweekly
 
 Counted manual cases (active, or quarantine expired) need a current PASS sign-off for each
-platform and backend row they list. Testers run probation and in-quarantine manual cases when they
+platform and backend row they list. A missing sign-off is BLOCKED, never a pass (10.3). Testers run probation and in-quarantine manual cases when they
 have time, but those never block. A manual case leaves probation after its first PASS sign-off.
 Retired manual cases are not selected.
 
@@ -603,6 +625,10 @@ These run in every PR's checks, with no model calls and no network:
     retired. Twice that sum (one attempt plus one retry reserve) must stay within the nightly call
     and minute budgets.
   - The nightly uses the same call budget as its run cap.
+- **Expected failures:** every `expect_failures[].invariant` is in the waivable set (9.1), each
+  entry has a non-empty `reason`, and the case has at least one predicate that asserts the failure
+  (it reads the source where that failure is recorded). Anything else is rejected, and the dry run
+  checks the same.
 - **Dry run** of every case changed in the PR, on a fake model: setup restores, fakes register,
   every step is accepted, and predicates and invariants evaluate without raising. Its verdict is
   ignored; it proves the harness, not the behaviour.
@@ -623,10 +649,12 @@ Use cases: not needed, because <reason>
 | is part of a feature (does not close it) | declare; only the closing PR must deliver a case |
 | bug fix, performance, other | declare. A bug that a cadence run, a tester or a user caught had escaped the scenarios, so its fix is expected to add or widen a case. Performance PRs name the metrics they expect to move. |
 | retires a case | `retired_reason` set; the floor rule still holds |
-| would close the reservoir index issue | fails |
+| would close the reservoir index issue | always fails (not subject to report-only) |
 
-Every rule of the gate starts in **report-only** mode (a warning) and is switched to failing when
-the team adopts it. One setting covers the mode for all rows, so no row's severity is ambiguous.
+Every other rule of the gate starts in **report-only** mode (a warning) and is switched to failing
+when the team adopts it. One setting covers the mode for those rows. The reservoir-close rule is a
+hard failure from day one, and the index issue is also reopened automatically if it is ever
+closed.
 
 ### 11.4 Ownership
 
@@ -719,7 +747,7 @@ the scenarios replacing them have proved themselves.
 | weekly | Saturday, on the latest green nightly | |
 | biweekly | candidate on the second Tuesday; stamp Thursday; release Friday | skip the release if not re-proved by Friday |
 | artifact retention | 30 days | |
-| PR gate mode | report-only until adopted | one switch for all rows |
+| PR gate mode | report-only until adopted | one switch for all rows except the reservoir-close rule, which always fails |
 
 > **Origin.** Consolidated on 2026-10-23 from the team's release-cadence proposal, the owner's
 > design review (scenario grouping, human-run cases, the feature gate) and three review rounds of
