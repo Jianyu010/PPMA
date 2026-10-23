@@ -5,8 +5,8 @@ The story follows §21.10's pause/resume order over the production object graph 
 pause; while that intent is in flight a receipt and an observation are only what they are; the
 task is ``pausing`` until a control result proves the stop; the verified stop releases the old
 attempt and writes the task ``paused``; a paused task keeps its pending input for replay; restart
-recovery re-reads the space and commits one resume intent; and a late report from the old attempt
-cannot clear the current one or take the workspace with it.
+recovery re-reads the space and commits one resume that binds a new attempt; and a late report from
+the old attempt cannot clear the current one or take the workspace with it.
 
 Four facts about this checkout are stated rather than imitated, because each one is a place where
 the story's step has no producer:
@@ -18,9 +18,10 @@ the story's step has no producer:
   next_step` has one caller in ``src/``: ``_on_control`` applies ``stop_confirmed`` to answer a
   committed pause. The tests seed the pause control through the real ``Committer`` seam, exactly as
   the missing producer would have to write it.
-* Nothing binds an attempt. No path in ``src/`` writes a ``MissionAttempt`` or rebinds
-  ``MissionTask.binding``, so resume reaches the committed resume intent and stops there; the
-  second attempt is seeded where the story needs one bound, and each test says so.
+* Recovery is the one producer of a start/resume binding, and only for a task a restart finds
+  resumable. Nothing else in ``src/`` writes a ``MissionAttempt`` or rebinds ``MissionTask.binding``
+  — no wire type asks the Core to start anything — so the second attempt exists only after
+  ``resume_missions`` runs; the tests seed one where the story needs a different pair.
 * The Core's input handler never consults the task lifecycle, so a Mission's ``processing`` claim
   moves a paused task's input while an acknowledgement cannot move anything at all.
 * Workspace cleanup exists but is keyed on dispatch records, not missions: the dispatch runner
@@ -47,6 +48,7 @@ from ppma.common.mission_protocol import (
     ControlOperation,
     ControlResultPayload,
     ControlResultValue,
+    CoreToMission,
     ExecutionBinding,
     ExecutionCapabilities,
     ExecutionCondition,
@@ -59,7 +61,9 @@ from ppma.common.mission_protocol import (
     MissionToCorePayload,
     SubmitReceipt,
     SubmitStatus,
+    TaskControlPayload,
     TaskLifecycle,
+    parse_mission_message,
     parse_mission_to_core,
 )
 from ppma.core.commit import MissionCommitted
@@ -526,9 +530,10 @@ async def test_only_a_stopped_control_result_confirms_the_pause_and_leaves_the_t
 ) -> None:
     """Leg 3: ``applied`` and ``unknown`` confirm nothing; ``stopped`` confirms the attempt.
 
-    Three results for the same committed pause. ``applied`` says the control arrived, so the
-    attempt is left exactly as it was. ``unknown`` is a stop with no proof: it records itself as
-    such, keeps the condition and the window it still owes, and confirms nothing. Only ``stopped``
+    Three results for the same committed pause. ``applied`` says the control arrived, so nothing
+    about the attempt's condition or its stop window moves, and only the reconciliation records
+    what was reported. ``unknown`` is a stop with no proof: it records itself as such, keeps the
+    condition and the window it still owes, and confirms nothing. Only ``stopped``
     writes ``stop_confirmed_at`` on the attempt, clears the control's deadline and moves the task
     from ``pausing`` to ``paused`` with a confirmed-stopped execution, in the one clock read that
     stamps the attempt and the control. That pair is what a pause is made of, and ``paused`` with a
@@ -561,8 +566,10 @@ async def test_only_a_stopped_control_result_confirms_the_pause_and_leaves_the_t
         assert applied.state is ControlState.APPLIED, "applied is the control, not the effect"
         assert applied.blocked_reason is None
         untouched = await _attempt_of(built)
-        assert untouched.condition is ExecutionCondition.RUNNING
-        assert untouched.reconcile_result is None
+        assert untouched.condition is ExecutionCondition.RUNNING, "applied is not a stop"
+        # What the reconciliation reported is recorded whether the result named its attempt in a
+        # disposition or once in the envelope pair; the condition and the window are what stay put.
+        assert untouched.reconcile_result == ControlResultValue.APPLIED.value
         assert untouched.stop_confirmed_at is None
         assert (await _task_of(built)).lifecycle is TaskLifecycle.PAUSING
 
@@ -736,19 +743,19 @@ async def test_a_pending_input_is_not_lost_or_silently_advanced_when_the_task_is
 
 
 @pytest.mark.anyio
-async def test_resume_reverifies_and_commits_one_control_without_binding_a2(tmp_path: Path) -> None:
-    """Leg 5a: ``resume_missions`` re-reads the space and commits one resume intent.
+async def test_resume_reverifies_and_commits_one_control_that_binds_a2(tmp_path: Path) -> None:
+    """Leg 5a: ``resume_missions`` re-reads the space and commits one resume that BINDS a new run.
 
     A task committed ``paused`` with a confirmed-stopped A1 and a checkpoint is resumed: the
     survey names it under ``resume``, and the single commit publishes a ``resume`` control at the
-    task's own epoch and revision together with its durable send intent. The task record itself is
-    not touched — no lifecycle moves to ``running``, no binding changes — and a second call
-    commits no second control while that intent is owed, so resume can never double-start.
+    task's own epoch and revision, its durable send intent, the A2 attempt, and the task rebound to
+    A2 — all in one commit, before anything is delivered (§2: the Core commits the task/execution
+    binding first, and the Host only then delivers the control). That order is what makes the
+    control executable at all: the Missions side has no pair of its own to adopt, so a control
+    that arrived without a committed binding would name an execution the Core does not know.
 
-    The honest limit: this checkout has no producer for the other half. Nothing in ``src/`` writes
-    a ``MissionAttempt`` or rebinds ``MissionTask.binding``, so "resume binds attempt A2" is not
-    reachable end to end; what is reachable, and asserted, is the committed resume control, the
-    owed intent, and the unchanged binding the new attempt would replace.
+    A second call commits no second control while that intent is owed, and the rebound task is not
+    startable any more, so resume can never double-start.
     """
     built = helpers.build_runtime(tmp_path)
     await _seed(
@@ -770,7 +777,7 @@ async def test_resume_reverifies_and_commits_one_control_without_binding_a2(tmp_
     assert resumption.survey.resume == (TASK,)
     assert resumption.survey.held == ()
     assert resumption.survey.inspect == (), "a confirmed stop needs no inspection"
-    assert resumption.version == before + 1, "one commit carries the control and its intent"
+    assert resumption.version == before + 1, "one commit carries the control, its intent and A2"
 
     controls = await built.state.list(SPACE, prefix=keys.CONTROLS_PREFIX)
     assert len(controls) == 1
@@ -786,9 +793,31 @@ async def test_resume_reverifies_and_commits_one_control_without_binding_a2(tmp_
     assert intent.control_id == control.control_id
 
     task = await _task_of(built)
-    assert task.lifecycle is TaskLifecycle.PAUSED, "a resume intent is not a binding"
-    assert task.current_pair == (DISPATCH_A1, ATTEMPT_A1)
-    assert await _keys_of(built, keys.ATTEMPTS_PREFIX) == (keys.attempt_key(ATTEMPT_A1),)
+    assert task.lifecycle is TaskLifecycle.RUNNING, "a resume binds the execution it starts"
+    assert task.execution is ExecutionCondition.STARTING
+    pair = task.current_pair
+    assert pair is not None
+    assert pair != (DISPATCH_A1, ATTEMPT_A1), "a resume never reuses the stopped attempt"
+    assert (intent.dispatch_id, intent.attempt_id) == pair, "the intent names the bound pair"
+
+    # The old attempt survives as history and the new one is committed beside it, both readable.
+    assert await _keys_of(built, keys.ATTEMPTS_PREFIX) == tuple(
+        sorted((keys.attempt_key(ATTEMPT_A1), keys.attempt_key(pair[1])))
+    )
+    a2 = await _attempt_of(built, pair[1])
+    assert a2.dispatch_id == pair[0]
+    assert a2.condition is ExecutionCondition.STARTING
+    assert a2.owner_epoch == EPOCH_A1
+    assert a2.start_revision == REVISION
+
+    # What the Host receives renders as a deliverable resume control naming that same pair.
+    message = parse_mission_message(dict(intent.body))
+    assert isinstance(message, CoreToMission)
+    assert message.type == "task.control"
+    assert isinstance(message.payload, TaskControlPayload)
+    assert message.payload.operation is ControlOperation.RESUME
+    assert message.payload.control_id == control.control_id
+    assert (message.dispatch_id, message.attempt_id) == pair
 
     second = await built.core.resume_missions(SPACE)
 
@@ -796,6 +825,8 @@ async def test_resume_reverifies_and_commits_one_control_without_binding_a2(tmp_
     assert len(await built.state.list(SPACE, prefix=keys.CONTROLS_PREFIX)) == 1
     assert await _keys_of(built, keys.OUTBOX_PREFIX) == (keys.outbox_key(control.message_id),)
     assert (await _outbox_of(built, control.message_id)).state is OutboxState.PENDING
+    assert (await _task_of(built)).current_pair == pair, "and no second attempt is bound"
+    assert len(await built.state.list(SPACE, prefix=keys.ATTEMPTS_PREFIX)) == 2
 
 
 @pytest.mark.anyio

@@ -25,6 +25,7 @@ import pytest
 
 from ppma.common.mission_protocol import (
     ControlOperation,
+    CoreToMission,
     ExecutionBinding,
     ExecutionCapabilities,
     ExecutionCondition,
@@ -33,7 +34,10 @@ from ppma.common.mission_protocol import (
     MissionMatcher,
     MissionToCore,
     RouteState,
+    TaskControlPayload,
     TaskLifecycle,
+    body_digest,
+    parse_mission_message,
 )
 from ppma.core.commit import Committer, MissionCommitted
 from ppma.core.decisions import DecisionKind, StaleDecision
@@ -128,6 +132,15 @@ def _task(
         created_at=at,
         updated_at=at,
     )
+
+
+def _resumable(tag: str, **kwargs: Any) -> MissionTask:
+    """A resumable task whose id the wire can carry.
+
+    Recovery's start names the task in a ``task.control``, and that message requires a ULID, so a
+    task this restart will start is keyed by :func:`_uid` rather than by its fixture tag.
+    """
+    return _task(_uid(tag), checkpoint_ref=f"cp-{tag}", **kwargs)
 
 
 def _attempt(
@@ -259,15 +272,22 @@ def _provenance(at: datetime = NOW) -> CommitProvenance:
     return CommitProvenance(actor="test", trigger="test", decision_id=None, basis=(), at=at)
 
 
+_ID_SEED = "01JGF7V3B6Q0K3M5N7P9R1T2V4"
+
+
 class _Ids:
-    """Deterministic ids, one per call, so a commit's own ids stay assertable."""
+    """Deterministic ULIDs, one per call, so a commit's own ids stay assertable.
+
+    A recovery control binds a real execution pair, and the wire types require a ULID there, so
+    the source has to mint them exactly as ``new_ulid`` does rather than free-form labels.
+    """
 
     def __init__(self) -> None:
         self._calls = 0
 
     def __call__(self) -> str:
         self._calls += 1
-        return f"recovery-{self._calls}"
+        return f"{_ID_SEED[:-3]}{self._calls:03d}"
 
 
 class _Seam:
@@ -378,8 +398,73 @@ async def _keys(state: InMemoryStateStore, prefix: str) -> list[str]:
 
 
 def _rearmed_attempts(plan: MissionCommit) -> list[str]:
-    """The attempt ids a plan will write, in plan order: the bounded stop re-arms."""
-    return [record.attempt_id for record in plan.records if isinstance(record, MissionAttempt)]
+    """The attempt ids the plan re-arms, in plan order: only a stop pursuit has a stop window.
+
+    A start/resume commits a NEW attempt too, and that one has no stop request at all, so the
+    stop window is what separates the two kinds of attempt a recovery commit writes.
+    """
+    return [
+        record.attempt_id
+        for record in plan.records
+        if isinstance(record, MissionAttempt) and record.stop_requested_at is not None
+    ]
+
+
+# ------------------------------------------------- C: the committed start (§2, §17 step 7)
+
+
+@pytest.mark.anyio
+async def test_c06_a_recovery_start_is_a_deliverable_task_control() -> None:
+    """A start/resume carries a NEW pair, committed with the binding before the Host delivers.
+
+    §2's table is the rule: the Core commits the task/execution binding first, and the Host has
+    nothing to execute until it is committed. So the intent's body must be a complete
+    ``task.control`` message that the delivery path can parse, and the pair it names must be the
+    pair the commit actually bound — an internal summary body renders as nothing at all.
+    """
+    # The wire requires a ULID task id, so this fixture is the one the protocol can carry.
+    task_id = _uid("task-start")
+    recovery, state, seam = await _harness(_task(task_id, checkpoint_ref="cp-start"))
+    await recovery.resume(SPACE)
+
+    plan = seam.plans[0]
+    intent = next(record for record in plan.intents if record.kind is OutboxKind.CONTROL)
+    message = parse_mission_message(dict(intent.body))
+    assert isinstance(message, CoreToMission)
+    assert isinstance(message.payload, TaskControlPayload)
+    assert message.type == "task.control"
+    assert message.space == SPACE
+    assert message.task_id == task_id
+    assert message.payload.operation is ControlOperation.START
+    assert message.payload.control_id == intent.control_id
+    assert message.message_id == intent.message_id
+
+    # The pair on the wire is the pair the commit bound, never one invented at delivery time.
+    assert message.dispatch_id == intent.dispatch_id
+    assert message.attempt_id == intent.attempt_id
+    pair = (message.dispatch_id, message.attempt_id)
+    assert pair[0] is not None
+    assert pair[1] is not None
+
+    stored_task = await _stored(state, keys.task_key(task_id))
+    assert stored_task is not None
+    task = MissionTask.model_validate(stored_task)
+    assert task.binding is not None
+    assert (task.binding.dispatch_id, task.binding.attempt_id) == pair
+    assert task.binding.status is ExecutionCondition.STARTING
+    assert task.execution is ExecutionCondition.STARTING
+    assert task.lifecycle is TaskLifecycle.RUNNING
+
+    stored_attempt = await _stored(state, keys.attempt_key(pair[1]))
+    assert stored_attempt is not None
+    attempt = MissionAttempt.model_validate(stored_attempt)
+    assert attempt.task_id == task_id
+    assert attempt.dispatch_id == pair[0]
+    assert attempt.condition is ExecutionCondition.STARTING
+    assert attempt.owner_epoch == task.owner_epoch
+
+    # The intent is hashed over the same bytes it delivers, so a changed body stays visible.
+    assert intent.body_hash == body_digest(message)
 
 
 # ------------------------------------------------------------------ L: restart survey
@@ -712,13 +797,8 @@ async def test_r07_owed_is_not_dropped() -> None:
 @pytest.mark.anyio
 async def test_r08_resume_is_one_commit() -> None:
     recovery, state, seam = await _harness(
-        _task("task-start", checkpoint_ref="cp-start", at=NOW - timedelta(seconds=20)),
-        _task(
-            "task-resume",
-            lifecycle=TaskLifecycle.PAUSED,
-            checkpoint_ref="cp-resume",
-            at=NOW - timedelta(seconds=15),
-        ),
+        _resumable("task-start", at=NOW - timedelta(seconds=20)),
+        _resumable("task-resume", lifecycle=TaskLifecycle.PAUSED, at=NOW - timedelta(seconds=15)),
         _task(
             "task-live",
             lifecycle=TaskLifecycle.RUNNING,
@@ -754,7 +834,7 @@ async def test_r08_resume_is_one_commit() -> None:
     )
     survey = await recovery.survey(SPACE)
     assert survey.inspect == (_uid("attempt-live"), _uid("attempt-stop"))
-    assert survey.resume == ("task-start", "task-resume")
+    assert survey.resume == (_uid("task-start"), _uid("task-resume"))
     assert await state.version(SPACE) == 1
 
     handled = await recovery.resume(SPACE)
@@ -770,8 +850,17 @@ async def test_r08_resume_is_one_commit() -> None:
     assert plan.receipt is None
     written = {write.key for write in plan.writes()}
     assert written
+    # A start/resume binds the task to a NEW execution pair, so the bound task record is part of
+    # the same commit: the Host has nothing to execute until that binding is committed (§2).
     assert all(
-        key.startswith((keys.ATTEMPTS_PREFIX, keys.CONTROLS_PREFIX, keys.OUTBOX_PREFIX))
+        key.startswith(
+            (
+                keys.ATTEMPTS_PREFIX,
+                keys.TASKS_PREFIX,
+                keys.CONTROLS_PREFIX,
+                keys.OUTBOX_PREFIX,
+            )
+        )
         for key in written
     )
     # §17 step 4 hands the route's committed scan over instead of rewriting its cursor, so no
@@ -797,7 +886,7 @@ async def test_c05_resume_commits_through_the_mission_seam() -> None:
     await _seed(
         state,
         [
-            _task("task-1", checkpoint_ref="cp-1"),
+            _resumable("task-1"),
             _outbox("msg-1", state=OutboxState.SENT, sent_at=NOW),
         ],
     )
@@ -811,7 +900,7 @@ async def test_c05_resume_commits_through_the_mission_seam() -> None:
     controls = await state.list(SPACE, prefix=keys.CONTROLS_PREFIX)
     assert len(controls) == 1
     control = MissionControl.model_validate(controls[0].value)
-    assert (control.task_id, control.operation) == ("task-1", ControlOperation.START)
+    assert (control.task_id, control.operation) == (_uid("task-1"), ControlOperation.START)
     assert control.state is ControlState.COMMITTED
     assert controls[0].provenance.trigger == mission_recovery.TRIGGER
     assert controls[0].provenance.actor == "epistemic.commit"
@@ -834,7 +923,7 @@ async def test_r11_owner_and_version_rechecked_before_commit() -> None:
     ledger, inner, _boundary = in_memory_storage(clock=lambda: NOW)
     await _seed(
         inner,
-        [_task("task-1", checkpoint_ref="cp-1"), _task("task-2", checkpoint_ref="cp-2")],
+        [_resumable("task-1"), _resumable("task-2")],
     )
     entered = asyncio.Event()
     release = asyncio.Event()
@@ -843,13 +932,14 @@ async def test_r11_owner_and_version_rechecked_before_commit() -> None:
     seam = _Seam(committer)
     recovery = MissionRecovery(committer, state, seam, ids=_Ids(), clock=lambda: NOW)
 
-    assert (await recovery.survey(SPACE)).resume == ("task-1", "task-2")
+    # Two tasks created at the same instant are ordered by task id, so the expectation sorts too.
+    assert (await recovery.survey(SPACE)).resume == tuple(sorted((_uid("task-1"), _uid("task-2"))))
 
     running = asyncio.create_task(recovery.resume(SPACE))
     await entered.wait()
     # The owner of task-1 moves while recovery is inside its re-read: the stale resume must be
     # dropped instead of starting the task under the previous owner epoch (R11).
-    bumped = _task("task-1", epoch=2, checkpoint_ref="cp-1")
+    bumped = _resumable("task-1", epoch=2)
     await inner.commit(
         SPACE,
         [StateChange(key=key_of(bumped), value=bumped.model_dump(mode="json"))],
@@ -864,8 +954,8 @@ async def test_r11_owner_and_version_rechecked_before_commit() -> None:
     assert seam.commits == 1
     assert seam.expected == [1]
     controls = [record for record in seam.plans[0].records if isinstance(record, MissionControl)]
-    assert [control.task_id for control in controls] == ["task-2"]
-    bumped_record = await _stored(inner, keys.task_key("task-1"))
+    assert [control.task_id for control in controls] == [_uid("task-2")]
+    bumped_record = await _stored(inner, keys.task_key(_uid("task-1")))
     assert bumped_record is not None
     assert bumped_record["owner_epoch"] == 2
     # All or nothing: the refused commit left no control and no send intent behind.

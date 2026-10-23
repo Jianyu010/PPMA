@@ -26,8 +26,6 @@ boundary exists to prevent.
 
 from __future__ import annotations
 
-import hashlib
-import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -35,14 +33,19 @@ from typing import Any, Protocol
 
 from ppma.common.mission_protocol import (
     ControlOperation,
+    CoreToMission,
+    ExecutionBinding,
     ExecutionCondition,
     RouteState,
+    TaskControlPayload,
     TaskLifecycle,
+    body_digest,
 )
 from ppma.core.commit import Applied, MissionCommitted
 from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, DecisionKind
-from ppma.core.mission_control import inputs, keys
+from ppma.core.mission_control import inputs, keys, lifecycle
+from ppma.core.mission_control.lifecycle import LifecycleAction
 from ppma.core.mission_control.models import (
     ControlState,
     MissionAttempt,
@@ -146,6 +149,16 @@ class _Resume:
 
 
 @dataclass(frozen=True, slots=True)
+class _Started:
+    """One task's committed start/resume: the records it binds, its control and its intent."""
+
+    task: MissionTask
+    attempt: MissionAttempt
+    control: MissionControl
+    intent: MissionOutbox
+
+
+@dataclass(frozen=True, slots=True)
 class _Plan:
     """The survey as data the commit can be rendered from."""
 
@@ -202,13 +215,16 @@ class MissionRecovery:
         now = self._clock()
         plan = _plan(await self._read(space), now=now)
         resumes = await self._revalidated(space, plan.resume)
-        controls = _controls(resumes, now=now, ids=self._ids)
+        started = _controls(resumes, now=now, ids=self._ids)
         attempts = _rearmed(plan, now=now)
-        intents = (*_rearmed_owed(plan.owed, now=now), *(intent for _, intent in controls))
+        intents = (*_rearmed_owed(plan.owed, now=now), *(item.intent for item in started))
         if not (attempts or intents):
             return _handled(version, self._ids())
         plan_commit = MissionCommit(
-            records=(*attempts, *(control for control, _ in controls)),
+            records=(
+                *attempts,
+                *(record for item in started for record in (item.attempt, item.task, item.control)),
+            ),
             intents=intents,
         )
         committed = await self._seam.commit_mission(
@@ -535,6 +551,7 @@ def _resumes(
         task
         for task in tasks.values()
         if task.startable
+        and _start_lawful(task)
         and task.checkpoint_ref is not None
         and task.task_id not in held
         and not _start_in_flight(task, records)
@@ -551,6 +568,20 @@ def _resumes(
         )
         for task in candidates
     )
+
+
+def _start_lawful(task: MissionTask) -> bool:
+    """Whether the lifecycle module accepts a start/resume for this task right now (§13.1).
+
+    ``startable`` answers a slightly different question: it refuses a live binding and a terminal
+    lifecycle, but a paused task whose stop was never proven is only refused by the step itself.
+    The survey asks the same authority the commit uses, so a task it lists under ``resume`` is one
+    this restart will actually start (L01, L03).
+    """
+    paused = task.lifecycle is TaskLifecycle.PAUSED
+    action = LifecycleAction.RESUME if paused else LifecycleAction.START
+    step = lifecycle.next_step(task.lifecycle, task.execution, action)
+    return step.accepted and step.changed
 
 
 def _start_in_flight(task: MissionTask, records: _Records) -> bool:
@@ -648,62 +679,138 @@ def _rearmed_owed(owed: Sequence[MissionOutbox], *, now: datetime) -> tuple[Miss
 
 def _controls(
     resumes: Sequence[_Resume], *, now: datetime, ids: Callable[[], str]
-) -> tuple[tuple[MissionControl, MissionOutbox], ...]:
-    """One committed control and its durable send intent per resumable task (§17 step 7).
+) -> tuple[_Started, ...]:
+    """One committed control, its send intent and the binding it starts, per resumable task.
 
-    The intent is committed WITH the control in the same recovery commit, so a crash before the
-    send re-sends the same message id instead of losing the start (§17's state+outbox row).
+    §2's table is explicit that a ``task.control`` start/resume carries a NEW execution pair and
+    that the Core commits the task/execution binding BEFORE the Host delivers it: the Missions side
+    has no pair to adopt, so a control without one could not be executed at all. Recovery therefore
+    allocates the pair here and commits the attempt and the bound task with the control.
+
+    The lifecycle module decides whether the start is lawful, exactly as it does for a message: a
+    task whose pause was never confirmed stopped is refused there, and is then left out of this
+    commit instead of being started a second time (L01, L03).
     """
-    built: list[tuple[MissionControl, MissionOutbox]] = []
+    started: list[_Started] = []
     for item in resumes:
+        task = item.task
+        step = lifecycle.next_step(task.lifecycle, task.execution, _ACTION[item.operation])
+        if not step.accepted or step.execution is None:
+            continue
         control_id = ids()
         message_id = ids()
+        dispatch_id = ids()
+        attempt_id = ids()
+        binding = ExecutionBinding(
+            dispatch_id=dispatch_id,
+            attempt_id=attempt_id,
+            status=step.execution,
+            status_sequence=0,
+            start_revision=task.task_revision,
+            capabilities=task.capabilities,
+        )
+        attempt = MissionAttempt(
+            attempt_id=attempt_id,
+            task_id=task.task_id,
+            dispatch_id=dispatch_id,
+            owner_epoch=task.owner_epoch,
+            condition=step.execution,
+            start_revision=task.task_revision,
+            capabilities=task.capabilities,
+            created_at=now,
+        )
+        bound = task.model_copy(
+            update={
+                "lifecycle": step.lifecycle,
+                "execution": step.execution,
+                "binding": binding,
+                "updated_at": now,
+            }
+        )
         control = MissionControl(
             control_id=control_id,
             message_id=message_id,
-            task_id=item.task.task_id,
+            task_id=task.task_id,
             operation=item.operation,
-            request_revision=item.task.task_revision,
-            current_epoch=item.task.owner_epoch,
-            target_epoch=item.task.owner_epoch,
-            commit_ref=f"{TRIGGER}:{item.task.task_id}",
+            request_revision=task.task_revision,
+            current_epoch=task.owner_epoch,
+            target_epoch=task.owner_epoch,
+            commit_ref=f"{TRIGGER}:{task.task_id}",
             state=ControlState.COMMITTED,
             created_at=now,
             updated_at=now,
         )
-        built.append((control, _intent(control, message_id=message_id)))
-    return tuple(built)
+        started.append(
+            _Started(
+                task=bound,
+                attempt=attempt,
+                control=control,
+                intent=_intent(
+                    control,
+                    bound,
+                    message_id=message_id,
+                    dispatch_id=dispatch_id,
+                    attempt_id=attempt_id,
+                    occurred_at=now,
+                ),
+            )
+        )
+    return tuple(started)
 
 
-def _intent(control: MissionControl, *, message_id: str) -> MissionOutbox:
-    """The durable send intent for one recovery control; ``body`` is its own wire rendering."""
-    body: dict[str, Any] = {
-        "type": "task.control",
-        "message_id": message_id,
-        "control_id": control.control_id,
-        "task_id": control.task_id,
-        "operation": control.operation.value,
-        "request_revision": control.request_revision,
-        "owner_epoch": control.target_epoch,
-        "commit_ref": control.commit_ref,
-    }
+_ACTION = {
+    ControlOperation.START: LifecycleAction.START,
+    ControlOperation.RESUME: LifecycleAction.RESUME,
+}
+"""The lifecycle action a recovery resume's operation asks for."""
+
+
+def _intent(
+    control: MissionControl,
+    task: MissionTask,
+    *,
+    message_id: str,
+    dispatch_id: str,
+    attempt_id: str,
+    occurred_at: datetime,
+) -> MissionOutbox:
+    """The durable send intent for one recovery control; ``body`` is the message it delivers.
+
+    The body is the dumped ``CoreToMission`` itself, not an internal summary and not a hand-built
+    dict: the delivery path renders it with ``parse_mission_message`` and refuses anything that is
+    not a committed Core -> Missions message (§9, §14.3), so a partial body would be delivered as
+    nothing at all. Its hash is ``body_digest`` of the same message, so the hash names the bytes
+    that were delivered and a receiver can answer ``idempotency_conflict`` against it.
+    """
+    message = CoreToMission(
+        message_id=message_id,
+        space=task.space,
+        task_id=control.task_id,
+        owner_epoch=control.target_epoch,
+        task_revision=task.task_revision,
+        dispatch_id=dispatch_id,
+        attempt_id=attempt_id,
+        occurred_at=occurred_at,
+        type="task.control",
+        payload=TaskControlPayload(
+            operation=control.operation,
+            control_id=control.control_id,
+            commit_ref=control.commit_ref,
+        ),
+    )
     return MissionOutbox(
         message_id=message_id,
         task_id=control.task_id,
         kind=OutboxKind.CONTROL,
-        body=body,
-        body_hash=_body_hash(body),
+        body=message.model_dump(mode="json"),
+        body_hash=body_digest(message),
         owner_epoch=control.target_epoch,
+        dispatch_id=dispatch_id,
+        attempt_id=attempt_id,
         control_id=control.control_id,
         created_at=control.created_at,
         updated_at=control.updated_at,
     )
-
-
-def _body_hash(body: Mapping[str, Any]) -> str:
-    """The stable hash of a send intent's body, so a changed body is visible as a change."""
-    canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), default=str)
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def _handled(version: int, decision_id: str) -> Handled:
