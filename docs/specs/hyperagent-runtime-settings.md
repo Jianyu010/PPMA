@@ -107,6 +107,7 @@ nothing, so it never marks an engine as failing.
 | GET | `/_local/routing/local/install/{job_id}` | One job's record: phase, bytes, why it ended (#773) |
 | POST | `/_local/routing/local/install/{job_id}/cancel` | Stop an install; what landed stays (#773) |
 | POST | `/_local/routing/local/install/{job_id}/resume` | Continue a paused install (#773) |
+| POST | `/_local/routing/local/install/{job_id}/attach` | Make a finished install the local engine and switch routing on, in one save (#773 §8.5) |
 
 All require the install owner token in `X-PPMA-Setup-Token`, loopback peer/Host
 and matching browser Origin. They are outside the versioned North Contract.
@@ -212,13 +213,22 @@ bandwidth twice, and repeating the same idempotency key answers the same job rat
 second. `GET …/install/{job_id}` reads the record, `…/cancel` stops it (a stop is the owner's
 decision, not a failure, and what already landed stays), and `…/resume` continues a paused one. A
 cancelled or failed attempt stays in the list: the record is the explanation of what happened. An
-install does not attach the engine — the local binding still names the endpoint the owner chose —
-so a finished download is a prepared model, not a routed one. The card says exactly that: a
-`ready_unprofiled` job is «Downloaded and checked» with its test-answer time, and states that it is
-not attached to routing yet, so answers still come from the saved preference. What is still missing
-is the doc's final wizard action — one step that binds a finished install and enables routing
-atomically — so nothing yet turns a prepared model into a routed one, and the card never implies it
-has.
+install on its own does not attach the engine — the local binding still names the endpoint the owner
+chose — so a finished download is a prepared model, not a routed one, and the card says exactly that
+until the last step is taken.
+
+**The last step binds and enables in one save, and re-checks the record first.** `POST
+…/install/{job_id}/attach` is the doc's final wizard action («install and enable»): it makes the
+verified model the local engine *and* switches routing on, in one write, so there is no state where
+routing points at a model that was never bound. It re-checks three things rather than trusting the
+record, because a record is a past observation: the job is `ready_unprofiled`, the runtime still
+holds that tag **at the digest the choice pinned** (a tag can be pulled again to another manifest, and
+the reviewed bytes are the point), and no *other* local endpoint is already attached — silently
+repointing an engine the owner connected is a change they did not ask for, so it is refused with the
+endpoint named and they can disconnect it first. The deployment mode recorded is `external` on
+purpose: this build pulls a model into a runtime the owner runs and never launches one, so `managed`
+would claim a process PPMA does not own. The model is PPMA's; the service is theirs. A refusal writes
+nothing, so a 422 leaves the previous state exactly as it was.
 
 **Shadow samples are drawn, not chosen.** When the owner turns shadow learning on, the local
 engine may later be asked the same frozen request the API is answering anyway — after the reply,
@@ -335,11 +345,15 @@ downloaded», «Asking it one test question», …), the bytes that landed again
 a progress bar only when a total exists: a manifest without a size leaves the card saying what landed
 instead of drawing a bar of nothing. The one action offered follows the phase — «Stop the download»
 while it runs, «Continue» when paused — so the card cannot ask for something the record would refuse.
-A finished job reads «Downloaded and checked» with the test-answer time and states that it is not
-attached to routing yet. A failed one names one bounded reason and then the runtime's own sentence;
+A finished job reads «Downloaded and checked» with the test-answer time, states that it is not
+attached to routing yet, and offers «Install and enable» — the last step, after which the row says
+«This is your local engine» and offers the step no more, because repeating it would be a no-op
+dressed as an action. A failed one names one bounded reason and then the runtime's own sentence;
 a reason this build does not know is reported as PPMA's own («It did not finish») rather than hidden
 or forwarded whole. While a job runs the page polls its record once a second, and only while the
-document is visible and PPMA is connected, so a background tab costs no requests.
+document is visible and PPMA is connected, so a background tab costs no requests. Whether a finished
+job counts as attached is read from the routing view (the bound model is this job's model), not from
+a flag the page remembers, so a page reloaded an hour later shows the same truth.
 
 Nothing on this card downloads on its own: opening the page lists candidates and reads the last job,
 and a download starts only from the button the owner presses.

@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from ppma.hyper_agent.ports.local_install import CandidateList, InstallJob, InstallStart
+from ppma.hyper_agent.ports.local_runtime import LocalRuntimeError
 from ppma.hyper_agent.ports.settings import (
     DispatchAgentView,
     DispatchCheckIn,
@@ -232,6 +233,26 @@ def router_for(manager: EngineSettings, *, setup_token: str) -> APIRouter:
             raise HTTPException(status_code=404, detail="No such install job") from None
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
+
+    @router.post("/_local/routing/local/install/{job_id}/attach", response_model=RoutingView)
+    def attach_install(job_id: str, response: Response) -> RoutingView:
+        """Make a finished install the local engine and switch routing on, in one save (§8.5).
+
+        The one action the install flow ends in. It refuses a job that has not finished, a model the
+        runtime no longer holds at the pinned digest, and a second local endpoint, so the answer is
+        either a complete new state or nothing written at all.
+        """
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            return manager.attach_install(job_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="No such install job") from None
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        except LocalRuntimeError:
+            raise HTTPException(
+                status_code=503, detail="The local runtime did not answer"
+            ) from None
 
     @router.get("/_local/engines", response_model=list[EngineView])
     def list_engines(response: Response) -> list[EngineView]:

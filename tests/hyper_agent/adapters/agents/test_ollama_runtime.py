@@ -118,6 +118,14 @@ def test_a_local_runtime_must_be_a_loopback_http_endpoint(base_url: str) -> None
         OllamaRuntime(base_url)
 
 
+def test_a_runtime_names_the_provider_and_endpoint_a_binding_records() -> None:
+    """A binding is a provider, an endpoint and a model (§8.1), so the runtime supplies two."""
+    runtime = OllamaRuntime("http://127.0.0.1:11434/")
+    assert runtime.provider == "ollama"
+    # Trimmed, not rebuilt from host and port: the binding records the endpoint it verified on.
+    assert runtime.base_url == "http://127.0.0.1:11434"
+
+
 def test_the_version_is_read_from_the_daemon() -> None:
     runtime, opened = _runtime(_json_response({"version": "0.12.3"}))
     assert runtime.version() == "0.12.3"

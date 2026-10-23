@@ -100,6 +100,7 @@ export function localCard(
     job = null,
     onChange = () => {},
     onInstall = () => {},
+    onAttach = () => {},
     onCancel = () => {},
     onResume = () => {},
     message = null,
@@ -151,7 +152,7 @@ export function localCard(
   body.push(localStateRow(view.local));
   // The optional half: this machine could take a model PPMA downloads itself, and a job that is
   // already running is shown here rather than being lost when the page is reopened (§8.4).
-  body.push(installBlock({ candidates, job, busy, onInstall, onCancel, onResume }));
+  body.push(installBlock({ view, candidates, job, busy, onInstall, onAttach, onCancel, onResume }));
   // What routing actually did, not what it is set to do (#773 §16). Absent when no routed reply has
   // happened yet or the counts were not readable: an empty line is better than a row of zeroes.
   const activity = activityItems(diagnostics);
@@ -304,7 +305,7 @@ function activityRow(items) {
 // a recommendation: this build has measured nothing on this hardware (§8.2).
 
 /** The install block: the candidates this machine can take, and the one job PPMA is running. */
-function installBlock({ candidates, job, busy, onInstall, onCancel, onResume }) {
+function installBlock({ view, candidates, job, busy, onInstall, onAttach, onCancel, onResume }) {
   const offered = candidates?.candidates ?? [];
   const body = [
     h("span", { class: "field-label" }, t("Add a local model")),
@@ -321,7 +322,15 @@ function installBlock({ candidates, job, busy, onInstall, onCancel, onResume }) 
   } else {
     body.push(offered.map((candidate) => candidateRow(candidate, { busy, onInstall })));
   }
-  const progress = job === null ? null : installJobRow(job, { busy, onCancel, onResume });
+  // A finished job is only "not attached" while the local binding is something else. Once it is
+  // this model, the row says so and offers no second attempt at the same step (§8.5).
+  const local = view?.local ?? null;
+  const attached = Boolean(
+    job && local && local.deployment_mode !== "none" && local.model === job.model,
+  );
+  const progress = job === null
+    ? null
+    : installJobRow(job, { attached, busy, onAttach, onCancel, onResume });
   if (progress) body.push(progress);
   return h("div", { class: "field", "data-local-install": "" }, body);
 }
@@ -367,7 +376,7 @@ function candidateRow(candidate, { busy, onInstall }) {
  * "100% downloaded" is never shown as ready (§8.4): the percentage belongs to the download line,
  * and the phase says whether anything has verified, started or answered yet.
  */
-function installJobRow(job, { busy, onCancel, onResume }) {
+function installJobRow(job, { attached, busy, onAttach, onCancel, onResume }) {
   const running = installRunning(job.phase);
   const resumable = installResumable(job.phase);
   const percent = installPercent(job);
@@ -391,9 +400,13 @@ function installJobRow(job, { busy, onCancel, onResume }) {
     lines.push(INSTALL_ERROR[job.error] ?? t("It did not finish."));
   }
   if (job.phase === "ready_unprofiled") {
-    // The one lie this block could tell: that a downloaded model is in use. It is not: binding a
-    // finished install to routing is a separate step, and until it happens answers do not change.
-    lines.push(t("It is not attached to routing yet, so answers still come from your saved preference."));
+    // The one lie this block could tell: that a downloaded model is in use. Before the last step it
+    // is not, and the row says so; afterwards it says what it is and offers nothing more (§8.5).
+    lines.push(
+      attached
+        ? t("This is your local engine.")
+        : t("It is not attached to routing yet, so answers still come from your saved preference."),
+    );
   }
   const actions = [];
   if (running) {
@@ -413,6 +426,17 @@ function installJobRow(job, { busy, onCancel, onResume }) {
       disabled: busy,
       onclick: () => onResume(),
     }, t("Continue")));
+  }
+  // §8.5's final wizard action: one press binds the verified model *and* switches routing on. It is
+  // only offered while the model is not already the local engine, so the button cannot be a no-op.
+  if (job.phase === "ready_unprofiled" && !attached) {
+    actions.push(h("button", {
+      class: "btn",
+      type: "button",
+      "data-install-attach": job.job_id,
+      disabled: busy,
+      onclick: () => onAttach(job.job_id),
+    }, t("Install and enable")));
   }
   return h(
     "div",

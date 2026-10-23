@@ -822,14 +822,23 @@ class _FakeRuntime:
         answer: str = "ready",
         seconds: float = 0.25,
         pull_seconds: float = 0.0,
+        base_url: str = "http://127.0.0.1:11434",
     ) -> None:
         self._digest = digest if digest is not None else (PINNED.digest or "")
         self._answer = answer
         self._seconds = seconds
         self._pull_seconds = pull_seconds
+        self._base_url = base_url
         self._held: list[PulledModel] = []
         self.pulls: list[str] = []
         self.probes: list[str] = []
+
+    provider = "ollama"
+
+    @property
+    def base_url(self) -> str:
+        """Where this fake says its store lives, so a binding records what was verified."""
+        return self._base_url
 
     def version(self) -> str:
         return "0.12.3"
@@ -1097,3 +1106,147 @@ def test_the_install_endpoints_need_the_setup_token(
         ).status_code
         == 401
     )
+
+
+# --- ending the flow: a finished install becomes the local engine ---------------------------
+
+# §8.5's final wizard action. Three things are re-checked here rather than read off the record,
+# because a record is a past observation: the job finished, the store still holds the pinned
+# model, and no other local endpoint is already attached.
+
+
+def _ready(client: TestClient) -> dict[str, Any]:
+    """Open one install and wait for it to finish, so a test starts from a real ready record."""
+    job = client.post(
+        "/_local/routing/local/install",
+        json={"catalog_id": "qwen3-8b", "snapshot_id": "snap-fixed", "idempotency_key": "click-1"},
+    ).json()
+    return _wait(client, job["job_id"])
+
+
+def test_a_finished_install_becomes_the_local_engine_in_one_save(
+    install_client: tuple[TestClient, _FakeRuntime],
+) -> None:
+    """The whole point of the flow: one action binds the verified model and switches routing on."""
+    client, runtime = install_client
+    job = _ready(client)
+    assert job["phase"] == "ready_unprofiled"
+    response = client.post(f"/_local/routing/local/install/{job['job_id']}/attach")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["local"]["deployment_mode"] == "external"
+    assert body["local"]["model"] == "qwen3:8b"
+    assert body["local"]["base_url"] == runtime.base_url
+    assert body["local"]["provider"] == "ollama"
+    # Routing is on as part of the same save, not as a second step that could fail on its own.
+    assert body["settings"]["enabled"] is True
+    assert response.headers["cache-control"] == "no-store"
+
+
+def test_what_was_attached_survives_a_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A binding written by the install flow is the same binding a restart reads back."""
+    _fixed_machine(monkeypatch)
+    path = tmp_path / "engines.json"
+    runtime = _FakeRuntime()
+    manager = _manager(path, monkeypatch, install_runtime=runtime)
+    app = FastAPI()
+    app.include_router(router_for(manager, setup_token=manager.setup_token))
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 1)) as test:
+        test.headers.update({"X-PPMA-Setup-Token": manager.setup_token})
+        job = _ready(test)
+        assert test.post(f"/_local/routing/local/install/{job['job_id']}/attach").status_code == 200
+    reopened = _manager(path, monkeypatch)
+    view = reopened.routing()
+    assert view.local.deployment_mode == "external"
+    assert view.local.model == "qwen3:8b"
+    assert view.settings.enabled is True
+
+
+def test_a_job_that_has_not_finished_cannot_be_attached(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing binds a download in flight: the phase says the bytes are not proved yet."""
+    _fixed_machine(monkeypatch)
+    # A slow pull keeps the job mid-walk, which is where the refusal has to happen.
+    manager = _manager(
+        tmp_path / "engines.json", monkeypatch, install_runtime=_FakeRuntime(pull_seconds=0.5)
+    )
+    app = FastAPI()
+    app.include_router(router_for(manager, setup_token=manager.setup_token))
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 1)) as client:
+        client.headers.update({"X-PPMA-Setup-Token": manager.setup_token})
+        job = client.post(
+            "/_local/routing/local/install",
+            json={
+                "catalog_id": "qwen3-8b",
+                "snapshot_id": "snap-fixed",
+                "idempotency_key": "click-1",
+            },
+        ).json()
+        response = client.post(f"/_local/routing/local/install/{job['job_id']}/attach")
+        assert response.status_code == 422
+        assert "nothing to attach yet" in response.json()["detail"]
+        assert client.get("/_local/routing").json()["local"]["deployment_mode"] == "none"
+        _wait(client, job["job_id"])
+
+
+def test_a_finished_install_whose_model_was_removed_does_not_attach(
+    install_client: tuple[TestClient, _FakeRuntime],
+) -> None:
+    """A ready record is a past observation: the store is asked again, and it answers here."""
+    client, runtime = install_client
+    job = _ready(client)
+    runtime.remove("qwen3:8b")
+    response = client.post(f"/_local/routing/local/install/{job['job_id']}/attach")
+    assert response.status_code == 422
+    assert "no longer holds" in response.json()["detail"]
+    assert client.get("/_local/routing").json()["local"]["deployment_mode"] == "none"
+
+
+def test_a_model_the_store_replaced_is_not_attached(
+    install_client: tuple[TestClient, _FakeRuntime],
+) -> None:
+    """A tag can be pulled again to another manifest, and the choice pinned these bytes."""
+    client, runtime = install_client
+    job = _ready(client)
+    runtime._held = [PulledModel(model="qwen3:8b", digest="sha256:" + "ab" * 32, size_bytes=1)]
+    response = client.post(f"/_local/routing/local/install/{job['job_id']}/attach")
+    assert response.status_code == 422
+    assert "different" in response.json()["detail"]
+
+
+def test_an_install_does_not_repoint_another_local_endpoint(
+    install_client: tuple[TestClient, _FakeRuntime],
+) -> None:
+    """Silently moving an engine the owner connected is a change they did not ask for."""
+    client, _ = install_client
+    assert (
+        client.put(
+            "/_local/routing/local", json=_attach(base_url="http://127.0.0.1:12345").model_dump()
+        ).status_code
+        == 200
+    )
+    job = _ready(client)
+    response = client.post(f"/_local/routing/local/install/{job['job_id']}/attach")
+    assert response.status_code == 422
+    assert "127.0.0.1:12345" in response.json()["detail"]
+    # The endpoint the owner chose is still the one in force.
+    assert client.get("/_local/routing").json()["local"]["base_url"] == "http://127.0.0.1:12345"
+
+
+def test_attaching_a_job_this_ppma_never_had_is_a_missing_job(
+    install_client: tuple[TestClient, _FakeRuntime],
+) -> None:
+    client, _ = install_client
+    assert client.post("/_local/routing/local/install/missing/attach").status_code == 404
+
+
+def test_the_attach_route_needs_the_setup_token(
+    install_client: tuple[TestClient, _FakeRuntime],
+) -> None:
+    client, _ = install_client
+    job = _ready(client)
+    del client.headers["X-PPMA-Setup-Token"]
+    assert client.post(f"/_local/routing/local/install/{job['job_id']}/attach").status_code == 401

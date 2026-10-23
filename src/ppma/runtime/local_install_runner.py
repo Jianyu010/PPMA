@@ -133,7 +133,7 @@ class InstallRunner:
                 InstallError.VERIFY_FAILED,
                 "The runtime does not hold the model after the download.",
             )
-        if _bare(landed.digest) != _bare(job.digest):
+        if digest_key(landed.digest) != digest_key(job.digest):
             return self._fail(
                 job,
                 InstallError.VERIFY_FAILED,
@@ -174,9 +174,9 @@ class InstallRunner:
 
     def _landed(self, job: InstallJob) -> PulledModel | None:
         """The model as the store holds it now, matched on the tag the job was opened for."""
-        wanted = _tag(job.model)
+        wanted = tag_key(job.model)
         for entry in self._runtime.models():
-            if _tag(entry.model) == wanted:
+            if tag_key(entry.model) == wanted:
                 return entry
         return None
 
@@ -216,12 +216,12 @@ def _error_for(phase: InstallPhase) -> InstallError:
     }.get(phase, InstallError.START_FAILED)
 
 
-def _tag(name: str) -> str:
+def tag_key(name: str) -> str:
     """A tag spelled the way the runtime spells it: a bare name means ``:latest``."""
     return name if ":" in name else f"{name}:latest"
 
 
-def _bare(digest: str) -> str:
+def digest_key(digest: str) -> str:
     """The hex part of a digest, so ``sha256:abc`` and ``abc`` compare as the same bytes."""
     return digest.strip().lower().removeprefix("sha256:")
 

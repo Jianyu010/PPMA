@@ -71,6 +71,24 @@ class LocalRuntimeError(RuntimeError):
 class LocalRuntime(Protocol):
     """The management side of a local runtime, all of it on loopback."""
 
+    @property
+    def provider(self) -> str:
+        """The provider name a local binding records for this runtime (§8.1).
+
+        A binding is a provider, an endpoint and a model, so attaching a runtime PPMA installed a
+        model into has to name the provider that endpoint speaks rather than assume one.
+        """
+        ...
+
+    @property
+    def base_url(self) -> str:
+        """The loopback endpoint this client speaks to, spelled as a binding records it.
+
+        A finished install is attached at the endpoint it was verified on, never at a default the
+        caller hoped for: the model is proved present there and nowhere else.
+        """
+        ...
+
     def version(self) -> str:
         """The runtime's own version, so a minimum can be enforced before a pull is attempted."""
         ...

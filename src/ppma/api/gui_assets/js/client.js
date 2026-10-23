@@ -363,6 +363,11 @@ export const localInstall = {
   resume: async (jobId) => call(
     "POST", `/_local/routing/local/install/${encodeURIComponent(jobId)}/resume`,
   ),
+  // The flow's last step: bind the verified model and switch routing on, in one save (§8.5). The
+  // answer is the routing view the rest of the card already renders, so nothing is guessed here.
+  attach: async (jobId) => call(
+    "POST", `/_local/routing/local/install/${encodeURIComponent(jobId)}/attach`,
+  ),
 };
 
 // ------------------------------------------------------------------ inference usage (read-only status, #677)

@@ -88,6 +88,7 @@ from ppma.hyper_agent.ports.local_install import (
     CandidateList,
     InstallError,
     InstallJob,
+    InstallPhase,
     InstallRequest,
     InstallStart,
 )
@@ -114,7 +115,7 @@ from ppma.hyper_agent.ports.settings import (
 )
 from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
 from ppma.runtime.local_install import InstallJobs
-from ppma.runtime.local_install_runner import InstallRunner
+from ppma.runtime.local_install_runner import InstallRunner, digest_key, tag_key
 
 logger = logging.getLogger(__name__)
 
@@ -1514,6 +1515,54 @@ class EngineManager:
         job = self.install_jobs.resume(job_id)
         self._walk_install(job.job_id)
         return job
+
+    def attach_install(self, job_id: str) -> RoutingView:
+        """Make a finished install the local engine and switch routing on, in one save (§8.5).
+
+        This is the doc's final wizard action. It re-checks three things rather than trusting the
+        record, because a record is a past observation: the job finished, the store still holds the
+        model at the digest the choice pinned, and no *other* local endpoint is already attached.
+        The third is why this is not a plain re-save of the binding: silently repointing an engine
+        the owner connected is a change they did not ask for, so it is refused with the endpoint
+        named and they can disconnect it first.
+
+        The deployment mode is ``external`` on purpose. This build pulls a model into a runtime the
+        owner already runs and never launches one, so claiming ``managed`` would claim a process
+        PPMA does not own (§8.5). The model is PPMA's; the service is theirs.
+        """
+        job = self.install(job_id)
+        if job.phase != InstallPhase.READY_UNPROFILED:
+            raise ValueError(f"install {job_id} is {job.phase}, so there is nothing to attach yet")
+        held = {
+            tag_key(model.model): digest_key(model.digest)
+            for model in self._install_runtime.models()
+        }
+        landed = held.get(tag_key(job.model))
+        if landed is None:
+            raise ValueError(
+                f"the local runtime no longer holds {job.model}, so this install cannot be attached"
+            )
+        if landed != digest_key(job.digest):
+            raise ValueError(
+                f"the local runtime now holds a different {job.model} than this install verified"
+            )
+        runtime_url = self._install_runtime.base_url
+        with self._guard:
+            current = dict(self._local_binding or {})
+        attached_url = str(current.get("base_url") or "")
+        if attached_url and attached_url.rstrip("/") != runtime_url.rstrip("/"):
+            raise ValueError(
+                f"a local service is already attached at {attached_url}; disconnect it first"
+            )
+        return self.attach_local(
+            LocalAttach(
+                mode="external",
+                base_url=runtime_url,
+                model=job.model,
+                provider=self._install_runtime.provider,
+                enable=True,
+            )
+        )
 
     def _walk_install(self, job_id: str) -> None:
         """Step one job in the background, once: a second request cannot double-step a record."""

@@ -46,6 +46,7 @@ class FakeRuntime:
         answer: ProbeAnswer | None = None,
         probe_failure: LocalRuntimeError | None = None,
         store: bool = True,
+        base_url: str = "http://127.0.0.1:11434",
     ) -> None:
         self._version = version
         self._held = list(held)
@@ -59,10 +60,18 @@ class FakeRuntime:
         )
         self._probe_failure = probe_failure
         self._store = store
+        self._base_url = base_url
         self.pulls: list[str] = []
         self.probes: list[tuple[str, str]] = []
         self.removed: list[str] = []
         self.versions = 0
+
+    provider = "ollama"
+
+    @property
+    def base_url(self) -> str:
+        """Where this fake says its store lives, so a binding records the endpoint it checked."""
+        return self._base_url
 
     def version(self) -> str:
         self.versions += 1

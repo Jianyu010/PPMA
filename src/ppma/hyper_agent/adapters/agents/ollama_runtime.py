@@ -81,6 +81,21 @@ class OllamaRuntime:
         self._timeout = timeout
         self._connect = connect
         self._clock = clock
+        # Kept as given so a binding records the endpoint the owner's model was actually verified
+        # on, rather than a spelling this adapter rebuilt from its parts.
+        self._base_url = base_url.rstrip("/")
+
+    # ------------------------------------------------------------------ identity
+
+    @property
+    def provider(self) -> str:
+        """The provider name a local binding records for an Ollama endpoint."""
+        return "ollama"
+
+    @property
+    def base_url(self) -> str:
+        """The loopback endpoint this client speaks to."""
+        return self._base_url
 
     # ------------------------------------------------------------------ reading
 

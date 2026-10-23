@@ -316,6 +316,7 @@ export function renderModel(root) {
         busy: state.busy !== null || installRunning(state.install?.phase),
         onChange: saveRouting,
         onInstall: startInstall,
+        onAttach: attachInstall,
         onCancel: cancelInstall,
         onResume: resumeInstall,
         message: state.message?.slot === "routing"
@@ -462,6 +463,23 @@ export function renderModel(root) {
     draw();
     try {
       state.install = await localInstall.cancel(state.install.job_id);
+    } catch (error) {
+      state.message = { slot: "routing", tone: "error", text: describe(error) };
+    }
+    state.busy = null;
+    draw();
+  };
+
+  // The flow's last step (#773 §8.5): bind the verified model and switch routing on in one save.
+  // The answer is the routing view, so the card re-renders from what PPMA stored rather than from an
+  // assumption that the step worked.
+  const attachInstall = async (jobId) => {
+    if (state.busy !== null) return;
+    state.busy = "install";
+    state.message = null;
+    draw();
+    try {
+      state.routing = await localInstall.attach(jobId);
     } catch (error) {
       state.message = { slot: "routing", tone: "error", text: describe(error) };
     }

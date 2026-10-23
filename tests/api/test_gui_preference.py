@@ -444,6 +444,8 @@ def test_the_model_page_offers_the_install_flow() -> None:
         '"Download and check"',
         '"Stop the download"',
         '"Continue"',
+        '"data-install-attach"',
+        '"Install and enable"',
     ):
         assert text in local, text
     client = (ASSET / "client.js").read_text(encoding="utf-8")
@@ -452,6 +454,7 @@ def test_the_model_page_offers_the_install_flow() -> None:
         "/_local/routing/local/install",
         "/cancel`",
         "/resume`",
+        "/attach`",
     ):
         assert path in client, path
     model = (ASSET / "model.js").read_text(encoding="utf-8")
@@ -548,9 +551,19 @@ def test_a_running_install_says_its_phase_and_its_bytes() -> None:
     assert paused["actions"] == ["resume"]
 
 
+# The view as it looks once this model is the local engine (§8.5's last step has happened).
+ATTACHED_VIEW = """
+  const attachedView = {
+    settings: { enabled: true, strictness: 100 },
+    local: { deployment_mode: "external", model: "qwen3:8b", base_url: "http://127.0.0.1:11434" },
+    api_ready: true,
+  };
+"""
+
+
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node to render the card")
 def test_a_finished_install_does_not_claim_to_be_in_use() -> None:
-    """§8.4: "downloaded" is not "in use", and a failure names one bounded reason."""
+    """§8.4, §8.5: "downloaded" is not "in use", and a failure names one bounded reason."""
     module = (ASSET / "local.js").as_uri()
     jobs = {
         "ready": _job(phase="ready_unprofiled", probe_seconds=4.21),
@@ -564,28 +577,41 @@ def test_a_finished_install_does_not_claim_to_be_in_use() -> None:
       {STUB}
       const {{ localCard }} = await import({json.dumps(module)});
       {VIEW}
-      const shown = (job) => {{
-        const card = localCard(view, {{ candidates: {json.dumps(TWO_CANDIDATES)}, job }});
+      {ATTACHED_VIEW}
+      const shown = (job, shownView = view) => {{
+        const card = localCard(shownView, {{ candidates: {json.dumps(TWO_CANDIDATES)}, job }});
         const nodes = walk(card);
         const block = nodes.find((node) => "data-install-job" in node.attrs);
         return {{
           text: text(block),
           buttons: nodes.filter((node) => ["data-install-cancel", "data-install-resume"]
             .some((key) => key in node.attrs)).length,
+          attach: nodes.filter((node) => "data-install-attach" in node.attrs)
+            .map((node) => text(node)),
         }};
       }};
       const jobs = {json.dumps(jobs)};
-      console.log(JSON.stringify(Object.fromEntries(
-        Object.entries(jobs).map(([key, job]) => [key, shown(job)]),
-      )));
+      console.log(JSON.stringify({{
+        ...Object.fromEntries(Object.entries(jobs).map(([key, job]) => [key, shown(job)])),
+        attached: shown(jobs.ready, attachedView),
+      }}));
     """
     answer = _run_node(script)
     # The one lie this card could tell: that a downloaded model answers the owner's questions.
     assert answer["ready"]["text"] == (
         "qwen3:8b · Downloaded and checked It answered the test question in 4.2 s. "
-        "It is not attached to routing yet, so answers still come from your saved preference."
+        "It is not attached to routing yet, so answers still come from your saved preference. "
+        "Install and enable"
     )
+    # Not in use yet, and the one action that would make it so is named for what it does.
     assert answer["ready"]["buttons"] == 0
+    assert answer["ready"]["attach"] == ["Install and enable"]
+    # Once it is the local engine the row says so and offers nothing: the step is not repeatable.
+    assert answer["attached"]["text"] == (
+        "qwen3:8b · Downloaded and checked It answered the test question in 4.2 s. "
+        "This is your local engine."
+    )
+    assert answer["attached"]["attach"] == []
     assert answer["failed"]["text"] == (
         "qwen3:8b · Did not finish What was downloaded does not match the manifest. "
         "The digest does not match."

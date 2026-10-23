@@ -757,6 +757,8 @@ export default {
   "{done} downloaded so far.": "目前已下载 {done}。",
   "It answered the test question in {seconds} s.": "测试问题的回答用时 {seconds} 秒。",
   "It is not attached to routing yet, so answers still come from your saved preference.": "它还没有接入路由，回答仍按你保存的偏好进行。",
+  "This is your local engine.": "这就是你的本地引擎。",
+  "Install and enable": "安装并启用",
   "Stop the download": "停止下载",
   "Continue": "继续"
 };
