@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import lzma
 import os
@@ -176,19 +177,24 @@ def _is_summary(row: dict[str, Any]) -> bool:
 
 
 def _comment_page(api: Api, number: int, *, pages: int = 10) -> list[dict[str, Any]]:
-    """Read an Issue's comments, stopping at the coordinator summary or a hard page bound.
+    """Read an Issue's comments up to a hard page bound.
 
-    The bound is on the scan, not on the Issue: a long-lived tracker keeps working as long as the
-    single bot summary is inside the window, and the scan normally stops on the page it finds it
+    The whole window is scanned so a second coordinator summary anywhere inside it still fails
+    closed; a window that is full but contains the single summary is accepted, so a long-lived
+    tracker keeps reconciling, while a full window with no summary at all is a bound breach
     (#1081 F12).
     """
     rows: list[dict[str, Any]] = []
+    found = False
     for page in range(1, pages + 1):
         value = api.json(f"/issues/{number}/comments?per_page={PER_PAGE}&page={page}")
         batch = _objects(value, "comments")
         rows.extend(batch)
-        if any(_is_summary(row) for row in batch) or len(batch) < PER_PAGE:
+        found = found or any(_is_summary(row) for row in batch)
+        if len(batch) < PER_PAGE:
             return rows
+    if found:
+        return rows
     raise ValueError(f"Issue #{number} comments exceed the {pages * PER_PAGE}-comment scan bound")
 
 
@@ -455,10 +461,13 @@ def collect_evidence(
                 OSError,
                 TypeError,
                 ValueError,
+                http.client.HTTPException,
                 lzma.LZMAError,
                 zipfile.BadZipFile,
                 zlib.error,
             ) as exc:
+                # A truncated signed-URL download raises http.client.IncompleteRead, which is
+                # an HTTPException rather than an OSError (#1081 F11).
                 problems[key] = f"{key[1]}: newest evidence artifact is invalid ({exc})"
                 continue
             selected[key] = evidence

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import lzma
 import urllib.error
@@ -286,29 +287,28 @@ class FakeApi:
 
 
 class LongCommentApi:
-    """An Issue with many full comment pages, and optionally the bot summary on one of them."""
+    """An Issue with many full comment pages, and optionally bot summaries on some of them."""
 
-    def __init__(self, full_pages: int, *, marker_page: int | None = None) -> None:
+    def __init__(self, full_pages: int, *, marker_pages: tuple[int, ...] = ()) -> None:
         self.full_pages = full_pages
-        self.marker_page = marker_page
+        self.marker_pages = marker_pages
         self.calls = 0
 
     def json(self, path: str) -> Any:
         self.calls += 1
         page = int(path.rsplit("page=", 1)[1])
-        if page == self.marker_page:
-            return [
-                {
+        if page <= self.full_pages:
+            rows = [
+                {"id": page * 100 + index, "body": "other", "user": {"login": "someone"}}
+                for index in range(100)
+            ]
+            if page in self.marker_pages:
+                rows[0] = {
                     "id": page * 100,
                     "body": reconcile.MARKER + "\nsummary",
                     "user": {"login": reconcile.BOT_LOGIN},
                 }
-            ]
-        if page <= self.full_pages:
-            return [
-                {"id": page * 100 + index, "body": "other", "user": {"login": "someone"}}
-                for index in range(100)
-            ]
+            return rows
         return []
 
 
@@ -352,15 +352,21 @@ def test_existing_summary_is_updated_and_duplicate_markers_fail_closed() -> None
         reconcile.upsert_comment(FakeApi([old, old]), writer, 7, "x")  # type: ignore[arg-type]
 
 
-def test_a_long_comment_list_is_scanned_until_the_summary_or_the_bound() -> None:
+def test_a_long_comment_list_is_scanned_within_the_bound() -> None:
     assert len(reconcile._comment_page(LongCommentApi(3), 7)) == 300  # type: ignore[arg-type]
-    # The bot summary is found on page 2 even though the Issue has 3000 comments; the scan
-    # stops there instead of failing on the total (#1081 F12).
-    api = LongCommentApi(30, marker_page=2)
-    assert len(reconcile._comment_page(api, 7)) == 101  # type: ignore[arg-type]
-    assert api.calls == 2
+    # The summary is on page 2 of a 3000-comment Issue: the full window is still scanned (so a
+    # second summary is caught) and accepted instead of failing on the total (#1081 F12).
+    api = LongCommentApi(30, marker_pages=(2,))
+    assert len(reconcile._comment_page(api, 7)) == 1000  # type: ignore[arg-type]
+    assert api.calls == 10
     with pytest.raises(ValueError, match="1000-comment scan bound"):
         reconcile._comment_page(LongCommentApi(30), 7)  # type: ignore[arg-type]
+
+
+def test_a_duplicate_summary_beyond_the_first_page_still_fails_closed() -> None:
+    api = LongCommentApi(30, marker_pages=(2, 9))
+    with pytest.raises(ValueError, match="duplicate"):
+        reconcile.upsert_comment(api, FakeWriter(), 7, "body")  # type: ignore[arg-type]
 
 
 def test_latest_targeted_run_without_an_artifact_blocks_old_evidence() -> None:
@@ -459,6 +465,18 @@ def test_an_artifact_that_cannot_be_decompressed_is_a_problem_not_a_crash(
 
     monkeypatch.setattr(reconcile, "_download_artifact", lambda *_: b"zip")
     monkeypatch.setattr(reconcile, "validate_artifact", boom)
+    evidence, problems = reconcile.collect_evidence(RerunApi(), REPO)  # type: ignore[arg-type]
+    assert evidence == {}
+    assert problems[(7, "offline")].startswith("offline: newest evidence artifact is invalid")
+
+
+def test_a_truncated_download_is_a_problem_not_a_crash(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def truncated(*_args: Any, **_kwargs: Any) -> bytes:
+        raise http.client.IncompleteRead(b"partial", 10)
+
+    monkeypatch.setattr(reconcile, "_download_artifact", truncated)
     evidence, problems = reconcile.collect_evidence(RerunApi(), REPO)  # type: ignore[arg-type]
     assert evidence == {}
     assert problems[(7, "offline")].startswith("offline: newest evidence artifact is invalid")
