@@ -430,11 +430,73 @@ def test_only_the_first_failure_of_a_streak_logs_a_traceback(
 
     async def scenario() -> None:
         with caplog.at_level(logging.WARNING, logger="ppma.runtime.service"):
-            assert await built.runtime._drain_space(delivery, "team", failures=0) is True
-            assert await built.runtime._drain_space(delivery, "team", failures=1) is True
+            first = await built.runtime._drain_space(delivery, "team", failures=0)
+            second = await built.runtime._drain_space(delivery, "team", failures=1)
+            assert first is service._DrainPass.FAILED
+            assert second is service._DrainPass.FAILED
         logged = [record for record in caplog.records if record.name == "ppma.runtime.service"]
         assert [record.exc_info is not None for record in logged] == [True, False]
         assert "2 in a row" in logged[1].getMessage()
+
+    _run(scenario())
+
+
+def test_a_pass_that_leaves_owed_work_comes_back_on_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A pass that wrote nothing must not park owed records behind a doorbell (§15).
+
+    `_drain_space` stops after one pass when the due set did not shrink, which happens when the
+    clock stepped backwards between `due()` and the attempt: the attempt finds its record not due
+    yet and commits nothing. Nothing raised, but the records are still owed and a due moment in the
+    past contributes no deadline at all, so reading this as a clean pass parked them until
+    unrelated traffic happened to wake the space — the same parking the failed-pass path avoids.
+    """
+    inbox = _Inbox()
+    built = helpers.build_runtime(tmp_path, missions_inbox=inbox)
+    delivery = built.runtime.mission_delivery
+    assert delivery is not None
+    owed = MissionOutbox(
+        message_id=new_ulid(),
+        task_id=TASK_ID,
+        kind=OutboxKind.SNAPSHOT,
+        body={},
+        body_hash="0" * 64,
+        owner_epoch=0,
+        created_at=AT,
+        updated_at=AT,
+    )
+    caps: list[float | None] = []
+
+    async def always_this_space() -> tuple[str, ...]:
+        return ("team",)
+
+    async def stuck_due(space: str) -> tuple[MissionOutbox, ...]:
+        return (owed,)
+
+    async def commit_nothing(space: str) -> None:
+        """The clock is behind: the attempt finds the record not due and writes nothing."""
+
+    async def record_cap(awaitable: MissionDelivery, *, cap: float | None = None) -> None:
+        caps.append(cap)
+        if len(caps) == 3:
+            raise asyncio.CancelledError
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(built.runtime, "_mission_spaces_now", always_this_space)
+    monkeypatch.setattr(built.runtime, "_wait_for_mission_work", record_cap)
+    monkeypatch.setattr(delivery, "due", stuck_due)
+    monkeypatch.setattr(delivery, "drain", commit_nothing)
+
+    async def scenario() -> None:
+        with (
+            caplog.at_level(logging.WARNING, logger="ppma.runtime.service"),
+            suppress(asyncio.CancelledError),
+        ):
+            await built.runtime._drain_missions()
+        assert caps == [1.0, 2.0, 4.0]
+        logged = [record for record in caplog.records if record.name == "ppma.runtime.service"]
+        assert logged == [], "owed work is not an error, so it does not log like one"
 
     _run(scenario())
 

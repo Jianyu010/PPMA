@@ -12,6 +12,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
+from enum import StrEnum
 from typing import Any
 
 from ppma.common.mission_protocol import MissionInbox
@@ -159,6 +160,25 @@ def _log_drain_failure(what: str, error: BaseException, failures: int, delay: fl
         logger.warning("%s (%s); retrying in %gs", what, error, delay, exc_info=error)
     else:
         logger.warning("%s again (%d in a row: %s); retrying in %gs", what, failures, error, delay)
+
+
+class _DrainPass(StrEnum):
+    """What one space's drain pass left behind (§15)."""
+
+    CLEAN = "clean"
+    """Nothing is due now: the pass wrote everything the space owed."""
+
+    PARKED = "parked"
+    """Records are still due, but the pass wrote nothing for them.
+
+    A clock that stepped backwards between ``due`` and the attempt is the one way this happens:
+    the attempt finds its record not due yet and commits nothing. Nothing is broken, but the
+    records are still owed, and a due moment already in the past contributes no deadline at all,
+    so the drain has to come back on its own rather than wait for a doorbell that may never ring.
+    """
+
+    FAILED = "failed"
+    """The pass raised: the streak was logged and the drain returns on the retry ladder."""
 
 
 def _utcnow() -> datetime:
@@ -697,20 +717,30 @@ class Runtime:
         ``failures`` counts consecutive failed passes. It paces the retry (the ladder in
         :func:`_mission_drain_delay`), and it decides how loud the log is: the first failure of a
         streak carries its traceback, later ones a single line, because a persistent cause would
-        otherwise print the same traceback once a second forever.
+        otherwise print the same traceback once a second forever. ``parked`` counts consecutive
+        passes that left records due without raising (:class:`_DrainPass`): that is owed work too,
+        so it is paced by the same ladder, but it is not an error and does not log like one.
         """
         delivery = self.mission_delivery
         if delivery is None:
             return
         failures = 0
+        parked = 0
         while True:
             failed = False
+            left_owed = False
             try:
                 for space in await self._mission_spaces_now():
-                    failed = await self._drain_space(delivery, space, failures=failures) or failed
+                    outcome = await self._drain_space(delivery, space, failures=failures)
+                    failed = failed or outcome is _DrainPass.FAILED
+                    left_owed = left_owed or outcome is _DrainPass.PARKED
                 failures = failures + 1 if failed else 0
+                parked = parked + 1 if left_owed else 0
+                # Both a failed pass and a parked one leave work this pass could not do, so both
+                # are paced by the ladder; the longer streak sets the wait.
+                streak = max(failures, parked)
                 await self._wait_for_mission_work(
-                    delivery, cap=None if failures == 0 else _mission_drain_delay(failures)
+                    delivery, cap=None if streak == 0 else _mission_drain_delay(streak)
                 )
             except asyncio.CancelledError:
                 raise
@@ -775,7 +805,7 @@ class Runtime:
 
     async def _drain_space(
         self, delivery: MissionDelivery, space: str, *, failures: int = 0
-    ) -> bool:
+    ) -> _DrainPass:
         """Drain one space until nothing more is due now, so a backlog past ``batch`` continues.
 
         ``MissionDelivery.drain`` stops at its ``batch`` (32), while a restart can owe one control
@@ -791,18 +821,20 @@ class Runtime:
         spinning; the records stay owed and the next wake retries them. A failed pass ends this
         space's turn too, and the other spaces still get theirs.
 
-        Returns whether the pass failed, which tells the drain to come back on its own: a failed
-        pass leaves due records that no ``next_due_at`` deadline covers. ``failures`` is the streak
-        the drain has already recorded, so this pass knows how loudly to report its own failure.
+        Returns what the pass left behind, which tells the drain whether to come back on its own.
+        Both a failed pass and a pass that committed nothing while records were still due leave
+        work that no ``next_due_at`` deadline covers; only a clean pass may wait for a doorbell.
+        ``failures`` is the streak the drain has already recorded, so this pass knows how loudly to
+        report its own failure.
         """
         try:
             while True:
                 before = {record.message_id for record in await delivery.due(space)}
                 if not before:
-                    return False
+                    return _DrainPass.CLEAN
                 await delivery.drain(space)
                 if {record.message_id for record in await delivery.due(space)} == before:
-                    return False
+                    return _DrainPass.PARKED
         except asyncio.CancelledError:
             raise
         except Exception as error:
@@ -813,7 +845,7 @@ class Runtime:
                 streak,
                 _mission_drain_delay(streak),
             )
-            return True
+            return _DrainPass.FAILED
 
     async def _handle(
         self,
