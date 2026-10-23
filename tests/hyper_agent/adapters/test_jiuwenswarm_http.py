@@ -23,6 +23,7 @@ import pytest
 from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_a2a import JiuwenSwarmA2AHarness
 from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_http import (
     AGENT_CARD_PATH,
+    MAX_REQUEST_BYTES,
     MAX_RESPONSE_BYTES,
     PROTOCOL_VERSION,
     A2AEgressError,
@@ -257,6 +258,15 @@ def test_an_oversized_response_is_refused() -> None:
         transport = _transport(server)
         with pytest.raises(A2AEgressError):
             asyncio.run(transport({"jsonrpc": "2.0", "id": "r1"}))
+
+
+def test_an_oversized_request_is_refused_before_it_is_sent() -> None:
+    oversized = {"jsonrpc": "2.0", "id": "r1", "params": {"text": "x" * MAX_REQUEST_BYTES}}
+    with _gateway() as server:
+        transport = _transport(server)
+        with pytest.raises(A2AEgressError):
+            asyncio.run(transport(oversized))
+        assert server.requests == []
 
 
 def _card(**updates: Any) -> dict[str, Any]:

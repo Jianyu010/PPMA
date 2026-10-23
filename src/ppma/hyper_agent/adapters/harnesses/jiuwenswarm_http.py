@@ -16,7 +16,7 @@ leave PPMA:
   reserved answers are refused, so the gateway cannot be rebound onto the metadata service or an
   unapproved internal host.
 - **No redirects, bounded bytes.** One POST per dispatch; a 3xx is a refusal, never a second
-  request to a ``Location`` host, and the response is read to a fixed cap.
+  request to a ``Location`` host, and both the request and the response are held to a fixed cap.
 - **Bearer auth.** An owner token is sent only as ``Authorization``; it never appears in an
   error, a log line or a URL.
 - **Deployment attestation.** The transport refuses to exist unless the owner attests that the
@@ -51,6 +51,7 @@ PINNED_VERSION = "v0.2.7"
 PROTOCOL_VERSION = "1.0.0"
 """The A2A protocol version the pinned gateway advertises by default."""
 AGENT_CARD_PATH = "/.well-known/agent-card.json"
+MAX_REQUEST_BYTES = 16_384
 MAX_RESPONSE_BYTES = 32_768
 MAX_ENDPOINT_CHARS = 2_048
 MAX_ADDRESSES = 8
@@ -402,6 +403,9 @@ class A2AHttpTransport:
             body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
         except (TypeError, ValueError, OverflowError, RecursionError):
             raise _refuse("A2A request cannot be encoded") from None
+        if len(body) > MAX_REQUEST_BYTES:
+            # A direct caller of this transport is still held to the dispatch byte budget.
+            raise _refuse("A2A request exceeds allowed byte size")
         return await asyncio.to_thread(
             self._post, self._endpoint, _headers(self._token), body, self._timeout
         )
