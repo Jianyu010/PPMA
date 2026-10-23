@@ -565,6 +565,40 @@ def test_get_routing_is_readable_and_not_cached(client: TestClient) -> None:
     assert body["api_ready"] is False
 
 
+def test_routing_diagnostics_starts_empty_and_is_not_cached(client: TestClient) -> None:
+    """A fresh process has nothing to explain yet, and the numbers are never stale-cached."""
+    response = client.get("/_local/routing/diagnostics")
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    body = response.json()
+    assert body["asks"] == 0
+    assert body["answered_api"] == 0
+    assert body["answered_local"] == 0
+    assert body["switched"] == 0
+    assert body["failed"] == 0
+    assert body["reasons"] == {}
+    assert body["last_at"] is None
+
+
+def test_routing_diagnostics_needs_the_setup_token(client: TestClient) -> None:
+    del client.headers["X-PPMA-Setup-Token"]
+    assert client.get("/_local/routing/diagnostics").status_code == 401
+
+
+def test_the_manager_reports_the_counts_the_router_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The counters the router writes are the ones the owner reads: one object, one story."""
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    manager.switch_stats.record(first="local", answered="api", reason="timeout")
+    counts = manager.routing_counts()
+    assert counts.asks == 1
+    assert counts.first_local == 1
+    assert counts.answered_api == 1
+    assert counts.switched == 1
+    assert counts.reasons == {"timeout": 1}
+
+
 def test_put_routing_saves_the_dial(client: TestClient) -> None:
     response = client.put("/_local/routing", json={"strictness": 0})
     assert response.status_code == 200

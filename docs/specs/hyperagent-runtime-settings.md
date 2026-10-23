@@ -96,6 +96,7 @@ nothing, so it never marks an engine as failing.
 | POST | `/_local/engines/{slot}/probe` | Test an *unsaved* `EngineUpdate` without saving or swapping |
 | GET | `/_local/routing` | The preference dial, the local engine and API readiness (#773) |
 | PUT | `/_local/routing` | Save the dial, the interactive bound and the shadow switch (#773) |
+| GET | `/_local/routing/diagnostics` | How many asks switched, to what, and why; counts only (#773) |
 | PUT | `/_local/routing/local` | Connect a local service the owner already runs (#773) |
 | DELETE | `/_local/routing/local` | Forget the local engine and switch routing off (#773) |
 | POST | `/_local/routing/local/probe` | Non-generating check that the local engine lists its model |
@@ -202,6 +203,18 @@ only the requests that happened to be sampled — the difference between "the lo
 and right" and an estimate over the traffic. A skip records which kind it was: the owner's
 switch, no attached engine, or the draw. The draw is the only part that exists today: nothing
 runs a shadow yet, so no switch or rate claims a learning effect.
+
+**What switched is countable, and the counts carry no content.** `GET
+/_local/routing/diagnostics` reports, per process, how many asks the router saw, which engine was
+tried first, which one answered, how many switched and how many failed, with the transport reasons
+in their own bucket (`timeout`, `unreachable`, `not-cleared`, `out-of-time`, `error`) and the time of
+the last one. It holds integers and a timestamp and nothing else — no request ids, labels, prompts
+or answers — because a diagnostic is what tells a future report whether a switch happened at all and
+what the verdict and source were (handoff §16), not a place to store what the owner said. The counts
+are process-local and describe, they never decide: routing reads the dial and readiness, never these
+numbers, so a restart starting at zero cannot change how a reply is answered. A reason is recorded
+against the answering leg and a request that both engines refused is counted as failed with the last
+reason, so the buckets add up to the asks seen rather than double-counting a switch.
 
 **The settings page carries the dial.** *Configure your model* shows one «Model preference» card
 under the Main agent: a single thumb with «Local first» at 0 and «API first» at 100, the fixed

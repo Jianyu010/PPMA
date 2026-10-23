@@ -727,6 +727,7 @@ def build(
             lambda: manager.local_agent,
             state=manager.routing,
             clock=_utcnow,
+            stats=manager.switch_stats,
         )
     built_agent = TallyAgent(inner, mode=inference, cassette=store, cap=cap)
     missions: Harness | None = None

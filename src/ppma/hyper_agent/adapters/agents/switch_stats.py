@@ -1,0 +1,96 @@
+"""Counting how asks were answered and why an engine was abandoned (#773 §16).
+
+The router switches engines, and a switch that leaves no trace is indistinguishable from a
+routing bug: the owner cannot tell "the API was down, the local model answered" from "everything
+is fine". These counters are that trace, and they are deliberately poor in information — which
+engine was tried first, which one answered, how often the second one had to, and why the first
+failed. No request id, task text, label, prompt or answer is stored, so the numbers are safe to
+show and cannot reconstruct what was asked.
+
+They are process-local and never persisted: a restart starts from zero, and nothing here feeds a
+routing decision — this is a mirror of what happened, not a policy input. The lock is a short
+critical section around integer increments; no I/O happens while it is held.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections import Counter
+from collections.abc import Callable
+from datetime import UTC, datetime
+
+from ppma.hyper_agent.ports.errors import BudgetExhaustedError, NotClearedError
+from ppma.hyper_agent.ports.settings import RouteTarget, RoutingCounts, SwitchReason
+
+
+def reason_for(error: BaseException) -> SwitchReason:
+    """The switch reason a failed attempt names, from the error that ended it.
+
+    Ordered from the most specific: a budget or timeout error is about time, a clearance refusal
+    is about permission, a socket error is about reachability, and everything else switchable is
+    a plain failure. An error the router would not switch on is not passed here.
+    """
+    if isinstance(error, TimeoutError):
+        return "timeout"
+    if isinstance(error, OSError):
+        return "unreachable"
+    if isinstance(error, NotClearedError):
+        return "not-cleared"
+    if isinstance(error, BudgetExhaustedError):
+        return "out-of-time"
+    return "error"
+
+
+class SwitchStats:
+    """One process's counts of routed asks: who answered, and why the other did not."""
+
+    def __init__(self, *, clock: Callable[[], datetime] = lambda: datetime.now(UTC)) -> None:
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._asks = 0
+        self._first: Counter[str] = Counter()
+        self._answered: Counter[str] = Counter()
+        self._switched = 0
+        self._failed = 0
+        self._reasons: Counter[str] = Counter()
+        self._last_at: datetime | None = None
+
+    def record(
+        self,
+        *,
+        first: RouteTarget,
+        answered: RouteTarget | None,
+        reason: SwitchReason | None = None,
+    ) -> None:
+        """Count one ask: ``first`` was tried first, ``answered`` answered (``None``: nobody).
+
+        ``reason`` is the failure that made the first target unusable — set whenever the ask
+        moved to the other target or ended without an answer, and never for a first-target answer.
+        """
+        with self._lock:
+            self._asks += 1
+            self._first[first] += 1
+            if answered is None:
+                self._failed += 1
+            else:
+                self._answered[answered] += 1
+                if answered != first:
+                    self._switched += 1
+            if reason is not None:
+                self._reasons[reason] += 1
+            self._last_at = self._clock()
+
+    def snapshot(self) -> RoutingCounts:
+        """A consistent copy of the counts, named the way the API and the GUI read them."""
+        with self._lock:
+            return RoutingCounts(
+                asks=self._asks,
+                first_api=self._first["api"],
+                first_local=self._first["local"],
+                answered_api=self._answered["api"],
+                answered_local=self._answered["local"],
+                switched=self._switched,
+                failed=self._failed,
+                reasons=dict(self._reasons),
+                last_at=self._last_at,
+            )

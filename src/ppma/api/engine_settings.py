@@ -24,6 +24,7 @@ from ppma.hyper_agent.ports.settings import (
     LocalAttach,
     LocalEngineView,
     LocalSelectionUpdate,
+    RoutingCounts,
     RoutingUpdate,
     RoutingView,
     Slot,
@@ -109,6 +110,12 @@ def router_for(manager: EngineSettings, *, setup_token: str) -> APIRouter:
         """The preference dial, the local engine and whether an API target is usable (#773 §9)."""
         response.headers["Cache-Control"] = "no-store"
         return manager.routing()
+
+    @router.get("/_local/routing/diagnostics", response_model=RoutingCounts)
+    def routing_diagnostics(response: Response) -> RoutingCounts:
+        """How routing answered since this process started: counts only, never content (#773)."""
+        response.headers["Cache-Control"] = "no-store"
+        return manager.routing_counts()
 
     @router.put("/_local/routing", response_model=RoutingView)
     def update_routing(payload: RoutingUpdate, response: Response) -> RoutingView:

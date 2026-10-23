@@ -68,6 +68,7 @@ from ppma.hyper_agent.adapters.agents.jiuwenswarm import MAX_ASK_BYTES, JiuwenSw
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient, post_json_direct
 from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
 from ppma.hyper_agent.adapters.agents.runtime import RuntimeAgent
+from ppma.hyper_agent.adapters.agents.switch_stats import SwitchStats
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_a2a import JiuwenSwarmA2AHarness
 from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_http import (
@@ -96,6 +97,7 @@ from ppma.hyper_agent.ports.settings import (
     LocalEngineView,
     LocalSelectionUpdate,
     RememberedEngine,
+    RoutingCounts,
     RoutingSettings,
     RoutingUpdate,
     RoutingView,
@@ -829,6 +831,8 @@ class EngineManager:
         self._mission_sandbox_problem: str | None = None
         self.agent = RuntimeAgent()
         self.agent.bind_status(self._record)
+        # How routing actually answered, for the owner's diagnostics (#773 §16): counts only.
+        self.switch_stats = SwitchStats(clock=clock)
         self._config: dict[str, dict[str, Any]] = {slot: {"kind": None} for slot in SLOTS}
         # Per slot, per backend kind: its last saved settings, the current one included (#904).
         self._remembered: dict[str, dict[str, dict[str, Any]]] = {slot: {} for slot in SLOTS}
@@ -1249,6 +1253,14 @@ class EngineManager:
             cleared=sorted(self._local_trust.cleared),
             catalog_selection=self._local_selection,
         )
+
+    def routing_counts(self) -> RoutingCounts:
+        """What routing has done since this process started (#773 §16).
+
+        Read-only and live: these counters describe, they never decide, and a restart starts
+        from zero. They carry no label, prompt, answer or request id, so they are safe to show.
+        """
+        return self.switch_stats.snapshot()
 
     def routing(self) -> RoutingView:
         """The saved preference, the local engine and whether an API target is usable (§9)."""

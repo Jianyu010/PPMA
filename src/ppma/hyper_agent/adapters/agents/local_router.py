@@ -21,15 +21,15 @@ import logging
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from typing import Literal
 
+from ppma.hyper_agent.adapters.agents.switch_stats import SwitchStats, reason_for
 from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest
 from ppma.hyper_agent.ports.errors import (
     BudgetExhaustedError,
     NotClearedError,
     TransientInferenceError,
 )
-from ppma.hyper_agent.ports.settings import RoutingView
+from ppma.hyper_agent.ports.settings import RouteTarget, RoutingView, SwitchReason
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +42,7 @@ FINALIZE_RESERVE_SECONDS = 2.0
 MIN_SLICE_SECONDS = 2.0
 """Below this an attempt cannot answer, so it is not started at all."""
 
-Target = Literal["local", "api"]
+Target = RouteTarget
 
 _SWITCHABLE: tuple[type[BaseException], ...] = (
     TransientInferenceError,
@@ -111,6 +111,7 @@ class LocalRouterAgent:
         *,
         state: Callable[[], RoutingView],
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        stats: SwitchStats | None = None,
     ) -> None:
         # Named ``_inner`` like every other decorator here, so the chain walks through to the
         # runtime agent it wraps (the API leg) without knowing about this adapter.
@@ -118,6 +119,8 @@ class LocalRouterAgent:
         self._local = local
         self._state = state
         self._clock = clock
+        # Counts of what routing actually did (#773 §16); None keeps a bare router testable.
+        self._stats = stats
 
     @property
     def name(self) -> str:
@@ -135,17 +138,27 @@ class LocalRouterAgent:
             return (("local", local), ("api", self._inner))
         return (("api", self._inner), ("local", local))
 
+    def _record(
+        self, first: Target, answered: Target | None, reason: SwitchReason | None = None
+    ) -> None:
+        """Count one routed ask, if a counter was wired (#773 §16)."""
+        if self._stats is not None:
+            self._stats.record(first=first, answered=answered, reason=reason)
+
     async def ask(self, request: AskRequest) -> AskAnswer:
         view = self._state()
         if not view.settings.enabled or self._local() is None:
             # Off, or nothing local to try: the API leg answers exactly as it did before (#773).
             return await self._inner.ask(request)
+        order = self._order(view)
+        first = order[0][0]
         started = self._clock()
         bound = started + timedelta(seconds=view.settings.interactive_deadline_seconds)
         if request.deadline is not None and request.deadline < bound:
             bound = request.deadline
         last: BaseException | None = None
-        for index, (target, agent) in enumerate(self._order(view)):
+        reasons: list[SwitchReason] = []
+        for index, (target, agent) in enumerate(order):
             if index > view.settings.max_target_switches:
                 break
             seconds = attempt_seconds((bound - self._clock()).total_seconds(), index)
@@ -160,11 +173,16 @@ class LocalRouterAgent:
                     request.task,
                     type(exc).__name__,
                 )
+                reasons.append(reason_for(exc))
                 last = exc
                 continue
             if index:
                 logger.info("routing: %s answered %s after one switch", target, request.task)
+            # A switch is counted with the failure that caused it, so the reason belongs to the
+            # target that did not answer rather than to the one that did.
+            self._record(first, target, reasons[0] if reasons else None)
             return answer
+        self._record(first, None, reasons[-1] if reasons else "out-of-time")
         if last is not None:
             raise last
         raise BudgetExhaustedError("the interactive reply deadline left no time to try an engine")

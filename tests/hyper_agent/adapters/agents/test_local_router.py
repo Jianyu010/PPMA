@@ -17,6 +17,7 @@ from ppma.hyper_agent.adapters.agents.local_router import (
     LocalRouterAgent,
     attempt_seconds,
 )
+from ppma.hyper_agent.adapters.agents.switch_stats import SwitchStats
 from ppma.hyper_agent.ports.ask import AskAnswer, AskBudget, AskRequest, TextShape
 from ppma.hyper_agent.ports.errors import (
     BudgetExhaustedError,
@@ -119,12 +120,14 @@ def _router(
     view: RoutingView,
     *,
     clock: Clock | None = None,
+    stats: SwitchStats | None = None,
 ) -> LocalRouterAgent:
     return LocalRouterAgent(
         api,
         (lambda: local) if local is not None else (lambda: None),
         state=lambda: view,
         clock=clock or Clock(),
+        stats=stats,
     )
 
 
@@ -361,3 +364,63 @@ def test_a_turn_with_no_time_left_never_starts_a_leg() -> None:
         _run(router, _ask(deadline=NOW + timedelta(seconds=FINALIZE_RESERVE_SECONDS)))
     assert not api.seen
     assert not local.seen
+
+
+# --- what the owner can see afterwards (#773 §16) -----------------------------------------
+
+
+def test_an_answer_from_the_first_target_is_counted_without_a_switch() -> None:
+    stats = SwitchStats()
+    _run(_router(Leg("api"), Leg("local"), _view(strictness=100), stats=stats))
+    counts = stats.snapshot()
+    assert (counts.asks, counts.first_api, counts.answered_api) == (1, 1, 1)
+    assert counts.switched == 0
+    assert counts.reasons == {}
+
+
+def test_a_failed_first_target_is_counted_with_its_reason() -> None:
+    """A switch that leaves no trace is indistinguishable from a bug, so the reason is counted."""
+    stats = SwitchStats()
+    local = Leg("local", error=TimeoutError("local is slow"))
+    _run(_router(Leg("api"), local, _view(strictness=0), stats=stats))
+    counts = stats.snapshot()
+    assert counts.first_local == 1
+    assert counts.answered_api == 1
+    assert counts.switched == 1
+    assert counts.reasons == {"timeout": 1}
+
+
+def test_both_targets_failing_is_counted_as_one_failed_ask() -> None:
+    stats = SwitchStats()
+    api = Leg("api", error=TransientInferenceError("api is down"))
+    local = Leg("local", error=TransientInferenceError("local is down"))
+    with pytest.raises(TransientInferenceError):
+        _run(_router(api, local, _view(strictness=0), stats=stats))
+    counts = stats.snapshot()
+    assert counts.asks == 1
+    assert counts.failed == 1
+    assert counts.answered_api == 0
+    assert counts.answered_local == 0
+
+
+def test_no_time_left_is_counted_as_out_of_time() -> None:
+    """Nothing was called, so the reason has to say that rather than blaming an engine."""
+    stats = SwitchStats()
+    clock = Clock(advance=120.0)
+    with pytest.raises(BudgetExhaustedError):
+        _run(_router(Leg("api"), Leg("local"), _view(strictness=0), clock=clock, stats=stats))
+    counts = stats.snapshot()
+    assert counts.failed == 1
+    assert counts.reasons == {"out-of-time": 1}
+
+
+def test_an_ask_with_routing_off_is_not_counted_at_all() -> None:
+    """These counters explain switching; an untouched path has nothing to explain."""
+    stats = SwitchStats()
+    _run(_router(Leg("api"), Leg("local"), _view(enabled=False), stats=stats))
+    assert stats.snapshot().asks == 0
+
+
+def test_the_counters_are_optional_so_a_bare_router_still_runs() -> None:
+    answer = _run(_router(Leg("api"), Leg("local"), _view(strictness=100)))
+    assert answer.provenance.adapter == "api"

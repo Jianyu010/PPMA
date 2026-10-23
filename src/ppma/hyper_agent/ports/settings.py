@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Annotated, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -242,6 +243,45 @@ class LocalEngineView(BaseModel):
     catalog_selection: CatalogSelection | None = None
 
 
+RouteTarget = Literal["local", "api"]
+"""Which engine an attempt used, or would be tried first."""
+
+SwitchReason = Literal["timeout", "unreachable", "not-cleared", "out-of-time", "error"]
+"""Why the engine that was tried first did not answer (#773 §16).
+
+Kept to the causes the router can actually tell apart: a timeout, a transport error, a clearance
+refusal, a spent bound, and anything else that failed in a way the other engine could survive.
+"Naming which one happened" is what makes a switch explainable; the labels, prompts and answers
+that caused it are never part of this.
+"""
+
+
+class RoutingCounts(BaseModel):
+    """How routing actually answered, counted since this process started (#773 §16).
+
+    Counts only: which engine was tried first, which one answered, how often that meant a switch,
+    and why the first one failed. No request id, task text, label, prompt or answer is kept, so
+    these numbers can be shown to the owner and cannot leak what was asked. They are read live,
+    never persisted: a restart starts from zero, and nothing here is used to decide routing.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    asks: int = 0
+    """Asks this router handled with routing engaged — off or unattached asks are not counted."""
+    first_api: int = 0
+    first_local: int = 0
+    answered_api: int = 0
+    answered_local: int = 0
+    switched: int = 0
+    """Answered by the second target after the first one failed."""
+    failed: int = 0
+    """No target answered: every switchable attempt failed, or the bound left no slice."""
+    reasons: dict[str, int] = Field(default_factory=dict)
+    """Switch reasons by name; a reason is counted once per switch attempt."""
+    last_at: datetime | None = None
+
+
 class RoutingView(BaseModel):
     """What the settings UI reads: the preference, the local engine and API readiness (#773)."""
 
@@ -321,3 +361,5 @@ class EngineSettings(Protocol):
     def local_candidates(self) -> CandidateList: ...
 
     def select_local_candidate(self, change: LocalSelectionUpdate) -> RoutingView: ...
+
+    def routing_counts(self) -> RoutingCounts: ...
