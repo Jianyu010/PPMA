@@ -8,7 +8,7 @@ projections to the shared Missions message protocol when that boundary is wired.
 import asyncio
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Protocol
 
@@ -45,6 +45,23 @@ class ExecutionBinding:
 
 
 @dataclass(frozen=True, slots=True)
+class AttemptReference:
+    """Committed identity of an execution that may still need stop reconciliation."""
+
+    owner_epoch: int
+    dispatch_id: str
+    attempt_id: str
+
+    def __post_init__(self) -> None:
+        if self.owner_epoch < 0 or not self.dispatch_id or not self.attempt_id:
+            raise ValueError("attempt reference identity and owner epoch must be valid")
+
+
+MAX_RETAINED_ATTEMPTS = 128
+MAX_INPUT_DELIVERIES_PER_KEY = 32
+
+
+@dataclass(frozen=True, slots=True)
 class TaskSnapshot:
     """Missions' minimal cache of an authorized Core-owned task snapshot."""
 
@@ -58,11 +75,22 @@ class TaskSnapshot:
     last_applied_control_id: str | None = None
     can_inject: bool = False
     attempt_owner_epoch: int | None = None
+    retained_attempts: tuple[AttemptReference, ...] = ()
 
     @property
     def execution_epoch(self) -> int:
         """Owner epoch of the retained attempt, which may predate revocation."""
         return self.owner_epoch if self.attempt_owner_epoch is None else self.attempt_owner_epoch
+
+    @property
+    def attempt_references(self) -> tuple[AttemptReference, ...]:
+        """Return all distinct retained attempts, including the legacy current-attempt fields."""
+        references = list(self.retained_attempts)
+        if self.dispatch_id is not None and self.attempt_id is not None:
+            references.append(
+                AttemptReference(self.execution_epoch, self.dispatch_id, self.attempt_id)
+            )
+        return tuple(dict.fromkeys(references))
 
     def __post_init__(self) -> None:
         """Reject incomplete identities and impossible execution bindings."""
@@ -76,6 +104,14 @@ class TaskSnapshot:
             raise ValueError(
                 "attempt owner epoch requires a binding and cannot exceed current epoch"
             )
+        if len(self.retained_attempts) > MAX_RETAINED_ATTEMPTS:
+            raise ValueError(f"snapshot may retain at most {MAX_RETAINED_ATTEMPTS} attempts")
+        if len(set(self.retained_attempts)) != len(self.retained_attempts):
+            raise ValueError("snapshot retained attempts must be unique")
+        if any(reference.owner_epoch > self.owner_epoch for reference in self.retained_attempts):
+            raise ValueError("retained attempt owner epoch cannot exceed current epoch")
+        if len(self.attempt_references) > MAX_RETAINED_ATTEMPTS:
+            raise ValueError(f"snapshot may retain at most {MAX_RETAINED_ATTEMPTS} attempts")
 
 
 class ControlOperation(StrEnum):
@@ -191,7 +227,7 @@ class InputDeliveryResult:
 @dataclass(frozen=True, slots=True)
 class _AcceptedInput:
     message: TaskInput
-    deliveries: dict[tuple[str | None, str | None], InputDeliveryResult]
+    deliveries: OrderedDict[tuple[int, str | None, str | None], InputDeliveryResult]
 
 
 @dataclass(frozen=True, slots=True)
@@ -288,9 +324,10 @@ class TaskManager:
             current is not None
             and snapshot.owner_epoch == current.owner_epoch
             and snapshot.task_revision == current.task_revision
-            and snapshot != current
         ):
-            return False
+            if _snapshot_metadata(snapshot) != _snapshot_metadata(current):
+                return False
+            snapshot = _with_merged_attempts(current, snapshot)
         if key in self._reconciling:
             previous = self._deferred_snapshots.get(key, self._snapshots.get(key))
             self._observe_snapshot_attempt(snapshot, previous)
@@ -316,39 +353,44 @@ class TaskManager:
     ) -> None:
         """Retain attempt evidence even when the full snapshot is queued during revocation."""
         key = (snapshot.space, snapshot.task_id)
-        attempt = None
-        if snapshot.dispatch_id is not None and snapshot.attempt_id is not None:
-            attempt = (
-                snapshot.execution_epoch,
-                snapshot.dispatch_id,
-                snapshot.attempt_id,
-            )
+        attempts = {
+            (reference.owner_epoch, reference.dispatch_id, reference.attempt_id)
+            for reference in snapshot.attempt_references
+        }
         if snapshot.lifecycle in (
             TaskLifecycle.PAUSED,
             TaskLifecycle.COMPLETED,
             TaskLifecycle.FAILED,
         ):
             ended = set(self._active_attempts.get(key, {}))
-            if attempt is not None:
-                ended.add(attempt)
+            ended.update(attempts)
             for ended_attempt in ended:
                 identity = (snapshot.space, snapshot.task_id, *ended_attempt)
                 self._active_attempts.get(key, {}).pop(ended_attempt, None)
                 self._stopping_attempts.discard(identity)
                 self._confirmed_stopped.add(identity)
+        active_attempts = {
+            (reference.owner_epoch, reference.dispatch_id, reference.attempt_id)
+            for reference in snapshot.retained_attempts
+        }
         if (
             snapshot.lifecycle
-            in (TaskLifecycle.RUNNING, TaskLifecycle.WAITING, TaskLifecycle.PAUSING)
+            in (
+                TaskLifecycle.RUNNING,
+                TaskLifecycle.WAITING,
+                TaskLifecycle.PAUSING,
+                TaskLifecycle.REVOKED,
+            )
             and snapshot.dispatch_id is not None
             and snapshot.attempt_id is not None
-            and attempt is not None
-            and (
-                snapshot.space,
-                snapshot.task_id,
-                *attempt,
-            )
-            not in self._confirmed_stopped
         ):
+            active_attempts.add(
+                (snapshot.execution_epoch, snapshot.dispatch_id, snapshot.attempt_id)
+            )
+        for attempt in active_attempts:
+            identity = (snapshot.space, snapshot.task_id, *attempt)
+            if identity in self._confirmed_stopped:
+                continue
             self._active_attempts.setdefault(key, {})[attempt] = None
             if (
                 previous is not None
@@ -357,9 +399,9 @@ class TaskManager:
                 in (TaskLifecycle.PAUSED, TaskLifecycle.PAUSING, TaskLifecycle.READY)
                 and previous.dispatch_id == snapshot.dispatch_id
                 and previous.attempt_id == snapshot.attempt_id
-                and (snapshot.space, snapshot.task_id, *attempt) not in self._stop_in_flight
+                and identity not in self._stop_in_flight
             ):
-                self._stopping_attempts.discard((snapshot.space, snapshot.task_id, *attempt))
+                self._stopping_attempts.discard(identity)
 
     async def handle(self, control: TaskControl) -> TaskControlResult:
         """Handle one committed control and report its result without changing Core state."""
@@ -431,13 +473,13 @@ class TaskManager:
                     else ControlResultKind.UNKNOWN
                 )
                 return await self._finish(key, control, self._reject(control, kind, reason))
-            if not is_revoke and snapshot.last_applied_control_id == control.control_id:
-                if control.operation in (ControlOperation.START, ControlOperation.RESUME):
-                    dispatch_id = control.binding.dispatch_id if control.binding else None
-                    attempt_id = control.binding.attempt_id if control.binding else None
-                else:
-                    dispatch_id = control.target_dispatch_id
-                    attempt_id = control.target_attempt_id
+            if (
+                not is_revoke
+                and control.operation in (ControlOperation.START, ControlOperation.RESUME)
+                and snapshot.last_applied_control_id == control.control_id
+            ):
+                dispatch_id = control.binding.dispatch_id if control.binding else None
+                attempt_id = control.binding.attempt_id if control.binding else None
                 result = TaskControlResult(
                     control.control_id,
                     ControlResultKind.APPLIED,
@@ -476,7 +518,7 @@ class TaskManager:
                         InputDisposition.REJECTED,
                         reason="delivery key conflicts with an earlier input",
                     )
-                target = (message.dispatch_id, message.attempt_id)
+                target = (message.owner_epoch, message.dispatch_id, message.attempt_id)
                 prior_delivery = previous.deliveries.get(target)
                 if (
                     prior_delivery is not None
@@ -569,9 +611,20 @@ class TaskManager:
         inputs = self._inputs.setdefault(key, OrderedDict())
         accepted = inputs.get(message.delivery_key)
         if accepted is None:
-            accepted = _AcceptedInput(message, {})
+            accepted = _AcceptedInput(message, OrderedDict())
             inputs[message.delivery_key] = accepted
-        accepted.deliveries[(message.dispatch_id, message.attempt_id)] = result
+        target = (message.owner_epoch, message.dispatch_id, message.attempt_id)
+        if (
+            target not in accepted.deliveries
+            and len(accepted.deliveries) >= MAX_INPUT_DELIVERIES_PER_KEY
+        ):
+            return InputDeliveryResult(
+                message.delivery_key,
+                InputDisposition.DEFERRED,
+                reason="delivery receipt capacity reached",
+            )
+        accepted.deliveries[target] = result
+        accepted.deliveries.move_to_end(target)
         inputs.move_to_end(message.delivery_key)
         while len(inputs) > 1000:
             inputs.popitem(last=False)
@@ -717,6 +770,10 @@ class TaskManager:
                             current.attempt_id,
                         )
                     )
+                targets.update(
+                    (reference.owner_epoch, reference.dispatch_id, reference.attempt_id)
+                    for reference in current.attempt_references
+                )
                 fenced = sorted(
                     target
                     for target in targets
@@ -873,13 +930,34 @@ def _retryable_control_result(control: TaskControl, result: TaskControlResult) -
     }
 
 
-def _input_body(message: TaskInput) -> tuple[str, int, str, int, str, str]:
+def _input_body(message: TaskInput) -> tuple[str, str, int, str, str]:
     """Fields that must remain identical when Core reassigns an input to a new attempt."""
     return (
         message.task_id,
-        message.owner_epoch,
         message.event_id,
         message.ledger_sequence,
         message.input_kind,
         message.content_ref,
     )
+
+
+def _snapshot_metadata(snapshot: TaskSnapshot) -> tuple[object, ...]:
+    """Fields that must remain stable while same-revision attempt evidence is added."""
+    return (
+        snapshot.space,
+        snapshot.task_id,
+        snapshot.task_revision,
+        snapshot.owner_epoch,
+        snapshot.lifecycle,
+        snapshot.dispatch_id,
+        snapshot.attempt_id,
+        snapshot.last_applied_control_id,
+        snapshot.can_inject,
+        snapshot.attempt_owner_epoch,
+    )
+
+
+def _with_merged_attempts(current: TaskSnapshot, incoming: TaskSnapshot) -> TaskSnapshot:
+    """Merge monotonic recovery evidence from snapshots at the same committed revision."""
+    attempts = tuple(dict.fromkeys((*current.retained_attempts, *incoming.retained_attempts)))
+    return replace(incoming, retained_attempts=attempts)

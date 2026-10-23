@@ -37,6 +37,9 @@ class MissionProxy:
     def __init__(self, manager: TaskManager) -> None:
         self._manager = manager
         self._controls: dict[tuple[str, str, str], asyncio.Task[TaskControlResult]] = {}
+        self._control_bodies: dict[
+            tuple[str, str, str], tuple[asyncio.Task[TaskControlResult], TaskControl]
+        ] = {}
 
     def apply_snapshot(self, snapshot: TaskSnapshot) -> bool:
         """Refresh the manager's committed-state cache without triggering execution."""
@@ -51,9 +54,17 @@ class MissionProxy:
         key = (control.space, control.task_id, control.control_id)
         pending = self._controls.get(key)
         if pending is not None and not pending.done():
+            accepted = self._control_bodies.get(key)
+            if accepted is not None and accepted[1] != control:
+                return InboxReceipt(
+                    control.control_id,
+                    "rejected",
+                    reason="control ID conflicts with an in-flight request",
+                )
             return InboxReceipt(control.control_id, "received", duplicate=True)
         task = asyncio.create_task(self._manager.handle(control))
         self._controls[key] = task
+        self._control_bodies[key] = (task, control)
         task.add_done_callback(partial(self._control_done, key))
         return InboxReceipt(control.control_id, "received")
 
@@ -72,6 +83,9 @@ class MissionProxy:
     ) -> None:
         if self._controls.get(key) is task:
             self._controls.pop(key, None)
+        accepted = self._control_bodies.get(key)
+        if accepted is not None and accepted[0] is task:
+            self._control_bodies.pop(key, None)
         if task.cancelled():
             logger.warning("mission control processing was cancelled for task %s", key[1])
             return

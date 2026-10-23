@@ -172,6 +172,11 @@ newer-epoch attempts are not stop targets. Missing target references or unverifi
 produce `unknown`, never a successful empty stop result. Unknown execution blocks a conflicting
 replacement until the committed recovery/inspection path resolves it.
 
+The internal `TaskSnapshot` projection carries up to 128 `retained_attempts`, each containing
+`owner_epoch`, `dispatch_id` and `attempt_id`, in addition to its legacy current-attempt fields.
+The Host adapter maps these references from committed recovery state; they are not a new wire
+envelope. Snapshots at one revision may add attempt references, but may not change other fields.
+
 Core reconciles a revoke result against the original pending revoke intent and each attempt's
 identity/epoch, rather than requiring its fenced epoch to equal the current snapshot epoch.
 Thus an epoch-5 stop confirmation may be accepted while current epoch is 6. This only records

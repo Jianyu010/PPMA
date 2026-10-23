@@ -3,6 +3,8 @@
 import asyncio
 from pathlib import Path
 
+import pytest
+
 from ppma.hyper_agent.ports.harness import Budget, DispatchEnvelope
 from ppma.missions.execution import (
     ExecutionState,
@@ -12,6 +14,7 @@ from ppma.missions.execution import (
 )
 from ppma.missions.proxy import MissionProxy
 from ppma.missions.task_manager import (
+    AttemptReference,
     ControlOperation,
     ControlResultKind,
     ExecutionBinding,
@@ -67,6 +70,7 @@ def _snapshot(
     last_control_id: str | None = None,
     can_inject: bool = False,
     attempt_owner_epoch: int | None = None,
+    retained_attempts: tuple[AttemptReference, ...] = (),
 ) -> TaskSnapshot:
     return TaskSnapshot(
         "space-1",
@@ -79,6 +83,7 @@ def _snapshot(
         last_control_id,
         can_inject,
         attempt_owner_epoch,
+        retained_attempts,
     )
 
 
@@ -340,6 +345,33 @@ def test_pause_reports_confirmation_without_mutating_committed_snapshot() -> Non
     asyncio.run(run())
 
 
+def test_pause_replay_with_last_applied_id_still_confirms_stop() -> None:
+    async def run() -> None:
+        execution = FakeExecution((ExecutionState.STOPPED,))
+        manager = TaskManager(execution, report=_record, sleep=_no_wait)
+        manager.apply_snapshot(
+            _snapshot(
+                TaskLifecycle.PAUSING,
+                dispatch_id="dispatch-1",
+                attempt_id="attempt-1",
+                last_control_id="control-1",
+            )
+        )
+        result = await manager.handle(
+            _control(
+                ControlOperation.PAUSE,
+                dispatch_id="dispatch-1",
+                attempt_id="attempt-1",
+            )
+        )
+        assert result.kind is ControlResultKind.STOPPED
+        assert result.stop_confirmation is not None
+        assert result.stop_confirmation.confirmed
+        assert execution.stops == [StopRequest("control-1", "dispatch-1", "attempt-1")]
+
+    asyncio.run(run())
+
+
 def test_live_input_is_deferred_while_stop_confirmation_is_pending() -> None:
     async def run() -> None:
         class SlowStop(FakeExecution):
@@ -564,6 +596,139 @@ def test_input_binding_mismatch_is_rechecked_after_snapshot_catches_up() -> None
     asyncio.run(run())
 
 
+def test_pending_input_can_be_reassigned_after_owner_epoch_advances() -> None:
+    async def run() -> None:
+        execution = FakeExecution()
+        manager = TaskManager(execution, report=_record, input_injector=execution)
+        manager.apply_snapshot(
+            _snapshot(
+                TaskLifecycle.RUNNING,
+                epoch=5,
+                dispatch_id="dispatch-old",
+                attempt_id="attempt-old",
+            )
+        )
+        old_delivery = TaskInput(
+            "task-1",
+            5,
+            "event-pending",
+            122,
+            "observation",
+            "ref:pending",
+            "dispatch-old",
+            "attempt-old",
+        )
+        first = await manager.deliver_input("space-1", old_delivery)
+        assert first.disposition is InputDisposition.DEFERRED
+
+        manager.apply_snapshot(
+            _snapshot(
+                TaskLifecycle.RUNNING,
+                revision=2,
+                epoch=6,
+                dispatch_id="dispatch-new",
+                attempt_id="attempt-new",
+                can_inject=True,
+            )
+        )
+        new_delivery = TaskInput(
+            "task-1",
+            6,
+            "event-pending",
+            122,
+            "observation",
+            "ref:pending",
+            "dispatch-new",
+            "attempt-new",
+        )
+        retried = await manager.deliver_input("space-1", new_delivery)
+        duplicate = await manager.deliver_input("space-1", new_delivery)
+        assert retried.disposition is InputDisposition.RECEIVED
+        assert not retried.duplicate
+        assert duplicate.disposition is InputDisposition.RECEIVED
+        assert duplicate.duplicate
+        assert len(execution.inputs) == 1
+
+    asyncio.run(run())
+
+
+def test_snapshot_restores_all_retained_attempts_for_epoch_revoke() -> None:
+    async def run() -> None:
+        execution = FakeExecution((ExecutionState.STOPPED, ExecutionState.STOPPED))
+        manager = TaskManager(execution, report=_record, sleep=_no_wait)
+        restored = _snapshot(
+            TaskLifecycle.REVOKED,
+            revision=4,
+            epoch=6,
+            retained_attempts=(
+                AttemptReference(5, "dispatch-5a", "attempt-5a"),
+                AttemptReference(5, "dispatch-5b", "attempt-5b"),
+                AttemptReference(6, "dispatch-6", "attempt-6"),
+            ),
+        )
+        assert manager.apply_snapshot(restored)
+
+        result = await manager.handle(_control(ControlOperation.REVOKE, revision=4, epoch=5))
+        assert result.kind is ControlResultKind.STOPPED
+        assert [request.dispatch_id for request in execution.stops] == [
+            "dispatch-5a",
+            "dispatch-5b",
+        ]
+        assert {(item.owner_epoch, item.dispatch_id) for item in result.attempt_dispositions} == {
+            (5, "dispatch-5a"),
+            (5, "dispatch-5b"),
+        }
+
+    asyncio.run(run())
+
+
+def test_same_revision_snapshot_merges_only_additional_attempt_evidence() -> None:
+    manager = TaskManager(FakeExecution(), report=_record)
+    first_attempt = AttemptReference(5, "dispatch-5a", "attempt-5a")
+    second_attempt = AttemptReference(5, "dispatch-5b", "attempt-5b")
+    first = _snapshot(
+        TaskLifecycle.REVOKED,
+        revision=4,
+        epoch=6,
+        retained_attempts=(first_attempt,),
+    )
+    expanded = _snapshot(
+        TaskLifecycle.REVOKED,
+        revision=4,
+        epoch=6,
+        retained_attempts=(second_attempt,),
+    )
+    conflicting = _snapshot(
+        TaskLifecycle.READY,
+        revision=4,
+        epoch=6,
+        retained_attempts=(first_attempt, second_attempt),
+    )
+    assert manager.apply_snapshot(first)
+    assert manager.apply_snapshot(expanded)
+    applied = manager.snapshot("space-1", "task-1")
+    assert applied is not None
+    assert applied.retained_attempts == (first_attempt, second_attempt)
+    assert not manager.apply_snapshot(conflicting)
+
+
+def test_snapshot_rejects_more_than_the_bounded_retained_attempts() -> None:
+    attempts = tuple(
+        AttemptReference(0, f"dispatch-{index}", f"attempt-{index}") for index in range(129)
+    )
+    with pytest.raises(ValueError, match="at most 128 attempts"):
+        _snapshot(epoch=0, retained_attempts=attempts)
+
+    bounded_list = attempts[:128]
+    with pytest.raises(ValueError, match="at most 128 attempts"):
+        _snapshot(
+            epoch=0,
+            dispatch_id="current-dispatch",
+            attempt_id="current-attempt",
+            retained_attempts=bounded_list,
+        )
+
+
 def test_resumed_snapshot_clears_a_failed_pause_stopping_marker() -> None:
     async def run() -> None:
         execution = FakeExecution()
@@ -697,6 +862,53 @@ def test_proxy_acknowledges_committed_control_then_reports_manager_result(tmp_pa
         assert execution.starts
         assert len(reported) == 1
         assert reported[0].kind is ControlResultKind.APPLIED
+
+    asyncio.run(run())
+
+
+def test_proxy_rejects_same_id_control_with_different_body_while_in_flight(
+    tmp_path: Path,
+) -> None:
+    async def run() -> None:
+        class BlockingExecution(FakeExecution):
+            def __init__(self) -> None:
+                super().__init__()
+                self.started = asyncio.Event()
+                self.allow_start = asyncio.Event()
+
+            async def start(self, binding: ExecutionBinding) -> None:
+                self.starts.append(binding)
+                self.started.set()
+                await self.allow_start.wait()
+
+        execution = BlockingExecution()
+        manager = TaskManager(execution, report=_record)
+        manager.apply_snapshot(_snapshot())
+        proxy = MissionProxy(manager)
+        original = _control(ControlOperation.START, binding=_binding(tmp_path))
+        accepted = await proxy.deliver_control(original)
+        await execution.started.wait()
+
+        duplicate = await proxy.deliver_control(original)
+        conflicting = await proxy.deliver_control(
+            _control(
+                ControlOperation.START,
+                binding=ExecutionBinding(
+                    _binding(tmp_path).envelope,
+                    "dispatch-2",
+                    "attempt-different",
+                ),
+            )
+        )
+        assert accepted.status == "received"
+        assert duplicate.status == "received"
+        assert duplicate.duplicate
+        assert conflicting.status == "rejected"
+        assert conflicting.reason == "control ID conflicts with an in-flight request"
+        assert len(execution.starts) == 1
+
+        execution.allow_start.set()
+        await proxy.drain()
 
     asyncio.run(run())
 
