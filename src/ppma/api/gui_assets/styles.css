@@ -335,6 +335,8 @@ body[data-model-state]:not([data-model-state="ready"]) .listening .ring { animat
 .notice-card .card-actions { margin-top: 12px; }
 .again-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); font-size: 14px; }
 .again-name { min-width: 0; overflow-wrap: anywhere; }
+/* The button keeps one line: .btn has a fixed height, so a wrapped "Reading again…" spills out. */
+.again-row > .btn { flex: none; white-space: nowrap; }
 
 /* ---------------------------------------------------------------- what PPMA knows (#480) */
 
