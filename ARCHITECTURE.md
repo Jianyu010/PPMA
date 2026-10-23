@@ -823,7 +823,10 @@ Three levels, raw to meaning:
    newer claim and marks the record `challenged` on every surface (`core/surface/challenges.py`,
    #1143) until that app reports a change, which takes the user's entry back (spec §14 rule 19). An
    app's record a model bound to a verb that was dropped (an entry id that does not exist) is
-   observed as its own entry, never lost (spec §14 rule 20, #1318).
+   observed as its own entry, never lost (spec §14 rule 20, #1318). One item several apps
+   report is one entry holding each app's handle: its item id, container and `changeable`
+   (ADR-0046, `core/surface/handles.py`, `core/ingestor/handles.py`). Only the Core sets
+   handles; the Commander sees them and the read-only guard reads the target app's.
 3. **Skeleton** — the permanent record of what PPMA did and why: a node per event, entry,
    decision, command, outcome, mission, plan and plug-in version, with typed links and a one-line
    summary, written in the same commit as the change. `explain` reads it.

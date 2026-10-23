@@ -84,8 +84,24 @@ links[]         typed: evidence_for, derived_from, about, contradicts, part_of
 open_work       commands and plans that hang on this entry (situations only)
 lifecycle       active | retired (with the replacing entry, if any)
 times           first seen, last seen, last changed
+handles[]       per reporting app: its item id, container, changeable (ADR-0046; Core-set only)
 evidence        replicas: event id, when, a one-line summary   ← never rendered on a surface
 ```
+
+- **One item, several apps: one entry with each app's handle** (ADR-0046, #1319). An app event
+  whose payload names an item (`id`) gives a handle for `(app, id)`, with `changeable` from
+  `writable` (else `ppma`) and the container from `calendar` or `list`. After the verbs the Core
+  puts it on the entry the event's record landed on (`core/ingestor/handles.py`): new (`own`),
+  chosen by the identity redirect (`identity`), bound by the model's applied verb (`model`) or
+  rule 20's (`rule-20`); of several, the one naming the item, else none (noted). One handle is on
+  one active entry: placing it takes it off any other, and an observe of a handled item that
+  restates it (same category and identity, no shared field differs) reinforces the entry holding
+  it. A removal report (`*_removed`, `*_deleted`, `gone: true`) drops that app's handle; the
+  entry retires only as rule 10 allows. The claim, origin and `source_app` stay the first app's
+  (rule 5); another app changes only its own handle. An entry stored before handles reads as
+  one handle derived from `source_app` and `claim.data`, never written back. #1092's read-only
+  sentence stays on the claim only while no other app's handle may change the item; the handle
+  carries each app's read-only copy.
 
 - **Confidence is set by the model.** The model sees the evidence count and the times as
   metadata when it judges. The only fixed values: what the user said and what an app reported
@@ -115,7 +131,8 @@ evidence        replicas: event id, when, a one-line summary   ← never rendere
 - Every active entry is on a surface. A situation leaves when its `until` passes and the model
   lets it go (§9), or when it is retired.
 - **Rendering.** Each entry renders as: id, category, claim text, the key data fields, origin,
-  confidence, tier, `until`, links (ids), open work, evidence count, times. Never the replicas.
+  confidence, tier, `until`, links (ids), handles (`app`, `id`, container, `changeable`), open
+  work, evidence count, times. Never the replicas.
   No ordering is required: the surface is the full context every decision is based on.
 - **No budget.** The surface is kept small by design (no replicas, entries leave when they stop
   mattering), never by a hard cap on what a call may see. Size has a trigger instead (§10).
@@ -757,7 +774,9 @@ These hold whatever the model answers. They are the guarantee tests (§17).
    a request, say what bears on it, never that it is done.
 3. An answered ask reaches a Commander wake (#250).
 4. `origin` comes from the event's real source; a model cannot claim user or app authority.
-5. An app's own record changes only by that app or the user.
+5. An app's own record changes only by that app or the user. Read per handle (ADR-0046): the
+   claim is the first reporting app's; another app whose handle the entry holds adds evidence
+   and changes only its own handle, which only the Core sets.
 6. Replicas never appear on a surface or reach an outsider.
 7. Every decision, command, entry change and plug-in version is recorded with provenance.
 8. No raw model confidence is emitted; the confidence step always runs.
@@ -905,10 +924,11 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     ("rule 20: kept <app>'s record after dropped <verb>"). A verb nobody registers binds by its
     `record` argument. A situation keeps the dropped application's tier and `until` when they
     are usable, else it gets an `until` three days on, so it reaches the exit check like any
-    other. Held work (rule 15) keeps its one entry: the record reinforces it. A record no application bound was left out by the model's
-    judgment and stays out. A model's mistake may cost a merge or a link, never the app's facts;
-    the same item from two apps then shows as two entries until #1319 keeps each app's handle on
-    one.
+    other. Held work (rule 15) keeps its one entry: the record reinforces it. A record no
+    application bound was left out by the model's judgment and stays out. A model's mistake may
+    cost a merge or a link, never the app's facts. Before it observes, rule 20 looks for the entry holding the app's handle, else one of the
+    same identity, and reinforces it (ADR-0046 point 4, §4), so the item keeps one entry with
+    both apps' handles where either matches.
 
 ## 15. Concurrency, ordering, failures
 
