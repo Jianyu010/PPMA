@@ -1276,6 +1276,7 @@ class Events:
             tally = await gate_tally(
                 self._commit.state, space, (progress,), now=self._commit.clock(), ids=self._ids
             )
+            tally_keys = {delta.key for delta in tally}
             # A model failure cannot discard deterministic safety feedback (ADR-0045).
             # Preserve its failure record/event, but issue any learned commands through
             # the same optimistic commit as the label and event checkpoint.
@@ -1288,20 +1289,47 @@ class Events:
             if await learn_policy(self._commit, space, message, failed) != failed:
 
                 async def build_failed(version: int) -> ActivationDecision:
-                    base = replace(failed, expected_version=version)
+                    fresh_refusal = await self._commit.state.get(space, refusal_key)
+                    rebuilt_refusal: tuple[Delta, ...] = ()
                     if proposal.refusal is not None:
-                        base = replace(
-                            base,
-                            deltas=(
-                                *base.deltas,
-                                refusal_delta(
-                                    failed_id,
-                                    at=self._commit.clock(),
-                                    trigger=trigger_ref,
-                                    refusal=proposal.refusal,
-                                ),
+                        rebuilt_refusal = (
+                            refusal_delta(
+                                failed_id,
+                                at=self._commit.clock(),
+                                trigger=trigger_ref,
+                                refusal=proposal.refusal,
                             ),
                         )
+                    elif (
+                        fresh_refusal is not None and fresh_refusal.value.get("status") == "queued"
+                    ):
+                        rebuilt_refusal = (
+                            Delta(
+                                refusal_key,
+                                {
+                                    **fresh_refusal.value,
+                                    "status": "done",
+                                    "decision_id": failed_id,
+                                },
+                            ),
+                        )
+                    base_deltas = tuple(
+                        delta
+                        for delta in failed.deltas
+                        if delta.key != refusal_key and delta.key not in tally_keys
+                    )
+                    tally = await gate_tally(
+                        self._commit.state,
+                        space,
+                        (*base_deltas, *rebuilt_refusal),
+                        now=self._commit.clock(),
+                        ids=self._ids,
+                    )
+                    base = replace(
+                        failed,
+                        deltas=(*base_deltas, *rebuilt_refusal, *tally),
+                        expected_version=version,
+                    )
                     return await learn_policy(self._commit, space, message, base)
 
                 handled = await self._commit.apply(

@@ -8,6 +8,8 @@ old question cannot overwrite a newer policy or a pin. No model interprets these
 from collections.abc import Mapping
 from typing import Any
 
+from pydantic import ValidationError
+
 from ppma.core import policy_learning as learner
 from ppma.core.commander.tools import load_manifests
 from ppma.core.commander.work import WorkRecord
@@ -23,6 +25,7 @@ from ppma_contracts.standard import (
     POLICY_SET_THRESHOLD,
     UI_ASK,
     USER_CORRECTION,
+    PolicyChangedPayload,
 )
 
 
@@ -67,15 +70,19 @@ async def enrich(
     update: learner.Update | None = None
     make_notice: dict[str, Any] | None = None
     if message.type == POLICY_CHANGED:
-        app, tool = message.source.app, str(value["tool"])
+        try:
+            changed = PolicyChangedPayload.model_validate(value, strict=True)
+        except ValidationError:
+            return built
+        app, tool = message.source.app, changed.tool
         manifests = await load_manifests(state)
         if any(t.name == tool for m in manifests.values() if m.app == app for t in m.tools):
             deltas.append(
                 Delta(
                     policy_key(app, tool),
                     {
-                        **value,
-                        "origin": "user" if value["pinned"] else "learned",
+                        **changed.model_dump(mode="json"),
+                        "origin": "user" if changed.pinned else "learned",
                         "revision": message.id,
                     },
                 )
@@ -86,9 +93,9 @@ async def enrich(
             app, tool = data["app"], data["after"]["tool"]
             mirror = await state.get(space, policy_key(app, tool))
             if value.get("status") == "executed":
-                make_notice = data if data.get("notify", True) else None
                 if mirror and mirror.value.get("request_id") == cid:
                     deltas.append(Delta(mirror.key, {**data["after"], "revision": cid}))
+                    make_notice = data if data.get("notify", True) else None
             elif mirror and mirror.value.get("request_id") == cid:
                 # A pin or another user edit clears request_id and therefore wins.
                 deltas.append(Delta(mirror.key, data["before"]))

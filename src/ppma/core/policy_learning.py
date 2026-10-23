@@ -81,13 +81,19 @@ async def learn(
         if path != "auto" or await state.get(space, marker) is not None:
             return Learned()
         deltas.append(Delta(marker, {"app": app, "tool": tool.name}))
-        for item in autos:
-            if item["id"] == command_id:
-                item["wrong"] = True
+        position = next(
+            (index for index, item in enumerate(autos) if item["id"] == command_id), None
+        )
+        if position is not None:
+            autos[position]["wrong"] = True
         if not policy.pinned:
             threshold = max(policy.threshold, min(0.95, round(policy.threshold + 0.1, 10)))
             always_ask = always_ask or (
-                len(autos) >= 2 and all(item["wrong"] for item in autos[-2:])
+                position is not None
+                and (
+                    (position > 0 and autos[position - 1]["wrong"])
+                    or (position + 1 < len(autos) and autos[position + 1]["wrong"])
+                )
             )
             reason = "a correction or undo of an automatically executed command"
     elif path == "auto" and status == "executed":

@@ -11,6 +11,7 @@ from ppma.core.calibration import FixedCalibrator
 from ppma.core.commit import Committer
 from ppma.core.decisions import ActivationDecision, Delta
 from ppma.core.expiry import ExpiryPolicy
+from ppma.core.facade import events as events_facade
 from ppma.core.facade.commits import Commit, decision
 from ppma.core.facade.policy_learning import enrich, is_signal
 from ppma.core.plugins.registry import PluginRegistry
@@ -166,6 +167,108 @@ async def test_successful_auto_breaks_wrong_streak_and_is_not_positive_evidence(
     row = await rig.state.get("me", tool_key("calendar", "calendar.add"))
     assert row is not None
     assert row.value["asks"] == []
+
+
+@pytest.mark.anyio
+async def test_late_corrections_use_each_command_position_in_execution_order() -> None:
+    rig = Rig()
+    for cid in ("a", "b", "c"):
+        await rig.learn(cid, path="auto")
+    await rig.learn("a", path="auto", wrong=True)
+    assert (await rig.row())["always_ask"] is False
+    await rig.learn("b", path="auto", wrong=True)
+    assert (await rig.row())["always_ask"] is True
+
+
+@pytest.mark.anyio
+async def test_policy_notice_is_not_sent_when_request_was_superseded() -> None:
+    rig = Rig()
+    await rig.seed()
+    cid = new_ulid()
+    await rig.command(cid)
+    await rig.save(Delta(f"calibration/labels/{cid}", {"path": "auto", "status": "executed"}))
+    correction = await rig.receive("user.correction", {"text": "Undo that"}, cid=cid, app="inbox")
+    request = correction.applied.commands[0].message
+    await rig.receive(
+        "policy.changed",
+        {"tool": "calendar.add", "threshold": 0.85, "always_ask": False, "pinned": False},
+    )
+    confirmed = await rig.receive(
+        "command.outcome", {"status": "executed", "path": "auto"}, cid=request.id
+    )
+    assert all(command.message.type != "ui.ask" for command in confirmed.applied.commands)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"tool": "calendar.add", "threshold": 0.8, "always_ask": False},
+        {"tool": "calendar.add", "threshold": "high", "always_ask": False, "pinned": False},
+        {"tool": "calendar.add", "threshold": 0.8, "always_ask": "no", "pinned": False},
+        {"tool": 42, "threshold": 0.8, "always_ask": False, "pinned": False},
+    ],
+)
+async def test_malformed_policy_changed_is_recorded_without_poisoning_policy(
+    payload: dict[str, Any],
+) -> None:
+    rig = Rig()
+    await rig.seed()
+    await rig.receive("policy.changed", payload)
+    assert await rig.state.get("me", policy_key("calendar", "calendar.add")) is None
+
+
+@pytest.mark.anyio
+async def test_failed_intake_retry_rebuilds_tally_and_reads_current_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = Rig()
+    await rig.seed()
+    agent = FakeAgent({"ingest.intake": PermanentInferenceError("offline")}, clock=lambda: rig.now)
+    wired = wire_core(
+        rig.committer,
+        rig.state,
+        rig.ledger,
+        agent,
+        calibrator=FixedCalibrator(),
+        clock=lambda: rig.now,
+        ids=new_ulid,
+    )
+    cid, event_id = new_ulid(), new_ulid()
+    await rig.command(cid)
+    await rig.save(Delta(f"calibration/labels/{cid}", {"path": "auto", "status": "executed"}))
+    await rig.save(Delta(f"{events_facade.REFUSALS_PREFIX}{event_id}", {"status": "queued"}))
+    event = Message(
+        id=event_id,
+        kind=Kind.EVENT,
+        type="user.correction",
+        space="me",
+        source=Source(app="inbox", app_version="1.0.0"),
+        occurred_at=rig.now,
+        causation_id=cid,
+        payload={"text": "That automatic change was wrong"},
+    )
+    calls = 0
+
+    async def racing_tally(state: Any, space: str, deltas: Any, **kwargs: Any) -> tuple[Delta, ...]:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            await rig.save(
+                Delta(f"{events_facade.REFUSALS_PREFIX}{event_id}", {"status": "superseded"})
+            )
+        return (Delta("test/rebuilt_tally", {"build": calls}),)
+
+    monkeypatch.setattr(events_facade, "gate_tally", racing_tally)
+    received = await wired.core.ingest(event)
+    handled = await wired.core.handle(EventTrigger("me", received.entry.seq, event), BACKGROUND)
+    tally = await rig.state.get("me", "test/rebuilt_tally")
+    refusal = await rig.state.get("me", f"{events_facade.REFUSALS_PREFIX}{event_id}")
+    assert tally is not None
+    assert tally.value["build"] == 3
+    assert refusal is not None
+    assert refusal.value == {"status": "superseded"}
+    assert handled.applied.commands[0].message.type == "policy.set_threshold"
 
 
 @pytest.mark.anyio
