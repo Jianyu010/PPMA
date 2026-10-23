@@ -40,6 +40,7 @@ from ppma.common.mission_protocol import (
     parse_mission_message,
 )
 from ppma.core.commit import MissionCommitted
+from ppma.core.decisions import StaleDecision
 from ppma.core.mission_control import inputs, keys
 from ppma.core.mission_control.models import (
     MissionControl,
@@ -86,6 +87,17 @@ DATA_QUOTA_BURST = 10
 
 OUTBOX_CAP = inputs.PENDING_CAP
 """How many send intents are materialized for one task at a time; the rest stay durable (§18)."""
+
+_SETTLE_ATTEMPTS = 3
+"""How often one transport outcome is re-read and re-committed before giving up for this pass.
+
+A concurrent write here is a registration pass widening the same row, which happens once per newly
+matched route; three re-reads cover a widening that lands while the outcome commits, and a fourth
+is already a pathological interleaving (§12.2).
+"""
+
+_SETTLED_STATES = frozenset({OutboxState.ACKED, OutboxState.DONE, OutboxState.BLOCKED})
+"""Transport states a concurrent attempt may have reached, which this one must not overwrite."""
 
 
 class MissionCommitter(Protocol):
@@ -590,6 +602,10 @@ class MissionDelivery:
     async def _attempt(self, space: str, record: MissionOutbox) -> DeliveryFact:
         """The send itself: render, recheck egress, charge data quota, deliver, then commit."""
         now = self._clock()
+        # The row this attempt decides from is read HERE, under the task's send lock, not taken
+        # from whatever the drain listed: a registration pass may have widened its body or refs
+        # in between, and the message that leaves must be the one the row now authorizes (§12.2).
+        record = await self._fresh(space, record.message_id) or record
         if record.state in (OutboxState.DONE, OutboxState.BLOCKED):
             return self._fact(
                 record,
@@ -721,37 +737,97 @@ class MissionDelivery:
         acked_at: datetime | None = None,
         quota: MissionQuota | None = None,
     ) -> DeliveryFact:
-        """Commit the new transport state (and any quota refill) in one Core transaction."""
-        updated = record.model_copy(
-            update={
-                "state": state,
-                "attempts": attempts,
-                "next_due_at": retry_at,
-                "sent_at": sent_at if sent_at is not None else record.sent_at,
-                "acked_at": acked_at if acked_at is not None else record.acked_at,
-                "blocked_cause": reason if state is OutboxState.BLOCKED else None,
-            }
-        )
-        extra: tuple[MissionWrite, ...] = ()
-        if quota is not None:
-            extra = (
-                MissionWrite(
-                    key=keys.quota_key(quota.task_id), value=quota.model_dump(mode="json")
-                ),
+        """Commit the new transport state (and any quota refill) in one versioned transaction.
+
+        The row handed in is the snapshot this attempt decided from, and it can be stale by the
+        time the commit lands: registering a later route rewrites the SAME row's body, refs and
+        route id while this sender is between its read and its write. Committing the stale copy
+        would quietly revert that widening, and the delivered message would then name routes the
+        row no longer does — or, worse, the row would keep refs egress had already re-authorized.
+
+        So the transport fields are applied to a freshly read row and the write is CAS-tokened by
+        the space version: a commit that landed in between makes this one fail with
+        ``StaleDecision`` rather than overwrite it, and the attempt re-reads and retries. If the
+        fresh row has meanwhile reached a terminal transport state, another attempt won the race
+        and its answer stands; nothing is written over it.
+        """
+        for _ in range(_SETTLE_ATTEMPTS):
+            # The version is read BEFORE the row: a commit landing in between then makes this
+            # write stale instead of silently applying an older view, which is the safe order.
+            version = await self._reader.version(space)
+            current = await self._fresh(space, record.message_id) or record
+            if current.state is not record.state and current.state in _SETTLED_STATES:
+                return self._fact(
+                    current,
+                    acked=current.state is OutboxState.DONE,
+                    reason="another attempt already settled this send",
+                )
+            if sent_at is None and (
+                current.body_hash,
+                current.route_id,
+                current.required_refs,
+            ) != (record.body_hash, record.route_id, record.required_refs):
+                # Nothing left the house this attempt, and the authorization changed under it: a
+                # later route widened the row after the egress verdict was reached on the old one.
+                # That verdict was about facts that no longer hold, so the widening wins and the
+                # send is retried against it instead of being settled with an answer it never
+                # earned (§12.2). When the message DID go out, the same change is only provenance:
+                # settling applies the transport fields to the widened row and keeps its bytes,
+                # because re-sending under the same id would change what the id means (§12.1).
+                return self._fact(
+                    current,
+                    acked=False,
+                    retry_at=self._clock(),
+                    reason="the send was re-authorized while it was being delivered",
+                )
+            updated = current.model_copy(
+                update={
+                    "state": state,
+                    "attempts": max(attempts, current.attempts),
+                    "next_due_at": retry_at,
+                    "sent_at": sent_at if sent_at is not None else current.sent_at,
+                    "acked_at": acked_at if acked_at is not None else current.acked_at,
+                    "blocked_cause": reason if state is OutboxState.BLOCKED else None,
+                }
             )
-        await self._committer.commit_mission(
-            space, MissionCommit(records=(updated,), extra=extra), trigger="mission.delivery"
-        )
-        return DeliveryFact(
-            message_id=record.message_id,
-            task_id=record.task_id,
-            kind=record.kind,
-            state=state,
-            acked=acked,
-            obligation_kept=state is not OutboxState.DONE,
-            attempts=attempts,
-            retry_at=retry_at,
-            reason=reason,
+            extra: tuple[MissionWrite, ...] = ()
+            if quota is not None:
+                extra = (
+                    MissionWrite(
+                        key=keys.quota_key(quota.task_id), value=quota.model_dump(mode="json")
+                    ),
+                )
+            try:
+                await self._committer.commit_mission(
+                    space,
+                    MissionCommit(records=(updated,), extra=extra),
+                    trigger="mission.delivery",
+                    expected_version=version,
+                )
+            except StaleDecision:
+                logger.debug(
+                    "mission send %s changed while its transport outcome was being committed",
+                    record.message_id,
+                )
+                continue
+            return DeliveryFact(
+                message_id=updated.message_id,
+                task_id=updated.task_id,
+                kind=updated.kind,
+                state=state,
+                acked=acked,
+                obligation_kept=state is not OutboxState.DONE,
+                attempts=updated.attempts,
+                retry_at=retry_at,
+                reason=reason,
+            )
+        # Every retry lost the race. Nothing was written and the send is untouched, so report it
+        # as due now: the next drain decides again from the state that actually won (§12.2).
+        return self._fact(
+            record,
+            acked=False,
+            retry_at=self._clock(),
+            reason="the transport outcome lost every race with a concurrent write",
         )
 
     @staticmethod
@@ -801,6 +877,19 @@ class MissionDelivery:
             required_refs=record.required_refs,
             body=dict(record.body),
         )
+
+    async def _fresh(self, space: str, message_id: str) -> MissionOutbox | None:
+        """The committed row for one send, read now, or ``None`` when it is absent or unreadable."""
+        key = keys.outbox_key(message_id)
+        stored = await self._reader.get(space, key)
+        if stored is None:
+            return None
+        try:
+            record = parse_mission_record(key, stored.value)
+        except ValueError as exc:
+            logger.warning("mission outbox row %s is unreadable: %s", key, exc)
+            return None
+        return record if isinstance(record, MissionOutbox) else None
 
     async def _quota(self, space: str, task_id: str) -> MissionQuota:
         """The task-wide data budget, restored across restarts rather than reset (§15)."""

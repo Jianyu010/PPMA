@@ -6,7 +6,7 @@ model and no network anywhere: the Missions peer is a ``FakeInbox`` that answers
 """
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -19,13 +19,17 @@ from ppma.common.mission_protocol import (
     CoreToMission,
     DeliveryReceipt,
     DeliveryStatus,
+    EventInputPayload,
     ExecutionCondition,
     MissionErrorCode,
     MissionMatcher,
+    RouteRef,
     RouteState,
     TaskControlPayload,
     TaskLifecycle,
+    body_digest,
     error_of,
+    parse_mission_message,
 )
 from ppma.core.commit import Committer
 from ppma.core.mission_control import inputs, keys
@@ -176,6 +180,7 @@ def _intent(
     next_due_at: datetime | None = None,
     route_id: str | None = None,
     control_id: str | None = None,
+    required_refs: Sequence[str] = (),
     created_at: datetime = _AT,
 ) -> MissionOutbox:
     """One durable send intent whose body is the exact committed message it will ship."""
@@ -191,12 +196,54 @@ def _intent(
         attempt_id=message.attempt_id,
         control_id=control_id,
         route_id=route_id,
-        required_refs=(),
+        required_refs=tuple(required_refs),
         state=state,
         attempts=attempts,
         next_due_at=next_due_at,
         created_at=created_at,
         updated_at=created_at,
+    )
+
+
+def _input_intent(
+    *,
+    route_ids: Sequence[str],
+    task_id: str = _TASK,
+) -> MissionOutbox:
+    """An ``event.input`` intent whose body names exactly ``route_ids`` as its provenance."""
+    message = fixtures.event_input(task_id=task_id, event_id=new_ulid(), route_id=route_ids[0])
+    payload = cast(EventInputPayload, message.payload).model_copy(
+        update={"routes": tuple(RouteRef(route_id=one, route_revision=1) for one in route_ids)}
+    )
+    widened = message.model_copy(update={"payload": payload})
+    return _intent(
+        widened,
+        kind=OutboxKind.EVENT_INPUT,
+        task_id=task_id,
+        route_id=route_ids[0] if len(route_ids) == 1 else None,
+        required_refs=tuple(keys.route_key(one) for one in route_ids),
+    )
+
+
+def _reauthorized(send: MissionOutbox, route_ids: Sequence[str]) -> MissionOutbox:
+    """The same intent after a later route authorized it: one id, wider refs and body.
+
+    This is the shape :meth:`MissionInputRegistration._widened` commits, written from the row
+    rather than from scratch so every other field stays exactly as the first pass wrote it.
+    """
+    message = parse_mission_message(dict(send.body))
+    assert isinstance(message, CoreToMission), "a widened body is still the delivered message"
+    payload = cast(EventInputPayload, message.payload).model_copy(
+        update={"routes": tuple(RouteRef(route_id=one, route_revision=1) for one in route_ids)}
+    )
+    rendered = message.model_copy(update={"payload": payload})
+    return send.model_copy(
+        update={
+            "body": rendered.model_dump(mode="json"),
+            "body_hash": body_digest(rendered),
+            "route_id": route_ids[0] if len(route_ids) == 1 else None,
+            "required_refs": tuple(keys.route_key(one) for one in route_ids),
+        }
     )
 
 
@@ -291,6 +338,29 @@ class _FlakyOnceInbox(FakeInbox):
         receipt = await super().deliver(message)
         if receipt.status is DeliveryStatus.RECEIVED and message.message_id == self._wanted:
             self.reached.set()
+        return receipt
+
+
+class _WideningInbox(FakeInbox):
+    """A peer whose delivery call lets another writer commit before the sender settles (§12.2).
+
+    Registration and delivery are not serialized by a shared lock: a route installed while a send
+    is in flight rewrites that send's own row. This inbox is the seam that reproduces that
+    interleaving deterministically — the widening commits after the message left and before its
+    transport outcome does.
+    """
+
+    def __init__(self, commit: Callable[[], Awaitable[None]]) -> None:
+        super().__init__()
+        self._commit = commit
+        self.committed = False
+
+    async def deliver(self, message: CoreToMission) -> DeliveryReceipt:
+        """Hand the message over, then let the queued writer run once."""
+        receipt = await super().deliver(message)
+        if not self.committed:
+            self.committed = True
+            await self._commit()
         return receipt
 
 
@@ -1298,3 +1368,123 @@ async def test_a_runtime_with_a_transport_registers_the_sender_as_a_mission_cons
     )
 
     assert delivery.woken == 1
+
+
+# ------------------------------------------------- crossed with registration (§12.2, §15)
+
+
+@pytest.mark.anyio
+async def test_a_send_is_rendered_from_its_row_as_it_exists_under_the_lock(
+    clock: ManualClock,
+) -> None:
+    """A widening that lands between the drain's listing and the send is what the Mission gets.
+
+    The drain lists the outbox and then sends; registering a later route rewrites that same row in
+    between. Rendering the listed snapshot would deliver a message naming only the route that
+    matched first while the committed row names both — the self-contradiction a Mission would read
+    as provenance (§12.1). The attempt therefore re-reads its row, under the task's send lock,
+    before it decides anything.
+    """
+    harness = Harness(clock=clock)
+    await harness.seed(_task(), _route(route_id="R1"), _route(route_id="R2"))
+    intent = _input_intent(route_ids=("R1",))
+    await harness.seed(intent)
+    stale = await harness.outbox(intent.message_id)
+
+    # The registration pass widens the row the sender listed a moment ago.
+    widened = _reauthorized(stale, ("R1", "R2"))
+    await harness.seed(widened)
+
+    await harness.delivery.deliver_once(_SPACE, stale)
+
+    (sent,) = harness.inbox.sent
+    payload = cast(EventInputPayload, sent.payload)
+    assert [ref.route_id for ref in payload.routes] == ["R1", "R2"], (
+        "the delivered body names what the row authorizes now, not what it said when listed"
+    )
+    row = await harness.outbox(intent.message_id)
+    assert row.state is OutboxState.ACKED
+    assert row.required_refs == (keys.route_key("R1"), keys.route_key("R2"))
+    assert row.body_hash == widened.body_hash, "the settlement keeps the widened row as it is"
+
+
+@pytest.mark.anyio
+async def test_a_widening_that_lands_while_the_outcome_settles_is_not_reverted(
+    clock: ManualClock,
+) -> None:
+    """The transport outcome must not overwrite a row someone else widened (§12.2).
+
+    The bytes that already left are the ones the row authorized at send time and cannot be changed
+    under that id (§12.1), but the row itself must keep the wider authorization the registration
+    pass committed: settling the stale copy would drop the refs a live route earned, and egress
+    would then refuse the very row that says the Mission was told.
+    """
+    holder: dict[str, Any] = {}
+    inbox = _WideningInbox(lambda: holder["widen"]())
+    harness = Harness(clock=clock, inbox=inbox)
+    await harness.seed(_task(), _route(route_id="R1"), _route(route_id="R2"))
+    intent = _input_intent(route_ids=("R1",))
+    await harness.seed(intent)
+    widened = _reauthorized(intent, ("R1", "R2"))
+
+    async def widen() -> None:
+        await harness.seed(widened)
+
+    holder["widen"] = widen
+
+    await harness.delivery.deliver_once(_SPACE, await harness.outbox(intent.message_id))
+
+    assert inbox.committed, "the interleaving happened, so this is the case it claims to be"
+    (sent,) = harness.inbox.sent
+    assert [ref.route_id for ref in cast(EventInputPayload, sent.payload).routes] == ["R1"], (
+        "the message that left is the one the row authorized when it left"
+    )
+    row = await harness.outbox(intent.message_id)
+    assert row.state is OutboxState.ACKED
+    assert row.required_refs == (keys.route_key("R1"), keys.route_key("R2")), (
+        "the widening committed mid-settlement is not reverted"
+    )
+    assert row.body_hash == widened.body_hash
+    assert len(harness.inbox.sent) == 1, "one id is never delivered twice with two bodies"
+
+
+@pytest.mark.anyio
+async def test_a_settle_that_loses_the_version_race_re_reads_instead_of_overwriting(
+    clock: ManualClock,
+) -> None:
+    """A commit that lands between the read and the write makes the write fail, not win (§12.2).
+
+    The settle is CAS-tokened by the space version, so a concurrent commit is detected instead of
+    silently overwritten. The retry re-reads the row it was about to settle and commits against the
+    state that actually won.
+    """
+    harness = Harness(clock=clock)
+    await harness.seed(_task(), _route(route_id="R1"))
+    intent = _input_intent(route_ids=("R1",))
+    await harness.seed(intent)
+    other = _input_intent(route_ids=("R1",))
+    real = harness.committer
+    calls: list[Any] = []
+
+    class _RacingCommitter:
+        """The real committer, preceded once by an unrelated commit that moves the version."""
+
+        async def commit_mission(self, space: str, plan: MissionCommit, **kwargs: Any) -> Any:
+            calls.append(plan)
+            if len(calls) == 1:
+                await real.commit_mission(
+                    _SPACE, MissionCommit(records=(other,)), trigger="test.concurrent-writer"
+                )
+            return await real.commit_mission(space, plan, **kwargs)
+
+    harness.delivery._committer = _RacingCommitter()
+
+    await harness.delivery.deliver_once(_SPACE, await harness.outbox(intent.message_id))
+
+    row = await harness.outbox(intent.message_id)
+    assert row.state is OutboxState.ACKED, "the settle retried and landed on the newer version"
+    assert len(calls) == 2, "the first attempt was rejected by the CAS, so the settle retried"
+    assert (await harness.outbox(other.message_id)).state is OutboxState.PENDING, (
+        "the concurrent write survived: nothing was overwritten by the retry"
+    )
+    assert len(harness.inbox.sent) == 1, "the message itself was delivered exactly once"
