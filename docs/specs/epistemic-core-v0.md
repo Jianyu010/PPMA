@@ -898,6 +898,17 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     entry is retired, `replaced_by` the record ("its app reported a change since"). An app
     restating the record unchanged adds evidence only, so the user's correction keeps
     prevailing; another app, the user and the Core never take it back this way.
+20. **A record an app reported always lands** (#1318, `core/ingestor/applying.py`). When every
+    application that binds an app event's record is dropped (an entry id that does not exist, a
+    failed precondition, a bad argument), the Core observes the record as its own entry, as that
+    app: its origin, `data` and confidence follow rule 4, and the rationale names it
+    ("rule 20: kept <app>'s record after dropped <verb>"). A verb nobody registers binds by its
+    `record` argument. A situation keeps the dropped application's tier and `until` when they
+    are usable, else it gets an `until` three days on, so it reaches the exit check like any
+    other. Held work (rule 15) keeps its one entry: the record reinforces it. A record no application bound was left out by the model's
+    judgment and stays out. A model's mistake may cost a merge or a link, never the app's facts;
+    the same item from two apps then shows as two entries until #1319 keeps each app's handle on
+    one.
 
 ## 15. Concurrency, ordering, failures
 
