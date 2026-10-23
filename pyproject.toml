@@ -68,8 +68,9 @@ dev = [
 line-length = 100
 target-version = "py312"
 # tools/opencode-review is deployed to the review runner as stdlib-only scripts with its own
-# unittest suite (`make review-tool-test`), so it keeps its own style.
-extend-exclude = ["docs/vision", "tools/opencode-review"]
+# unittest suite (`make review-tool-test`), so it keeps its own style. dashboard/ is a vendored
+# third-party collector with its own unittest suite (`make dashboard-test`), for the same reason.
+extend-exclude = ["docs/vision", "tools/opencode-review", "dashboard"]
 
 [tool.ruff.lint]
 select = [
