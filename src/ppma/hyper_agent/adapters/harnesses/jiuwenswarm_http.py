@@ -33,6 +33,7 @@ version it requires in the Agent Card is ``PROTOCOL_VERSION``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import http.client
 import json
 import socket
@@ -42,7 +43,6 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import partial
 from http.client import HTTPConnection, HTTPSConnection
@@ -455,11 +455,11 @@ def _headers(token: str | None) -> dict[str, str]:
 class A2AHttpTransport:
     """One POST per dispatch to an admitted JiuwenSwarm gateway; never retries or redirects.
 
-    The blocking POST runs on this transport's own single worker, not on the event loop's
-    shared default executor. Cancelling the awaiting coroutine (for example a harness wall-time
-    kill) cannot stop a request that is already on the wire: the worker stays busy until the
-    socket timeout, so a dispatch that is no longer wanted must not be able to hold a worker the
-    rest of the process shares. A call cancelled before its worker starts sends nothing at all.
+    Each dispatch gets its own daemon worker thread for the blocking POST, so nothing is shared
+    to be starved: cancelling the awaiting coroutine (for example a harness wall-time kill)
+    cannot recall a request already on the wire, and an abandoned request cannot queue behind,
+    or delay, a later dispatch. It runs until its socket times out and then ends; a dispatch
+    cancelled before its worker reaches its first statement sends nothing at all.
     """
 
     def __init__(
@@ -479,9 +479,6 @@ class A2AHttpTransport:
         self._token = token
         self._timeout = timeout
         self._post = post
-        # One worker, so at most one request of this transport is in flight at a time and a
-        # stuck socket is contained here instead of in the loop's shared pool.
-        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ppma-a2a-egress")
 
     @property
     def endpoint(self) -> A2AEndpoint:
@@ -498,23 +495,64 @@ class A2AHttpTransport:
             # A direct caller of this transport is still held to the dispatch byte budget.
             raise _refuse("A2A request exceeds allowed byte size")
         abandoned = threading.Event()
-        pending = asyncio.get_running_loop().run_in_executor(
-            self._executor, self._send, body, abandoned
-        )
+        loop = asyncio.get_running_loop()
+        outcome: asyncio.Future[object] = loop.create_future()
+        threading.Thread(
+            target=self._deliver,
+            args=(body, abandoned, loop, outcome),
+            name="ppma-a2a-egress",
+            daemon=True,
+        ).start()
         try:
-            return await pending
+            return await outcome
         except asyncio.CancelledError:
-            # The worker may already be sending; this only stops one that has not started.
+            # The worker may already be on the wire; this only stops one that has not started.
             abandoned.set()
             raise
 
+    def _deliver(
+        self,
+        body: bytes,
+        abandoned: threading.Event,
+        loop: asyncio.AbstractEventLoop,
+        outcome: asyncio.Future[object],
+    ) -> None:
+        """The blocking half of ``__call__``, on this dispatch's own worker."""
+        try:
+            result = self._send(body, abandoned)
+        except BaseException as exc:  # handed back to the awaiting coroutine, never swallowed
+            self._settle(loop, outcome, error=exc)
+        else:
+            self._settle(loop, outcome, value=result)
+
     def _send(self, body: bytes, abandoned: threading.Event) -> object:
-        """The blocking half of ``__call__``, run on the transport's own worker."""
         if abandoned.is_set():
-            # The await was cancelled before this worker reached the queue head: send nothing,
-            # so a dispatch PPMA has stopped waiting for does not still leave the process.
+            # The await was cancelled before this worker reached its first statement: send
+            # nothing, so a dispatch PPMA has stopped waiting for does not still leave.
             return None
         return self._post(self._endpoint, _headers(self._token), body, self._timeout)
+
+    @staticmethod
+    def _settle(
+        loop: asyncio.AbstractEventLoop,
+        outcome: asyncio.Future[object],
+        *,
+        value: object = None,
+        error: BaseException | None = None,
+    ) -> None:
+        """Hand a worker's result back to the loop, or drop it when nobody is waiting."""
+
+        def apply() -> None:
+            if outcome.done():
+                return
+            if error is not None:
+                outcome.set_exception(error)
+            else:
+                outcome.set_result(value)
+
+        # A closed loop means nothing is waiting for this dispatch any more.
+        with contextlib.suppress(RuntimeError):
+            loop.call_soon_threadsafe(apply)
 
 
 @dataclass(frozen=True, slots=True)

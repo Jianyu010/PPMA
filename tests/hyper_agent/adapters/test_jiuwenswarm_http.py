@@ -440,7 +440,7 @@ def test_a_cancelled_call_leaves_the_shared_thread_pool_free() -> None:
     assert names[0].startswith("ppma-a2a-egress")
 
 
-def test_a_call_cancelled_before_its_worker_starts_is_never_sent() -> None:
+def test_a_cancelled_dispatch_never_delays_the_next_one() -> None:
     first_started = threading.Event()
     release = threading.Event()
     sent: list[str] = []
@@ -450,8 +450,8 @@ def test_a_call_cancelled_before_its_worker_starts_is_never_sent() -> None:
         sent.append(call_id)
         if call_id == "r1":
             first_started.set()
-            release.wait(5)
-        return {}
+            release.wait(10)
+        return {"id": call_id}
 
     transport = A2AHttpTransport(_remote_endpoint(), attestation=_attested(), post=post)
 
@@ -461,22 +461,19 @@ def test_a_call_cancelled_before_its_worker_starts_is_never_sent() -> None:
             if first_started.is_set():
                 break
             await asyncio.sleep(0.01)
-        second = asyncio.create_task(transport({"jsonrpc": "2.0", "id": "r2"}))
-        await asyncio.sleep(0.05)
-        second.cancel()
+        assert first_started.is_set()
+        first.cancel()
         with pytest.raises(asyncio.CancelledError):
-            await second
-        release.set()
-        return await asyncio.wait_for(first, 10)
+            await first
+        # The abandoned request is still on the wire, and this one must not wait for it.
+        return await asyncio.wait_for(transport({"jsonrpc": "2.0", "id": "r2"}), 5)
 
     try:
-        asyncio.run(asyncio.wait_for(scenario(), 15))
+        answer = asyncio.run(asyncio.wait_for(scenario(), 15))
     finally:
         release.set()
-    # Give the freed worker time to reach the queued item it must skip, then check it sent
-    # nothing: the queued call was cancelled before it left PPMA.
-    time.sleep(0.3)
-    assert sent == ["r1"]
+    assert answer == {"id": "r2"}
+    assert sent == ["r1", "r2"]
 
 
 def _card(**updates: Any) -> dict[str, Any]:
