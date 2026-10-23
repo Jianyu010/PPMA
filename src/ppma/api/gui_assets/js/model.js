@@ -39,6 +39,13 @@ export const MAIN_KINDS = [
     cli: null,
   },
   {
+    kind: "jiuwenswarm-a2a",
+    label: "JiuwenSwarm (A2A)",
+    hint: t("A JiuwenSwarm gateway you run yourself, over its A2A channel. PPMA reads only the final answer: no tools, no reasoning traces."),
+    cli: null,
+    a2a: true,
+  },
+  {
     kind: null,
     label: t("Not configured (remove saved model)"),
     hint: t("Press Save to remove this model and its saved API key from PPMA."),
@@ -59,6 +66,7 @@ const DISPATCH_KIND_LABELS = {
   "claude-code": "Claude Code",
   codex: "Codex",
   opencode: "opencode",
+  "jiuwenswarm-a2a": "JiuwenSwarm (A2A)",
 };
 
 export function renderModel(root) {
@@ -295,7 +303,9 @@ export function renderModel(root) {
   const dispatchRow = (view) => {
     const label = view.kind === "openai"
       ? t("API engine ({id})", { id: view.id })
-      : DISPATCH_KIND_LABELS[view.kind] ?? view.id;
+      : view.kind === "jiuwenswarm-a2a"
+        ? t("JiuwenSwarm gateway ({id})", { id: view.id })
+        : DISPATCH_KIND_LABELS[view.kind] ?? view.id;
     const sub = view.detail
       ?? (view.available
         ? (view.workspace ? t("Can edit files in the task's workspace.") : t("Answers in text; it cannot edit files."))
@@ -474,7 +484,8 @@ export function renderModel(root) {
     );
 
   const summaryKey = (view) =>
-    JSON.stringify([view?.kind, view?.base_url, view?.model, Boolean(view?.has_api_key), view?.session]);
+    JSON.stringify([view?.kind, view?.base_url, view?.model, Boolean(view?.has_api_key),
+      view?.session, Boolean(view?.a2a_attested)]);
 
   const modelSummary = (slot, view, meta) => {
     const rows = [summaryRow(t("Backend"), meta?.label ?? t("Not configured"))];
@@ -482,6 +493,13 @@ export function renderModel(root) {
       rows.push(summaryRow(t("Base URL"), view.base_url ?? ""));
       rows.push(summaryRow(t("Model"), view.model ?? ""));
       rows.push(summaryRow(t("API key"), view.has_api_key ? t("Saved in keychain") : t("Not set")));
+    } else if (view.kind === "jiuwenswarm-a2a") {
+      rows.push(summaryRow(t("A2A endpoint"), view.base_url ?? ""));
+      rows.push(summaryRow(t("Model"), String(view.model ?? "").trim() || t("Chosen by the gateway")));
+      rows.push(summaryRow(t("Bearer token"),
+        view.has_api_key ? t("Saved in keychain") : t("Not set")));
+      rows.push(summaryRow(t("Deployment"),
+        view.a2a_attested ? t("Attested: tools off or read-only, reasoning hidden") : t("Not attested")));
     } else if (view.kind) {
       rows.push(summaryRow(t("Model"), String(view.model ?? "").trim() || t("CLI default")));
       if (view.kind === "codex") {
@@ -506,8 +524,10 @@ export function renderModel(root) {
   const slotCard = (slot, title, subtitle, view) => {
     const values = form[slot];
     const kind = values.kind;
-    const meta = MAIN_KINDS.find((k) => k.kind === kind) ?? MAIN_KINDS[3];
+    const meta = MAIN_KINDS.find((k) => k.kind === kind)
+      ?? MAIN_KINDS.find((k) => k.kind === "openai");
     const isApi = kind === "openai";
+    const isA2A = kind === "jiuwenswarm-a2a";
     // The fields start from this backend's saved or remembered settings, not another's.
     const saved = savedFor(slot, kind);
 
@@ -539,35 +559,64 @@ export function renderModel(root) {
           )
         : null;
 
+    // A plain-HTTP endpoint is an explicit choice; for A2A it can only ever be loopback.
+    const httpToggle = (secret) =>
+      h("label", { class: "check" },
+        h("input", {
+          type: "checkbox",
+          checked: isHttpUrl(values.base_url ?? saved.base_url ?? "")
+            && (values.allow_insecure_http ?? saved.allow_insecure_http ?? false),
+          disabled: !isHttpUrl(values.base_url ?? saved.base_url ?? ""),
+          "data-engine-http-toggle": slot,
+          onchange: (event) => {
+            values.allow_insecure_http = event.target.checked;
+            refreshTestAvailability(slot);
+          },
+        }),
+        h("span", {}, secret),
+      );
+
     const fields = isApi
       ? [
           field(slot, "base_url", t("Base URL"), "url", "https://api.example.com/v1", saved.base_url),
           field(slot, "api_key", t("API key"), "password", keyHint(slot), ""),
           field(slot, "model", t("Model"), "text", t("model name"), saved.model),
-          h("label", { class: "check" },
-            h("input", {
-              type: "checkbox",
-              checked: isHttpUrl(values.base_url ?? saved.base_url ?? "")
-                && (values.allow_insecure_http ?? saved.allow_insecure_http ?? false),
-              disabled: !isHttpUrl(values.base_url ?? saved.base_url ?? ""),
-              "data-engine-http-toggle": slot,
-              onchange: (event) => {
-                values.allow_insecure_http = event.target.checked;
-                refreshTestAvailability(slot);
-              },
-            }),
-            h("span", {}, t("Allow a remote HTTP endpoint (API key is sent without encryption)")),
-          ),
+          httpToggle(t("Allow a remote HTTP endpoint (API key is sent without encryption)")),
         ]
-      : meta.cli
+      : isA2A
         ? [
-            field(slot, "model", t("CLI model (optional)"), "text", t("Enter a model name"), saved.model),
-            cliModelDiscovery(slot, kind),
+            field(slot, "base_url", t("A2A endpoint"), "url",
+              "http://127.0.0.1:19100/a2a", saved.base_url),
+            field(slot, "api_key", t("Bearer token (optional)"), "password", keyHint(slot), ""),
+            field(slot, "model", t("Model (optional)"), "text",
+              t("Chosen by the gateway"), saved.model),
+            h("label", { class: "check" },
+              h("input", {
+                type: "checkbox",
+                checked: Boolean(values.a2a_attested ?? saved.a2a_attested ?? false),
+                "data-engine-a2a-attest": slot,
+                onchange: (event) => {
+                  values.a2a_attested = event.target.checked;
+                  state.message = null;
+                  refreshTestAvailability(slot);
+                },
+              }),
+              h("span", {},
+                t("This gateway runs with tools disabled or read-only and does not expose reasoning to PPMA.")),
+            ),
+            httpToggle(t("Allow plain HTTP to a gateway on this computer")),
             h("p", { class: "hint" },
-              t("Choose an explicit model to control cost. Leaving this blank uses the CLI's default, which may be expensive.")),
-            kind === "codex" && sessionField(slot, saved),
+              t("PPMA sends one text request per task and reads back only the final answer: no tool traces, no reasoning, no files.")),
           ]
-        : [];
+        : meta.cli
+          ? [
+              field(slot, "model", t("CLI model (optional)"), "text", t("Enter a model name"), saved.model),
+              cliModelDiscovery(slot, kind),
+              h("p", { class: "hint" },
+                t("Choose an explicit model to control cost. Leaving this blank uses the CLI's default, which may be expensive.")),
+              kind === "codex" && sessionField(slot, saved),
+            ]
+          : [];
 
     // System-1 sits nested under its checkbox: no heading of its own, just the status.
     const head = title
@@ -782,8 +831,11 @@ export function renderModel(root) {
     state.message?.slot === slot ? h("p", { class: `message ${state.message.tone}`, "data-engine-message": slot }, state.message.text) : null;
 
   // The slot's key is kept for the URL it was saved with: a blank key field keeps it then.
+  // Both URL-addressed backends store their credential this way (an API key, an A2A token).
   const hasSavedKey = (slot) => {
-    const saved = savedFor(slot, "openai");
+    const kind = form[slot].kind;
+    if (kind !== "openai" && kind !== "jiuwenswarm-a2a") return false;
+    const saved = savedFor(slot, kind);
     const url = (form[slot].base_url ?? saved.base_url ?? "").trim().replace(/\/+$/, "");
     return Boolean(saved.has_api_key) && url === (saved.base_url ?? "");
   };
@@ -796,7 +848,7 @@ export function renderModel(root) {
     const kind = values.kind;
     if (kind === null) return { kind: null };
     const saved = savedFor(slot, kind);
-    if (kind !== "openai") {
+    if (kind !== "openai" && kind !== "jiuwenswarm-a2a") {
       const change = { kind, model: (values.model ?? saved.model ?? "").trim() || null };
       if (kind === "codex") change.session = values.session ?? saved.session ?? "same";
       return change;
@@ -808,6 +860,10 @@ export function renderModel(root) {
       allow_insecure_http: isHttpUrl(values.base_url ?? saved.base_url ?? "")
         && (values.allow_insecure_http ?? saved.allow_insecure_http ?? false),
     };
+    if (kind === "jiuwenswarm-a2a") {
+      // The server refuses a JiuwenSwarm backend nobody attested (#807).
+      change.a2a_attested = Boolean(values.a2a_attested ?? saved.a2a_attested ?? false);
+    }
     const key = (values.api_key ?? "").trim();
     if (key) change.api_key = key;
     return change;
@@ -817,19 +873,22 @@ export function renderModel(root) {
     const shown = changeFor(slot);
     const saved = state[slot] ?? { kind: null };
     if (shown.kind !== saved.kind) return true;
-    if (shown.kind !== "openai") {
+    if (shown.kind !== "openai" && shown.kind !== "jiuwenswarm-a2a") {
       return shown.kind !== null && (shown.model !== (saved.model ?? null)
         || (shown.kind === "codex" && shown.session !== (saved.session ?? "same")));
     }
     return shown.base_url !== (saved.base_url ?? null)
       || shown.model !== (saved.model ?? null)
       || shown.allow_insecure_http !== Boolean(saved.allow_insecure_http)
-      || Boolean(shown.api_key);
+      || Boolean(shown.api_key)
+      || (shown.kind === "jiuwenswarm-a2a"
+        && shown.a2a_attested !== Boolean(saved.a2a_attested));
   };
 
   const isTestable = (slot) => {
     const draft = changeFor(slot);
     if (!draft.kind) return false;
+    if (draft.kind === "jiuwenswarm-a2a") return Boolean(draft.base_url && draft.a2a_attested);
     return draft.kind !== "openai" || Boolean(draft.base_url && draft.model);
   };
 
@@ -838,7 +897,11 @@ export function renderModel(root) {
     const button = root.querySelector(`[data-engine-test="${slot}"]`);
     if (button) {
       button.disabled = state.busy !== null || !isTestable(slot);
-      button.title = !isTestable(slot) ? t("Enter a model URL and model name to test.") : "";
+      button.title = !isTestable(slot)
+        ? (changeFor(slot).kind === "jiuwenswarm-a2a"
+          ? t("Enter the gateway's A2A endpoint and confirm its deployment to test.")
+          : t("Enter a model URL and model name to test."))
+        : "";
     }
     const draft = isDirty(slot);
     const view = state[slot] ?? { kind: null, status: "not_configured" };
@@ -899,6 +962,14 @@ export function renderModel(root) {
     const change = changeFor(slot);
     if (change.kind === "openai" && (!change.base_url || !change.model)) {
       state.message = { slot, tone: "error", text: t("Base URL and model are both needed.") };
+      draw();
+      return;
+    }
+    if (change.kind === "jiuwenswarm-a2a" && (!change.base_url || !change.a2a_attested)) {
+      state.message = {
+        slot, tone: "error",
+        text: t("The A2A endpoint and the deployment attestation are both needed."),
+      };
       draw();
       return;
     }

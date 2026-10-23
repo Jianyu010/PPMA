@@ -3,7 +3,7 @@
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 
 import pytest
 
@@ -22,6 +22,7 @@ from ppma.hyper_agent.ports.harness import (
     DispatchEnvelope,
     DispatchOutcome,
     DispatchResult,
+    Harness,
 )
 from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
@@ -853,3 +854,67 @@ def test_a_legacy_generation_in_the_engine_string_still_gates_the_keep() -> None
     )
     assert moved is not None
     assert moved.model == "haiku", "the pin moved: the roster does not keep the old engine"
+
+
+# ------------------------------------------------------------------ a JiuwenSwarm candidate (#807)
+
+
+def _a2a(*, checked_in: bool = True, harness: Harness | None = None) -> Candidate:
+    return Candidate(
+        id="main",
+        kind=roster.JIUWENSWARM_KIND,
+        available=True,
+        checked_in=checked_in,
+        workspace=False,
+        trust=CLOUD,
+        harness=harness if harness is not None else StubHarness(),
+    )
+
+
+@pytest.mark.anyio
+async def test_a_jiuwenswarm_candidate_runs_through_its_own_harness(tmp_path: Path) -> None:
+    own = StubHarness()
+    harness, fallback = _harness(FixedSource([_a2a(harness=own)]))
+    result = await harness.run(_envelope(workspace=tmp_path))
+    assert len(own.ran) == 1, "the candidate's A2A harness answered, not a workspace CLI"
+    assert fallback.ran == []
+    assert result.engine == "jiuwenswarm-a2a@main"
+    assert result.report == "fallback ran"  # the stub's own wording
+
+
+@pytest.mark.anyio
+async def test_a_jiuwenswarm_candidate_is_text_only_in_the_capability_hint() -> None:
+    harness, _fallback = _harness(FixedSource([_a2a()]))
+    hint = await harness.capabilities(frozenset({"general"}))
+    assert "can research and draft only; no file editing or commands" in hint
+
+
+@pytest.mark.anyio
+async def test_a_mission_with_a_tool_scope_never_routes_to_a2a(tmp_path: Path) -> None:
+    own = StubHarness()
+    harness, fallback = _harness(FixedSource([_a2a(harness=own)]))
+    result = await harness.run(replace(_envelope(workspace=tmp_path), tool_scope=("mail.send",)))
+    assert own.ran == [], "a text-only engine is not offered a tool scope"
+    assert len(fallback.ran) == 1
+    assert result.report == "fallback ran"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"stop_conditions": ("stop after the first tool call",)},
+        {"budget": Budget(max_wall_seconds=60, max_tokens=100)},
+        {"budget": Budget(max_wall_seconds=60, max_cost_usd=0.5)},
+    ],
+)
+async def test_a_mission_a2a_always_refuses_never_routes_to_a2a(
+    tmp_path: Path, changes: dict[str, Any]
+) -> None:
+    """A stop condition or a hard budget is refused at send time, so it is filtered first."""
+    own = StubHarness()
+    harness, fallback = _harness(FixedSource([_a2a(harness=own)]))
+    result = await harness.run(replace(_envelope(workspace=tmp_path), **changes))
+    assert own.ran == [], "a candidate that always refuses is not offered the dispatch"
+    assert len(fallback.ran) == 1
+    assert result.report == "fallback ran"
