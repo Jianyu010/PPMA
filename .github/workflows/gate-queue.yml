@@ -120,7 +120,7 @@ jobs:
       actions: write # the sweep re-runs a review run that ended without a review (#927)
       contents: read
       checks: read
-      issues: read # the PR's base_ref_changed events
+      issues: write # base_ref_changed events; the relevance re-check's request comment (#1255)
       pull-requests: read
       statuses: write
     steps:
