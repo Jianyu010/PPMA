@@ -13,6 +13,10 @@ routes read only; the explicitly requested event re-read below commits recovery 
   automatic backup's last run and last good copy (``null`` when backups are off; #461);
   ``flow`` counts the flow policy's rule-13 holds and the engine's refusals (ADR-0033, #437);
   ``calibration`` is how well emitted confidences matched judged outcomes (ADR-0006, #821).
+- ``GET /_local/about`` — what Settings → General → About PPMA shows for a bug report (#1314):
+  the build ``version`` and ``commit``, the installer's record (channel, ref, commit; ``null``
+  for a run from a checkout), the north contract's version, the OS, CPU arch and Python. Names
+  and versions only: never a path, a key or a token.
 - ``POST /_local/settle`` — wait until the work accepted so far has settled (lanes empty, no
   running task, no command a listening app still owes an answer to); ``504`` if it has not within
   ``timeout`` seconds. No clock moves: a timer due later is not waited for.
@@ -38,6 +42,7 @@ These replace the demo profile's ``/_demo/ledger``, ``/_demo/status`` and ``/_de
 
 import asyncio
 import ipaddress
+import platform
 import tempfile
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -49,7 +54,8 @@ from fastapi.params import Depends
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from ppma.common.version import build_version
+import ppma_contracts
+from ppma.common.version import build_commit, build_version, install_record
 from ppma.core.filters import MAX_REREAD
 from ppma.core.records import OWNER_SPACE
 from ppma.core.views import Views
@@ -165,6 +171,33 @@ async def _flow(local: LocalState, space: str, inference: Any) -> dict[str, Any]
     }
 
 
+def _os() -> dict[str, str]:
+    """The OS by its everyday name and version: macOS 15.1, Windows 11, Linux (its distribution)."""
+    system = platform.system()
+    if system == "Darwin":
+        return {"name": "macOS", "version": platform.mac_ver()[0] or platform.release()}
+    if system == "Linux":
+        try:
+            pretty = platform.freedesktop_os_release().get("PRETTY_NAME", "")
+        except OSError:
+            pretty = ""
+        return {"name": "Linux", "version": pretty or platform.release()}
+    return {"name": system or "unknown", "version": platform.release()}
+
+
+def about() -> dict[str, Any]:
+    """What About PPMA shows: versions, install channel and platform; no path, key or token."""
+    return {
+        "version": build_version(),
+        "commit": build_commit(),
+        "install": install_record(),
+        "contracts": ppma_contracts.__version__,
+        "os": _os(),
+        "arch": platform.machine() or None,
+        "python": platform.python_version(),
+    }
+
+
 def _local(request: Request) -> LocalState:
     return cast(LocalState, request.app.state.local)
 
@@ -269,6 +302,11 @@ def local_router(dependencies: Sequence[Depends]) -> APIRouter:
                 else None
             ),
         }
+
+    @router.get("/_local/about")
+    async def about_ppma() -> dict[str, Any]:
+        """The version, install channel and platform, for Settings → About PPMA (#1314)."""
+        return about()
 
     @router.get("/_local/filters")
     async def intake_filters(request: Request, space: str = LOCAL_SPACE) -> dict[str, Any]:

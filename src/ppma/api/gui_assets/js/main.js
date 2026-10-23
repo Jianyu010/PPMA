@@ -3,11 +3,13 @@
 // moves to its right (#885); on a narrow one it slides over a dimmed home.
 
 import { connection, memory, onSourceChange, setSetupToken, sources } from "./client.js";
+import { renderAbout } from "./about.js";
 import { renderApps } from "./apps.js";
 import { renderBlocks } from "./blocks.js";
 import { renderBackup } from "./backup.js";
 import { fill, h, icon } from "./dom.js";
 import { renderFeed } from "./feed.js";
+import { renderGeneral, settingsItem } from "./general.js";
 import { renderImport } from "./imports.js";
 import { language, languagePinned, locale, t } from "./i18n.js";
 import { renderKnows } from "./knows.js";
@@ -24,20 +26,22 @@ import { modelState, onModelChange, watchModel } from "./readiness.js";
 
 const FIRST_LIST_WAIT_MS = 3000;
 const ZONE_WAIT_MS = 1500;
-const LANGUAGES_SUB = "English · 简体中文";
 const DOCKED = window.matchMedia("(min-width: 820px)"); // styles.css: the sheet docks beside the home
 
+// A page with a `parent` opens from that page's list (Settings → General, #1314) and goes back to it.
 const PAGES = {
   knows: { title: t("What PPMA knows"), eyebrow: t("About you"), render: renderKnows },
   model: { title: t("Configure your model"), render: renderModel },
   apps: { title: t("Configure app"), render: renderApps },
-  privacy: { title: t("Privacy"), render: renderPrivacy },
   import: { title: t("Import"), render: renderImport },
   backup: { title: t("Backup and export"), render: renderBackup },
-  timezone: { title: t("Timezone"), render: renderTimezone },
   proactivity: { title: t("Proactivity"), render: renderProactivity },
-  language: { title: t("Language"), render: renderLanguage },
-  notifications: { title: t("Notifications"), render: renderNotifications, shellOnly: true },
+  general: { title: t("General"), render: renderGeneral },
+  timezone: { title: t("Timezone"), render: renderTimezone, parent: "general" },
+  language: { title: t("Language"), render: renderLanguage, parent: "general" },
+  privacy: { title: t("Privacy"), render: renderPrivacy, parent: "general" },
+  notifications: { title: t("Notifications"), render: renderNotifications, shellOnly: true, parent: "general" },
+  about: { title: t("About PPMA"), render: renderAbout, parent: "general" },
 };
 
 async function boot() {
@@ -104,33 +108,22 @@ async function boot() {
   menu.append(
     menuItem("cpu", t("Configure your model"), t("Main agent and System-1"), () => openSheet("model")),
     menuItem("link", t("Configure app"), t("Connect apps through the bridge"), () => openSheet("apps")),
-    menuItem("shield", t("Privacy"), t("What apps and engines may see"), () => openSheet("privacy")),
     menuItem("import", t("Import"), t("Bring in what you already have"), () => openSheet("import")),
     menuItem("archive", t("Backup and export"), t("Keep a copy, take your data out"), () => openSheet("backup")),
-    menuItem("clock", t("Timezone"), t("The time PPMA writes in"), () => openSheet("timezone")),
     menuItem("gauge", t("Proactivity"), t("How readily PPMA acts on its own"), () => openSheet("proactivity")),
-    // Named in both languages, so whoever lands in the wrong one can still find the way back.
-    menuItem("globe", language() === "en" ? "Language · 语言" : `${t("Language")} · Language`, LANGUAGES_SUB, () => openSheet("language")),
+    menuItem("sliders", t("General"), t("Timezone, language, privacy"), () => openSheet("general")),
   );
-  if (shell?.notifyCheck) {
-    menu.append(menuItem("bell", t("Notifications"), t("Check that PPMA can reach you"), () => openSheet("notifications")));
-  }
 
   function menuItem(iconName, label, sub, onclick) {
-    return h(
-      "button",
-      {
-        class: "menu-item",
-        type: "button",
-        role: "menuitem",
-        onclick: () => {
-          toggleMenu(false);
-          onclick();
-        },
+    return settingsItem(
+      iconName,
+      label,
+      sub,
+      () => {
+        toggleMenu(false);
+        onclick();
       },
-      h("span", { class: "menu-icon" }, icon(iconName, 18)),
-      h("span", {}, h("span", { class: "menu-label" }, label), h("span", { class: "menu-sub" }, sub)),
-      icon("chevron", 16),
+      "menuitem",
     );
   }
 
@@ -139,13 +132,16 @@ async function boot() {
   function openSheet(page) {
     disposePage?.();
     disposePage = null;
-    lastFocus = document.activeElement;
+    // Moving between General and its pages keeps where focus returns when the sheet closes.
+    if (sheet.hidden) lastFocus = document.activeElement;
     const body = h("div", { class: "sheet-body" });
+    const parent = PAGES[page].parent;
     fill(sheet, 
       h(
         "header",
         { class: "sheet-head" },
-        h("div", {}, h("p", { class: "eyebrow" }, PAGES[page].eyebrow ?? t("Settings")), h("h2", { id: "sheet-title" }, PAGES[page].title)),
+        parent && h("button", { class: "icon-btn back-btn", type: "button", "aria-label": t("Back to {page}", { page: PAGES[parent].title }), onclick: () => openSheet(parent) }, icon("back", 18)),
+        h("div", { class: "sheet-titles" }, h("p", { class: "eyebrow" }, PAGES[page].eyebrow ?? (parent ? PAGES[parent].title : t("Settings"))), h("h2", { id: "sheet-title" }, PAGES[page].title)),
         h("button", { class: "icon-btn", type: "button", "aria-label": t("Close settings"), onclick: closeSheet }, icon("close", 18)),
       ),
       body,
@@ -155,7 +151,7 @@ async function boot() {
     sheet.hidden = false;
     scrim.hidden = false;
     requestAnimationFrame(() => document.body.classList.add("sheet-open"));
-    disposePage = PAGES[page].render(body) ?? null;
+    disposePage = PAGES[page].render(body, { open: openSheet, notifications: Boolean(shell?.notifyCheck) }) ?? null;
     sheet.querySelector(".icon-btn")?.focus();
     location.hash = page;
   }

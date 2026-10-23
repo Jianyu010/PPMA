@@ -734,7 +734,8 @@ is `X.Y.0` only; `PPMA_CHANNEL=nightly` installs the newest `X.Y.Z`.
 history, the compare API for its shallow clone) and records the result in `desktop.json` and the
 tool environment's `install.json`. The running PPMA (`build_version()`) reads that record, then
 its own checkout's git (`+dirty` with local edits), then the installed floor `+unknown`, and names
-it in `ppma --version`, `/_local/status` (`version`), provenance (`Source.app_version`) and the
+it in `ppma --version`, `/_local/status` (`version`), `/_local/about` (with the commit, the
+install record and the platform, for Settings → General → About PPMA, #1314), provenance (`Source.app_version`) and the
 backup and export manifests; the tray shows `desktop.json`'s. Standard library only. Under
 #152 no component imports another: they depend on `common`, and only `bootstrap` wires
 implementations together. Inside a component, modules form a star (one orchestrator; leaf modules
