@@ -200,9 +200,12 @@ async def test_a_mission_past_its_wall_time_is_killed_with_what_it_started(
         )
 
     harness = WorkspaceHarness(agent_for, clock=_clock)
+    # The budget is long because it also reaches the agent: the mission ask carries it as
+    # ``AskBudget.max_seconds``, which ``ClaudeCodeAgent`` uses as the CLI's own process timeout,
+    # and under load that limit, not this test's injected timer, ended the run as FAILED (#1236).
     result = await run_dispatch(
         harness,
-        _envelope(workspace, seconds=3),
+        _envelope(workspace, seconds=600),
         sleep=lambda seconds: _expire_after_both_processes_start(workspace, seconds),
     )
 
