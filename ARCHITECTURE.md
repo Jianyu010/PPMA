@@ -562,6 +562,52 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
 
 Missions write their sandbox and staging only. Never authoritative state; never memory (invariant 4).
 
+### Mission control — the Core/Host side (ADR-0044; #1030)
+
+Missions proposes; the Core decides and commits. This is the seam that carries that, built as
+`docs/specs/missions-message-protocol-v0.md` (version 0.1) plus the Core/Host machinery behind it.
+Missions stays its own component and reaches PPMA only over that protocol.
+
+- **Protocol** (`common/mission_protocol.py`, v0): frozen envelopes in both directions, typed
+  payloads, submit/delivery receipts, snapshot reads and the three ports Missions holds
+  (`MissionGateway`, `MissionInbox`, `TaskSnapshotReader`). Parsing keeps `unsupported_version`,
+  `unknown_type` and `invalid_message` apart, and never echoes a payload.
+- **Records** (`core/mission_control/`): a task with its scopes, routes, attempts, controls, input
+  attempts, decision requests, send intents (the outbox) and route scan cursors, each keyed by its
+  own identity. `plan.py` renders them into one `MissionCommit`; `scope.py` decides a requested
+  route by a deterministic subset proof against the granted matcher and never merges its verdicts
+  (in scope, out of scope, unsupported).
+- **One write path** (`core/facade/mission_messages.py`): an inbound message commits its state
+  change and its `MissionReceipt` in the same commit, so an answer never exists without the change
+  it answers. Dedupe is per sender namespace (§12.1), and a stale compare-and-set re-decides
+  instead of dropping the message. A control result may only effect what it can prove: the attempt
+  must belong to this task, have run under the dispatch the result names, and be one the control
+  itself targeted. A verified stop of a pause writes `paused` over a stopped execution and
+  releases that dead execution's locks, where a bare `applied` changes nothing about execution
+  (§13.2 L02/L03).
+- **Restart** (`core/facade/mission_recovery.py`): a model-free survey of the committed records,
+  then at most one ordered resume commit — inspect what is active or unconfirmed first, re-arm what
+  is still owed under its own message id, and hand a route's scan over with its committed boundary
+  untouched. A resume also allocates the new dispatch/attempt pair it authorizes and commits the
+  task bound to it, because a start/resume control carries a fresh pair and the Host has nothing to
+  execute until the Core has committed that binding; the body it hands the delivery side is the
+  rendered `task.control` itself. Nothing is fabricated: an ACK is not processing, a timeout is not
+  a stop, and a missing liveness record stays missing.
+- **Host transport** (`runtime/mission_bridge.py`, `runtime/mission_delivery.py`): the bridge is the
+  gateway Missions submits to and reads snapshots from; it queues a message on the model-free
+  `missions` lane and reads the receipt back, so it never invents an acceptance. The doorbell fans
+  a recorded envelope out to the mission consumers before the intake filter screens it (§14.2). The
+  delivery side drains the committed outbox, rechecks egress per operation against committed state,
+  and commits every outcome through the Core; the retry ladder settles at 30 s and the data budget
+  is 120/hour with a burst of 10, both durable. The lane follows the work: a message the Core
+  commits with no engine goes on the `missions` lane, while one that may have to wait for a model
+  (`mission.report`, `decision.request`) goes on `background`, so a parked item never holds a stop
+  confirmation behind it.
+- **Planned:** the route-scan worker that copies ledger events to Missions as `event.input`
+  intents, and the fenced-epoch confirmation of #1152.
+- **Not here:** the Missions process itself, review verdicts and model questions (the Core's
+  Commander), lanes and timers (the Runtime).
+
 ### Storage — `src/ppma/storage/` (Built)
 
 A thin translation layer to storage backends, the counterpart of HyperAgent for bytes. It keeps and

@@ -14,6 +14,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from datetime import UTC, datetime
 from typing import Any
 
+from ppma.common.mission_protocol import MissionInbox
 from ppma.common.trace import TRACE_TOKEN
 from ppma.core import records
 from ppma.core.commander.wakes import WAKE_PREFIX
@@ -24,6 +25,7 @@ from ppma.core.triggers import (
     BACKGROUND,
     DISPATCHES,
     INTERACTIVE,
+    MISSIONS,
     RESPONSES,
     SURFACE_TRIGGER_PREFIXES,
     EventTrigger,
@@ -32,6 +34,7 @@ from ppma.core.triggers import (
     TimerTrigger,
     Trigger,
     UserMessageTrigger,
+    is_model_free,
 )
 from ppma.hyper_agent.ports.errors import EngineUnavailableError
 from ppma.hyper_agent.ports.harness import Harness
@@ -39,7 +42,7 @@ from ppma.missions.sandbox import Sandbox
 from ppma.runtime.delivery import Delivery
 from ppma.runtime.dispatches import DispatchRunner
 from ppma.runtime.filter import IntakeFilters
-from ppma.runtime.ingress.doorbell import Doorbell
+from ppma.runtime.ingress.doorbell import Doorbell, MissionFanout
 from ppma.runtime.ingress.router import Routing
 from ppma.runtime.lanes import (
     DEFAULT_RETRY,
@@ -49,6 +52,12 @@ from ppma.runtime.lanes import (
     RetryCallback,
     RetryPolicy,
     _trigger_token,
+)
+from ppma.runtime.mission_bridge import LaneTriggerSink, build_mission_bridge
+from ppma.runtime.mission_delivery import (
+    MissionCommitter,
+    MissionDelivery,
+    build_mission_delivery,
 )
 from ppma.runtime.observe.activity import ActivityBoard
 from ppma.runtime.observe.liveness import Liveness
@@ -154,6 +163,8 @@ class Runtime:
         backups: BackupTimer | None = None,
         engine_ready: Callable[[], bool] | None = None,
         engine_sleep: Sleeper = default_sleep,
+        mission_committer: MissionCommitter | None = None,
+        mission_inbox: MissionInbox | None = None,
     ) -> None:
         self._core = core
         self._engine_ready = engine_ready
@@ -218,12 +229,43 @@ class Runtime:
                 on_retry=self._retry_notice(DISPATCHES.name),
                 on_retry_end=self._retry_clear if activity is not None else None,
             ),
+            MISSIONS.name: Lane(
+                MISSIONS.name,
+                MISSIONS,
+                1,
+                self._handle,
+                on_failure=self._record_failure,
+                retry=retry,
+                retry_sleep=retry_sleep,
+            ),
         }
         self._lanes: Lanes = lanes
         self._dispatches = DispatchRunner(
             core, harness, sandbox, lanes, clock=clock, sleep=sleep, state=state
         )
-        self.doorbell = Doorbell(core, router, lanes, filters=IntakeFilters(core))
+        # The Host gateway Missions reaches: it validates an envelope, queues it as a typed trigger
+        # on the missions lane and reads the Core's committed receipt back. It never commits, so the
+        # Core stays the sole commit authority and a recorded envelope is never lost (handoff §9).
+        self.missions = build_mission_bridge(core, LaneTriggerSink(lanes), clock=clock)
+        # The outbox sender is composed only when a transport exists: with no Missions inbox
+        # there is nothing to deliver to, and the committed intents stay durable until one is
+        # wired by the composition root (handoff 2026-10-22 §15, §20 slice 6).
+        self.mission_delivery: MissionDelivery | None = (
+            build_mission_delivery(state, mission_committer, mission_inbox, clock=clock)
+            if state is not None and mission_committer is not None and mission_inbox is not None
+            else None
+        )
+        self._mission_spaces: tuple[str, ...] = ()
+        self._mission_drain: asyncio.Task[None] | None = None
+        # The sender is a mission consumer too: an intent committed after start must wake its
+        # drain, or the outbox would wait on a signal nothing raises. It is composed above, so a
+        # Runtime without a transport registers the bridge alone (handoff §14.2, §15).
+        consumers: list[MissionFanout] = [self.missions]
+        if self.mission_delivery is not None:
+            consumers.append(self.mission_delivery)
+        self.doorbell = Doorbell(
+            core, router, lanes, filters=IntakeFilters(core), missions=tuple(consumers)
+        )
         self.delivery = Delivery(ledger)
         self.liveness = Liveness(ledger, self.delivery, self.doorbell, clock)
         self._owed = owed
@@ -290,6 +332,14 @@ class Runtime:
             marked = await self._state.list(records.SYSTEM_SPACE, prefix=records.SPACES_PREFIX)
             for record in marked:
                 space = record.key.removeprefix(records.SPACES_PREFIX)
+                # §17: the committed survey and its one resume commit run before this space is
+                # re-armed or routed, and they ask no model, so a stop is still confirmed with
+                # every engine offline. A failure here blocks nothing else: the records stay
+                # committed and the next restart surveys them again.
+                try:
+                    await self._core.resume_missions(space)
+                except Exception:
+                    logger.warning("mission recovery failed in %s", space, exc_info=True)
                 await self._scheduler.refresh(space)
                 # An event accepted (202) but not handled when PPMA stopped is routed again.
                 owed = await self._core.unhandled(space)
@@ -335,6 +385,13 @@ class Runtime:
                 queued = list(await self._core.queued_refusals(space))
                 if queued:
                     self._start_reread(space, queued)
+        self._mission_spaces = tuple(known_spaces)
+        if self.mission_delivery is not None:
+            # Recovery has re-armed whatever a crash left owed, so the sender's first pass
+            # delivers it before it starts waiting for a doorbell wake (§17 step 5). The drain is
+            # raised even with no space marked yet: a space can be created while the runtime is
+            # serving, and the drain picks it up on its next pass (§15, F4).
+            self._mission_drain = asyncio.create_task(self._drain_missions())
         # A dispatch a restart cut off runs again from the envelope its record kept (#171).
         for resumed in resumed_dispatches:
             task = asyncio.create_task(self._dispatches.resume_dispatch(resumed))
@@ -552,6 +609,10 @@ class Runtime:
     async def stop(self) -> None:
         """Stop every lane's worker pool, then cancel and await any outstanding dispatch tasks."""
         await self.liveness.stop()
+        if self._mission_drain is not None:
+            self._mission_drain.cancel()
+            await asyncio.gather(self._mission_drain, return_exceptions=True)
+            self._mission_drain = None
         self.delivery.close()
         if self.backups is not None:
             await self.backups.stop()  # a run in progress finishes before the stores close
@@ -566,6 +627,93 @@ class Runtime:
             await asyncio.gather(*tasks, return_exceptions=True)
         for close in self._close:
             await close()
+
+    async def _drain_missions(self) -> None:
+        """Send what the outbox owes in every marked space, then wait for the next wake (§15).
+
+        The send is attempt-then-wait, not wait-then-send, so a restart delivers what it owed
+        before it settles; the doorbell wake is only a hint that more may now be owed. One
+        space's failure never stops another's, and nothing here is retried beyond what the
+        durable outbox already schedules.
+        """
+        delivery = self.mission_delivery
+        if delivery is None:
+            return
+        while True:
+            for space in await self._mission_spaces_now():
+                await self._drain_space(delivery, space)
+            await self._wait_for_mission_work(delivery)
+
+    async def _mission_spaces_now(self) -> tuple[str, ...]:
+        """Every space the mission drain must cover, refreshed from the committed marks (§15).
+
+        ``start`` only takes a snapshot, but a space can appear while the runtime is serving: the
+        Core marks a space when it commits a mission message there (``commit_mission`` marks it
+        first, like ``record_inbound``), and that mark is the durable signal a snapshot misses. The
+        set only grows — a space is never unmarked — so a drain never forgets one, and a space
+        registered by hand (tests, an embedding caller) is kept too.
+        """
+        marked = set(self._mission_spaces)
+        if self._state is not None:
+            marked.update(
+                record.key.removeprefix(records.SPACES_PREFIX)
+                for record in await self._state.list(
+                    records.SYSTEM_SPACE, prefix=records.SPACES_PREFIX
+                )
+            )
+        self._mission_spaces = tuple(sorted(marked))
+        return self._mission_spaces
+
+    async def _wait_for_mission_work(self, delivery: MissionDelivery) -> None:
+        """Wait for a doorbell recording, but never past the next scheduled retry (§15).
+
+        ``wait_for_wake`` alone is not enough: a send parked on ``next_due_at`` has nothing coming
+        to wake it, so in a quiet space its retry would wait for a signal that is never sent. The
+        sleep is capped at the soonest of those moments and then the drain runs again. When nothing
+        is parked there is no deadline and the wait is unbounded, which is what a doorbell is for.
+        """
+        soonest: datetime | None = None
+        for space in self._mission_spaces:
+            moment = await delivery.next_due_at(space)
+            if moment is not None and (soonest is None or moment < soonest):
+                soonest = moment
+        timeout = None
+        if soonest is not None:
+            timeout = max(0.0, (soonest - delivery.now()).total_seconds())
+        try:
+            await asyncio.wait_for(delivery.wait_for_wake(), timeout)
+        except TimeoutError:
+            # The deadline is what woke us: the next pass retries what the ladder parked.
+            return
+
+    async def _drain_space(self, delivery: MissionDelivery, space: str) -> None:
+        """Drain one space until nothing more is due now, so a backlog past ``batch`` continues.
+
+        ``MissionDelivery.drain`` stops at its ``batch`` (32), while a restart can owe one control
+        plus one intent per resumed task; a single batch per wake would leave the rest waiting for
+        a signal that may never come, so each wake keeps draining until ``due`` is empty.
+
+        Each pass normally shrinks the due set: an attempt settles its record either into a
+        terminal transport state (acked, blocked, done) or onto a later ``next_due_at`` — the retry
+        ladder starts at one second and the clock is read afresh on each pass — so the same record
+        is not due twice in a row. The one way a whole pass can leave every due record due is a
+        clock that stepped backwards between ``due`` and the attempt (an attempt that finds its
+        record not due commits nothing), so that case stops after this one pass instead of
+        spinning; the records stay owed and the next wake retries them. A failed pass ends this
+        space's turn too, and the other spaces still get theirs.
+        """
+        try:
+            while True:
+                before = {record.message_id for record in await delivery.due(space)}
+                if not before:
+                    return
+                await delivery.drain(space)
+                if {record.message_id for record in await delivery.due(space)} == before:
+                    return
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("a mission delivery pass failed in %s", space, exc_info=True)
 
     async def _handle(
         self,
@@ -583,6 +731,10 @@ class Runtime:
         while True:
             while (
                 not isinstance(trigger, TimerTrigger)
+                # A mechanical mission commit must not queue behind an offline engine: the work
+                # the Core owes here needs no model, so holding it would strand a stop confirmation
+                # or a receipt while the engine is down (handoff §21.7 I06, I10).
+                and not is_model_free(trigger)
                 and self._engine_ready is not None
                 and not self._engine_ready()
             ):

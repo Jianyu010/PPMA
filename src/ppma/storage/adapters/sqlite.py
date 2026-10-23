@@ -31,7 +31,14 @@ from ppma.storage.adapters._sqlite_common import (
     utc,
 )
 from ppma.storage.ports.read import CommitProvenance, LedgerEntry, StateRecord
-from ppma.storage.ports.write import AppendResult, CommitResult, ConflictError, StateChange
+from ppma.storage.ports.write import (
+    AppendResult,
+    BoundaryCommitResult,
+    BoundaryUnavailable,
+    CommitResult,
+    ConflictError,
+    StateChange,
+)
 from ppma_contracts.envelope import Message
 
 __all__ = ["SCHEMA_VERSION", "SqliteEventLedger", "SqliteStateStore", "StorageClosedError"]
@@ -265,6 +272,25 @@ class SqliteStateStore(SqliteStoreBase):
     ) -> CommitResult:
         return await self._run(self._sync_commit, space, changes, provenance, expected_version)
 
+    async def commit_with_boundary(
+        self,
+        space: str,
+        build: Callable[[int], Sequence[StateChange]],
+        provenance: CommitProvenance,
+        *,
+        expected_version: int | None = None,
+    ) -> BoundaryCommitResult:
+        """``BoundaryStore`` over the event ledger's table in this same SQLite file (§12.3).
+
+        ``BEGIN IMMEDIATE`` takes the write lock before the boundary is read, so no other
+        connection — this process's ledger adapter included — can append until the state commit
+        that carries the boundary has itself committed. The boundary is therefore exact, not a
+        guess, and a caller must not derive one from ``head`` in a separate step.
+        """
+        return await self._run(
+            self._sync_commit_with_boundary, space, build, provenance, expected_version
+        )
+
     def _record_from_row(self, space: str, row: Sequence[Any]) -> StateRecord:
         return StateRecord(
             space=space,
@@ -319,55 +345,102 @@ class SqliteStateStore(SqliteStoreBase):
     ) -> CommitResult:
         conn.execute("BEGIN IMMEDIATE")
         try:
-            current = self._sync_version(conn, space)
-            if expected_version is not None and expected_version != current:
-                raise ConflictError(expected=expected_version, actual=current)
-            if not changes:
-                raise ValueError("commit requires at least one change")
-            new_version = current + 1
-            stamp = utc(self._clock())
-            provenance_json = dump_provenance(provenance)
-            written: dict[str, StateRecord] = {}
-            for change in changes:
-                if change.value is None:
-                    conn.execute(
-                        "DELETE FROM state WHERE space = ? AND key = ?", (space, change.key)
-                    )
-                    written.pop(change.key, None)
-                    continue
-                value = copy.deepcopy(dict(change.value))
-                conn.execute(
-                    "INSERT INTO state (space, key, value_json, version, updated_at, "
-                    "provenance_json) VALUES (?, ?, ?, ?, ?, ?) "
-                    "ON CONFLICT(space, key) DO UPDATE SET value_json = excluded.value_json, "
-                    "version = excluded.version, updated_at = excluded.updated_at, "
-                    "provenance_json = excluded.provenance_json",
-                    (
-                        space,
-                        change.key,
-                        json.dumps(value, separators=(",", ":")),
-                        new_version,
-                        stamp.isoformat(),
-                        provenance_json,
-                    ),
-                )
-                written[change.key] = StateRecord(
-                    space=space,
-                    key=change.key,
-                    value=value,
-                    version=new_version,
-                    updated_at=stamp,
-                    provenance=provenance,
-                )
-            conn.execute(
-                "INSERT INTO space_versions (space, version) VALUES (?, ?) "
-                "ON CONFLICT(space) DO UPDATE SET version = excluded.version",
-                (space, new_version),
-            )
+            result = self._sync_write(conn, space, changes, provenance, expected_version)
             conn.execute("COMMIT")
         except BaseException:
             _rollback(conn)
             raise
+        return result
+
+    def _sync_commit_with_boundary(
+        self,
+        conn: sqlite3.Connection,
+        space: str,
+        build: Callable[[int], Sequence[StateChange]],
+        provenance: CommitProvenance,
+        expected_version: int | None,
+    ) -> BoundaryCommitResult:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            # Refuse a stale decision before anything else, so it neither runs ``build`` nor
+            # consumes a boundary (``_sync_write`` re-checks inside the same transaction).
+            current = self._sync_version(conn, space)
+            if expected_version is not None and expected_version != current:
+                raise ConflictError(expected=expected_version, actual=current)
+            boundary = self._sync_ledger_head(conn, space)
+            changes = tuple(build(boundary))
+            result = self._sync_write(conn, space, changes, provenance, expected_version)
+            conn.execute("COMMIT")
+        except BaseException:
+            _rollback(conn)
+            raise
+        return BoundaryCommitResult(
+            version=result.version, records=result.records, boundary=boundary
+        )
+
+    def _sync_ledger_head(self, conn: sqlite3.Connection, space: str) -> int:
+        """The ledger's highest committed ``seq``; the caller holds the write lock."""
+        try:
+            row = conn.execute("SELECT MAX(seq) FROM events WHERE space = ?", (space,)).fetchone()
+        except sqlite3.OperationalError as error:
+            raise BoundaryUnavailable(
+                "commit_with_boundary needs the event ledger in the same SQLite file (this "
+                "connection cannot see an events table); point both adapters at one path"
+            ) from error
+        return int(row[0]) if row is not None and row[0] is not None else 0
+
+    def _sync_write(
+        self,
+        conn: sqlite3.Connection,
+        space: str,
+        changes: Sequence[StateChange],
+        provenance: CommitProvenance,
+        expected_version: int | None,
+    ) -> CommitResult:
+        """Validate and write inside an ALREADY OPEN transaction; the caller begins and commits."""
+        current = self._sync_version(conn, space)
+        if expected_version is not None and expected_version != current:
+            raise ConflictError(expected=expected_version, actual=current)
+        if not changes:
+            raise ValueError("commit requires at least one change")
+        new_version = current + 1
+        stamp = utc(self._clock())
+        provenance_json = dump_provenance(provenance)
+        written: dict[str, StateRecord] = {}
+        for change in changes:
+            if change.value is None:
+                conn.execute("DELETE FROM state WHERE space = ? AND key = ?", (space, change.key))
+                written.pop(change.key, None)
+                continue
+            value = copy.deepcopy(dict(change.value))
+            conn.execute(
+                "INSERT INTO state (space, key, value_json, version, updated_at, "
+                "provenance_json) VALUES (?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(space, key) DO UPDATE SET value_json = excluded.value_json, "
+                "version = excluded.version, updated_at = excluded.updated_at, "
+                "provenance_json = excluded.provenance_json",
+                (
+                    space,
+                    change.key,
+                    json.dumps(value, separators=(",", ":")),
+                    new_version,
+                    stamp.isoformat(),
+                    provenance_json,
+                ),
+            )
+            written[change.key] = StateRecord(
+                space=space,
+                key=change.key,
+                value=value,
+                version=new_version,
+                updated_at=stamp,
+                provenance=provenance,
+            )
+        conn.execute(
+            "INSERT INTO space_versions (space, version) VALUES (?, ?) "
+            "ON CONFLICT(space) DO UPDATE SET version = excluded.version",
+            (space, new_version),
+        )
         return CommitResult(
             version=new_version,
             records=tuple(sorted(written.values(), key=lambda record: record.key)),

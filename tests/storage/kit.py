@@ -18,6 +18,7 @@ import pytest
 
 from ppma.storage.ports.read import CommitProvenance, LedgerEntry
 from ppma.storage.ports.write import (
+    BoundaryStore,
     ConflictError,
     EventLedger,
     FileStore,
@@ -32,11 +33,15 @@ LedgerFactory = Callable[[], EventLedger]
 StateFactory = Callable[[], StateStore]
 FileFactory = Callable[[], FileStore]
 IndexFactory = Callable[[], Index]
+# An authorized boundary is only meaningful over a ledger whose appends are ordered against the
+# state writes, so this factory hands back the whole ordered triple, not three independent stores.
+BoundaryFactory = Callable[[], "tuple[EventLedger, StateStore, BoundaryStore]"]
 
 LedgerCheck = Callable[[LedgerFactory], Coroutine[Any, Any, None]]
 StateCheck = Callable[[StateFactory], Coroutine[Any, Any, None]]
 FileCheck = Callable[[FileFactory], Coroutine[Any, Any, None]]
 IndexCheck = Callable[[IndexFactory], Coroutine[Any, Any, None]]
+BoundaryCheck = Callable[[BoundaryFactory], Coroutine[Any, Any, None]]
 
 FIXED_TIME = datetime(2026, 10, 9, 12, 0, 0, tzinfo=UTC)
 
@@ -394,6 +399,143 @@ async def check_index_delete_removes(make_index: IndexFactory) -> None:
     assert list(await index.search(space, "gauss")) == []
 
 
+# ------------------------------------------------------- BoundaryStore
+
+
+def _boundary_change(boundary: int, key: str = "mission_keys/x") -> StateChange:
+    return StateChange(key=key, value={"boundary": boundary})
+
+
+async def check_boundary_pins_the_ledger_head(make_boundary: BoundaryFactory) -> None:
+    """The boundary is the ledger's exact head, handed to ``build`` and returned (§12.3)."""
+    ledger, state, boundary_store = make_boundary()
+    space = "space1"
+    for _ in range(3):
+        await ledger.append(space, _message(space))
+
+    seen: list[int] = []
+
+    def build(boundary: int) -> Sequence[StateChange]:
+        seen.append(boundary)
+        return [_boundary_change(boundary)]
+
+    result = await boundary_store.commit_with_boundary(space, build, _provenance())
+
+    assert seen == [3]
+    assert result.boundary == 3
+    assert result.version == 1
+    assert [record.key for record in result.records] == ["mission_keys/x"]
+    record = await state.get(space, "mission_keys/x")
+    assert record is not None
+    assert record.value == {"boundary": 3}
+    assert await state.version(space) == 1
+    # Committing state never moves the ledger.
+    assert await ledger.head(space) == 3
+
+
+async def check_boundary_never_undercounts_a_finished_append(
+    make_boundary: BoundaryFactory,
+) -> None:
+    """Appends and boundary commits stay consistent while they interleave (§12.3).
+
+    Every append that finished before a commit was issued is already committed to the ledger, so
+    that commit's boundary must include it; and a boundary can never name a sequence the ledger
+    has not assigned yet. Boundaries also never move backwards between sequential commits.
+    """
+    ledger, state, boundary_store = make_boundary()
+    space = "space1"
+    finished = 0
+    seqs: list[int] = []
+    boundaries: list[int] = []
+
+    async def append_one() -> None:
+        nonlocal finished
+        result = await ledger.append(space, _message(space))
+        seqs.append(result.entry.seq)
+        finished += 1
+
+    async def commit_one(index: int) -> int:
+        result = await boundary_store.commit_with_boundary(
+            space,
+            lambda boundary: [_boundary_change(boundary, key=f"mission_keys/{index}")],
+            _provenance(),
+        )
+        return result.boundary
+
+    for index in range(4):
+        already = finished
+        _appended, _appended_again, boundary = await asyncio.gather(
+            append_one(), append_one(), commit_one(index)
+        )
+        assert already <= boundary <= 8
+        stored = await state.get(space, f"mission_keys/{index}")
+        assert stored is not None
+        assert stored.value == {"boundary": boundary}
+        boundaries.append(boundary)
+
+    assert sorted(seqs) == list(range(1, 9))
+    assert await ledger.head(space) == 8
+    assert boundaries == sorted(boundaries)
+    assert await state.version(space) == 4
+
+
+async def check_boundary_conflict_leaves_everything_untouched(
+    make_boundary: BoundaryFactory,
+) -> None:
+    """A stale CAS decision runs no ``build`` and writes neither state nor a boundary."""
+    ledger, state, boundary_store = make_boundary()
+    space = "space1"
+    await ledger.append(space, _message(space))
+    await state.commit(space, [StateChange(key="a", value={"v": 1})], _provenance())
+
+    built: list[int] = []
+
+    def build(boundary: int) -> Sequence[StateChange]:
+        built.append(boundary)
+        return [_boundary_change(boundary)]
+
+    with pytest.raises(ConflictError) as exc:
+        await boundary_store.commit_with_boundary(space, build, _provenance(), expected_version=0)
+
+    assert exc.value.expected == 0
+    assert exc.value.actual == 1
+    assert built == []
+    assert await state.version(space) == 1
+    assert await state.get(space, "mission_keys/x") is None
+    assert await ledger.head(space) == 1
+
+
+async def check_boundary_requires_at_least_one_change(make_boundary: BoundaryFactory) -> None:
+    """``build`` returning nothing is refused, exactly as an empty ``commit`` is."""
+    ledger, state, boundary_store = make_boundary()
+    space = "space1"
+    await ledger.append(space, _message(space))
+    with pytest.raises(ValueError, match="at least one change"):
+        await boundary_store.commit_with_boundary(space, lambda boundary: (), _provenance())
+    assert await state.version(space) == 0
+    assert await ledger.head(space) == 1
+
+
+async def check_boundary_records_come_back_in_key_order(make_boundary: BoundaryFactory) -> None:
+    _ledger, state, boundary_store = make_boundary()
+    space = "space1"
+    result = await boundary_store.commit_with_boundary(
+        space,
+        lambda boundary: [
+            StateChange(key="mission_keys/c", value={"boundary": boundary}),
+            StateChange(key="mission_keys/a", value={"boundary": boundary}),
+            StateChange(key="mission_keys/b", value={"boundary": boundary}),
+        ],
+        _provenance(),
+    )
+    assert [record.key for record in result.records] == [
+        "mission_keys/a",
+        "mission_keys/b",
+        "mission_keys/c",
+    ]
+    assert await state.version(space) == 1
+
+
 # Every scenario a concrete test module should run, grouped by port.
 LEDGER_CHECKS: Sequence[LedgerCheck] = (
     check_ledger_seq_starts_at_one_and_gapless,
@@ -428,4 +570,12 @@ INDEX_CHECKS: Sequence[IndexCheck] = (
     check_index_ties_broken_by_key,
     check_index_snippet_is_first_120_chars,
     check_index_delete_removes,
+)
+
+BOUNDARY_CHECKS: Sequence[BoundaryCheck] = (
+    check_boundary_pins_the_ledger_head,
+    check_boundary_never_undercounts_a_finished_append,
+    check_boundary_conflict_leaves_everything_untouched,
+    check_boundary_requires_at_least_one_change,
+    check_boundary_records_come_back_in_key_order,
 )

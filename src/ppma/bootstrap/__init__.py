@@ -69,6 +69,7 @@ from ppma.bootstrap.wiring import (
     worker_settings,
     workers_enabled,
 )
+from ppma.common.mission_protocol import MissionInbox
 from ppma.core.calibration import Calibrator, FixedCalibrator, LearnedCalibrator, Learning
 from ppma.core.commit import Committer
 from ppma.core.core import Core
@@ -104,7 +105,9 @@ from ppma.storage.adapters.files import DiskFileStore
 from ppma.storage.adapters.memory import (
     InMemoryEventLedger,
     InMemoryFileStore,
+    InMemoryLedgerBoundary,
     InMemoryStateStore,
+    in_memory_storage,
 )
 from ppma.storage.adapters.sqlite import SqliteEventLedger, SqliteStateStore
 from ppma_contracts.ids import new_ulid
@@ -264,6 +267,7 @@ def _wire(
     backups: BackupTimer | None = None,
     default_zone: str = "UTC",
     engine_ready: Callable[[], bool] | None = None,
+    missions_inbox: MissionInbox | None = None,
 ) -> Wired:
     """Wire one server: the Core, its views and harness, a Runtime over the stores, observers.
 
@@ -278,15 +282,18 @@ def _wire(
     """
     ledger: InMemoryEventLedger | SqliteEventLedger
     state: InMemoryStateStore | SqliteStateStore
+    # The authorized-boundary capability (§12.3): the SQLite state store reads the ledger's head
+    # inside its own write transaction, so both adapters must share ONE file; the in-memory pair
+    # shares one per-space ordering instead.
+    boundary: InMemoryLedgerBoundary | SqliteStateStore
     close: tuple[Callable[[], Awaitable[None]], ...] = ()
     if store is not None:
         sqlite_ledger = SqliteEventLedger(store, clock=clock)
         sqlite_state = SqliteStateStore(store, clock=clock)
-        ledger, state = sqlite_ledger, sqlite_state
+        ledger, state, boundary = sqlite_ledger, sqlite_state, sqlite_state
         close = (sqlite_ledger.close, sqlite_state.close)
     else:
-        ledger = InMemoryEventLedger(clock=clock)
-        state = InMemoryStateStore(clock=clock)
+        ledger, state, boundary = in_memory_storage(clock=clock)
     tap = LedgerTap(CursorPool())
     holds = FlowHolds()
     runtime: Runtime | None = None
@@ -313,6 +320,7 @@ def _wire(
         files=file_store,
         workers=workers_enabled(os.environ),
         worker_settings=worker_settings(os.environ),
+        boundary=boundary,
     )
     wired = wire_core(
         committer,
@@ -352,6 +360,10 @@ def _wire(
         retry=LLM_LANE_RETRY if live else DEFAULT_RETRY,
         backups=backups,
         engine_ready=engine_ready,
+        # The outbox sender is built only when a transport is wired: without a Missions peer
+        # every intent stays durable in the outbox until one is supplied (§15, §20 slice 6).
+        mission_committer=committer,
+        mission_inbox=missions_inbox,
     )
     exporter = Exporter(state, ledger, file_store, wired.views, clock=clock)
     return Wired(
@@ -503,6 +515,7 @@ def build(
     max_calls: int | None = None,
     synthetic: bool = False,
     default_zone: str = "UTC",
+    missions_inbox: MissionInbox | None = None,
 ) -> FastAPI:
     """Wire the requested profile into a ready-to-serve FastAPI app (ADR-0031).
 
@@ -800,6 +813,7 @@ def build(
         backups=backups,
         default_zone=default_zone,
         engine_ready=(lambda: manager.agent.selected("main") is not None) if manager else None,
+        missions_inbox=missions_inbox,
     )
     return _app(
         wired,
