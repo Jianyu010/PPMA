@@ -76,6 +76,7 @@ class TaskSnapshot:
     can_inject: bool = False
     attempt_owner_epoch: int | None = None
     retained_attempts: tuple[AttemptReference, ...] = ()
+    pending_start_control_id: str | None = None
 
     @property
     def execution_epoch(self) -> int:
@@ -112,6 +113,12 @@ class TaskSnapshot:
             raise ValueError("retained attempt owner epoch cannot exceed current epoch")
         if len(self.attempt_references) > MAX_RETAINED_ATTEMPTS:
             raise ValueError(f"snapshot may retain at most {MAX_RETAINED_ATTEMPTS} attempts")
+        if self.pending_start_control_id is not None and (
+            not self.pending_start_control_id
+            or self.lifecycle is not TaskLifecycle.RUNNING
+            or self.dispatch_id is None
+        ):
+            raise ValueError("pending start requires a running task with a committed binding")
 
 
 class ControlOperation(StrEnum):
@@ -300,6 +307,7 @@ class TaskManager:
         self._revoked_epochs: set[tuple[str, str, int]] = set()
         self._unresolved_revocations: set[tuple[str, str, int]] = set()
         self._active_attempts: dict[tuple[str, str], dict[tuple[int, str, str], None]] = {}
+        self._locally_started: set[tuple[str, str, int, str, str]] = set()
         self._confirmed_stopped: set[tuple[str, str, int, str, str]] = set()
         self._stopping_attempts: set[tuple[str, str, int, str, str]] = set()
         self._stop_in_flight: set[tuple[str, str, int, str, str]] = set()
@@ -326,6 +334,12 @@ class TaskManager:
             and snapshot.task_revision == current.task_revision
         ):
             if _snapshot_metadata(snapshot) != _snapshot_metadata(current):
+                return False
+            if (
+                current.pending_start_control_id is not None
+                and snapshot.pending_start_control_id is not None
+                and current.pending_start_control_id != snapshot.pending_start_control_id
+            ):
                 return False
             try:
                 snapshot = _with_merged_attempts(current, snapshot)
@@ -369,6 +383,7 @@ class TaskManager:
                 self._active_attempts.get(key, {}).pop(ended_attempt, None)
                 self._stopping_attempts.discard(identity)
                 self._confirmed_stopped.add(identity)
+                self._locally_started.discard(identity)
         active_attempts = {
             (reference.owner_epoch, reference.dispatch_id, reference.attempt_id)
             for reference in snapshot.retained_attempts
@@ -637,17 +652,39 @@ class TaskManager:
             return self._reject(control, ControlResultKind.STALE, "owner epoch is revoked")
         if binding is None:
             return self._reject(control, ControlResultKind.FAILED, "execution binding missing")
-        if snapshot.lifecycle not in (TaskLifecycle.READY, TaskLifecycle.PAUSED):
+        pending_start = (
+            snapshot.pending_start_control_id == control.control_id
+            and snapshot.lifecycle is TaskLifecycle.RUNNING
+            and (snapshot.dispatch_id, snapshot.attempt_id)
+            == (binding.dispatch_id, binding.attempt_id)
+            and snapshot.execution_epoch == control.owner_epoch
+        )
+        if (
+            snapshot.lifecycle not in (TaskLifecycle.READY, TaskLifecycle.PAUSED)
+            and not pending_start
+        ):
             return self._reject(control, ControlResultKind.STALE, "task is not startable")
         active_for_epoch = self._active_attempts.get((control.space, control.task_id), {})
-        if active_for_epoch or any(
-            item[:2] == (control.space, control.task_id) for item in self._unresolved_revocations
+        target = (control.owner_epoch, binding.dispatch_id, binding.attempt_id)
+        identity = (control.space, control.task_id, *target)
+        other_active = any(item != target or not pending_start for item in active_for_epoch)
+        if (
+            other_active
+            or identity in self._locally_started
+            or identity in self._confirmed_stopped
+            or any(
+                item[:2] == (control.space, control.task_id)
+                for item in self._unresolved_revocations
+            )
         ):
             return self._reject(
                 control, ControlResultKind.UNKNOWN, "prior execution attempt is not reconciled"
             )
         if binding.dispatch_id != binding.envelope.dispatch_id:
             return self._reject(control, ControlResultKind.FAILED, "dispatch binding mismatch")
+        # Once launch is attempted, a backend exception cannot prove no process was created.
+        # Keep this fence until the attempt is explicitly reconciled as stopped.
+        self._locally_started.add(identity)
         try:
             await self._execution.start(binding)
         except Exception as exc:
@@ -715,6 +752,7 @@ class TaskManager:
             confirmation = StopConfirmation(request, ExecutionState.STOPPED)
         kind = _stop_result_kind(confirmation)
         if confirmation.confirmed:
+            self._locally_started.discard(attempt_key)
             self._stopping_attempts.discard(attempt_key)
             self._active_attempts.get((control.space, control.task_id), {}).pop(
                 (control.owner_epoch, request.dispatch_id, request.attempt_id), None
@@ -808,6 +846,7 @@ class TaskManager:
                         epoch, dispatch_id, attempt_id, confirmation
                     )
                     if confirmation.confirmed:
+                        self._locally_started.discard(identity)
                         self._stopping_attempts.discard(identity)
                         self._active_attempts.get(task_key, {}).pop(
                             (epoch, dispatch_id, attempt_id), None
