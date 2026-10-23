@@ -27,7 +27,7 @@ def test_windows_setup_checks_github_identity_before_start_and_pair() -> None:
     assert source.index(identity_check) < source.index(start) < source.index(pairing)
     assert "Invoke-Native $connectorPython @('-m','ppma_code.main','--check')" not in source
     assert "PPMA_OWNER_TOKEN" in source
-    assert 'Bearer $owner' in source
+    assert "Bearer $owner" in source
     assert 'Bearer $owner" }' in source
     assert "Write-Host $owner" not in source
 
