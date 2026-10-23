@@ -99,6 +99,8 @@ nothing, so it never marks an engine as failing.
 | PUT | `/_local/routing/local` | Connect a local service the owner already runs (#773) |
 | DELETE | `/_local/routing/local` | Forget the local engine and switch routing off (#773) |
 | POST | `/_local/routing/local/probe` | Non-generating check that the local engine lists its model |
+| GET | `/_local/routing/local/candidates` | What this machine could install; read-only (#773) |
+| PUT | `/_local/routing/local/selection` | Record the candidate the owner chose; installs nothing (#773) |
 
 All require the install owner token in `X-PPMA-Setup-Token`, loopback peer/Host
 and matching browser Origin. They are outside the versioned North Contract.
@@ -173,6 +175,15 @@ on the owner's hardware: every candidate reports `unprofiled`, and an empty list
 `api_only` answer with one bounded sentence, not an error or a prompt to install. Candidates carry
 `digest: null` until this build pins a manifest, and an install must refuse an unresolved digest
 rather than pull a tag that can be re-pointed.
+
+**Choosing is not installing.** `PUT /_local/routing/local/selection` records the candidate the
+owner picked, the variant tag it maps to, its digest and the window to start from, and nothing
+else: the local engine is not bound, routing is not enabled and nothing is downloaded. The request
+names the `snapshot_id` the choice was made against, so a machine that now reads differently is
+refused and the chooser is shown again rather than an install using a size that no longer fits; a
+candidate id this machine was not offered is refused because it was never reviewed for it. The
+saved window starts conservatively at 8k, because the advertised window is not the usable one, and
+the choice persists with the other local settings.
 
 ## Verification
 

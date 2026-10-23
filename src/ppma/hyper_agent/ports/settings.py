@@ -271,6 +271,22 @@ class LocalAttach(BaseModel):
     enable: StrictFlag = True
 
 
+class LocalSelectionUpdate(BaseModel):
+    """The owner picking one reviewed candidate, before anything is installed (#773 §8.3).
+
+    ``snapshot_id`` is the reading the choice was made against. A different reading now means the
+    machine changed (freed or used disk, another volume), so the choice is refused and the chooser
+    has to be shown again rather than silently keeping a size that no longer fits. Choosing does
+    not install, bind, start or enable anything: it records intent for a later install step.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    catalog_id: str = Field(min_length=1)
+    snapshot_id: str = Field(min_length=1)
+    context_tokens: int | None = Field(default=None, ge=1024, le=131072)
+
+
 class EngineSettings(Protocol):
     """Only the operations the local settings HTTP router needs."""
 
@@ -303,3 +319,5 @@ class EngineSettings(Protocol):
     async def probe_local(self) -> LocalEngineView: ...
 
     def local_candidates(self) -> CandidateList: ...
+
+    def select_local_candidate(self, change: LocalSelectionUpdate) -> RoutingView: ...

@@ -94,6 +94,7 @@ from ppma.hyper_agent.ports.settings import (
     Kind,
     LocalAttach,
     LocalEngineView,
+    LocalSelectionUpdate,
     RememberedEngine,
     RoutingSettings,
     RoutingUpdate,
@@ -1377,6 +1378,46 @@ class EngineManager:
         ``api_only`` answer, which is a normal outcome rather than a failure.
         """
         return recommend(probe_hardware())
+
+    def select_local_candidate(self, change: LocalSelectionUpdate) -> RoutingView:
+        """Record the candidate the owner chose, without installing or enabling anything (§8.3).
+
+        The machine is re-read first: a choice made against a different reading is refused so the
+        chooser is shown again instead of an install quietly using a size that no longer fits. An
+        id this machine is not offered is refused too, so a saved choice always names a candidate
+        that was reviewed and that fits.
+        """
+        offered = recommend(probe_hardware())
+        if change.snapshot_id != offered.snapshot.snapshot_id:
+            raise ValueError(
+                "the machine changed since it was inspected; read the candidates again and choose"
+            )
+        chosen = next(
+            (
+                candidate
+                for candidate in offered.candidates
+                if candidate.catalog_id == change.catalog_id
+            ),
+            None,
+        )
+        if chosen is None:
+            raise ValueError(f"{change.catalog_id} is not a candidate this machine can install")
+        selection = CatalogSelection(
+            catalog_id=chosen.catalog_id,
+            variant=chosen.model,
+            digest=chosen.digest,
+            # The advertised window is not the usable one: start from a conservative window and
+            # let the owner widen it once a trial has been measured.
+            context_tokens=change.context_tokens or min(8192, chosen.context_tokens),
+        )
+        with self._guard, self._update_lock:
+            self._local_selection = selection
+            self._persist(self._config, self._dispatch)
+            return RoutingView(
+                settings=self._routing.model_copy(),
+                local=self._local_view(),
+                api_ready=self.agent.selected("main") is not None,
+            )
 
     def _dispatch_base(self) -> list[Candidate]:
         """The roster under the guard: CLIs detected by their executable, plus every slot

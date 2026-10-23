@@ -23,6 +23,7 @@ from ppma.hyper_agent.ports.settings import (
     Kind,
     LocalAttach,
     LocalEngineView,
+    LocalSelectionUpdate,
     RoutingUpdate,
     RoutingView,
     Slot,
@@ -156,6 +157,17 @@ def router_for(manager: EngineSettings, *, setup_token: str) -> APIRouter:
         """
         response.headers["Cache-Control"] = "no-store"
         return manager.local_candidates()
+
+    @router.put("/_local/routing/local/selection", response_model=RoutingView)
+    def select_local_candidate(payload: LocalSelectionUpdate, response: Response) -> RoutingView:
+        """Record the candidate the owner chose; nothing is installed or enabled (§773 §8.3)."""
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            return manager.select_local_candidate(payload)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        except OSError:
+            raise HTTPException(status_code=503, detail="Unable to save engine settings") from None
 
     @router.get("/_local/engines", response_model=list[EngineView])
     def list_engines(response: Response) -> list[EngineView]:

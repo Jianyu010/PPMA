@@ -18,10 +18,12 @@ from pydantic import ValidationError
 from ppma.api.engine_settings import router_for
 from ppma.bootstrap.engine_runtime import EngineManager
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
+from ppma.hyper_agent.ports.local_install import HardwareSnapshot
 from ppma.hyper_agent.ports.settings import (
     POLICY_VERSION,
     EngineUpdate,
     LocalAttach,
+    LocalSelectionUpdate,
     RoutingSettings,
     RoutingUpdate,
     ShadowUpdate,
@@ -656,3 +658,103 @@ def test_reading_candidates_installs_nothing(client: TestClient) -> None:
     assert body["local"]["deployment_mode"] == "none"
     assert body["local"]["base_url"] is None
     assert body["settings"]["enabled"] is False
+
+
+# --- choosing a candidate, before anything is installed -------------------------------------
+
+GIB = 1024**3
+
+
+def _fixed_machine(monkeypatch: pytest.MonkeyPatch, *, memory: int = 16 * GIB) -> HardwareSnapshot:
+    """Patch the probe so a choice is made against a named machine, not the test box."""
+    snapshot = HardwareSnapshot(
+        snapshot_id="snap-fixed",
+        platform="darwin",
+        machine="arm64",
+        cpu_count=10,
+        memory_bytes=memory,
+        free_disk_bytes=100 * GIB,
+        accelerator="apple-silicon",
+    )
+    monkeypatch.setattr("ppma.bootstrap.engine_runtime.probe_hardware", lambda: snapshot)
+    return snapshot
+
+
+def test_choosing_a_candidate_records_it_without_installing_anything(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fixed_machine(monkeypatch)
+    response = client.put(
+        "/_local/routing/local/selection",
+        json={"catalog_id": "qwen3-4b", "snapshot_id": "snap-fixed"},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    selection = body["local"]["catalog_selection"]
+    assert selection["catalog_id"] == "qwen3-4b"
+    assert selection["variant"] == "qwen3:4b"
+    assert selection["digest"] is None
+    # The advertised window is not trusted as the usable one.
+    assert selection["context_tokens"] == 8192
+    # Nothing was bound, enabled or started by choosing (§8.3).
+    assert body["local"]["deployment_mode"] == "none"
+    assert body["settings"]["enabled"] is False
+
+
+def test_a_choice_made_against_another_reading_is_refused(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The machine changed: show the candidates again instead of keeping a stale size."""
+    _fixed_machine(monkeypatch)
+    response = client.put(
+        "/_local/routing/local/selection",
+        json={"catalog_id": "qwen3-4b", "snapshot_id": "some-older-reading"},
+    )
+    assert response.status_code == 422
+    assert "machine changed" in response.json()["detail"]
+    assert client.get("/_local/routing").json()["local"]["catalog_selection"] is None
+
+
+def test_a_candidate_this_machine_is_not_offered_is_refused(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fixed_machine(monkeypatch, memory=3 * GIB)
+    response = client.put(
+        "/_local/routing/local/selection",
+        json={"catalog_id": "qwen3-8b", "snapshot_id": "snap-fixed"},
+    )
+    assert response.status_code == 422
+    assert "not a candidate" in response.json()["detail"]
+
+
+def test_an_unknown_candidate_id_is_refused(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fixed_machine(monkeypatch)
+    response = client.put(
+        "/_local/routing/local/selection",
+        json={"catalog_id": "made-up", "snapshot_id": "snap-fixed"},
+    )
+    assert response.status_code == 422
+
+
+def test_a_choice_needs_the_setup_token(client: TestClient) -> None:
+    del client.headers["X-PPMA-Setup-Token"]
+    response = client.put(
+        "/_local/routing/local/selection", json={"catalog_id": "x", "snapshot_id": "y"}
+    )
+    assert response.status_code == 401
+
+
+def test_a_saved_choice_survives_a_restart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fixed_machine(monkeypatch)
+    path = tmp_path / "engines.json"
+    first = _manager(path, monkeypatch)
+    first.select_local_candidate(
+        LocalSelectionUpdate(catalog_id="llama32-3b", snapshot_id="snap-fixed")
+    )
+    second = _manager(path, monkeypatch)
+    selection = second.routing().local.catalog_selection
+    assert selection is not None
+    assert selection.catalog_id == "llama32-3b"
+    assert selection.variant == "llama3.2:3b"
