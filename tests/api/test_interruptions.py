@@ -11,6 +11,7 @@ import pytest
 
 from ppma.api.app import create_app
 from ppma.api.auth import DevTokenAuth
+from ppma.api.interruptions import interruptions_router
 from ppma.bootstrap.wiring import wire_core
 from ppma.core.calibration import FixedCalibrator
 from ppma.core.commit import Committer
@@ -121,7 +122,7 @@ async def test_expired_questions_and_notices_never_reserve_a_slot(tmp_path: Path
     assert len((await built.core.release_interruptions(SPACE))["held"]) == 2
     clock.now += timedelta(hours=8)
     result = await built.core.release_interruptions(SPACE)
-    assert result == {"ready": [], "held": {}, "items": []}
+    assert result == {"ready": [], "held": {}, "items": [], "waiting": []}
     feed = await built.views.feed_items(SPACE, now=clock.now)
     assert next(item for item in feed if item["kind"] == "question")["status"] == "expired"
     assert (await built.core.interruption_budget(SPACE))["used"] == 0
@@ -167,8 +168,6 @@ async def test_owner_routes_validate_and_do_not_count_reads(tmp_path: Path) -> N
     built = build_runtime(tmp_path, clock=clock)
     app = create_app(built.runtime, built.views, built.core, auth=DevTokenAuth())
     # Local routes are enabled by the normal bootstrap's local tap; attach it explicitly here.
-    from ppma.api.interruptions import interruptions_router
-
     app.include_router(interruptions_router([]))
     response = await helpers.request(
         app,
@@ -307,6 +306,74 @@ async def test_history_outside_the_feed_window_takes_no_slot(tmp_path: Path) -> 
     assert not {"old-001", "old-002", "old-003", "old-004"} & set(result["ready"])
     assert [item["id"] for item in result["items"]] == result["ready"]
     assert (await built.core.interruption_budget(SPACE))["used"] == 10
+
+
+@pytest.mark.anyio
+async def test_the_poll_keeps_a_held_question_in_view_across_quiet_hours_and_midnight(
+    tmp_path: Path,
+) -> None:
+    # OpenCode F7: a pending question the budget holds must stay in the desktop's read, or the
+    # watcher takes it for answered and closes its window (and drops *Ask me later*).
+    clock = Clock(datetime(2026, 10, 22, 12, tzinfo=UTC))
+    built = build_runtime(tmp_path, clock=clock)
+    await built.core.pin_timezone(SPACE, "UTC")
+    app = create_app(built.runtime, built.views, built.core, auth=DevTokenAuth())
+    app.include_router(interruptions_router([]))
+    await issue(built, clock, ask=True)
+
+    async def poll() -> list[tuple[object, object, object]]:
+        response = await helpers.request(app, "POST", "/_local/interruptions/poll")
+        return [(item["kind"], item["status"], item["interruption"]) for item in response.json()]
+
+    assert await poll() == [("question", "pending", "ready")]
+    assert (await built.core.interruption_budget(SPACE))["used"] == 1
+    clock.now += timedelta(hours=10)  # 22:00: quiet hours begin, the allowance is today's
+    assert await poll() == [("question", "pending", "held")]
+    assert (await built.core.interruption_budget(SPACE))["used"] == 1
+    clock.now += timedelta(hours=10)  # 08:00 the next day: the allowance is yesterday's
+    assert await poll() == [("question", "pending", "ready")]
+    # The retry takes no new slot, and yesterday's allowance is not counted for today.
+    assert (await built.core.interruption_budget(SPACE))["used"] == 0
+
+
+@pytest.mark.anyio
+async def test_prior_day_receipts_leave_the_store_once_their_command_leaves_the_window(
+    tmp_path: Path,
+) -> None:
+    # OpenCode F10: a receipt no longer in the feed window can neither be retried nor replayed,
+    # so release prunes it instead of rebuilding its command on every poll.
+    clock = Clock(datetime(2026, 10, 22, 10, tzinfo=UTC))
+    built = build_runtime(tmp_path, clock=clock)
+    await built.core.pin_timezone(SPACE, "UTC")
+    await built.core.pin_interruptions(
+        SPACE,
+        OwnerSetting(pinned_cap=10, pinned_quiet_hours={"start": "00:00", "end": "00:00"}),
+    )
+    ids = [f"old-{n:03d}" for n in range(205)]
+    expires_at = (clock.now + timedelta(days=2)).isoformat()
+    await seed(
+        built,
+        clock,
+        [
+            stored_command(id_, clock.now + timedelta(seconds=n), expires_at=expires_at)
+            for n, id_ in enumerate(ids)
+        ]
+        + [
+            # A reservation taken yesterday for a command that is now outside the window.
+            StateChange(
+                key="interruptions/reserved/old-000",
+                value={
+                    "day": "2026-10-21",
+                    "reserved_at": (clock.now - timedelta(days=1)).isoformat(),
+                },
+            )
+        ],
+    )
+    result = await built.core.release_interruptions(SPACE)
+    assert result["ready"] == ids[5:15]
+    assert await built.state.get(SPACE, "interruptions/reserved/old-000") is None
+    # Today's receipts stay: a lost HTTP response is still retried within the day.
+    assert await built.state.get(SPACE, f"interruptions/reserved/{ids[5]}") is not None
 
 
 @pytest.mark.anyio

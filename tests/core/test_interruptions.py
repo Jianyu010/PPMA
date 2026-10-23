@@ -105,3 +105,15 @@ def test_a_before_time_request_reuses_only_an_overnight_start() -> None:
         "start": "22:00",
         "end": "09:00",
     }
+
+
+def test_a_before_time_at_the_quiet_start_proposes_nothing() -> None:
+    # OpenCode F8: equal endpoints switch quiet hours off, so a proposal must never collapse to
+    # them and silently do the opposite of the request.
+    assert proposal("Don't bother me before 22:00", QuietHours().model_dump()) is None
+    assert proposal("Don't bother me before 22:00", {"start": "22:00", "end": "07:00"}) is None
+    # A request for a later end is still the ordinary overnight interval extended.
+    assert proposal("Don't bother me before 8", {"start": "22:00", "end": "07:00"}) == {
+        "start": "22:00",
+        "end": "08:00",
+    }

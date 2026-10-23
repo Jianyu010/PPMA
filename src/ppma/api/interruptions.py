@@ -27,11 +27,14 @@ def interruptions_router(dependencies: Sequence[Depends], inbox: Inbox | None = 
     @router.post("/_local/interruptions/poll")
     async def poll(request: Request) -> list[dict[str, Any]]:
         released = await cast(Core, request.app.state.core).release_interruptions(LOCAL_SPACE)
-        # The release already built these items, including held notices older than the
-        # ordinary 200-item feed window. Only display candidates cross this door.
-        items = released["items"]
+        # The release already built these items, including ready ones whose command is older
+        # than the ordinary 200-item feed window. Ready items may be announced now; held ones
+        # are the still-open questions the desktop must keep in view without announcing again.
+        items = [item | {"interruption": "ready"} for item in released["items"]] + [
+            item | {"interruption": "held"} for item in released["waiting"]
+        ]
         if inbox is not None:
             items = inbox.overlay(items)
-        return [item | {"interruption": "ready"} for item in items]
+        return items
 
     return router

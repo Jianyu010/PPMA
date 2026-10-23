@@ -89,7 +89,8 @@ def proposal(text: str, hours: Mapping[str, str]) -> dict[str, Any] | None:
     """Recognise an explicit before-time request, proposing a pin without applying it.
 
     Deliberately accepts only complete, simple requests, so quoted text and unrelated requests
-    cannot change a setting. Other wording remains an ordinary user request.
+    cannot change a setting. Other wording remains an ordinary user request, as does a request
+    whose proposed interval would be empty (equal endpoints mean quiet hours off).
     """
     found = re.fullmatch(
         r"(?:don't|do not) bother me before (\d{1,2})(?::(\d{2}))?[.!]?",
@@ -108,4 +109,7 @@ def proposal(text: str, hours: Mapping[str, str]) -> dict[str, Any] | None:
     # (equal endpoints) must not turn "before 07:00" into a quiet window from noon/midnight
     # until the next morning; fall back to the ordinary evening start instead.
     start = hours["start"] if hours["start"] > hours["end"] else QuietHours().start
-    return {"start": start, "end": f"{hour:02d}:{minute:02d}"}
+    end = f"{hour:02d}:{minute:02d}"
+    # Equal endpoints switch quiet hours off: a proposal must never do that silently. The
+    # request stays an ordinary one when the asked-for end is exactly the proposed start.
+    return None if start == end else {"start": start, "end": end}

@@ -663,3 +663,33 @@ def test_a_held_question_opens_only_after_release_and_closes_at_expiry(tmp_path:
         )
     )
     assert out == {"held": 0, "released": 1, "closed": 1}
+
+
+def test_a_window_open_across_quiet_hours_stays_open(tmp_path: Path) -> None:
+    # OpenCode F7: a held question is still listed, so the watcher must not read it as answered
+    # and abort the window (losing typed text) when quiet hours begin.
+    q = _item(2, **QUESTION, options=["Yes"], allow_free_text=False)
+    held = q | {"interruption": "held"}
+    log = _asking(
+        tmp_path / "seen.json",
+        [[_item(1)], [q], [held], [held], [q | {"status": "answered"}]],
+        [None],
+        [0, 0, 0, 0, 0],
+    )
+    # One window, closed only when the feed answers the question.
+    assert [entry[0] for entry in log] == ["notice", "open", "closed"]
+
+
+def test_ask_me_later_survives_a_held_read_and_opens_when_released(tmp_path: Path) -> None:
+    # OpenCode F7: the question may be held again (a new local day); *Ask me later* stays queued
+    # and opens the window at the next allowed moment instead of being silently dropped.
+    q = _item(2, **QUESTION, options=["Yes"], allow_free_text=False)
+    held = q | {"interruption": "held"}
+    later = 10 * 60 * 1000
+    log = _asking(
+        tmp_path / "seen.json",
+        [[_item(1)], [q], [held], [held], [q]],
+        [{"status": "later"}],
+        [0, 0, later + 1000, later + 2000, later + 3000],
+    )
+    assert [entry[0] for entry in log] == ["notice", "open", "open"]

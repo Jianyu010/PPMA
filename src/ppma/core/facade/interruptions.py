@@ -100,7 +100,9 @@ class Interruptions:
         Only stored commands are considered. No caller-supplied text, time, id or severity
         can bypass the policy. User-request answers are separate feed items, never candidates.
         Candidates are the ordinary feed window plus items already held or reserved, so an
-        install's older history takes no slot and is never announced again.
+        install's older history takes no slot and is never announced again. ``items`` are the
+        display candidates; ``waiting`` the still-open questions the desktop must keep in view
+        even while they are held (quiet hours, or a reservation from an earlier local day).
         """
         result: dict[str, Any] = {}
 
@@ -128,9 +130,22 @@ class Interruptions:
                 row.key.removeprefix(PENDING): row.value
                 for row in await self._commit.state.list(space, prefix=PENDING)
             }
+            today = {
+                id_: value
+                for id_, value in reserved.items()
+                if _reserved_on(value, zone, setting["day"])
+            }
+            # A prior-day receipt is never replayed, and once its command has left the feed
+            # window it can neither be retried nor offered again: drop it instead of rebuilding
+            # it on every poll, so the store stays bounded by the window and today's budget.
+            pruned = [
+                Delta(key=f"{policy.RECEIPTS}{id_}", value=None)
+                for id_ in reserved
+                if id_ not in today and id_ not in listed and id_ not in pending
+            ]
             # Held and already-reserved items may be older than the feed window. Look only
             # those up, never every historical command: old news must not take today's slots.
-            for id_ in set(pending) | set(reserved):
+            for id_ in set(pending) | set(today):
                 if id_ in listed or id_ not in by_id:
                     continue
                 value, updated_at = by_id[id_]
@@ -153,12 +168,13 @@ class Interruptions:
                     continue
                 active.add(id_)
                 if id_ in reserved:
-                    # Existing allowance may be retried, but never wakes someone during quiet
-                    # hours just because the original HTTP response was lost.
+                    # An allowance is taken once and a retry never takes another slot. A question
+                    # still open from an earlier local day is offered again, so *Ask me later* and
+                    # a window left open survive midnight; a notice never is.
                     if (
                         not quiet
                         and setting["cap"] > 0
-                        and _reserved_on(reserved[id_], zone, setting["day"])
+                        and (id_ in today or item["kind"] == "question")
                     ):
                         ready.append(id_)
                         ready_items.append(item)
@@ -189,12 +205,27 @@ class Interruptions:
             for id_ in pending:
                 if id_ not in active or id_ in ready:
                     deltas.append(Delta(key=f"{PENDING}{id_}", value=None))
-            result = {"ready": ready, "held": held, "items": ready_items}
+            ready_ids = set(ready)
+            # A still-open question is returned even while the budget holds it: the desktop
+            # keeps its window (and *Ask me later*) instead of reading the gap as an answer.
+            waiting = [
+                item
+                for item in items
+                if item["kind"] == "question"
+                and item["status"] == "pending"
+                and str(item["id"]) not in ready_ids
+            ]
+            result = {
+                "ready": ready,
+                "held": held,
+                "items": ready_items,
+                "waiting": waiting,
+            }
             return decision(
                 self._ids(),
                 rationale="release interruptions within the owner's budget",
                 basis=(BasisRef("setting", policy.SETTING),),
-                deltas=deltas,
+                deltas=(*pruned, *deltas),
                 expected_version=version,
             )
 

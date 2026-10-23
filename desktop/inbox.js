@@ -2,7 +2,9 @@
 // items as PPMA notifications, and a click opens PPMA at that item.
 //
 // The shell polls `POST /_local/interruptions/poll` as the owner every few seconds; the page
-// keeps reading the complete GET feed. The Core releases only budgeted display candidates. An item is
+// keeps reading the complete GET feed. The Core releases only budgeted display candidates, and
+// lists still-open questions it holds (quiet hours, or an allowance from an earlier day) so their
+// windows stay open; only the released ones are announced. An item is
 // news once: the ids of the items seen (every listed one, and the newest 1000 no longer listed) are
 // kept per space in ~/.local/share/ppma-desktop/inbox-seen.json (0600, folder 0700), so a restart
 // announces nothing twice. A budgeted release is news even on the first poll after a restart;
@@ -65,11 +67,16 @@ function announceable(item) {
   return (item.kind === "notification" || item.kind === "brief") && item.status === "delivered";
 }
 
+/** Is the feed still holding this question open, whatever the budget says about announcing it? */
+const openQuestion = (item) => Boolean(item) && item.kind === "question" && item.status === "pending";
+
 /**
  * The items not among `seen` (the ids seen so far) worth a notification, in the feed's order, and
- * the ids to remember now: released items (held ones remain unseen), and up to MAX_SEEN of the newest
- * seen before that are not listed now. An item that leaves the feed (an empty read while PPMA
- * starts) stays seen, and a listed item is never forgotten, however long the feed is.
+ * the ids to remember now: released items (held ones remain unseen until released), and up to
+ * MAX_SEEN of the newest seen before that are not listed now. A held item seen before by this
+ * computer (a window open across quiet hours, a question left open across midnight) stays
+ * remembered, so releasing it again is not news. An item that leaves the feed (an empty read
+ * while PPMA starts) stays seen, and a listed item is never forgotten, however long the feed is.
  * With no `seen` yet (never looked), nothing is fresh; a first look at an empty feed still
  * remembers that it looked.
  */
@@ -82,7 +89,11 @@ function freshItems(items, seen) {
   fresh.sort(byFeedOrder);
   const listed = new Set(list.map((item) => item.id));
   const departed = (seen ?? []).filter((id) => !listed.has(id)).slice(-MAX_SEEN);
-  return { fresh, seen: [...departed, ...[...list].filter((item) => item.interruption !== "held").sort(byFeedOrder).map((item) => item.id)] };
+  const remembered = [...list]
+    .filter((item) => item.interruption !== "held" || (known !== null && known.has(item.id)))
+    .sort(byFeedOrder)
+    .map((item) => item.id);
+  return { fresh, seen: [...departed, ...remembered] };
 }
 
 const clip = (value, max) => (typeof value === "string" ? value.slice(0, max) : "");
@@ -272,8 +283,10 @@ function watchInbox({
     }
   };
   const sync = (space, items, fresh) => {
+    // Held questions stay in view: a window open across quiet hours, or a pending question whose
+    // allowance was taken on an earlier day, is not closed just because its announcement is held.
     const pending = new Map(
-      items.filter((item) => item?.kind === "question" && announceable(item)).map((item) => [item.id, item]),
+      items.filter((item) => openQuestion(item)).map((item) => [item.id, item]),
     );
     for (const [key, win] of windows) {
       const [where, id] = key.split("\n");
