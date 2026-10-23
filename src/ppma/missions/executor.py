@@ -128,7 +128,11 @@ class MissionExecutor:
                 # Cancellation belongs to the caller; it is not proof the child attempt stopped.
                 raise
             self._states[key] = ExecutionState.STOPPED
-            await self._report_stopped(key, binding)
+            try:
+                await self._report_stopped(key, binding)
+            except PendingResultOverflowError:
+                # Stop confirmation is independent of whether the bounded proposal queue has room.
+                logger.exception("confirmed stop proposal could not fit in the pending queue")
             return self._ack(request, StopDisposition.CONFIRMED_STOPPED)
         except TimeoutError:
             return self._ack(request, StopDisposition.UNKNOWN)

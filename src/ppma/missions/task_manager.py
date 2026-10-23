@@ -356,13 +356,9 @@ class TaskManager:
     ) -> None:
         """Retain attempt evidence even when the full snapshot is queued during revocation."""
         key = (snapshot.space, snapshot.task_id)
-        if snapshot.lifecycle in (
-            TaskLifecycle.PAUSED,
-            TaskLifecycle.COMPLETED,
-            TaskLifecycle.FAILED,
-        ):
-            # A terminal task lifecycle only accounts for its explicit current attempt.
-            # Retained references can belong to older owners and still need stop reconciliation.
+        if snapshot.lifecycle in (TaskLifecycle.PAUSED, TaskLifecycle.COMPLETED):
+            # These lifecycle states account for the explicitly bound current attempt.
+            # FAILED may reflect a deadline or policy outcome while execution is still alive.
             ended_attempt = (
                 (snapshot.execution_epoch, snapshot.dispatch_id, snapshot.attempt_id)
                 if snapshot.dispatch_id is not None and snapshot.attempt_id is not None
@@ -384,6 +380,7 @@ class TaskManager:
                 TaskLifecycle.WAITING,
                 TaskLifecycle.PAUSING,
                 TaskLifecycle.REVOKED,
+                TaskLifecycle.FAILED,
             )
             and snapshot.dispatch_id is not None
             and snapshot.attempt_id is not None

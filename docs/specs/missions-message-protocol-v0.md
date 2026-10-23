@@ -175,10 +175,11 @@ replacement until the committed recovery/inspection path resolves it.
 The internal `TaskSnapshot` projection carries up to 128 `retained_attempts`, each containing
 `owner_epoch`, `dispatch_id` and `attempt_id`, in addition to its legacy current-attempt fields.
 The Host adapter maps these references from committed recovery state; they are not a new wire
-envelope. A terminal task lifecycle only accounts for its explicitly bound current attempt; it
-does not prove that retained attempts from prior owners have stopped. Those attempts still require
-their own stop reconciliation. Snapshots at one revision may add attempt references, but may not
-change other fields; an oversized merged reference set is rejected without replacing cached state.
+envelope. `paused` and `completed` account for their explicitly bound current attempt, but do not
+prove that retained attempts from prior owners have stopped. A `failed` lifecycle is not stop
+evidence even for its bound attempt; it still requires stop reconciliation. Snapshots at one
+revision may add attempt references, but may not change other fields; an oversized merged reference
+set is rejected without replacing cached state.
 
 Core reconciles a revoke result against the original pending revoke intent and each attempt's
 identity/epoch, rather than requiring its fenced epoch to equal the current snapshot epoch.

@@ -202,6 +202,40 @@ def test_stop_during_terminal_result_submission_waits_without_cancelling_proposa
     asyncio.run(run())
 
 
+def test_stopped_proposal_overflow_does_not_escape_confirmed_stop(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        monkeypatch.setattr(executor_module, "MAX_PENDING_RESULTS", 1)
+
+        async def report(_: ExecutionBinding, __: DispatchResult) -> None:
+            raise ConnectionError("Host unavailable")
+
+        harness = WaitingHarness()
+        executor = MissionExecutor(harness, report, stop_timeout=1)
+        await executor.start(_binding(tmp_path))
+        await asyncio.wait_for(harness.started.wait(), timeout=1)
+
+        other = _binding(tmp_path)
+        other_binding = ExecutionBinding(
+            replace(other.envelope, dispatch_id="dispatch-pending"),
+            "dispatch-pending",
+            "attempt-pending",
+        )
+        assert not await executor._send_result(other_binding, _result("dispatch-pending"))
+
+        request = StopRequest("control-1", "dispatch-1", "attempt-1")
+        acknowledgement = await executor.stop(request)
+
+        assert acknowledgement.disposition is StopDisposition.CONFIRMED_STOPPED
+        assert await executor.inspect(request) is ExecutionState.STOPPED
+        assert harness.cancelled
+        assert len(executor._pending_results) == 1
+
+    asyncio.run(run())
+
+
 def test_finished_attempts_release_envelopes_and_keep_bounded_state(tmp_path: Path) -> None:
     async def run() -> None:
         completed = asyncio.Event()

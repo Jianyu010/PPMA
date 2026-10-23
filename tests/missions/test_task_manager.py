@@ -707,6 +707,35 @@ def test_terminal_snapshot_does_not_confirm_retained_old_epoch_attempts() -> Non
     asyncio.run(run())
 
 
+def test_failed_snapshot_keeps_bound_attempt_unconfirmed_until_revoke() -> None:
+    async def run() -> None:
+        execution = FakeExecution((ExecutionState.UNKNOWN,))
+        manager = TaskManager(
+            execution,
+            report=_record,
+            sleep=_no_wait,
+            stop_max_inspections=0,
+        )
+        assert manager.apply_snapshot(
+            _snapshot(
+                TaskLifecycle.FAILED,
+                revision=4,
+                epoch=2,
+                dispatch_id="dispatch-1",
+                attempt_id="attempt-1",
+                attempt_owner_epoch=1,
+            )
+        )
+
+        result = await manager.handle(_control(ControlOperation.REVOKE, revision=4, epoch=1))
+
+        assert result.kind is ControlResultKind.UNKNOWN
+        assert [request.dispatch_id for request in execution.stops] == ["dispatch-1"]
+        assert not result.attempt_dispositions[0].confirmation.confirmed
+
+    asyncio.run(run())
+
+
 def test_same_revision_snapshot_merges_only_additional_attempt_evidence() -> None:
     manager = TaskManager(FakeExecution(), report=_record)
     first_attempt = AttemptReference(5, "dispatch-5a", "attempt-5a")
