@@ -8,7 +8,7 @@ the ones the handoff document fixes; they are internal state keys, not a public 
 
 from __future__ import annotations
 
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 __all__ = [
     "INPUTS_PREFIX",
@@ -143,12 +143,31 @@ def input_record_key(task_id: str, event_id: str, input_kind: str) -> str:
     return f"{inputs_prefix(task_id)}{input_key(event_id, input_kind)}"
 
 
+def parse_input_key(input_key_value: str) -> tuple[str, str]:
+    """The ``(event_id, input_kind)`` a composed input key encodes, refusing anything else.
+
+    :func:`input_key` percent-encodes each part and joins them with a literal colon, and the
+    encoding escapes a colon inside a part, so a composed key holds exactly one. A value without
+    that shape is not an input identity: a bare event id, or a whole value re-quoted as one piece,
+    composes a logical record key that never exists, and a settlement would then silently no-op
+    (§321). Refusing at the model boundary keeps that a loud error instead.
+    """
+    parts = input_key_value.split(":")
+    if len(parts) != 2 or not all(parts):
+        raise ValueError(
+            f"an input key is '<event>:<kind>', not {input_key_value!r}; "
+            "compose it with input_key()"
+        )
+    return unquote(parts[0]), unquote(parts[1])
+
+
 def input_record_key_of(task_id: str, input_key_value: str) -> str:
     """The logical input an assignment names, from its composed ``input_key`` value.
 
     ``MissionInputAttempt.input_key`` already holds what :func:`input_key` returns — each part
-    encoded, joined by a literal colon — so it is appended as it stands. Encoding it again would
-    double-escape it and address a record that never exists (§11 ``mission_inputs``, §321).
+    encoded, joined by a literal colon, an invariant the model enforces — so it is appended as it
+    stands. Encoding it again would double-escape it and address a record that never exists
+    (§11 ``mission_inputs``, §321).
     """
     return f"{inputs_prefix(task_id)}{input_key_value}"
 

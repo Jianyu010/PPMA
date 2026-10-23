@@ -61,6 +61,7 @@ from ppma.core.commit import Applied, MissionCommitted
 from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, DecisionKind, StaleDecision
 from ppma.core.mission_control import dependencies, inputs, keys, lifecycle, scope
+from ppma.core.mission_control.inputs import PhaseStep
 from ppma.core.mission_control.lifecycle import LifecycleAction
 from ppma.core.mission_control.models import (
     ControlState,
@@ -816,8 +817,12 @@ class MissionMessages:
         # one binding, §322), and each settlement writes the SAME logical record. A plan may not
         # write one key twice ("its order would matter"), so the writes are collected under their
         # canonical key: the logical input is settled once, by the furthest claim.
-        records: dict[str, MissionRecord] = {}
-        answered = 0
+        # Resolve every reported key before anything is written: a report is committed whole or not
+        # at all, and whether a logical input's evidence has a home depends on what else the same
+        # message names (§322). One report may settle both records of one input, in which case the
+        # assignment is where the proof belongs.
+        resolved: list[tuple[str, MissionInput | MissionInputAttempt, PhaseStep]] = []
+        covered: set[str] = set()
         for raw in payload.delivery_keys:
             record = await self._record(space, raw)
             if not isinstance(record, (MissionInput, MissionInputAttempt)):
@@ -841,35 +846,45 @@ class MissionMessages:
                     f"input {raw} is the logical record; a processed claim names the assigned"
                     " input_attempts/ record that carries its evidence",
                 )
-            if isinstance(record, MissionInput) and payload.evidence_refs:
-                # The same loss the guard above closes, for every other phase: §322 keeps a
-                # claim's evidence on `mission_input_attempts/…`, and §321 gives the logical
-                # record its queue and processing status only, so `_advanced` has no field to
-                # keep `evidence_refs` in. `model_copy` does not validate, so accepting the
-                # claim would move the phase while the proof vanished. Refusing keeps both
-                # readings available: the same status sent without evidence still advances, and
-                # sent at the assignment it keeps its evidence.
-                return _refused(
-                    message,
-                    MissionErrorCode.INVALID_MESSAGE,
-                    f"input {raw} is the logical record, which keeps no evidence; name the"
-                    " input_attempts/ record of its assignment, or send the status without it",
-                )
-            answered += 1
             step = inputs.advance_phase(
                 record.phase,
                 processing_evidence=processing or verified,
                 receipts_verified=verified,
                 failed=failed,
             )
-            if step.changed:
-                advanced = self._advanced(record, step.phase, payload, now=now)
-                records[key_of(advanced)] = advanced
-                if isinstance(advanced, MissionInputAttempt):
-                    settled = await self._settled_input(space, advanced, payload, now=now)
-                    if settled is not None:
-                        records[key_of(settled)] = settled
-        if not answered:
+            if isinstance(record, MissionInputAttempt) and step.changed:
+                # This assignment advances, so it keeps the report's evidence on its own record.
+                covered.add(keys.input_record_key_of(record.task_id, record.input_key))
+            resolved.append((raw, record, step))
+        records: dict[str, MissionRecord] = {}
+        for raw, record, step in resolved:
+            if not step.changed:
+                continue
+            if (
+                isinstance(record, MissionInput)
+                and payload.evidence_refs
+                and key_of(record) not in covered
+            ):
+                # §322 keeps a claim's evidence on `mission_input_attempts/…`, and §321 gives the
+                # logical record its queue and processing status only, so `_advanced` has no field
+                # to keep `evidence_refs` in. `model_copy` does not validate, so accepting the
+                # claim would move the phase while the proof vanished. Refusing keeps the status
+                # reachable: the same claim sent without evidence still advances, and sent at the
+                # assignment it keeps its evidence. A report that moves no phase has nothing to
+                # lose, and one that names the assignment put the proof where it belongs.
+                return _refused(
+                    message,
+                    MissionErrorCode.INVALID_MESSAGE,
+                    f"input {raw} is the logical record, which keeps no evidence; name the"
+                    " input_attempts/ record of its assignment, or send the status without it",
+                )
+            advanced = self._advanced(record, step.phase, payload, now=now)
+            records[key_of(advanced)] = advanced
+            if isinstance(advanced, MissionInputAttempt):
+                settled = await self._settled_input(space, advanced, payload, now=now)
+                if settled is not None:
+                    records[key_of(settled)] = settled
+        if not resolved:
             return _refused(
                 message,
                 MissionErrorCode.REFERENCE_UNAVAILABLE,
