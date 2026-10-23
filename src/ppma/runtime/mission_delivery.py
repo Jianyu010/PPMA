@@ -440,6 +440,18 @@ class MissionDelivery:
         self._wake.set()
         self._woken += 1
 
+    def notify(self, why: str) -> None:
+        """Wake the drain for work this process just committed, with no recording behind it (§15).
+
+        ``ingest_recorded`` is the doorbell's hint about a newly recorded message. A registration
+        pass produces the opposite shape: it commits an outbox row for an event that was recorded
+        earlier, possibly before this drain last looked, so no doorbell will ring for it. Only the
+        durable outbox decides what is owed, so an extra wake can delay or duplicate nothing; it
+        just makes the pass that just did the work ask for the next one.
+        """
+        logger.debug("mission delivery woken by %s", why)
+        self._wake.set()
+
     async def wait_for_wake(self) -> None:
         """Block until the doorbell records a message; the durable outbox is the real source.
 

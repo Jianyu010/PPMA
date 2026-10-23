@@ -11,6 +11,7 @@ only — it never decides domain truth and never commits state.
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
@@ -164,13 +165,30 @@ def _log_drain_failure(what: str, error: BaseException, failures: int, delay: fl
 
 
 _REGISTRATION_ROUNDS = 64
-"""Passes one space's registration drain may run back to back before leaving the rest (§14.1).
+"""Passes one space's registration drain may run back to back before yielding (§14.1).
 
 One pass reads at most ``inputs.scan_room`` entries per route, so a backlog larger than that is
 continued by the next pass in the same drain. The cursor advances by exactly what a pass read, so
-the loop ends on its own; this bound only stops a cursor that fails to advance from spinning the
-drain forever.
+the loop ends on its own; this bound only reports a cursor that fails to advance.
+
+:data:`_REGISTRATION_STREAK` such bounds, in a row, is where the drain stops draining back to back
+and paces itself: continuous work means either a backlog far past one batch (which a pause only
+slows) or a pass that reports writing something it never advances past (a bug this loop must not
+turn into an unpaced spin). The pause is long enough to cost nothing for the first case.
 """
+
+_REGISTRATION_STREAK = 4
+"""Registration bounds the drain continues back to back before it paces itself instead."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Registered:
+    """What one space's registration drain learned, for the pass that drives it."""
+
+    left: bool
+    """A pass hit :data:`_REGISTRATION_ROUNDS` with work still due."""
+    delivered: bool
+    """A pass committed a send intent, so the sender has work it has not been woken for."""
 
 
 class _DrainPass(StrEnum):
@@ -753,25 +771,50 @@ class Runtime:
         raises lost nothing (the cursor it read is committed) and the next one reads the same
         records.
 
+        A pass that committed an outbox row wakes the sender itself: ``ingest_recorded`` rings for
+        the message that was *recorded*, and that bell has already rung — the delivery drain runs
+        first, found nothing, and parked. Only the durable outbox decides what is owed, so the
+        extra wake costs a pass and can duplicate nothing.
+
         A pass that hit :data:`_REGISTRATION_ROUNDS` with work still due does NOT wait: a backlog
         larger than the bound would otherwise sit until an unrelated doorbell rang. It continues at
-        once, yielding to the loop between rounds so a stop or an unrelated task is never starved.
+        once, yielding to the loop between rounds so a stop or an unrelated task is never starved,
+        for up to :data:`_REGISTRATION_STREAK` bounds; past that it pauses on the ladder's first
+        rung, because work that never ends within a bound is a stuck cursor rather than a backlog.
         """
         registration = self.mission_registration
         if registration is None:
             return
         failures = 0
+        streak = 0
         while True:
             prior = failures
             try:
                 left = False
+                delivered = False
                 for space in await self._mission_spaces_now():
-                    left = await self._register_space(space) or left
+                    outcome = await self._register_space(space)
+                    left = outcome.left or left
+                    delivered = outcome.delivered or delivered
+                if delivered and self.mission_delivery is not None:
+                    self.mission_delivery.notify("a registration pass committed a send intent")
                 failures = 0
-                if left:
+                if not left:
+                    streak = 0
+                    await registration.wait_for_wake()
+                elif streak < _REGISTRATION_STREAK:
+                    streak += 1
                     await asyncio.sleep(0)
                 else:
-                    await registration.wait_for_wake()
+                    streak = 0
+                    delay = _mission_drain_delay(1)
+                    logger.warning(
+                        "mission registration outlasted %d bounds of %d passes; pacing it %gs",
+                        _REGISTRATION_STREAK,
+                        _REGISTRATION_ROUNDS,
+                        delay,
+                    )
+                    await asyncio.sleep(delay)
             except asyncio.CancelledError:
                 raise
             except Exception as error:
@@ -782,25 +825,38 @@ class Runtime:
                 _log_drain_failure("a mission registration pass failed", error, failures, delay)
                 await asyncio.sleep(delay)
 
-    async def _register_space(self, space: str) -> bool:
-        """Register in ``space`` until a pass records nothing new; ``True`` when work is left.
+    async def _register_space(self, space: str) -> _Registered:
+        """Register in ``space`` until a pass records nothing new.
 
         A pass writes only what its committed cursor does not already cover, so the loop ends on
         its own: the cursor moves forward by exactly the entries read. The round bound is a safety
         net against a cursor that stops advancing (a bug, not a state the protocol allows) and a
         cap for a backlog far past one batch: the rest stays durable and the drain continues from
         wherever it stopped, so stopping early delays input but can never lose it.
+
+        ``blocked`` is deliberately not "work": a pass that could not materialize because the
+        task's open-input cap is full cannot be retried into success, since only a settling input
+        makes room. It is logged once and left to the next real wake.
         """
+        delivered = False
         for _ in range(_REGISTRATION_ROUNDS):
             result = await self._core.register_mission_inputs(space)
+            delivered = delivered or bool(result.deliveries)
+            if result.blocked:
+                logger.debug(
+                    "mission registration in %s is waiting on %d blocked route(s) of a full "
+                    "open-input cap",
+                    space,
+                    result.blocked,
+                )
             if not result.inputs and not result.deliveries and not result.scans:
-                return False
+                return _Registered(left=False, delivered=delivered)
         logger.warning(
             "mission registration in %s still had work after %d passes; continuing",
             space,
             _REGISTRATION_ROUNDS,
         )
-        return True
+        return _Registered(left=True, delivered=delivered)
 
     async def _drain_missions(self) -> None:
         """Send what the outbox owes in every marked space, then wait for the next wake (§15).
