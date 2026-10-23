@@ -68,6 +68,7 @@ one or more native Git work trees:
 
 ```powershell
 gh auth token | ppma-code.exe --set-token
+ppma-code.exe --check-auth   # verify GitHub identity only (one /user call)
 ppma-code.exe --repo 'E:\code\project' --login on
 ```
 
@@ -77,6 +78,27 @@ Open PPMA → *Configure app* → **Git & GitHub** → Link. To add another repo
 `ppma-code.exe --login off` stops the connector and removes its login task; it keeps the saved
 token, repositories, connector data and link. Re-running `scripts/install.ps1` upgrades the
 connector when installed; `PPMA_CONNECTORS=code` also installs it on a fresh setup.
+
+**If the Windows PPMA client cannot connect to GitHub:** use the one-command setup from a
+PPMA checkout in PowerShell: `powershell -ExecutionPolicy Bypass -File .\scripts\setup-github.ps1
+-Repository 'E:\code\project'` (replace the path with a real local Git work tree). It installs
+the standalone connector, signs in with GitHub CLI when necessary, saves the credential in
+Windows Credential Manager, tests the saved credential with `ppma-code.exe --check-auth`, starts
+the connector and links its local stream into PPMA. The identity check makes one read-only
+`GET /user` request and **does not** depend on issue/PR history access. Run
+`ppma-code.exe --check` separately if you want the broader activity-scan report.
+
+- `No GitHub token saved` — run `gh auth login`, then
+  `gh auth token | ppma-code.exe --set-token` (never paste credentials into logs).
+- `invalid or expired` / HTTP 401 — refresh the GitHub login and re-save its token.
+- HTTP 403 — check GitHub token scopes, organizational SSO and access grants.
+- `GitHub API is unreachable` — test access to `https://api.github.com` from this
+  machine. Check proxy/firewall settings and `HTTPS_PROXY` inherited by the process.
+- Authentication passes but PPMA has no Git & GitHub tile — check that the standalone connector
+  is running on local port 8791 and that PPMA's pairing discovery is accessible. The Windows
+  connector can use Task Scheduler or the supported per-user Run-key fallback.
+- Tile shows Disconnected — the login is already verified; inspect the local connector/PPMA
+  pairing stream instead of repeatedly changing the GitHub credential.
 
 Without a token the connector runs local-only (reflogs only); GitHub is `None` and the tools
 report that a token is missing. `PPMA_CODE_GITHUB_TOKEN` overrides the keyring (tests and a live
