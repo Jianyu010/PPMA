@@ -18,6 +18,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from ppma.common.mission_protocol import CoreToMission, RouteResultPayload, body_digest
 from ppma.core.mission_control.models import (
     MissionOutbox,
     MissionReceipt,
@@ -112,6 +113,29 @@ class MissionCommit:
         for record in (*self.records, *self.intents):
             if isinstance(record, MissionRoute) and record.route_id in pinned:
                 record = record.model_copy(update={"start_sequence": pinned[record.route_id]})
+            if (
+                isinstance(record, MissionOutbox)
+                and self.pins_boundary
+                and "payload" in record.body
+            ):
+                message = CoreToMission.model_validate(record.body)
+                if (
+                    isinstance(message.payload, RouteResultPayload)
+                    and message.payload.route_id in pinned
+                ):
+                    message = message.model_copy(
+                        update={
+                            "payload": message.payload.model_copy(
+                                update={"start_sequence": pinned[message.payload.route_id]}
+                            )
+                        }
+                    )
+                    record = record.model_copy(
+                        update={
+                            "body": message.model_dump(mode="json"),
+                            "body_hash": body_digest(message),
+                        }
+                    )
             rendered.append(MissionWrite(key=key_of(record), value=record.model_dump(mode="json")))
         if self.receipt is not None:
             rendered.append(

@@ -77,6 +77,7 @@ class TaskSnapshot:
     attempt_owner_epoch: int | None = None
     retained_attempts: tuple[AttemptReference, ...] = ()
     pending_start_control_id: str | None = None
+    confirmed_stopped_attempts: tuple[AttemptReference, ...] = ()
 
     @property
     def execution_epoch(self) -> int:
@@ -113,6 +114,11 @@ class TaskSnapshot:
             raise ValueError("retained attempt owner epoch cannot exceed current epoch")
         if len(self.attempt_references) > MAX_RETAINED_ATTEMPTS:
             raise ValueError(f"snapshot may retain at most {MAX_RETAINED_ATTEMPTS} attempts")
+        if len(self.confirmed_stopped_attempts) > MAX_RETAINED_ATTEMPTS or any(
+            reference.owner_epoch > self.owner_epoch
+            for reference in self.confirmed_stopped_attempts
+        ):
+            raise ValueError("confirmed stop references exceed bounds or name a future epoch")
         if self.pending_start_control_id is not None and (
             not self.pending_start_control_id
             or self.lifecycle is not TaskLifecycle.RUNNING
@@ -128,6 +134,7 @@ class ControlOperation(StrEnum):
     RESUME = "resume"
     PAUSE = "pause"
     REVOKE = "revoke"
+    UPDATE = "update"
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,6 +155,7 @@ class TaskControl:
     target_dispatch_id: str | None = None
     target_attempt_id: str | None = None
     commit_ref: str | None = None
+    specification: str | None = None
 
     def __post_init__(self) -> None:
         """Enforce task-scoped versus execution-scoped control identity rules."""
@@ -162,7 +170,7 @@ class TaskControl:
         if self.operation in (ControlOperation.START, ControlOperation.RESUME):
             if self.binding is None or has_dispatch:
                 raise ValueError("start/resume requires a new binding and no target attempt")
-        elif self.operation is ControlOperation.PAUSE:
+        elif self.operation in (ControlOperation.PAUSE, ControlOperation.UPDATE):
             if not has_dispatch or self.binding is not None:
                 raise ValueError("pause requires exactly one target attempt")
         elif self.binding is not None or has_dispatch:
@@ -370,6 +378,18 @@ class TaskManager:
     ) -> None:
         """Retain attempt evidence even when the full snapshot is queued during revocation."""
         key = (snapshot.space, snapshot.task_id)
+        for reference in snapshot.confirmed_stopped_attempts:
+            identity = (
+                snapshot.space,
+                snapshot.task_id,
+                reference.owner_epoch,
+                reference.dispatch_id,
+                reference.attempt_id,
+            )
+            self._confirmed_stopped.add(identity)
+            self._active_attempts.get(key, {}).pop(identity[2:], None)
+            self._stopping_attempts.discard(identity)
+            self._locally_started.discard(identity)
         if snapshot.lifecycle in (TaskLifecycle.PAUSED, TaskLifecycle.COMPLETED):
             # These lifecycle states account for the explicitly bound current attempt.
             # FAILED may reflect a deadline or policy outcome while execution is still alive.
@@ -509,6 +529,21 @@ class TaskManager:
 
             if control.operation in (ControlOperation.START, ControlOperation.RESUME):
                 result = await self._start(control, snapshot)
+            elif control.operation is ControlOperation.UPDATE:
+                confirmed = any(
+                    item.owner_epoch == control.owner_epoch
+                    and item.dispatch_id == control.target_dispatch_id
+                    and item.attempt_id == control.target_attempt_id
+                    for item in snapshot.confirmed_stopped_attempts
+                )
+                kind = (
+                    ControlResultKind.APPLIED
+                    if snapshot.lifecycle is TaskLifecycle.PAUSED
+                    and confirmed
+                    and control.specification is not None
+                    else ControlResultKind.UNSUPPORTED
+                )
+                result = self._reject(control, kind, "specification recorded for next attempt")
             elif control.operation is ControlOperation.PAUSE:
                 result = await self._pause(control, snapshot)
             else:

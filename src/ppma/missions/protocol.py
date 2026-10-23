@@ -30,8 +30,8 @@ def project_snapshot(
 ) -> TaskSnapshot:
     """Project a Host-authorized view, requiring explicit historical execution evidence.
 
-    v0.1's current binding has no owner epoch; after revoke it must not inherit the task's new
-    epoch. Host must resolve its original epoch and all retained attempts from committed records.
+    After revoke a binding must not inherit the task's new epoch. Host resolves its original
+    epoch and retained attempts from the committed snapshot before projecting them locally.
     """
     binding = snapshot.binding
     if (binding is None) != (binding_owner_epoch is None):
@@ -57,6 +57,10 @@ def project_snapshot(
         attempt_owner_epoch=binding_owner_epoch,
         retained_attempts=retained_attempts,
         pending_start_control_id=pending_start_control_id,
+        confirmed_stopped_attempts=tuple(
+            AttemptReference(item.owner_epoch, item.dispatch_id, item.attempt_id)
+            for item in snapshot.stopped_attempts
+        ),
     )
 
 
@@ -67,11 +71,6 @@ def project_control(
     payload = message.payload
     if not isinstance(payload, wire.TaskControlPayload):
         raise ValueError("expected task.control")
-    if payload.operation is wire.ControlOperation.UPDATE:
-        raise wire.MissionProtocolError(
-            wire.MissionErrorCode.CAPABILITY_UNSUPPORTED,
-            "running execution specification updates are not supported",
-        )
     starting = payload.operation in (wire.ControlOperation.START, wire.ControlOperation.RESUME)
     if starting:
         if envelope is None or envelope.dispatch_id != message.dispatch_id:
@@ -94,6 +93,7 @@ def project_control(
         target_dispatch_id=None if starting else message.dispatch_id,
         target_attempt_id=None if starting else message.attempt_id,
         commit_ref=payload.commit_ref,
+        specification=payload.spec.model_dump_json() if payload.spec else None,
     )
 
 
@@ -123,7 +123,7 @@ def control_result_message(
 ) -> wire.MissionToCore:
     """Encode a correlated proposal; persist/retry the returned envelope unchanged at Host.
 
-    v0.1 cannot encode an empty task-scoped revoke result. Raise explicitly instead of inventing
+    An empty task-scoped revoke reports unknown instead of inventing
     an attempt or claiming a stop; the Host must retain the control as unconfirmed in this case.
     """
     payload = request.payload
@@ -136,11 +136,6 @@ def control_result_message(
     ):
         raise ValueError("control result does not belong to its request")
     revoke = payload.operation is wire.ControlOperation.REVOKE
-    if revoke and not result.attempt_dispositions:
-        raise wire.MissionProtocolError(
-            wire.MissionErrorCode.EXECUTION_UNKNOWN,
-            "protocol v0.1 cannot encode revoke without retained attempt evidence",
-        )
     if not revoke and result.attempt_dispositions:
         raise ValueError("only revoke carries multiple attempt dispositions")
     if (
@@ -204,6 +199,9 @@ def control_result_message(
         occurred_at=occurred_at,
         type="control.result",
         payload=wire.ControlResultPayload(
-            control_message_id=request.message_id, result=value, attempts=tuple(dispositions)
+            control_message_id=request.message_id,
+            result=value,
+            attempts=tuple(dispositions),
+            task_scoped=revoke,
         ),
     )

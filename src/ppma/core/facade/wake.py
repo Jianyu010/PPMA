@@ -64,6 +64,8 @@ from ppma.core.ingestor.progress import parse as parse_progress
 from ppma.core.ingestor.proposal import USER_REQUEST_WAKE, until_timer_key
 from ppma.core.ingestor.surfaces import entry_key
 from ppma.core.ingestor.user_words import answered_requests
+from ppma.core.mission_control import keys as mission_keys
+from ppma.core.mission_control.models import DecisionStatus, MissionDecisionRequest, MissionTask
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.records import (
     COULD_NOT_ANSWER,
@@ -677,6 +679,37 @@ class Wake:
                 *filter_result.deltas,
                 *gap_deltas,
             ]
+            for wake in wakes:
+                request_id = wake.value.get("mission_request_id")
+                if not isinstance(request_id, str):
+                    continue
+                request_record = await self._commit.state.get(
+                    space, mission_keys.decision_request_key(request_id)
+                )
+                if request_record is None:
+                    raise ValueError("mission wake lost its decision request")
+                request = MissionDecisionRequest.model_validate(request_record.value)
+                task_record = await self._commit.state.get(
+                    space, mission_keys.task_key(request.task_id)
+                )
+                task = MissionTask.model_validate(task_record.value) if task_record else None
+                if task is None or (request.owner_epoch, request.task_revision) != (
+                    task.owner_epoch,
+                    task.task_revision,
+                ):
+                    raise ValueError("mission decision authorization changed during the ask")
+                deltas.append(
+                    Delta(
+                        request_record.key,
+                        request.model_copy(
+                            update={
+                                "status": DecisionStatus.RESOLVED,
+                                "resolution_ref": "decision:" + decision_id,
+                                "updated_at": now,
+                            }
+                        ).model_dump(mode="json"),
+                    )
+                )
             # ADR-0041 point 5: a dispatch runs on its Worker, or waits on it while it is busy.
             run = dispatch
             waiting = ""

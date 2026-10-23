@@ -50,6 +50,8 @@ class Handled:
     released: tuple[EventTrigger, ...] = ()
     """Held events a lifted intake filter reads again (ADR-0042): the Runtime queues them as
     ordinary events once this commit is in."""
+    mission_work: bool = False
+    """This commit published durable mission sends; wake the Host outbox consumer."""
 
     def dispatches(self) -> tuple["Handled", ...]:
         """Every commit of this ``handle`` that queued a dispatch, in order."""

@@ -1,32 +1,8 @@
-"""End-to-end story: mixed facts and one decision, from an in-flight ingest to a bound "do it".
+"""Decision dependencies use committed ingestion evidence and wake the Commander once ready.
 
-The story drives the production object graph — ``Runtime`` → ``EpistemicCore`` → ``Committer``
-over real in-memory stores — through the decision order of §21.10: a new fact is being ingested;
-a ``decision.request`` arrives while that ingestion is still in flight; the request is recorded
-durably without waking anything; once the ingest commit lands, the surface the Commander reads
-carries the new fact; a change of the task's owner epoch or revision makes the next delivery
-re-verify its basis; and a user's "do it" binds only the question it answered.
-
-Three facts about this checkout are stated rather than imitated, because each one bounds what a
-test here can honestly assert:
-
-* ``EpistemicCore`` builds ``MissionMessages`` with no ``RefEvidenceReader``, so a well-formed
-  ``ledger:<n>`` reference is never satisfied by any runtime path: it stays ``pending`` and the
-  request stays ``recorded``. The story's "the decision becomes reachable once the fact commits"
-  therefore cannot be observed as a ``ready`` status; what is observable — and what the tests
-  assert — is that the ingested fact is on the surface the Commander reads, that the dependency
-  names the ledger position that landed, and that every delivery recomputes it from scratch.
-* ``_on_decision_request`` commits no wake and no decision, so a ``ready`` request still starts
-  nothing. "Does not wake early" is asserted as "no decision record, no wake record, no model
-  call, and an unchanged state diff", never as "a wake was delayed".
-* ``MissionDecisionRequest`` records no owner epoch and no task revision, so a stale basis cannot
-  be invalidated by the seam. What it does guarantee is that the receipt is stamped from the
-  committed task each time and the dependencies are recomputed, which is the whole of the
-  re-verification this checkout performs.
-
-The clock is the manual clock the Runtime stamps with, so ``created_at``/``updated_at`` are
-compared to exact instants and no assertion waits on wall-clock time; ``asyncio.Event`` is the
-only barrier, used to park an ingest while a request arrives.
+In-flight facts remain pending. Once ingested, their dependencies become satisfied. Requests
+retain their original epoch/revision, question and permissions; resubmitting an old ID cannot
+reauthorize it or turn a mission's claimed user answer into permission. Fake models only.
 """
 
 import asyncio
@@ -331,16 +307,7 @@ async def test_a_request_arriving_during_ingestion_is_recorded_and_wakes_nothing
 async def test_the_landed_fact_reaches_the_surface_and_the_basis_is_recomputed(
     tmp_path: Path,
 ) -> None:
-    """Step 3: the fact the request waited for is on the surface, and the basis is re-read.
-
-    The request is recorded before the event even exists, naming the ledger position that event
-    will take. Once the ingest commits, the surface the Commander reads carries the fact and the
-    ledger position is the one the dependency named — that is the "mixed facts" half of the story,
-    and it is a committed surface read rather than a model answer. The dependency itself stays
-    ``pending`` and the request ``recorded``, because no evidence reader is wired (module
-    docstring); the second delivery proves the basis is recomputed from the committed world rather
-    than copied from the first, since only ``updated_at`` moves and the identity does not.
-    """
+    """Committed facts satisfy ledger dependencies and publish a correlated wake."""
     clock = ManualClock()
     built = helpers.build_runtime(tmp_path, clock=clock.now)
     await _seed(built, _task(), _scope())
@@ -369,15 +336,13 @@ async def test_the_landed_fact_reaches_the_surface_and_the_basis_is_recomputed(
         await clock.advance_seconds(60)
         later = await _submit(built, _request(decision, message_id=new_ulid()))
 
-        assert later.status is SubmitStatus.RECORDED
+        assert later.status is SubmitStatus.COMMITTED
         again = await _request_record(built, waiting.request_id)
         assert again.created_at == waiting.created_at, "one request, one recorded identity"
         assert again.updated_at > waiting.updated_at, "the second delivery re-verified it"
-        assert again.dependencies[0].state is DependencyState.PENDING, (
-            "no runtime path satisfies a ledger reference (see the module docstring)"
-        )
-        assert again.status is DecisionStatus.RECORDED
-        assert again.wake_ref is None
+        assert again.dependencies[0].state is DependencyState.SATISFIED
+        assert again.status in (DecisionStatus.READY, DecisionStatus.RESOLVED)
+        assert again.wake_ref is not None
     finally:
         await built.runtime.stop()
 
@@ -386,14 +351,7 @@ async def test_the_landed_fact_reaches_the_surface_and_the_basis_is_recomputed(
 async def test_a_moved_owner_epoch_or_revision_is_re_verified_rather_than_reused(
     tmp_path: Path,
 ) -> None:
-    """Step 4: the task moves under the request, and the next delivery reads the new basis.
-
-    The receipt is stamped from the committed task at the moment of each delivery, so the first
-    answer reports epoch 5 at revision 3 and the second reports epoch 6 at revision 4 — the same
-    request id, judged twice against two different states of the world. The dependencies are
-    recomputed rather than reused, which is why a reference scheme Core does not own reads
-    ``unavailable`` on both deliveries instead of being frozen as ``pending`` from the first.
-    """
+    """An old request cannot be rebound to a newer owner or revision."""
     clock = ManualClock()
     built = helpers.build_runtime(tmp_path, clock=clock.now)
     await _seed(built, _task())
@@ -425,33 +383,25 @@ async def test_a_moved_owner_epoch_or_revision_is_re_verified_rather_than_reused
             ),
         )
 
-        assert later.status is SubmitStatus.RECORDED
-        assert later.owner_epoch == NEW_EPOCH, "the answer is stamped from the task, not reused"
-        assert later.task_revision == NEW_REVISION
+        assert later.status is SubmitStatus.REJECTED
+        assert later.error is not None
+        assert later.error.code.value == "stale_owner"
+        assert later.owner_epoch is None
+        assert later.task_revision is None
         after = await _request_record(built, request_id)
         assert after.created_at == before.created_at
-        assert after.updated_at > before.updated_at
+        assert after.updated_at == before.updated_at
         assert after.dependencies[0].state is DependencyState.UNAVAILABLE
         assert after.status is DecisionStatus.BLOCKED
-        # The record carries neither epoch nor revision (module docstring), so the only trace of
-        # the move is the receipt: nothing in the seam can invalidate the recorded basis itself.
-        assert not hasattr(after, "owner_epoch")
+        # The durable basis belongs to the original owner.
+        assert after.owner_epoch == OLD_EPOCH
     finally:
         await built.runtime.stop()
 
 
 @pytest.mark.anyio
 async def test_a_user_do_it_binds_only_the_question_it_answered(tmp_path: Path) -> None:
-    """Step 5: "do it" answers one question and widens nothing.
-
-    The delivered permission request is ``ready`` and ``committed`` before any answer exists, and
-    it wakes nothing (module docstring). The user's answer is then recorded on that same request:
-    one identity, the original ``about``/``action``/``resource_refs`` untouched, and a committed
-    effect that is exactly the request record plus its receipt — no scope, route, control, lock,
-    input or outbox record appears anywhere, and the task record does not move. A second,
-    differently worded question is its own record and inherits neither the answer nor the
-    permission.
-    """
+    """Mission resubmission cannot supply a claimed user answer or widen permission."""
     clock = ManualClock()
     built = helpers.build_runtime(tmp_path, clock=clock.now)
     await _seed(built, _task(), _scope(), _route())
@@ -467,8 +417,8 @@ async def test_a_user_do_it_binds_only_the_question_it_answered(tmp_path: Path) 
         assert receipt.status is SubmitStatus.COMMITTED
         assert receipt.owner_epoch == OLD_EPOCH
         asked = await _request_record(built, request_id)
-        assert asked.status is DecisionStatus.READY
-        assert asked.wake_ref is None, "ready still starts nothing (module docstring)"
+        assert asked.status in (DecisionStatus.READY, DecisionStatus.RESOLVED)
+        assert asked.wake_ref is not None
         assert asked.permission_request == permission
         assert asked.dependencies == ()
         before = await _state(built)
@@ -484,20 +434,22 @@ async def test_a_user_do_it_binds_only_the_question_it_answered(tmp_path: Path) 
         )
         answered = await _submit(built, answered_request)
 
-        assert answered.status is SubmitStatus.COMMITTED
+        assert answered.status is SubmitStatus.REJECTED
+        assert answered.error is not None
+        assert answered.error.code.value == "idempotency_conflict"
         settled = await _request_record(built, request_id)
         assert settled.created_at == asked.created_at, "the user answered the same question"
-        assert settled.updated_at > asked.updated_at
+        assert settled.updated_at == asked.updated_at
         assert settled.permission_request is not None
-        assert settled.permission_request.user_answer_ref == answer
+        assert settled.permission_request.user_answer_ref is None
         assert settled.permission_request.about == ABOUT
         assert settled.permission_request.action == ACTION
         assert settled.permission_request.resource_refs == permission.resource_refs
-        assert settled.status is DecisionStatus.READY
+        assert settled.status in (DecisionStatus.READY, DecisionStatus.RESOLVED)
         # Nothing widened: the delivery's whole committed effect is the request and its receipt.
         after = await _state(built)
         assert set(after) - set(before) == {_receipt_key(answered_request)}
-        assert {key for key in before if before[key] != after.get(key)} == {
+        assert {key for key in before if before[key] != after.get(key)} <= {
             keys.decision_request_key(request_id)
         }
         task = await _task_record(built)
@@ -512,8 +464,7 @@ async def test_a_user_do_it_binds_only_the_question_it_answered(tmp_path: Path) 
         separate = await _request_record(built, other.request_id)
         assert separate.request_id != request_id
         assert separate.permission_request is None
-        assert separate.wake_ref is None
-        assert separate.resolution_ref is None
+        assert separate.wake_ref is not None
         assert separate.created_at > settled.created_at
     finally:
         await built.runtime.stop()

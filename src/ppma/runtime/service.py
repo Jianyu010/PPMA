@@ -60,6 +60,7 @@ from ppma.runtime.mission_delivery import (
     MissionDelivery,
     build_mission_delivery,
 )
+from ppma.runtime.mission_host import MissionHost
 from ppma.runtime.observe.activity import ActivityBoard
 from ppma.runtime.observe.liveness import Liveness
 from ppma.runtime.observe.owed import OwedAnswers
@@ -240,6 +241,7 @@ class Runtime:
         mission_inbox: MissionInbox | None = None,
     ) -> None:
         self._core = core
+        self.mission_host: MissionHost | None = None
         self._engine_ready = engine_ready
         self._engine_sleep = engine_sleep
         self._ledger = ledger
@@ -344,6 +346,21 @@ class Runtime:
         self._owed = owed
         if owed is not None:
             self.doorbell.on_outcome = owed.answered
+
+    def install_missions(self, host: MissionHost, committer: MissionCommitter) -> None:
+        """Composition-root hook, called before startup with the concrete in-process peer."""
+        if self._state is None:
+            raise ValueError("Missions requires durable state")
+        self.mission_host = host
+        self.mission_delivery = build_mission_delivery(
+            self._state, committer, host, clock=self._clock
+        )
+        host.on_change = self.mission_delivery.wake
+        self.doorbell.missions = (*self.doorbell.missions, self.mission_delivery)
+
+    async def submit_mission_operation(self, trigger: TimerTrigger) -> Handled:
+        """Mechanical mission operations share the Core's single typed trigger entry point."""
+        return await self._lanes[MISSIONS.name].submit(LaneItem(trigger=trigger))
 
     def _retry_notice(self, lane_name: str) -> RetryCallback | None:
         """A lane's retry callback into the activity board, or ``None`` when no board is wired.
@@ -467,7 +484,11 @@ class Runtime:
             self._mission_drain = asyncio.create_task(self._drain_missions())
         # A dispatch a restart cut off runs again from the envelope its record kept (#171).
         for resumed in resumed_dispatches:
-            task = asyncio.create_task(self._dispatches.resume_dispatch(resumed))
+            task = asyncio.create_task(
+                self.mission_host.start_dispatch(resumed.space, resumed.dispatch_id)
+                if self.mission_host
+                else self._dispatches.resume_dispatch(resumed)
+            )
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
         if self.backups is not None:
@@ -634,6 +655,8 @@ class Runtime:
 
         A timer or dispatch task asleep until a deadline is parked, so it does not count.
         """
+        if self.mission_host is not None and self.mission_host.busy():
+            return True
         tasks = (*self._tasks, *(self._scheduler.tasks() if self._scheduler else ()))
         if self._owed is not None and self._owed.count() > 0:
             return True
@@ -682,6 +705,8 @@ class Runtime:
     async def stop(self) -> None:
         """Stop every lane's worker pool, then cancel and await any outstanding dispatch tasks."""
         await self.liveness.stop()
+        if self.mission_host is not None:
+            await self.mission_host.close()
         if self._mission_drain is not None:
             self._mission_drain.cancel()
             await asyncio.gather(self._mission_drain, return_exceptions=True)
@@ -797,9 +822,11 @@ class Runtime:
             moment = await delivery.next_due_at(space)
             if moment is not None and (soonest is None or moment < soonest):
                 soonest = moment
-        timeout = None
+        # Reconciliation must also advance quiet ledger backlogs.
+        timeout = 5.0 if self.mission_host is not None else None
         if soonest is not None:
-            timeout = max(0.0, (soonest - delivery.now()).total_seconds())
+            due_timeout = max(0.0, (soonest - delivery.now()).total_seconds())
+            timeout = min(timeout, due_timeout) if timeout is not None else due_timeout
         if cap is not None:
             timeout = cap if timeout is None else min(timeout, cap)
         try:
@@ -833,6 +860,8 @@ class Runtime:
         report its own failure.
         """
         try:
+            if self.mission_host is not None:
+                await self.mission_host.poll(space)
             while True:
                 before = {record.message_id for record in await delivery.due(space)}
                 if not before:
@@ -919,11 +948,26 @@ class Runtime:
         for queued in handled.dispatches():
             assert queued.dispatch_id is not None  # ``dispatches`` keeps only those with one
             task = asyncio.create_task(
-                self._dispatches.start_dispatch(trigger.space, queued.decision, queued.dispatch_id)
+                self.mission_host.start_dispatch(trigger.space, queued.dispatch_id)
+                if self.mission_host
+                else self._dispatches.start_dispatch(
+                    trigger.space, queued.decision, queued.dispatch_id
+                )
             )
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
         fast_wake = False
+        if (
+            self.mission_host is not None
+            and self.mission_delivery is not None
+            and not (
+                isinstance(trigger, TimerTrigger)
+                and str(trigger.payload.get("kind", "")).startswith("mission.")
+                and not handled.mission_work
+                and trigger.payload.get("kind") != "mission.grant"
+            )
+        ):
+            self.mission_delivery.wake()
         if self._scheduler is not None:
             await self._scheduler.refresh(trigger.space)
             if not isinstance(trigger, SurfaceChangedTrigger):

@@ -232,12 +232,16 @@ def test_unknown_stop_is_never_encoded_as_stopped() -> None:
     asyncio.run(run())
 
 
-def test_empty_revoke_is_explicitly_unrepresentable_in_v01() -> None:
+def test_empty_revoke_reports_unknown_without_inventing_an_attempt() -> None:
     request = _control(wire.ControlOperation.REVOKE)
     result = TaskControlResult("control", ControlResultKind.UNKNOWN, TASK, 1)
-    with pytest.raises(wire.MissionProtocolError) as error:
-        control_result_message(request, result, message_id=RESULT, occurred_at=NOW)
-    assert error.value.error.code is wire.MissionErrorCode.EXECUTION_UNKNOWN
+    message = control_result_message(request, result, message_id=RESULT, occurred_at=NOW)
+    assert isinstance(message.payload, wire.ControlResultPayload)
+    assert message.payload.task_scoped
+    assert message.payload.result is wire.ControlResultValue.UNKNOWN
+    assert message.dispatch_id is None
+    assert message.attempt_id is None
+    assert wire.MissionToCore.model_validate_json(message.model_dump_json()) == message
 
 
 def test_inbox_refuses_missing_capability_and_foreign_snapshot() -> None:
@@ -268,7 +272,7 @@ def test_inbox_refuses_missing_capability_and_foreign_snapshot() -> None:
         assert refused.error.code is wire.MissionErrorCode.INVALID_MESSAGE
         refused = await inbox.deliver(_control(wire.ControlOperation.UPDATE))
         assert refused.error is not None
-        assert refused.error.code is wire.MissionErrorCode.CAPABILITY_UNSUPPORTED
+        assert refused.error.code is wire.MissionErrorCode.INVALID_MESSAGE
 
     asyncio.run(run())
 

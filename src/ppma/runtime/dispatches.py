@@ -194,6 +194,16 @@ class DispatchRunner:
             ):
                 if record.value.get("status") not in FINAL:
                     in_flight.add(record.key.removeprefix("dispatches/"))
+            for task in await self._state.list(
+                space.key.removeprefix(records.SPACES_PREFIX), prefix="mission_tasks/"
+            ):
+                if task.value.get("managed") and (
+                    task.value.get("lifecycle") not in ("completed", "failed", "revoked")
+                    or task.value.get("execution") != "stopped"
+                ):
+                    source = task.value.get("source_dispatch_id")
+                    if isinstance(source, str):
+                        in_flight.add(source)
         for name in names:
             if name not in in_flight:
                 await asyncio.to_thread(self._sandbox.remove, name)
