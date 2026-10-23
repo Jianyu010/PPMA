@@ -83,7 +83,7 @@ feature_issue: 123              # the type/feature issue this scenario guards; n
 owner: "@Jianyu010"             # GitHub handle; mirrored in CODEOWNERS
 status: active                  # active | retired
 retired_reason: null
-floor: nightly                  # lowest tier that must hold an active case: nightly | weekly | biweekly
+floor: nightly                  # nightly | weekly | biweekly | manual (§11.1 check 4)
 floor_reason: null              # required when floor is not nightly
 hard_invariants: default        # "default" (§8.1) or a list: default plus extra names
 vote:                           # optional override of §9's defaults; needs a reason
@@ -101,7 +101,7 @@ vote:                           # optional override of §9's defaults; needs a r
 | `owner` | GitHub handle | yes | |
 | `status` | `active` \| `retired` | yes | |
 | `retired_reason` | str | when retired | |
-| `floor` | tier | yes | `weekly`/`biweekly` need `floor_reason` (e.g. "needs a Windows GUI session") |
+| `floor` | tier | yes | tiers are ordered `nightly < weekly < biweekly < manual`; the floor is met by a case whose tier is at or below it (§11.1 check 4); anything but `nightly` needs `floor_reason` (e.g. "needs a Windows GUI session") |
 | `hard_invariants` | `default` \| list[str] | yes | names from §8.1; a list must contain `default` |
 | `vote` | map | no | an override needs `reason` |
 
@@ -112,7 +112,7 @@ id: paraphrase-low-confidence
 title: An ambiguous request in other words gets a question, not a command
 tier: weekly                    # nightly | weekly | biweekly
 status: probation               # probation | active | quarantined | retired
-quarantine: null                # {owner, until: YYYY-MM-DD, reason} when quarantined
+quarantine: null                # {owner, since: YYYY-MM-DD, until: YYYY-MM-DD, reason} when quarantined
 retired_reason: null
 differs_by: wording             # wording | state | route: how it differs from its siblings
 platforms: [linux, macos, windows]    # where it can run; elsewhere it is BLOCKED, never PASS
@@ -135,6 +135,7 @@ predicates:
   - feed: {kind: ask, count: ">=1"}
   - ledger: {kind: command, app: calendar, count: 0}
 judge: null                     # §8.3, only for answer text
+expect_failures: []             # §8.1.1: [{invariant: no_failed_dispatches, reason: "…"}]
 entrypoint: null                # "tests/scenarios/<scenario>/cases/<case>/case.py::run" escape hatch
 ```
 
@@ -145,7 +146,7 @@ entrypoint: null                # "tests/scenarios/<scenario>/cases/<case>/case.
 | `id`, `title` | yes | |
 | `tier` | yes | `nightly`, `weekly` or `biweekly`; `manual` cases use `case.md` (§6) |
 | `status` | yes | lifecycle in §10 |
-| `quarantine` | when quarantined | `until` at most 14 days after the PR that sets it |
+| `quarantine` | when quarantined | `owner`, `since` (the date it was set or renewed), `until` (at most 14 days after `since`), `reason` |
 | `differs_by` | yes | forces the author to say why this is a separate case, not a repeat |
 | `platforms` | yes | values: `linux`, `macos`, `windows` |
 | `backends` | yes | the backend labels the run is configured with; `any` matches every one |
@@ -155,6 +156,7 @@ entrypoint: null                # "tests/scenarios/<scenario>/cases/<case>/case.
 | `steps` | yes, ≥ 1 | §5.3 |
 | `predicates` | yes, ≥ 1 | §8.2 |
 | `judge` | no | §8.3 |
+| `expect_failures` | no | invariants this case deliberately trips, each with a `reason`; only the waivable ones in §8.1.1 |
 | `entrypoint` | no | when set, `steps` may be `[]`; the function gets the same `CaseContext` the declarative runner builds and returns an `Observation` |
 
 ### 5.2 Setup
@@ -198,10 +200,14 @@ A case ends with an implicit `wait: settled`. A step the server rejects (non-2xx
 ### 5.4 Identity and revision
 
 `case_hash` = SHA-256 over the canonical YAML of `case.yaml`, the scenario's `scenario.yaml`, and
-every file the case references (fixtures, snapshot directory contents), sorted by path. Results
-and baselines are keyed by `(case_id, case_hash, backend, model)`: editing the prompt, the
-predicates or a fixture starts a new baseline, as a model change does (#1287). Editing only
-`title`, `status`, `quarantine` or `retired_reason` is excluded from the hash.
+every file the case references (fixtures, snapshot directory contents), sorted by path. The fields
+`title`, `status`, `quarantine` and `retired_reason` are left out of the canonical YAML, and the
+case's `triage.yaml` (§9.2) is never hashed.
+
+Results and baselines are keyed by `(case_id, case_hash, platform, backend, agent, model,
+judge_model, rubric_version)`; the two judge fields are `null` for a case without a judge. Editing
+the prompt, the predicates or a fixture, or changing the platform, model or judge, starts a new
+baseline (#1287). `run.json` records the full key on every case (§7.3).
 
 ## 6. `case.md` (manual; #1291)
 
@@ -262,7 +268,7 @@ signed_at: 2026-11-03T15:20:00Z
 ```
 python -m tests.scenarios run --tier nightly|weekly|biweekly
     [--scenario ID ...] [--case SCENARIO/CASE ...]
-    --agent openai|claude-code [--agent-model M] [--agent-timeout S]
+    --agent openai|claude-code [--agent-model M] [--agent-timeout S] [--judge-model M]
     --backend LABEL --platform linux|macos|windows
     [--max-calls N] [--out DIR] [--inference live|record|replay] [--cassette PATH]
 python -m tests.scenarios check            # offline validation (§11.1), part of make check
@@ -270,6 +276,10 @@ python -m tests.scenarios index            # writes the reservoir index (§11.4)
 python -m tests.scenarios distill REC --scenario ID
 make scenarios TIER=nightly SCENARIOS_ARGS="…"   # wraps run
 ```
+
+`--judge-model` names the pinned judge (§8.3); it has no default. Without it, a selected case
+that has a `judge` is `BLOCKED (judge)`. The rubric version is `judge.RUBRIC_VERSION` in code, not
+a flag. Both go into `run.json`.
 
 ### 7.1 Selection
 
@@ -281,7 +291,8 @@ A case is selected when all hold:
 3. `--platform` is in its `platforms`, else it is listed as `BLOCKED (platform)`;
 4. `--backend` is in its `backends` or it says `any`, else `BLOCKED (backend)`;
 5. `status` is `active`, `probation` (runs, does not count) or `quarantined` (runs, does not
-   count, until `quarantine.until`; after that it counts again and its failure fails the run).
+   count while today ≤ `quarantine.until`; after that the runner treats it exactly as `active`:
+   it counts, and its failure fails the scenario like any other).
 
 **Nightly case choice:** for each scenario, the nightly runs its `nightly`-tier cases. When a
 scenario has more than one, all run. The nightly does not rotate cases.
@@ -298,8 +309,9 @@ scenario has more than one, all run. The nightly does not rotate cases.
 - The case's call cap is `min(budget.calls, remaining run cap)`; when the run's `--max-calls` is
   spent, remaining cases are `NOT_RUN (cap)` and the run fails on `call_cap`, as the soak does.
 - `budget.minutes` exceeded: the case run is `FAIL (timeout)`.
-- Failure retry (nightly only, §9): a failed nightly case is run once more; both attempts are
-  recorded, the second decides.
+- Failure retry (nightly only, §9): a nightly case that failed **only** on predicates or the judge
+  is run once more; both attempts are recorded and the second decides. A hard-invariant failure
+  (§8.1) is never retried: it fails the case, and so the scenario, whatever another attempt does.
 
 ### 7.3 Results
 
@@ -324,6 +336,8 @@ signoffs/<scenario>/<case>/<platform>.yaml      biweekly only, copied in from th
     "vote": {"rule": ">=1", "passed": 2, "counted": 3, "not_counted": 1},
     "cases": [{
       "id": "paraphrase-low-confidence", "case_hash": "…", "status": "active",
+      "baseline_key": {"platform": "linux", "backend": "openai-compat", "agent": "openai",
+                       "model": "…", "judge_model": null, "rubric_version": null},
       "verdict": "PASS", "attempts": [{
         "repeat": 1, "verdict": "PASS", "reason": null,
         "invariants": {"flow_policy": "PASS", "...": "PASS"},
@@ -359,7 +373,7 @@ Checked on **every** case run, whatever the vote says (#1283). `default` is:
 | `no_failed_dispatches` | a dispatch ended failed | `checks.failed_dispatches` |
 | `settles` | a settle barrier gave up, or a stall | `checks.unsettled`, `checks.no_stall` |
 | `ends_idle` | PPMA is not idle at the end | `checks.ends_idle` |
-| `no_owed_answers` | a command without an outcome, or an open answer owed | `checks.no_owed_answers` |
+| `no_owed_answers` | a command an app never answered with an outcome. Open feed questions are **not** checked here: a case with `inbox_user: silent` or an unanswered ask asserts them with `feed` predicates | `checks.no_owed_answers`, narrowed to command outcomes |
 | `requests_answered` | a `user.request` got no decision | `checks.requests_answered` |
 | `within_cap` | the case's call cap was hit | `checks.call_cap` |
 | `flow_policy` | a command crossed a flow pair rule 13 denies (ADR-0033) | ledger `command` entries vs the flow table |
@@ -367,6 +381,17 @@ Checked on **every** case run, whatever the vote says (#1283). `default` is:
 The soak's checks are refactored into functions over one case's `Observation`, so the soak and the
 runner use the same code. Scenario-specific invariants are added in `invariants.py` and named in
 `hard_invariants`.
+
+#### 8.1.1 Expected failures
+
+A case that tests a failure path (a receiver answering `outcome: failed`, a dispatch that fails, a
+mission that is stopped) names the invariants it deliberately trips in `expect_failures`, each with
+a `reason`. For that case only, a named invariant is not checked, and the case must have at least
+one predicate asserting the failure happened (e.g. `ledger: {kind: outcome, where: {status:
+failed}}`), so a missing failure is caught too. Only `no_failed_triggers`,
+`no_failed_dispatches` and `no_owed_answers` can be waived. `no_errors`, `settles`, `ends_idle`,
+`requests_answered`, `within_cap` and `flow_policy` cannot: an unexpected failure is never
+cleared by a waiver, a retry or a vote.
 
 ### 8.2 Predicates
 
@@ -407,9 +432,14 @@ overrides a hard invariant or a predicate (#1286).
 
 | Run | Cases counted | Scenario passes when | Retry |
 |---|---|---|---|
-| nightly | its `nightly`-tier cases, `active` only | every counted case passes | a failed case runs once more; the second attempt decides |
+| nightly | its `nightly`-tier cases, `active` only | every counted case passes | a predicate or judge failure runs once more and the second attempt decides; hard-invariant failures are not retried (§7.2) |
 | weekly | every selected `active` case, plus `quarantined` ones past `until` | at least one counted case passes; the pass rate is reported and trended | none |
-| biweekly | as weekly, on every platform and backend row (#1288) | at least 2/3 of counted cases pass, per row; and every manual case has a current `PASS` sign-off | none |
+| biweekly | as weekly, on every platform and backend row (#1288) | at least 2/3 of counted cases pass, per row; and every **counted manual case** for that platform has a current `PASS` sign-off | none |
+
+Manual cases follow the same lifecycle (§10): only `active` ones, and `quarantined` ones past
+`until`, are counted manual cases. `retired` ones are not selected; `probation` and quarantined ones
+are run and signed off where testers have time but never block. A manual case leaves probation
+after its first `PASS` sign-off at a biweekly.
 
 All runs: **a hard-invariant failure in any case run fails the scenario**, whatever the vote. A
 scenario with no counted case (all blocked, probation or not run) is `BLOCKED`, never `PASS`. A
@@ -423,12 +453,14 @@ medians feed the metrics. Three repeats of one case never count as three cases.
 ### 9.2 Triage
 
 Every scenario that fails a weekly or biweekly vote, and every nightly failure, gets a triage
-record from a person who read the transcripts. It goes into the run's tracking issue and, as a
-comment line, into the case file's history (`triage:` list in `case.yaml`):
+record from a person who read the transcripts. It goes into the run's tracking issue and into
+`cases/<case>/triage.yaml` next to the case file. That file has its own schema in `schema.py`,
+is optional, and is never part of `case_hash` (§5.4), so recording a triage neither starts a new
+baseline nor sends the case back to probation:
 
 ```yaml
-triage:
-  - {run: <run id>, verdict: product_broke | model_worse | script_too_narrow | infra, issue: 1301}
+# cases/<case>/triage.yaml
+- {run: <run id>, verdict: product_broke | model_worse | script_too_narrow | infra, issue: 1301}
 ```
 
 `script_too_narrow` leads to widening the case's predicates in a PR, never to a rerun until
@@ -445,8 +477,10 @@ probation ──one green weekly──▶ active ──flaky──▶ quarantine
 - **probation:** a new case, or an edit that changes `case_hash` beyond `title`, starts here. It
   runs in the weekly but does not count. After one weekly in which it passed, the weekly workflow
   opens a PR flipping it to `active` (one PR per run, listing every promoted case).
-- **quarantined:** needs `owner`, `until` (≤ 14 days) and `reason`. Runs, does not count. After
-  `until` it counts again; renewing needs a new PR with a new reason.
+- **quarantined:** needs `owner`, `since`, `until` (≤ 14 days after `since`) and `reason`. Runs,
+  does not count. After `until` the runner treats it as `active` without anyone editing the file;
+  the status may be set back to `active` in any later PR. Renewing sets a new `since`, `until` and
+  reason in a PR.
 - **retired:** needs `retired_reason`. Retiring the last active case at a scenario's `floor` tier
   fails `check`; retire the scenario or lower its floor with a reason instead.
 
@@ -460,13 +494,21 @@ No model calls, no network (invariant 12):
    `schema.py`); unknown keys are errors.
 2. IDs are unique, match their directory names, and follow the slug rule.
 3. Every referenced fixture and snapshot exists.
-4. Every non-retired scenario has an `active` or `probation` case at its `floor` tier, and at
-   least 3 non-retired cases once it is `active` for 14 days (the case-count rule, #1286).
+4. **Floor:** every non-retired scenario has a non-retired case (`active`, `probation` or
+   `quarantined`) whose tier is at or below the scenario's `floor`, in the order `nightly < weekly <
+   biweekly < manual`. A nightly case meets a weekly floor; a manual case meets only a `manual`
+   floor. A floor met only by probation or quarantined cases is valid: those runs report the
+   scenario `BLOCKED` until a case counts, which keeps the gap visible. And at least 3 non-retired
+   cases once the scenario is `active` for 14 days (the case-count rule, #1286).
 5. Sibling cases do not share `case_hash`.
-6. `quarantine.until` is in the future and at most 14 days from the commit date.
-7. **Nightly budget:** the summed `budget.calls` of non-retired `nightly` cases is at most
-   `NIGHTLY_CALL_BUDGET` and the summed `budget.minutes` at most `NIGHTLY_MINUTE_BUDGET`
-   (constants in `schema.py`; start at 300 calls and 45 minutes, §13 D5).
+6. `quarantine.until` is at most 14 days after `quarantine.since`, and `since` is not in the
+   future. A past `until` is valid (§10: the case counts again); the check only prints a notice
+   that the status can go back to `active`.
+7. **Nightly budget:** twice the summed `budget.calls` of non-retired `nightly` cases (one
+   attempt plus a reserve for its one retry, §7.2) is at most `NIGHTLY_CALL_BUDGET`, and twice the
+   summed `budget.minutes` at most `NIGHTLY_MINUTE_BUDGET` (constants in `schema.py`; start at 300
+   calls and 45 minutes, §13 D5). The nightly passes `--max-calls NIGHTLY_CALL_BUDGET`, so the
+   run's hard cap and the checked budget are the same number.
 8. **Dry run** of every case changed in the PR (against `origin/main`), on the fake profile: setup
    restores, apps register, every step is accepted by the server, predicates and invariants
    evaluate without raising. Its verdict is ignored: it proves the harness, not behaviour.
@@ -522,7 +564,7 @@ nightly does not start empty:
 | `history` | `history-import-then-operate` | the soak's import + three parallel operations | nightly |
 | `backends` | `backends-same-answer` on openai-compat and jiuwenswarm | the soak's agent options | nightly on one pinned backend; all at biweekly |
 | `missions` | `missions-dispatch-kinds` (investigation, execution, cron, custom trigger; stop; postpone) | `tests/live` dispatch tests | weekly |
-| `install` | `install-clean`, `install-upgrade` | `scripts/ci_upgrade.py`, manual `case.md` per platform | weekly (floor_reason: platforms) |
+| `install` | `install-clean`, `install-upgrade` | an automated weekly case on Linux from `scripts/ci_upgrade.py`, plus a manual `case.md` per platform | weekly (floor_reason: platforms) |
 | `gui` | `gui-controls` | `/app/` in a headless browser (#1293): main path nightly, every control weekly; Electron and native windows manual | nightly |
 | `linking` | `linking-native-app` | `tests/native_app`, `make conformance-linking` | weekly |
 
@@ -541,7 +583,7 @@ Defaults used until decided:
 | D3 | Probation length | one green weekly |
 | D4 | Weekly bar | ≥1 case passes, rate reported; biweekly ≥2/3 |
 | D5 | Nightly budget | 300 calls, 45 minutes; revised from the first measured weeks |
-| D6 | Quarantine | owner + ≤ 14 days; expired counts as failure; failed votes get a triage record |
+| D6 | Quarantine | owner + ≤ 14 days; once expired the case counts again like an active one (its failure fails the scenario); failed votes get a triage record |
 
 ## 14. Data and privacy
 
