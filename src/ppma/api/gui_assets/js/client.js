@@ -311,6 +311,60 @@ export const preference = {
   },
 };
 
+// ---------------------------------------------------------------- local model install (#773 §8.4)
+//
+// CandidateList { snapshot: {snapshot_id, platform, machine, cpu_count, memory_bytes,
+//                 free_disk_bytes, accelerator}, catalog_revision, candidates: [Candidate],
+//                 api_only, note }
+// Candidate    { catalog_id, label, model, digest, download_bytes, memory_bytes, context_tokens,
+//                tier, evidence: "unprofiled"|"measured", reason }
+// InstallStart { catalog_id, snapshot_id, idempotency_key }
+// InstallJob   { schema_version, job_id, idempotency_key, catalog_id, model, digest, snapshot_id,
+//                catalog_revision, install_volume, phase, resume_phase, completed_bytes,
+//                total_bytes, probe_seconds, error, error_detail, created_at, updated_at }
+//
+// Installing is skippable and never a precondition: reading candidates inspects the machine and
+// filters the reviewed catalog, and nothing is downloaded, started or probed until the owner opens
+// a job. An app that never installs anything answers from the API engine exactly as before, so
+// every read here answers null rather than inventing a list for a PPMA that cannot see the machine.
+export const localInstall = {
+  candidates: async (signal) => {
+    if (sources.engines.mode !== "live") return null;
+    try {
+      return await call("GET", "/_local/routing/local/candidates", undefined, { signal });
+    } catch {
+      return null;
+    }
+  },
+  // The record of a job that was already running when the page opened: PPMA keeps it in its data
+  // directory, so a reopened page shows the same download instead of a fresh empty card.
+  recent: async (signal) => {
+    if (sources.engines.mode !== "live") return null;
+    try {
+      return await call("GET", "/_local/routing/local/install", undefined, { signal });
+    } catch {
+      return null;
+    }
+  },
+  // Accepted, not created: the download outlives the request, and the answer is the job (§8.4).
+  start: async (start) => {
+    if (sources.engines.mode === "preview") await engines.list();
+    if (sources.engines.mode !== "live") {
+      throw new PpmaError(503, t("PPMA is not ready. Open or restart its desktop app and try again."));
+    }
+    return call("POST", "/_local/routing/local/install", start);
+  },
+  job: async (jobId, signal) => call(
+    "GET", `/_local/routing/local/install/${encodeURIComponent(jobId)}`, undefined, { signal },
+  ),
+  cancel: async (jobId) => call(
+    "POST", `/_local/routing/local/install/${encodeURIComponent(jobId)}/cancel`,
+  ),
+  resume: async (jobId) => call(
+    "POST", `/_local/routing/local/install/${encodeURIComponent(jobId)}/resume`,
+  ),
+};
+
 // ------------------------------------------------------------------ inference usage (read-only status, #677)
 // The existing owner-only local status route reports completed live calls and tokens.
 // Reading it costs no model tokens and changes no Core state.

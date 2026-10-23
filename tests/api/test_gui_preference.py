@@ -354,3 +354,306 @@ def test_the_counts_line_speaks_the_owners_language() -> None:
         "最近一次失败：时间用尽。",  # noqa: RUF001
     ):
         assert text in zh, text
+
+
+# ------------------------------------------------- the optional install (#773 §8.2, §8.4, §8.5)
+
+TWO_CANDIDATES: dict[str, Any] = {
+    "snapshot": {
+        "snapshot_id": "snap-1",
+        "platform": "darwin",
+        "machine": "arm64",
+        "cpu_count": 12,
+    },
+    "catalog_revision": "2026-10-23.2",
+    "candidates": [
+        {
+            "catalog_id": "llama32-3b",
+            "label": "lightweight",
+            "model": "llama3.2:3b",
+            "digest": None,
+            "download_bytes": 2 * 1024**3,
+            "memory_bytes": 4 * 1024**3,
+            "context_tokens": 131_072,
+            "tier": "lightweight",
+            "evidence": "unprofiled",
+            "reason": "",
+        },
+        {
+            "catalog_id": "qwen3-8b",
+            "label": "stronger",
+            "model": "qwen3:8b",
+            "digest": f"sha256:{'500a1f06' * 8}",
+            "download_bytes": 5_225_388_164,
+            "memory_bytes": 9 * 1024**3,
+            "context_tokens": 40_960,
+            "tier": "stronger",
+            "evidence": "unprofiled",
+            "reason": "",
+        },
+    ],
+    "api_only": False,
+    "note": None,
+}
+
+
+def _job(**changes: Any) -> dict[str, Any]:
+    """One install record as PPMA answers it, with only the field under test changed."""
+    job: dict[str, Any] = {
+        "schema_version": 1,
+        "job_id": "job-1",
+        "idempotency_key": "key-1",
+        "catalog_id": "qwen3-8b",
+        "model": "qwen3:8b",
+        "digest": f"sha256:{'500a1f06' * 8}",
+        "snapshot_id": "snap-1",
+        "catalog_revision": "2026-10-23.2",
+        "install_volume": "/data",
+        "phase": "downloading",
+        "completed_bytes": 2_000_000_000,
+        "total_bytes": 5_225_388_164,
+        "probe_seconds": None,
+        "error": None,
+        "error_detail": None,
+        "created_at": "2026-10-24T00:00:00Z",
+        "updated_at": "2026-10-24T00:00:00Z",
+    }
+    return {**job, **changes}
+
+
+VIEW = """
+  const view = {
+    settings: { enabled: true, strictness: 100 },
+    local: { deployment_mode: "none", status: "not_installed" },
+    api_ready: true,
+  };
+"""
+
+
+def test_the_model_page_offers_the_install_flow() -> None:
+    """#773 §8.4, §8.5: candidates, one job, and the two actions a job actually has."""
+    local = (ASSET / "local.js").read_text(encoding="utf-8")
+    for text in (
+        '"Add a local model"',
+        '"PPMA can download and check one for you. Answering from the API engine alone works too."',
+        '"data-local-install"',
+        '"data-install-candidate"',
+        '"data-install-start"',
+        '"data-install-job"',
+        '"data-install-progress"',
+        '"Download and check"',
+        '"Stop the download"',
+        '"Continue"',
+    ):
+        assert text in local, text
+    client = (ASSET / "client.js").read_text(encoding="utf-8")
+    for path in (
+        "/_local/routing/local/candidates",
+        "/_local/routing/local/install",
+        "/cancel`",
+        "/resume`",
+    ):
+        assert path in client, path
+    model = (ASSET / "model.js").read_text(encoding="utf-8")
+    # The page owns the polling: the POST answers a job, and the record is the progress.
+    assert "localInstall.start(" in model
+    assert "localInstall.job(" in model
+    assert "watchInstall()" in model
+    assert "INSTALL_POLL_MS" in model
+    # A record that stopped answering ends the poll: a page must not keep a stale percentage.
+    assert "clearInterval(installTimer)" in model
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to render the card")
+def test_a_candidate_is_a_name_with_its_cost_not_a_recommendation() -> None:
+    """§8.2: the numbers are the publisher's, and nothing here was measured on this machine."""
+    module = (ASSET / "local.js").as_uri()
+    script = f"""
+      {STUB}
+      const {{ localCard }} = await import({json.dumps(module)});
+      {VIEW}
+      const candidates = {json.dumps(TWO_CANDIDATES)};
+      const card = localCard(view, {{ candidates }});
+      const nodes = walk(card);
+      const rows = nodes.filter((node) => "data-install-candidate" in node.attrs);
+      const starts = nodes.filter((node) => "data-install-start" in node.attrs);
+      console.log(JSON.stringify({{
+        rows: rows.map((node) => text(node)),
+        ids: rows.map((node) => node.attrs["data-install-candidate"]),
+        disabled: starts.map((node) => "disabled" in node.attrs),
+      }}));
+    """
+    answer = _run_node(script)
+    assert answer["ids"] == ["llama32-3b", "qwen3-8b"]
+    assert answer["rows"] == [
+        # An unpinned digest is stated, not offered: the install would refuse this candidate.
+        "Lightweight · llama3.2:3b About 2 GB to download. "
+        "The publisher suggests 4 GB of memory. Not tried on this machine yet. "
+        "This build has not pinned that download, so PPMA cannot install it yet. "
+        "Download and check",
+        "Stronger · qwen3:8b About 4.9 GB to download. The publisher suggests 9 GB of memory. "
+        "Not tried on this machine yet. Download and check",
+    ]
+    assert answer["disabled"] == [True, False]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to render the card")
+def test_a_running_install_says_its_phase_and_its_bytes() -> None:
+    """§8.4, §8.5: a download with a total and one without are two different honest answers."""
+    module = (ASSET / "local.js").as_uri()
+    jobs = {
+        "counted": _job(),
+        "unknownTotal": _job(completed_bytes=1_200_000_000, total_bytes=None),
+        "paused": _job(phase="paused", resume_phase="downloading"),
+    }
+    script = f"""
+      {STUB}
+      const {{ localCard }} = await import({json.dumps(module)});
+      {VIEW}
+      const shown = (job) => {{
+        const card = localCard(view, {{ candidates: {json.dumps(TWO_CANDIDATES)}, job }});
+        const nodes = walk(card);
+        const block = nodes.find((node) => "data-install-job" in node.attrs);
+        const bar = nodes.find((node) => "data-install-progress" in node.attrs);
+        const actions = nodes.filter((node) => ["data-install-cancel", "data-install-resume"]
+          .some((key) => key in node.attrs));
+        return {{
+          text: text(block),
+          bar: bar ? [bar.attrs["aria-valuenow"], bar.attrs["style:--fill"]] : null,
+          actions: actions.map((node) => node.attrs["data-install-cancel"] !== undefined
+            ? "cancel" : "resume"),
+        }};
+      }};
+      const jobs = {json.dumps(jobs)};
+      console.log(JSON.stringify(Object.fromEntries(
+        Object.entries(jobs).map(([key, job]) => [key, shown(job)]),
+      )));
+    """
+    answer = _run_node(script)
+    counted = answer["counted"]
+    assert counted["text"] == (
+        "qwen3:8b · Downloading the model 1.9 GB of 4.9 GB downloaded (38%). Stop the download"
+    )
+    assert counted["bar"] == ["38", "38%"]
+    assert counted["actions"] == ["cancel"]
+    # A manifest without a size leaves the card saying what landed, not drawing a bar of nothing.
+    unknown = answer["unknownTotal"]
+    assert unknown["text"] == (
+        "qwen3:8b · Downloading the model 1.1 GB downloaded so far. Stop the download"
+    )
+    assert unknown["bar"] is None
+    # Paused is not running: the one action left is to go on.
+    paused = answer["paused"]
+    assert paused["text"] == "qwen3:8b · Paused Continue"
+    assert paused["actions"] == ["resume"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to render the card")
+def test_a_finished_install_does_not_claim_to_be_in_use() -> None:
+    """§8.4: "downloaded" is not "in use", and a failure names one bounded reason."""
+    module = (ASSET / "local.js").as_uri()
+    jobs = {
+        "ready": _job(phase="ready_unprofiled", probe_seconds=4.21),
+        "failed": _job(
+            phase="failed", error="verify-failed", error_detail="The digest does not match."
+        ),
+        "unknownError": _job(phase="failed", error="something-new"),
+        "stopped": _job(phase="cancelled", error="cancelled"),
+    }
+    script = f"""
+      {STUB}
+      const {{ localCard }} = await import({json.dumps(module)});
+      {VIEW}
+      const shown = (job) => {{
+        const card = localCard(view, {{ candidates: {json.dumps(TWO_CANDIDATES)}, job }});
+        const nodes = walk(card);
+        const block = nodes.find((node) => "data-install-job" in node.attrs);
+        return {{
+          text: text(block),
+          buttons: nodes.filter((node) => ["data-install-cancel", "data-install-resume"]
+            .some((key) => key in node.attrs)).length,
+        }};
+      }};
+      const jobs = {json.dumps(jobs)};
+      console.log(JSON.stringify(Object.fromEntries(
+        Object.entries(jobs).map(([key, job]) => [key, shown(job)]),
+      )));
+    """
+    answer = _run_node(script)
+    # The one lie this card could tell: that a downloaded model answers the owner's questions.
+    assert answer["ready"]["text"] == (
+        "qwen3:8b · Downloaded and checked It answered the test question in 4.2 s. "
+        "It is not attached to routing yet, so answers still come from your saved preference."
+    )
+    assert answer["ready"]["buttons"] == 0
+    assert answer["failed"]["text"] == (
+        "qwen3:8b · Did not finish What was downloaded does not match the manifest. "
+        "The digest does not match."
+    )
+    # A reason this build does not know is named as PPMA's own, never hidden.
+    assert answer["unknownError"]["text"] == "qwen3:8b · Did not finish It did not finish."
+    assert answer["stopped"]["text"] == "qwen3:8b · Stopped You stopped it."
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to read a job's numbers")
+def test_the_install_arithmetic_reads_only_what_a_job_has() -> None:
+    """Sizes, percentages and phases: pure, so a job's numbers are checked without a page."""
+    module = (ASSET / "preference.js").as_uri()
+    script = f"""
+      const rules = await import({json.dumps(module)});
+      const sizes = [0, 1023, 1024, 1536, 2 * 1024 ** 3, 5225388164, 12.5 * 1024 ** 3]
+        .map((bytes) => rules.installSize(bytes));
+      console.log(JSON.stringify({{
+        sizes,
+        missing: [rules.installSize(-1), rules.installSize("12"), rules.installSize(null)],
+        percents: [
+          rules.installPercent({{ completed_bytes: 50, total_bytes: 100 }}),
+          rules.installPercent({{ completed_bytes: 200, total_bytes: 100 }}),
+          rules.installPercent({{ completed_bytes: 5, total_bytes: 0 }}),
+          rules.installPercent({{ completed_bytes: 5 }}),
+          rules.installPercent({{ completed_bytes: "7", total_bytes: 100 }}),
+          rules.installPercent(null),
+        ],
+        running: rules.INSTALL_WALKING.map((phase) => rules.installRunning(phase)),
+        done: ["ready_unprofiled", "cancelled", "failed", "paused", undefined]
+          .map((phase) => rules.installRunning(phase)),
+        resumable: ["paused", "downloading", undefined]
+          .map((phase) => rules.installResumable(phase)),
+        watched: [
+          rules.watchedInstall([{{ phase: "ready_unprofiled" }}, {{ phase: "failed" }}]),
+          rules.watchedInstall([{{ phase: "ready_unprofiled" }}, {{ phase: "paused" }}]),
+          rules.watchedInstall([]),
+          rules.watchedInstall(null),
+        ],
+      }}));
+    """
+    answer = _run_node(script)
+    assert answer["sizes"] == ["0 B", "1023 B", "1 KB", "1.5 KB", "2 GB", "4.9 GB", "13 GB"]
+    assert answer["missing"] == [None, None, None]
+    # Null is not zero: an unknown total is shown as bytes, never as 0%.
+    assert answer["percents"] == [50, 100, None, None, 7, None]
+    assert answer["running"] == [True] * 5
+    assert answer["done"] == [False] * 5
+    assert answer["resumable"] == [True, False, False]
+    # Only a job PPMA is still walking or paused in is worth reopening the page for.
+    assert answer["watched"] == [None, {"phase": "paused"}, None, None]
+
+
+def test_the_install_block_speaks_the_owners_language() -> None:
+    """#946: the install's phases, its reasons and its two actions are in the 简体中文 catalog."""
+    zh = (ASSET / "i18n" / "zh.js").read_text(encoding="utf-8")
+    for text in (
+        '"添加本地模型"',
+        '"轻量"',
+        '"更强"',
+        '"下载并检查"',
+        '"停止下载"',
+        '"继续"',
+        '"下载模型"',
+        '"已下载并检查"',
+        '"已暂停"',
+        # The fullwidth punctuation is the wording, not a typo.
+        "此版本还没有固定该下载的校验值，因此暂时无法安装。",  # noqa: RUF001
+        "它还没有接入路由，回答仍按你保存的偏好进行。",  # noqa: RUF001
+    ):
+        assert text in zh, text

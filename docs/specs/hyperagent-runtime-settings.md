@@ -213,8 +213,12 @@ second. `GET …/install/{job_id}` reads the record, `…/cancel` stops it (a st
 decision, not a failure, and what already landed stays), and `…/resume` continues a paused one. A
 cancelled or failed attempt stays in the list: the record is the explanation of what happened. An
 install does not attach the engine — the local binding still names the endpoint the owner chose —
-so a finished download is a prepared model, not a routed one. The GUI does not offer any of this
-yet; the endpoints are reachable and tested, and the card that would use them is still to come.
+so a finished download is a prepared model, not a routed one. The card says exactly that: a
+`ready_unprofiled` job is «Downloaded and checked» with its test-answer time, and states that it is
+not attached to routing yet, so answers still come from the saved preference. What is still missing
+is the doc's final wizard action — one step that binds a finished install and enables routing
+atomically — so nothing yet turns a prepared model into a routed one, and the card never implies it
+has.
 
 **Shadow samples are drawn, not chosen.** When the owner turns shadow learning on, the local
 engine may later be asked the same frozen request the API is answering anyway — after the reply,
@@ -316,6 +320,29 @@ leaves the control where it was with the reason beside it. A PPMA that is not co
 routing view at all: the card then offers nothing to save and says so, instead of showing an
 invented position. An older saved config shows its `migration_required` note with one explicit
 «Save this preference» button, because the older dial's ends meant something else.
+
+**The same card offers the install, and a candidate is a name with its cost.** Below the switch the
+card lists what this machine could install: at most three candidates, each a tier name, the model
+tag, the download size and the publisher's memory suggestion, plus «Not tried on this machine yet»
+while no measurement exists. A candidate this build has not pinned a digest for still appears, with
+the sentence that PPMA cannot install it yet and a disabled button: the honest answer is a visible
+refusal, not a hidden row that makes the machine look unable to install anything. The sizes are the
+publisher's figures for the download and the model's declared memory need, never a measurement of
+this machine, and the card says so.
+
+An open job is one row that reports the phase in words («Downloading the model», «Checking what was
+downloaded», «Asking it one test question», …), the bytes that landed against the manifest total, and
+a progress bar only when a total exists: a manifest without a size leaves the card saying what landed
+instead of drawing a bar of nothing. The one action offered follows the phase — «Stop the download»
+while it runs, «Continue» when paused — so the card cannot ask for something the record would refuse.
+A finished job reads «Downloaded and checked» with the test-answer time and states that it is not
+attached to routing yet. A failed one names one bounded reason and then the runtime's own sentence;
+a reason this build does not know is reported as PPMA's own («It did not finish») rather than hidden
+or forwarded whole. While a job runs the page polls its record once a second, and only while the
+document is visible and PPMA is connected, so a background tab costs no requests.
+
+Nothing on this card downloads on its own: opening the page lists candidates and reads the last job,
+and a download starts only from the button the owner presses.
 
 ## Verification
 

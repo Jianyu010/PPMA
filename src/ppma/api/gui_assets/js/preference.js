@@ -1,7 +1,8 @@
-// The engine preference dial's own rules (#773 §9, ADR-0033). One 0-100 integer says which engine
-// PPMA tries first: 0 the local model, 100 the API. It is a preference, not a data clearance — both
-// ends still allow one failure switch, and no position forbids the other engine — so nothing here
-// reads or changes what an engine may see.
+// The engine preference card's own rules (#773 §9, §8.4, §16, ADR-0033). One 0-100 integer says
+// which engine PPMA tries first: 0 the local model, 100 the API. It is a preference, not a data
+// clearance — both ends still allow one failure switch, and no position forbids the other engine —
+// so nothing here reads or changes what an engine may see. The same file holds what routing did
+// since this PPMA started, and what one install job's numbers mean.
 //
 // Kept apart from the page, with no imports, so a test can check the arithmetic without a DOM.
 
@@ -82,4 +83,68 @@ export function activityItems(counts) {
     items.push({ key: `Last failure: ${FAILURE_WORDS[reason] ?? reason}.`, vars: {} });
   }
   return items;
+}
+
+// ------------------------------------------------------- what one install job's numbers mean (§8.4)
+//
+// Installing is a background job: it downloads a multi-GB model, then verifies it, starts the local
+// service and asks it one test question. The card shows the phase and the bytes while that happens,
+// so the rules that read a job's numbers live here — without a DOM, and without deciding anything:
+// a phase is described here, never judged.
+
+/** The phases PPMA still works through, oldest first: the ones that can be stopped and waited on. */
+export const INSTALL_WALKING = [
+  "preparing_runtime", "downloading", "verifying", "starting", "benchmarking",
+];
+
+/** The one phase that stopped without ending: what a resume button belongs to. */
+export const INSTALL_PAUSED = "paused";
+
+/** Whether PPMA is still working on this job. */
+export function installRunning(phase) {
+  return INSTALL_WALKING.includes(phase);
+}
+
+/** Whether the job stopped and may go on: the only phase that offers to resume. */
+export function installResumable(phase) {
+  return phase === INSTALL_PAUSED;
+}
+
+/**
+ * The job a page should watch, or null: the newest one PPMA is still working on or paused in.
+ *
+ * Finished, stopped and failed attempts are left out on purpose. They are records the owner can
+ * come back to, but a page opened a week later must not present an old failure as the state of the
+ * local model today.
+ */
+export function watchedInstall(jobs) {
+  if (!Array.isArray(jobs)) return null;
+  return jobs.find((job) => installRunning(job?.phase) || installResumable(job?.phase)) ?? null;
+}
+
+/** Bytes as a short size ("4.9 GB"), or null when the number is not a whole non-negative one. */
+export function installSize(bytes) {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) return null;
+  const units = [["GB", 1024 ** 3], ["MB", 1024 ** 2], ["KB", 1024]];
+  for (const [unit, scale] of units) {
+    if (bytes >= scale) {
+      const value = bytes / scale;
+      // One decimal while it matters, none once the number is large enough not to.
+      return `${value >= 10 ? Math.round(value) : Math.round(value * 10) / 10} ${unit}`;
+    }
+  }
+  return `${Math.round(bytes)} B`;
+}
+
+/**
+ * How far the download got, as a whole 0-100 percent, or null when the total is unknown.
+ *
+ * Null is not zero: a manifest without a size leaves the card saying what it knows ("1.2 GB so
+ * far") instead of drawing a bar of nothing (§8.5).
+ */
+export function installPercent(job) {
+  const total = job?.total_bytes;
+  if (typeof total !== "number" || !Number.isFinite(total) || total <= 0) return null;
+  const done = Math.max(0, Number(job?.completed_bytes) || 0);
+  return Math.min(100, Math.max(0, Math.round((done / total) * 100)));
 }

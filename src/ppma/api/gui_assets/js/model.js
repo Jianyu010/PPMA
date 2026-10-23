@@ -4,11 +4,12 @@
 // dispatch roster (#855) lists the agents PPMA can hand larger tasks to; the owner only checks
 // them in, and PPMA picks the model and reasoning effort per task.
 
-import { engines, PpmaError, preference, sources } from "./client.js";
+import { engines, localInstall, PpmaError, preference, sources } from "./client.js";
 import { fill, h } from "./dom.js";
 import { t } from "./i18n.js";
 import { localCard } from "./local.js";
 import { busyLabel, spinner, track } from "./pending.js";
+import { installRunning, watchedInstall } from "./preference.js";
 import {
   usageThreshold, setUsageThreshold, normalizeThreshold, WARNING_LEVELS,
   beginUsageSession, backendSettingsChanged,
@@ -70,10 +71,16 @@ const DISPATCH_KIND_LABELS = {
   "jiuwenswarm-a2a": "JiuwenSwarm (A2A)",
 };
 
+// How often an install's record is read while PPMA walks it (#773 §8.4). Once a second is slower
+// than the runtime reports bytes and faster than a page needs: the download is minutes long, and a
+// record read is a few hundred bytes of JSON.
+const INSTALL_POLL_MS = 1000;
+
 export function renderModel(root) {
   const state = {
     loaded: false, main: null, system1: null, s1Enabled: false, busy: null,
     message: null, dispatch: [], routing: null, diagnostics: null,
+    candidates: null, install: null,
   };
   let loading = false;
   let modelLookup = { kind: null, models: [], detail: null, loading: false };
@@ -127,6 +134,11 @@ export function renderModel(root) {
         state.message = { slot: "routing", tone: "error", text: describe(error) };
       }
     }
+    // What this machine could install (#773 §8.2) and whether a download is already running: both
+    // are reads, and neither is a reason to fail the card. A job PPMA is still walking is picked up
+    // again here, so closing the page does not lose sight of a download that continues without it.
+    state.candidates = await localInstall.candidates();
+    state.install = watchedInstall(await localInstall.recent()) ?? state.install;
   };
 
   const load = async () => {
@@ -161,6 +173,8 @@ export function renderModel(root) {
     if (pollTimer !== null) window.clearInterval(pollTimer);
     pollTimer = null;
     draw();
+    // A download PPMA was walking when the page closed continues in the backend; follow it again.
+    watchInstall();
     // Refresh only the status light: never redraw or reset unsaved URL/key input.
     // Stop the timer as soon as the settings sheet is hidden or replaced.
     if (root.isConnected && !root.closest("[hidden]")) {
@@ -249,6 +263,9 @@ export function renderModel(root) {
   let pollTimer = null;
   let disposed = false; // the panel closed: a test or save still running reports on the home screen
   let polling = false;
+  // One install at a time (#773 §8.4), so one timer: the job record is the progress, and the poll
+  // reads it while PPMA is walking the job.
+  let installTimer = null;
 
   // Form values survive redraws: we read them back from the DOM before re-rendering.
   const form = { main: {}, system1: {} };
@@ -292,8 +309,15 @@ export function renderModel(root) {
       slotCard("main", t("Main agent"), t("Answers every question PPMA asks today."), main),
       localCard(state.routing, {
         diagnostics: state.diagnostics,
-        busy: state.busy !== null,
+        candidates: state.candidates,
+        job: state.install,
+        // A download PPMA is walking already owns the machine's disk and the runtime's queue, so the
+        // card offers no second candidate until it ends (§8.4: one job at a time).
+        busy: state.busy !== null || installRunning(state.install?.phase),
         onChange: saveRouting,
+        onInstall: startInstall,
+        onCancel: cancelInstall,
+        onResume: resumeInstall,
         message: state.message?.slot === "routing"
           ? { tone: state.message.tone, text: state.message.text }
           : null,
@@ -404,6 +428,92 @@ export function renderModel(root) {
     }
     state.busy = null;
     draw();
+  };
+
+  // Open one install (#773 §8.4) and then watch it. The POST is accepted, not awaited to the end:
+  // the download outlives the request, so the answer is a job and the record is the progress. The
+  // snapshot it was chosen against travels with it, so a machine that changed in between is refused
+  // rather than quietly installed against a reading nobody saw (§8.5).
+  const startInstall = async (catalogId) => {
+    const snapshot = state.candidates?.snapshot?.snapshot_id;
+    if (state.busy !== null || !snapshot || installRunning(state.install?.phase)) return;
+    state.busy = "install";
+    state.message = null;
+    draw();
+    try {
+      state.install = await localInstall.start({
+        catalog_id: catalogId,
+        snapshot_id: snapshot,
+        // One key per confirmation: a click that lands twice answers the same job instead of
+        // starting a second multi-gigabyte download.
+        idempotency_key: `${catalogId}:${snapshot}:${Date.now()}`,
+      });
+    } catch (error) {
+      state.message = { slot: "routing", tone: "error", text: describe(error) };
+    }
+    state.busy = null;
+    draw();
+    watchInstall();
+  };
+
+  const cancelInstall = async () => {
+    if (state.busy !== null || !state.install) return;
+    state.busy = "install";
+    draw();
+    try {
+      state.install = await localInstall.cancel(state.install.job_id);
+    } catch (error) {
+      state.message = { slot: "routing", tone: "error", text: describe(error) };
+    }
+    state.busy = null;
+    draw();
+  };
+
+  const resumeInstall = async () => {
+    if (state.busy !== null || !state.install) return;
+    state.busy = "install";
+    draw();
+    try {
+      state.install = await localInstall.resume(state.install.job_id);
+    } catch (error) {
+      state.message = { slot: "routing", tone: "error", text: describe(error) };
+    }
+    state.busy = null;
+    draw();
+    watchInstall();
+  };
+
+  // Follow the job while PPMA is walking it. The timer stops with the phase that ends the walk, with
+  // the page that is no longer shown, and with a record that stopped answering: a page that kept a
+  // stale percentage would be a claim about a download nobody is watching.
+  const watchInstall = () => {
+    if (installTimer !== null) window.clearInterval(installTimer);
+    installTimer = null;
+    if (!state.install || !installRunning(state.install.phase)) return;
+    if (!root.isConnected || root.closest("[hidden]")) return;
+    const tick = async () => {
+      if (!state.install || !root.isConnected || root.closest("[hidden]")) {
+        window.clearInterval(installTimer);
+        installTimer = null;
+        return;
+      }
+      if (state.busy !== null) return;
+      try {
+        state.install = await localInstall.job(state.install.job_id);
+      } catch (error) {
+        window.clearInterval(installTimer);
+        installTimer = null;
+        state.message = { slot: "routing", tone: "error", text: describe(error) };
+      }
+      // Never redraw under the caret: the health poll draws once the field is left (#838 F9).
+      if (typing()) redrawWanted = true;
+      else draw();
+      if (!installRunning(state.install?.phase)) {
+        window.clearInterval(installTimer);
+        installTimer = null;
+      }
+    };
+    installTimer = window.setInterval(tick, INSTALL_POLL_MS);
   };
 
   const usageSettings = () => {

@@ -791,3 +791,8 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .dial-count.is-held { border-style: dashed; background: none; }
 .dial-count-value { display: block; font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .dial-count-label { display: block; font-size: 12px; color: var(--muted); }
+
+/* Settings → Configure your model (#773 §8.4): one install job, its download and its one action. */
+.install-job { margin: 10px 0 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); }
+.install-progress { --fill: 0%; height: 6px; margin: 8px 0 6px; border-radius: 999px; background: linear-gradient(to right, var(--accent) var(--fill), var(--line) var(--fill)); }
+.install-actions { display: flex; gap: 8px; margin-top: 8px; }

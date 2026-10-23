@@ -1,13 +1,24 @@
 // Settings → Configure your model: the engine preference (#773). One card that says which engine
-// PPMA tries first, whether it may switch to the other, and what the local model's technical state
-// is right now. It reuses the proactivity page's dial (.dial, styles.css) so the two settings a
-// thumb moves look and behave the same, keyboard included.
+// PPMA tries first, whether it may switch to the other, what the local model's technical state is
+// right now, and — when there is none — what this machine could install. It reuses the proactivity
+// page's dial (.dial, styles.css) so the two settings a thumb moves look and behave the same,
+// keyboard included.
 //
 // The card renders; it never calls PPMA. model.js owns the state, the saves and the messages.
 
 import { fill, h } from "./dom.js";
 import { t } from "./i18n.js";
-import { DIAL_MAX, DIAL_MIN, activityItems, dialPosition, preferredEngine } from "./preference.js";
+import {
+  DIAL_MAX,
+  DIAL_MIN,
+  activityItems,
+  dialPosition,
+  installPercent,
+  installResumable,
+  installRunning,
+  installSize,
+  preferredEngine,
+} from "./preference.js";
 
 /** The two named ends of the dial; the thumb may sit anywhere between them. */
 const ENDS = [
@@ -37,13 +48,62 @@ const DEPLOYMENT = {
   external: t("A service you run"),
 };
 
+// The chooser's three sizes (§8.2). The catalog sends a name this build knows; anything else is
+// shown as PPMA received it, because a name the page cannot translate is still better than none.
+const CANDIDATE_LABEL = {
+  lightweight: t("Lightweight"),
+  balanced: t("Balanced"),
+  stronger: t("Stronger"),
+};
+
+// Where an install job is (§8.4), in the owner's words. None of these is a verdict on quality: the
+// last one says the model answered a test question, not that PPMA will send it a real one.
+const INSTALL_PHASE = {
+  preparing_runtime: t("Preparing the local runtime"),
+  downloading: t("Downloading the model"),
+  verifying: t("Checking what was downloaded"),
+  starting: t("Starting the local service"),
+  benchmarking: t("Asking it one test question"),
+  ready_unprofiled: t("Downloaded and checked"),
+  paused: t("Paused"),
+  cancelled: t("Stopped"),
+  failed: t("Did not finish"),
+};
+
+// Why a job stopped, in the owner's words (§8.4: one bounded reason, never a stack trace).
+const INSTALL_ERROR = {
+  "digest-unresolved": t("This build has no pinned download for that model."),
+  "snapshot-stale": t("This machine changed since it was checked."),
+  "disk-space": t("There is not enough free disk space."),
+  "download-failed": t("The download failed."),
+  "verify-failed": t("What was downloaded does not match the manifest."),
+  "runtime-missing": t("The local runtime is missing or too old."),
+  "start-failed": t("The local service did not answer."),
+  "benchmark-failed": t("The test question failed."),
+  "unsupported-platform": t("This platform is not supported yet."),
+  cancelled: t("You stopped it."),
+  interrupted: t("PPMA stopped while this was running."),
+};
+
 /**
  * The preference card. `view` is the RoutingView PPMA answered, or null when PPMA is not connected
- * and nothing may be saved; `onChange` receives a RoutingUpdate to save.
+ * and nothing may be saved; `onChange` receives a RoutingUpdate to save. `candidates` is the
+ * CandidateList PPMA offered this machine (null when it could not be read), and `job` the one
+ * install being watched.
  */
 export function localCard(
   view,
-  { busy = false, diagnostics = null, onChange = () => {}, message = null } = {},
+  {
+    busy = false,
+    diagnostics = null,
+    candidates = null,
+    job = null,
+    onChange = () => {},
+    onInstall = () => {},
+    onCancel = () => {},
+    onResume = () => {},
+    message = null,
+  } = {},
 ) {
   const card = h("section", { class: "slot", "data-local-model": "" });
   const body = [
@@ -89,6 +149,9 @@ export function localCard(
     ),
   );
   body.push(localStateRow(view.local));
+  // The optional half: this machine could take a model PPMA downloads itself, and a job that is
+  // already running is shown here rather than being lost when the page is reopened (§8.4).
+  body.push(installBlock({ candidates, job, busy, onInstall, onCancel, onResume }));
   // What routing actually did, not what it is set to do (#773 §16). Absent when no routed reply has
   // happened yet or the counts were not readable: an empty line is better than a row of zeroes.
   const activity = activityItems(diagnostics);
@@ -231,4 +294,150 @@ function activityRow(items) {
     h("span", { class: "field-label" }, t("What PPMA did")),
     items.map((item) => h("p", { class: "hint" }, t(item.key, item.vars))),
   );
+}
+
+// ------------------------------------------------------------ the optional install (#773 §8.2, §8.4)
+//
+// A skippable part of the product: PPMA can download and check a local model for the owner, and the
+// API engine alone keeps working whether or not they ever do. So the block never nags — an empty
+// offer says the machine has no room and stops there — and a candidate is a name with its cost, not
+// a recommendation: this build has measured nothing on this hardware (§8.2).
+
+/** The install block: the candidates this machine can take, and the one job PPMA is running. */
+function installBlock({ candidates, job, busy, onInstall, onCancel, onResume }) {
+  const offered = candidates?.candidates ?? [];
+  const body = [
+    h("span", { class: "field-label" }, t("Add a local model")),
+    h("p", { class: "hint" }, t(
+      "PPMA can download and check one for you. Answering from the API engine alone works too.",
+    )),
+  ];
+  if (candidates === null) {
+    body.push(h("p", { class: "hint", "data-install-unknown": "" },
+      t("PPMA has not read what this machine could run.")));
+  } else if (offered.length === 0) {
+    body.push(h("p", { class: "hint", "data-install-none": "" },
+      t("No model PPMA reviewed fits this machine, so the API engine answers alone.")));
+  } else {
+    body.push(offered.map((candidate) => candidateRow(candidate, { busy, onInstall })));
+  }
+  const progress = job === null ? null : installJobRow(job, { busy, onCancel, onResume });
+  if (progress) body.push(progress);
+  return h("div", { class: "field", "data-local-install": "" }, body);
+}
+
+/** One candidate: what it is called, what it would cost, and the one action that starts it. */
+function candidateRow(candidate, { busy, onInstall }) {
+  const size = installSize(candidate.download_bytes);
+  const memory = installSize(candidate.memory_bytes);
+  // A digest this build has not pinned is refused by PPMA, so the button says so instead of
+  // offering a click that would fail: a tag can be re-pointed, a digest cannot (§8.4).
+  const pinned = typeof candidate.digest === "string" && candidate.digest !== "";
+  const facts = [];
+  if (size) facts.push(t("About {size} to download.", { size }));
+  if (memory) facts.push(t("The publisher suggests {memory} of memory.", { memory }));
+  if (candidate.evidence !== "measured") facts.push(t("Not tried on this machine yet."));
+  return h(
+    "div",
+    { class: "choice", "data-install-candidate": candidate.catalog_id },
+    h(
+      "div",
+      { class: "choice-label" },
+      h("span", { class: "slot-title" },
+        `${CANDIDATE_LABEL[candidate.tier] ?? candidate.label} · ${candidate.model}`),
+      h("span", { class: "slot-sub block" }, facts.join(" ")),
+      pinned
+        ? null
+        : h("span", { class: "slot-sub block", "data-install-unpinned": "" },
+          t("This build has not pinned that download, so PPMA cannot install it yet.")),
+      h("button", {
+        class: "btn",
+        type: "button",
+        "data-install-start": candidate.catalog_id,
+        disabled: busy || !pinned,
+        onclick: () => onInstall(candidate.catalog_id),
+      }, t("Download and check")),
+    ),
+  );
+}
+
+/**
+ * The job in flight: its phase, its bytes and the one action that belongs to it.
+ *
+ * "100% downloaded" is never shown as ready (§8.4): the percentage belongs to the download line,
+ * and the phase says whether anything has verified, started or answered yet.
+ */
+function installJobRow(job, { busy, onCancel, onResume }) {
+  const running = installRunning(job.phase);
+  const resumable = installResumable(job.phase);
+  const percent = installPercent(job);
+  const done = installSize(job.completed_bytes);
+  const total = installSize(job.total_bytes);
+  const lines = [];
+  if (job.phase === "downloading") {
+    if (done && total && percent !== null) {
+      lines.push(t("{done} of {total} downloaded ({percent}%).", { done, total, percent }));
+    } else if (done) {
+      // No total in the manifest: say what landed rather than draw a bar of nothing (§8.5).
+      lines.push(t("{done} downloaded so far.", { done }));
+    }
+  }
+  if (typeof job.probe_seconds === "number") {
+    lines.push(t("It answered the test question in {seconds} s.", {
+      seconds: Math.round(job.probe_seconds * 10) / 10,
+    }));
+  }
+  if (job.error) {
+    lines.push(INSTALL_ERROR[job.error] ?? t("It did not finish."));
+  }
+  if (job.phase === "ready_unprofiled") {
+    // The one lie this block could tell: that a downloaded model is in use. It is not: binding a
+    // finished install to routing is a separate step, and until it happens answers do not change.
+    lines.push(t("It is not attached to routing yet, so answers still come from your saved preference."));
+  }
+  const actions = [];
+  if (running) {
+    actions.push(h("button", {
+      class: "btn",
+      type: "button",
+      "data-install-cancel": "",
+      disabled: busy,
+      onclick: () => onCancel(),
+    }, t("Stop the download")));
+  }
+  if (resumable) {
+    actions.push(h("button", {
+      class: "btn",
+      type: "button",
+      "data-install-resume": "",
+      disabled: busy,
+      onclick: () => onResume(),
+    }, t("Continue")));
+  }
+  return h(
+    "div",
+    { class: "install-job", "data-install-job": "" },
+    h("span", { class: "slot-title" }, `${job.model} · ${INSTALL_PHASE[job.phase] ?? job.phase}`),
+    percent !== null && job.phase === "downloading"
+      ? progressBar(percent)
+      : null,
+    lines.map((line) => h("span", { class: "slot-sub block", "data-install-line": "" }, line)),
+    job.error_detail ? h("span", { class: "slot-sub block", "data-install-detail": "" }, job.error_detail) : null,
+    actions.length > 0 ? h("div", { class: "install-actions" }, actions) : null,
+  );
+}
+
+/** A read-only bar for the download's own progress: the dial's look, without a thumb to move. */
+function progressBar(percent) {
+  const bar = h("div", {
+    class: "install-progress",
+    role: "progressbar",
+    "aria-valuemin": "0",
+    "aria-valuemax": "100",
+    "aria-valuenow": String(percent),
+    "data-install-progress": String(percent),
+  });
+  // Through the CSSOM: the page's CSP refuses inline style attributes (the dial's rule).
+  bar.style.setProperty("--fill", `${percent}%`);
+  return bar;
 }
