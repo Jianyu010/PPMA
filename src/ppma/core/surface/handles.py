@@ -3,9 +3,10 @@
 When several apps report one real-world item (Google Calendar and EventKit, GitHub and
 Reminders), the entry keeps one handle per app: the app's item id, its container and whether PPMA
 may change the item through it. Handles are the Core's, never a verb's. One ``(app, item id)`` is
-on at most one active entry. An entry stored before handles reads as one ``legacy`` handle
-derived from its ``source_app`` and ``claim.data`` (point 7), never written back. Pure: reads
-and returns entries, imports only from the surface.
+on at most one active entry, and an entry holds at most one handle per app. An entry stored
+before handles reads as one ``legacy`` handle derived from its ``source_app`` and
+``claim.data`` (point 7), never written back. Pure: reads and returns entries, imports only from
+the surface.
 """
 
 from collections.abc import Iterable, Mapping
@@ -81,14 +82,16 @@ def find_holder(entries: Iterable[Entry], app: str, item_id: str) -> Entry | Non
 
 
 def with_handle(entry: Entry, handle: Handle) -> Entry:
-    """The entry with ``handle`` in place of the same app's handle for the same item.
+    """The entry with ``handle`` in place of the same app's handle: one per app per entry, so an
+    item an app reports under a new id never leaves its stale id to decide (#1333 F1).
 
     A legacy entry first keeps its implied handle, so a second app's handle never hides the
-    first. A handle restated keeps how it first joined (``by``)."""
+    first. A handle restated for the same item keeps how it first joined (``by``)."""
     current = list(handles_of(entry))
     for index, old in enumerate(current):
-        if _same(old, handle.app, handle.item_id):
-            by = old.by if old.by != "legacy" else handle.by
+        if old.app == handle.app:
+            same = item_key(old.item_id) == item_key(handle.item_id)
+            by = old.by if same and old.by != "legacy" else handle.by
             current[index] = handle.model_copy(update={"by": by})
             break
     else:
