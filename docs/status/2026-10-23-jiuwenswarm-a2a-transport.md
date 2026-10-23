@@ -6,8 +6,8 @@
   queries, fragments and zone ids are refused, a 3xx is a refusal rather than a second request
   to a `Location` host, environment proxies are ignored, responses are read to a fixed cap under
   a monotonic deadline that also guards the overflow probe, and the bearer token never enters an
-  error. The blocking POST runs on the transport's own worker, so a cancelled dispatch can
-  neither hold the loop's shared thread pool nor be sent after its worker starts.
+  error. The blocking POST runs on the transport's own worker, so a cancelled dispatch cannot
+  hold the loop's shared thread pool, and one cancelled before its worker starts is never sent.
   `DeploymentAttestation` refuses to construct the
   transport or probe the Agent Card unless the owner attests tools disabled/read-only and
   reasoning not exposed; `fetch_agent_card` admits only a same-origin card naming the pinned
