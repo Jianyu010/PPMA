@@ -218,11 +218,14 @@ inside a serialized document: ``{"Authorization": ...}``, one level of escaping
 _QUOTED_VALUE = re.compile(
     # ``\\.`` consumes an escaped character pair, including an escaped quote
     # (``{"env": "API_KEY=\"sk-...\""}``), and no newline is crossed: a quote that opens on one
-    # line never pairs with one on another.  The value is greedy, so among the line's quotes the
-    # last one that ends a token wins: an escaped quote inside a serialized or repr'd value is
-    # followed by more payload (``\\"api_key\\":``) or closes a nested object (``\\"}"``), while
-    # the value's own close ends the token or the line.  A value that ends in an escaped
-    # backslash can therefore close too (#988 F28, F29).
+    # line never pairs with one on another.  Because a backslash pair is one unit, a closing quote
+    # is accepted only after an even backslash run, so a value ending in an escaped backslash still
+    # closes (#988 F29).  The value is greedy, so among the line's quotes the last one that ends a
+    # token wins: an escaped quote inside a serialized or repr'd value is followed by more payload
+    # (``\\"api_key\\":``) or closes a nested object (``\\"}"``), while the value's own close ends
+    # the token or the line.  A later pair on the same line is then redacted while the
+    # non-sensitive value is searched, and that search must re-include this closing quote or the
+    # later pair has none left (#988 F28, F29, F34).
     _KEY_PAIR_START
     + r"""(?P<value_quote>\\*["'])(?P<value>(?:[^\\\n]|\\.)*)"""
     + r"""(?P=value_quote)(?=[\s,;)\]}&#'"/\\|]|\Z)"""
@@ -262,12 +265,16 @@ def _redacted_pair(match: re.Match[str], depth: int) -> str:
         quote = match.group("quote")
         return f"{quote}{key}{quote}{match.group('sep')} [REDACTED]"
     value = match.group("value")
-    inner = _redact_pairs(value, depth - 1)
-    if inner == value:
-        return match.group(0)
     whole = match.group(0)
     offset = match.start("value") - match.start()
-    return whole[:offset] + inner + whole[offset + len(value) :]
+    # Keep the match's closing quote inside the searched text: a greedy value runs past a later
+    # pair on the same line, and that pair can only be recognized with the quote that ends it
+    # (#988 F34).
+    tail = whole[offset + len(value) :]
+    inner = _redact_pairs(value + tail, depth - 1)
+    if inner == value + tail:
+        return whole
+    return whole[:offset] + inner
 
 
 def _redact_json(value: Any) -> Any:

@@ -400,6 +400,21 @@ def test_quoted_values_ending_in_an_escaped_backslash_are_redacted() -> None:
     assert clean.count("[REDACTED]") == 2
 
 
+def test_an_early_non_sensitive_pair_does_not_swallow_a_later_credential() -> None:
+    """A greedy value ran to the last quote on the line and hid the later pair (#988 F34)."""
+    clean = redact(
+        '{"model": "gpt", "api_key": "swallowed"}\n'
+        'host="x" password="hunter2"\n'
+        "{'host': 'localhost', 'password': 'hunter3'}\n"
+        'note="hello" password="hunter4"\n'
+    )
+    assert "swallowed" not in clean
+    assert "hunter2" not in clean
+    assert "hunter3" not in clean
+    assert "hunter4" not in clean
+    assert '"model": "gpt"' in clean
+
+
 def test_run_together_and_environment_credential_names_are_redacted() -> None:
     clean = redact(
         "DB_PASS=dbsecret PGPASSWORD=pgsecret PASSWD=passwdsecret MYSQL_PWD=mysqlsecret "
