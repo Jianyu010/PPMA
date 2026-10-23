@@ -1,0 +1,313 @@
+"""The nightly's starter and missing-night alarm (scripts/ci_nightly_watchdog.py, #1304)."""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from scripts.ci_nightly_watchdog import (
+    LABELS,
+    TITLE_PREFIX,
+    GitHub,
+    check,
+    judge,
+    marker,
+    start,
+    tonight,
+)
+
+ROOT = Path(__file__).resolve().parents[2]
+CI = ROOT / "tools/ci"
+WORKFLOWS = ROOT / ".github/workflows"
+# 2026-10-23 08:00 Asia/Shanghai: the morning after the night of 2026-10-22.
+NOW = datetime(2026, 10, 23, 0, 0, tzinfo=UTC)
+
+
+def stamp(at: datetime) -> str:
+    return at.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def night(
+    created: datetime,
+    *,
+    status: str = "completed",
+    done: datetime | None = None,
+    event: str = "workflow_dispatch",
+    title: str = "Nightly",
+    run_id: int = 7,
+) -> dict[str, Any]:
+    return {
+        "id": run_id,
+        "html_url": f"https://gh/o/r/actions/runs/{run_id}",
+        "event": event,
+        "display_title": title,
+        "status": status,
+        "conclusion": "success" if status == "completed" else None,
+        "created_at": stamp(created),
+        "updated_at": stamp(done or created + timedelta(hours=2)),
+    }
+
+
+class FakeGitHub(GitHub):
+    """Records calls; serves ``runs``, open ``alarms`` and their ``comments``."""
+
+    def __init__(
+        self,
+        runs: list[dict[str, Any]],
+        alarms: list[dict[str, Any]] | None = None,
+        comments: list[dict[str, Any]] | None = None,
+    ) -> None:
+        super().__init__("o/r", "t")
+        self.served_runs, self.alarms, self.comments = runs, alarms or [], comments or []
+        self.calls: list[tuple[str, str, Any]] = []
+
+    def call(self, method: str, path: str, body: Any = None) -> Any:
+        self.calls.append((method, path, body))
+        if method == "GET" and "/runs" in path:
+            return {"workflow_runs": self.served_runs}
+        if method == "GET" and path.startswith("/issues?"):
+            return self.alarms
+        if method == "GET" and path.endswith("/comments?per_page=100"):
+            return self.comments
+        if method == "POST" and path == "/issues":
+            return {"number": 42}
+        return None
+
+    def writes(self) -> list[tuple[str, str, Any]]:
+        return [c for c in self.calls if c[0] != "GET"]
+
+
+def alarm(number: int, day: str) -> dict[str, Any]:
+    return {"number": number, "title": f"{TITLE_PREFIX}{day})"}
+
+
+# --- check: the decisions the issue names
+
+
+def test_a_night_completed_inside_the_window_raises_nothing() -> None:
+    gh = FakeGitHub([night(NOW - timedelta(hours=6))])
+    assert check(gh, NOW).startswith("ok")
+    assert gh.writes() == []
+
+
+def test_no_completed_night_opens_one_issue() -> None:
+    last = night(
+        datetime(2026, 10, 21, 18, 0, tzinfo=UTC), done=datetime(2026, 10, 21, 21, 6, tzinfo=UTC)
+    )
+    gh = FakeGitHub([last])
+    assert check(gh, datetime(2026, 10, 22, 23, 30, tzinfo=UTC)) == "missing; opened #42"
+    [(method, path, body)] = gh.writes()
+    assert (method, path) == ("POST", "/issues")
+    assert body["title"] == "Nightly missing (2026-10-22)"
+    assert body["labels"] == LABELS == ["source/nightly", "type/ci", "priority/high"]
+    # It names the last run and what was expected, and how to start the night by hand.
+    assert "https://gh/o/r/actions/runs/7" in body["body"]
+    assert "2026-10-21T21:06:00Z" in body["body"]
+    assert "the night of 2026-10-22" in body["body"]
+    assert "gh workflow run nightly.yml --repo o/r --ref main -f night=true" in body["body"]
+    assert marker(datetime(2026, 10, 22).date()) in body["body"]
+
+
+def test_no_night_at_all_still_opens_one_issue() -> None:
+    gh = FakeGitHub([])
+    assert check(gh, NOW) == "missing; opened #42"
+    assert "No nightly run on `main` has completed" in gh.writes()[0][2]["body"]
+
+
+def test_an_open_issue_gets_a_comment_not_a_second_issue() -> None:
+    gh = FakeGitHub([], alarms=[alarm(5, "2026-10-21")])
+    assert check(gh, NOW) == "missing; commented on #5"
+    [(method, path, body)] = gh.writes()
+    assert (method, path) == ("POST", "/issues/5/comments")
+    assert marker(datetime(2026, 10, 22).date()) in body["body"]
+
+
+def test_a_night_already_reported_is_not_repeated_every_hour() -> None:
+    same_title = FakeGitHub([], alarms=[alarm(5, "2026-10-22")])
+    assert check(same_title, NOW).startswith("missing; already reported")
+    assert same_title.writes() == []
+    commented = FakeGitHub(
+        [],
+        alarms=[alarm(5, "2026-10-21")],
+        comments=[{"body": marker(datetime(2026, 10, 22).date()) + "\nNo nightly completed"}],
+    )
+    assert check(commented, NOW) == "missing; already commented on #5"
+    assert commented.writes() == []
+
+
+def test_a_run_in_progress_is_not_missing() -> None:
+    old = night(NOW - timedelta(hours=30))
+    for status in ("queued", "in_progress", "waiting"):
+        gh = FakeGitHub([old, night(NOW - timedelta(hours=5), status=status, run_id=8)])
+        assert check(gh, NOW).startswith("ok: a nightly running")
+        assert gh.writes() == []
+
+
+def test_a_run_stuck_in_the_queue_for_days_is_missing() -> None:
+    # A queued run older than the window is a stopped runner, not a night in progress.
+    gh = FakeGitHub([night(NOW - timedelta(days=3), status="queued")])
+    assert check(gh, NOW) == "missing; opened #42"
+
+
+def test_a_hand_run_is_not_a_night() -> None:
+    hand = night(NOW - timedelta(hours=3), title="Nightly (by hand)")
+    assert judge([hand], NOW).missing
+    # The old schedule's runs still count, so the first night after #1304 is judged right.
+    assert not judge(
+        [night(NOW - timedelta(hours=3), event="schedule", title="Nightly")], NOW
+    ).missing
+
+
+def test_a_completed_night_closes_the_open_alarm() -> None:
+    gh = FakeGitHub([night(NOW - timedelta(hours=4))], alarms=[alarm(5, "2026-10-21")])
+    assert check(gh, NOW) == "ok; closed #5"
+    assert [(m, p) for m, p, _ in gh.writes()] == [
+        ("POST", "/issues/5/comments"),
+        ("PATCH", "/issues/5"),
+    ]
+
+
+def test_a_dry_run_writes_nothing() -> None:
+    for gh in (
+        FakeGitHub([]),
+        FakeGitHub([], alarms=[alarm(5, "2026-10-21")]),
+        FakeGitHub([night(NOW - timedelta(hours=4))], alarms=[alarm(5, "2026-10-21")]),
+    ):
+        assert "would" in check(gh, NOW, dry_run=True)
+        assert gh.writes() == []
+
+
+def test_the_window_is_26_hours_from_completion() -> None:
+    done = NOW - timedelta(hours=26)
+    assert not judge([night(done - timedelta(hours=2), done=done)], NOW).missing
+    late = done - timedelta(minutes=1)
+    assert judge([night(late - timedelta(hours=2), done=late)], NOW).missing
+
+
+# --- start: one night per slot
+
+
+def test_tonight_is_the_latest_1800_utc_slot() -> None:
+    assert tonight(datetime(2026, 10, 22, 18, 0, tzinfo=UTC)) == datetime(
+        2026, 10, 22, 18, tzinfo=UTC
+    )
+    assert tonight(datetime(2026, 10, 22, 17, 59, tzinfo=UTC)) == datetime(
+        2026, 10, 21, 18, tzinfo=UTC
+    )
+    assert tonight(NOW) == datetime(2026, 10, 22, 18, tzinfo=UTC)
+
+
+def test_start_dispatches_the_night_when_none_exists() -> None:
+    at = datetime(2026, 10, 22, 18, 0, 30, tzinfo=UTC)
+    gh = FakeGitHub([night(at - timedelta(days=1))])
+    assert start(gh, at).startswith("dispatched")
+    assert gh.writes() == [
+        (
+            "POST",
+            "/actions/workflows/nightly.yml/dispatches",
+            {"ref": "main", "inputs": {"night": "true"}},
+        )
+    ]
+
+
+def test_start_never_starts_a_second_night() -> None:
+    # The host timer started it at 18:00; the fallback schedule fires three hours late.
+    started = datetime(2026, 10, 22, 18, 0, 31, tzinfo=UTC)
+    for status in ("queued", "in_progress", "completed"):
+        gh = FakeGitHub([night(started, status=status)])
+        assert start(gh, started + timedelta(hours=3)).startswith(
+            "tonight's nightly already exists"
+        )
+        assert gh.writes() == []
+    # Past midnight UTC the slot is still the evening before.
+    gh = FakeGitHub([night(started)])
+    assert start(gh, datetime(2026, 10, 23, 1, 0, tzinfo=UTC)).startswith("tonight's")
+
+
+def test_start_ignores_a_hand_run_and_last_nights_run() -> None:
+    at = datetime(2026, 10, 22, 18, 1, tzinfo=UTC)
+    hand = night(at - timedelta(minutes=30), title="Nightly (by hand)")
+    yesterday = night(at - timedelta(hours=24))
+    gh = FakeGitHub([hand, yesterday])
+    assert start(gh, at).startswith("dispatched")
+
+
+# --- the host timers, the fallback workflow and the hook
+
+
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="a Windows checkout has no file modes; the mode lives in the git index",
+)
+def test_the_installed_scripts_are_executable() -> None:
+    for path in (ROOT / "scripts/ci_nightly_watchdog.py", CI / "install-nightly-timers"):
+        assert os.access(path, os.X_OK), f"git update-index --chmod=+x {path.relative_to(ROOT)}"
+    assert (
+        (ROOT / "scripts/ci_nightly_watchdog.py").read_text().startswith("#!/usr/bin/env python3\n")
+    )
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("bash") is None,
+    reason="a Windows host's `bash` is WSL and cannot read the checkout",
+)
+def test_the_install_script_parses() -> None:
+    subprocess.run(["bash", "-n", str(CI / "install-nightly-timers")], check=True)
+
+
+def test_the_timers_start_and_check_from_the_host() -> None:
+    start_timer = (CI / "nightly-start.timer").read_text(encoding="utf-8")
+    assert "OnCalendar=*-*-* 18:00:00 UTC" in start_timer  # the host's clock is Asia/Shanghai
+    assert "Persistent=true" in start_timer
+    assert "Unit=nightly-start.service" in start_timer
+    watch_timer = (CI / "nightly-watchdog.timer").read_text(encoding="utf-8")
+    assert "OnCalendar=hourly" in watch_timer
+    assert "Unit=nightly-watchdog.service" in watch_timer
+    for name, mode in (("nightly-start", "start"), ("nightly-watchdog", "check")):
+        service = (CI / f"{name}.service").read_text(encoding="utf-8")
+        assert "Type=oneshot" in service
+        assert f"ExecStart=%h/ppma-ci/nightly-watchdog {mode}" in service
+        assert "EnvironmentFile=-%h/.config/ppma-ci/gate-sweep.env" in service
+        assert "network-online.target" not in service
+    install = (CI / "install-nightly-timers").read_text(encoding="utf-8")
+    for unit in (
+        "nightly-start.service",
+        "nightly-start.timer",
+        "nightly-watchdog.service",
+        "nightly-watchdog.timer",
+    ):
+        assert unit in install
+    assert "ci_nightly_watchdog.py ~/ppma-ci/nightly-watchdog" in install
+    assert "enable --now nightly-start.timer nightly-watchdog.timer" in install
+    # The fallback workflow runs on ppma-gate, so the runners' hook must admit it.
+    assert "gate-job-started" in install
+    assert "home/.ppma-ci/job-started.sh" in install
+
+
+def test_nightly_is_started_not_scheduled() -> None:
+    source = (WORKFLOWS / "nightly.yml").read_text(encoding="utf-8")
+    on = source.split("\non:\n", 1)[1].split("\nconcurrency:", 1)[0]
+    assert "schedule:" not in on  # one starter a night: the timer, else nightly-watch.yml
+    assert re.search(r"(?m)^      night:\n.*\n        type: boolean\n        default: false", on)
+    assert "run-name: ${{ inputs.night && 'Nightly' || 'Nightly (by hand)' }}" in source
+    assert "github.event_name == 'schedule'" not in source
+    assert source.count("${{ (inputs.night && vars.SOAK_NIGHTLY == 'true')") == 2
+
+
+def test_the_fallback_workflow_starts_then_checks() -> None:
+    source = (WORKFLOWS / "nightly-watch.yml").read_text(encoding="utf-8")
+    assert 'cron: "30 18 * * *"' in source
+    assert 'cron: "30 23 * * *"' in source
+    assert "github.event.schedule == '30 18 * * *' && 'start' || 'check'" in source
+    assert "uses: actions/checkout" not in source  # no git on hp-laptop (#518)
+    assert "/contents/scripts/ci_nightly_watchdog.py" in source
+    assert "actions: write" in source
+    assert "issues: write" in source

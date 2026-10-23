@@ -598,6 +598,34 @@ safe `issue_comment` path for PR conversation comments.
 acceptance test is a reply on a pending finding turning `merge-gate` green within 15 minutes
 without a manual dispatch (issue #943).
 
+**Note (2026-10-23, #1304): the nightly is started by the host too, and a missing night alarms.**
+The nightly's own 18:00 UTC `schedule` had the same flaw: every run started about three hours late,
+and on 2026-10-22 none ran, which looked exactly like a quiet night. Since a green nightly tags the
+next patch version (#1303), a missing night stalls the version silently. The rule of point 1 now
+covers the nightly, and points 2 and 3 apply to it as follows:
+
+- **Started from the host.** `tools/ci/nightly-start.timer` (18:00 UTC) runs
+  `scripts/ci_nightly_watchdog.py start`, installed as `~/ppma-ci/nightly-watchdog`, which
+  dispatches `nightly.yml` from `main` with `night=true`. `nightly.yml` has no `schedule` of its
+  own; a night run is titled `Nightly` and follows `SOAK_NIGHTLY`, a hand run is
+  `Nightly (by hand)` and follows only its `soak` input.
+- **Once a night.** `nightly-watch.yml`'s schedule (18:30 UTC) is the fallback starter. Both
+  starters dispatch only when no night run was created since tonight's 18:00 UTC slot (less an
+  hour), so the late fallback finds the timer's run and stops.
+- **A missing night is an issue.** `tools/ci/nightly-watchdog.timer` runs `check` every hour on the
+  host itself, so a stopped runner or a dropped schedule still reaches it (`nightly-watch.yml` at
+  23:30 UTC is its fallback). When no night run completed on `main` in the last 26 hours and none
+  created in that window is queued or running, it opens one `Nightly missing (YYYY-MM-DD)` issue
+  (`source/nightly`, `type/ci`, `priority/high`) naming the last run and the expected night, or
+  comments once per further missed night on the open one; the next completed night closes it.
+- **Install.** `sh tools/ci/install-nightly-timers` from a checkout of `main` copies the script,
+  the units and main's `gate-job-started` hook (which admits `nightly-watch.yml`) to hp-laptop
+  over ssh. Until then the fallback schedule starts and checks the night, best-effort.
+
+`tests/ci/test_ci_nightly_watchdog.py` covers the decisions offline (a night inside the window,
+none, an open issue, a run in progress, a stalled queue, a hand run, a second starter), the units
+and the trigger.
+
 ## Amendment 9 (Accepted 2026-10-22, #943): a conversation answer wakes any finding
 
 **Why.** Amendment 7 point 1 let a finding be answered in its inline thread, and a finding with no

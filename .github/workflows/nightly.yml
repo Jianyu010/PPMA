@@ -52,13 +52,24 @@
 # summaries sit together on the run page); an upload or summary failure never turns a green night
 # red (#900, ADR-0035 Amendment 1).
 # The fixture scenario takes were removed with the fixture backend (#278).
+#
+# Started, not scheduled (#1304): GitHub ran this workflow's own `schedule` about three hours late
+# and on 2026-10-22 not at all. hp-laptop's `nightly-start.timer` dispatches it from main with
+# `night: true` at 18:00 UTC (02:00 Asia/Shanghai); nightly-watch.yml's schedule is the fallback and
+# dispatches only when tonight's run does not exist yet, so a night runs once. A night run is titled
+# `Nightly`; a hand run without `night` is `Nightly (by hand)` and follows only its `soak` input.
+# The same watch opens `Nightly missing (date)` when no night completed in 26 hours
+# (scripts/ci_nightly_watchdog.py, ADR-0021 Amendment 8).
 name: Nightly
+run-name: ${{ inputs.night && 'Nightly' || 'Nightly (by hand)' }}
 
 on:
-  schedule:
-    - cron: "0 18 * * *" # every night, 02:00 Asia/Shanghai
   workflow_dispatch:
     inputs:
+      night:
+        description: Tonight's nightly, as hp-laptop's timer starts it (soak and live follow SOAK_NIGHTLY)
+        type: boolean
+        default: false
       soak:
         description: Also run the live-model soak and the live tests (spends model calls)
         type: boolean
@@ -91,7 +102,7 @@ jobs:
       summary: ${{ steps.soak.outputs.summary }}
     env:
       SOAK_ON: >-
-        ${{ (github.event_name == 'schedule' && vars.SOAK_NIGHTLY == 'true')
+        ${{ (inputs.night && vars.SOAK_NIGHTLY == 'true')
         || (github.event_name == 'workflow_dispatch' && inputs.soak) }}
     steps:
       - name: The soak is off
@@ -278,7 +289,7 @@ jobs:
       summary: ${{ steps.live.outputs.summary }}
     env:
       LIVE_ON: >-
-        ${{ (github.event_name == 'schedule' && vars.SOAK_NIGHTLY == 'true')
+        ${{ (inputs.night && vars.SOAK_NIGHTLY == 'true')
         || (github.event_name == 'workflow_dispatch' && inputs.soak) }}
     steps:
       - name: The live tests are off

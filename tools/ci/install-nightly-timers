@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Installs the nightly's host timers on hp-laptop (#1304, ADR-0021 Amendment 8) from a checkout of
+# main on the admin machine: hp-laptop fetches no git from github.com (#518), so the files go over
+# ssh. It also installs main's ppma-gate job-started hook, which must admit nightly-watch.yml, into
+# ~/ppma-ci and every runner sandbox that runs it (as install-ci-runner does for a new runner).
+#
+#   sh tools/ci/install-nightly-timers [user@host]   # default jump@hp-laptop
+#
+# Run it once nightly.yml's `night` input is on main: before that, a dispatch is refused for an
+# unknown input. Afterwards check with
+#   ssh jump@hp-laptop '~/ppma-ci/nightly-watchdog check --dry-run'
+set -euo pipefail
+host=${1:-jump@hp-laptop}
+root=$(cd "$(dirname "$0")/../.." && pwd)
+ci=$root/tools/ci
+stage=$(ssh "$host" 'mktemp -d')
+scp -q "$root/scripts/ci_nightly_watchdog.py" "$ci/gate-job-started" \
+  "$ci/nightly-start.service" "$ci/nightly-start.timer" \
+  "$ci/nightly-watchdog.service" "$ci/nightly-watchdog.timer" "$host:$stage/"
+ssh "$host" "set -e; s=$stage
+  mkdir -p ~/ppma-ci ~/.config/systemd/user
+  install -m 755 \$s/ci_nightly_watchdog.py ~/ppma-ci/nightly-watchdog
+  install -m 755 \$s/gate-job-started ~/ppma-ci/gate-job-started
+  for hook in ~/gh-runner/state/*/home/.ppma-ci/job-started.sh; do
+    if grep -q 'ppma-gate runners run only' \"\$hook\"; then install -m 755 \$s/gate-job-started \"\$hook\"; fi
+  done
+  install -m 644 \$s/nightly-start.service \$s/nightly-start.timer \
+    \$s/nightly-watchdog.service \$s/nightly-watchdog.timer ~/.config/systemd/user/
+  rm -rf \$s
+  systemctl --user daemon-reload
+  systemctl --user enable --now nightly-start.timer nightly-watchdog.timer
+  loginctl enable-linger \"\$USER\" || true
+  systemctl --user list-timers nightly-start.timer nightly-watchdog.timer"
+echo "install-nightly-timers: installed on $host"
