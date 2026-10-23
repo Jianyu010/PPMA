@@ -70,7 +70,8 @@ class MissionProxy:
     def _control_done(
         self, key: tuple[str, str, str], task: asyncio.Task[TaskControlResult]
     ) -> None:
-        self._controls.pop(key, None)
+        if self._controls.get(key) is task:
+            self._controls.pop(key, None)
         if task.cancelled():
             logger.warning("mission control processing was cancelled for task %s", key[1])
             return

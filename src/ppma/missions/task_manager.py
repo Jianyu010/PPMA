@@ -15,6 +15,7 @@ from typing import Protocol
 from ppma.hyper_agent.ports.harness import DispatchEnvelope
 from ppma.missions.execution import (
     ExecutionControl,
+    ExecutionState,
     StopConfirmation,
     StopRequest,
     confirm_stop,
@@ -258,11 +259,15 @@ class TaskManager:
         self._sleep = sleep
         self._snapshots: dict[tuple[str, str], TaskSnapshot] = {}
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
+        self._input_locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._handled: dict[tuple[str, str], OrderedDict[str, _CachedControl]] = {}
         self._revoked_epochs: set[tuple[str, str, int]] = set()
         self._unresolved_revocations: set[tuple[str, str, int]] = set()
         self._active_attempts: dict[tuple[str, str], dict[tuple[int, str, str], None]] = {}
         self._confirmed_stopped: set[tuple[str, str, int, str, str]] = set()
+        self._stopping_attempts: set[tuple[str, str, int, str, str]] = set()
+        self._reconciling: set[tuple[str, str]] = set()
+        self._deferred_snapshots: dict[tuple[str, str], TaskSnapshot] = {}
         self._inputs: dict[tuple[str, str], OrderedDict[tuple[str, str, str], _AcceptedInput]] = {}
 
     def snapshot(self, space: str, task_id: str) -> TaskSnapshot | None:
@@ -272,7 +277,7 @@ class TaskManager:
     def apply_snapshot(self, snapshot: TaskSnapshot) -> bool:
         """Apply a non-stale Core snapshot without starting, stopping or replaying work."""
         key = (snapshot.space, snapshot.task_id)
-        current = self._snapshots.get(key)
+        current = self._deferred_snapshots.get(key, self._snapshots.get(key))
         if current is not None and (
             snapshot.task_revision < current.task_revision
             or snapshot.owner_epoch < current.owner_epoch
@@ -285,30 +290,55 @@ class TaskManager:
             and snapshot != current
         ):
             return False
+        if key in self._reconciling:
+            self._observe_snapshot_attempt(snapshot)
+            self._deferred_snapshots[key] = snapshot
+            return True
+        self._apply_snapshot_now(snapshot)
+        return True
+
+    def _apply_snapshot_now(self, snapshot: TaskSnapshot) -> None:
+        """Update snapshot and attempt projections without awaiting another operation."""
+        key = (snapshot.space, snapshot.task_id)
         self._snapshots[key] = snapshot
-        if (
-            snapshot.lifecycle
-            in (TaskLifecycle.RUNNING, TaskLifecycle.WAITING, TaskLifecycle.PAUSING)
-            and snapshot.dispatch_id is not None
-            and snapshot.attempt_id is not None
-            and (
-                snapshot.space,
-                snapshot.task_id,
-                snapshot.execution_epoch,
-                snapshot.dispatch_id,
-                snapshot.attempt_id,
-            )
-            not in self._confirmed_stopped
-        ):
-            self._active_attempts.setdefault(key, {})[
-                (snapshot.execution_epoch, snapshot.dispatch_id, snapshot.attempt_id)
-            ] = None
+        self._observe_snapshot_attempt(snapshot)
         self._revoked_epochs = {
             revoked
             for revoked in self._revoked_epochs
             if revoked[:2] != key or revoked[2] >= snapshot.owner_epoch
         }
-        return True
+
+    def _observe_snapshot_attempt(self, snapshot: TaskSnapshot) -> None:
+        """Retain attempt evidence even when the full snapshot is queued during revocation."""
+        key = (snapshot.space, snapshot.task_id)
+        attempt = None
+        if snapshot.dispatch_id is not None and snapshot.attempt_id is not None:
+            attempt = (
+                snapshot.execution_epoch,
+                snapshot.dispatch_id,
+                snapshot.attempt_id,
+            )
+        if attempt is not None and snapshot.lifecycle in (
+            TaskLifecycle.COMPLETED,
+            TaskLifecycle.FAILED,
+        ):
+            self._active_attempts.get(key, {}).pop(attempt, None)
+            self._stopping_attempts.discard((snapshot.space, snapshot.task_id, *attempt))
+            self._confirmed_stopped.add((snapshot.space, snapshot.task_id, *attempt))
+        if (
+            snapshot.lifecycle
+            in (TaskLifecycle.RUNNING, TaskLifecycle.WAITING, TaskLifecycle.PAUSING)
+            and snapshot.dispatch_id is not None
+            and snapshot.attempt_id is not None
+            and attempt is not None
+            and (
+                snapshot.space,
+                snapshot.task_id,
+                *attempt,
+            )
+            not in self._confirmed_stopped
+        ):
+            self._active_attempts.setdefault(key, {})[attempt] = None
 
     async def handle(self, control: TaskControl) -> TaskControlResult:
         """Handle one committed control and report its result without changing Core state."""
@@ -335,20 +365,35 @@ class TaskManager:
 
             snapshot = self._snapshots.get(key)
             if snapshot is None:
-                return await self._reject(
-                    control, ControlResultKind.UNKNOWN, "snapshot unavailable"
+                return await self._finish(
+                    key,
+                    control,
+                    self._reject(control, ControlResultKind.UNKNOWN, "snapshot unavailable"),
                 )
             is_revoke = control.operation is ControlOperation.REVOKE
             if is_revoke and (not control.commit_ref or not control.commit_ref.strip()):
-                return await self._reject(
-                    control, ControlResultKind.FAILED, "committed revocation reference missing"
+                return await self._finish(
+                    key,
+                    control,
+                    self._reject(
+                        control, ControlResultKind.FAILED, "committed revocation reference missing"
+                    ),
                 )
             if is_revoke:
                 valid_epoch = control.owner_epoch < snapshot.owner_epoch
             else:
                 valid_epoch = control.owner_epoch == snapshot.owner_epoch
             if not valid_epoch:
-                return await self._reject(control, ControlResultKind.STALE, "owner epoch mismatch")
+                reason = "owner epoch mismatch"
+                if control.owner_epoch > snapshot.owner_epoch:
+                    reason = "snapshot is behind control owner epoch"
+                elif is_revoke and control.owner_epoch == snapshot.owner_epoch:
+                    reason = "snapshot has not advanced to revoke epoch"
+                return await self._finish(
+                    key,
+                    control,
+                    self._reject(control, ControlResultKind.STALE, reason),
+                )
             # Revocation is an irrevocable stop intent. A later committed snapshot must not
             # obsolete it; ordinary controls still require their exact current revision.
             if control.task_revision > snapshot.task_revision or (
@@ -364,18 +409,24 @@ class TaskManager:
                     if control.task_revision < snapshot.task_revision
                     else ControlResultKind.UNKNOWN
                 )
-                return await self._reject(control, kind, reason)
+                return await self._finish(key, control, self._reject(control, kind, reason))
             if not is_revoke and snapshot.last_applied_control_id == control.control_id:
+                if control.operation in (ControlOperation.START, ControlOperation.RESUME):
+                    dispatch_id = control.binding.dispatch_id if control.binding else None
+                    attempt_id = control.binding.attempt_id if control.binding else None
+                else:
+                    dispatch_id = control.target_dispatch_id
+                    attempt_id = control.target_attempt_id
                 result = TaskControlResult(
                     control.control_id,
                     ControlResultKind.APPLIED,
                     control.task_id,
                     control.owner_epoch,
-                    dispatch_id=control.target_dispatch_id,
-                    attempt_id=control.target_attempt_id,
+                    dispatch_id=dispatch_id,
+                    attempt_id=attempt_id,
                     reason="already applied according to committed snapshot",
                 )
-                return await self._remember(key, control, result)
+                return await self._finish(key, control, result)
 
             if control.operation in (ControlOperation.START, ControlOperation.RESUME):
                 result = await self._start(control, snapshot)
@@ -383,7 +434,7 @@ class TaskManager:
                 result = await self._pause(control, snapshot)
             else:
                 result = await self._revoke(control, snapshot)
-            return await self._remember(key, control, result)
+            return await self._finish(key, control, result)
 
     async def deliver_input(self, space: str, message: TaskInput) -> InputDeliveryResult:
         """Accept a Core-authorized input copy or defer it to a later bounded turn.
@@ -393,7 +444,7 @@ class TaskManager:
         replay after restart still uses the same delivery key.
         """
         key = (space, message.task_id)
-        lock = self._locks.setdefault(key, asyncio.Lock())
+        lock = self._input_locks.setdefault(key, asyncio.Lock())
         async with lock:
             inputs = self._inputs.setdefault(key, OrderedDict())
             previous = inputs.get(message.delivery_key)
@@ -419,13 +470,18 @@ class TaskManager:
 
             snapshot = self._snapshots.get(key)
             if snapshot is None:
-                return self._cache_input(
-                    key,
-                    message,
+                return InputDeliveryResult(
+                    message.delivery_key,
                     InputDisposition.REJECTED,
-                    "snapshot unavailable",
+                    reason="snapshot unavailable",
                 )
             if message.owner_epoch != snapshot.owner_epoch:
+                if message.owner_epoch > snapshot.owner_epoch:
+                    return InputDeliveryResult(
+                        message.delivery_key,
+                        InputDisposition.REJECTED,
+                        reason="snapshot is behind input owner epoch",
+                    )
                 return self._cache_input(
                     key, message, InputDisposition.REJECTED, "owner epoch mismatch"
                 )
@@ -455,6 +511,17 @@ class TaskManager:
             if message.attempt_id is None:
                 return self._cache_input(
                     key, message, InputDisposition.REJECTED, "attempt ID missing"
+                )
+            attempt_key = (
+                space,
+                message.task_id,
+                message.owner_epoch,
+                message.dispatch_id,
+                message.attempt_id,
+            )
+            if attempt_key in self._stopping_attempts or attempt_key in self._confirmed_stopped:
+                return self._cache_input(
+                    key, message, InputDisposition.DEFERRED, "execution is stopping or stopped"
                 )
             try:
                 accepted = await self._input_injector.inject(
@@ -490,30 +557,27 @@ class TaskManager:
     async def _start(self, control: TaskControl, snapshot: TaskSnapshot) -> TaskControlResult:
         binding = control.binding
         if (control.space, control.task_id, control.owner_epoch) in self._revoked_epochs:
-            return await self._reject(control, ControlResultKind.STALE, "owner epoch is revoked")
+            return self._reject(control, ControlResultKind.STALE, "owner epoch is revoked")
         if binding is None:
-            return await self._reject(
-                control, ControlResultKind.FAILED, "execution binding missing"
-            )
+            return self._reject(control, ControlResultKind.FAILED, "execution binding missing")
         if snapshot.lifecycle not in (TaskLifecycle.READY, TaskLifecycle.PAUSED):
-            return await self._reject(control, ControlResultKind.STALE, "task is not startable")
+            return self._reject(control, ControlResultKind.STALE, "task is not startable")
         active_for_epoch = self._active_attempts.get((control.space, control.task_id), {})
         if active_for_epoch or any(
             item[:2] == (control.space, control.task_id) for item in self._unresolved_revocations
         ):
-            return await self._reject(
+            return self._reject(
                 control, ControlResultKind.UNKNOWN, "prior execution attempt is not reconciled"
             )
         if binding.dispatch_id != binding.envelope.dispatch_id:
-            return await self._reject(
-                control, ControlResultKind.FAILED, "dispatch binding mismatch"
-            )
+            return self._reject(control, ControlResultKind.FAILED, "dispatch binding mismatch")
         try:
             await self._execution.start(binding)
         except Exception as exc:
-            return await self._reject(
+            return self._reject(
                 control, ControlResultKind.FAILED, f"execution start failed: {type(exc).__name__}"
             )
+        self._forget_confirmed_attempts(control.space, control.task_id, control.owner_epoch)
         self._active_attempts.setdefault((control.space, control.task_id), {})[
             (control.owner_epoch, binding.dispatch_id, binding.attempt_id)
         ] = None
@@ -538,18 +602,26 @@ class TaskManager:
     async def _pause(self, control: TaskControl, snapshot: TaskSnapshot) -> TaskControlResult:
         request = self._attempt_request(control)
         if request is None:
-            return await self._reject(control, ControlResultKind.FAILED, "attempt binding missing")
+            return self._reject(control, ControlResultKind.FAILED, "attempt binding missing")
         if snapshot.lifecycle not in (
             TaskLifecycle.RUNNING,
             TaskLifecycle.WAITING,
             TaskLifecycle.PAUSING,
         ):
-            return await self._reject(control, ControlResultKind.STALE, "task is not running")
+            return self._reject(control, ControlResultKind.STALE, "task is not running")
         if (snapshot.dispatch_id, snapshot.attempt_id) != (
             request.dispatch_id,
             request.attempt_id,
         ) or snapshot.execution_epoch != control.owner_epoch:
-            return await self._reject(control, ControlResultKind.STALE, "attempt binding mismatch")
+            return self._reject(control, ControlResultKind.STALE, "attempt binding mismatch")
+        attempt_key = (
+            control.space,
+            control.task_id,
+            control.owner_epoch,
+            request.dispatch_id,
+            request.attempt_id,
+        )
+        self._stopping_attempts.add(attempt_key)
         confirmation = await confirm_stop(
             self._execution,
             request,
@@ -558,8 +630,11 @@ class TaskManager:
             max_inspections=self._stop_max_inspections,
             sleep=self._sleep,
         )
+        if not confirmation.confirmed and attempt_key in self._confirmed_stopped:
+            confirmation = StopConfirmation(request, ExecutionState.STOPPED)
         kind = _stop_result_kind(confirmation)
         if confirmation.confirmed:
+            self._stopping_attempts.discard(attempt_key)
             self._active_attempts.get((control.space, control.task_id), {}).pop(
                 (control.owner_epoch, request.dispatch_id, request.attempt_id), None
             )
@@ -586,14 +661,77 @@ class TaskManager:
     async def _revoke(self, control: TaskControl, snapshot: TaskSnapshot) -> TaskControlResult:
         """Fence the local epoch; an active run remains unknown unless stop is confirmed."""
         if control.target_dispatch_id is not None or control.target_attempt_id is not None:
-            return await self._reject(control, ControlResultKind.FAILED, "revoke is task-scoped")
+            return self._reject(control, ControlResultKind.FAILED, "revoke is task-scoped")
         self._revoked_epochs.add((control.space, control.task_id, control.owner_epoch))
         task_key = (control.space, control.task_id)
-        active = set(self._active_attempts.get(task_key, {}))
-        if snapshot.dispatch_id is not None and snapshot.attempt_id is not None:
-            active.add((snapshot.execution_epoch, snapshot.dispatch_id, snapshot.attempt_id))
-        fenced = sorted(item for item in active if item[0] == control.owner_epoch)
-        if not fenced:
+        self._reconciling.add(task_key)
+        dispositions: dict[tuple[int, str, str], AttemptStopDisposition] = {}
+        processed: set[tuple[int, str, str]] = set()
+        try:
+            while True:
+                pending = self._deferred_snapshots.pop(task_key, None)
+                if pending is not None:
+                    self._apply_snapshot_now(pending)
+                current = self._snapshots.get(task_key, snapshot)
+                targets = set(self._active_attempts.get(task_key, {}))
+                targets.update(
+                    (epoch, dispatch_id, attempt_id)
+                    for space, task, epoch, dispatch_id, attempt_id in self._confirmed_stopped
+                    if (space, task) == task_key
+                )
+                if current.dispatch_id is not None and current.attempt_id is not None:
+                    targets.add(
+                        (
+                            current.execution_epoch,
+                            current.dispatch_id,
+                            current.attempt_id,
+                        )
+                    )
+                fenced = sorted(
+                    target
+                    for target in targets
+                    if target[0] == control.owner_epoch and target not in processed
+                )
+                if not fenced:
+                    break
+                for epoch, dispatch_id, attempt_id in fenced:
+                    identity = (control.space, control.task_id, epoch, dispatch_id, attempt_id)
+                    request = StopRequest(control.control_id, dispatch_id, attempt_id)
+                    if identity in self._confirmed_stopped:
+                        confirmation = StopConfirmation(request, ExecutionState.STOPPED)
+                    else:
+                        self._stopping_attempts.add(identity)
+                        confirmation = await confirm_stop(
+                            self._execution,
+                            request,
+                            timeout=self._stop_timeout,
+                            inspection_interval=self._stop_inspection_interval,
+                            max_inspections=self._stop_max_inspections,
+                            sleep=self._sleep,
+                        )
+                        if not confirmation.confirmed and identity in self._confirmed_stopped:
+                            confirmation = StopConfirmation(request, ExecutionState.STOPPED)
+                    processed.add((epoch, dispatch_id, attempt_id))
+                    dispositions[(epoch, dispatch_id, attempt_id)] = AttemptStopDisposition(
+                        epoch, dispatch_id, attempt_id, confirmation
+                    )
+                    if confirmation.confirmed:
+                        self._stopping_attempts.discard(identity)
+                        self._active_attempts.get(task_key, {}).pop(
+                            (epoch, dispatch_id, attempt_id), None
+                        )
+                        self._confirmed_stopped.add(identity)
+            confirmations = tuple(
+                item.confirmation
+                for _, item in sorted(dispositions.items(), key=lambda pair: pair[0])
+            )
+        finally:
+            self._reconciling.discard(task_key)
+            pending = self._deferred_snapshots.pop(task_key, None)
+            if pending is not None:
+                self._apply_snapshot_now(pending)
+
+        if not confirmations:
             self._unresolved_revocations.add((control.space, control.task_id, control.owner_epoch))
             return TaskControlResult(
                 control.control_id,
@@ -602,31 +740,12 @@ class TaskManager:
                 control.owner_epoch,
                 reason="fenced epoch attempts unavailable for reconciliation",
             )
-        dispositions: list[AttemptStopDisposition] = []
-        for epoch, dispatch_id, attempt_id in fenced:
-            request = StopRequest(control.control_id, dispatch_id, attempt_id)
-            confirmation = await confirm_stop(
-                self._execution,
-                request,
-                timeout=self._stop_timeout,
-                inspection_interval=self._stop_inspection_interval,
-                max_inspections=self._stop_max_inspections,
-                sleep=self._sleep,
-            )
-            dispositions.append(
-                AttemptStopDisposition(epoch, dispatch_id, attempt_id, confirmation)
-            )
-            if confirmation.confirmed:
-                self._active_attempts.get(task_key, {}).pop((epoch, dispatch_id, attempt_id), None)
-                self._confirmed_stopped.add(
-                    (control.space, control.task_id, epoch, dispatch_id, attempt_id)
-                )
-        confirmations = tuple(item.confirmation for item in dispositions)
         if all(item.confirmed for item in confirmations):
             kind = ControlResultKind.STOPPED
             self._unresolved_revocations.discard(
                 (control.space, control.task_id, control.owner_epoch)
             )
+            self._forget_confirmed_attempts(control.space, control.task_id, control.owner_epoch)
         elif any(
             _stop_result_kind(item) is ControlResultKind.UNSUPPORTED for item in confirmations
         ):
@@ -642,7 +761,9 @@ class TaskManager:
             kind,
             control.task_id,
             control.owner_epoch,
-            attempt_dispositions=tuple(dispositions),
+            attempt_dispositions=tuple(
+                item for _, item in sorted(dispositions.items(), key=lambda pair: pair[0])
+            ),
             reason=(
                 None
                 if kind is ControlResultKind.STOPPED
@@ -657,10 +778,10 @@ class TaskManager:
             control.control_id, control.target_dispatch_id, control.target_attempt_id
         )
 
-    async def _reject(
+    def _reject(
         self, control: TaskControl, kind: ControlResultKind, reason: str
     ) -> TaskControlResult:
-        result = TaskControlResult(
+        return TaskControlResult(
             control.control_id,
             kind,
             control.task_id,
@@ -669,18 +790,29 @@ class TaskManager:
             attempt_id=control.target_attempt_id,
             reason=reason,
         )
-        return await self._remember((control.space, control.task_id), control, result)
 
-    async def _remember(
+    async def _finish(
         self, key: tuple[str, str], control: TaskControl, result: TaskControlResult
     ) -> TaskControlResult:
+        if not _retryable_control_result(control, result):
+            self._remember(key, control, result)
+        await self._report(result)
+        return result
+
+    def _remember(
+        self, key: tuple[str, str], control: TaskControl, result: TaskControlResult
+    ) -> None:
         handled = self._handled.setdefault(key, OrderedDict())
         handled[result.control_id] = _CachedControl(control, result)
         handled.move_to_end(result.control_id)
         while len(handled) > 256:
             handled.popitem(last=False)
-        await self._report(result)
-        return result
+
+    def _forget_confirmed_attempts(self, space: str, task_id: str, epoch: int) -> None:
+        """Retain stopped attempt identities only until the next attempt or epoch revoke."""
+        for identity in tuple(self._confirmed_stopped):
+            if identity[:3] == (space, task_id, epoch):
+                self._confirmed_stopped.discard(identity)
 
 
 def _stop_result_kind(confirmation: StopConfirmation) -> ControlResultKind:
@@ -694,6 +826,17 @@ def _stop_result_kind(confirmation: StopConfirmation) -> ControlResultKind:
     if confirmation.reason == "stale stop acknowledgement":
         return ControlResultKind.STALE
     return ControlResultKind.UNKNOWN
+
+
+def _retryable_control_result(control: TaskControl, result: TaskControlResult) -> bool:
+    """Missing or behind snapshots and uncertain outcomes must be re-evaluated on redelivery."""
+    if result.kind is ControlResultKind.UNKNOWN:
+        return True
+    return result.kind is ControlResultKind.STALE and result.reason in {
+        "snapshot is behind control owner epoch",
+        "snapshot has not advanced to revoke epoch",
+        "snapshot is behind control revision",
+    }
 
 
 def _input_body(message: TaskInput) -> tuple[str, int, str, int, str, str]:

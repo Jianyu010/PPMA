@@ -1,6 +1,7 @@
 """Missions executor supervision of one bounded dispatch attempt."""
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from ppma.hyper_agent.ports.harness import (
 )
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 from ppma.missions.execution import ExecutionState, StopRequest, confirm_stop
-from ppma.missions.executor import MissionExecutor
+from ppma.missions.executor import MAX_RETAINED_STATES, MissionExecutor
 from ppma.missions.task_manager import ExecutionBinding
 
 
@@ -157,5 +158,32 @@ def test_result_sink_failure_keeps_proposal_for_host_retry(tmp_path: Path) -> No
         assert attempts == 2
         assert len(accepted) == 1
         assert accepted[0].outcome is DispatchOutcome.COMPLETED
+        assert not executor._runs
+        assert not executor._bindings
+
+    asyncio.run(run())
+
+
+def test_finished_attempts_release_envelopes_and_keep_bounded_state(tmp_path: Path) -> None:
+    async def run() -> None:
+        completed = asyncio.Event()
+
+        async def report(_: ExecutionBinding, __: DispatchResult) -> None:
+            completed.set()
+
+        executor = MissionExecutor(ImmediateHarness(), report)
+        base = _binding(tmp_path)
+        count = MAX_RETAINED_STATES + 8
+        for index in range(count):
+            completed.clear()
+            dispatch_id = f"dispatch-{index}"
+            attempt_id = f"attempt-{index}"
+            envelope = replace(base.envelope, dispatch_id=dispatch_id)
+            await executor.start(ExecutionBinding(envelope, dispatch_id, attempt_id))
+            await asyncio.wait_for(completed.wait(), timeout=2)
+        await asyncio.sleep(0)
+        assert not executor._runs
+        assert not executor._bindings
+        assert len(executor._states) <= MAX_RETAINED_STATES
 
     asyncio.run(run())
