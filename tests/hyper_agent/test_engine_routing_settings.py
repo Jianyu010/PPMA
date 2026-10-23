@@ -1,0 +1,631 @@
+"""#773 D0: the routing preference, the one local engine and the migration boundary.
+
+Offline: the manager builds ``ReplyAgent`` stand-ins for the API slot and never opens a socket
+for the local engine (its transport is checked, not called, and the probe is injected).
+"""
+
+import asyncio
+import json
+import urllib.request
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
+
+from ppma.api.engine_settings import router_for
+from ppma.bootstrap.engine_runtime import EngineManager
+from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
+from ppma.hyper_agent.ports.settings import (
+    POLICY_VERSION,
+    EngineUpdate,
+    LocalAttach,
+    RoutingSettings,
+    RoutingUpdate,
+    ShadowUpdate,
+)
+from tests.hyper_agent.test_engine_runtime import MemorySecrets, ReplyAgent
+
+API_URL = EngineUpdate(kind="openai", base_url="https://api.example.test/v1", model="api-model")
+LOCAL_URL = "http://127.0.0.1:11434/v1"
+
+
+def _manager(path: Path, monkeypatch: pytest.MonkeyPatch, **kwargs: object) -> EngineManager:
+    monkeypatch.setattr(
+        EngineManager,
+        "_build",
+        lambda self, value, secret: (
+            ReplyAgent(value.get("model") or value["kind"]) if value["kind"] else None
+        ),
+    )
+    return EngineManager(path=path, secrets=MemorySecrets(), **kwargs)  # type: ignore[arg-type]
+
+
+def _attach(**overrides: object) -> LocalAttach:
+    payload: dict[str, object] = {
+        "mode": "external",
+        "base_url": LOCAL_URL,
+        "model": "qwen3:4b",
+    }
+    payload.update(overrides)
+    return LocalAttach.model_validate(payload)
+
+
+# --- the shipped default is off, and an API-only install still works ----------------------
+
+
+def test_a_fresh_install_ships_switching_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first slice is default-off: no local model, no routing, nothing to install first."""
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    view = manager.routing()
+    assert view.settings.enabled is False
+    assert view.settings.policy_version == POLICY_VERSION
+    assert view.settings.strictness == 100
+    assert view.settings.interactive_deadline_seconds == 30.0
+    assert view.settings.max_target_switches == 1
+    assert view.settings.shadow.enabled is False
+    assert view.local.deployment_mode == "none"
+    assert view.local.status == "not_installed"
+    assert view.local.base_url is None
+    assert view.local.model is None
+    assert view.local.trust == "local"
+    assert view.api_ready is False
+    assert view.migration_required is False
+
+
+def test_an_api_only_install_is_ready_without_any_local_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A local model is optional: the API slot alone makes routing usable (§9)."""
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    manager.update("main", API_URL)
+    view = manager.routing()
+    assert view.api_ready is True
+    assert view.local.status == "not_installed"
+
+
+def test_a_file_from_before_the_feature_loads_as_off_without_a_migration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pre-#773 file names no routing or local section, so there is nothing to reinterpret."""
+    path = tmp_path / "engines.json"
+    path.write_text(
+        json.dumps({"version": 1, "slots": {"main": {"kind": None}, "system1": {"kind": None}}}),
+        encoding="utf-8",
+    )
+    manager = _manager(path, monkeypatch)
+    view = manager.routing()
+    assert view.settings == RoutingSettings()
+    assert view.migration_required is False
+    assert view.legacy_policy_version is None
+
+
+# --- the dial is a preference, never a clearance ------------------------------------------
+
+
+def test_both_ends_of_the_dial_are_accepted_and_persisted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """0 is local-first and 100 API-first: neither end forbids the other target (A/S groups)."""
+    path = tmp_path / "engines.json"
+    manager = _manager(path, monkeypatch)
+    assert manager.set_routing(RoutingUpdate(strictness=0)).settings.strictness == 0
+    assert json.loads(path.read_text(encoding="utf-8"))["routing"]["strictness"] == 0
+    assert manager.set_routing(RoutingUpdate(strictness=100)).settings.strictness == 100
+    reloaded = _manager(path, monkeypatch)
+    assert reloaded.routing().settings.strictness == 100
+
+
+def test_the_dial_never_touches_a_slots_clearance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ADR-0033: the preference says which engine is tried first, not what either may see."""
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    manager.update("main", API_URL)
+    before = manager.views()
+    manager.set_routing(RoutingUpdate(strictness=0))
+    assert manager.views() == before
+
+
+@pytest.mark.parametrize("value", [-1, 101, 50.0, True, "50"])
+def test_a_dial_position_outside_zero_to_one_hundred_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: object
+) -> None:
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    with pytest.raises(ValidationError):
+        RoutingUpdate(strictness=value)
+    assert manager.routing().settings.strictness == 100
+
+
+@pytest.mark.parametrize("value", [0.0, -1.0, 30.5, 31.0, 120.0])
+def test_the_interactive_bound_accepts_at_most_thirty_seconds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: float
+) -> None:
+    """The owner-confirmed bound is one reply from acceptance, so it cannot exceed 30 s (§11.2)."""
+    with pytest.raises(ValidationError):
+        RoutingUpdate(interactive_deadline_seconds=value)
+
+
+def test_the_bound_is_saved_and_survives_a_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "engines.json"
+    manager = _manager(path, monkeypatch)
+    manager.set_routing(RoutingUpdate(interactive_deadline_seconds=20.0, enabled=True))
+    reloaded = _manager(path, monkeypatch)
+    view = reloaded.routing()
+    assert view.settings.interactive_deadline_seconds == 20.0
+    assert view.settings.enabled is True
+
+
+@pytest.mark.parametrize("value", [2, -1, 1.0, True])
+def test_more_than_one_target_switch_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: object
+) -> None:
+    """At most one switch per request: two would be a loop (§11.1)."""
+    with pytest.raises(ValidationError):
+        RoutingUpdate(max_target_switches=value)
+
+
+# --- shadow learning settings -------------------------------------------------------------
+
+
+def test_a_partial_shadow_change_keeps_the_other_rate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "engines.json"
+    manager = _manager(path, monkeypatch)
+    manager.set_routing(RoutingUpdate(shadow=ShadowUpdate(steady_sample_rate=0.25)))
+    shadow = manager.routing().settings.shadow
+    assert shadow.steady_sample_rate == 0.25
+    assert shadow.warmup_sample_rate == 1.0, "an omitted key keeps its saved value"
+    manager.set_routing(RoutingUpdate(shadow=ShadowUpdate(enabled=True)))
+    shadow = manager.routing().settings.shadow
+    assert shadow.enabled is True
+    assert shadow.steady_sample_rate == 0.25
+    assert json.loads(path.read_text(encoding="utf-8"))["routing"]["shadow"]["enabled"] is True
+
+
+@pytest.mark.parametrize("rate", [True, -0.1, 1.1])
+def test_a_shadow_rate_must_be_a_fraction(monkeypatch: pytest.MonkeyPatch, rate: object) -> None:
+    with pytest.raises(ValidationError):
+        ShadowUpdate(steady_sample_rate=rate)
+
+
+# --- an older feature configuration is shown, never reinterpreted --------------------------
+
+
+def test_an_older_policy_version_is_shown_and_stays_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A09: the old ends forbade one target, so switching it on silently would widen egress."""
+    path = tmp_path / "engines.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "slots": {"main": {"kind": None}, "system1": {"kind": None}},
+                "routing": {
+                    "enabled": True,
+                    "policy_version": "strict-two-end-v0",
+                    "strictness": 0,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    manager = _manager(path, monkeypatch)
+    view = manager.routing()
+    assert view.migration_required is True
+    assert view.legacy_policy_version == "strict-two-end-v0"
+    assert view.settings.enabled is False, "an old config never switches the feature on"
+    assert view.settings.strictness == 0, "the owner's dial position is kept for the review"
+
+
+def test_a_newer_policy_version_is_treated_the_same_way(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unknown version cannot be interpreted either, so it is shown, not guessed at."""
+    path = tmp_path / "engines.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "slots": {"main": {"kind": None}, "system1": {"kind": None}},
+                "routing": {"enabled": True, "policy_version": "dual-fallback-v9"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    view = _manager(path, monkeypatch).routing()
+    assert (view.migration_required, view.settings.enabled) == (True, False)
+
+
+def test_saving_under_this_build_resolves_the_migration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "engines.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "slots": {"main": {"kind": None}, "system1": {"kind": None}},
+                "routing": {
+                    "enabled": True,
+                    "policy_version": "strict-two-end-v0",
+                    "strictness": 0,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    manager = _manager(path, monkeypatch)
+    view = manager.set_routing(RoutingUpdate(enabled=True))
+    assert (view.migration_required, view.legacy_policy_version) == (False, None)
+    assert view.settings.enabled is True
+    saved = json.loads(path.read_text(encoding="utf-8"))["routing"]
+    assert saved["policy_version"] == POLICY_VERSION
+    assert _manager(path, monkeypatch).routing().migration_required is False
+
+
+# --- a malformed section is dropped, and the engines still work ---------------------------
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        {"enabled": "yes"},
+        {"strictness": 500},
+        {"unknown_key": 1},
+        {"shadow": {"steady_sample_rate": 2.0}},
+        ["not", "a", "mapping"],
+    ],
+)
+def test_a_malformed_routing_section_is_ignored_not_fatal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, section: object
+) -> None:
+    """A preference nobody can read leaves the engine slots working, with switching off."""
+    path = tmp_path / "engines.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "slots": {
+                    "main": {
+                        "kind": "openai",
+                        "base_url": "https://api.example.test/v1",
+                        "model": "api-model",
+                    },
+                    "system1": {"kind": None},
+                },
+                "routing": section,
+            }
+        ),
+        encoding="utf-8",
+    )
+    manager = _manager(path, monkeypatch)
+    view = manager.routing()
+    assert view.settings == RoutingSettings()
+    assert view.api_ready is True, "the main slot still loaded"
+    assert manager.views()[0].status != "failing"
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        {"deployment_mode": "somewhere"},
+        {"deployment_mode": "external"},
+        {"deployment_mode": "external", "binding": {"base_url": "http://10.0.0.5:11434/v1"}},
+        {"deployment_mode": "external", "binding": {"base_url": LOCAL_URL, "model": ""}},
+    ],
+)
+def test_a_malformed_local_section_is_ignored_not_fatal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, section: dict[str, object]
+) -> None:
+    path = tmp_path / "engines.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "slots": {"main": {"kind": None}, "system1": {"kind": None}},
+                "local": section,
+            }
+        ),
+        encoding="utf-8",
+    )
+    manager = _manager(path, monkeypatch)
+    assert manager.routing().local.deployment_mode == "none"
+    assert manager.local_agent is None
+
+
+# --- binding a local engine the owner already runs ----------------------------------------
+
+
+def test_attaching_a_local_service_records_and_builds_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§8.2: an existing service is connected, not downloaded; the local engine is behind trust."""
+    path = tmp_path / "engines.json"
+    manager = _manager(path, monkeypatch)
+    view = manager.attach_local(_attach())
+    assert view.settings.enabled is True, "an explicit attach is the owner opting in"
+    assert view.local.deployment_mode == "external"
+    assert (view.local.base_url, view.local.model, view.local.provider) == (
+        LOCAL_URL,
+        "qwen3:4b",
+        "ollama",
+    )
+    assert view.local.status == "untested"
+    assert view.local.trust == "local"
+    assert view.local.cleared == ["financial", "health", "personal"]
+    assert isinstance(manager.local_agent, ClearedAgent)
+    saved = json.loads(path.read_text(encoding="utf-8"))["local"]
+    assert saved["binding"] == {
+        "provider": "ollama",
+        "base_url": LOCAL_URL,
+        "model": "qwen3:4b",
+    }
+    serialized = json.dumps(saved)
+    assert "key" not in serialized
+    assert "api_key" not in serialized
+
+
+def test_the_local_binding_survives_a_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "engines.json"
+    _manager(path, monkeypatch).attach_local(_attach())
+    reloaded = _manager(path, monkeypatch)
+    view = reloaded.routing()
+    assert view.local.deployment_mode == "external"
+    assert view.local.model == "qwen3:4b"
+    assert view.settings.enabled is True
+    assert reloaded.local_agent is not None
+
+
+def test_attaching_without_enabling_keeps_switching_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    view = manager.attach_local(_attach(enable=False))
+    assert view.settings.enabled is False
+    assert manager.local_agent is not None, "the binding exists; only the switch is off"
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"base_url": "http://localhost:11434/v1"},
+        {"base_url": "http://10.0.0.5:11434/v1"},
+        {"base_url": "http://127.0.0.1:11434/v1?x=1"},
+        {"base_url": "http://user:pass@127.0.0.1:11434/v1"},
+        {"base_url": "file:///tmp/model"},
+        {"model": "   "},
+        {"mode": "none"},
+        {"provider": "  "},
+    ],
+)
+def test_an_unusable_local_binding_is_refused_and_nothing_is_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, overrides: dict[str, object]
+) -> None:
+    """A non-loopback or half-set engine is refused before the file is touched (§14.4)."""
+    path = tmp_path / "engines.json"
+    manager = _manager(path, monkeypatch)
+    with pytest.raises(ValueError, match=r"local|loopback|provider|model"):
+        manager.attach_local(_attach(**overrides))
+    assert not path.exists()
+    assert manager.routing().local.deployment_mode == "none"
+    assert manager.local_agent is None
+
+
+def test_a_loopback_tls_endpoint_is_accepted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    view = manager.attach_local(_attach(base_url="https://[::1]:8443/v1/"))
+    assert view.local.base_url == "https://[::1]:8443/v1"
+
+
+def test_detaching_forgets_the_binding_and_switches_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "engines.json"
+    manager = _manager(path, monkeypatch)
+    manager.attach_local(_attach())
+    view = manager.detach_local()
+    assert view.settings.enabled is False
+    assert view.local.deployment_mode == "none"
+    assert view.local.base_url is None
+    assert view.local.model is None
+    assert view.local.status == "not_installed"
+    assert manager.local_agent is None
+    saved = json.loads(path.read_text(encoding="utf-8"))["local"]
+    assert saved["binding"] is None
+    assert saved["deployment_mode"] == "none"
+    assert _manager(path, monkeypatch).local_agent is None
+
+
+def test_local_is_not_a_third_slot_and_joins_no_dispatch_roster(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Local is a separate binding: it is never a slot, never a keyed engine, never a worker."""
+    path = tmp_path / "engines.json"
+    manager = _manager(path, monkeypatch)
+    manager.attach_local(_attach())
+    assert [view.slot for view in manager.views()] == ["main", "system1"]
+    assert all("local" not in json.dumps(view.model_dump()) for view in manager.views())
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert set(saved["slots"]) == {"main", "system1"}
+
+
+# --- the probe never generates ------------------------------------------------------------
+
+
+def test_a_probe_reports_works_only_when_the_model_is_listed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[str, str]] = []
+
+    def probe(base_url: str, model: str) -> tuple[bool, str | None]:
+        calls.append((base_url, model))
+        return True, None
+
+    monkeypatch.setattr("ppma.bootstrap.engine_runtime._local_probe", probe)
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    manager.attach_local(_attach())
+    view = asyncio.run(manager.probe_local())
+    assert calls == [(LOCAL_URL, "qwen3:4b")]
+    assert (view.status, view.detail) == ("works", None)
+
+
+def test_a_failing_probe_keeps_the_binding_and_explains_itself(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "ppma.bootstrap.engine_runtime._local_probe",
+        lambda base_url, model: (False, "The local engine did not answer on its endpoint"),
+    )
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    manager.attach_local(_attach())
+    view = asyncio.run(manager.probe_local())
+    assert view.status == "failing"
+    assert view.detail == "The local engine did not answer on its endpoint"
+    assert view.model == "qwen3:4b", "a failed probe never forgets the owner's binding"
+
+
+def test_probing_with_no_binding_answers_without_network(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def probe(base_url: str, model: str) -> tuple[bool, str | None]:
+        raise AssertionError("no probe may run without a binding")
+
+    monkeypatch.setattr("ppma.bootstrap.engine_runtime._local_probe", probe)
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    assert asyncio.run(manager.probe_local()).status == "not_installed"
+
+
+# --- the loopback transport -----------------------------------------------------------------
+
+
+def test_the_local_client_never_uses_a_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """§12: a proxy must not receive a prompt bound for 127.0.0.1."""
+    from ppma.hyper_agent.adapters.agents import llm_client
+
+    class _Stop(Exception):
+        """The opener was built; the transport opened no socket."""
+
+    seen: list[list[object]] = []
+
+    def build(*handlers: object) -> object:
+        seen.append(list(handlers))
+        raise _Stop
+
+    monkeypatch.setattr(urllib.request, "build_opener", build)
+    with pytest.raises(_Stop):
+        llm_client.post_json_direct("http://127.0.0.1:11434/v1/chat/completions", {}, {}, 1.0)
+    assert any(isinstance(handler, urllib.request.ProxyHandler) for handler in seen[-1]), (
+        "the direct transport installs an empty proxy map"
+    )
+    assert any(isinstance(handler, llm_client._NoRedirect) for handler in seen[-1]), (
+        "a redirect is still refused on the direct transport"
+    )
+    with pytest.raises(_Stop):
+        llm_client.post_json("http://127.0.0.1:11434/v1/chat/completions", {}, {}, 1.0)
+    assert not any(isinstance(handler, urllib.request.ProxyHandler) for handler in seen[-1]), (
+        "the default transport keeps reading the environment"
+    )
+
+
+# --- HTTP surface ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    app = FastAPI()
+    app.include_router(router_for(manager, setup_token=manager.setup_token))
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 1)) as test:
+        test.headers.update({"X-PPMA-Setup-Token": manager.setup_token})
+        yield test
+
+
+def test_get_routing_is_readable_and_not_cached(client: TestClient) -> None:
+    response = client.get("/_local/routing")
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    body = response.json()
+    assert body["settings"]["enabled"] is False
+    assert body["local"]["deployment_mode"] == "none"
+    assert body["api_ready"] is False
+
+
+def test_put_routing_saves_the_dial(client: TestClient) -> None:
+    response = client.put("/_local/routing", json={"strictness": 0})
+    assert response.status_code == 200
+    assert response.json()["settings"]["strictness"] == 0
+    assert client.get("/_local/routing").json()["settings"]["strictness"] == 0
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("strictness", 101),
+        ("strictness", True),
+        ("interactive_deadline_seconds", 31.0),
+        ("max_target_switches", 2),
+        ("enabled", "maybe"),
+    ],
+)
+def test_put_routing_refuses_an_impossible_value(
+    client: TestClient, field: str, value: object
+) -> None:
+    response = client.put("/_local/routing", json={field: value})
+    assert response.status_code == 422
+
+
+def test_put_routing_requires_json(client: TestClient) -> None:
+    response = client.put("/_local/routing", content="strictness=0")
+    assert response.status_code == 415
+
+
+def test_routing_needs_the_setup_token(client: TestClient) -> None:
+    del client.headers["X-PPMA-Setup-Token"]
+    assert client.get("/_local/routing").status_code == 401
+    assert client.put("/_local/routing", json={}).status_code == 401
+
+
+def test_put_local_attaches_and_probes(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "ppma.bootstrap.engine_runtime._local_probe", lambda base_url, model: (True, None)
+    )
+    attached = client.put(
+        "/_local/routing/local",
+        json={"mode": "external", "base_url": LOCAL_URL, "model": "qwen3:4b"},
+    )
+    assert attached.status_code == 200
+    assert attached.json()["local"]["model"] == "qwen3:4b"
+    probe = client.post("/_local/routing/local/probe")
+    assert probe.status_code == 200
+    assert probe.json()["status"] == "works"
+
+
+def test_put_local_refuses_a_non_loopback_endpoint(client: TestClient) -> None:
+    response = client.put(
+        "/_local/routing/local",
+        json={"mode": "external", "base_url": "http://192.168.0.9:11434/v1", "model": "m"},
+    )
+    assert response.status_code == 422
+    assert client.get("/_local/routing").json()["local"]["deployment_mode"] == "none"
+
+
+def test_delete_local_detaches(client: TestClient) -> None:
+    client.put("/_local/routing/local", json={"base_url": LOCAL_URL, "model": "qwen3:4b"})
+    response = client.delete("/_local/routing/local")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["local"]["deployment_mode"] == "none"
+    assert body["settings"]["enabled"] is False

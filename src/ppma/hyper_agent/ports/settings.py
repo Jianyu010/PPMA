@@ -2,11 +2,32 @@
 
 from __future__ import annotations
 
-from typing import Literal, Protocol
+from typing import Annotated, Literal, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 Slot = Literal["main", "system1"]
+DeploymentMode = Literal["none", "managed", "external"]
+"""Where a local model comes from (#773): none, PPMA's own install, or a service the owner runs."""
+
+StrictPercentage = Annotated[int, Field(strict=True, ge=0, le=100)]
+"""The preference dial's position: an integer 0-100, never a bool, a float or a string.
+
+The owner's saved value is a preference, not a data clearance (#773, ADR-0033): the dial says
+which engine is tried first when both are usable, and either end still allows one failure switch.
+``strict=True`` refuses ``True``/``50.0``/``"50"`` outright; nothing is clamped silently.
+"""
+StrictFlag = Annotated[bool, Field(strict=True)]
+"""A switch: ``true`` or ``false`` only. ``"yes"``, ``1`` and ``"on"`` are refused, not guessed.
+
+A coerced flag is how a feature nobody turned on becomes on (A09): the owner's file, the API and
+the GUI all speak booleans here, so nothing else may mean "enabled".
+"""
+StrictSwitchCount = Annotated[int, Field(strict=True, ge=0, le=1)]
+"""How many times one request may move to its other target: 0 or 1, never a float or a bool.
+
+Two would be a loop (local to API to local), which the design forbids (§11.1).
+"""
 Kind = Literal["openai", "claude-code", "codex", "opencode", "jiuwenswarm-a2a"]
 Trust = Literal["local", "approved-cloud", "cloud"]
 Label = Literal["health", "financial", "personal"]
@@ -114,6 +135,140 @@ class DispatchCheckIn(BaseModel):
     checked_in: bool
 
 
+POLICY_VERSION = "dual-fallback-v1"
+"""The routing policy this build implements (#773).
+
+A saved configuration naming another version is not reinterpreted silently: an older feature
+config is shown to the owner for an explicit save, because the older "0 forbids the API" /
+"100 forbids local" semantics would otherwise widen what leaves the machine (A09).
+"""
+
+
+class ShadowSettings(BaseModel):
+    """The owner's switch and rates for sampled local/API pair collection (#773 §18)."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    enabled: StrictFlag = False
+    warmup_sample_rate: float = Field(default=1.0, ge=0.0, le=1.0)
+    steady_sample_rate: float = Field(default=0.1, ge=0.0, le=1.0)
+
+    @field_validator("warmup_sample_rate", "steady_sample_rate", mode="before")
+    @classmethod
+    def _rate_is_a_number(cls, value: object) -> object:
+        """A rate is a number in 0-1; a bool is not a rate."""
+        if isinstance(value, bool):
+            raise ValueError("a shadow sample rate must be a number, not a boolean")
+        return value
+
+
+class RoutingSettings(BaseModel):
+    """The engine preference and routing bounds (#773 §9); not a data clearance.
+
+    ``strictness`` is the preference dial: 0 tries local first, 100 tries the API first. Both
+    ends still allow one failure switch, so the dial never grants or revokes a clearance
+    (ADR-0033). ``interactive_deadline_seconds`` is the owner-confirmed hard bound for one
+    interactive reply (30 s at most), counted from the server accepting the request.
+    """
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    enabled: StrictFlag = False
+    policy_version: str = POLICY_VERSION
+    strictness: StrictPercentage = 100
+    interactive_deadline_seconds: float = Field(default=30.0, gt=0.0, le=30.0)
+    max_target_switches: StrictSwitchCount = 1
+    shadow: ShadowSettings = Field(default_factory=ShadowSettings)
+
+
+class ShadowUpdate(BaseModel):
+    """A partial change to the shadow-learning settings; omitted keys keep their value."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    enabled: StrictFlag | None = None
+    warmup_sample_rate: float | None = Field(default=None, ge=0.0, le=1.0)
+    steady_sample_rate: float | None = Field(default=None, ge=0.0, le=1.0)
+
+    @field_validator("warmup_sample_rate", "steady_sample_rate", mode="before")
+    @classmethod
+    def _rate_is_a_number(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError("a shadow sample rate must be a number, not a boolean")
+        return value
+
+
+class RoutingUpdate(BaseModel):
+    """A partial change to the routing settings; omitted keys keep their saved value."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    enabled: StrictFlag | None = None
+    strictness: StrictPercentage | None = None
+    interactive_deadline_seconds: float | None = Field(default=None, gt=0.0, le=30.0)
+    max_target_switches: StrictSwitchCount | None = None
+    shadow: ShadowUpdate | None = None
+
+
+class CatalogSelection(BaseModel):
+    """The reviewed catalog candidate the owner chose for a managed install (#773 §8.3).
+
+    ``digest`` is the full manifest digest the catalog resolved for that variant; ``None``
+    until it is resolved, and an install of an unresolved candidate is refused rather than
+    guessing a digest from a page's short hash.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    catalog_id: str
+    variant: str
+    digest: str | None = None
+    context_tokens: int = Field(default=8192, ge=1024, le=131072)
+
+
+class LocalEngineView(BaseModel):
+    """The local model's configuration and technical state, with no credentials (#773 §9)."""
+
+    deployment_mode: DeploymentMode = "none"
+    provider: str = "ollama"
+    base_url: str | None = None
+    model: str | None = None
+    status: Literal["not_installed", "untested", "works", "failing", "stopped"] = "not_installed"
+    detail: str | None = None
+    trust: Trust = "local"
+    cleared: list[Label] = Field(default_factory=list)
+    catalog_selection: CatalogSelection | None = None
+
+
+class RoutingView(BaseModel):
+    """What the settings UI reads: the preference, the local engine and API readiness (#773)."""
+
+    settings: RoutingSettings
+    local: LocalEngineView
+    api_ready: bool
+    migration_required: bool = False
+    """A saved older feature config waits for the owner's explicit save (A09)."""
+    legacy_policy_version: str | None = None
+
+
+class LocalAttach(BaseModel):
+    """The owner connecting a local service that is already running (#773 §8.2).
+
+    Attaching records a binding and probes it; it never downloads anything, so it is the path
+    for a runtime the owner installed and started themselves. ``enable`` switches routing on in
+    the same save, because an explicit attach is the owner opting in — the shipped default stays
+    off, and the dial remains a preference rather than a clearance.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: DeploymentMode = "external"
+    provider: str = "ollama"
+    base_url: str
+    model: str
+    enable: StrictFlag = True
+
+
 class EngineSettings(Protocol):
     """Only the operations the local settings HTTP router needs."""
 
@@ -134,3 +289,13 @@ class EngineSettings(Protocol):
     async def refresh_health(self) -> list[EngineView]: ...
 
     async def discover_models(self, kind: Kind) -> dict[str, list[str] | str]: ...
+
+    def routing(self) -> RoutingView: ...
+
+    def set_routing(self, change: RoutingUpdate) -> RoutingView: ...
+
+    def attach_local(self, change: LocalAttach) -> RoutingView: ...
+
+    def detach_local(self) -> RoutingView: ...
+
+    async def probe_local(self) -> LocalEngineView: ...

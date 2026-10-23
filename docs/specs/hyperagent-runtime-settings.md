@@ -94,6 +94,11 @@ nothing, so it never marks an engine as failing.
 | PUT | `/_local/engines/{slot}/trust` | Pin what the slot's engine may see (#433) |
 | POST | `/_local/engines/{slot}/test` | Test the *saved* model and update its health |
 | POST | `/_local/engines/{slot}/probe` | Test an *unsaved* `EngineUpdate` without saving or swapping |
+| GET | `/_local/routing` | The preference dial, the local engine and API readiness (#773) |
+| PUT | `/_local/routing` | Save the dial, the interactive bound and the shadow switch (#773) |
+| PUT | `/_local/routing/local` | Connect a local service the owner already runs (#773) |
+| DELETE | `/_local/routing/local` | Forget the local engine and switch routing off (#773) |
+| POST | `/_local/routing/local/probe` | Non-generating check that the local engine lists its model |
 
 All require the install owner token in `X-PPMA-Setup-Token`, loopback peer/Host
 and matching browser Origin. They are outside the versioned North Contract.
@@ -114,6 +119,39 @@ model call. The owner token, loopback + origin checks and no-store response
 requirements match the regular settings APIs. Preview mode must never simulate
 a successful connection or send a prompt. The probe sends no user content.
 The existing `POST /test` still tests the active saved model.
+
+## Local model preference and fallback routing (#773)
+
+A local model is optional. With none attached, PPMA answers exactly as before; attaching one
+never becomes a precondition for using PPMA.
+
+**The dial is a preference, not a permission.** `strictness` is an integer 0–100: 0 tries the
+local model first, 100 tries the API first. Both ends still allow one switch when that target
+fails, so the dial neither grants nor revokes what an engine may see — clearance stays per
+engine (ADR-0033), and a sensitive request the local model may read is still refused to a cloud
+API that is not cleared for it. At most one switch per foreground request (`max_target_switches`
+0 or 1); two would be a loop. Local is the API's *availability* fallback, the API is the local
+model's *quality* fallback: a rejected answer is never resurrected by switching back.
+
+**One reply, one bound.** `interactive_deadline_seconds` (default and maximum 30 s) bounds a
+whole interactive reply from the moment the server accepts the request: queueing, both target
+attempts, repair and the final answer or explicit failure. It is not 30 s per model, and it does
+not cover model downloads or background work.
+
+**The local engine is a separate binding, never a third slot.** It has its own provider, loopback
+endpoint, model and trust, and it joins no dispatch roster and no mission. `PUT
+/_local/routing/local` accepts only a loopback IP literal (`127.0.0.1` or `[::1]`), refuses
+`localhost`, and is the path for a service the owner installed and started themselves — nothing
+is downloaded there. Its transport never uses `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` and refuses
+redirects, so a prompt bound for `127.0.0.1` cannot be handed to a proxy. The probe is
+`GET /models` over the same transport: it proves reachability and the model's presence without a
+prompt, so it spends no tokens.
+
+`engines.json` stores both under `routing` and `local`, in one atomic `0600` write with the slots.
+The local section holds no credential. A saved `policy_version` other than this build's is shown
+as `migration_required` with switching forced off (the older dial's ends meant something else);
+saving under this build rewrites it. A malformed `routing` or `local` section is dropped with a
+warning and switching stays off — it never fails the engine slots.
 
 ## Verification
 

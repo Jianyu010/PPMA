@@ -102,6 +102,30 @@ def post_json(
     url: str, headers: dict[str, str], body: dict[str, Any], timeout: float
 ) -> dict[str, Any]:
     """Default transport: a single stdlib POST returning the decoded JSON object."""
+    return _post(url, headers, body, timeout, direct=False)
+
+
+def post_json_direct(
+    url: str, headers: dict[str, str], body: dict[str, Any], timeout: float
+) -> dict[str, Any]:
+    """The same single POST, never through a proxy: for a loopback engine (#773 §12).
+
+    A local model on ``127.0.0.1`` is not reachable through an HTTP proxy, and honoring
+    ``HTTP_PROXY``/``HTTPS_PROXY``/``ALL_PROXY`` would hand the owner's prompts to that proxy.
+    Redirects are refused exactly as on the default transport.
+    """
+    return _post(url, headers, body, timeout, direct=True)
+
+
+def _post(
+    url: str,
+    headers: dict[str, str],
+    body: dict[str, Any],
+    timeout: float,
+    *,
+    direct: bool,
+) -> dict[str, Any]:
+    """One stdlib POST; ``direct`` drops every proxy handler instead of reading the environment."""
     request = urllib.request.Request(
         url,
         data=json.dumps(body).encode("utf-8"),
@@ -110,8 +134,12 @@ def post_json(
     )
     # urllib's default 301/302/303 handler forwards Authorization to the Location host.
     # Even same-origin redirects are rejected to keep one POST bound to one endpoint (#1062).
+    handlers: list[Any] = [_NoRedirect()]
+    if direct:
+        # An empty map beats ``no_proxy``: no environment variable can re-enable a proxy here.
+        handlers.append(urllib.request.ProxyHandler({}))
     try:
-        response = urllib.request.build_opener(_NoRedirect()).open(request, timeout=timeout)
+        response = urllib.request.build_opener(*handlers).open(request, timeout=timeout)
     except urllib.error.HTTPError as exc:
         # A refused 3xx, like any error response, carries an open socket: release it here so a
         # redirecting endpoint cannot leak one handle per attempt through the exception chain.

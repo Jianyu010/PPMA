@@ -20,6 +20,10 @@ from ppma.hyper_agent.ports.settings import (
     EngineUpdate,
     EngineView,
     Kind,
+    LocalAttach,
+    LocalEngineView,
+    RoutingUpdate,
+    RoutingView,
     Slot,
     TrustUpdate,
 )
@@ -97,6 +101,49 @@ def router_for(manager: EngineSettings, *, setup_token: str) -> APIRouter:
         _local_only(request, setup_token)
 
     router = APIRouter(dependencies=[Depends(authorize)])
+
+    @router.get("/_local/routing", response_model=RoutingView)
+    def routing(response: Response) -> RoutingView:
+        """The preference dial, the local engine and whether an API target is usable (#773 §9)."""
+        response.headers["Cache-Control"] = "no-store"
+        return manager.routing()
+
+    @router.put("/_local/routing", response_model=RoutingView)
+    def update_routing(payload: RoutingUpdate, response: Response) -> RoutingView:
+        """Save the dial, the interactive bound and the shadow switch; never a clearance."""
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            return manager.set_routing(payload)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        except OSError:
+            raise HTTPException(status_code=503, detail="Unable to save engine settings") from None
+
+    @router.put("/_local/routing/local", response_model=RoutingView)
+    def attach_local(payload: LocalAttach, response: Response) -> RoutingView:
+        """Bind a local service the owner already runs; nothing is downloaded here (#773 §8.2)."""
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            return manager.attach_local(payload)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        except OSError:
+            raise HTTPException(status_code=503, detail="Unable to save engine settings") from None
+
+    @router.delete("/_local/routing/local", response_model=RoutingView)
+    def detach_local(response: Response) -> RoutingView:
+        """Forget the local engine and switch routing off; a managed model's files stay."""
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            return manager.detach_local()
+        except OSError:
+            raise HTTPException(status_code=503, detail="Unable to save engine settings") from None
+
+    @router.post("/_local/routing/local/probe", response_model=LocalEngineView)
+    async def probe_local(response: Response) -> LocalEngineView:
+        """A non-generating check that the bound local engine answers and lists its model."""
+        response.headers["Cache-Control"] = "no-store"
+        return await manager.probe_local()
 
     @router.get("/_local/engines", response_model=list[EngineView])
     def list_engines(response: Response) -> list[EngineView]:

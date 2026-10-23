@@ -65,7 +65,7 @@ from ppma.hyper_agent.adapters.agents._subprocess import child_env, windows_cli_
 from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
 from ppma.hyper_agent.adapters.agents.cli_agents import CliAgent
 from ppma.hyper_agent.adapters.agents.jiuwenswarm import MAX_ASK_BYTES, JiuwenSwarmAgent
-from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
+from ppma.hyper_agent.adapters.agents.llm_client import LLMClient, post_json_direct
 from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
 from ppma.hyper_agent.adapters.agents.runtime import RuntimeAgent
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
@@ -81,12 +81,20 @@ from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_http import (
 from ppma.hyper_agent.adapters.harnesses.roster import Candidate
 from ppma.hyper_agent.ports.ask import Agent, AskBudget, AskRequest, TextShape
 from ppma.hyper_agent.ports.settings import (
+    POLICY_VERSION,
+    CatalogSelection,
+    DeploymentMode,
     DispatchAgentView,
     DispatchCheckIn,
     EngineUpdate,
     EngineView,
     Kind,
+    LocalAttach,
+    LocalEngineView,
     RememberedEngine,
+    RoutingSettings,
+    RoutingUpdate,
+    RoutingView,
     Slot,
     TrustUpdate,
 )
@@ -118,6 +126,13 @@ HEALTH_INTERVAL = 1.0
 # both change only when the owner logs in or out or edits the CLI's providers (#855 review).
 DISPATCH_PROBE_TTL = 300.0
 # Health probes never invoke a billable inference prompt.
+
+LOCAL_PROVIDER = "ollama"
+"""The one reviewed local runtime of this version (#773 §8.3): an OpenAI-shaped API."""
+LOCAL_DEFAULT_URL = "http://127.0.0.1:11434/v1"
+"""Ollama's loopback OpenAI-compatible endpoint; a managed install binds there by default."""
+LOCAL_LOOPBACK = frozenset({"127.0.0.1", "::1"})
+"""Only an IP literal is accepted for a local endpoint: no name can resolve away from loopback."""
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -459,6 +474,140 @@ def _loopback_host(host: str) -> bool:
         return False
 
 
+def _local_url(value: str) -> str:
+    """A local inference endpoint: loopback IP literal only, no credentials, query or fragment.
+
+    A local model is a *local* fallback, so an endpoint that could name another machine is
+    refused here rather than trusted because it says ``127.0.0.1`` (#773 §14.4). ``localhost``
+    is not accepted: only a literal address proves at save time that the connection cannot
+    resolve elsewhere. HTTPS is allowed for a runtime behind a loopback TLS proxy.
+    """
+    url = value.strip().rstrip("/")
+    parsed = urlsplit(url)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or parsed.hostname not in LOCAL_LOOPBACK
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError(
+            "The local model URL must be loopback (127.0.0.1 or [::1]) with no credentials, "
+            "query or fragment"
+        )
+    return url
+
+
+def _new_local_binding(
+    mode: DeploymentMode, base_url: str, model: str, provider: str
+) -> dict[str, Any]:
+    """A validated local binding: a loopback endpoint, a model name and a known provider (§8.1)."""
+    if mode not in {"managed", "external"}:
+        raise ValueError("A local binding needs a deployment mode of managed or external")
+    if not model or not model.strip():
+        raise ValueError("A local engine requires a model")
+    if not provider or not provider.strip():
+        raise ValueError("A local engine requires a provider")
+    return {
+        "provider": provider.strip(),
+        "base_url": _local_url(base_url),
+        "model": model.strip(),
+    }
+
+
+def _local_payload(
+    mode: DeploymentMode,
+    binding: dict[str, Any] | None,
+    trust: EngineTrust,
+    selection: CatalogSelection | None,
+) -> dict[str, Any]:
+    """The ``"local"`` section of engines.json: the binding and its owner-visible pin only.
+
+    No credential is stored here: the local engine needs none, and a remote one's key never
+    travels to a local endpoint (§14.4). ``deployment_mode`` ``none`` writes no binding, so a
+    cleared local engine leaves nothing that a later save could revive.
+    """
+    return {
+        "deployment_mode": mode,
+        "binding": None if mode == "none" or binding is None else dict(binding),
+        "trust": {"level": trust.level.value, "cleared": sorted(trust.cleared)},
+        "catalog_selection": None if selection is None else selection.model_dump(mode="json"),
+    }
+
+
+def _routing_settings(raw: object) -> tuple[RoutingSettings, bool, str | None]:
+    """The saved routing settings, and whether an older feature config needs a save (A09)."""
+    if raw is None:
+        return RoutingSettings(), False, None
+    if not isinstance(raw, dict):
+        raise ValueError("Invalid routing settings")
+    saved = RoutingSettings.model_validate(raw)
+    if saved.policy_version == POLICY_VERSION:
+        return saved, False, None
+    # An older dial meant something else (its ends forbade one target), so it is shown to the
+    # owner and stays off until an explicit save rewrites it under the current policy.
+    return saved.model_copy(update={"enabled": False}), True, saved.policy_version
+
+
+def _local_trust(raw: object) -> EngineTrust:
+    """A local engine's trust pin, defaulting to ``local``: nothing leaves the machine."""
+    if raw is None:
+        return EngineTrust.of(TrustLevel.LOCAL)
+    if not isinstance(raw, dict) or raw.get("level") not in {"local", "approved-cloud", "cloud"}:
+        raise ValueError("Invalid local engine trust")
+    return EngineTrust.of(TrustLevel(raw["level"]), tuple(raw.get("cleared") or ()))
+
+
+def _local_settings(
+    raw: object,
+) -> tuple[DeploymentMode, dict[str, Any] | None, EngineTrust, CatalogSelection | None]:
+    """The saved local engine: its mode, binding, trust pin and reviewed catalog choice (§8)."""
+    if raw is None:
+        return "none", None, _local_trust(None), None
+    if not isinstance(raw, dict):
+        raise ValueError("Invalid local engine settings")
+    mode = raw.get("deployment_mode", "none")
+    if mode not in {"none", "managed", "external"}:
+        raise ValueError("Invalid local deployment mode")
+    trust = _local_trust(raw.get("trust"))
+    saved = raw.get("catalog_selection")
+    if saved is not None and not isinstance(saved, dict):
+        raise ValueError("Invalid local catalog selection")
+    selection = None if saved is None else CatalogSelection.model_validate(saved)
+    if mode == "none":
+        return "none", None, trust, selection
+    entry = raw.get("binding")
+    if not isinstance(entry, dict):
+        raise ValueError("A local deployment needs a binding")
+    binding = _new_local_binding(
+        cast(DeploymentMode, mode),
+        str(entry.get("base_url") or ""),
+        str(entry.get("model") or ""),
+        str(entry.get("provider") or LOCAL_PROVIDER),
+    )
+    return cast(DeploymentMode, mode), binding, trust, selection
+
+
+def _local_probe(base_url: str, model: str) -> tuple[bool, str | None]:
+    """Whether a bound local engine lists its model, over a proxy-free GET (#773 §12)."""
+    request = urllib.request.Request(
+        base_url.rstrip("/") + "/models",
+        headers={"Accept": "application/json"},
+        method="GET",
+    )
+    opener = urllib.request.build_opener(_NoRedirect(), urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=HEALTH_HTTP_TIMEOUT) as response:
+            data = json.loads(response.read(1_048_576))
+    except (OSError, ValueError, TypeError):
+        return False, "The local engine did not answer on its endpoint"
+    if not isinstance(data, dict) or not isinstance(data.get("data"), list):
+        return False, "The local endpoint did not list any model"
+    ids = [entry.get("id") for entry in data["data"] if isinstance(entry, dict)]
+    return (True, None) if model in ids else (False, "The local endpoint does not list this model")
+
+
 def _a2a_url(value: str, *, allow_insecure_http: bool) -> str:
     """Admit the endpoint the A2A transport itself would admit, without resolving the host.
 
@@ -687,6 +836,23 @@ class EngineManager:
             slot: "not_configured" for slot in SLOTS
         }
         self._detail: dict[str, str | None] = {slot: None for slot in SLOTS}
+        # The preference dial, the 30-second bound and the shadow switch (#773). Off by default:
+        # an install that never touches it keeps exactly the legacy routing.
+        self._routing = RoutingSettings()
+        # The one local binding this version allows (#773 §8.1): none, managed or external.
+        self._local_mode: DeploymentMode = "none"
+        self._local_binding: dict[str, Any] | None = None
+        self._local_trust = EngineTrust.of(TrustLevel.LOCAL)
+        self._local_selection: CatalogSelection | None = None
+        self._local_agent: Agent | None = None
+        self._local_status: Literal["not_installed", "untested", "works", "failing", "stopped"] = (
+            "not_installed"
+        )
+        self._local_detail: str | None = None
+        # A saved older feature configuration is shown, not reinterpreted: it stays off until
+        # the owner saves it under the current policy (A09, #773 §9).
+        self._migration_required = False
+        self._legacy_policy_version: str | None = None
         self._load()
 
     def _build(self, value: dict[str, Any], secret: str | None) -> Agent | None:
@@ -718,6 +884,24 @@ class EngineManager:
             )
         client = LLMClient(base_url=value["base_url"], model=value["model"], api_key=secret)
         return OpenAIAgent(client, clock=self._clock, files=self._files)
+
+    def _build_local(self) -> Agent | None:
+        """The one local engine behind its trust check, rebuilt from the binding (#773 §8.1).
+
+        The transport is proxy-free (§12): a loopback engine is not reachable through a proxy,
+        and honoring one would hand the owner's prompts to it. No API key is read or sent: a
+        local endpoint needs none, and the main slot's key must never travel to it.
+        """
+        binding = self._local_binding
+        if binding is None or self._local_mode == "none":
+            return None
+        client = LLMClient(
+            base_url=binding["base_url"],
+            model=binding["model"],
+            post=post_json_direct,
+        )
+        engine = OpenAIAgent(client, clock=self._clock, files=self._files)
+        return ClearedAgent(engine, self._local_trust)
 
     def _a2a_transport(
         self,
@@ -843,6 +1027,29 @@ class EngineManager:
                         # can ever bind a plain pre-#936 entry: drop it rather than leave
                         # it in the vault for whatever URL a later save names (#936).
                         self._drop_unbindable_key(slot)
+            # The preference dial, the local engine and the shadow switch (#773). A malformed
+            # section is dropped, never fatal: the slots above still work, and switching stays
+            # off rather than acting on a config nobody can read.
+            try:
+                (
+                    self._routing,
+                    self._migration_required,
+                    self._legacy_policy_version,
+                ) = _routing_settings(data.get("routing"))
+            except ValueError:
+                logger.warning("Ignoring malformed routing settings; switching stays off")
+                self._routing = RoutingSettings()
+            try:
+                (
+                    self._local_mode,
+                    self._local_binding,
+                    self._local_trust,
+                    self._local_selection,
+                ) = _local_settings(data.get("local"))
+            except ValueError:
+                logger.warning("Ignoring malformed local engine settings")
+                self._local_mode, self._local_binding, self._local_selection = "none", None, None
+            self._bind_local()
             # The dispatch roster's check-ins (#855): a file without the key (before #855)
             # loads with nothing checked in; a value that is not a boolean is dropped.
             roster = data.get("dispatch", {})
@@ -945,6 +1152,8 @@ class EngineManager:
         dispatch: dict[str, bool],
         remembered: dict[str, dict[str, dict[str, Any]]] | None = None,
         pins: dict[str, dict[str, dict[str, Any]]] | None = None,
+        routing: RoutingSettings | None = None,
+        local: dict[str, Any] | None = None,
     ) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         payload = {
@@ -953,6 +1162,8 @@ class EngineManager:
             "dispatch": dispatch,
             "remembered": self._remembered if remembered is None else remembered,
             "pins": self._pins if pins is None else pins,
+            "routing": (self._routing if routing is None else routing).model_dump(mode="json"),
+            "local": self._local_section() if local is None else local,
         }
         fd, temporary = tempfile.mkstemp(prefix=".engines-", dir=self.path.parent)
         try:
@@ -996,6 +1207,164 @@ class EngineManager:
     def views(self) -> list[EngineView]:
         with self._guard:
             return [self._view(slot) for slot in SLOTS]
+
+    def _local_section(self) -> dict[str, Any]:
+        """The persisted local engine, read from the current state (#773)."""
+        return _local_payload(
+            self._local_mode, self._local_binding, self._local_trust, self._local_selection
+        )
+
+    def _bind_local(self) -> None:
+        """Rebuild the local engine from its binding; a binding that cannot build is ``failing``."""
+        try:
+            self._local_agent = self._build_local()
+        except ValueError as exc:
+            self._local_agent = None
+            self._local_status = "failing"
+            self._local_detail = str(exc)
+            return
+        self._local_status = "untested" if self._local_agent is not None else "not_installed"
+        self._local_detail = None
+
+    @property
+    def local_agent(self) -> Agent | None:
+        """The bound local engine, behind its trust check; ``None`` when nothing is bound."""
+        with self._guard:
+            return self._local_agent
+
+    def _local_view(self) -> LocalEngineView:
+        binding = self._local_binding or {}
+        return LocalEngineView(
+            deployment_mode=self._local_mode,
+            provider=str(binding.get("provider") or LOCAL_PROVIDER),
+            base_url=binding.get("base_url"),
+            model=binding.get("model"),
+            status=self._local_status,
+            detail=self._local_detail,
+            trust=self._local_trust.level.value,
+            cleared=sorted(self._local_trust.cleared),
+            catalog_selection=self._local_selection,
+        )
+
+    def routing(self) -> RoutingView:
+        """The saved preference, the local engine and whether an API target is usable (§9)."""
+        with self._guard:
+            return RoutingView(
+                settings=self._routing.model_copy(),
+                local=self._local_view(),
+                api_ready=self.agent.selected("main") is not None,
+                migration_required=self._migration_required,
+                legacy_policy_version=self._legacy_policy_version,
+            )
+
+    def set_routing(self, change: RoutingUpdate) -> RoutingView:
+        """Save the owner's preference, the deadline bound and the shadow switch (§9)."""
+        with self._guard, self._update_lock:
+            saved = self._routing.model_dump(mode="json")
+            update = change.model_dump(exclude={"shadow"}, exclude_none=True)
+            if change.shadow is not None:
+                shadow = dict(saved["shadow"])
+                shadow.update(change.shadow.model_dump(exclude_none=True))
+                update["shadow"] = shadow
+            # Saving under this build is exactly what resolves an older config (A09): the dial
+            # the owner sees is written in today's semantics, and the feature stays as they left it.
+            next_settings = RoutingSettings.model_validate(
+                {**saved, **update, "policy_version": POLICY_VERSION}
+            )
+            if next_settings != self._routing:
+                self._persist(self._config, self._dispatch, routing=next_settings)
+            self._routing = next_settings
+            self._migration_required = False
+            self._legacy_policy_version = None
+            return RoutingView(
+                settings=self._routing.model_copy(),
+                local=self._local_view(),
+                api_ready=self.agent.selected("main") is not None,
+            )
+
+    def attach_local(self, change: LocalAttach) -> RoutingView:
+        """Bind the one local engine, and optionally switch routing on, in one atomic save (§8.1).
+
+        The binding is validated before anything is written: a non-loopback endpoint, a missing
+        model or an unknown mode is refused, so the saved file never names a half-set engine.
+        """
+        binding = _new_local_binding(change.mode, change.base_url, change.model, change.provider)
+        with self._guard, self._update_lock:
+            settings = self._routing
+            if change.enable:
+                settings = RoutingSettings.model_validate(
+                    {
+                        **settings.model_dump(mode="json"),
+                        "enabled": True,
+                        "policy_version": POLICY_VERSION,
+                    }
+                )
+            self._persist(
+                self._config,
+                self._dispatch,
+                routing=settings,
+                local=_local_payload(change.mode, binding, self._local_trust, None),
+            )
+            self._local_mode, self._local_binding = change.mode, binding
+            self._local_selection = None
+            self._routing = settings
+            if change.enable:
+                self._migration_required = False
+                self._legacy_policy_version = None
+            self._bind_local()
+            return RoutingView(
+                settings=self._routing.model_copy(),
+                local=self._local_view(),
+                api_ready=self.agent.selected("main") is not None,
+            )
+
+    def detach_local(self) -> RoutingView:
+        """Forget the local engine and switch routing off; a managed model's files stay (§8.1)."""
+        with self._guard, self._update_lock:
+            settings = RoutingSettings.model_validate(
+                {
+                    **self._routing.model_dump(mode="json"),
+                    "enabled": False,
+                    "policy_version": POLICY_VERSION,
+                }
+            )
+            self._persist(
+                self._config,
+                self._dispatch,
+                routing=settings,
+                local=_local_payload("none", None, self._local_trust, None),
+            )
+            self._local_mode, self._local_binding, self._local_selection = "none", None, None
+            self._routing = settings
+            self._migration_required = False
+            self._legacy_policy_version = None
+            self._bind_local()
+            return RoutingView(
+                settings=self._routing.model_copy(),
+                local=self._local_view(),
+                api_ready=self.agent.selected("main") is not None,
+            )
+
+    async def probe_local(self) -> LocalEngineView:
+        """A non-generating health check of the bound local engine (§8.4).
+
+        It lists the endpoint's models over a proxy-free transport, so it proves reachability and
+        the configured model's presence without a prompt: a probe never spends tokens and leaves
+        nothing in the model's log to mistake for the owner's work.
+        """
+        with self._guard:
+            binding = self._local_binding
+            if binding is None or self._local_agent is None:
+                return self._local_view()
+        ready, detail = await asyncio.to_thread(_local_probe, binding["base_url"], binding["model"])
+        with self._guard:
+            if self._local_binding is not binding:
+                # The binding changed while the socket was open: this answer is about another
+                # engine, so it says nothing about the current one.
+                return self._local_view()
+            self._local_status = "works" if ready else "failing"
+            self._local_detail = detail
+            return self._local_view()
 
     def _dispatch_base(self) -> list[Candidate]:
         """The roster under the guard: CLIs detected by their executable, plus every slot
