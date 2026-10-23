@@ -227,6 +227,22 @@ the card shows no line at all instead of a row of zeroes it cannot vouch for. A 
 does not recognize is named rather than hidden. The line never says which reply, what was asked or
 what was answered, because the counters carry none of that.
 
+**An install is a record with a strict walk, not a request.** `runtime/local_install.py` keeps
+the persisted job: `preparing_runtime → downloading → verifying → starting → benchmarking →
+ready_unprofiled`, one step at a time, with `paused`, `cancelled` and `failed` branching off. A
+step may not be skipped because each phase is a claim about work already done — "verifying" says
+the bytes are on disk, "ready_unprofiled" says the service answered a synthetic request, and "100%
+downloaded" is not that claim (§8.4). One job at a time, one idempotency key per job: a second
+click answers the existing job instead of starting a second download. A record found mid-walk when
+PPMA starts comes back `paused` with `interrupted` — the old phase is a memory of where the work
+stopped, never evidence that it is still running, so the next step re-checks the disk and the
+process instead of trusting a flag. Bytes follow the disk, not the record: a resume may report
+fewer bytes than were recorded, and an unknown total stays `None` so the GUI shows indeterminate
+progress rather than 0%. **Nothing starts a job yet**: the downloader, the runtime launcher and the
+benchmark are injected implementations that do not exist in this build, so the record is written
+and tested but no endpoint opens one — shipping a control whose effect does not exist would be
+worse than shipping none.
+
 **The settings page carries the dial.** *Configure your model* shows one «Model preference» card
 under the Main agent: a single thumb with «Local first» at 0 and «API first» at 100, the fixed
 sentence *if one engine fails or its answer isn't good enough, PPMA may switch to the other one;

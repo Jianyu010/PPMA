@@ -15,6 +15,8 @@ a quality claim (§8.2, §13).
 
 from __future__ import annotations
 
+from datetime import datetime
+from enum import StrEnum
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -89,3 +91,95 @@ class CandidateList(BaseModel):
     api_only: bool = True
     note: str | None = None
     """One bounded sentence when nothing is offered, naming the reason without a stack trace."""
+
+
+class InstallPhase(StrEnum):
+    """Where a managed install is, from the choice to a technically working service (§8.4).
+
+    ``inspecting`` and ``awaiting_selection`` belong to the read-only candidate flow that already
+    answers ``GET /_local/routing/local/candidates``: by the time a job exists the owner has chosen,
+    so a job walks ``preparing_runtime`` onward. ``paused``, ``cancelled`` and ``failed`` are
+    branches off that walk; only ``ready_unprofiled``, ``cancelled`` and ``failed`` are terminal.
+    """
+
+    NOT_INSTALLED = "not_installed"
+    INSPECTING = "inspecting"
+    AWAITING_SELECTION = "awaiting_selection"
+    PREPARING_RUNTIME = "preparing_runtime"
+    DOWNLOADING = "downloading"
+    VERIFYING = "verifying"
+    STARTING = "starting"
+    BENCHMARKING = "benchmarking"
+    READY_UNPROFILED = "ready_unprofiled"
+    PAUSED = "paused"
+    CANCELLED = "cancelled"
+    FAILED = "failed"
+
+
+class InstallError(StrEnum):
+    """A bounded reason an install stopped, so a failure is one code rather than a stack trace.
+
+    ``interrupted`` is what a job becomes when PPMA stopped while it was running: the record says
+    what is known (nothing is running now) and never claims the old step is still alive.
+    """
+
+    DIGEST_UNRESOLVED = "digest-unresolved"
+    SNAPSHOT_STALE = "snapshot-stale"
+    DISK_SPACE = "disk-space"
+    DOWNLOAD_FAILED = "download-failed"
+    VERIFY_FAILED = "verify-failed"
+    RUNTIME_MISSING = "runtime-missing"
+    START_FAILED = "start-failed"
+    BENCHMARK_FAILED = "benchmark-failed"
+    UNSUPPORTED_PLATFORM = "unsupported-platform"
+    CANCELLED = "cancelled"
+    INTERRUPTED = "interrupted"
+
+
+class InstallRequest(BaseModel):
+    """What the owner's confirmation asks for: one reviewed candidate, pinned, on one volume.
+
+    ``digest`` is required and never resolved here: an install refuses a candidate without a pinned
+    manifest rather than pulling a tag that can be re-pointed (§8.4). ``idempotency_key`` comes from
+    the caller, so a double click with the same key cannot start a second download.
+    """
+
+    catalog_id: str = Field(min_length=1)
+    model: str = Field(min_length=1)
+    digest: str = Field(min_length=1)
+    snapshot_id: str = Field(min_length=1)
+    catalog_revision: str = Field(min_length=1)
+    install_volume: str = Field(min_length=1)
+    idempotency_key: str = Field(min_length=1)
+    total_bytes: int | None = Field(default=None, ge=0)
+    """What the publisher's manifest says the download is; ``None`` when it is unknown, which the
+    GUI must show as indeterminate progress rather than as 0%."""
+
+
+class InstallJob(BaseModel):
+    """One managed install's persisted record (§8.5): enough to resume it or explain it.
+
+    Bytes are what was actually written, so "100% downloaded" is never the same claim as "ready":
+    ``ready_unprofiled`` is only reached after verification, a start and a technical benchmark. A
+    job is control-plane state and is never written into business memory.
+    """
+
+    schema_version: int = 1
+    job_id: str = Field(min_length=1)
+    idempotency_key: str = Field(min_length=1)
+    catalog_id: str = Field(min_length=1)
+    model: str = Field(min_length=1)
+    digest: str = Field(min_length=1)
+    snapshot_id: str = Field(min_length=1)
+    catalog_revision: str = Field(min_length=1)
+    install_volume: str = Field(min_length=1)
+    phase: InstallPhase
+    resume_phase: InstallPhase | None = None
+    """Where a paused job goes back to; ``None`` unless ``phase`` is ``paused``."""
+    completed_bytes: int = Field(default=0, ge=0)
+    total_bytes: int | None = Field(default=None, ge=0)
+    error: InstallError | None = None
+    error_detail: str | None = None
+    """One bounded sentence for the owner; never a stack trace and never a prompt or an answer."""
+    created_at: datetime
+    updated_at: datetime
