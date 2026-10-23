@@ -1415,6 +1415,27 @@ def test_a_job_that_has_not_finished_cannot_be_attached(
         _wait(client, job["job_id"])
 
 
+def test_the_same_service_spelled_the_other_way_is_not_a_second_one(
+    install_client: tuple[TestClient, _FakeRuntime],
+) -> None:
+    """The daemon root and its ``/v1`` mount are one service, so the flow attaches, not refuses.
+
+    The owner may have attached the endpoint as ``…/v1`` — the default this build offers — while
+    the install flow records the daemon's own root. Comparing the two spellings as text would tell
+    them a second service was attached and send them to disconnect the engine they were keeping.
+    """
+    client, runtime = install_client
+    attached = client.put("/_local/routing/local", json=_attach(base_url=LOCAL_URL).model_dump())
+    assert attached.status_code == 200
+    job = _ready(client)
+    response = client.post(f"/_local/routing/local/install/{job['job_id']}/attach")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["local"]["base_url"] == runtime.base_url
+    assert body["local"]["model"] == "qwen3:8b"
+    assert body["settings"]["enabled"] is True
+
+
 def test_a_finished_install_whose_model_was_removed_does_not_attach(
     install_client: tuple[TestClient, _FakeRuntime],
 ) -> None:

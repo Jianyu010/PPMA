@@ -12,6 +12,8 @@
   model list` — an occupied port, D11), something answered with no model list, or the model is
   absent. Walked on a throwaway server against the real daemon: a bare-root attach, the check
   reporting `works`, then one routed turn answered by the local model with
-  `first_local 1, answered_local 1, switched 0`. Eight new tests (twelve cases) serve the four
-  states and both spellings from a loopback stand-in, and assert the routed client is built on the
-  same address the probe asks.
+  `first_local 1, answered_local 1, switched 0`. The same rule settles the attach guard: it now
+  compares the two endpoints where the client speaks, so attaching the daemon root after the owner
+  connected its `/v1` mount is one service being kept, not a second one to disconnect. Eight new
+  tests (twelve cases) serve the four states and both spellings from a loopback stand-in, and
+  assert the routed client is built on the same address the probe asks.

@@ -1618,7 +1618,10 @@ class EngineManager:
         with self._guard:
             current = dict(self._local_binding or {})
         attached_url = str(current.get("base_url") or "")
-        if attached_url and attached_url.rstrip("/") != runtime_url.rstrip("/"):
+        # Compared where the client speaks, not where the owner typed: the daemon root and its
+        # ``/v1`` mount are one service, and refusing "already attached at …" because the two
+        # spellings differ would send the owner to disconnect the engine they were keeping (§8.4).
+        if attached_url and _local_client_url(attached_url) != _local_client_url(runtime_url):
             raise ValueError(
                 f"a local service is already attached at {attached_url}; disconnect it first"
             )
