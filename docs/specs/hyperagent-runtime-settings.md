@@ -223,6 +223,15 @@ and a slot remembers it across switching backends, #904). In `same` mode a Core 
   `<max>` is the model's `max_context_window` in Codex's own `models_cache.json` (872k for
   `gpt-6-luna`; no model named means `config.toml`'s). If a resumed turn's input still shrinks,
   codex compacted it anyway: the session retires and the ask is answered again in a fresh one.
+- **splits a prompt too long for one turn.** Codex refuses a turn over 1,048,576 characters
+  (`input_too_large`), and a full-surface decide prompt can be longer (#1261). A fresh session's
+  prompt over that is sent as several turns of at most 1,000,000 characters, cut at line ends;
+  every part but the last asks for a bare `OK`, and the last carries the question. A resumed
+  turn that would itself be over the limit starts a fresh, split session instead. Outside a
+  session (`fresh` mode, attachments, history) an over-limit prompt fails before any run with a
+  `BudgetExhaustedError` that names the limit: the request's fault, never an engine outage.
+  Live: a 1.26M-character prompt went as 2 parts and was answered; the next ask resumed with
+  386,816 of 387,140 tokens cached.
 - **charges each ask its own turn.** Codex reports a resumed session's usage as running totals
   since it started; the session subtracts what earlier turns reported.
 - **deletes the session's rollout file** (`$CODEX_HOME/sessions/…/rollout-…-<id>.jsonl`) when the
