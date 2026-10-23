@@ -172,6 +172,25 @@ def pull_titles(commits: list[dict[str, Any]]) -> list[tuple[int, str]]:
     return sorted(found.items())
 
 
+def first_parent_count(commits: list[dict[str, Any]], head: str) -> int:
+    """The merges into ``main`` among ``commits`` (``git rev-list --first-parent --count``),
+    walking first parents from ``head``: the build rule's ``N`` (#1337). A copy of
+    ``ppma.common.version.first_parent_count``, since the release job fetches only these
+    scripts; ``tests/ci/test_ci_release.py`` holds the two to one answer."""
+    first: dict[str, str | None] = {}
+    for commit in commits:
+        parent = ((commit.get("parents") or [{}])[0]).get("sha")
+        first[str(commit.get("sha"))] = str(parent) if parent else None
+    count, at = 0, head
+    while count < len(first) and at in first:
+        count += 1
+        parent = first[at]
+        if parent is None:
+            break
+        at = parent
+    return count
+
+
 def build_range(
     newest: tuple[int, int, int] | None,
     count: int,
@@ -451,7 +470,7 @@ def prepare(rel: Release, today: date, *, force: bool, dry_run: bool, upgrade: U
     version = next_version(list(tags), project_version(pyproject))
     nightlies = nightlies_in(tags, newest, {str(c.get("sha")) for c in commits} | {found.sha})
     tagged = bool(nightlies_in(tags, newest, {found.sha}))
-    builds = build_range(newest, len(commits), nightlies, tagged=tagged)
+    builds = build_range(newest, first_parent_count(commits, found.sha), nightlies, tagged=tagged)
     body = section_body(pull_titles(commits), first=newest is None, builds=builds)
     files = {
         "pyproject.toml": set_version(pyproject, version),
