@@ -44,6 +44,13 @@ from ppma_contracts.envelope import Message
         "_",
         "__",
         "''",
+        # #1305 review F5: more filler after a "no"
+        "no record needed",
+        "Nothing changed",
+        "No change",
+        "None of the above",
+        "No pending items",
+        "No issues found",
     ],
 )
 def test_a_nothing_names_no_presupposition(text: str) -> None:

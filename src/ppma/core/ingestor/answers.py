@@ -19,10 +19,12 @@ _LEADS = ("there is ", "there are ", "there was ", "there were ", "there s ", "i
 """Words a "no" may come after: "There's nothing unplaced", "I found nothing"."""
 _FILLER = frozenset(
     {
-        "a", "all", "any", "applicable", "applies", "apply", "are", "at", "be", "detected",
-        "found", "here", "identified", "is", "item", "items", "missing", "needed", "new", "noted",
-        "observed", "of", "presupposition", "presuppositions", "present", "relevant", "report",
-        "s", "seen", "so", "that", "to", "unplaced", "was", "were", "yet",
+        "a", "above", "all", "any", "applicable", "applies", "apply", "are", "at", "be", "change",
+        "changed", "changes", "detected", "found", "here", "identified", "is", "issue", "issues",
+        "item", "items", "missing", "needed", "new", "noted", "observed", "of", "pending",
+        "presupposition", "presuppositions", "present", "problem", "problems", "record",
+        "recorded", "records", "relevant", "report", "required", "s", "seen", "so", "that",
+        "the", "to", "unplaced", "was", "were", "yet",
     }
 )  # fmt: skip
 """Words that, after a "no", still say nothing: "None detected", "nothing was found"."""
