@@ -735,6 +735,12 @@ def _controls(
             request_revision=task.task_revision,
             current_epoch=task.owner_epoch,
             target_epoch=task.owner_epoch,
+            # The control names the pair this same commit binds, so its own record fences the
+            # execution it starts: egress can refuse a resume whose pair the task no longer runs,
+            # and a result about that attempt is answered by a control that did target it (§13.2).
+            dispatch_id=dispatch_id,
+            attempt_id=attempt_id,
+            target_attempts=(attempt_id,),
             commit_ref=f"{TRIGGER}:{task.task_id}",
             state=ControlState.COMMITTED,
             created_at=now,

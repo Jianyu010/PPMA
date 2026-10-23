@@ -25,7 +25,7 @@ compares revisions or sequences lexically.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol
@@ -116,6 +116,29 @@ def _targets(control: MissionControl) -> frozenset[str]:
     """
     shallower = {control.attempt_id} if control.attempt_id is not None else set()
     return frozenset(shallower | set(control.target_attempts))
+
+
+_ENDED_EXECUTIONS: frozenset[ExecutionCondition] = frozenset(
+    {ExecutionCondition.STOPPED, ExecutionCondition.FAILED}
+)
+"""Execution conditions an attempt does not come back from; a later status may only restate one."""
+
+
+def _stops_what_the_task_runs(
+    task: MissionTask, answered: Mapping[str, ControlResultValue]
+) -> bool:
+    """Whether a confirmed stop covers the execution the task is bound to now.
+
+    A result can end an attempt the task has since replaced: a pause confirmed late, or a stop
+    reported after a resume bound a new pair. Applying that step to the task would rewrite the
+    lifecycle of work that is still running — ``stop_confirmed`` on a running task is an
+    *unexpected* death, so a late confirmation would fail a task that has just been resumed. The
+    task only moves when the stop is about what it runs now, or when it is bound to nothing yet
+    (§13.2).
+    """
+    if task.binding is None:
+        return True
+    return answered.get(task.binding.attempt_id) is ControlResultValue.STOPPED
 
 
 def _unique(ids: Sequence[str]) -> bool:
@@ -454,6 +477,16 @@ class MissionMessages:
                 f"status sequence {payload.status_sequence} is below the recorded "
                 f"{attempt.status_sequence}",
             )
+        if attempt.condition in _ENDED_EXECUTIONS and payload.status not in _ENDED_EXECUTIONS:
+            # An attempt that stopped or failed does not come back: a status that arrives later
+            # is about a process that is already gone. Applying it would move the attempt back to
+            # ``running`` and, because a paused task's resume is held until its bound attempt is
+            # known to be over, silently block that resume forever (§13.2 L02).
+            return _refused(
+                message,
+                MissionErrorCode.STALE_ATTEMPT,
+                f"attempt {attempt.attempt_id} already ended {attempt.condition.value}",
+            )
         now = self._clock()
         records: list[MissionRecord] = [
             attempt.model_copy(
@@ -613,10 +646,7 @@ class MissionMessages:
             # A stop only belongs to the task's own execution when it covers what the task is
             # bound to: a result that ends an older attempt leaves whatever the binding runs now
             # untouched, and the task then revokes around an execution whose end is unproven.
-            bound = task.binding.attempt_id if task.binding is not None else None
-            proven = confirmed and (
-                bound is None or answered.get(bound) is ControlResultValue.STOPPED
-            )
+            proven = _stops_what_the_task_runs(task, answered)
             step = lifecycle.next_step(
                 task.lifecycle,
                 ExecutionCondition.STOPPED if proven else task.execution,
@@ -635,7 +665,11 @@ class MissionMessages:
             if step.lifecycle is TaskLifecycle.REVOKED:
                 releases = await self._held_locks(space, task)
                 records.extend(await self._retired_routes(space, task, now=now, cause="revoked"))
-        elif control.operation is ControlOperation.PAUSE and confirmed:
+        elif (
+            control.operation is ControlOperation.PAUSE
+            and confirmed
+            and _stops_what_the_task_runs(task, answered)
+        ):
             # A verified stop answers the pause (§13.2). ``pausing`` only ever becomes ``paused``
             # here, and ``paused`` is the one lifecycle a resume may start again from (§13.1), so
             # without this step a pause would be a dead end the task never leaves.
@@ -659,10 +693,19 @@ class MissionMessages:
         """The task record a lifecycle step produces, or ``None`` when it moved nothing."""
         if not step.changed:
             return None
+        execution = task.execution if step.execution is None else step.execution
+        binding = task.binding
+        if binding is not None and execution is not task.execution:
+            # The binding mirrors the attempt the task runs now, so a step that settles the
+            # execution settles the binding with it: leaving ``binding.status`` reading ``running``
+            # on a paused task would have recovery treat a stopped execution as possibly live
+            # (§13.1, §17).
+            binding = binding.model_copy(update={"status": execution})
         return task.model_copy(
             update={
                 "lifecycle": step.lifecycle,
-                "execution": task.execution if step.execution is None else step.execution,
+                "execution": execution,
+                "binding": binding,
                 "updated_at": now,
             }
         )

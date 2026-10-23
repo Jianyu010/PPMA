@@ -467,6 +467,37 @@ async def test_c06_a_recovery_start_is_a_deliverable_task_control() -> None:
     assert intent.body_hash == body_digest(message)
 
 
+@pytest.mark.anyio
+async def test_c07_a_recovery_control_fences_the_pair_its_own_intent_names() -> None:
+    """The committed control carries the pair and the targets the start commits (F16).
+
+    A control whose pair is empty cannot be checked at egress: the recheck asks whether the task
+    still runs the execution the control names, and an unnamed one always answers yes. The record
+    and the intent it produces are one decision, so the control must name them too (§13.2).
+    """
+    task_id = _uid("task-fenced")
+    recovery, state, seam = await _harness(_task(task_id, checkpoint_ref="cp-fenced"))
+    await recovery.resume(SPACE)
+
+    plan = seam.plans[0]
+    intent = next(record for record in plan.intents if record.kind is OutboxKind.CONTROL)
+    control_id = intent.control_id
+    assert control_id is not None, "a control intent names the control it ships"
+    body = await _stored(state, keys.control_key(control_id))
+    assert body is not None
+    control = MissionControl.model_validate(body)
+    assert control.operation is ControlOperation.START
+    assert (control.dispatch_id, control.attempt_id) == (intent.dispatch_id, intent.attempt_id)
+    assert control.target_attempts == (intent.attempt_id,)
+    # A result about that attempt is answered by a control that did target it, and no other.
+    message = parse_mission_message(dict(intent.body))
+    assert isinstance(message, CoreToMission)
+    assert (message.dispatch_id, message.attempt_id) == (
+        control.dispatch_id,
+        control.attempt_id,
+    )
+
+
 # ------------------------------------------------------------------ L: restart survey
 
 

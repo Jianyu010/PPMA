@@ -61,6 +61,7 @@ from ppma.core.triggers import MissionMessageTrigger
 from ppma.storage.adapters.memory import in_memory_storage
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid
+from tests.mission_contract import fixtures
 
 AT = datetime(2026, 10, 22, 12, 0, 0, tzinfo=UTC)
 SPACE = "me"
@@ -391,6 +392,42 @@ def test_a_status_out_of_order_is_refused_rather_than_applied_backwards() -> Non
         assert recorded["error"]["code"] == "stale_attempt"
         attempt = await harness.stored(keys.attempt_key(ATTEMPT_ID))
         assert attempt["status_sequence"] == 5
+
+    _run(scenario())
+
+
+def test_a_late_status_cannot_reopen_an_attempt_that_stopped() -> None:
+    """An attempt that stopped does not come back; a later status may only restate it (F18).
+
+    The reopen was not cosmetic: a paused task's resume waits until its bound attempt is known to
+    be over, so a stale ``running`` status silently blocked the resume forever (§13.2 L02).
+    """
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(
+            await harness.task(),
+            await harness.attempt(
+                condition=ExecutionCondition.STOPPED, status_sequence=2, stop_confirmed_at=AT
+            ),
+        )
+        message = _message(_status(3))
+        await harness.handle(message)
+
+        recorded = await harness.stored(keys.receipt_key(sender_key(TASK_ID), message.message_id))
+        assert recorded is not None, "every status is answered, even the one that is refused"
+
+        error = recorded["error"]
+        assert error is not None, "a reopening status is refused, not accepted"
+        assert error["code"] == "stale_attempt"
+        attempt = await harness.stored(keys.attempt_key(ATTEMPT_ID))
+        assert attempt["condition"] == ExecutionCondition.STOPPED.value
+        assert attempt["status_sequence"] == 2, "the refused status moved nothing"
+
+        restated = _message(_status(4, status=ExecutionCondition.STOPPED))
+        await harness.handle(restated)
+        again = await harness.stored(keys.attempt_key(ATTEMPT_ID))
+        assert again["status_sequence"] == 4, "restating the same end is still evidence"
 
     _run(scenario())
 
@@ -941,6 +978,85 @@ def test_an_applied_pause_result_leaves_the_task_pausing() -> None:
         assert task["lifecycle"] == TaskLifecycle.PAUSING.value
         assert task["execution"] == ExecutionCondition.RUNNING.value
         assert not await harness.absent(keys.lock_key("thesis"))
+
+    _run(scenario())
+
+
+def test_a_late_pause_confirmation_does_not_fail_a_resumed_task() -> None:
+    """A stop about the attempt a resume replaced is evidence, never a step (F14).
+
+    The pause's own result can arrive after the task resumed: ``stop_confirmed`` on a running task
+    is an *unexpected* death, so applying it blindly would fail a task that is doing new work. The
+    stop still lands on the attempt it names, and the control is still answered.
+    """
+    harness = Harness()
+
+    async def scenario() -> None:
+        second_dispatch, second_attempt = new_ulid(), new_ulid()
+        await harness.seed(
+            await harness.task(
+                binding=fixtures.binding(dispatch_id=second_dispatch, attempt_id=second_attempt),
+            ),
+            await harness.attempt(condition=ExecutionCondition.STOPPED, stop_confirmed_at=AT),
+            await harness.attempt(attempt_id=second_attempt, dispatch_id=second_dispatch),
+            _control(
+                operation=ControlOperation.PAUSE,
+                attempt_id=ATTEMPT_ID,
+                target_attempts=(ATTEMPT_ID,),
+            ),
+        )
+        message = _message(
+            ControlResultPayload(
+                control_message_id=CONTROL_MESSAGE_ID,
+                result=ControlResultValue.STOPPED,
+                attempts=(_disposition(ATTEMPT_ID),),
+            )
+        )
+        await harness.handle(message)
+
+        task = await harness.stored(keys.task_key(TASK_ID))
+        assert task["lifecycle"] == TaskLifecycle.RUNNING.value, "the resumed work keeps running"
+        assert task["execution"] == ExecutionCondition.RUNNING.value
+        assert task["binding"]["attempt_id"] == second_attempt
+        control = await harness.stored(keys.control_key(CONTROL_ID))
+        assert control["state"] == ControlState.STOPPED.value, "the control is still answered"
+        old = await harness.stored(keys.attempt_key(ATTEMPT_ID))
+        assert old["condition"] == ExecutionCondition.STOPPED.value
+
+    _run(scenario())
+
+
+def test_a_confirmed_stop_settles_the_tasks_own_binding() -> None:
+    """The binding mirrors the attempt the task runs, so a settled execution settles it (F17).
+
+    Leaving ``binding.status`` reading ``running`` on a paused task made recovery treat a stopped
+    execution as possibly live, which is exactly what ``paused`` is supposed to rule out (§17).
+    """
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(
+            await harness.task(
+                lifecycle=TaskLifecycle.PAUSING,
+                binding=fixtures.binding(dispatch_id=DISPATCH_ID, attempt_id=ATTEMPT_ID),
+            ),
+            await harness.attempt(),
+            _control(operation=ControlOperation.PAUSE),
+            _lock(TASK_ID),
+        )
+        message = _message(
+            ControlResultPayload(
+                control_message_id=CONTROL_MESSAGE_ID,
+                result=ControlResultValue.STOPPED,
+                attempts=(_disposition(ATTEMPT_ID),),
+            )
+        )
+        await harness.handle(message)
+
+        task = await harness.stored(keys.task_key(TASK_ID))
+        assert task["lifecycle"] == TaskLifecycle.PAUSED.value
+        assert task["execution"] == ExecutionCondition.STOPPED.value
+        assert task["binding"]["status"] == ExecutionCondition.STOPPED.value
 
     _run(scenario())
 
