@@ -60,6 +60,7 @@ from ppma.core.mission_control.models import (
     MissionScan,
     MissionTask,
     OutboxKind,
+    OutboxState,
     parse_mission_record,
 )
 from ppma.core.mission_control.plan import MissionCommit
@@ -933,6 +934,100 @@ def test_a_widened_send_carries_a_body_that_names_the_widened_routes() -> None:
         )
         assert after.message_id == before.message_id, "widening never re-keys the deliverable"
         assert delivered.payload.event_id == event.id
+
+    _run(scenario())
+
+
+def test_a_send_that_already_left_is_never_re_rendered_under_the_same_id() -> None:
+    """``sent_at`` means the Mission may hold that id, so those bytes are fixed for good.
+
+    Every path that hands the message over stamps it — a receipt, a receipt refusal, and an inbox
+    call that did not settle — so a row carrying ``sent_at`` names content a receiver may have
+    already deduped on. Re-rendering it for a route that matched later would make one id mean two
+    messages, and the wider provenance would live only in a record no Mission ever read (§12.1).
+    What still widens is the input: Core's own record of who authorized the event.
+    """
+    harness = Harness()
+
+    async def scenario() -> None:
+        event = _event()
+        await harness.append(event)
+        await harness.seed(_task(), _attempt(), _route())
+        await harness.register()
+        (before,) = await harness.outbox()
+
+        # The row a failed inbox call leaves behind: still PENDING and due later, already tried,
+        # and marked as possibly seen by the peer.
+        await harness.seed(before.model_copy(update={"attempts": 1, "sent_at": AT}))
+
+        await harness.seed(_route(route_id=OTHER_ROUTE_ID))
+        result = await harness.register()
+
+        (after,) = await harness.outbox()
+        assert after.message_id == before.message_id
+        assert after.body == before.body, "never rewrite bytes a Mission may already hold"
+        assert after.body_hash == before.body_hash
+        assert after.route_id == ROUTE_ID, "nor the id egress would check"
+        assert after.required_refs == (keys.route_key(ROUTE_ID),)
+        assert after.sent_at == AT
+        assert after.state is OutboxState.PENDING, "it is still owed, on its own schedule"
+        assert result.deliveries == (), "a send that already left is not new work to queue"
+
+        (item,) = await harness.inputs()
+        assert item.route_refs == tuple(sorted({ROUTE_ID, OTHER_ROUTE_ID})), (
+            "the input still records every route that authorized the event"
+        )
+
+    _run(scenario())
+
+
+def test_a_send_blocked_before_it_ever_left_is_revived_by_a_route_that_covers_the_event() -> None:
+    """A BLOCKED row with no ``sent_at`` was refused by its authorization, not by the Mission.
+
+    Egress refuses a send whose route was retired or expired, and that verdict is terminal for the
+    row: it stays BLOCKED although nothing was ever sent and the Mission said nothing. A route
+    installed later still authorizes that same committed event, so leaving the row parked would
+    lose input the Core has a live subscription for (§6.3, §10.1). Once anything HAS left, the
+    bytes are fixed and the row stays blocked instead.
+    """
+    harness = Harness()
+
+    async def scenario() -> None:
+        event = _event()
+        await harness.append(event)
+        await harness.seed(_task(), _attempt(), _route())
+        await harness.register()
+        (before,) = await harness.outbox()
+
+        # Exactly what a terminal egress refusal commits once ROUTE_ID was retired: one attempt
+        # counted, a cause, and no ``sent_at`` because the message never left the house.
+        await harness.seed(
+            before.model_copy(
+                update={
+                    "state": OutboxState.BLOCKED,
+                    "attempts": 1,
+                    "blocked_cause": f"route {ROUTE_ID} is retired",
+                }
+            )
+        )
+
+        await harness.seed(_route(route_id=OTHER_ROUTE_ID))
+        result = await harness.register()
+
+        (after,) = await harness.outbox()
+        assert after.state is OutboxState.PENDING, "a live route makes the send deliverable again"
+        assert after.blocked_cause is None
+        assert after.next_due_at == AT, "revived work is due now, not on the old schedule"
+        assert after.attempts == 1, "the ladder is not reset: the send was already tried once"
+        assert after.sent_at is None
+        assert after.route_id is None, "two routes back this input, so no single id is honest"
+        assert after.required_refs == (keys.route_key(ROUTE_ID), keys.route_key(OTHER_ROUTE_ID))
+        delivered = parse_mission_message(after.body)
+        assert isinstance(delivered.payload, EventInputPayload)
+        assert [ref.route_id for ref in delivered.payload.routes] == sorted(
+            (ROUTE_ID, OTHER_ROUTE_ID)
+        )
+        assert result.deliveries == (after.message_id,), "the revived row is work for the sender"
 
     _run(scenario())
 

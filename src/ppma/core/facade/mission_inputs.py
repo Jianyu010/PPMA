@@ -129,6 +129,19 @@ class _PendingSends:
     ``MissionInput``'s own record key). Two tasks whose routes match one event therefore have two
     pending rows with the same ``input_key``, and a lookup that ignored the task could rewrite the
     wrong task's send.
+
+    Only a send that has not left yet is indexed. ``sent_at`` is stamped by the sender at the one
+    moment a message can have reached the inbox — a receipt, a receipt refusal and a failed
+    transport call all set it — so a row carrying it names bytes a Mission may already have seen.
+    Re-rendering those bytes under the same ``message_id`` would make one id mean two different
+    messages, and a receiver that dedupes on the id keeps the first one anyway (§12.1). Such a row
+    is left exactly as it was sent; only the input's own record learns the new route.
+
+    ``BLOCKED`` rows are indexed too when they never left: a send refused at egress (its route was
+    withdrawn or expired) was blocked by the *authorization*, not by anything the Mission said, so
+    a later route covering the same event revives it instead of leaving an input nobody will ever
+    deliver (§6.3). A row that left and was then blocked is not revivable this way — the bytes are
+    fixed — and stays blocked.
     """
 
     def __init__(self, state: StateReader, space: str) -> None:
@@ -137,7 +150,7 @@ class _PendingSends:
         self._by_key: dict[tuple[str, str], MissionOutbox] | None = None
 
     async def find(self, task_id: str, input_key: str) -> MissionOutbox | None:
-        """The pending send for one task's input, or ``None`` when there is nothing to widen."""
+        """The send for one task's input that may still be rewritten, or ``None``."""
         if self._by_key is None:
             self._by_key = {}
             for stored in await self._state.list(self._space, prefix=keys.OUTBOX_PREFIX):
@@ -147,12 +160,13 @@ class _PendingSends:
                     continue
                 if (
                     isinstance(record, MissionOutbox)
-                    and record.state is OutboxState.PENDING
+                    and record.state in (OutboxState.PENDING, OutboxState.BLOCKED)
+                    and record.sent_at is None
                     and record.kind is OutboxKind.EVENT_INPUT
                     and record.input_key is not None
                 ):
                     # The first one wins: one task registers one input per event and kind, so a
-                    # second pending row for the same pair could only be a leftover.
+                    # second live row for the same pair could only be a leftover.
                     self._by_key.setdefault((record.task_id, record.input_key), record)
         return self._by_key.get((task_id, input_key))
 
@@ -598,7 +612,7 @@ class MissionInputRegistration:
         sends: _PendingSends,
         now: datetime,
     ) -> tuple[MissionInput | None, MissionOutbox | None]:
-        """The held input — and its pending send — rewritten to name a route that matched later.
+        """The held input — and its send while it has not left — rewritten for a later route.
 
         A route installed after an input was registered still authorizes that input: the same
         committed event matches it now. Recording that only in the scan would leave the input's
@@ -610,6 +624,12 @@ class MissionInputRegistration:
         The body is re-rendered, not just the row: the Host delivers the body, and a Mission reads
         the authorizing routes out of it, so leaving it naming only the routes that matched first
         would deliver a message that contradicts its own row.
+
+        Two things are deliberately not rewritten. A send that already left (``sent_at`` set) keeps
+        its bytes: the id may have been seen, so re-rendering it would change what one id means,
+        and the input's wider record is the honest place to say who else authorized it (§12.1). A
+        send that was blocked at egress never left, so it is revived rather than left behind — the
+        refusal was about the authorization, and the matched route is a fresh one (§6.3).
 
         One input and one send stay one input and one send: nothing is written when every matched
         route is already recorded, which is what makes a repeated pass a no-op.
@@ -623,12 +643,18 @@ class MissionInputRegistration:
         if send is None:
             return widened, None
         required = tuple(sorted({*send.required_refs, *(keys.route_key(one) for one in added)}))
+        revived: dict[str, Any] = (
+            {"state": OutboxState.PENDING, "blocked_cause": None, "next_due_at": now}
+            if send.state is OutboxState.BLOCKED
+            else {}
+        )
         rewidened = send.model_copy(
             update={
                 # The one id a send may carry is honest only while exactly one route backs it.
                 "route_id": send.route_id if len(route_refs) == 1 else None,
                 "required_refs": required,
                 "updated_at": now,
+                **revived,
                 **_rewidened_body(send, match.routes),
             }
         )
