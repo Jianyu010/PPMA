@@ -47,3 +47,6 @@ def test_a_run_that_reviews_nothing_keeps_its_own_group() -> None:
     group = _concurrency_group(_source("opencode-review.yml"))
     assert "format('skip-{0}', github.run_id)" in group
     assert "github.event.pull_request.base.ref != 'main'" in group
+    # Every skip in the job's `if`: a draft, another base, an outside contributor.
+    assert '"OWNER","MEMBER","COLLABORATOR"' in group
+    assert "author_association" in group

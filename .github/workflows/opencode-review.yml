@@ -38,13 +38,16 @@ concurrency:
   # A run that reviews nothing gets a group of its own: in the PR's group it would cancel a
   # running review. That is a label other than `opencode-review` (the merger labels
   # `merge-queue` around a branch update, which left that head unreviewed and the queue stuck,
-  # #515), and an automatic run the job's `if` skips — a draft, or a base other than `main`
-  # (#1298, review F8); the group applies before the job's `if` does.
+  # #515), and an automatic run the job's `if` skips — a draft, a base other than `main`
+  # (#1298, review F8), or an outside contributor's PR (review F9); the group applies before
+  # the job's `if` does.
   group: >-
     opencode-review-${{ github.repository }}-${{ (github.event.action == 'labeled'
         && github.event.label.name != 'opencode-review' && format('label-{0}', github.run_id))
     || (github.event_name == 'pull_request_target' && github.event.action != 'labeled'
-        && (github.event.pull_request.draft || github.event.pull_request.base.ref != 'main')
+        && (github.event.pull_request.draft || github.event.pull_request.base.ref != 'main'
+            || !contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'),
+                          github.event.pull_request.author_association))
         && format('skip-{0}', github.run_id))
     || (github.event.pull_request.number || inputs.pr) }}
   cancel-in-progress: true
