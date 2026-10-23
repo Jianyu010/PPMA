@@ -134,12 +134,14 @@ def _stamp(entries: Entries, entry_id: str, entry: Entry, report: Report, notes:
 
 
 def unstamp_shared(entries: Entries, entry_id: str) -> bool:
-    """Take #1092's sentence off an entry another app's handle may change (ADR-0046 point 7)."""
+    """Take #1092's sentence off an entry a stored handle may change (ADR-0046 point 7): the
+    sentence says PPMA cannot change the item, which any such handle disproves, whichever app
+    stamped it and whether or not the entry has a ``source_app`` (#1333 F2)."""
     entry = entries[entry_id]
-    if entry.claim.data.get("changeable") is not False or entry.source_app is None:
+    if entry.claim.data.get("changeable") is not False:
         return False
-    if not others_can_change(entry, entry.source_app):
-        return False
+    if not any(handle.changeable is not False for handle in entry.handles):
+        return False  # unknown writability may change it, as ``can_change`` reads it
     entries[entry_id] = _cleared(entry)
     return True
 

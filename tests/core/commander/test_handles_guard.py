@@ -127,3 +127,19 @@ def test_every_handle_read_only_keeps_the_guard() -> None:
     [(_, note)] = _unmet(proposal)
     assert note is not None
     assert "move or delete the original themselves" in note
+
+
+def test_an_ask_to_the_read_only_app_may_offer_what_another_app_can_do() -> None:
+    """#1333 F3: outside the owner's space an ask keeps its target; it may still offer the move
+    EventKit can make, though Google may not."""
+    ask = command(
+        "gcal",
+        "ui.ask",
+        {"question": "Your meeting overlaps tennis.", "options": ["Move tennis to 23:30"]},
+        about=("s1",),
+    )
+    # Shaped by Google, the ask's own target, so rule 13's flow gate is not what is tested.
+    google = (EventSource(app="gcal", type="gcal.event_changed"),)
+    proposal = asyncio.run(_wake([ask], _tennis().model_copy(update={"shaped_by": google})))
+    assert [draft.type for draft in proposal.commands] == ["ui.ask"]
+    assert _unmet(proposal) == []
