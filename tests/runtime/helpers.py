@@ -27,7 +27,11 @@ from ppma.missions.sandbox import Sandbox
 from ppma.runtime.ingress.router import Router
 from ppma.runtime.service import Runtime
 from ppma.runtime.timers.activation import ParkingSleep, default_sleep
-from ppma.storage.adapters.memory import InMemoryEventLedger, InMemoryStateStore
+from ppma.storage.adapters.memory import (
+    InMemoryEventLedger,
+    InMemoryStateStore,
+    in_memory_storage,
+)
 from ppma.storage.ports.read import LedgerEntry, StateRecord
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid
@@ -120,10 +124,14 @@ def build_runtime(
     ``parking`` sleeps timers on a ``ParkingSleep`` as the bootstrap does, so ``settle`` treats a
     command's pending expiry as idle.
     """
-    ledger = InMemoryEventLedger(clock=clock)
-    state = InMemoryStateStore(clock=clock)
+    ledger, state, boundary = in_memory_storage(clock=clock)
     committer = Committer(
-        ledger, state, clock=clock, workers=workers, worker_settings=worker_settings
+        ledger,
+        state,
+        clock=clock,
+        workers=workers,
+        worker_settings=worker_settings,
+        boundary=boundary,
     )
     fake = agent if agent is not None else fake_agent(clock=clock)
     wired = wire_core(

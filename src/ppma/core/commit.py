@@ -39,6 +39,7 @@ from ppma.core.decisions import (
 from ppma.core.failure_runs import FailureRuns
 from ppma.core.history import ENTRIES, EVIDENCE, LINKS, externalise
 from ppma.core.liveness import STREAM_STATUS, StreamStatus
+from ppma.core.mission_control.plan import MissionCommit
 from ppma.core.observations import (
     LedgerObserved,
     Observation,
@@ -55,6 +56,8 @@ from ppma.core.workers.track import track_deltas
 from ppma.storage.ports.read import CommitProvenance, FileRef, LedgerEntry, StateRecord
 from ppma.storage.ports.write import (
     AppendResult,
+    BoundaryStore,
+    BoundaryUnavailable,
     CommitResult,
     ConflictError,
     EventLedger,
@@ -192,6 +195,20 @@ class Applied:
     events: tuple[LedgerEntry, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class MissionCommitted:
+    """Outcome of one ``commit_mission``.
+
+    ``version`` is the new space version; ``boundary`` is the ledger sequence the commit fixed
+    (only when the plan pinned one, handoff §12.3); ``records`` are the written state records in
+    key order.
+    """
+
+    version: int
+    boundary: int | None
+    records: tuple[StateRecord, ...]
+
+
 def _to_change(delta: Delta) -> StateChange:
     return StateChange(key=delta.key, value=delta.value)
 
@@ -216,12 +233,14 @@ class Committer:
         files: FileStore | None = None,
         workers: bool = False,
         worker_settings: WorkerSettings | None = None,
+        boundary: BoundaryStore | None = None,
     ) -> None:
         self._ledger = ledger
         self._workers = workers
         self._worker_settings = worker_settings or WorkerSettings()
         self._state = state
         self._files = files
+        self._boundary = boundary
         self._clock = clock
         self._ids = ids
         self._ppma_version = ppma_version
@@ -879,6 +898,82 @@ class Committer:
             message_id=message_id,
         )
         return result.entry
+
+    async def commit_mission(
+        self,
+        space: str,
+        plan: MissionCommit,
+        *,
+        trigger: str,
+        actor: str = "epistemic.commit",
+        basis: Sequence[str] = (),
+        decision_id: str | None = None,
+        expected_version: int | None = None,
+    ) -> MissionCommitted:
+        """Publish one authorized mission mutation, all-or-nothing (handoff 2026-10-22 §12.2).
+
+        The plan is rendered HERE, not by its caller, so the records, the sender receipt and the
+        durable publication intents all become visible in ONE commit: a crash can never leave a
+        deliverable record whose authorization is missing. When the plan pins a boundary, a
+        route's ``start_sequence`` can only be the sequence the storage capability fixed inside
+        this same commit (§12.3), never a ``head`` read in a separate step.
+
+        ``expected_version`` is the CAS token (§12.1 step 6); a conflict raises ``StaleDecision``
+        so the caller re-reads the mission state and re-validates before retrying.
+        """
+        at = self._clock()
+        provenance = CommitProvenance(
+            actor=actor,
+            trigger=trigger,
+            decision_id=decision_id,
+            basis=tuple(basis),
+            at=at,
+        )
+        boundary: int | None = None
+        if plan.pins_boundary:
+            boundary_store = self._boundary
+            if boundary_store is None:
+                raise BoundaryUnavailable(
+                    "this Core was built without a BoundaryStore, so it cannot fix a route's "
+                    "start_sequence against the ledger; wire one at construction (§12.3)"
+                )
+
+            def build(pinned: int) -> Sequence[StateChange]:
+                return [
+                    StateChange(key=write.key, value=write.value)
+                    for write in plan.writes(boundary=pinned)
+                ]
+
+            try:
+                pinned_result = await boundary_store.commit_with_boundary(
+                    space, build, provenance, expected_version=expected_version
+                )
+            except ConflictError as exc:
+                raise StaleDecision(str(exc)) from exc
+            version, records, boundary = (
+                pinned_result.version,
+                pinned_result.records,
+                pinned_result.boundary,
+            )
+        else:
+            changes = [StateChange(key=write.key, value=write.value) for write in plan.writes()]
+            try:
+                committed = await self._state.commit(
+                    space, changes, provenance, expected_version=expected_version
+                )
+            except ConflictError as exc:
+                raise StaleDecision(str(exc)) from exc
+            version, records = committed.version, committed.records
+        writes = plan.writes(boundary=boundary)
+        self._observed(
+            StateObserved(
+                space=space,
+                version=version,
+                decision_id=decision_id,
+                changes=observed_changes([(write.key, write.value) for write in writes], at),
+            )
+        )
+        return MissionCommitted(version=version, boundary=boundary, records=records)
 
     async def commit_system(
         self, deltas: Sequence[Delta], *, trigger: str, basis: Sequence[str] = ()

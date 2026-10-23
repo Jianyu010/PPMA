@@ -8,8 +8,9 @@ racing one file, lock contention, cross-connection ``follow`` and cancellation/c
 import asyncio
 import contextlib
 import sqlite3
+import threading
 import time
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,8 @@ from ppma.storage.adapters.sqlite import (
 from ppma.storage.ports.read import CommitProvenance, LedgerEntry, StateRecord
 from ppma.storage.ports.write import (
     AppendResult,
+    BoundaryStore,
+    BoundaryUnavailable,
     ConflictError,
     EventLedger,
     StateChange,
@@ -99,6 +102,131 @@ def test_kit_event_ledger(check: Callable[[kit.LedgerFactory], Coroutine[Any, An
 @pytest.mark.parametrize("check", kit.STATE_CHECKS, ids=[c.__name__ for c in kit.STATE_CHECKS])
 def test_kit_state_store(check: Callable[[kit.StateFactory], Coroutine[Any, Any, None]]) -> None:
     asyncio.run(_drive_state(check))
+
+
+# ---------------------------------------------------------------- authorized boundary (§12.3)
+
+
+def _drive_boundary_sync(check: kit.BoundaryCheck, tmp_path: Path) -> None:
+    """Run one boundary scenario over a ledger and a state store sharing ONE SQLite file."""
+    path = str(tmp_path / "boundary.db")
+
+    async def drive() -> None:
+        created: list[Any] = []
+
+        def factory() -> tuple[EventLedger, StateStore, BoundaryStore]:
+            # In production the two adapters are two objects over one file (§12.3), never one
+            # object pretending to be both.
+            ledger = SqliteEventLedger(path)
+            state = SqliteStateStore(path)
+            created.extend((ledger, state))
+            return ledger, state, state
+
+        try:
+            await check(factory)
+        finally:
+            for store in created:
+                await store.close()
+
+    asyncio.run(drive())
+
+
+@pytest.mark.parametrize(
+    "check", kit.BOUNDARY_CHECKS, ids=[c.__name__ for c in kit.BOUNDARY_CHECKS]
+)
+def test_kit_boundary_store(check: kit.BoundaryCheck, tmp_path: Path) -> None:
+    _drive_boundary_sync(check, tmp_path)
+
+
+def test_boundary_without_the_ledger_in_the_same_file_is_refused(tmp_path: Path) -> None:
+    """A boundary whose connection cannot see ``events`` must refuse, not guess (§12.3)."""
+
+    async def scenario() -> None:
+        state = SqliteStateStore(str(tmp_path / "state-only.db"))
+        try:
+            with pytest.raises(BoundaryUnavailable, match="events table"):
+                await state.commit_with_boundary(
+                    "space1",
+                    lambda boundary: [StateChange(key="a", value={"boundary": boundary})],
+                    _provenance(),
+                )
+            assert await state.version("space1") == 0
+        finally:
+            await state.close()
+
+    asyncio.run(scenario())
+
+
+def test_boundary_refuses_a_private_memory_database(tmp_path: Path) -> None:
+    """Two ``:memory:`` adapters are two databases, so there is no shared order to read."""
+
+    async def scenario() -> None:
+        ledger = SqliteEventLedger(str(tmp_path / "ledger.db"))
+        state = SqliteStateStore()
+        try:
+            await ledger.append("space1", _message("space1"))
+            with pytest.raises(BoundaryUnavailable):
+                await state.commit_with_boundary(
+                    "space1",
+                    lambda boundary: [StateChange(key="a", value={"boundary": boundary})],
+                    _provenance(),
+                )
+        finally:
+            await ledger.close()
+            await state.close()
+
+    asyncio.run(scenario())
+
+
+def test_boundary_holds_the_write_lock_against_a_second_connection(tmp_path: Path) -> None:
+    """No other connection may append between the boundary read and the state commit (§12.3).
+
+    The state store takes ``BEGIN IMMEDIATE`` before reading the ledger's head, so a second
+    connection's append — this process's own ledger adapter included — cannot commit until the
+    state commit carrying that boundary has itself committed. The append is therefore the very
+    next sequence, never one the boundary claimed to have already happened.
+    """
+    path = str(tmp_path / "boundary.db")
+    space = "space1"
+    inside_build = threading.Event()
+    release_build = threading.Event()
+
+    async def scenario() -> None:
+        ledger = SqliteEventLedger(path)
+        state = SqliteStateStore(path)
+        try:
+            await ledger.append(space, _message(space))
+            await ledger.append(space, _message(space))
+
+            def build(boundary: int) -> Sequence[StateChange]:
+                # Runs inside the state store's transaction, with the write lock held.
+                inside_build.set()
+                assert release_build.wait(timeout=5.0)
+                return [StateChange(key="mission_keys/x", value={"boundary": boundary})]
+
+            committed = asyncio.create_task(state.commit_with_boundary(space, build, _provenance()))
+            # Wait for ``build`` to run on the storage thread; the boundary is pinned by now.
+            await asyncio.get_running_loop().run_in_executor(None, inside_build.wait, 5.0)
+            assert inside_build.is_set()
+
+            appended = asyncio.create_task(ledger.append(space, _message(space)))
+            await asyncio.sleep(0.2)
+            assert not appended.done(), "an append slipped inside the boundary transaction"
+
+            release_build.set()
+            result = await committed
+            entry = await appended
+
+            assert result.boundary == 2
+            assert result.records[0].value == {"boundary": 2}
+            assert entry.entry.seq == 3
+            assert await ledger.head(space) == 3
+        finally:
+            release_build.set()
+            await ledger.close()
+            await state.close()
+
+    asyncio.run(scenario())
 
 
 # ---------------------------------------------------------------- durability / reopen

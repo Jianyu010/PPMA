@@ -36,6 +36,7 @@ from ppma.common.mission_protocol import (
     TaskLifecycle,
     TaskSpecUpdate,
 )
+from ppma.core.mission_control import keys, lifecycle
 from ppma_contracts.flow import Sensitivity
 
 __all__ = [
@@ -63,6 +64,7 @@ __all__ = [
     "OutboxKind",
     "OutboxState",
     "is_supported_version",
+    "key_of",
     "parse_mission_record",
     "record_model",
 ]
@@ -191,8 +193,19 @@ class MissionTask(_Record):
 
     @property
     def startable(self) -> bool:
-        """Whether a committed start/resume is still consistent with this lifecycle (§13.1)."""
-        return self.lifecycle in {TaskLifecycle.READY, TaskLifecycle.PAUSED}
+        """Whether a committed start/resume is still lawful for this task (§13.1, L01).
+
+        A task that never ran or whose execution is confirmed stopped may start; a task with a
+        recorded attempt whose end is unproven (``execution`` absent, ``unknown``, ``starting``,
+        ``running`` or ``waiting``) must not, because a second start would double-execute the work
+        (handoff 2026-10-22 §19.2). ``pausing`` and terminal lifecycles are refused by
+        ``lifecycle.startable`` itself.
+        """
+        binding_live = self.binding is not None and self.execution not in {
+            ExecutionCondition.STOPPED,
+            ExecutionCondition.FAILED,
+        }
+        return lifecycle.startable(self.lifecycle, binding_live=binding_live)
 
     @property
     def current_pair(self) -> tuple[str, str] | None:
@@ -519,6 +532,43 @@ def record_model(key: str) -> type[BaseModel] | None:
         if key.startswith(prefix):
             return model
     return None
+
+
+def key_of(record: MissionRecord) -> str:
+    """The one state key ``record`` is stored under: the inverse of :func:`record_model`.
+
+    Every mission record has exactly one canonical key derived from its own identity, so a plan
+    (``ppma.core.mission_control.plan``) renders records into state changes and restart recovery
+    finds them again without a second index (handoff 2026-10-22 §12.2).
+    """
+    match record:
+        case MissionTask():
+            return keys.task_key(record.task_id)
+        case MissionScope():
+            return keys.scope_key(record.scope_id)
+        case MissionRoute():
+            return keys.route_key(record.route_id)
+        case MissionAttempt():
+            return keys.attempt_key(record.attempt_id)
+        case MissionInputAttempt():
+            return keys.input_attempt_key(record.input_key, record.binding)
+        case MissionInput():
+            return keys.input_record_key(record.task_id, record.event_id, record.input_kind)
+        case MissionControl():
+            return keys.control_key(record.control_id)
+        case MissionOutbox():
+            return keys.outbox_key(record.message_id)
+        case MissionReceipt():
+            return keys.receipt_key(record.sender_key, record.message_id)
+        case MissionDecisionRequest():
+            return keys.decision_request_key(record.request_id)
+        case MissionResourceLock():
+            return keys.lock_key(record.canonical_key)
+        case MissionScan():
+            return keys.scan_key(record.route_id)
+        case MissionQuota():
+            return keys.quota_key(record.task_id)
+    raise ValueError(f"no mission state key for {type(record).__name__}")
 
 
 def parse_mission_record(key: str, value: Mapping[str, Any]) -> MissionRecord:

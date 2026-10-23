@@ -63,6 +63,7 @@ from ppma.core.mission_control.models import (
     OutboxKind,
     OutboxState,
     is_supported_version,
+    key_of,
     parse_mission_record,
     record_model,
 )
@@ -386,6 +387,14 @@ def test_every_sample_key_names_its_own_record_type() -> None:
         assert record_model(key) is type(record), key
 
 
+def test_every_sample_rebuilds_the_very_key_it_came_from() -> None:
+    """``key_of`` is the inverse of ``parse_mission_record``'s key, so a plan need not name keys."""
+    for key, record in SAMPLES:
+        rebuilt = key_of(record)
+        assert rebuilt == key
+        assert parse_mission_record(rebuilt, record.model_dump()) == record
+
+
 def test_the_record_union_covers_exactly_the_key_prefixes() -> None:
     assert len(KEY_PREFIXES) == len(SAMPLES)
     for prefix in KEY_PREFIXES:
@@ -463,9 +472,39 @@ def test_task_predicates_keep_revocation_and_execution_apart() -> None:
     assert not revoked.startable
     assert revoked.current_pair == (ULID_A, ULID_B)
 
-    waiting = task.model_copy(update={"lifecycle": TaskLifecycle.PAUSED, "binding": None})
-    assert waiting.startable
-    assert waiting.current_pair is None
+    # A task paused before it ever ran has nothing to stop, so a resume is lawful.
+    never_started = task.model_copy(
+        update={
+            "lifecycle": TaskLifecycle.PAUSED,
+            "execution": None,
+            "binding": None,
+            "capabilities": ExecutionCapabilities(),
+        }
+    )
+    assert never_started.startable
+    assert never_started.current_pair is None
+    # ...but a paused task whose recorded attempt has no proven end must not be restarted: a
+    # second start would double-execute the work (§19.2).
+    for unproven in (None, ExecutionCondition.UNKNOWN, ExecutionCondition.RUNNING):
+        assert not task.model_copy(
+            update={"lifecycle": TaskLifecycle.PAUSED, "execution": unproven}
+        ).startable
+    # Only a confirmed stop unblocks the resume.
+    stopped = task.model_copy(
+        update={"lifecycle": TaskLifecycle.PAUSED, "execution": ExecutionCondition.STOPPED}
+    )
+    assert stopped.startable
+    assert not task.model_copy(update={"lifecycle": TaskLifecycle.PAUSING}).startable
+    # A task that never ran at all is startable.
+    ready = task.model_copy(
+        update={
+            "lifecycle": TaskLifecycle.READY,
+            "execution": None,
+            "binding": None,
+            "capabilities": ExecutionCapabilities(),
+        }
+    )
+    assert ready.startable
 
     done = task.model_copy(update={"lifecycle": TaskLifecycle.COMPLETED})
     assert not done.alive

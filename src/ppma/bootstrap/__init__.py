@@ -104,7 +104,9 @@ from ppma.storage.adapters.files import DiskFileStore
 from ppma.storage.adapters.memory import (
     InMemoryEventLedger,
     InMemoryFileStore,
+    InMemoryLedgerBoundary,
     InMemoryStateStore,
+    in_memory_storage,
 )
 from ppma.storage.adapters.sqlite import SqliteEventLedger, SqliteStateStore
 from ppma_contracts.ids import new_ulid
@@ -278,15 +280,18 @@ def _wire(
     """
     ledger: InMemoryEventLedger | SqliteEventLedger
     state: InMemoryStateStore | SqliteStateStore
+    # The authorized-boundary capability (§12.3): the SQLite state store reads the ledger's head
+    # inside its own write transaction, so both adapters must share ONE file; the in-memory pair
+    # shares one per-space ordering instead.
+    boundary: InMemoryLedgerBoundary | SqliteStateStore
     close: tuple[Callable[[], Awaitable[None]], ...] = ()
     if store is not None:
         sqlite_ledger = SqliteEventLedger(store, clock=clock)
         sqlite_state = SqliteStateStore(store, clock=clock)
-        ledger, state = sqlite_ledger, sqlite_state
+        ledger, state, boundary = sqlite_ledger, sqlite_state, sqlite_state
         close = (sqlite_ledger.close, sqlite_state.close)
     else:
-        ledger = InMemoryEventLedger(clock=clock)
-        state = InMemoryStateStore(clock=clock)
+        ledger, state, boundary = in_memory_storage(clock=clock)
     tap = LedgerTap(CursorPool())
     holds = FlowHolds()
     runtime: Runtime | None = None
@@ -313,6 +318,7 @@ def _wire(
         files=file_store,
         workers=workers_enabled(os.environ),
         worker_settings=worker_settings(os.environ),
+        boundary=boundary,
     )
     wired = wire_core(
         committer,
