@@ -414,6 +414,24 @@ export function renderApps(root) {
             ? t("Every app PPMA found on this computer is already linked.")
             : t("No apps found yet. Open an app you want PPMA to know about; it shows up here while it runs."),
         ),
+      // The code connector is an independent local process, not a GitHub OAuth entry in this
+      // picker. Explain the supported Windows bootstrap when it has not advertised itself.
+      typeof navigator !== "undefined" &&
+        /Windows/i.test(navigator.userAgent ?? "") &&
+        state.candidates !== null &&
+        !state.candidatesFailed &&
+        !state.links.some((linked) => linked.app_id === "code") &&
+        !state.candidates.some((found) => found.candidate_id.split(":").pop() === "code") &&
+        h(
+          "p",
+          { class: "hint", "data-apps": "github-setup-help" },
+          t(
+            "Git & GitHub needs its local connector before it can appear here. " +
+              "In a PPMA checkout, run scripts/setup-github.ps1 in PowerShell with -Repository " +
+              "pointing to your Git folder. The script checks your GitHub account, starts " +
+              "the connector, and links it to PPMA. Then reopen Configure app.",
+          ),
+        ),
       Object.entries(groups).map(([source, list]) =>
         h(
           "div",
