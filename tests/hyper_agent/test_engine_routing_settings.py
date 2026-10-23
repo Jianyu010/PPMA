@@ -1519,25 +1519,47 @@ def test_the_attach_route_needs_the_setup_token(
 
 
 class _Launcher:
-    """A ``LocalProcessHost`` that answers for the ownership question and records a stop."""
+    """A ``LocalProcessHost`` that answers the ownership question and records what it is asked.
 
-    def __init__(self, *, mine: bool = True) -> None:
+    ``up`` is whether the process PPMA started is still alive; ``mine`` is whether the process
+    carrying that handle's command line is still the one PPMA launched. They differ on purpose:
+    stopping asks the second question, restarting asks the first.
+    """
+
+    def __init__(
+        self, *, mine: bool = True, up: bool = False, failure: Exception | None = None
+    ) -> None:
         self.stops: list[ProcessHandle] = []
+        self.starts: list[str] = []
         self._mine = mine
+        self._up = up
+        self._failure = failure
+        self._pid = 900
 
     def available(self) -> str | None:
         return "/opt/bin/ollama"
 
     def start(self, endpoint: str) -> ProcessHandle:
-        raise AssertionError("detaching never starts a runtime")
+        if self._failure is not None:
+            raise self._failure
+        self.starts.append(endpoint)
+        self._up = True
+        self._pid += 1
+        return ProcessHandle(
+            pid=self._pid,
+            endpoint=endpoint,
+            command="ollama",
+            started_at=datetime(2026, 10, 25, tzinfo=UTC),
+        )
 
     def running(self, handle: ProcessHandle) -> bool:
-        return self._mine
+        return self._up
 
     def stop(self, handle: ProcessHandle) -> bool:
         if not self._mine:
             return False
         self.stops.append(handle)
+        self._up = False
         return True
 
 
@@ -1575,6 +1597,7 @@ async def test_detaching_stops_the_runtime_it_started(
     handle = _started(manager.install_jobs, "http://127.0.0.1:11434")
     await manager.detach_local()
     assert launcher.stops == [handle]
+    assert launcher.starts == []  # detaching stops; it never starts a runtime
     # Forgotten once it is gone: a pid outlives its process and could be reused (D11).
     assert manager.install_jobs.managed_jobs() == ()
 
@@ -1590,6 +1613,7 @@ async def test_a_runtime_on_another_port_is_someone_elses(
     _started(manager.install_jobs, "http://127.0.0.1:11500")
     await manager.detach_local()
     assert launcher.stops == []
+    assert launcher.starts == []
 
 
 @pytest.mark.anyio
@@ -1603,6 +1627,7 @@ async def test_a_process_that_is_no_longer_ppmas_is_left_running(
     _started(manager.install_jobs, "http://127.0.0.1:11434")
     await manager.detach_local()
     assert launcher.stops == []
+    assert launcher.starts == []
 
 
 @pytest.mark.anyio
@@ -1615,3 +1640,127 @@ async def test_detaching_without_a_launcher_still_forgets_the_binding(
     _started(manager.install_jobs, "http://127.0.0.1:11434")
     view = await manager.detach_local()
     assert view.local.deployment_mode == "none"
+
+
+# --- a restart brings back the runtime PPMA started, and never one it did not --------------
+
+
+def _managed_pids(jobs: InstallJobs) -> list[int]:
+    """The pids the install records still name, newest first: a job with no handle names none."""
+    return [job.managed.pid for job in jobs.managed_jobs() if job.managed is not None]
+
+
+@pytest.mark.anyio
+async def test_nothing_saved_restores_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launcher = _Launcher()
+    manager = _manager(tmp_path / "engines.json", monkeypatch, install_process=launcher)
+    view = await manager.restore_local()
+    assert launcher.starts == []
+    assert view.deployment_mode == "none"
+    assert view.status == "not_installed"
+
+
+@pytest.mark.anyio
+async def test_a_restart_starts_the_runtime_it_started_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§8.1: the saved choice comes back with its own service, not only its settings."""
+    path = tmp_path / "engines.json"
+    launcher = _Launcher()  # the process died with the last server
+    manager = _manager(path, monkeypatch, install_process=launcher)
+    manager.attach_local(_attach())
+    _started(manager.install_jobs, "http://127.0.0.1:11434")
+    view = await manager.restore_local()
+    assert launcher.starts == ["http://127.0.0.1:11434"]
+    assert view.status == "untested"  # started is not the same as checked (D13)
+    assert view.detail is not None
+    assert "again" in view.detail
+    # The record names the new pid: the old number may belong to anything by now (D11).
+    assert _managed_pids(manager.install_jobs) == [901]
+
+
+@pytest.mark.anyio
+async def test_an_instance_the_owner_runs_is_never_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An attached engine has no handle on any install record, so no restart can own it."""
+    launcher = _Launcher()
+    manager = _manager(tmp_path / "engines.json", monkeypatch, install_process=launcher)
+    manager.attach_local(_attach())
+    view = await manager.restore_local()
+    assert launcher.starts == []
+    assert view.status == "untested"
+
+
+@pytest.mark.anyio
+async def test_a_runtime_still_running_is_not_started_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launcher = _Launcher(up=True)
+    manager = _manager(tmp_path / "engines.json", monkeypatch, install_process=launcher)
+    manager.attach_local(_attach())
+    _started(manager.install_jobs, "http://127.0.0.1:11434")
+    view = await manager.restore_local()
+    assert launcher.starts == []
+    assert _managed_pids(manager.install_jobs) == [777]
+    assert view.status == "untested"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "failure", [OSError("nothing to execute"), ValueError("only a loopback endpoint")]
+)
+async def test_a_runtime_that_will_not_come_back_says_so(
+    failure: Exception, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failure is reported, never substituted: no other model, no other port, no bypass (D13)."""
+    launcher = _Launcher(failure=failure)
+    manager = _manager(tmp_path / "engines.json", monkeypatch, install_process=launcher)
+    manager.attach_local(_attach())
+    _started(manager.install_jobs, "http://127.0.0.1:11434")
+    view = await manager.restore_local()
+    assert launcher.starts == []
+    assert view.status == "stopped"
+    assert view.detail is not None
+    assert "could not start it again" in view.detail
+    # The handle stays: the record still names the process the owner can start by hand.
+    assert _managed_pids(manager.install_jobs) == [777]
+
+
+@pytest.mark.anyio
+async def test_a_runtime_on_another_port_is_not_restarted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launcher = _Launcher()
+    manager = _manager(tmp_path / "engines.json", monkeypatch, install_process=launcher)
+    manager.attach_local(_attach())
+    _started(manager.install_jobs, "http://127.0.0.1:11500")
+    await manager.restore_local()
+    assert launcher.starts == []
+
+
+@pytest.mark.anyio
+async def test_restoring_without_a_launcher_claims_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A host that cannot launch cannot restore; the engine keeps whatever state it had."""
+    manager = _manager(tmp_path / "engines.json", monkeypatch, install_process=None)
+    manager.attach_local(_attach())
+    _started(manager.install_jobs, "http://127.0.0.1:11434")
+    view = await manager.restore_local()
+    assert view.status == "untested"
+    assert _managed_pids(manager.install_jobs) == [777]
+
+
+def test_starting_the_local_engine_again_is_a_route(client: TestClient) -> None:
+    response = client.post("/_local/routing/local/start")
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json()["deployment_mode"] == "none"
+
+
+def test_starting_the_local_engine_again_needs_the_setup_token(client: TestClient) -> None:
+    refused = client.post("/_local/routing/local/start", headers={"X-PPMA-Setup-Token": ""})
+    assert refused.status_code == 401

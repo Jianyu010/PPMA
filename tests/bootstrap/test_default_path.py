@@ -129,3 +129,38 @@ async def test_a_failed_start_closes_the_stores_and_frees_the_lock(
 
 async def _note(closed: list[str]) -> None:
     closed.append("closed")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "failure", [OSError("the install records are unreadable"), RuntimeError("unexpected")]
+)
+async def test_a_local_runtime_that_will_not_come_back_does_not_stop_the_server(
+    failure: Exception, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§8.1: startup restores the saved local engine, and a restore that raises is only logged."""
+    from ppma.bootstrap.engine_runtime import EngineManager
+    from tests.hyper_agent.test_engine_runtime import MemorySecrets
+
+    calls: list[int] = []
+
+    async def failing(self: EngineManager) -> None:
+        calls.append(1)
+        raise failure
+
+    monkeypatch.setattr(EngineManager, "restore_local", failing)
+    data = tmp_path / "data"
+    app = build(
+        "default",
+        data_dir=data,
+        agent="configured",
+        engine_settings_path=tmp_path / "engines.json",
+        engine_secrets=MemorySecrets(),
+    )
+    async with app.router.lifespan_context(app):
+        # Restored once, at startup, and the server still answers while that engine is gone.
+        response = await helpers.request(
+            app, "GET", f"/_local/status?space={SPACE}", headers=helpers.AUTH
+        )
+        assert response.status == 200
+    assert calls == [1]

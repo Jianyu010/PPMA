@@ -99,6 +99,7 @@ nothing, so it never marks an engine as failing.
 | GET | `/_local/routing/diagnostics` | How many asks switched, to what, and why; counts only (#773) |
 | PUT | `/_local/routing/local` | Connect a local service the owner already runs (#773) |
 | DELETE | `/_local/routing/local` | Forget the local engine, switch routing off, and stop a runtime PPMA started (#773) |
+| POST | `/_local/routing/local/start` | Start again the runtime PPMA owns; never one the owner runs (#773 §8.1) |
 | POST | `/_local/routing/local/probe` | Non-generating check that the local engine lists its model |
 | GET | `/_local/routing/local/candidates` | What this machine could install; read-only (#773) |
 | PUT | `/_local/routing/local/selection` | Record the candidate the owner chose; installs nothing (#773) |
@@ -340,9 +341,26 @@ change, so no send can reach the endpoint once it returns, and only then asks th
 exit. It sends `SIGTERM` and waits a bounded five seconds; it never escalates to `SIGKILL`, so a
 runtime that ignores the ask is reported as still running rather than forced on the owner's machine.
 An instance the owner runs, and one attached from elsewhere, has no handle on the install record and
-is never stopped. Detaching stops a service; it deletes no model files. Starting is today a step of
-the install walk, so a detached runtime has no "start it again" control yet: the model stays on disk,
-and re-attaching expects a service the owner started.
+is never stopped. Detaching stops a service; it deletes no model files. Starting it again is then its own step —
+`POST /_local/routing/local/start` restarts a runtime PPMA launched and nothing else, because an
+attached service has no handle on any install record: there the route answers with the engine
+unchanged rather than claiming a start it did not make. The same route is what a restart uses (§8.1),
+so the card offers the one button in the one state a button can leave: `stopped` on a `managed`
+engine.
+
+**A restart brings back the service PPMA started, never one it did not.** After the Runtime is up and
+the saved choice is read, PPMA asks the host whether the recorded process is still alive; when it is
+not, it starts it again exactly as the install walk would, and the record moves to the new pid. Three
+things it deliberately does not do: it does not adopt an instance the owner runs, it adds no login
+item and no system startup entry, and it neither waits for nor measures the model — a slow start must
+not hold the server's own startup, so the probe reports whatever state the engine is in. The two ways
+it can end are named rather than smoothed over. A start that worked sets `untested` and says the
+engine came back but is not checked yet; a start that failed sets `stopped` and says PPMA started this
+runtime before but could not start it again, so the owner can start it by hand or attach one that is
+already running. Neither outcome falls through to another engine or another model: a failure is
+reported, never substituted (§8.2, D13). A restore cannot fail the server either — the local engine
+is the API's fallback, never a precondition for serving — so the whole step is logged and dropped if
+it raises.
 
 **The runtime is Ollama on loopback, reached without an opener.** `OllamaRuntime` speaks
 `http.client` to `127.0.0.1:11434` rather than an opener built from the environment, which is

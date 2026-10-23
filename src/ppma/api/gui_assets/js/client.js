@@ -380,6 +380,18 @@ export const localInstall = {
   attach: async (jobId) => call(
     "POST", `/_local/routing/local/install/${encodeURIComponent(jobId)}/attach`,
   ),
+  // Start again a runtime PPMA itself started and no longer finds (§8.1). The answer is the local
+  // engine alone, so one card can update it without re-reading the whole preference. An engine the
+  // owner runs has no handle on any install record, so PPMA never starts it.
+  start: async () => {
+    if (sources.engines.mode !== "live") {
+      throw new PpmaError(503, t("PPMA is not ready. Open or restart its desktop app and try again."));
+    }
+    return call("POST", "/_local/routing/local/start");
+  },
+  // A start says a process answered; it never says the model can answer. The probe is the second
+  // question, and it does not generate, so asking it costs no tokens (§8.4).
+  probeLocal: async () => call("POST", "/_local/routing/local/probe"),
 };
 
 // ------------------------------------------------------------------ inference usage (read-only status, #677)

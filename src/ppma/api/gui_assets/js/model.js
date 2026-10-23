@@ -319,6 +319,7 @@ export function renderModel(root) {
         onAttach: attachInstall,
         onCancel: cancelInstall,
         onResume: resumeInstall,
+        onStart: startLocal,
         message: state.message?.slot === "routing"
           ? { tone: state.message.tone, text: state.message.text }
           : null,
@@ -480,6 +481,32 @@ export function renderModel(root) {
     draw();
     try {
       state.routing = await localInstall.attach(jobId);
+    } catch (error) {
+      state.message = { slot: "routing", tone: "error", text: describe(error) };
+    }
+    state.busy = null;
+    draw();
+  };
+
+  // §8.1: a runtime PPMA started can be started again from here, after the last try failed. The
+  // start is followed by the probe because a process that answered is not a model that can: the
+  // card then shows what this engine can do now instead of only that it is up.
+  const startLocal = async () => {
+    if (state.busy !== null) return;
+    state.busy = "local";
+    state.message = null;
+    draw();
+    try {
+      const local = await localInstall.start();
+      state.routing = { ...state.routing, local };
+      if (local.status !== "stopped") {
+        try {
+          state.routing = { ...state.routing, local: await localInstall.probeLocal() };
+        } catch {
+          // The start already answered: a probe that could not run leaves its state to the next
+          // read rather than turning a started runtime into a failed one.
+        }
+      }
     } catch (error) {
       state.message = { slot: "routing", tone: "error", text: describe(error) };
     }

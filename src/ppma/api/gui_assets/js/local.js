@@ -150,6 +150,7 @@ export function localCard(
     onAttach = () => {},
     onCancel = () => {},
     onResume = () => {},
+    onStart = () => {},
     message = null,
   } = {},
 ) {
@@ -196,7 +197,7 @@ export function localCard(
       ),
     ),
   );
-  body.push(localStateRow(view.local));
+  body.push(localStateRow(view.local, { busy, onStart }));
   // The optional half: this machine could take a model PPMA downloads itself, and a job that is
   // already running is shown here rather than being lost when the page is reopened (§8.4).
   body.push(installBlock({ view, candidates, job, busy, onInstall, onAttach, onCancel, onResume }));
@@ -317,7 +318,7 @@ function summarySwitch(position) {
 }
 
 /** The local model's state in the owner's words: a technical fact, never a verdict on quality. */
-function localStateRow(local) {
+function localStateRow(local, { busy = false, onStart = () => {} } = {}) {
   if (!local) return null;
   const status = LOCAL_STATUS[local.status] ?? local.status;
   const mode = DEPLOYMENT[local.deployment_mode];
@@ -325,12 +326,25 @@ function localStateRow(local) {
   if (!mode) sentence = t("No local model yet.");
   else if (local.model) sentence = t("{mode}: {status}, answering as {model}.", { mode, status, model: local.model });
   else sentence = t("{mode}: {status}.", { mode, status });
+  // The one state a button can leave: PPMA started this runtime before and could not start it
+  // again on the last try (§8.1). An engine the owner runs gets no button, because PPMA never
+  // starts it — a click there would change nothing and leave the same sentence on screen.
+  const restart = local.status === "stopped" && local.deployment_mode === "managed"
+    ? h("button", {
+      class: "btn",
+      type: "button",
+      disabled: busy,
+      "data-local-start": "",
+      onclick: () => onStart(),
+    }, t("Start it again"))
+    : null;
   return h(
     "div",
     { class: "field", "data-local-state": "" },
     h("span", { class: "field-label" }, t("Local model")),
     h("p", { class: "hint" }, sentence),
     local.detail ? h("p", { class: "hint", "data-local-detail": "" }, local.detail) : null,
+    restart,
   );
 }
 

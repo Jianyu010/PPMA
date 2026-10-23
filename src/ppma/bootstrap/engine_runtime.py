@@ -856,6 +856,10 @@ def _normalize(slot: Slot, value: EngineUpdate) -> dict[str, Any]:
     }
 
 
+RestoreOutcome = Literal["started", "running", "failed", "none"]
+"""What bringing back a managed runtime did: started, already up, failed, or nothing to restore."""
+
+
 class _PlatformLauncher:
     """Marker type for "build this platform's launcher", distinct from ``None`` = cannot launch."""
 
@@ -1499,6 +1503,62 @@ class EngineManager:
             except OSError:
                 logger.warning("local: could not stop pid %s", handle.pid, exc_info=True)
         return None
+
+    async def restore_local(self) -> LocalEngineView:
+        """Start again the runtime PPMA owns for a saved binding, and never one the owner runs.
+
+        §8.1: a restart restores the saved choice, and — after the ownership check — its own
+        service. It is not a login item and it does not adopt an external instance: only a process
+        PPMA launched has a handle on the install record, so only that one can come back. Nothing is
+        waited for or measured here; a start that is slow must not hold the server's own startup,
+        and the probe reports whatever state it finds.
+        """
+        with self._guard:
+            binding = self._local_binding
+        endpoint = (binding or {}).get("base_url")
+        if not endpoint:
+            return self.routing().local
+        outcome = await asyncio.to_thread(self._restart_managed, endpoint)
+        with self._guard:
+            if self._local_binding is not binding:
+                # The owner changed the engine while this ran: this answer is about another one.
+                return self._local_view()
+            if outcome == "failed":
+                self._local_status = "stopped"
+                self._local_detail = (
+                    "PPMA started this runtime before, but could not start it again. "
+                    "Start it yourself, or attach one that is already running."
+                )
+            elif outcome == "started":
+                self._local_status = "untested"
+                self._local_detail = "PPMA started the local runtime again; it is not checked yet."
+            return self._local_view()
+
+    def _restart_managed(self, endpoint: str) -> RestoreOutcome:
+        """Bring back the process PPMA started for ``endpoint`` if gone, and say what happened."""
+        host = self._install_process
+        if host is None:
+            return "none"
+        key = _local_client_url(endpoint)
+        for job in self.install_jobs.managed_jobs():
+            handle = job.managed
+            if handle is None or _local_client_url(handle.endpoint) != key:
+                continue
+            if host.running(handle):
+                return "running"
+            try:
+                started = host.start(handle.endpoint)
+            except (OSError, ValueError):
+                logger.warning("local: could not start the runtime PPMA owns again", exc_info=True)
+                return "failed"
+            try:
+                self.install_jobs.record_managed(job.job_id, started)
+            except OSError:
+                logger.warning("local: started pid %s but could not record it", started.pid)
+                return "started"
+            logger.info("local: started the runtime PPMA owns again on %s", started.endpoint)
+            return "started"
+        return "none"
 
     async def probe_local(self) -> LocalEngineView:
         """A non-generating health check of the bound local engine (§8.4).

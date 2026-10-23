@@ -401,6 +401,17 @@ def _app(
             except BaseException:
                 await wired.runtime.stop()  # a half-started Runtime: stop it and close the stores
                 raise
+            if engine_settings is not None:
+                # §8.1: a restart restores the saved local choice and, after the ownership check,
+                # the runtime PPMA itself started. It cannot fail the server: a local engine that
+                # will not come back is a routing fallback, never a reason to not serve the owner.
+                try:
+                    await engine_settings.restore_local()
+                except Exception:
+                    # Any failure, not only an unreadable record: the owner must be served even
+                    # when the local engine they saved cannot come back. The probe and the card
+                    # report that engine's state; the server does not go down over it.
+                    logger.warning("engines: could not restore the local runtime", exc_info=True)
             try:
                 yield
             finally:

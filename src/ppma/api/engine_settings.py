@@ -149,6 +149,15 @@ def router_for(manager: EngineSettings, *, setup_token: str) -> APIRouter:
         except OSError:
             raise HTTPException(status_code=503, detail="Unable to save engine settings") from None
 
+    @router.post("/_local/routing/local/start", response_model=LocalEngineView)
+    async def start_local(response: Response) -> LocalEngineView:
+        """Start again the runtime PPMA owns for the bound engine; never one the owner runs."""
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            return await manager.restore_local()
+        except OSError:
+            raise HTTPException(status_code=503, detail="Unable to save engine settings") from None
+
     @router.post("/_local/routing/local/probe", response_model=LocalEngineView)
     async def probe_local(response: Response) -> LocalEngineView:
         """A non-generating check that the bound local engine answers and lists its model."""

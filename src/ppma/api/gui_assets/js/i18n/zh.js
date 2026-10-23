@@ -708,6 +708,7 @@ export default {
   "No local model yet.": "还没有本地模型。",
   "{mode}: {status}, answering as {model}.": "{mode}：{status}，以 {model} 回答。",
   "{mode}: {status}.": "{mode}：{status}。",
+  "Start it again": "重新启动",
   "No API engine is configured, so PPMA cannot answer until you save one above.": "还没有配置 API 模型；先在上面保存一个，PPMA 才能回答。",
   "Saved by an older PPMA. ": "由旧版 PPMA 保存。",
   "The preference is shown in today's meaning. Save it to keep this setting.": "这项偏好已按当前含义显示；保存后保留该设置。",

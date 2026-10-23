@@ -820,3 +820,55 @@ def test_the_install_block_speaks_the_owners_language() -> None:
         "这个服务不会说明回答是否被截断。",
     ):
         assert text in zh, text
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to render the card")
+def test_a_stopped_local_runtime_offers_one_way_to_start_it_again() -> None:
+    """§8.1: PPMA started this engine before, so only PPMA's own engine gets the button."""
+    module = (ASSET / "local.js").as_uri()
+    script = f"""
+      {STUB}
+      const {{ localCard }} = await import({json.dumps(module)});
+      const started = [];
+      const card = (local) => localCard({{
+        settings: {{ enabled: true, strictness: 0 }},
+        local,
+        api_ready: true,
+      }}, {{ onStart: () => started.push(true) }});
+      const stopped = card({{
+        deployment_mode: "managed",
+        status: "stopped",
+        model: "qwen3:4b",
+        detail: "PPMA started this runtime before, but could not start it again.",
+      }});
+      const nodes = walk(stopped);
+      const button = nodes.find((node) => "data-local-start" in node.attrs);
+      button.events.click[0]();
+      const offered = (view) =>
+        walk(card(view)).some((node) => "data-local-start" in node.attrs);
+      console.log(JSON.stringify({{
+        label: text(button),
+        started,
+        working: offered({{ deployment_mode: "managed", status: "works", model: "qwen3:4b" }}),
+        // An engine the owner runs is never started by PPMA, so a click there would do nothing.
+        external: offered({{ deployment_mode: "external", status: "stopped", model: "qwen3:4b" }}),
+        none: offered({{ deployment_mode: "none", status: "not_installed" }}),
+      }}));
+    """
+    answer = _run_node(script)
+    assert answer["label"] == "Start it again"
+    assert answer["started"] == [True]
+    assert answer["working"] is False
+    assert answer["external"] is False
+    assert answer["none"] is False
+
+
+def test_the_restart_button_reaches_the_start_route() -> None:
+    """The one button on a stopped engine posts the start route, not a probe or a re-save."""
+    model = (ASSET / "model.js").read_text(encoding="utf-8")
+    assert "onStart: startLocal" in model
+    assert "localInstall.start()" in model
+    client = (ASSET / "client.js").read_text(encoding="utf-8")
+    assert '"/_local/routing/local/start"' in client
+    zh = (ASSET / "i18n" / "zh.js").read_text(encoding="utf-8")
+    assert '"Start it again": "重新启动"' in zh
