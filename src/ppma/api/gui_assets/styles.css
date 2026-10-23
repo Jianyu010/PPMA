@@ -574,7 +574,7 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .status-failing { color: var(--red); }
 .field { display: block; margin-bottom: 12px; }
 .field-label { display: block; margin-bottom: 5px; font-size: 13px; font-weight: 550; }
-.hint { margin: 2px 0 14px; font-size: 13px; line-height: 1.45; color: var(--muted); }
+.hint { margin: 2px 0 14px; font-size: 13px; line-height: 1.55; color: var(--muted); }
 /* A hint under a button or a row of buttons keeps a gap from it (#1235). */
 .btn + .hint,
 .row + .hint { margin-top: 10px; }
