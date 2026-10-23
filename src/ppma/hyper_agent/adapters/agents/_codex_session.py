@@ -211,6 +211,19 @@ PART_CHARS = 1_000_000
 """The most characters of a prompt one turn of a split prompt carries, header aside (#1261)."""
 
 
+MAX_CHARS_PER_TOKEN = 8
+"""More characters per token than any prompt text comes to (prose ~4, JSON ~2.5)."""
+
+
+def compacted(input_tokens: int, before: int, text: str) -> bool:
+    """Whether a resumed turn of ``text``, ``input_tokens`` in all, lost history: it should hold
+    the ``before`` tokens of the session so far plus at least ``len(text) / 8`` of its own.
+
+    A plain "less than before" misses a compaction followed by a large turn (a split prompt's
+    next part, #1261 review F2)."""
+    return input_tokens < before + len(text) // MAX_CHARS_PER_TOKEN
+
+
 def split_prompt(text: str, limit: int | None = None) -> list[str]:
     """``text`` cut at line ends into parts of at most ``limit`` (``PART_CHARS``) characters.
 

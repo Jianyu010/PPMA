@@ -623,3 +623,54 @@ async def test_a_session_sends_a_prompt_over_the_limit_as_parts_then_resumes_sma
     assert "resume" in codex.argv(count)
     assert codex.stdin(count).startswith(_codex_session.NEW_ASK)
     assert len(codex.calls) == count + 1
+
+
+class _SplitAt(FakeCodex):
+    """A fake that flags the run with index ``at`` (from 0): no input count, or compacted."""
+
+    def __init__(self, at: int, *, compact: bool) -> None:
+        super().__init__()
+        self.at = at
+        self.compact = compact
+
+    async def __call__(self, call: Invocation) -> CompletedRun:
+        if len(self.calls) == self.at:
+            if self.compact:
+                self.compact_next = True
+            else:
+                self.unreported_next = True
+        return await super().__call__(call)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("compact", [False, True])
+async def test_a_split_keeps_its_answer_but_not_a_session_it_cannot_follow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, codex_home: Path, compact: bool
+) -> None:
+    """#1261 review F1, F2: a part with no input count, or one whose input shrank (codex
+    compacted between the parts), keeps the ask's answer; the session is not kept, so the next
+    ask starts fresh instead of resuming from a summary or unknown totals."""
+    monkeypatch.setattr(cli_agents, "MAX_INPUT_CHARS", 6000)
+    monkeypatch.setattr(_codex_session, "PART_CHARS", 5000)
+    codex = _SplitAt(1, compact=compact)
+    agent = _agent(codex, tmp_path)
+    rollout = _rollout(codex_home, "thread-1")
+    answer = await agent.ask(_request())
+    parts = len(codex.calls)
+    assert answer.text == "OK"
+    assert answer.calls == parts
+    assert answer.usage.output_tokens == 3 * parts  # each part's own output, once
+    assert not rollout.exists()
+    assert len(agent._sessions or ()) == 0
+    await agent.ask(_request())
+    assert "resume" not in codex.argv(parts)
+
+
+def test_a_compaction_followed_by_a_large_turn_is_still_caught() -> None:
+    """#1261 review F2: 300k-token session, ~1M-character next part. Kept whole, it holds
+    ~550k; compacted to ~110k first, it holds ~360k: more than before, yet a compaction."""
+    part = "x" * 1_000_000
+    assert _codex_session.compacted(360_000, 300_000, part)
+    assert not _codex_session.compacted(550_000, 300_000, part)
+    assert not _codex_session.compacted(300_400, 300_000, "small change")
+    assert _codex_session.compacted(110_000, 300_000, "small change")

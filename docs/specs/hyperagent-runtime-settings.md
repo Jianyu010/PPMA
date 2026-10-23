@@ -227,7 +227,11 @@ and a slot remembers it across switching backends, #904). In `same` mode a Core 
   (`input_too_large`), and a full-surface decide prompt can be longer (#1261). A fresh session's
   prompt over that is sent as several turns of at most 1,000,000 characters, cut at line ends;
   every part but the last asks for a bare `OK`, and the last carries the question. A resumed
-  turn that would itself be over the limit starts a fresh, split session instead. Outside a
+  turn that would itself be over the limit starts a fresh, split session instead. The session is
+  kept only when every part reported its input count and none lost history; otherwise the
+  answer stands and the session retires. "Lost history" means a turn holding fewer tokens than
+  the session so far plus one per 8 characters of its own text, which also catches a compaction
+  followed by a large part. Outside a
   session (`fresh` mode, attachments, history) an over-limit prompt fails before any run with a
   `BudgetExhaustedError` that names the limit: the request's fault, never an engine outage.
   Live: a 1.26M-character prompt went as 2 parts and was answered; the next ask resumed with
