@@ -81,7 +81,7 @@ def _attach(**overrides: object) -> LocalAttach:
 def test_a_fresh_install_ships_switching_off(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The first slice is default-off: no local model, no routing, nothing to install first."""
+    """E09: the first slice is default-off: no local model, no routing, nothing to install first."""
     manager = _manager(tmp_path / "engines.json", monkeypatch)
     view = manager.routing()
     assert view.settings.enabled is False
@@ -102,7 +102,7 @@ def test_a_fresh_install_ships_switching_off(
 def test_an_api_only_install_is_ready_without_any_local_model(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A local model is optional: the API slot alone makes routing usable (§9)."""
+    """E09: a local model is optional — the API slot alone makes routing usable (§9)."""
     manager = _manager(tmp_path / "engines.json", monkeypatch)
     manager.update("main", API_URL)
     view = manager.routing()
@@ -113,7 +113,7 @@ def test_an_api_only_install_is_ready_without_any_local_model(
 def test_a_file_from_before_the_feature_loads_as_off_without_a_migration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A pre-#773 file names no routing or local section, so there is nothing to reinterpret."""
+    """E01: a pre-#773 file names no routing or local section, so nothing is reinterpreted."""
     path = tmp_path / "engines.json"
     path.write_text(
         json.dumps({"version": 1, "slots": {"main": {"kind": None}, "system1": {"kind": None}}}),
@@ -518,6 +518,26 @@ def test_a_failing_probe_keeps_the_binding_and_explains_itself(
     assert view.status == "failing"
     assert view.detail == "The local engine did not answer on its endpoint"
     assert view.model == "qwen3:4b", "a failed probe never forgets the owner's binding"
+
+
+def test_a_probe_that_finishes_after_a_rebind_says_nothing_about_the_new_engine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E08: a hot switch of the binding must not inherit the old engine's health."""
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    manager.attach_local(_attach())
+
+    def probe(base_url: str, model: str) -> tuple[bool, str | None]:
+        # The owner attaches a different engine while this socket is still open, so the answer
+        # below is about the engine that is no longer bound.
+        manager.attach_local(_attach(base_url="http://127.0.0.1:11500/v1", model="qwen3:8b"))
+        return True, None
+
+    monkeypatch.setattr("ppma.bootstrap.engine_runtime._local_probe", probe)
+    view = asyncio.run(manager.probe_local())
+    assert view.model == "qwen3:8b"
+    assert view.status == "untested", "the old engine's health says nothing about this one"
+    assert view.detail is None
 
 
 def test_probing_with_no_binding_answers_without_network(
