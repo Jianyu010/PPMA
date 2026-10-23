@@ -411,6 +411,11 @@ def _handle_redirect(
     category = categories.get(name if isinstance(name, str) else record.category)
     if category is None or item is None:
         return None
+    links = application.args.get("links")
+    if isinstance(links, list) and any(
+        isinstance(link, dict) and link.get("kind") == "contradicts" for link in links
+    ):
+        return None  # rule 11 needs the link, as the identity redirect keeps it (#697, #1333 F4)
     holder = _holder_of(item, category, record, entries)
     if holder is None:
         return None

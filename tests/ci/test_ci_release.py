@@ -16,6 +16,7 @@ from scripts.ci_release import (
     Release,
     add_section,
     build_range,
+    first_parent_count,
     last_release_date,
     next_version,
     nightlies_in,
@@ -482,6 +483,33 @@ def test_a_release_after_nightlies_upgrades_from_the_stable_tag_and_names_them()
     assert ASKED == [("ppma-v0.1.0", "c" * 40, "0.2.0")]
     pull = next(body for _, p, body in gh.writes if p == "/pulls")
     assert "Covers the nightly builds `0.1.1` → `0.1.2`." in pull["body"]
+
+
+def test_the_dev_build_range_counts_merges_into_main_not_pr_commits() -> None:
+    """#1337: the notes' devN is the build rule's, one per merge into ``main``."""
+    gh = _second()
+    gh.compared = [
+        {"sha": "p" * 40, "commit": {"message": "wip"}, "parents": [{"sha": "t" * 40}]},
+        {"sha": "q" * 40, "commit": {"message": "wip 2"}, "parents": [{"sha": "p" * 40}]},
+        {
+            "sha": "c" * 40,
+            "commit": {"message": "Merge pull request #7"},
+            "parents": [{"sha": "t" * 40}, {"sha": "q" * 40}],
+        },
+    ]
+    _prepare(gh, date(2026, 11, 6))
+    pull = next(body for _, p, body in gh.writes if p == "/pulls")
+    assert "`0.1.1.dev1` → `0.1.1.dev1` (no nightly" in pull["body"]
+
+
+def test_the_release_count_is_the_build_rules_count() -> None:
+    from ppma.common import version
+
+    merge = {"sha": "m", "parents": [{"sha": "b"}, {"sha": "x"}]}
+    commits = [{"sha": "x", "parents": [{"sha": "t"}]}, {"sha": "b", "parents": [{}]}, merge]
+    for head in ("m", "b", "x", "nowhere"):
+        assert first_parent_count(commits, head) == version.first_parent_count(commits, head)
+    assert first_parent_count(commits, "m") == 2
 
 
 def test_publish_refuses_a_nightly_version_as_stable() -> None:

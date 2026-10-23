@@ -1,0 +1,761 @@
+# Release cadence and regression testing standard
+
+A portable standard for nightly, weekly and biweekly quality runs, scenario-based regression cases,
+and stable releases. Version 1.0, 2026-10-23.
+
+This file is product-neutral, so other repositories can adopt it unchanged. PPMA's application of
+it is `docs/specs/regression-scenarios.md`: that spec names PPMA's routes, checks and issues. Where
+the two differ, this standard sets the rules and the spec records PPMA's choices within them.
+
+> **The standard in one paragraph.** Three nested test cadences decide what a build is worth. A
+> green **nightly** marks a dev build as usable, a green **weekly** marks it as a rollback point,
+> and a green **biweekly** (automated plus human sign-off) turns it into the next stable release.
+> What runs is a tree of **scenarios** in the repository: each scenario guards one feature's goal
+> and holds several **cases**, different ways the feature is used or can fail. Cases are declared
+> as files, so adding one needs no code. Each case has a **tier** (nightly, weekly, biweekly or
+> manual) that says how often it runs. **Hard invariants** must hold on every run. The goal
+> itself is judged by a **vote** across a scenario's cases. That way, a model that reaches the
+> goal by an unscripted route is not a regression, and one rehearsed wording cannot make a broken
+> feature look green. A PR that closes a feature issue must leave a case behind. Every run is also
+> judged on tokens, latency, accuracy and resources against a per-case baseline.
+
+## How to read this document
+
+Sections 1 to 4 are policy: versions, cadences, pass bars and what to test. Sections 5 to 11 are
+the build specification: file formats, the runner, verdicts, lifecycle and gates, detailed enough
+to implement without further discussion. Section 12 says how to port the standard to a repository
+and what that repository must provide. Section 13 lists every tunable with its default. Words in
+**bold** in a rule are normative. A repository may tune the numbers (section 13) but not the
+rules.
+
+| Section | Covers |
+|---|---|
+| [1. Terms](#1-terms) | scenario, case, repeat, tier, invariant, predicate, verdicts |
+| [2. Versions and build identities](#2-versions-and-build-identities) | dev builds, tags, what each cadence does to a build |
+| [3. The three cadences](#3-the-three-cadences) | nightly, weekly, biweekly; the two-week cycle; failure handling |
+| [4. Pass bars and metrics](#4-pass-bars-and-metrics) | failures, tokens, latency, accuracy, resources; baselines |
+| [5. What to test](#5-what-to-test) | test families every product should consider |
+| [6. Scenarios and cases](#6-scenarios-and-cases) | the model, tiers, human-run cases, repository layout |
+| [7. File formats](#7-file-formats) | scenario, automated case, manual case, sign-off, triage |
+| [8. The runner](#8-the-runner) | command line, selection, isolation, execution, results |
+| [9. Judging a case](#9-judging-a-case) | hard invariants, expected failures, predicates, the judge |
+| [10. Verdicts](#10-verdicts) | repeats, retries, voting, BLOCKED, triage |
+| [11. Lifecycle and governance](#11-lifecycle-and-governance) | probation, quarantine, retirement, checks, PR gate, index |
+| [12. Porting guide](#12-porting-guide) | what a repository provides; rollout order |
+| [13. Tunables and defaults](#13-tunables-and-defaults) | every number in one table |
+
+## 1. Terms
+
+| Term | Meaning |
+|---|---|
+| scenario | One feature's goal, written as an outcome ("the assistant asks when unsure and acts when sure"). A directory in the repository. |
+| case | One way the feature is used or can fail: a different wording, starting state or route to the scenario's goal. A directory under its scenario. |
+| repeat | Running the **same** case again. Repeats smooth noise in the metrics; they are never votes. |
+| tier | How often a case runs: `nightly`, `weekly`, `biweekly`, or `manual` (a person runs it at the biweekly). |
+| floor | The least frequent cadence at which a scenario must have coverage. |
+| hard invariant | A property checked on every case run that no vote, retry or waiver can override (no errors, no lost work, budget respected, privacy rules kept). |
+| predicate | A check of the case's goal, read from the product's **state** (records, outbox, UI state), never from prose. |
+| judge | A pinned model that scores answer text against required facts and forbidden claims. Only for text; never overrides a predicate or invariant. |
+| counted case | A case that applies to the run or row (its tier, platform and backend match) and is active or quarantine-expired. Its result takes part in the scenario verdict, and it stays counted even if it could not run (10.3). |
+| verdicts | `PASS`, `FAIL`, `BLOCKED` (could not run: missing platform, backend, runner or judge), `NOT_RUN` (cap reached, manual, deselected), `STALE` (evidence for another build or case revision). Metrics add `NO_BASELINE`. |
+| candidate | The exact build (commit SHA) a biweekly evaluates for release. |
+
+**Unavailable never means passed.** Anything that could not run is BLOCKED or NOT_RUN and is
+shown; it is never folded into PASS.
+
+## 2. Versions and build identities
+
+No pull request ever names or edits a version. Versions are computed from history, so every build
+has a number whether or not a test ran, and two PRs never conflict over it.
+
+| Event | Version | Made by |
+|---|---|---|
+| Merge to main | `X.Y.(Z+1).devN` | nobody: computed, N = commits since the newest version tag (stable or nightly) |
+| Nightly passes on a main commit | `X.Y.(Z+1)` | the nightly job tags that commit |
+| Nightly fails or does not run | unchanged; `devN` keeps growing | – |
+| Biweekly passes | `X.(Y+1).0`; patch and devN back to 0 | the release PR tags the candidate |
+| 1.0 and breaking changes after it | `X+1` | the owner |
+
+- **The patch number belongs to the nightly.** Every build that passes the full nightly is a real,
+  tagged version, merges between nightlies are dev builds of the next one, and a stable release is
+  always `X.Y.0`.
+- Worked example: `0.1.0`, merges `0.1.1.dev1` to `0.1.1.dev123`, green nightly `0.1.1`, merge
+  `0.1.2.dev1`, red nightly (still `0.1.2.devN`), green nightly `0.1.2`, biweekly release `0.2.0`.
+  Order: `0.1.0 < 0.1.1.dev1 < 0.1.1.dev123 < 0.1.1 < 0.1.2.dev1 < 0.1.2 < 0.2.0`. A large devN is
+  itself a signal that the nightly has been red for a while.
+- **Stable means `X.Y.0`, and only that.** A tag `vX.Y.Z` with `Z > 0` is a nightly build, never a
+  stable one. Installers and updaters choose stable versions by that rule. Before 1.0 the patch
+  number does not mean "fixes only"; a repository may revisit that at 1.0.
+- Ecosystem spelling: PEP 440 `0.1.2.dev57`; SemVer `0.1.2-dev.57`. Pick the one your package
+  manager sorts correctly.
+- Tagging is idempotent: a commit that already has a version tag is left alone, an existing tag is
+  never moved, and a stale run (its commit is older than the newest tag) does not tag.
+- The weekly adds a **tag, not a number**: `weekly-YYYY-MM-DD` marks the green weekly's build as an
+  immutable rollback point. A red or blocked run never creates or moves a tag.
+
+## 3. The three cadences
+
+Each higher cadence runs everything the lower ones run, plus more.
+
+| Cadence | Runs | Humans | On | Pass does | Fail does |
+|---|---|---|---|---|---|
+| Nightly | every nightly-tier case | none | tip of main, every night | tags the build `X.Y.(Z+1)` (section 2) | no tag; fix forward the next working day |
+| Weekly | every nightly- and weekly-tier case, on the main platform and pinned backend | none | the latest green nightly, at the weekend | tags the build as a rollback point | firefight: a priority fix within the week |
+| Biweekly | every automated case (all three tiers) on every supported platform and backend, plus every counted manual case | testers sign off | the candidate (3.1) | the release PR tags `X.(Y+1).0` on that exact SHA | firefight Tue to Fri; if not re-proved by Friday, skip the release |
+
+### 3.1 The two-week cycle
+
+| When | What happens |
+|---|---|
+| Every night | Nightly on the tip of main. After a fix for a red nightly merges, someone starts the nightly by hand on the new tip, so the day's version is tagged the same day. |
+| Weekend | Weekly on the latest green nightly. Promotes probation cases that passed (11.1) and refreshes the reservoir index (11.5). |
+| Second Tuesday | **Cutoff:** that morning's green nightly becomes the candidate. Its SHA, dependency lock, fixture revision, backend and model pins and the case-tree revision are frozen. Later merges wait for the next cycle. |
+| Tue to Thu | Testers run the manual cases on the candidate; the automated biweekly runs on it in parallel on every platform row. |
+| Thursday evening | Someone stamps the candidate PASS or FAIL from the combined evidence. |
+| Friday | Release from the stamped candidate, or skip the release. A weekly-tagged build is **not** released instead: it has no human sign-off. |
+
+A resubmitted candidate (a fix after Tuesday) is a new SHA. **Every** automated row and **every**
+manual sign-off is redone on it; all evidence for the old SHA is STALE. **Evidence from two SHAs
+is never combined.**
+
+## 4. Pass bars and metrics
+
+A build can be released only with **no failures** and every case within its baseline on tokens,
+latency and accuracy. Nightly and weekly runs report the same bars, but there a metric regression
+warns instead of failing. Correct but slower or costlier is still a regression.
+
+| Bar | Measured as | Limit | When exceeded |
+|---|---|---|---|
+| Failures | every hard invariant and every scenario verdict | zero | the run fails |
+| Tokens | input + output (+ cache read/write) tokens per case, same key (4.1) | an increase of at most 5% over baseline | an increase blocks the biweekly and warns on nightly and weekly; a decrease beyond 5% only warns (4.1) |
+| Latency | product-defined points, e.g. submit to first token, submit to complete | an increase of at most 5% (may be widened once its noise is measured) | an increase: as tokens; a decrease is an improvement |
+| Accuracy | 0 to 1 judge score on judged cases | a drop of at most 5% | a drop blocks the biweekly and warns on nightly and weekly; a rise is an improvement |
+| Resources | peak memory, memory growth over a long session, CPU idle and busy | set once measured | as tokens; a leak in a long-session case fails the biweekly |
+| Critical | any metric off by more than 20% | – | files a critical issue even on a nightly |
+
+### 4.1 Baselines
+
+- **Baseline** = the median of the last 5 green runs of that case with the same key. Fewer than 5
+  eligible runs is NO_BASELINE, never PASS.
+- **Key** = (case id, case hash, platform, backend, agent, model, judge model, rubric version).
+  Changing any part starts a new baseline; there is no comparison across keys.
+- **Repeats:** each case runs 3 times (weekly and biweekly) and the median is compared, so one
+  slow call does not trip the bar. The nightly runs once and only reports.
+- **Token drops:** a token decrease of more than 5% warns on every cadence and never blocks; a
+  person checks it, because a sharp fall often means a truncated or skipped answer. Accuracy drops
+  and latency or token increases are regressions (the table above).
+- Failed runs, stale SHAs, incomplete artifacts and spec drift never enter a baseline.
+  Re-initialising a baseline needs a recorded reason.
+
+## 5. What to test
+
+Each family below becomes one or more scenarios. Drop the families a product does not have and add
+its own. The floor column is the recommended minimum cadence.
+
+| Family | Covers | Floor |
+|---|---|---|
+| Installation | clean install and upgrade over the previous stable, on each platform; uninstall and restart | weekly automated where possible, manual per platform |
+| Controls | every button, menu and setting does what its label says | nightly for the main path, weekly for the rest; native windows manual |
+| Integrations | connection and message exchange with fake peers: one that only sends, one that only receives, one that does both ("2+1") | nightly for one round trip, weekly for the rest |
+| Model backends | the same scenarios on each supported inference backend | nightly on one pinned backend, all backends biweekly |
+| Background work | jobs the product dispatches: each kind, plus stop and postpone, end to end | weekly; one of each kind biweekly on every platform |
+| Core decisions | the product's central logic across its input space and confidence levels | nightly anchors, the full grid weekly |
+| History and load | a prepared history, then parallel operations; long sessions for leaks | nightly short form, biweekly long form |
+| Long human traces | exploratory use over a long span (a week of real use) that drifts from any script | manual, biweekly |
+
+> **Deterministic beats live where it can.** Some grids need an input the live model cannot be
+> steered to produce, such as "behaves correctly at each confidence score". Those belong in
+> ordinary deterministic tests with a fake model. Keep a few anchor inputs as live cases.
+
+## 6. Scenarios and cases
+
+### 6.1 Why several cases per scenario
+
+A model may reach the right outcome by a route nobody scripted, so one failed case is not yet a
+regression: several cases protect against **false failures**. The opposite risk is worse: one
+rehearsed wording passes while the feature is broken for everyone else. Three things together
+protect against **false passes**:
+
+- **Cases that really differ** in wording, starting state or route. Each case declares
+  `differs_by`; three paraphrases of one sentence count as one.
+- **A pass-rate threshold** at full depth (biweekly: at least 2/3 of counted cases).
+- **Hard invariants on every run**, which no vote can outweigh.
+
+A scenario must have at least **3 non-retired cases** once it has been active for 14 days.
+
+### 6.2 Tiers
+
+| Tier | Runs in | Counts how |
+|---|---|---|
+| nightly | nightly, weekly, biweekly | every counted nightly case must pass (one retry, 10.2) |
+| weekly | weekly, biweekly | in the weekly vote and the biweekly vote |
+| biweekly | biweekly | in the biweekly vote on every platform and backend row |
+| manual | biweekly, by a person | a separate required sign-off, not a vote (10.4) |
+
+Every scenario has a **floor**. The recommended floor is nightly, so every feature is exercised
+every night. A scenario that cannot run nightly (for example, it needs a GUI session on another OS)
+states a `floor_reason`. The nightly is capped by a budget (11.2), which forces a choice of what
+really belongs there.
+
+### 6.3 Human-run cases
+
+Some cases need a person: long traces that drift from any pre-planned script, installation on real
+machines, button-by-button checks of native windows. They are first-class cases with
+`tier: manual`, written as checklists inside their scenario.
+
+- They run at the biweekly only, on the frozen candidate.
+- Each run leaves a sign-off bound to the candidate SHA and the case hash (7.4); any other SHA or
+  hash makes it STALE.
+- Every manual run is **recorded** (the product's record/replay or event export). A recorded trace
+  that found a bug is turned into an automated case with one command (`distill`, 8.1), so a human
+  find becomes a nightly or weekly regression.
+
+### 6.4 Repository layout
+
+```
+tests/scenarios/
+  README.md                       how to add, change and retire a case (11.6)
+  <runner modules>                the generic runner (section 8) + this repo's adapter (section 12)
+  <scenario-id>/
+    scenario.yaml
+    fixtures/                     committed inputs: images, documents, payloads, state snapshots
+    triage.yaml                   optional scenario-level triage (10.5); never hashed
+    cases/
+      <case-id>/case.yaml         automated case
+      <case-id>/case.md           manual case (tier: manual)
+      <case-id>/fixtures/         optional, case-only inputs
+      <case-id>/triage.yaml       optional triage history; never hashed (10.5)
+```
+
+- **IDs are stable slugs, never indices**: lower-case words joined by hyphens, at most 48
+  characters, equal to the directory name. With indices, parallel PRs collide on the same number,
+  and a removal renumbers everything after it, breaking every baseline keyed to those numbers.
+- A case's global ID is `<scenario-id>/<case-id>`.
+- **Retire, never delete.** The ID stays reserved and its baseline history is kept.
+- **The repository is the source of truth.** Any issue or page that lists the cases is generated
+  from the tree (11.5); nobody edits it by hand.
+
+## 7. File formats
+
+All files are validated by a schema with unknown keys rejected. Field names are normative; the
+values in angle brackets come from the porting repository (section 12).
+
+### 7.1 `scenario.yaml`
+
+```yaml
+id: assistant-confidence
+title: Acts, asks or stays silent by confidence
+goal: >
+  Given an input and the current state, the product acts when it is confident, asks the user
+  when it is not, and stays silent when nothing is owed.
+family: core                     # a family from section 5, or the repo's own
+feature_issue: 123               # the feature issue this scenario guards; null for seeds
+owner: "@handle"                 # mirrored in CODEOWNERS for the directory
+status: active                   # active | retired
+retired_reason: null
+activated_at: 2026-10-23         # when it became active; drives the 3-case rule
+floor: nightly                   # nightly | weekly | biweekly | manual
+floor_reason: null               # required unless floor is nightly
+hard_invariants: default         # "default" or a list containing default plus extra names
+vote: {biweekly: "2/3", reason: null}   # optional override; needs a reason
+```
+
+### 7.2 `case.yaml` (automated)
+
+```yaml
+id: paraphrase-low-confidence
+title: An ambiguous request in other words gets a question, not an action
+tier: weekly                     # nightly | weekly | biweekly
+status: probation                # probation | active | quarantined | retired
+quarantine: null                 # {owner, since: YYYY-MM-DD, until: YYYY-MM-DD, reason}
+retired_reason: null
+differs_by: wording              # wording | state | route
+platforms: [linux, macos, windows]      # elsewhere: not applicable, not counted (8.2)
+backends: [<backend-label>]      # or [any]
+repeats: 3                       # same case again, for metric medians
+budget: {calls: 20, minutes: 5}  # model calls and wall minutes for one attempt
+setup:
+  state: ../../fixtures/week3.snapshot  # optional committed state snapshot, restored fresh
+  fakes:                         # fake peers for integrations
+    - {id: sender-a, role: sender, emits: [<event-type>]}
+    - {id: receiver-b, role: receiver, accepts: [<action>], outcome: succeeded}
+  user: {answer: first_option}   # first_option | dismiss | silent
+  options: {}                    # adapter-specific setup, validated by the adapter
+steps:
+  - input: "Could you sort out something for Saturday?"
+  - wait: settled
+predicates:
+  - state: {source: questions, where: {status: open}, count: ">=1"}
+  - state: {source: actions, where: {target: receiver-b}, count: 0}
+judge: null                      # 9.4, only for answer text
+expect_failures: []              # 9.2: [{invariant: <name>, reason: "..."}]
+entrypoint: null                 # code escape hatch: path::function returning an observation
+```
+
+| Field | Rule |
+|---|---|
+| `tier`, `status` | lifecycle in 11.1; manual cases use `case.md` |
+| `quarantine` | `owner`, `since`, `until` (at most 14 days after `since`), `reason` |
+| `differs_by` | required: why this is a separate case, not a repeat |
+| `platforms`, `backends` | labels the run is configured with; on a run or row they don't list, the case does not apply and is not counted (8.2). A listed platform with no runner is BLOCKED |
+| `repeats` | default 3; the nightly always runs 1 |
+| `budget` | required; summed for the nightly budget (11.2) |
+| `setup.fakes` | role `sender` (emits only), `receiver` (accepts actions, answers with `outcome`: `succeeded`, `rejected` or `failed`) or `both` |
+| `setup.user` | the stand-in user answering the product's questions: first option, dismiss, or silent (never answers) |
+| `steps` | at least one, from the step vocabulary (8.3) |
+| `predicates` | at least one (9.3) |
+| `entrypoint` | when set, `steps` may be empty; the function receives the same context the declarative runner builds and returns the same observation |
+
+### 7.3 `case.md` (manual)
+
+```markdown
+---
+id: semester-long-trace
+title: A week of real use, driven by hand
+tier: manual
+status: active
+differs_by: route
+platforms: [macos, windows]
+backends: [<backend-label>]
+estimate_minutes: 90
+---
+
+## Goal
+What the tester proves, in the scenario's terms.
+
+## Setup
+Install from the candidate; which state; which peers are connected.
+
+## Steps
+1. ...
+
+## Pass when
+- [ ] ...
+
+## Fail when
+- ...
+```
+
+### 7.4 Sign-off (one per manual case, platform and backend row)
+
+```yaml
+case: assistant-confidence/semester-long-trace
+case_hash: <same hash definition as automated cases, 7.6>
+candidate_sha: <full SHA>
+tester: "@handle"
+platform: {os: macos, version: "16.1", build: "<product version>"}
+backend: <backend-label>
+agent: <agent>
+model: <model>
+verdict: PASS                    # PASS | FAIL
+checked: [1, 2, 3]               # the "Pass when" items ticked
+notes: "..."
+recording: <path to the recording>
+signed_at: 2026-11-03T15:20:00Z
+```
+
+### 7.5 `triage.yaml`
+
+```yaml
+- {run: <run id>, case: <case-id>, verdict: product_broke, issue: 1301}
+- {run: <run id>, case: null, verdict: infra, issue: 1302}    # scenario-level record
+```
+
+Verdicts: `product_broke | model_worse | script_too_narrow | infra`. Write one record per failing
+case. Add a scenario-level record (`case: null`) for a failure that belongs to no case, such as
+infrastructure. Case records live in the case directory; scenario-level records live in the
+scenario directory.
+
+### 7.6 Case identity (`case_hash`)
+
+SHA-256 over these inputs, sorted by path:
+
+- the canonical YAML of the case file (or the `case.md` front matter and body);
+- the scenario fields that change what cases mean (`goal`, `hard_invariants`);
+- every file the case references (fixtures, snapshot contents).
+
+**Not hashed:** `title`, `status`, `quarantine`, `retired_reason`, triage files, and the
+scenario's `owner`, `feature_issue`, `floor`, `vote` and `activated_at`. The same definition holds
+for manual cases, so a scenario change makes old sign-offs STALE.
+
+## 8. The runner
+
+One runner executes every tier; the three scheduled jobs differ only in schedule and `--tier`. The
+runner core is generic; the repository supplies an adapter (section 12).
+
+### 8.1 Command line
+
+```
+scenarios run --tier nightly|weekly|biweekly
+    [--scenario ID ...] [--case SCENARIO/CASE ...]
+    --platform linux|macos|windows --backend LABEL
+    --agent NAME [--agent-model M] [--judge-model M]
+    [--max-calls N] [--out DIR] [--inference live|record|replay]
+scenarios check                # offline validation (11.2); part of the PR checks
+scenarios index                # renders the reservoir index (11.5)
+scenarios distill RECORDING --scenario ID   # recorded trace -> probation case draft
+```
+
+`--judge-model` has no default: without it, a selected case that has a judge is BLOCKED (judge).
+The rubric version is a constant in code. Both are recorded in the results.
+
+### 8.2 Selection
+
+A case is selected when all hold:
+
+- its scenario and itself are not retired;
+- its tier is at or below the run's tier (nightly < weekly < biweekly). Manual cases are never
+  executed by the runner. At the biweekly they are judged by their sign-offs (10.4), not by a
+  runner verdict;
+- the run's platform is in its `platforms` and the run's backend is in its `backends` (or it lists
+  `any`). A case that does not list the row's platform or backend does not apply to that row: it
+  is neither selected nor counted there. A case that applies but cannot run (no runner for the
+  platform, backend unreachable, no judge, run cap reached) is selected and reported BLOCKED or
+  NOT_RUN;
+- its status is `active` (counts), `probation` (runs, does not count) or `quarantined` (runs and
+  does not count until its `until` date has passed; afterwards it is treated exactly as active).
+
+### 8.3 Execution and isolation
+
+- **Fresh state for every case and every repeat.** Each gets a new data directory or database and
+  a new product instance, with the snapshot restored and the fakes and stand-in user started.
+  Nothing carries over.
+- **No clock tricks** unless the product supports them natively. Times in steps are relative to
+  the run's start (`at: -2d`, `at: now`).
+- Cases run one at a time, so call caps and latency stay comparable; repeats run back to back.
+- **Settling:** after the steps, the runner waits until the product is quiescent (idle, no pending
+  work, state stops changing), with a stall watch. A case ends with an implicit settle.
+- **Caps:**
+  - If the remaining run cap (`--max-calls`) is below a case's `budget.calls`, the case is NOT_RUN
+    (cap) **before** it starts, and the run is FAIL (cap).
+  - Inside a case, exceeding its own `budget.calls` fails the `within_cap` invariant.
+  - Exceeding `budget.minutes` is FAIL (timeout).
+- A step the product rejects is FAIL (step_rejected), not BLOCKED.
+
+| Step | Does |
+|---|---|
+| `input: "<text>"` | the user's own words through the product's main input |
+| `event: {from, type, payload, at?}` | a fake peer reports something to the product |
+| `import: [<fixture>, ...]` | files imported the way users import them |
+| `ui: {action, target, value?}` | a UI action by accessible name (click, fill, select) |
+| `answer: {match, option \| dismiss}` | answers one specific question instead of the default user |
+| `wait: settled` | the settle barrier |
+| `wait: {seconds: n}` | a wall wait for time-based behaviour, within `budget.minutes` |
+| `parallel: [<step>, ...]` | the listed steps at once |
+
+The adapter may add steps; each new step is documented in the repository's scenarios README.
+
+### 8.4 Results
+
+```
+<out>/run.json                                   the run: verdicts, votes, metrics
+<out>/cases/<scenario>/<case>/<attempt>/         state dumps, logs, recording if synthetic
+<out>/signoffs/<scenario>/<case>/<platform>-<backend>.yaml   biweekly only
+```
+
+```json
+{"run_id": "...", "tier": "weekly", "sha": "...", "started_at": "...", "finished_at": "...",
+ "platform": "linux", "backend": "...", "agent": "...", "model": "...",
+ "judge": {"model": "...", "rubric_version": "..."}, "verdict": "PASS",
+ "scenarios": [{"id": "...", "verdict": "PASS",
+   "vote": {"rule": ">=1", "passed": 2, "counted": 3, "not_counted": 1},
+   "cases": [{"id": "...", "case_hash": "...", "status": "active", "verdict": "PASS",
+     "baseline_key": {"platform": "...", "backend": "...", "agent": "...", "model": "...",
+                      "judge_model": null, "rubric_version": null},
+     "attempts": [{"repeat": 1, "verdict": "PASS", "reason": null,
+       "invariants": {"no_errors": "PASS"}, "predicates": [{"spec": {}, "verdict": "PASS"}],
+       "judge": null,
+       "metrics": {"model_calls": 7, "input_tokens": 0, "output_tokens": 0,
+                   "wall_seconds": 0, "first_token_seconds": null}}]}]}],
+ "blocked": [{"case": "...", "why": "platform"}], "problems": []}
+```
+
+Results are published as run artifacts (kept at least 30 days) and fed to the baseline store. Only
+synthetic recordings are published.
+
+## 9. Judging a case
+
+A case run is PASS when every hard invariant passes, every predicate passes and, if it has a
+judge, the score is at or above its `min_score`. Otherwise it is FAIL, with the first failing
+check as the reason.
+
+### 9.1 Hard invariants
+
+Checked on **every** case run, whatever the vote. The repository implements its default set from
+this catalogue; scenarios may add more by name.
+
+| Invariant | Fails when | Waivable (9.2) |
+|---|---|---|
+| `no_errors` | an error-level log line from any component | no |
+| `settles` | the settle barrier gave up, or progress stalled | no |
+| `ends_idle` | the product is not idle at the end | no |
+| `no_lost_work` | work the product accepted has no recorded outcome (an action never acknowledged, a job never finished) | no |
+| `inputs_answered` | a user input got no decision or response | no |
+| `within_cap` | the case exceeded its own `budget.calls` | no |
+| `policy_kept` | a privacy, permission or data-flow rule was broken | no |
+| `no_failed_internals` | an internal failure was recorded (a failed trigger or job) | yes |
+| `no_open_questions` | a question to the user is still open at the end | yes; waived automatically for `setup.user: silent`, which then requires a predicate on the expected questions |
+
+A repository may already have run-level checks (a soak, a smoke run). It **reuses them**:
+refactor them into functions over one case's observation. Then the old run and the runner share
+code, and no existing proof is weakened.
+
+### 9.2 Expected failures
+
+Some cases test a failure path, such as a receiver answering `failed` or a job that is stopped.
+Such a case lists the invariants it deliberately trips in `expect_failures`, each with a reason.
+For that case only, a listed invariant is not checked. The case **must** then carry a predicate
+asserting that the failure happened, so a missing failure is caught too. Non-waivable invariants
+can never be listed. An unexpected failure is never cleared by a waiver, a retry or a vote.
+
+### 9.3 Predicates
+
+Predicates read state through named **sources** the adapter exposes (for example: records, actions
+sent to fakes, questions to the user, notifications, the UI tree). A source returns a list of
+records; predicates match them.
+
+| Predicate | Matches |
+|---|---|
+| `state: {source, where, count}` | records in a source. `where` maps dotted paths to values or `~regex`. `count` is an integer or a comparison (`">=1"`, `"0"`, `"<=2"`); the default is `">=1"`. |
+| `order: {before, after}` | two state predicates whose first matches occur in that order |
+| `absent: <predicate>` | passes when the wrapped predicate matches nothing |
+
+**Pick predicates any correct route satisfies.** A case that passes only when the model takes the
+one route its author imagined is too narrow; widen it.
+
+### 9.4 The judge (answer text only)
+
+```yaml
+judge:
+  target: {source: replies, where: {kind: summary}}   # selects exactly one text
+  required_facts: ["Saturday 10:00", "tennis with Sam"]
+  forbidden_claims: ["booked a court"]
+  min_score: 0.8
+```
+
+A pinned model scores 0 to 1: required facts present, forbidden claims absent. Its prompt and
+rubric are versioned in code; changing either starts new baselines for judged cases. The judge's
+output is evidence, recorded with its version. It never has release authority on its own.
+
+## 10. Verdicts
+
+### 10.1 Repeats
+
+Repeats of one case are one vote: the case passes when most of its repeats pass. Three repeats of
+one case never count as three cases. The majority applies only to predicates and the judge: **a
+hard-invariant failure in any repeat makes the case FAIL**, whatever the other repeats did.
+Metrics come from the medians of passing repeats; a repeat that failed never enters a baseline.
+
+### 10.2 Nightly retry
+
+A nightly case that failed **only** on predicates or the judge runs once more; both attempts are
+recorded and the second decides. A hard-invariant failure is never retried: it fails the case and
+the scenario.
+
+### 10.3 Scenario and run verdicts
+
+| Run | Counted cases | Scenario passes when |
+|---|---|---|
+| nightly | applicable nightly-tier cases that are active or quarantine-expired | every counted case passes |
+| weekly | applicable nightly- and weekly-tier cases that are active or quarantine-expired | at least one counted case passes; the pass rate is reported and trended, and a rate below 2/3 warns |
+| biweekly | as weekly plus biweekly-tier cases, per platform and backend row; plus counted manual cases | at least 2/3 of counted automated cases pass on every row, and every counted manual case has a current PASS sign-off for that row |
+
+The denominator is always **every** counted case. A counted case that is BLOCKED or NOT_RUN, or a
+counted manual case without a current sign-off, is **not a pass** and stays in the denominator. A
+scenario's verdict is decided in this order:
+
+1. **FAIL** if any counted case run failed a hard invariant (whatever the vote), if a counted
+   manual case has a FAIL sign-off, or if the vote cannot be met even if every case that did not
+   complete were to pass.
+2. **BLOCKED** if any counted automated case did not complete (BLOCKED or NOT_RUN), if a counted
+   manual case has no current PASS sign-off, or if the scenario has cases that apply to the run but
+   none of them counts (for example, all in probation).
+3. **PASS** otherwise, which needs the vote met with every counted case completed.
+
+A scenario with **no case that applies** to the run or row (no case of a selected tier, platform or
+backend; for example a weekly-floor scenario on a nightly) is **omitted** from that run's verdict
+and listed as not applicable. Its floor (11.2) guarantees it is covered at the cadence it names.
+
+Missing evidence can therefore never make a scenario pass. A run passes when every scenario
+passes; any FAIL makes the run FAIL, otherwise any BLOCKED makes it BLOCKED.
+
+### 10.4 Manual cases at the biweekly
+
+Counted manual cases (active, or quarantine expired) need a current PASS sign-off for each
+platform and backend row they list. A missing sign-off is BLOCKED, never a pass (10.3). Testers run probation and in-quarantine manual cases when they
+have time, but those never block. A manual case leaves probation after its first PASS sign-off.
+Retired manual cases are not selected.
+
+### 10.5 Triage
+
+Every failed weekly or biweekly vote and every nightly failure gets a triage record (7.5) from a
+person who read the transcripts. A `script_too_narrow` verdict leads to widening the case in a PR,
+never to rerunning until green. Triage records are not hashed, so recording one neither resets a
+baseline nor sends a case back to probation.
+
+## 11. Lifecycle and governance
+
+### 11.1 Case lifecycle
+
+| Status | Runs | Counts | Enters | Leaves |
+|---|---|---|---|---|
+| probation | yes | no | new case, or an edit that changes `case_hash` | after one green weekly (automated) or one PASS sign-off (manual): the weekly job opens one PR promoting all of them |
+| active | yes | yes | promotion | quarantine or retirement |
+| quarantined | yes | no until its `until` date has passed, then yes | a PR naming `owner`, `since`, `until` (at most 14 days) and `reason` | expiry (automatic) or a PR setting active; renewal needs a new `since`, `until` and reason |
+| retired | no | no | a PR with `retired_reason` | never; the ID stays reserved |
+
+**Bootstrap.** When a repository adopts the standard, its first seed cases are reviewed in one PR.
+After one recorded manual run of each, they enter as **active**, so the first nightly can be green.
+Every later case starts in probation.
+
+### 11.2 Offline checks
+
+These run in every PR's checks, with no model calls and no network:
+
+- **Schema:** every scenario and case file parses and validates; unknown keys are errors.
+- **IDs** are unique, match their directories and follow the slug rule.
+- **References:** every fixture and snapshot exists.
+- **Floor:** every non-retired scenario has a non-retired case that meets its floor.
+  - Floors `nightly`, `weekly` and `biweekly` are met by an automated case at or below that tier: a
+    nightly case meets a weekly floor.
+  - A `biweekly` floor is also met by a manual case.
+  - A `manual` floor is met only by a manual case.
+  - A floor met only by probation or quarantined cases is valid; such runs show the scenario
+    BLOCKED until a case counts.
+- **Case count:** at least 3 non-retired cases once `activated_at` is 14 days old.
+- **Distinct cases:** sibling cases never share a `case_hash`.
+- **Quarantine:** `until` is at most 14 days after `since`, and `since` is not in the future. A past
+  `until` is valid (the case counts again), and the check prints a notice.
+- **Nightly budget:**
+  - Sum the budgets of every nightly-tier case that is not retired and whose scenario is not
+    retired. Twice that sum (one attempt plus one retry reserve) must stay within the nightly call
+    and minute budgets.
+  - The nightly uses the same call budget as its run cap.
+- **Expected failures:** every `expect_failures[].invariant` is in the waivable set (9.1), each
+  entry has a non-empty `reason`, and the case has at least one predicate that asserts the failure
+  (it reads the source where that failure is recorded). Anything else is rejected, and the dry run
+  checks the same.
+- **Dry run** of every case changed in the PR, on a fake model: setup restores, fakes register,
+  every step is accepted, and predicates and invariants evaluate without raising. Its verdict is
+  ignored; it proves the harness, not the behaviour.
+
+### 11.3 The PR gate
+
+Every PR body carries exactly one declaration line, in one of three forms:
+
+```
+Use cases: added <scenario/case>, ...
+Use cases: updated <scenario/case>, ...
+Use cases: not needed, because <reason>
+```
+
+| PR | Must |
+|---|---|
+| closes a feature issue | change something under `tests/scenarios/` and declare added or updated; "not needed" is accepted only with a maintainer's approving review |
+| is part of a feature (does not close it) | declare; only the closing PR must deliver a case |
+| bug fix, performance, other | declare. A bug that a cadence run, a tester or a user caught had escaped the scenarios, so its fix is expected to add or widen a case. Performance PRs name the metrics they expect to move. |
+| retires a case | `retired_reason` set; the floor rule still holds |
+| would close the reservoir index issue | always fails (not subject to report-only) |
+
+Every other rule of the gate starts in **report-only** mode (a warning) and is switched to failing
+when the team adopts it. One setting covers the mode for those rows. The reservoir-close rule is a
+hard failure from day one, and the index issue is also reopened automatically if it is ever
+closed.
+
+### 11.4 Ownership
+
+Each scenario names an owner, mirrored in CODEOWNERS for its directory. The owner reviews case
+changes, triages failed votes and renews or ends quarantines.
+
+### 11.5 The reservoir index
+
+`scenarios index` renders every scenario and case as Markdown: ID, title, tier, status, platforms
+and last weekly verdict. The weekly job writes it into one pinned, never-closing issue (or a docs
+page). The tree is the source; the index is generated.
+
+### 11.6 How a developer adds a case
+
+1. Pick the scenario whose goal the case proves, or create one for the feature (one scenario per
+   feature).
+2. Copy a sibling case directory; change `id`, `differs_by`, `steps` and `predicates`; commit
+   fixtures next to it.
+3. Run the offline checks; optionally run the case live with
+   `scenarios run --case <scenario>/<case>`.
+4. Open the PR with the declaration line. The case counts after its first green weekly.
+
+### 11.7 Data and privacy
+
+Fixtures, snapshots and published recordings are **synthetic**: no real person's messages, health
+data, calendar or photos. Pictures are made for the purpose or licence-free, with their sources
+listed next to them. Recordings of manual runs with real data stay on the tester's machine.
+Published results never contain secrets or tokens.
+
+## 12. Porting guide
+
+The runner core is product-independent: schema, selection, voting, lifecycle, checks, results,
+index and PR gate. A repository adopting the standard provides an **adapter** with these parts:
+
+| Adapter part | Provides | Example |
+|---|---|---|
+| start | a fresh, isolated product instance; restore a state snapshot into it; stop it | start a server on a temporary data directory |
+| fakes | fake peers by role: sender, receiver (with a configured outcome), both | in-process stand-in apps on the product's integration API |
+| user | the stand-in user answering questions: first option, dismiss, silent | a reader of the product's notification feed |
+| steps | handlers for the step vocabulary (8.3), plus any product steps | `input` posts to the request endpoint; `ui` drives a headless browser |
+| settle | a quiescence barrier and a progress signal for the stall watch | an idle endpoint, or queue depth and log length |
+| sources | named state readers for predicates and the judge | records, actions, questions, replies, UI tree |
+| invariants | the default set from 9.1, mapped to the product | existing smoke-run checks, refactored per case |
+| metrics | model calls, tokens, latency points, resources per attempt | the product's usage counters |
+| recorder | record a run; replay it; distill a recording into a case draft | record/replay cassettes, event export |
+| labels | the platform and backend labels the repo supports | linux, macos, windows; two inference backends |
+
+### 12.1 Rollout order
+
+| Step | Delivers | Gate switched on |
+|---|---|---|
+| 1 | schema, offline checks, dry run; seed one scenario per family (bootstrap, 11.1) | offline checks fail PRs |
+| 2 | runner and adapter; nightly job runs the seed cases next to any existing run | none: nightly reports only |
+| 3 | repeats, votes, judge, metrics written per attempt | none |
+| 4 | PR declaration line and gate, reservoir index | gate in report-only mode |
+| 5 | weekly job, rollback tags, probation promotion | weekly tags |
+| 6 | baselines and metric bars | bars warn |
+| 7 | biweekly rows on every platform, manual sign-offs, release binding | release requires a green biweekly |
+| 8 | retire the old run once its scenarios have been green for a week | – |
+
+**No new gate is switched on before its evidence path has run green.** Existing checks stay until
+the scenarios replacing them have proved themselves.
+
+### 12.2 What stays the repository's own
+
+- Which families apply, and the product's own scenarios.
+- Where jobs run. Real machines with sessions are needed wherever GUI or installer claims are made,
+  and a Linux run never stands in for another platform.
+- Where results and baselines are stored and shown.
+- The pinned backend and model per cadence, and the judge model.
+- The days of the cycle, if the team's week differs.
+
+## 13. Tunables and defaults
+
+| Tunable | Default | Notes |
+|---|---|---|
+| cases per scenario (minimum) | 3, once 14 days active | really different (`differs_by`) |
+| repeats per case | 3 (nightly 1) | medians feed metrics |
+| nightly retry | 1, predicate or judge failures only | never for hard invariants |
+| weekly bar | at least 1 counted case passes; warn below 2/3 | |
+| biweekly bar | at least 2/3 per row, plus manual sign-offs | per-scenario override with reason |
+| metric regression bar | 5%: a token or latency increase, an accuracy drop | blocks only the biweekly; a token drop beyond 5% only warns |
+| critical metric warning | more than 20% | files a critical issue on any cadence |
+| latency bar | a 5% increase, widened only after measuring noise | that metric only |
+| baseline | median of last 5 green runs, same key | NO_BASELINE below 5 |
+| nightly budget | 300 model calls, 45 minutes (with retry reserve) | revise after the first measured weeks |
+| quarantine | at most 14 days; expired counts again | renewal needs a new reason |
+| probation | one green weekly (automated), one PASS sign-off (manual) | |
+| nightly time | 02:00 local | |
+| weekly | Saturday, on the latest green nightly | |
+| biweekly | candidate on the second Tuesday; stamp Thursday; release Friday | skip the release if not re-proved by Friday |
+| artifact retention | 30 days | |
+| PR gate mode | report-only until adopted | one switch for all rows except the reservoir-close rule, which always fails |
+
+> **Origin.** Consolidated on 2026-10-23 from the team's release-cadence proposal, the owner's
+> design review (scenario grouping, human-run cases, the feature gate) and three review rounds of
+> the first implementation spec (`docs/specs/regression-scenarios.md`), generalised so any
+> repository can adopt it.

@@ -239,3 +239,78 @@ def test_the_read_only_sentence_leaves_when_another_app_may_change_the_item() ->
     assert READ_ONLY not in entries["e1"].claim.text
     by_app = {handle.app: handle.changeable for handle in entries["e1"].handles}
     assert by_app == {"gcal": False, "eventkit": True}
+
+
+# ---------------------------------------------------------------- #1333 (review of #1331)
+
+
+def test_an_item_reported_under_a_new_id_replaces_its_apps_handle() -> None:
+    """#1333 F1: one handle per app per entry, so a stale id never decides."""
+    old = _handle("eventkit", "ek-old", changeable=False)
+    entries: Entries = {"e1": _entry("e1", evidence_from=EVENTS["eventkit"], handles=(old,))}
+    attach_handles(entries, [_event("eventkit", "ek-new", writable=True)], {"e1"}, [], now=NOW)
+    assert [(h.app, h.item_id, h.changeable) for h in entries["e1"].handles] == [
+        ("eventkit", "ek-new", True)
+    ]
+    assert can_change(entries["e1"], "eventkit")
+
+
+def test_the_sentence_leaves_when_the_first_apps_own_handle_becomes_writable() -> None:
+    """#1333 F2: the sentence was stamped from EventKit's read-only copy; Google's own handle
+    may change the item, so the claim must not say PPMA cannot."""
+    stamped = _entry(
+        "e1",
+        data={"id": "g-1", "changeable": False, "ppma": False},
+        evidence_from=EVENTS["gcal"],
+        handles=(_handle("eventkit", "ek-1", changeable=False),),
+        text=f"Play tennis with friends. {READ_ONLY}.",
+    )
+    entries: Entries = {"e1": stamped}
+    notes = attach_handles(entries, [_event("gcal", "g-1", writable=True)], {"e1"}, [], now=NOW)
+    assert READ_ONLY not in entries["e1"].claim.text
+    assert entries["e1"].claim.data.get("changeable") is not False
+    assert "changeable: e1 may be changed through another app" in notes
+
+
+def test_the_handle_redirect_keeps_an_observe_that_contradicts() -> None:
+    """#1333 F4: a contradiction the model links stays an observe, as the identity redirect
+    keeps it (#697), so rule 11 can mark the challenge."""
+    held = _entry("e1", app="eventkit", handles=(_handle("eventkit", "ek-1"),))
+    said = _entry("u1", text="Tennis is cancelled").model_copy(
+        update={"origin": Origin.USER, "source_app": None}
+    )
+    entries: Entries = {"e1": held, "u1": said}
+    records = (ExtractRecord(category="commitment", text="Tennis", asserted=True),)
+    observe = VerbApplication(
+        verb="observe",
+        args={"record": 0, "confidence": 0.9, "links": [{"kind": "contradicts", "to": "u1"}]},
+        reason="the app still has it",
+    )
+    apply_all(
+        entries,
+        [Pending(_actor("eventkit"), observe, records)],
+        verbs=VERBS,
+        categories=CATEGORIES,
+        ids=counter_ids(),
+        items={EVENTS["eventkit"]: ("eventkit", "ek-1")},
+    )
+    created = [entry for entry_id, entry in entries.items() if entry_id not in ("e1", "u1")]
+    assert len(created) == 1
+    assert [(link.kind.value, link.to) for link in created[0].links] == [("contradicts", "u1")]
+
+
+def test_a_handle_of_unknown_writability_clears_the_sentence_too() -> None:
+    """#1335 review F1: ``changeable=None`` may change the item, as ``can_change`` reads it, so
+    the claim must not keep saying PPMA cannot."""
+    stamped = _entry(
+        "e1",
+        data={"id": "g-1", "changeable": False, "ppma": False},
+        evidence_from=EVENTS["eventkit"],
+        handles=(_handle("gcal", "g-1", changeable=False),),
+        text=f"Play tennis with friends. {READ_ONLY}.",
+    )
+    entries: Entries = {"e1": stamped}
+    attach_handles(entries, [_event("eventkit", "ek-1")], {"e1"}, [], now=NOW)
+    assert entries["e1"].handles[-1].changeable is None
+    assert READ_ONLY not in entries["e1"].claim.text
+    assert can_change(entries["e1"], "eventkit")

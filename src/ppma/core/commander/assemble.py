@@ -556,7 +556,8 @@ class _Assembly:
         any string argument, and, for an ask bound to nothing, by what its text mentions."""
         found: list[tuple[str, Entry]] = []
         named = (*answered.about, *answered.premises)
-        app = answered.target
+        # An ask changes nothing itself: it may offer what any app's handle can do (#1333 F3).
+        app = None if answered.type == UI_ASK else answered.target
         for entry_id in dict.fromkeys(named):
             entry = self._view.entries.get(entry_id)
             if entry is not None and entry.active and is_read_only(entry, app):
