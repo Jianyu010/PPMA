@@ -23,6 +23,9 @@
 - Proposed 2026-10-23 (#1303): the patch number belongs to the nightly. A green full nightly tags
   `ppma-vX.Y.(Z+1)`, merges are `X.Y.(Z+1).devN`, and stable is `X.Y.0` only; supersedes
   Amendment 13's format. See "Amendment 14" at the end.
+- Proposed 2026-10-24 (#1337): `devN` counts merges into `main` (first parents), not every
+  commit; supersedes Amendment 13's count and its "Rejected: exactly +1 per merge". See
+  "Amendment 15" at the end.
 
 ## Context
 
@@ -841,7 +844,7 @@ number alone.
    | Event | Version | Where it lives |
    |---|---|---|
    | Biweekly stable release | `X.Y.0` (`Y+1`; the patch and `devN` back to 0) | tag `ppma-vX.Y.0` + GitHub Release (the release PR, Amendment 4) |
-   | Merge to `main` | `X.Y.(Z+1).devN` | computed: `N` = commits since the newest ancestor `ppma-v*` tag, stable or nightly |
+   | Merge to `main` | `X.Y.(Z+1).devN` | computed: `N` = commits since the newest ancestor `ppma-v*` tag, stable or nightly (merges into `main` since Amendment 15) |
    | Full nightly passes on a `main` commit | `X.Y.(Z+1)` | tag `ppma-vX.Y.(Z+1)` on that commit, created by the nightly |
    | Nightly fails or does not run | unchanged; `devN` keeps growing | the nightly issue, and #1304's alarm |
 
@@ -896,3 +899,50 @@ version of its own.
   on `main`.
 - `scripts/install.ps1` still records the floor on Windows (Amendment 13), so a Windows nightly
   install reads `+unknown` until it writes the build version too.
+
+## Amendment 15 (Proposed 2026-10-24, #1337): `devN` counts merges into `main`
+
+Status: **Proposed**; the owner accepts it. The count is the owner's decision of 2026-10-24
+(#1337). It **supersedes how Amendment 13 point 1 counts `N`** (every commit since the tag, the
+compare API's `ahead_by`) and its "Rejected: exactly +1 per merge"; the rest of Amendments 13 and
+14 stands.
+
+**Why.** One day after `ppma-v0.1.0`, `main @ 7bdce94` read `0.1.1.dev1028`, and only 175 merges
+had landed. Two effects compound:
+
+- A merge brought every commit of its PR branch. A PR with eight commits moved `N` by nine, so
+  the number said nothing a person could check against the merges they saw.
+- A stable tag sits on its release PR's own commit, on top of the proved candidate, which can be
+  days older than the release merge (Amendment 4: the newest commit with a green full nightly).
+  `ppma-v0.1.0` (`ce5d8aa`) sits on main as of 2026-10-21 03:10 +0800, so everything merged
+  since then counted, with all of its PR commits.
+
+Amendment 13 rejected the first-parent count because the compare API cannot count first
+parents. It does not need to: the compare response lists the range's commits with their parents,
+so a client walks first parents from the head commit through them. That is paged (100 commits a
+page), but the range only runs back to the newest tag, which a green nightly moves forward every
+night.
+
+1. **The rule.** `N` = merges into `main` since the newest ancestor `ppma-v*` tag:
+   `git rev-list --first-parent --count ppma-vX.Y.Z..<sha>`. A PR's own commits never count; a
+   direct push to `main` counts as one. Before any tag, `N` is the first-parent length of the
+   history. A tag on a release branch counts from the candidate it was cut from, because the
+   candidate's code is what the release ships: the merges between the candidate and the release
+   merge are not in the release.
+2. **Through the API** (#518): the compare response for `ppma-vX.Y.Z...<sha>`, all of its pages,
+   walked from `head_commit` along first parents until the chain leaves the range
+   (`ppma.common.version.first_parent_count`). Before any tag, the commits list of `<sha>`, walked
+   the same way. A range over 10,000 commits gives no API version (`+unknown`); a nightly tag
+   keeps the range to a day.
+3. **Release notes** name their dev builds with the same `N` (`scripts/ci_release.py` keeps a copy
+   of the walk, since the release job fetches only its scripts; a test holds the two to one
+   answer).
+
+**Consequences.**
+- `N` grows by exactly one per merge into `main` and is still a pure function of a commit and
+  the tags: same answer from git and from the API, no state.
+- The number changes once for every build after the last tag: `main @ 7bdce94` is
+  `0.1.1.dev175`, not `0.1.1.dev1028`. PEP 440 then puts a new build below an older install that
+  recorded the old count (for example, `0.1.1.dev180 < 0.1.1.dev1028`). ADR-0035's version-keyed
+  backup rule and restore guard compare builds, so until the next tag a restore can refuse a
+  backup made by an older-count build as "newer"; the first green nightly tag (`0.1.1`) ends it.
