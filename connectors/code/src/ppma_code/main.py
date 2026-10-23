@@ -94,6 +94,28 @@ async def _check(repos: list[Path], github: GitHub | None, acting: GitHub | None
                 await client.aclose()
 
 
+async def check_github_auth(github: GitHub) -> dict[str, str]:
+    """Read only GitHub's /user endpoint; no issue/PR scan or OS credential mutation."""
+    try:
+        return {"github_auth": "ok", "github_user": await github.me()}
+    finally:
+        await github.aclose()
+
+
+def github_auth_error(exc: GitHubError) -> str:
+    """Safe, actionable failure classification without printing token or HTTP response body."""
+    if exc.status == 401:
+        return "GitHub token is invalid or expired. Run gh auth login and set it again."
+    if exc.status == 403:
+        return "GitHub denied access (403). Check the token, SSO and account authorization."
+    if exc.status is None:
+        return (
+            "GitHub API is unreachable. Check https://api.github.com, system/HTTPS_PROXY "
+            "settings and firewall, then retry."
+        )
+    return f"GitHub identity check failed (HTTP {exc.status})."
+
+
 async def _acting_login(token: str, acting_token: str) -> str | None:
     """:func:`acting_login` on clients of its own event loop, closed after."""
     github, acting = GitHub(token), GitHub(acting_token)
@@ -279,14 +301,25 @@ def main() -> None:
         "--check", action="store_true", help="print what can be seen (counts only), create nothing"
     )
     parser.add_argument(
+        "--check-auth",
+        action="store_true",
+        help="verify only the saved GitHub token through GET /user (no repo or activity scan)",
+    )
+    parser.add_argument(
         "--login",
         choices=["on", "off", "refresh"],
         help="on: serve the saved repos at every login (macOS LaunchAgent or "
         "Windows Scheduled Task); off: stop; refresh: restart if on",
     )
     args = parser.parse_args()
-    if args.login and args.check:
-        parser.error("--login and --check do not go together")
+    if args.login and (args.check or args.check_auth):
+        parser.error("--login and --check/--check-auth do not go together")
+    if args.check_auth and (
+        args.check or args.set_token or args.set_acting_token
+        or args.forget_token or args.forget_acting_token
+        or args.add_repo or args.remove_repo or args.repo
+    ):
+        parser.error("--check-auth cannot change tokens or repositories or run --check")
     if args.login_fallback and (args.login or args.check):
         parser.error("--login-fallback is reserved for the Windows startup entry")
     editing = bool(args.add_repo or args.remove_repo)
@@ -313,6 +346,15 @@ def main() -> None:
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     data_dir = args.data_dir.expanduser()
+    if args.check_auth:
+        token = credentials.get_token()
+        if not token:
+            parser.error("No GitHub token saved. Use gh auth token | ppma-code --set-token.")
+        try:
+            print(json.dumps(asyncio.run(check_github_auth(GitHub(token)))))
+        except GitHubError as exc:
+            parser.error(github_auth_error(exc))
+        return
     if args.login_fallback:
         if sys.platform != "win32":
             parser.error("--login-fallback is only available on Windows")
