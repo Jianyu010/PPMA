@@ -580,7 +580,11 @@ Missions stays its own component and reaches PPMA only over that protocol.
 - **One write path** (`core/facade/mission_messages.py`): an inbound message commits its state
   change and its `MissionReceipt` in the same commit, so an answer never exists without the change
   it answers. Dedupe is per sender namespace (§12.1), and a stale compare-and-set re-decides
-  instead of dropping the message.
+  instead of dropping the message. A control result may only effect what it can prove: the attempt
+  must belong to this task, have run under the dispatch the result names, and be one the control
+  itself targeted. A verified stop of a pause writes `paused` over a stopped execution and
+  releases that dead execution's locks, where a bare `applied` changes nothing about execution
+  (§13.2 L02/L03).
 - **Restart** (`core/facade/mission_recovery.py`): a model-free survey of the committed records,
   then at most one ordered resume commit — inspect what is active or unconfirmed first, re-arm what
   is still owed under its own message id, and hand a route's scan over with its committed boundary

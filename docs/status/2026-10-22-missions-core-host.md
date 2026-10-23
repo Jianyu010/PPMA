@@ -4,5 +4,7 @@
   Core records; one commit that writes a change and its receipt together; a model-free restart
   survey with one ordered resume commit; and the Host transport that bridges submissions, fans
   recorded envelopes out before the intake filter, and sends the outbox with a per-operation
-  egress recheck, a 30 s retry ladder and a durable 120/hour budget. The route-scan worker that
-  copies ledger events to Missions is still to come.
+  egress recheck, a 30 s retry ladder and a durable 120/hour budget. A control result only
+  effects what it can prove, so a pause becomes `paused` only on a verified stop of an attempt
+  that result names. The route-scan worker that copies ledger events to Missions is still to
+  come.
