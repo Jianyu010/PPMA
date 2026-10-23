@@ -453,11 +453,14 @@ class MissionDelivery:
         self._wake.set()
 
     async def wait_for_wake(self) -> None:
-        """Block until the doorbell records a message; the durable outbox is the real source.
+        """Block until the doorbell rings; the durable outbox is always the real source.
 
-        The event is created at construction and only cleared once a wait consumes it, so a
-        message recorded before this first call still wakes the caller: the owed work it may
-        have committed is attempted instead of waiting for a later signal that need never come.
+        It rings for a recorded message (:meth:`ingest_recorded`) or for a send intent this process
+        just committed (:meth:`notify`), and the caller treats both the same way: re-read the
+        durable outbox and deliver what is owed. The event is created at construction and only
+        cleared once a wait consumes it, so either signal raised before this first call still wakes
+        the caller: the owed work it may have committed is attempted instead of waiting for a later
+        signal that need never come.
         """
         await self._wake.wait()
         self._wake.clear()
