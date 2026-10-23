@@ -1,0 +1,201 @@
+"""Startup composes the mission halves: the survey, the space marker and the outbox sender.
+
+The Runtime is the only place that knows which spaces a restart must recover, so the mission
+wiring is decided here: which spaces the survey runs for, whether an outbox sender exists at all,
+and when it starts and stops. These tests drive the real ``Runtime`` over in-memory stores and
+assert on committed records plus the composed attributes, with a fake Missions peer standing in
+for the transport (handoff 2026-10-22 §15, §17, §20 slice 6).
+"""
+
+import asyncio
+from datetime import UTC, datetime
+from pathlib import Path
+
+from ppma.common.mission_protocol import (
+    CoreToMission,
+    DeliveryReceipt,
+    DeliveryStatus,
+    ExecutionCondition,
+    TaskLifecycle,
+)
+from ppma.core import records
+from ppma.core.mission_control import keys
+from ppma.core.mission_control.models import (
+    ControlState,
+    MissionControl,
+    MissionOutbox,
+    MissionTask,
+    OutboxKind,
+    OutboxState,
+)
+from ppma.core.mission_control.plan import MissionCommit
+from ppma.core.mission_control.survey import MissionResumption
+from ppma_contracts.ids import new_ulid
+from tests.runtime import helpers
+
+AT = datetime(2026, 10, 22, 12, 0, tzinfo=UTC)
+SPACE = "me"
+TASK_ID = new_ulid()
+
+
+class _Inbox:
+    """A fake Missions peer: it receives what the Host sends and answers as the wire format does."""
+
+    def __init__(self) -> None:
+        self.delivered: list[str] = []
+
+    async def deliver(self, message: CoreToMission) -> DeliveryReceipt:
+        self.delivered.append(message.message_id)
+        return DeliveryReceipt(message_id=message.message_id, status=DeliveryStatus.RECEIVED)
+
+
+def _run(coroutine: object) -> object:
+    return asyncio.run(coroutine)  # type: ignore[arg-type]
+
+
+def _task() -> MissionTask:
+    """A committed task a restart may resume: it never ran, and its checkpoint is recorded."""
+    return MissionTask(
+        task_id=TASK_ID,
+        space=SPACE,
+        work_key="thesis",
+        worker_key="worker-1",
+        partition="p1",
+        task_revision=0,
+        owner_epoch=0,
+        lifecycle=TaskLifecycle.READY,
+        execution=ExecutionCondition.STOPPED,
+        checkpoint_ref="ckpt-1",
+        created_at=AT,
+        updated_at=AT,
+    )
+
+
+def test_a_mission_only_space_is_marked_so_a_restart_finds_it(tmp_path: Path) -> None:
+    """A space whose only commits are mission commits is still surveyed after a restart.
+
+    ``record_inbound`` marks its space for restart recovery; a mission commit must too, or a task
+    committed in a fresh space is never surveyed, resumed or delivered (§17 step 1).
+    """
+    built = helpers.build_runtime(tmp_path)
+
+    async def scenario() -> None:
+        assert built.committer is not None
+        await built.committer.commit_mission(
+            SPACE, MissionCommit(records=(_task(),)), trigger="test.seed"
+        )
+        markers = await built.state.list(records.SYSTEM_SPACE, prefix=records.SPACES_PREFIX)
+        assert [record.key for record in markers] == [records.space_key(SPACE)]
+
+    _run(scenario())
+
+
+def test_startup_surveys_and_resumes_the_work_a_crash_left_behind(tmp_path: Path) -> None:
+    """``start`` runs the §17 survey for every marked space and commits its one resume plan."""
+    built = helpers.build_runtime(tmp_path)
+
+    async def scenario() -> None:
+        assert built.committer is not None
+        await built.committer.commit_mission(
+            SPACE, MissionCommit(records=(_task(),)), trigger="test.seed"
+        )
+        await built.runtime.start()
+        try:
+            assert SPACE in built.runtime._mission_spaces
+            controls = await built.state.list(SPACE, prefix=keys.CONTROLS_PREFIX)
+            assert len(controls) == 1, "the survey commits exactly one start/resume control"
+            control = MissionControl.model_validate(dict(controls[0].value))
+            assert control.task_id == TASK_ID
+            assert control.state is ControlState.COMMITTED
+            # The control is delivered, never assumed: its send intent is durable and owed.
+            intents = await built.state.list(SPACE, prefix=keys.OUTBOX_PREFIX)
+            assert [intent.key for intent in intents] == [keys.outbox_key(control.message_id)]
+            assert MissionOutbox.model_validate(dict(intents[0].value)).state is OutboxState.PENDING
+        finally:
+            await built.runtime.stop()
+
+    _run(scenario())
+
+
+def test_a_surveyed_space_reports_what_it_will_resume(tmp_path: Path) -> None:
+    """The facade seam a composition root calls returns the plan, not just a side effect."""
+    built = helpers.build_runtime(tmp_path)
+
+    async def scenario() -> None:
+        assert built.committer is not None
+        await built.committer.commit_mission(
+            SPACE, MissionCommit(records=(_task(),)), trigger="test.seed"
+        )
+        resumption = await built.runtime._core.resume_missions(SPACE)
+        assert isinstance(resumption, MissionResumption)
+        assert resumption.survey.space == SPACE
+        assert resumption.survey.resume == (TASK_ID,)
+        assert resumption.survey.held == ()
+        assert resumption.version >= 1
+
+    _run(scenario())
+
+
+def test_the_outbox_sender_exists_only_when_a_transport_is_wired(tmp_path: Path) -> None:
+    """No Missions peer means no sender: what the outbox owes stays durable (§15)."""
+    without = helpers.build_runtime(tmp_path / "without")
+    with_peer = helpers.build_runtime(tmp_path / "with", missions_inbox=_Inbox())
+
+    assert without.runtime.mission_delivery is None
+    assert with_peer.runtime.mission_delivery is not None
+
+
+def test_start_raises_the_sender_and_stop_cancels_it(tmp_path: Path) -> None:
+    """The sender is a background task: started after recovery, stopped before the close."""
+    built = helpers.build_runtime(tmp_path, missions_inbox=_Inbox())
+
+    async def scenario() -> None:
+        assert built.committer is not None
+        await built.committer.commit_mission(
+            SPACE, MissionCommit(records=(_task(),)), trigger="test.seed"
+        )
+        await built.runtime.start()
+        assert built.runtime.mission_delivery is not None
+        drain = built.runtime._mission_drain
+        assert drain is not None
+        assert not drain.done()
+        await built.runtime.stop()
+        assert built.runtime._mission_drain is None
+
+    _run(scenario())
+
+
+def test_recovery_leaves_an_owed_send_owed_and_unacknowledged(tmp_path: Path) -> None:
+    """Recovery re-arms what a crash left owed; it never reports a send as received or processed."""
+    built = helpers.build_runtime(tmp_path)
+
+    async def scenario() -> None:
+        assert built.committer is not None
+        intent = MissionOutbox(
+            message_id=new_ulid(),
+            task_id=TASK_ID,
+            kind=OutboxKind.CONTROL,
+            body={"type": "task.control"},
+            body_hash="0" * 64,
+            owner_epoch=0,
+            created_at=AT,
+            updated_at=AT,
+        )
+        await built.committer.commit_mission(
+            SPACE, MissionCommit(records=(_task(),), intents=(intent,)), trigger="test.seed"
+        )
+        resumption = await built.runtime._core.resume_missions(SPACE)
+        owed = await built.state.list(SPACE, prefix=keys.OUTBOX_PREFIX)
+        rearmed = MissionOutbox.model_validate(dict(owed[0].value))
+        assert rearmed.message_id == intent.message_id
+        assert rearmed.state is OutboxState.PENDING
+        assert rearmed.acked_at is None
+        assert rearmed.sent_at is None
+        assert resumption.survey.owed == (intent.message_id,)
+        # A send is not a receipt: the peer has answered nothing about this message yet.
+        receipt = await built.runtime._core.mission_receipt(
+            SPACE, intent.message_id, sender_key=f"task:{TASK_ID}"
+        )
+        assert receipt is None
+
+    _run(scenario())

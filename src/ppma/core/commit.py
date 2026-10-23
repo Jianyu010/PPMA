@@ -920,7 +920,14 @@ class Committer:
 
         ``expected_version`` is the CAS token (§12.1 step 6); a conflict raises ``StaleDecision``
         so the caller re-reads the mission state and re-validates before retrying.
+
+        The space is marked first, exactly as ``record_inbound`` does, so a space whose only
+        commits are mission commits is still found by restart recovery. Without that marker the
+        Runtime never surveys the space, so a task committed there would be neither resumed nor
+        delivered after a restart (§17 step 1). The marker is a ``SYSTEM_SPACE`` write, so it
+        moves neither the space's version nor the CAS token.
         """
+        await self.mark_space(space)
         at = self._clock()
         provenance = CommitProvenance(
             actor=actor,

@@ -14,6 +14,7 @@ from ppma.core.commit import Applied
 from ppma.core.credentials import Issued, Revoked
 from ppma.core.decisions import ActivationDecision, DispatchRequest, Refusal
 from ppma.core.filters import HoldResult, IntakeFilter
+from ppma.core.mission_control.survey import MissionResumption
 from ppma.core.triggers import ContinuationTrigger, EventTrigger, Profile, Trigger
 from ppma.core.user_zone import UserZone
 from ppma.storage.ports.read import FileRef, LedgerEntry, StateRecord
@@ -235,5 +236,13 @@ class Core(Protocol):
 
         The Host bridge reads it back so a legal retry returns the original receipt instead of
         committing twice (§9.1); ``None`` when the message has no recorded outcome yet.
+        """
+        ...
+
+    async def resume_missions(self, space: str) -> MissionResumption:
+        """Survey the committed missions of ``space`` and resume them in one ordered commit.
+
+        Startup calls this before it routes anything in the space, and it asks no model, so a
+        stop or a route is still confirmed with every engine offline (§17, §21.7 I10).
         """
         ...

@@ -59,6 +59,7 @@ from ppma.core.mission_control.models import (
     parse_mission_record,
 )
 from ppma.core.mission_control.plan import MissionCommit
+from ppma.core.mission_control.survey import MissionResumption, MissionSurvey
 from ppma.storage.ports.read import StateReader
 
 __all__ = ["MissionRecovery", "MissionSurvey"]
@@ -111,28 +112,6 @@ class MissionCommitSeam(Protocol):
     ) -> MissionCommitted:
         """Publish one authorized mission mutation, all-or-nothing."""
         ...
-
-
-@dataclass(frozen=True, slots=True)
-class MissionSurvey:
-    """What restart must act on, derived only from committed records.
-
-    ``held`` entries are ``"<task id>: <reason>"`` (see :data:`HELD_SEPARATOR`): a task a restart
-    refuses to resume, with the recorded reason it refuses, so a status projection can explain
-    the block instead of inventing progress.
-    """
-
-    space: str
-    inspect: tuple[str, ...] = ()
-    """Attempt ids to inspect IMMEDIATELY, in the order a restart must pursue them."""
-    resume: tuple[str, ...] = ()
-    """Task ids whose recorded work must be resumed."""
-    owed: tuple[str, ...] = ()
-    """Outbox message ids still owed a delivery; an ACK never clears one."""
-    scans: tuple[str, ...] = ()
-    """Route ids whose durable scan must be re-armed, from its committed cursor."""
-    held: tuple[str, ...] = ()
-    """Task ids deliberately not resumed, each with its reason."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,7 +168,7 @@ class MissionRecovery:
         self,
         committer: MissionCommitSeam,
         state: StateReader,
-        commit: MissionCommitSeam,
+        commit: MissionCommitSeam | None = None,
         *,
         ids: Callable[[], str],
         clock: Callable[[], datetime],
@@ -241,6 +220,16 @@ class MissionRecovery:
         )
         return _handled(committed.version, self._ids())
 
+    async def perform(self, space: str) -> MissionResumption:
+        """Survey and resume in one call, so a startup has one seam and one order (§17)."""
+        survey = await self.survey(space)
+        applied = await self.resume(space)
+        return MissionResumption(
+            survey=survey,
+            version=applied.applied.version,
+            decision_id=applied.decision.decision_id,
+        )
+
     async def _revalidated(self, space: str, resumes: tuple[_Resume, ...]) -> tuple[_Resume, ...]:
         """``resumes`` with every task whose recorded owner changed since the survey dropped."""
         if not resumes:
@@ -289,10 +278,10 @@ class MissionRecovery:
         )
 
 
-def _seam(first: MissionCommitSeam, second: MissionCommitSeam) -> MissionCommitSeam:
+def _seam(first: MissionCommitSeam | None, second: MissionCommitSeam) -> MissionCommitSeam:
     """The object that really publishes a mission plan: the facade's seam, else the Core's."""
     for candidate in (first, second):
-        if callable(getattr(candidate, "commit_mission", None)):
+        if candidate is not None and callable(getattr(candidate, "commit_mission", None)):
             return candidate
     raise TypeError("mission recovery needs a committer with commit_mission (§12.2)")
 

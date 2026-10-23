@@ -45,6 +45,7 @@ from ppma.core.facade.holding_policy import HoldingPolicies
 from ppma.core.facade.imports import IMPORT_IDLE, LATE_OPEN, Imports
 from ppma.core.facade.locks import UrgentFirstLock
 from ppma.core.facade.mission_messages import MissionMessages
+from ppma.core.facade.mission_recovery import MissionRecovery
 from ppma.core.facade.proactivity import Proactivity
 from ppma.core.facade.reads import INTAKE_RESUME, IntakeReads
 from ppma.core.facade.recovery import Recovery
@@ -59,6 +60,7 @@ from ppma.core.filters import HoldResult, IntakeFilter
 from ppma.core.history import legacy_deltas
 from ppma.core.ingestor.ingestor import Ingestor
 from ppma.core.ingestor.surfaces import load_entries
+from ppma.core.mission_control.survey import MissionResumption
 from ppma.core.plugins.records import PluginKind, plugin_key
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.records import SPACES_PREFIX, SYSTEM_SPACE
@@ -203,6 +205,7 @@ class EpistemicCore:
         self._ingest_locks: dict[str, UrgentFirstLock] = {}
         self._command_locks: dict[str, asyncio.Lock] = {}
         self._recovery = Recovery(committer, state, ledger)
+        self._mission_recovery = MissionRecovery(committer, state, ids=ids, clock=clock)
         self._filtering = Filtering(commit, ledger, ids=ids)
         self._ledger = ledger
         self._rewake: set[str] = set()
@@ -897,6 +900,10 @@ class EpistemicCore:
     ) -> SubmitReceipt | None:
         """The receipt already committed for one message, so a retry never commits twice (§9.1)."""
         return await self._mission_messages.receipt(space, message_id, sender_key=sender_key)
+
+    async def resume_missions(self, space: str) -> MissionResumption:
+        """Survey the committed missions and resume them in one ordered commit (§17)."""
+        return await self._mission_recovery.perform(space)
 
     async def _after_entries(self, space: str, handled: Handled, trigger: str) -> Handled:
         return await self._events.after_entries(space, handled, trigger=trigger)

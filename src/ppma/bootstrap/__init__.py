@@ -69,6 +69,7 @@ from ppma.bootstrap.wiring import (
     worker_settings,
     workers_enabled,
 )
+from ppma.common.mission_protocol import MissionInbox
 from ppma.core.calibration import Calibrator, FixedCalibrator, LearnedCalibrator, Learning
 from ppma.core.commit import Committer
 from ppma.core.core import Core
@@ -266,6 +267,7 @@ def _wire(
     backups: BackupTimer | None = None,
     default_zone: str = "UTC",
     engine_ready: Callable[[], bool] | None = None,
+    missions_inbox: MissionInbox | None = None,
 ) -> Wired:
     """Wire one server: the Core, its views and harness, a Runtime over the stores, observers.
 
@@ -358,6 +360,10 @@ def _wire(
         retry=LLM_LANE_RETRY if live else DEFAULT_RETRY,
         backups=backups,
         engine_ready=engine_ready,
+        # The outbox sender is built only when a transport is wired: without a Missions peer
+        # every intent stays durable in the outbox until one is supplied (§15, §20 slice 6).
+        mission_committer=committer,
+        mission_inbox=missions_inbox,
     )
     exporter = Exporter(state, ledger, file_store, wired.views, clock=clock)
     return Wired(
@@ -509,6 +515,7 @@ def build(
     max_calls: int | None = None,
     synthetic: bool = False,
     default_zone: str = "UTC",
+    missions_inbox: MissionInbox | None = None,
 ) -> FastAPI:
     """Wire the requested profile into a ready-to-serve FastAPI app (ADR-0031).
 
@@ -806,6 +813,7 @@ def build(
         backups=backups,
         default_zone=default_zone,
         engine_ready=(lambda: manager.agent.selected("main") is not None) if manager else None,
+        missions_inbox=missions_inbox,
     )
     return _app(
         wired,
