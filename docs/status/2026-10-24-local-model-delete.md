@@ -15,8 +15,9 @@
   refusal leaves routing untouched with a message saying nothing was removed. A reply that started
   before the release keeps streaming: the router counts the local sends in flight, and the delete
   waits for them, bounded by the same 30 seconds a reply has in total, then reports a send that
-  outlived its own bound rather than deleting the model out from under it (D15). Shared blobs survive by the daemon's own accounting (`/api/delete`
-  drops the manifest and only the blobs no other manifest references). The record then moves to
+  outlived its own bound rather than deleting the model out from under it (D15). Shared blobs
+  survive by the daemon's own accounting (`/api/delete` drops the manifest and only the blobs no
+  other manifest references). The record then moves to
   `removed` and the engine stops only after the bytes are gone, so an uninstall that failed can
   never leave the card claiming freed space; the API engine, its key and its model are untouched,
   leaving the owner on API-only routing with their settings intact. Two fixes came with it: the
