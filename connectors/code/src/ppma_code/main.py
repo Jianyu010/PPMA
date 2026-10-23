@@ -315,12 +315,17 @@ def main() -> None:
     if args.login and (args.check or args.check_auth):
         parser.error("--login and --check/--check-auth do not go together")
     if args.check_auth and (
-        args.check or args.set_token or args.set_acting_token
-        or args.forget_token or args.forget_acting_token
-        or args.add_repo or args.remove_repo or args.repo
+        args.check
+        or args.set_token
+        or args.set_acting_token
+        or args.forget_token
+        or args.forget_acting_token
+        or args.add_repo
+        or args.remove_repo
+        or args.repo
     ):
         parser.error("--check-auth cannot change tokens or repositories or run --check")
-    if args.login_fallback and (args.login or args.check):
+    if args.login_fallback and (args.login or args.check or args.check_auth):
         parser.error("--login-fallback is reserved for the Windows startup entry")
     editing = bool(args.add_repo or args.remove_repo)
     if editing and (args.repo or args.check):
