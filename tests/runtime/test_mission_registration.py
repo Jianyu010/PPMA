@@ -32,8 +32,8 @@ from ppma.core.mission_control.models import (
     MissionTask,
 )
 from ppma.core.mission_control.plan import MissionCommit
+from ppma.core.mission_control.registration import RegistrationResult
 from ppma.runtime.mission_registration import MissionRegistration
-from ppma.runtime.service import _Registered
 from ppma_contracts.envelope import Message
 from ppma_contracts.ids import new_ulid
 from ppma_contracts.ingest import MessageBatch
@@ -215,32 +215,35 @@ async def test_the_pass_wakes_the_sender_for_the_intent_it_just_committed(tmp_pa
 
 
 @pytest.mark.anyio
-async def test_a_space_that_fails_does_not_swallow_the_wake_for_an_intent_already_committed(
+async def test_a_pass_that_fails_does_not_swallow_the_wake_for_an_intent_already_committed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The wake for one space's committed intent must not ride on the whole loop succeeding.
+    """The wake for a committed intent must not ride on the rest of the pass succeeding.
 
-    The registration drain notifies the sender after the pass that committed an intent, and a later
-    space in the same pass can raise. The retry then reports nothing new — the input is already
-    committed, so the pass writes neither an input nor a delivery — and the row would wait in the
-    outbox for an unrelated recording (§14.2, §15).
+    ``_register_space`` runs up to ``_REGISTRATION_ROUNDS`` passes in one space, and the sender is
+    woken by the round that committed the intent rather than once the space is finished. A later
+    pass can raise — and so can a later space — and the retry then reports nothing new: the input
+    is committed, so it writes neither an input nor a delivery, and the row would wait in the
+    outbox until an unrelated recording rang for it (§14.2, §15).
     """
     built = helpers.build_runtime(tmp_path, missions_inbox=_Inbox())
     runtime = built.runtime
     delivery = runtime.mission_delivery
     assert delivery is not None
     woken: list[str] = []
+    rounds: list[str] = []
 
     async def spaces() -> tuple[str, ...]:
-        return ("first", "second")
+        return (SPACE,)
 
-    async def register(space: str) -> _Registered:
-        if space == "second":
-            raise RuntimeError("database is locked")
-        return _Registered(left=False, delivered=True)
+    async def register(space: str) -> RegistrationResult:
+        rounds.append(space)
+        if len(rounds) == 1:
+            return RegistrationResult(inputs=("input-1",), deliveries=("send-1",))
+        raise RuntimeError("database is locked")
 
     monkeypatch.setattr(runtime, "_mission_spaces_now", spaces)
-    monkeypatch.setattr(runtime, "_register_space", register)
+    monkeypatch.setattr(runtime._core, "register_mission_inputs", register)
     monkeypatch.setattr(delivery, "notify", woken.append)
 
     async def scenario() -> None:
@@ -254,4 +257,7 @@ async def test_a_space_that_fails_does_not_swallow_the_wake_for_an_intent_alread
 
     await scenario()
 
-    assert len(woken) == 1, "the intent committed before the failure still woke the sender"
+    assert len(rounds) >= 2, "a second pass ran, so the failure came after the intent"
+    assert woken == ["a registration pass committed a send intent"], (
+        "the intent committed before the failure still woke the sender"
+    )

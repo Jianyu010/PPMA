@@ -187,8 +187,6 @@ class _Registered:
 
     left: bool
     """A pass hit :data:`_REGISTRATION_ROUNDS` with work still due."""
-    delivered: bool
-    """A pass committed a send intent, so the sender has work it has not been woken for."""
 
 
 class _DrainPass(StrEnum):
@@ -794,12 +792,6 @@ class Runtime:
                 for space in await self._mission_spaces_now():
                     outcome = await self._register_space(space)
                     left = outcome.left or left
-                    if outcome.delivered and self.mission_delivery is not None:
-                        # Notified per space, not once after the loop: a later space that raises
-                        # would otherwise swallow the wake for an intent already committed, and the
-                        # retry pass reports nothing new (the input is registered), so nothing
-                        # would ring for that row until an unrelated recording did.
-                        self.mission_delivery.notify("a registration pass committed a send intent")
                 failures = 0
                 if not left:
                     streak = 0
@@ -839,11 +831,16 @@ class Runtime:
         ``blocked`` is deliberately not "work": a pass that could not materialize because the
         task's open-input cap is full cannot be retried into success, since only a settling input
         makes room. It is logged once and left to the next real wake.
+
+        The sender is woken from INSIDE the round that committed the intent, not once this space is
+        done: a later pass in the same space (or a later space) can raise, and the retry would then
+        report nothing new — the input is committed, so it writes neither an input nor a delivery —
+        leaving that row in the outbox until an unrelated recording rang for it (§14.2, §15).
         """
-        delivered = False
         for _ in range(_REGISTRATION_ROUNDS):
             result = await self._core.register_mission_inputs(space)
-            delivered = delivered or bool(result.deliveries)
+            if result.deliveries and self.mission_delivery is not None:
+                self.mission_delivery.notify("a registration pass committed a send intent")
             if result.blocked:
                 logger.debug(
                     "mission registration in %s is waiting on %d blocked route(s) of a full "
@@ -852,13 +849,13 @@ class Runtime:
                     result.blocked,
                 )
             if not result.inputs and not result.deliveries and not result.scans:
-                return _Registered(left=False, delivered=delivered)
+                return _Registered(left=False)
         logger.warning(
             "mission registration in %s still had work after %d passes; continuing",
             space,
             _REGISTRATION_ROUNDS,
         )
-        return _Registered(left=True, delivered=delivered)
+        return _Registered(left=True)
 
     async def _drain_missions(self) -> None:
         """Send what the outbox owes in every marked space, then wait for the next wake (§15).
