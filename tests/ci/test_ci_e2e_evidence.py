@@ -448,11 +448,19 @@ def test_an_unterminated_private_key_block_is_redacted_to_the_end() -> None:
 
 
 def test_a_sensitive_key_with_no_value_does_not_swallow_the_next_line() -> None:
-    """The prefix's trailing whitespace may already be on the next line (#988 F36)."""
-    clean = redact("token:\nINFO ledger opened\nkept=line\n")
+    """A blank line separates the pair from unrelated output (#988 F36)."""
+    clean = redact("token:\n\nINFO ledger opened\nkept=line\n")
     assert "INFO ledger opened" in clean
     assert "kept=line" in clean
-    assert clean.count("\n") == 3
+    assert clean.count("\n") == 4
+
+
+def test_a_sensitive_value_on_the_next_line_is_redacted() -> None:
+    """A value that starts on the following line must not be published (#988 F37)."""
+    clean = redact('password:\n"hunter2"\napi_key:\n  hunter3\ntoken:\nhunter4\n')
+    assert "hunter2" not in clean
+    assert "hunter3" not in clean
+    assert "hunter4" not in clean
 
 
 def test_run_together_and_environment_credential_names_are_redacted() -> None:

@@ -269,9 +269,17 @@ def _redact_sensitive_rest(text: str) -> str:
             continue
         # Bound at the separator, not at the match end: the pair prefix's trailing ``\s*`` may
         # already be on the next line, and searching from there would drop that whole line too
-        # (#988 F36).
-        newline = text.find("\n", match.end("sep"))
+        # (#988 F36).  When only whitespace follows the separator, the value may start on the
+        # next line; that line is redacted too, while a blank line separates the pair from
+        # unrelated output and ends it (#988 F37).
+        sep_end = match.end("sep")
+        newline = text.find("\n", sep_end)
         stop = len(text) if newline < 0 else newline
+        if not text[sep_end:stop].strip() and stop < len(text):
+            next_newline = text.find("\n", stop + 1)
+            next_stop = len(text) if next_newline < 0 else next_newline
+            if text[stop + 1 : next_stop].strip():
+                stop = next_stop
         parts.append(text[last : match.start()])
         quote = match.group("quote")
         parts.append(f"{quote}{match.group('key')}{quote}{match.group('sep')} [REDACTED]")
