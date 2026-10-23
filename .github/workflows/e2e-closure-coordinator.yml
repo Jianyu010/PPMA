@@ -27,26 +27,29 @@ permissions:
   pull-requests: read
 
 concurrency:
-  # One queue per target: narrowing is per Issue, pull request, evidence run or sweep, so a newer
-  # event for the same target may supersede an older run of that target only (#1317 F2). A full
-  # sweep (schedule, or dispatch with issue=0) is its own group and is never cancelled once
-  # started, so a narrow event cannot drop it and a sweep cannot drop a narrow run.
-  group: e2e-closure-coordinator-${{ github.event.pull_request.number || github.event.issue.number || github.event.workflow_run.id || inputs.issue || 'sweep' }}
-  cancel-in-progress: ${{ github.event_name != 'schedule' && !(github.event_name == 'workflow_dispatch' && inputs.issue == 0) }}
+  # Single-flight: a merged PR, its `issues: closed` event and an evidence run can all reconcile
+  # the same Issue, and two concurrent runs would race on its summary comment (two creates, or a
+  # PATCH with older data). Runs therefore queue, and none is cancelled — a cancelled run would
+  # leave its target unreconciled, and `concurrency` is evaluated before the job guard, so a
+  # skipped bot event must not cancel the real one (#1317 F3, F4).
+  group: e2e-closure-coordinator
+  cancel-in-progress: false
 
 jobs:
   reconcile:
     # Every path runs trusted code only: a pull_request_target event takes its workflow file,
     # workflow_sha and scripts from the base branch, so a merge into any other branch must not
-    # run here (#1081 F10). Label and triage automation acts as a Bot on routine Issue activity;
-    # those events are skipped so labelling alone cannot queue sweeps ahead of the gate
-    # (#1317 F1).
+    # run here (#1081 F10). Label and triage automation acts as a Bot on routine labelling; those
+    # events are skipped so they cannot queue sweeps ahead of the gate, while a Bot that closes,
+    # reopens or edits an Issue still reconciles it (#1317 F1, F5).
     if: >-
       ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')
           && (github.event_name != 'pull_request_target'
               || (github.event.pull_request.merged == true
                   && github.event.pull_request.base.ref == 'main'))
-          && (github.event_name != 'issues' || github.event.sender.type != 'Bot') }}
+          && (github.event_name != 'issues'
+              || github.event.sender.type != 'Bot'
+              || !contains(fromJSON('["labeled", "unlabeled"]'), github.event.action)) }}
     runs-on: [self-hosted, ppma-gate] # hosted runners are billing-blocked (#342)
     timeout-minutes: 10
     steps:

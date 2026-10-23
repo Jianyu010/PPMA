@@ -48,24 +48,14 @@ def test_workflow_runs_on_the_trusted_self_hosted_pool() -> None:
     assert parsed["jobs"]["reconcile"]["runs-on"] == ["self-hosted", "ppma-gate"]
 
 
-def test_workflow_queues_per_target_and_never_cancels_a_full_sweep() -> None:
+def test_workflow_is_single_flight_and_never_cancels_a_run() -> None:
     parsed = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     concurrency = parsed["concurrency"]
-    # A narrow run reconciles one target, so only the same target may supersede it; a full sweep
-    # is its own group and is never cancelled, so neither scope can drop the other (#1317 F2).
-    group = concurrency["group"]
-    assert "e2e-closure-coordinator-" in group
-    for scope in (
-        "github.event.pull_request.number",
-        "github.event.issue.number",
-        "github.event.workflow_run.id",
-        "inputs.issue",
-    ):
-        assert scope in group
-    assert "'sweep'" in group
-    cancel = concurrency["cancel-in-progress"]
-    assert "github.event_name != 'schedule'" in cancel
-    assert "inputs.issue == 0" in cancel
+    # A merged PR and its `issues: closed` event can reconcile the same Issue; concurrent runs
+    # would race on its summary comment, so every run queues behind one group and none is
+    # cancelled (#1317 F3, F4).
+    assert concurrency["group"] == "e2e-closure-coordinator"
+    assert concurrency["cancel-in-progress"] is False
     source = WORKFLOW.read_text(encoding="utf-8")
     assert "timeout-minutes: 10" in source
     # Stage A's own MAX_PULLS window is 20 pages; a smaller cap would page past the newest
@@ -74,11 +64,13 @@ def test_workflow_queues_per_target_and_never_cancels_a_full_sweep() -> None:
     assert "--max-pages 15" not in source
 
 
-def test_workflow_ignores_routine_bot_issue_events() -> None:
+def test_workflow_ignores_routine_bot_labelling_only() -> None:
     source = WORKFLOW.read_text(encoding="utf-8")
-    # Label and triage automation acts as a Bot on every new Issue; those events must not queue
-    # sweeps on the pool the gate uses (#1317 F1).
+    # Label and triage automation acts as a Bot on routine labelling; those events must not queue
+    # sweeps on the pool the gate uses, while a Bot that closes or edits an Issue still counts
+    # (#1317 F1, F5).
     assert "github.event.sender.type != 'Bot'" in source
+    assert 'contains(fromJSON(\'["labeled", "unlabeled"]\'), github.event.action)' in source
 
 
 def test_workflow_narrows_a_completed_evidence_run_to_its_issue() -> None:
