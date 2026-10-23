@@ -65,7 +65,7 @@ door will be the second. The south and east ports stay internal and unversioned.
 | **Missions** | Delegated work that can live for days: lifecycle, sandbox, supervision, routed inputs, staging of proposals | `missions/` (scope: ADR-0029, #169; tracker #172) | Bounded one-shot dispatches built; long-lived missions planned (#170, #171) |
 | **Storage** | Thin translation layer to storage backends: ledger, state, files, index; mechanical guarantees only | `storage/` (`ports/` + `adapters/`) | Built (memory, SQLite) |
 | **HyperAgent** | PPMA's one formatted interface to every AI entity: model vendors (south) and third-party agents (east) | `hyper_agent/` (`ports/` + `adapters/`) | Ports and first adapters built; tracker #162, ADR-0028 |
-| **Common** | Types that cross a component boundary, Protocols, domain-free utilities; does no work | `common/` (empty until #152) | Planned (#152) |
+| **Common** | Types that cross a component boundary, Protocols, domain-free utilities; does no work | `common/` (`version`; the rest with #152) | Build version built (#1262); the rest planned (#152) |
 
 Also in this repo, outside `src/ppma`: `contracts/` (the published north contract), `conformance/`
 (black-box contract tests against any backend URL), the `bridge/` package
@@ -580,7 +580,7 @@ CI). The adapters live in `storage.adapters`.
 - **Backup** (`storage.ports.backup`, `storage.adapters.backup`; #461, ADR-0035 §2) — one copy of
   the data directory in a backup root outside it (`<data dir>-backup` by default): the SQLite
   online backup of `ppma.sqlite`, the file store (unchanged blobs hard-linked from the previous
-  copy, so only new ones are copied) and a manifest (PPMA version, schema, spaces, time, file
+  copy, so only new ones are copied) and a manifest (PPMA build version, schema, spaces, time, file
   hashes). Each run writes a new copy beside the current one, checks it (`PRAGMA
   integrity_check`, hashes against the manifest) and makes it current by atomically replacing the
   root's `state.json`; a failed or cut-off run leaves the old copy current. After a version change
@@ -715,10 +715,21 @@ deadline; HyperAgent keeps separate pools per class so S2 load never delays S1, 
 deadline falls back to a rule. The core decides when to escalate; HyperAgent returns the signals
 (abstain, margin, `calibrated`).
 
-### Common — `src/ppma/common/` (empty; filled by #152)
+### Common — `src/ppma/common/` (filled by #152)
 
 Types that cross a component boundary, the Protocols every component publishes, and domain-free
-utilities (ids, time). Nothing in it does work, and it imports nothing from any component. Under
+utilities (ids, time). Nothing in it does work, and it imports nothing from any component.
+
+**Build version (#1262, ADR-0021 Amendment 13).** `common.version` is where PPMA's version comes
+from: `X.Y.Z` for any `main` commit, `X.Y` from the newest ancestor stable tag `ppma-vX.Y.0`
+(`0.0` before one) and `Z` the commits since it (`git rev-list --count`, the compare API's
+`ahead_by`). No PR writes it; `pyproject.toml`'s version is only the floor the release PR sets.
+`scripts/install.sh` runs the module by path before PPMA is installed (git for a checkout with
+history, the compare API for its shallow clone) and records the result in `desktop.json` and the
+tool environment's `install.json`. The running PPMA (`build_version()`) reads that record, then
+its own checkout's git (`+dirty` with local edits), then the installed floor `+unknown`, and names
+it in `ppma --version`, `/_local/status` (`version`), provenance (`Source.app_version`) and the
+backup and export manifests; the tray shows `desktop.json`'s. Standard library only. Under
 #152 no component imports another: they depend on `common`, and only `bootstrap` wires
 implementations together. Inside a component, modules form a star (one orchestrator; leaf modules
 import only `common` and the component's own `_common`). Until then, CI enforces the layer order in
@@ -734,7 +745,7 @@ import only `common` and the component's own `_common`). Until then, CI enforces
 | Missions | `missions.sandbox`, `worker`, `staging` | scope (#169); long-lived missions (#170); durability (#171); isolation (#164) |
 | Storage | `storage.ports.read`, `write`, `backup`; `storage.adapters.memory`, `sqlite`, `files`, `backup` | other backends; a derived index builder |
 | HyperAgent | `hyper_agent.ports.{types, harness, errors, ask, tasks}`; `hyper_agent.adapters.agents.{fake, claude_code, _sandbox, openai_compat, llm_client, replay, routing}`, `adapters.harnesses.ask`, `adapters.replay.cassette` | #154–#161, #165; JEV (#91), Qwen-VL (#90) |
-| Common | `common` (empty) | boundary types and Protocols (#152) |
+| Common | `common.version` (the build version, #1262) | boundary types and Protocols (#152) |
 | Composition | `bootstrap.build(profile)`, `bootstrap.wiring` (agents, the object graph, plug-in dirs), `bootstrap.data_dir`, `bootstrap.backups`, `bootstrap.suite_guide`, `cli` (`serve`, `backup`, `restore`) | the agent routing table as configuration |
 
 ### Path translation (#186, ADR-0023)

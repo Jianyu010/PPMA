@@ -32,6 +32,7 @@ from ppma.bootstrap.export import export_space
 from ppma.bootstrap.host_zone import host_zone
 from ppma.bootstrap.trust import TRUST_LEVELS, parse_cleared
 from ppma.bootstrap.wiring import AGENTS
+from ppma.common.version import build_version
 from ppma.runtime.observe.export import PLAINTEXT_NOTICE
 from ppma.runtime.timers.backup import DEFAULT_INTERVAL
 
@@ -92,6 +93,9 @@ def _run_backup_command(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ppma", description="PPMA backend.")
+    parser.add_argument(
+        "--version", action="version", version=f"ppma {build_version()}", help="Print the build."
+    )
     commands = parser.add_subparsers(dest="command", required=True)
     serve = commands.add_parser("serve", help="Run a PPMA backend.")
     serve.add_argument(

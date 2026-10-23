@@ -136,6 +136,9 @@ def test_the_installer_ships_itself_and_records_what_it_installed() -> None:
     text = INSTALL.read_text(encoding="utf-8")
     assert 'cp "$SRC/scripts/install.sh" "$1/app/install.sh"' in text
     assert 'COMMIT="$(git -C "$SRC" rev-parse HEAD' in text
+    # The build version (ADR-0021 Amendment 13), not the pyproject.toml floor.
+    assert 'python -I "$SRC/src/ppma/common/version.py"' in text
+    assert 'VERSION="${FLOOR:-0.0.0}+unknown"' in text
     assert 'CHANNEL="${PPMA_CHANNEL:-stable}"' in text
 
 

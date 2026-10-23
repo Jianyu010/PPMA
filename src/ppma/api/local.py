@@ -7,7 +7,8 @@ routes read only; the explicitly requested event re-read below commits recovery 
 
 - ``GET /_local/ledger`` — the ledger tap: what this server committed since it started, as
   rendered entries with per-space ascending cursors (``after``/``limit`` page it).
-- ``GET /_local/status`` — idle / working / waiting, the running and recent activities, owed
+- ``GET /_local/status`` — the build ``version`` (ADR-0021 Amendment 13), idle / working /
+  waiting, the running and recent activities, owed
   commands and dispatches, failed dispatches, when the agent keeps one its call tally, and the
   automatic backup's last run and last good copy (``null`` when backups are off; #461);
   ``flow`` counts the flow policy's rule-13 holds and the engine's refusals (ADR-0033, #437);
@@ -48,6 +49,7 @@ from fastapi.params import Depends
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from ppma.common.version import build_version
 from ppma.core.filters import MAX_REREAD
 from ppma.core.records import OWNER_SPACE
 from ppma.core.views import Views
@@ -253,6 +255,7 @@ def local_router(dependencies: Sequence[Depends]) -> APIRouter:
         return {
             "space": space,
             "now": _now(),
+            "version": build_version(),
             **await local.activity.snapshot(space),
             "inference": inference,
             "flow": await _flow(local, space, inference),

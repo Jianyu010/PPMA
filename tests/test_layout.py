@@ -182,6 +182,16 @@ def test_component_exists_and_states_its_responsibility(name: str) -> None:
     assert module.__doc__.strip(), f"{name} needs a non-empty docstring"
 
 
+def test_version_prints_the_build(capsys: pytest.CaptureFixture[str]) -> None:
+    from ppma.cli import main
+    from ppma.common.version import build_version
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(["--version"])
+    assert exit_info.value.code == 0
+    assert capsys.readouterr().out.strip() == f"ppma {build_version()}"
+
+
 def test_serve_help_exits_zero() -> None:
     from ppma.cli import main
 

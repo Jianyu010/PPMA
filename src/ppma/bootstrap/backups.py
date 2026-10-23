@@ -8,10 +8,10 @@ puts one into an empty data directory no server holds (ADR-0031's lock).
 
 import shutil
 from datetime import timedelta
-from importlib import metadata
 from pathlib import Path
 
 from ppma.bootstrap.data_dir import DataDir
+from ppma.common.version import build_version
 from ppma.storage.adapters.backup import KEEP_PREVIOUS, BackupError, BackupRoot, restore
 from ppma.storage.ports.backup import BackupReport
 
@@ -28,11 +28,8 @@ __all__ = [
 
 
 def ppma_version() -> str:
-    """The installed PPMA's version (``0.0.0`` when it is not installed as a package)."""
-    try:
-        return metadata.version("ppma")
-    except metadata.PackageNotFoundError:
-        return "0.0.0"
+    """The running PPMA's build version (``ppma.common.version``, ADR-0021 Amendment 13)."""
+    return build_version()
 
 
 def default_backup_dir(data_dir: Path) -> Path:
