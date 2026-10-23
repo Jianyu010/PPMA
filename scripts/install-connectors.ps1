@@ -61,13 +61,16 @@ if ($installed -or 'code' -in $requested) {
     $tempWheelDir = Join-Path ([IO.Path]::GetTempPath()) ("ppma-code-wheel-" + [guid]::NewGuid().ToString('N'))
     try {
         $schtasks = Join-Path $env:WINDIR 'System32\schtasks.exe'
-        if (-not (Test-Path -LiteralPath $schtasks)) { throw "Task Scheduler CLI was not found: $schtasks" }
-        # A missing task is the normal first-install case. Invoke schtasks through cmd so its
-        # localized stderr text is treated as process output, while its exit code remains the
-        # source of truth.
-        $null = & $env:ComSpec /d /c "`"$schtasks`" /Query /TN `"$taskName`" 2>nul"
-        $taskWasInstalled = $LASTEXITCODE -eq 0
-        if ($taskWasInstalled) { & $schtasks /End /TN $taskName 2>$null | Out-Null }
+        $taskWasInstalled = $false
+        # A missing/disabled scheduler must not prevent installation. ppma_code.windows_login
+        # already falls back to HKCU's Run key when Scheduled Tasks cannot be registered.
+        if (Test-Path -LiteralPath $schtasks) {
+            # A missing task is the normal first-install case. Invoke schtasks through cmd so
+            # localized stderr is ordinary process output (not a PowerShell terminating error).
+            $null = & $env:ComSpec /d /c "`"$schtasks`" /Query /TN `"$taskName`" 2>nul"
+            $taskWasInstalled = $LASTEXITCODE -eq 0
+            if ($taskWasInstalled) { & $schtasks /End /TN $taskName 2>$null | Out-Null }
+        }
 
         New-Item -ItemType Directory -Path $tempWheelDir | Out-Null
         Invoke-Native $UvExecutable @('build','--quiet','--wheel','--python','3.12','--out-dir',$tempWheelDir,$codeDir)
