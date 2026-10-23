@@ -49,8 +49,26 @@ Darwin release was then downloaded and verified against the release asset's SHA-
 `2a479337c15afdcbf0b1e89c0b4d0cf0176472dbc11483358fed1f831d1e46c5`.
 With only that tool directory added to the command's PATH, `make contracts-breaking` passed:
 **no breaking changes vs contracts-v0.6.0**. No unrelated source or test was changed to obtain
-that result. The full suite was not rerun after supplying the missing tool; its already-passed
-components and the repaired check are reported separately.
+that result. The initial run and failed target are retained as evidence rather than rewritten
+as a green first run.
+
+## Final full run after synchronizing main
+
+During delivery, main advanced to `a6f7211b68dc4958e47d68e3630aae6e073f66c2` (#1075,
+CI evidence/redaction and soak changes). It was merged into the feature without conflicts,
+preserving both main history and the design commit. The model/ask/engine and cited ADR paths
+are unchanged between the original analysis baseline and this main update.
+
+With verified oasdiff supplied in a task-local PATH, a **new full `make check` passed, exit 0**:
+
+- Started: 2026-10-23 18:21:18 +08:00; completed: 18:27:09 +08:00.
+- Source merge commit: `f7aa76b6e9135c469af124bc3eee8645a7e1c196` (contains the main update).
+- Pytest: **5,929 passed, 11 skipped, 7 deselected**, 7 warnings, 273.95 seconds.
+- Lint, formatting, strict types, all 16 import contracts, review-tool tests, all four
+  conformance profiles, linking/calendar conformance, generated contracts and breaking-change
+  checks passed. No breaking north-contract changes vs `contracts-v0.6.0`.
+- Subsequent handoff/validation edits are Markdown only; no tested product Python, dependency,
+  contract or workflow file was edited by this feature.
 
 Tests used the repository's normal non-live selection. No real local LLM, GPU, cloud inference,
 or quality evaluation was run for this feature. These results establish the existing-code

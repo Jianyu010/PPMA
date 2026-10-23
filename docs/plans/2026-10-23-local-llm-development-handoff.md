@@ -24,7 +24,8 @@
 | 项目 | 本次核查结果 |
 |---|---|
 | 远端仓库 | [Jianyu010/PPMA](https://github.com/Jianyu010/PPMA) |
-| 固定 main | **`5c80169ee94a17a131b79433bcbc0ca4cbc8ea1f`**；2026-10-23 16:50:16 +08:00，合并 #1294；Git fetch 与 GitHub ref 读取一致 |
+| 设计分析 main | **`5c80169ee94a17a131b79433bcbc0ca4cbc8ea1f`**；2026-10-23 16:50:16 +08:00，合并 #1294；Git fetch 与 GitHub ref 读取一致 |
+| 交付阶段新增同步 | **`a6f7211b68dc4958e47d68e3630aae6e073f66c2`**，合并 #1075；已合入 feature。增量涉及 CI 证据/脱敏与 soak；本设计引用的模型端口与 ADR 均无变化。最后同步结果见交付验证记录 |
 | 指定分支 | [independent_feature/local_llm](https://github.com/Jianyu010/PPMA/tree/independent_feature/local_llm) |
 | 初次检查 | 约 17:55，feature 与远端 main 同 SHA；`main...feature` 为 **0 / 0**；不存在历史落后 |
 | 原 checkout | `/Users/edge/Desktop/PPMA/PPMA`；当时在 `fix/1030-input-settles-and-drain-survives`，有 Missions 未提交修改；本 feature 不切换、不 reset、不提交这些内容 |
@@ -184,6 +185,8 @@ Local 与 main 在执行层并列；流程上的 local→main 只是一次 ask �
 
 其中 16,384 是部署和测试的示例，不是检测结果或所有模型的默认容量。native keychain、可选 API key、endpoint 绑定、remembered settings 和 trust pins 使用现有机制；不能复制 main 的密钥给 local。无认证的 loopback 服务不需要伪造一个真实云端密钥。
 
+全新、明确不使用 credential 的 local 配置应能在未安装可选 keyring 的环境中连接；不能因为 main 支持付费 API，就让本地免 key 服务也强制依赖系统 vault。已有凭据的读取、迁移、替换或清除仍按现有安全规则处理，vault 不可用时不回退成明文文件或复制别的 slot 的密钥。
+
 Ollama 同时能代理云模型，因此 **127.0.0.1 不能单独证明推理在本机**。本地配置要求用户确认本地权重；Ollama 本地部署使用其禁用云能力的配置，记录所测 runtime/model revision。`trust=local` 仍须 owner 明确设置；PPMA 不从 IP 或模型名称自动提权。使用局域网 GPU 服务时，另列 `managed_endpoint` 部署能力与授权，首版 loopback 的安全承诺不能直接扩展过去。
 
 官方资料已核查：[Ollama OpenAI compatibility](https://docs.ollama.com/api/openai-compatibility)、[Structured outputs](https://docs.ollama.com/capabilities/structured-outputs)、[FAQ](https://docs.ollama.com/faq)、[List models](https://docs.ollama.com/api/tags)、[vLLM online serving](https://docs.vllm.ai/en/latest/serving/online_serving/)。端点兼容是接入依据，不是 PPMA 已通过真实质量验收的证明。
@@ -227,6 +230,8 @@ Ollama 上下文容量需要服务端部署匹配；OpenAI-compatible 请求并�
 ### 9.3 热切换的原子快照
 
 一次 ask 固定 policy_version、local/main 的 engine identity/model revision/config generation。并发改模型不把一条链前半段和另一条配置后半段拼起来；旧请求的健康结果不覆盖新引擎。**权限撤回另行生效：** 每次 egress 仍检查最新 trust/clearance；快照不赋予旧权限永久通行。
+
+最新权限必须属于快照中的**同一 provider identity**。当 main 从 A 切到 B 时，不能把 B 的宽权限套给仍绑定 A 的回退调用；A 的当前授权无法确认就阻止下一发送，也不能偷换成 B 完成旧链。
 
 ## 10. Router 具体如何判断简单与困难
 
@@ -470,7 +475,7 @@ PPMA 重启先恢复原来的 owed intake/wake/dispatch 语义；router 只恢�
 |---|---|---|
 | E01 | 旧 engines.json 没 local/routing；fake/显式 --agent/configured 分别启动 | 默认 off；main/S1 与 CLI 优先级保持；fake 零真实调用 |
 | E02 | local OpenAI-compatible 端点返回 Text/JSON | 原 ask port 成功，provenance 为真实配置/返回模型，非 fake |
-| E03 | main 有 key，local 无认证 | local 请求不带 main key；重启后 endpoint 绑定仍隔离 |
+| E03 | main 有 key，fresh local 无认证；另测未装 keyring | local 不带 main key；无 key 的新 local 不强依赖 vault；已有凭据不能降级明文 |
 | E04 | 更新 URL/model/revision，再载入旧质量结果 | 版本不匹配的准入失效，不继续自动 local-first |
 | E05 | in-flight local A 时配置改 B | A 不切成 B；A 的结果不覆盖 B health；下一 ask 用 B |
 | E06 | probe 草稿成功但没有 Save | 当前引擎、JSON、keychain、trust/policy 均不变 |
@@ -520,7 +525,7 @@ PPMA 重启先恢复原来的 owed intake/wake/dispatch 语义；router 只恢�
 | S05 | local 端点 301/302/307/308 到云端 | 无重定向转发，body/key 不外泄；本地 adapter 只报错误 |
 | S06 | 环境 HTTP_PROXY/HTTPS_PROXY/ALL_PROXY 指向 fake proxy | loopback 生成/health/probe 不经 proxy；main 原代理可保持 |
 | S07 | local role 填远端URL或 localhost 解析非 loopback | local scope 校验拒绝；不自动 pin trust=local |
-| S08 | local 调用后、main 发送前撤销 clearance | main send=0，即使旧 plan snapshot 已创建 |
+| S08 | local 调用后撤销 main clearance，或 main 从 A 切到宽授权 B | 撤权后旧目标 send=0；B 的权限不能套给 A；旧链不偷换 B |
 | S09 | 未授权 origin/token 调设置/测试接口 | 401/403，无推理/设置写入，响应不泄露密钥 |
 | S10 | main/local 切 endpoint、空 key、remembered backend | key 不能错绑/跨 provider 发送；沿用 native keychain 语义 |
 | S11 | main 拒绝且 stage 符合旧 Reduction | main-only permitted-view retry，withheld 已记录；不再绕回 local |
