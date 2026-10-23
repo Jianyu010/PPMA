@@ -13,10 +13,12 @@ leave PPMA:
   connection is made to that pinned address while TLS still verifies the *host name* (SNI and
   certificate, ``server_hostname``). A DNS answer that changes after admission cannot move the
   request to another address. Private, loopback (for a remote name), link-local, multicast and
-  reserved answers are refused, so the gateway cannot be rebound onto the metadata service or an
-  unapproved internal host.
-- **No redirects, bounded bytes.** One POST per dispatch; a 3xx is a refusal, never a second
-  request to a ``Location`` host, and both the request and the response are held to a fixed cap.
+  reserved answers are refused, as are NAT64, 6to4, Teredo and IPv4-mapped addresses that would
+  reach an internal IPv4 destination, so the gateway cannot be rebound onto the metadata service
+  or an unapproved internal host.
+- **No redirects, bounded bytes and time.** One POST per dispatch; a 3xx is a refusal, never a
+  second request to a ``Location`` host. The request and the response are held to a fixed cap,
+  and a monotonic deadline stops a gateway that drips a body out one byte at a time.
 - **Bearer auth.** An owner token is sent only as ``Authorization``; it never appears in an
   error, a log line or a URL.
 - **Deployment attestation.** The transport refuses to exist unless the owner attests that the
@@ -42,7 +44,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from functools import partial
 from http.client import HTTPConnection, HTTPSConnection
-from ipaddress import ip_address
+from ipaddress import IPv6Address, ip_address, ip_network
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
@@ -115,12 +117,30 @@ def _is_loopback_address(address: str) -> bool:
         return False
 
 
+_TRANSITION_NETWORKS = tuple(
+    ip_network(network) for network in ("64:ff9b::/96", "64:ff9b:1::/48", "2002::/16")
+)
+"""Prefixes that carry an embedded IPv4 address and can reach it through a router."""
+
+
 def _is_public_address(address: str) -> bool:
-    """Only globally routable unicast qualifies; metadata and intranet ranges are refused."""
+    """Only globally routable unicast qualifies; metadata and intranet ranges are refused.
+
+    An IPv4-mapped or IPv4-embedded IPv6 address is classified by the address it carries, and
+    the NAT64/6to4 transition prefixes are refused outright: on a host that routes them, they
+    reach an IPv4 destination the plain IPv6 check would call public.
+    """
     try:
         parsed = ip_address(address)
     except ValueError:
         return False
+    if isinstance(parsed, IPv6Address):
+        if parsed.ipv4_mapped is not None:
+            return _is_public_address(str(parsed.ipv4_mapped))
+        if parsed.sixtofour is not None or parsed.teredo is not None:
+            return False
+        if any(parsed in network for network in _TRANSITION_NETWORKS):
+            return False
     return parsed.is_global and not (
         parsed.is_private
         or parsed.is_loopback
@@ -173,7 +193,9 @@ class A2AEndpoint:
             raise _refuse("A2A endpoint must be http(s)")
         if parts.username is not None or parts.password is not None:
             raise _refuse("A2A endpoint must not embed credentials")
-        if parts.fragment or parts.query:
+        # The delimiter itself is refused: `urlsplit` reports an empty `?` or `#` as falsy, yet
+        # both would still be carried into the request target.
+        if "?" in raw or "#" in raw:
             raise _refuse("A2A endpoint must not carry a fragment or query")
         host = parts.hostname or ""
         if not host or "%" in host:
@@ -337,8 +359,10 @@ def _read_json(
         ) from None
     except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError) as exc:
         raise A2AEgressError("A2A gateway could not be reached", transient=True) from exc
-    # A socket timeout bounds one operation, not the whole body: a gateway that drips bytes
-    # would otherwise hold the call far past `timeout`. Check a monotonic deadline per read.
+    # A socket timeout bounds one operation, not the whole body: `read()` keeps reading until it
+    # has the byte count or end-of-stream, so a gateway that drips a byte just under the timeout
+    # would hold it for hours. `read1` returns after a single receive, and the deadline is
+    # checked before every one, so the whole body is bounded by the budget plus one receive.
     chunks: list[bytes] = []
     remaining = MAX_RESPONSE_BYTES
     try:
@@ -349,12 +373,12 @@ def _read_json(
                     raise A2AEgressError(
                         "A2A gateway response exceeded the time budget", transient=True
                     )
-                chunk = response.read(min(64 * 1024, remaining))
+                chunk = response.read1(min(64 * 1024, remaining))
                 if not chunk:
                     break
                 chunks.append(chunk)
                 remaining -= len(chunk)
-            if remaining == 0 and response.read(1):
+            if remaining == 0 and response.read1(1):
                 raise A2AEgressError("A2A gateway response exceeds the allowed byte size")
     except A2AEgressError:
         raise
@@ -493,18 +517,14 @@ def _card_protocol_versions(card: Mapping[str, Any]) -> list[str]:
 
 def _same_origin(url: str, endpoint: A2AEndpoint) -> bool:
     """Exactly the admitted origin: same scheme, host and port, and no decoration of its own."""
+    if "?" in url or "#" in url:
+        return False
     try:
         parts = urlsplit(url)
         port = parts.port
     except ValueError:
         return False
-    if (
-        parts.username is not None
-        or parts.password is not None
-        or parts.query
-        or parts.fragment
-        or port == 0
-    ):
+    if parts.username is not None or parts.password is not None or port == 0:
         return False
     if port is None:
         port = 443 if parts.scheme == "https" else 80
@@ -554,4 +574,10 @@ def fetch_agent_card(
     if timeout <= 0:
         raise ValueError("A2A Agent Card timeout must be positive")
     _admit_token(token)
-    return read_agent_card(get(endpoint, _headers(token), timeout), endpoint)
+    card = get(endpoint, _headers(token), timeout)
+    try:
+        return read_agent_card(card, endpoint)
+    except A2AEgressError as exc:
+        # The GET already reached the gateway, so a refused card is not a zero-egress refusal.
+        exc.calls = 1
+        raise

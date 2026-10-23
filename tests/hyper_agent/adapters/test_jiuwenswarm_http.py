@@ -159,6 +159,14 @@ def test_loopback_http_needs_an_explicit_switch_and_pins_the_address() -> None:
     assert (endpoint.host, endpoint.port, endpoint.address) == ("127.0.0.1", 19100, "127.0.0.1")
     assert endpoint.loopback is True
 
+    # A loopback address written the IPv6-mapped way is still loopback, not a remote host.
+    mapped = A2AEndpoint.parse(
+        "http://127.0.0.1:19100/a2a",
+        resolve=lambda h, p: ("::ffff:127.0.0.1",),
+        allow_plain_http=True,
+    )
+    assert mapped.loopback is True
+
 
 @pytest.mark.parametrize(
     "addresses",
@@ -167,6 +175,12 @@ def test_loopback_http_needs_an_explicit_switch_and_pins_the_address() -> None:
         ("169.254.169.254",),
         ("127.0.0.1", "93.184.216.34"),
         ("fe80::1",),
+        # An IPv4 address carried inside IPv6: mapped, NAT64, 6to4 and Teredo all reach it.
+        ("::ffff:10.0.0.7",),
+        ("64:ff9b::a9fe:a9fe",),
+        ("64:ff9b:1::a9fe:a9fe",),
+        ("2002:a9fe:a9fe::",),
+        ("2001:0:53aa:64c:0:0:a9fe:a9fe",),
     ],
 )
 def test_remote_endpoints_refuse_non_public_answers(addresses: tuple[str, ...]) -> None:
@@ -198,6 +212,8 @@ def test_a_public_https_endpoint_is_admitted() -> None:
         "https://user:secret@gateway.test/a2a",
         "https://gateway.test/a2a#fragment",
         "https://gateway.test/a2a?token=secret",
+        "https://gateway.test/a2a?",
+        "https://gateway.test/a2a#",
         "https://gateway.test:0/a2a",
         "https:///a2a",
         "https://gate way.test/a2a",
@@ -277,14 +293,16 @@ def test_an_unreachable_gateway_is_reported_as_transient() -> None:
 
 
 def test_a_dripped_response_cannot_hold_the_call_past_the_timeout() -> None:
-    replies = [_Reply(body=b'{"ok":true}', drip=0.05)]
+    # 220 bytes at 20 ms each is ~4.4 s if the reader waits for the whole body; the budget is
+    # 0.2 s, so this only passes when one receive, not one body, is what a read returns.
+    replies = [_Reply(body=b'{"ok":true}' * 20, drip=0.02)]
     with _gateway(replies) as server:
         transport = A2AHttpTransport(_endpoint(server), attestation=_attested(), timeout=0.2)
         started = time.monotonic()
         with pytest.raises(A2AEgressError):
             asyncio.run(transport({"jsonrpc": "2.0", "id": "r1"}))
         elapsed = time.monotonic() - started
-    assert elapsed < 1.0
+    assert elapsed < 1.5
 
 
 def test_a_token_never_appears_in_a_transport_error() -> None:
@@ -353,6 +371,8 @@ def test_agent_card_accepts_the_interface_shape() -> None:
         _card(url="https://user:secret@gateway.example/a2a"),
         _card(url="https://gateway.example/a2a?token=secret"),
         _card(url="https://gateway.example/a2a#fragment"),
+        _card(url="https://gateway.example/a2a?"),
+        _card(url="https://gateway.example/a2a#"),
         _card(protocolVersion="0.3.0"),
         _card(protocolVersion=None),
         _card(name=""),
@@ -375,6 +395,17 @@ def test_agent_card_probe_reads_the_pinned_origin() -> None:
         assert server.requests[0]["method"] == "GET"
         assert server.requests[0]["path"] == AGENT_CARD_PATH
     assert admitted.name.startswith("JiuwenSwarm")
+
+
+def test_a_refused_card_probe_reports_the_egress_it_made() -> None:
+    with _gateway() as server:
+        endpoint = _endpoint(server)
+        server.replies = [
+            _Reply(body=json.dumps(_card(url="https://elsewhere.example/a2a")).encode())
+        ]
+        with pytest.raises(A2AEgressError) as caught:
+            fetch_agent_card(endpoint, attestation=_attested())
+    assert caught.value.calls == 1
 
 
 def test_one_dispatch_round_trips_through_the_harness_and_the_pinned_gateway(
