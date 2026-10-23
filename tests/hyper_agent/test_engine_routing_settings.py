@@ -1811,14 +1811,20 @@ def _installed(client: TestClient, runtime: _FakeRuntime) -> str:
 def test_deleting_the_model_leaves_the_owner_on_the_api_engine(
     install_client: tuple[TestClient, _FakeRuntime],
 ) -> None:
-    """§8.2: after an uninstall the app answers from the API, and the API settings are untouched."""
+    """§8.2/A08: after an uninstall the app answers from the API, and no saved engine is lost."""
     client, runtime = install_client
-    # An API engine the owner saved before installing anything: the deletion must not touch it.
+    # The engines the owner saved before installing anything: the deletion must not touch them,
+    # and the second slot stands for the peer/A2A/Worker configuration the doc names (A08).
     saved_api = client.put(
         "/_local/engines/main",
         json={"kind": "openai", "base_url": API_URL.base_url, "model": API_URL.model},
     )
     assert saved_api.status_code == 200
+    saved_peer = client.put(
+        "/_local/engines/system1",
+        json={"kind": "openai", "base_url": "https://peer.example.test/v1", "model": "peer-model"},
+    )
+    assert saved_peer.status_code == 200
     client.put(
         "/_local/routing",
         json={"enabled": True, "strictness": 50, "interactive_deadline_seconds": 12.5},
@@ -1843,7 +1849,8 @@ def test_deleting_the_model_leaves_the_owner_on_the_api_engine(
     assert saved["settings"]["strictness"] == 50
     assert saved["settings"]["interactive_deadline_seconds"] == pytest.approx(12.5)
     assert saved["api_ready"] is True
-    assert client.get("/_local/engines").json()[0]["model"] == API_URL.model
+    engines = client.get("/_local/engines").json()
+    assert [view["model"] for view in engines] == [API_URL.model, "peer-model"]
     # The record says where the space went instead of pretending nothing happened.
     assert client.get(f"/_local/routing/local/install/{job_id}").json()["phase"] == "removed"
 
