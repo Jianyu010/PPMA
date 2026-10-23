@@ -23,6 +23,7 @@ class FakeGitHub(tri.GitHub):
         comments: list[dict[str, Any]] | None = None,
         author: str = "lh913137941",
         author_type: str = "User",
+        on_read: Any = None,
     ) -> None:
         super().__init__("o/r", "t")
         self.labels = list(labels or [])
@@ -30,6 +31,8 @@ class FakeGitHub(tri.GitHub):
         self.comments = comments or []
         self.author = author
         self.author_type = author_type
+        self.on_read = on_read
+        self.reads = 0
         self.calls: list[tuple[str, str, Any]] = []
         self.pull_request = False
         self.assign_status = 201
@@ -37,6 +40,9 @@ class FakeGitHub(tri.GitHub):
     def call(self, method: str, path: str, body: Any = None) -> Any:
         self.calls.append((method, path, body))
         if method == "GET" and path == "/issues/7":
+            self.reads += 1
+            if self.on_read is not None:
+                self.on_read(self, self.reads)
             issue: dict[str, Any] = {
                 "number": 7,
                 "title": "A person's issue",
@@ -188,6 +194,43 @@ def test_the_reminder_still_lands_when_the_owner_cannot_be_assigned() -> None:
     assert tri.run(gh, 7, CODEOWNERS).startswith("triaged")
     assert gh.assignees == []
     assert len(gh.comments) == 1
+    assert "@Jianyu010" in gh.comments[0]["body"]
+
+
+def test_a_real_assignment_failure_still_pages_and_fails_the_run() -> None:
+    """A 5xx is not the login's fault, so it must not pass for a finished triage (#1260 F5)."""
+    gh = FakeGitHub()
+    gh.assign_status = 500
+    with pytest.raises(urllib.error.HTTPError):
+        tri.run(gh, 7, CODEOWNERS)
+    assert len(gh.comments) == 1
+    assert "@Jianyu010" in gh.comments[0]["body"]
+
+
+def test_an_opt_in_granted_between_the_reads_is_honoured() -> None:
+    """A grant landing after the first read wins; the pair is never added beside `agent/ok`."""
+
+    def grant(gh: FakeGitHub, reads: int) -> None:
+        if reads == 2:
+            gh.labels.append(tri.OPT_IN)
+
+    gh = FakeGitHub(on_read=grant)
+    assert tri.run(gh, 7, CODEOWNERS).startswith("skipped")
+    assert not gh.writes()
+    assert gh.comments == []
+
+
+def test_an_assignee_set_between_the_reads_is_kept() -> None:
+    """Someone taking the issue after the first read is not joined by the CODEOWNERS owner."""
+
+    def claim(gh: FakeGitHub, reads: int) -> None:
+        if reads == 2:
+            gh.assignees.append("someone-else")
+
+    gh = FakeGitHub(on_read=claim)
+    tri.run(gh, 7, CODEOWNERS)
+    assert gh.assignees == ["someone-else"]
+    assert not [c for c in gh.writes() if c[1].endswith("/assignees")]
     assert "@Jianyu010" in gh.comments[0]["body"]
 
 

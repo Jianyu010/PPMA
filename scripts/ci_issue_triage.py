@@ -13,7 +13,10 @@ workflow is dispatched by hand. Re-running is idempotent — the labels are alre
 assignee is kept and the comment is edited in place, never stacked (the search for that comment
 pages until it is found, so a busy issue does not grow a second reminder). An issue that already
 carries `agent/ok` is left alone: a maintainer's opt-in outranks this automation, which neither
-contradicts it nor revokes it.
+contradicts it nor revokes it. The issue is read again immediately before the writes, so a grant
+or an assignee set in the meantime is honoured too. A login GitHub will not accept as an assignee
+does not swallow the reminder, but any other assignment failure is raised once the reminder has
+landed, so the run goes red instead of reporting a half-done triage as success.
 
 Issue text never reaches a shell or a comment: the comment is a fixed template and the only
 variable in it is a login that came from ``CODEOWNERS`` and matched the login pattern.
@@ -42,6 +45,7 @@ REVIEW = "status/review-needed"
 OPT_IN = "agent/ok"
 PAIR = (NO_BOT, REVIEW)
 COMMENT_PAGES = 10  # 1000 comments; a short page ends the search earlier
+UNASSIGNABLE = (404, 422)  # the login cannot be assigned; any other failure is a real one
 CATCH_ALL = frozenset({"*", "/*", "/**"})  # a pattern that also matches an issue, which has no path
 LOGIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}$")
 
@@ -145,7 +149,10 @@ def run(gh: GitHub, number: int, codeowners_text: str) -> str:
         return "skipped: a pull request"
     if is_bot(issue.get("user") or {}):
         return "skipped: a bot authored it"
-    names = [label["name"] for label in issue.get("labels", [])]
+    # Read again right before the writes, so a grant or an assignee set since the first read
+    # is honoured rather than overwritten (#1260 F6).
+    now = gh.call("GET", f"/issues/{number}")
+    names = [label["name"] for label in now.get("labels", [])]
     if OPT_IN in names:
         # A maintainer's `agent/ok` outranks this automation: adding the veto beside it would
         # contradict it, and revoking a maintainer's grant is not the bot's call (#1260 F3).
@@ -159,19 +166,23 @@ def run(gh: GitHub, number: int, codeowners_text: str) -> str:
         raise RuntimeError(
             "CODEOWNERS names no owner for an issue: give it a catch-all rule (`* @login`)"
         )
-    if not issue.get("assignees"):
-        try:
-            gh.call("POST", f"/issues/{number}/assignees", {"assignees": owners[:1]})
-        except urllib.error.HTTPError as exc:
-            # The reminder is the point of this workflow; an owner GitHub will not assign to
-            # must not swallow it (#1260 F2).
-            print(f"could not assign {owners[0]}: HTTP {exc.code}", file=sys.stderr)
     body = comment_body(owners)
     mine = bot_comment_of(gh, number)
     if mine is None:
         gh.call("POST", f"/issues/{number}/comments", {"body": body})
     elif mine.get("body") != body:
         gh.call("PATCH", f"/issues/comments/{mine['id']}", {"body": body})
+    if not now.get("assignees"):
+        try:
+            gh.call("POST", f"/issues/{number}/assignees", {"assignees": owners[:1]})
+        except urllib.error.HTTPError as exc:
+            if exc.code not in UNASSIGNABLE:
+                # The reminder has landed; a failure that is not the login's fault must fail
+                # the run rather than pass for a finished triage (#1260 F5).
+                raise
+            # The reminder is the point of this workflow; an owner GitHub will not assign to
+            # must not swallow it (#1260 F2).
+            print(f"could not assign {owners[0]}: HTTP {exc.code}", file=sys.stderr)
     return f"triaged: {', '.join(PAIR)}; owner {', '.join(owners)}"
 
 
