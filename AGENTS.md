@@ -361,6 +361,11 @@ failure locally with the same target.
 
 1. **Tier 1** on a PR that is ready for review and every push to it (drafts skipped): `check`
    (`make check`, table below) and `hygiene` (PR rules, secrets).
+   A PR whose base is not `main` (an integration branch such as `integration/missions`) takes
+   tier 1 only (#1298): `check` and `hygiene` run, while OpenCode review, its relevance
+   judgement and the Gate are skipped and no `merge-gate` is posted. The merger never merges
+   such a PR (tier 4 lists PRs into `main`), so its maintainer merges it by hand. The
+   `opencode-review` label still asks for a review of any base.
 2. **Tier 2**, two routes to a green `merge-gate` (ADR-0021 Amendment 3):
    - **automatic** (no label, #440): tier 1 passed on the head, main's OpenCode review of that
      head says "no blocking findings", **every open finding in that review's ledger has an
@@ -389,6 +394,8 @@ failure locally with the same target.
    matter (Amendment 6). A stable release PR merges the same way, and `release-ppma.yml` then
    tags its head (Amendment 4, #527). No ruleset enforces it until the
    repository is public (owner, 2026-10-17): never merge by hand on a red or missing `merge-gate`.
+   A PR into another branch has no `merge-gate` (§11 tier 1): its maintainer merges it by hand
+   once tier 1 is green.
 5. **Tier 5** nightly on `main` (`make nightly`): tier 1, plus the live-model soak (on since
    2026-10-17: `SOAK_NIGHTLY=true`; `nightly.yml` `soak`, #442; `openai` through the box's model gateway,
    capped at `SOAK_MAX_CALLS` model calls), then the live system tests (`nightly.yml` `live`,
@@ -461,7 +468,8 @@ failure locally with the same target.
   4. Never merges by hand: no `gh pr merge`, no web merge button, no `--admin`, no merging on a
      red or missing `merge-gate`. The merger merges a green PR on its own. When it is stuck, the
      agent reads the Gate queue run's `merge` job and tells the owner; only a person merges by
-     hand (the refused-merge case above).
+     hand (the refused-merge case above). A PR into an integration branch has no `merge-gate`
+     (#1298): a maintainer merges it by hand once tier 1 is green.
 - **Issue first, PR next.** New work starts as an issue; every PR links one (`Closes #n` or
   `Part of #n`).
 - **Assign before you work** (#712): an agent assigns the issue to its developer and adds

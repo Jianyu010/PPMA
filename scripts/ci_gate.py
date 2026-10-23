@@ -437,6 +437,20 @@ def tier1_problems(runs: list[dict[str, Any]], required: list[str]) -> list[str]
     return problems
 
 
+def targets_default_branch(pull: dict[str, Any]) -> bool:
+    """Whether the PR merges into the repository's default branch (#1298).
+
+    ``merge-gate`` and the OpenCode review qualify a merge into the default branch. A PR into an
+    integration branch gets tier 1 only; the merger never merges it (``ci_merge.py`` lists only
+    PRs into ``main``). Missing base facts read as the default branch, so an unreadable base
+    never skips the gate.
+    """
+    base = pull.get("base") or {}
+    ref = str(base.get("ref") or "")
+    default = str((base.get("repo") or {}).get("default_branch") or "")
+    return not ref or not default or ref == default
+
+
 def ready_problems(
     role: str, pull: dict[str, Any], runs: list[dict[str, Any]], required: list[str]
 ) -> list[str]:
@@ -898,6 +912,10 @@ def _judge(
 ) -> bool:
     """One judgement of ``auto``; True when only GitHub recomputing ``mergeable`` stopped it."""
     pull = gh.pull(number, wait=wait)
+    if not targets_default_branch(pull):
+        base = (pull.get("base") or {}).get("ref")
+        print(f"auto: #{number} targets `{base}`, not the default branch; no merge-gate")
+        return False
     if LABEL in {label["name"] for label in pull.get("labels", [])}:
         print(f"auto: #{number} has `{LABEL}`; the human route posts the gate")
         return False
@@ -1127,6 +1145,10 @@ def guard(gh: GitHub, event: dict[str, Any], required: list[str], run_url: str) 
     pr = event["pull_request"]
     number, sha = int(pr["number"]), pr["head"]["sha"]
     labels = {label["name"] for label in pr.get("labels", [])}
+    if not targets_default_branch(pr):
+        base = (pr.get("base") or {}).get("ref")
+        print(f"guard: #{number} targets `{base}`, not the default branch; no merge-gate")
+        return False
     if action == "opened":
         gh.status(sha, "pending", WAITING)
         return False
@@ -1205,6 +1227,10 @@ def finish(
 ) -> None:
     """Post ``merge-gate`` for the commit the scenario gate ran on."""
     pr = gh.pull(number, wait=False)
+    if not targets_default_branch(pr):
+        base = (pr.get("base") or {}).get("ref")
+        print(f"finish: #{number} targets `{base}`, not the default branch; no merge-gate")
+        return
     still_ready = LABEL in {label["name"] for label in pr.get("labels", [])}
     if pr["head"]["sha"] != sha:
         print(f"finish: the head moved past {sha[:7]}; no status posted")
@@ -1234,6 +1260,11 @@ def finish(
 def revoke(gh: GitHub, sha: str, workflow: str, conclusion: str, run_url: str) -> None:
     """Reset ``merge-gate`` on ``sha`` while a tier-1 run there runs or after it failed."""
     if conclusion == "success":
+        return
+    pulls = [gh.pull(number, wait=False) for number in gh.open_pulls_with_head(sha)]
+    if pulls and not any(targets_default_branch(pull) for pull in pulls):
+        base = (pulls[0].get("base") or {}).get("ref")
+        print(f"revoke: {sha[:7]} targets `{base}`, not the default branch; no merge-gate")
         return
     if conclusion == "in_progress":
         gh.status(sha, "pending", f"{workflow} is running again")

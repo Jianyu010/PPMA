@@ -462,6 +462,53 @@ def test_a_pr_with_ready_is_left_to_the_human_route() -> None:
     assert _state(gh) == "none"
 
 
+INTEGRATION = {"sha": OLD, "ref": "integration/missions", "repo": {"default_branch": "main"}}
+
+
+def test_a_pr_into_an_integration_branch_gets_no_gate() -> None:
+    # Tier 1 is the requirement there, no review ever runs, and the merger never merges it.
+    gh = FakeGitHub()
+    gh.pr["base"] = INTEGRATION
+    gh.review_list = []
+    assert _state(gh) == "none"
+
+
+def test_unknown_base_facts_still_take_the_gate() -> None:
+    # Fail strict: an unreadable base never skips the review or the gate.
+    gh = FakeGitHub()
+    gh.pr["base"] = {"sha": OLD}
+    assert _state(gh) == "success"
+    gh = FakeGitHub()
+    gh.pr["base"] = {"sha": OLD, "ref": "integration/missions"}
+    assert _state(gh) == "success"
+
+
+def test_revoke_leaves_a_pr_into_another_branch_alone() -> None:
+    gh = FakeGitHub()
+    gh.pr["base"] = INTEGRATION
+    ci_gate.revoke(gh, SHA, "CI", "failure", "run")
+    assert gh.posted == []
+    gh = FakeGitHub()
+    ci_gate.revoke(gh, SHA, "CI", "failure", "run")
+    assert gh.posted[-1][1] == "failure"
+
+
+def test_guard_leaves_a_pr_into_another_branch_alone() -> None:
+    gh = FakeGitHub()
+    event = {
+        "action": "opened",
+        "sender": {"login": "someone"},
+        "pull_request": {
+            "number": 7,
+            "head": {"sha": SHA},
+            "labels": [],
+            "base": {"ref": "integration/missions", "repo": {"default_branch": "main"}},
+        },
+    }
+    assert guard(gh, event, REQUIRED, "run") is False
+    assert gh.posted == []
+
+
 def test_auto_for_a_sha_needs_exactly_one_open_pr() -> None:
     gh = FakeGitHub()
     auto_for_sha(gh, SHA, REQUIRED, "run")

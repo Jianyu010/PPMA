@@ -12,6 +12,8 @@ name: OpenCode Review
 #   values reach the script only through env.
 # - Automatic PR runs only for OWNER/MEMBER/COLLABORATOR authors. Anyone else's PR is
 #   reviewed only after a maintainer adds the `opencode-review` label.
+# - An automatic PR run reviews only a PR into the default branch (#1298): a PR into an
+#   integration branch gets tier 1 (check, hygiene) only. The label still reviews any base.
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
@@ -48,6 +50,7 @@ jobs:
       (github.event.action == 'labeled' && github.event.label.name == 'opencode-review') ||
       (github.event_name == 'pull_request_target' && github.event.action != 'labeled' &&
        !github.event.pull_request.draft &&
+       github.event.pull_request.base.ref == github.event.repository.default_branch &&
        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association))
     runs-on: [self-hosted, opencode-review]
     timeout-minutes: 35
