@@ -79,7 +79,10 @@ from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_http import (
     fetch_agent_card,
 )
 from ppma.hyper_agent.adapters.harnesses.roster import Candidate
+from ppma.hyper_agent.adapters.local.catalog import recommend
+from ppma.hyper_agent.adapters.local.hardware import probe as probe_hardware
 from ppma.hyper_agent.ports.ask import Agent, AskBudget, AskRequest, TextShape
+from ppma.hyper_agent.ports.local_install import CandidateList
 from ppma.hyper_agent.ports.settings import (
     POLICY_VERSION,
     CatalogSelection,
@@ -1365,6 +1368,15 @@ class EngineManager:
             self._local_status = "works" if ready else "failing"
             self._local_detail = detail
             return self._local_view()
+
+    def local_candidates(self) -> CandidateList:
+        """What this machine could install, read-only (#773 §8.5).
+
+        Reads the machine and filters the reviewed catalog; it installs nothing, starts nothing
+        and sends no private context anywhere. An owner who never installs anything gets an
+        ``api_only`` answer, which is a normal outcome rather than a failure.
+        """
+        return recommend(probe_hardware())
 
     def _dispatch_base(self) -> list[Candidate]:
         """The roster under the guard: CLIs detected by their executable, plus every slot

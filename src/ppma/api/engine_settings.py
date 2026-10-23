@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
+from ppma.hyper_agent.ports.local_install import CandidateList
 from ppma.hyper_agent.ports.settings import (
     DispatchAgentView,
     DispatchCheckIn,
@@ -144,6 +145,17 @@ def router_for(manager: EngineSettings, *, setup_token: str) -> APIRouter:
         """A non-generating check that the bound local engine answers and lists its model."""
         response.headers["Cache-Control"] = "no-store"
         return await manager.probe_local()
+
+    @router.get("/_local/routing/local/candidates", response_model=CandidateList)
+    def local_candidates(response: Response) -> CandidateList:
+        """What this machine could install; the read half of the optional install flow.
+
+        Read-only by design: it inspects the machine and filters the reviewed catalog, and never
+        downloads, starts or probes a model. An install that never attaches a local engine gets an
+        ``api_only`` answer here, which is a normal state, not an error.
+        """
+        response.headers["Cache-Control"] = "no-store"
+        return manager.local_candidates()
 
     @router.get("/_local/engines", response_model=list[EngineView])
     def list_engines(response: Response) -> list[EngineView]:

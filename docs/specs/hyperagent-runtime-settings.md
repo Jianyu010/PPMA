@@ -162,6 +162,18 @@ as `migration_required` with switching forced off (the older dial's ends meant s
 saving under this build rewrites it. A malformed `routing` or `local` section is dropped with a
 warning and switching stays off — it never fails the engine slots.
 
+**Choosing what to install is read-only.** `GET /_local/routing/local/candidates` returns a
+`HardwareSnapshot` (platform, machine, CPU count, total memory, free disk, reported accelerator)
+and at most three reviewed candidates. It installs nothing, starts nothing and sends no private
+context anywhere, so opening the card is always free. A candidate is offered only when its
+published memory guidance fits inside 80% of physical memory and its download fits in free disk;
+a machine that will not report its memory is offered nothing rather than a guess. Ordering is by
+what a trial would cost, smallest first, because this build has no latency or quality measurements
+on the owner's hardware: every candidate reports `unprofiled`, and an empty list is a normal
+`api_only` answer with one bounded sentence, not an error or a prompt to install. Candidates carry
+`digest: null` until this build pins a manifest, and an install must refuse an unresolved digest
+rather than pull a tag that can be re-pointed.
+
 ## Verification
 
 Offline tests exercise configuration → Core import, owner-token alignment,

@@ -6,6 +6,8 @@ from typing import Annotated, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from ppma.hyper_agent.ports.local_install import CandidateList
+
 Slot = Literal["main", "system1"]
 DeploymentMode = Literal["none", "managed", "external"]
 """Where a local model comes from (#773): none, PPMA's own install, or a service the owner runs."""
@@ -299,3 +301,5 @@ class EngineSettings(Protocol):
     def detach_local(self) -> RoutingView: ...
 
     async def probe_local(self) -> LocalEngineView: ...
+
+    def local_candidates(self) -> CandidateList: ...

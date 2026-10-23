@@ -629,3 +629,30 @@ def test_delete_local_detaches(client: TestClient) -> None:
     body = response.json()
     assert body["local"]["deployment_mode"] == "none"
     assert body["settings"]["enabled"] is False
+
+
+# --- the read half of the install flow ------------------------------------------------------
+
+
+def test_candidates_report_the_machine_and_are_not_cached(client: TestClient) -> None:
+    response = client.get("/_local/routing/local/candidates")
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    body = response.json()
+    assert body["snapshot"]["snapshot_id"]
+    assert body["catalog_revision"]
+    assert body["api_only"] is (not body["candidates"])
+
+
+def test_candidates_need_the_setup_token(client: TestClient) -> None:
+    del client.headers["X-PPMA-Setup-Token"]
+    assert client.get("/_local/routing/local/candidates").status_code == 401
+
+
+def test_reading_candidates_installs_nothing(client: TestClient) -> None:
+    """The read is inert: the local engine stays unbound and routing stays off (#773 §8.5)."""
+    client.get("/_local/routing/local/candidates")
+    body = client.get("/_local/routing").json()
+    assert body["local"]["deployment_mode"] == "none"
+    assert body["local"]["base_url"] is None
+    assert body["settings"]["enabled"] is False
