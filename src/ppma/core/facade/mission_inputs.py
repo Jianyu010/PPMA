@@ -367,7 +367,8 @@ class MissionInputRegistration:
                 # Say what the subscription can do once, when it is first seen: a route installed
                 # with a backfill has a non-empty window, so hanging this off the idle branch would
                 # leave exactly the routes that scan something unreported.
-                if routes.requires_labels(route.matcher):
+                inert = routes.requires_labels(route.matcher)
+                if inert:
                     # Fail-closed is the right answer, but an authorized subscription that can
                     # never fire must not be silent: no ledger event carries flow labels (§6.3).
                     logger.warning(
@@ -375,9 +376,10 @@ class MissionInputRegistration:
                         "never register input",
                         route.route_id,
                     )
-                if routes.excludes_on_labels(route.matcher):
+                elif routes.excludes_on_labels(route.matcher):
                     # The opposite failure, and the dangerous one: this route does fire, and its
-                    # exception never subtracts, so it registers what it was told to skip.
+                    # exception never subtracts, so it registers what it was told to skip. Reported
+                    # only for a route that can fire: an inert one registers nothing either way.
                     logger.warning(
                         "route %s excepts on flow labels, which no ledger event carries; the "
                         "exception never applies, so the route registers more than it was "

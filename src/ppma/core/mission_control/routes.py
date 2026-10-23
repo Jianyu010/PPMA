@@ -81,16 +81,18 @@ PAYLOAD_FIELDS: tuple[str, ...] = ("work_uri", "resource_id", "resource_version"
 
 
 def requires_labels(matcher: MissionMatcher) -> bool:
-    """Whether a clause of ``matcher`` pins labels, which no ledger event can ever satisfy.
+    """Whether EVERY clause of ``matcher`` pins labels, so nothing can ever satisfy it.
 
-    Flow sensitivity is Core policy rather than an app fact (see the module docstring), so a
-    matcher with such a clause can never fire. The predicate answers it honestly (it matches
-    nothing); this helper exists so an installer or a registration pass can say so out loud
-    instead of leaving an authorized-but-inert route in place. Only ``clauses`` count: a matcher
-    whose ``except_`` pins labels still fires, which is :func:`excludes_on_labels`'s problem — the
-    two are different mistakes and one message for both would misreport one of them.
+    Flow sensitivity is Core policy rather than an app fact (see the module docstring), so a clause
+    that pins labels matches no ledger event. Clauses are alternatives — any one of them matching
+    is enough — so one such clause does not make the route inert: the other clauses still fire.
+    Only when every clause pins labels is there no way to match, and that is the case this helper
+    reports, so an installer or a registration pass can say so out loud instead of leaving an
+    authorized-but-inert route in place. Only ``clauses`` count: a matcher whose ``except_`` pins
+    labels still fires, which is :func:`excludes_on_labels`'s problem — the two are different
+    mistakes and one message for both would misreport one of them.
     """
-    return any(clause.labels for clause in matcher.clauses)
+    return all(clause.labels for clause in matcher.clauses)
 
 
 def excludes_on_labels(matcher: MissionMatcher) -> bool:
@@ -100,6 +102,10 @@ def excludes_on_labels(matcher: MissionMatcher) -> bool:
     ledger event carries flow labels its exception never applies, so it registers events it was
     authorized *not* to register. Over-delivery cannot be undone, so a caller must refuse to lean
     on such an exception rather than leave it looking protective.
+
+    A caller reports this only for a matcher that can fire at all
+    (:func:`requires_labels`): warning that a route registers too much is wrong for one that
+    registers nothing.
     """
     return any(clause.labels for clause in matcher.except_)
 

@@ -837,6 +837,34 @@ def test_an_inert_route_with_something_to_replay_is_reported_too(
     assert any("requires flow labels" in message for message in logged), logged
 
 
+def test_an_inert_route_is_not_also_reported_as_registering_too_much(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """One route, one honest warning: an inert subscription cannot over-deliver anything.
+
+    Its labels exception is dead too, so the dangerous report ("registers more than it was
+    authorized to") would be false here — and a route that registers nothing cannot register too
+    much. The caller reports the exception only for a matcher that can fire (§6.3).
+    """
+    harness = Harness()
+    both = MissionMatcher(
+        clauses=(MatchClause(app="code", labels=(Sensitivity.PERSONAL,)),),
+        except_=(MatchClause(labels=(Sensitivity.FINANCIAL,)),),
+    )
+
+    async def scenario() -> None:
+        await harness.seed(_task(), _attempt(), _route(matcher=both))
+
+        with caplog.at_level(logging.WARNING, logger="ppma.core.facade.mission_inputs"):
+            await harness.register()
+
+    _run(scenario())
+
+    logged = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("requires flow labels" in message for message in logged), logged
+    assert not any("excepts on flow labels" in message for message in logged), logged
+
+
 def _second_task() -> tuple[MissionTask, MissionAttempt]:
     """A second live task, bound to its own execution pair, for the cross-task cases."""
     task = _task(

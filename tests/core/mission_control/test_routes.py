@@ -258,6 +258,41 @@ def test_requires_labels_says_which_subscriptions_can_never_fire() -> None:
     assert not requires_labels(_matcher(MatchClause(app="code", labels=())))
 
 
+def test_a_labels_clause_makes_a_route_inert_only_when_every_clause_pins_labels() -> None:
+    """Clauses are alternatives, so one labels clause does not stop the matcher from firing.
+
+    Reporting such a route as "can never register input" would be false about a route that works,
+    and the operator would go looking for the wrong mistake: the labels clause is simply a dead
+    alternative next to the clause that does match (§6.3).
+    """
+    mixed = _matcher(
+        MatchClause(app="code", labels=(Sensitivity.PERSONAL,)),
+        MatchClause(app="code", event_type="code.ci_finished"),
+    )
+    dead = _matcher(MatchClause(app="code", labels=(Sensitivity.PERSONAL,)))
+
+    assert not requires_labels(mixed)
+    assert matcher_matches(mixed, facts_of(_event(payload=CI_PAYLOAD)))
+    assert requires_labels(dead)
+    assert not matcher_matches(dead, facts_of(_event(payload=CI_PAYLOAD)))
+
+
+def test_a_dead_exception_is_not_reported_for_a_route_that_cannot_fire_at_all() -> None:
+    """Warning that an inert route over-delivers would misreport it; the two mistakes are distinct.
+
+    A route whose every clause pins labels registers nothing, so its labels exception cannot let
+    anything extra through: the one honest report is that the subscription is inert (§6.3).
+    """
+    both = _matcher(
+        MatchClause(app="code", labels=(Sensitivity.PERSONAL,)),
+        except_=(MatchClause(labels=(Sensitivity.FINANCIAL,)),),
+    )
+
+    assert requires_labels(both)
+    assert excludes_on_labels(both), "the exception is still dead; a caller must not lean on it"
+    assert not matcher_matches(both, facts_of(_event(payload=CI_PAYLOAD)))
+
+
 def test_a_labels_exception_is_reported_as_a_dead_exception_not_a_dead_route() -> None:
     """An exception on labels cannot subtract, so the route fires on what it meant to skip.
 
