@@ -19,6 +19,7 @@ from ppma.hyper_agent.adapters.agents.local_router import (
     attempt_seconds,
 )
 from ppma.hyper_agent.adapters.agents.switch_stats import SwitchStats
+from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.ports.ask import AskAnswer, AskBudget, AskRequest, TextShape
 from ppma.hyper_agent.ports.errors import (
     BudgetExhaustedError,
@@ -26,6 +27,7 @@ from ppma.hyper_agent.ports.errors import (
     TransientInferenceError,
 )
 from ppma.hyper_agent.ports.settings import LocalEngineView, RoutingSettings, RoutingView
+from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
 NOW = datetime(2026, 10, 23, 12, 0, tzinfo=UTC)
@@ -76,7 +78,7 @@ class Clock:
         return current
 
 
-def _ask(deadline: datetime | None = None) -> AskRequest:
+def _ask(deadline: datetime | None = None, sensitivity: frozenset[str] | None = None) -> AskRequest:
     return AskRequest(
         task="converse.reply",
         instructions="reply",
@@ -84,6 +86,7 @@ def _ask(deadline: datetime | None = None) -> AskRequest:
         shape=TextShape(),
         budget=AskBudget(max_seconds=30),
         deadline=deadline,
+        sensitivity=sensitivity,
     )
 
 
@@ -490,3 +493,40 @@ def test_a_send_that_finishes_while_the_uninstall_waits_wakes_it() -> None:
         return await waiting
 
     assert asyncio.run(run()) is True
+
+
+# --- a permission is not the dial's to grant (S01) -----------------------------------------
+
+
+def _uncleared_api(inner: Leg) -> ClearedAgent:
+    """The API slot behind its trust check, cleared for nothing but ``general``."""
+    return ClearedAgent(inner, EngineTrust.of(TrustLevel.CLOUD))
+
+
+def test_the_api_is_not_asked_about_a_label_it_may_not_see_even_when_it_goes_first() -> None:
+    """S01: dial 100 prefers the API, but a permission is not a preference — and local failing
+    afterwards is not a reason to ask it anyway."""
+    inner = Leg("api")
+    api = _uncleared_api(inner)
+    local = Leg("local", error=TransientInferenceError("the model is not loaded"))
+    router = _router(api, local, _view(strictness=100))  # type: ignore[arg-type]
+
+    with pytest.raises(TransientInferenceError):
+        _run(router, _ask(sensitivity=frozenset({"health"})))
+
+    assert inner.seen == [], "the API transport was never reached"
+    assert local.seen != [], "the local fallback was the one asked instead"
+
+
+def test_a_local_failure_does_not_open_the_api_to_a_label_it_may_not_see() -> None:
+    """S01 the other way: local first fails, and the API backup still refuses unsent."""
+    inner = Leg("api")
+    api = _uncleared_api(inner)
+    local = Leg("local", error=TransientInferenceError("connection refused"))
+    router = _router(api, local, _view(strictness=0))  # type: ignore[arg-type]
+
+    with pytest.raises(NotClearedError):
+        _run(router, _ask(sensitivity=frozenset({"health"})))
+
+    assert inner.seen == [], "a failed local leg is not a clearance for the API"
+    assert len(local.seen) == 1

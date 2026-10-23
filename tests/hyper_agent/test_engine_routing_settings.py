@@ -794,8 +794,11 @@ def test_put_routing_saves_the_dial(client: TestClient) -> None:
 def test_put_routing_refuses_an_impossible_value(
     client: TestClient, field: str, value: object
 ) -> None:
+    """S09: a refused value is refused *and* leaves the saved preference alone."""
+    before = client.get("/_local/routing").json()["settings"][field]
     response = client.put("/_local/routing", json={field: value})
     assert response.status_code == 422
+    assert client.get("/_local/routing").json()["settings"][field] == before
 
 
 def test_put_routing_requires_json(client: TestClient) -> None:
@@ -825,6 +828,7 @@ def test_put_local_attaches_and_probes(client: TestClient, monkeypatch: pytest.M
 
 
 def test_put_local_refuses_a_non_loopback_endpoint(client: TestClient) -> None:
+    """S07: an endpoint that is not on this machine is not a local engine, and nothing is saved."""
     response = client.put(
         "/_local/routing/local",
         json={"mode": "external", "base_url": "http://192.168.0.9:11434/v1", "model": "m"},
