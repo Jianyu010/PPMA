@@ -28,7 +28,8 @@
 | 远端仓库 | [Jianyu010/PPMA](https://github.com/Jianyu010/PPMA) |
 | 设计分析 main | **`5c80169ee94a17a131b79433bcbc0ca4cbc8ea1f`**；2026-10-23 16:50:16 +08:00，合并 #1294；Git fetch 与 GitHub ref 读取一致 |
 | 首次交付同步 | **`a6f7211b68dc4958e47d68e3630aae6e073f66c2`**，合并 #1075；原交付时已合入 feature |
-| 本次修订分析与同步 | **`a1d4a9ba207d1aabd28eb201586c01bd0e6a830d`**，合并 #1306；已将该 main 合入 feature。相对前次新增 dashboard、CI/版本/设置和摄入修复；ask/引擎与 ADR-0028/0033 的职责边界无变化。源码索引固定到本行 SHA；最终 main/feature 结果见交付验证 |
+| 本次修订初次同步 | **`a1d4a9ba207d1aabd28eb201586c01bd0e6a830d`**，合并 #1306；新增 dashboard、CI/版本/设置和摄入修复，已合入 feature |
+| 本次修订分析与同步 | **`0a7a5b5ef582e70225cae6a90a0b0f2a5fd31bfd`**，合并 #1297；交付检查期间 main 新增 JiuwenSwarm A2A 引擎、设置与 UI，已合入并重新核查。ADR-0028/0033 职责边界不变；本地/API router 不接管 A2A。源码索引固定到本行 SHA；最终远端状态见验证记录 |
 | 指定分支 | [independent_feature/local_llm](https://github.com/Jianyu010/PPMA/tree/independent_feature/local_llm) |
 | 初次检查 | 约 17:55，feature 与远端 main 同 SHA；`main...feature` 为 **0 / 0**；不存在历史落后 |
 | 原 checkout | `/Users/edge/Desktop/PPMA/PPMA`；当时在 `fix/1030-input-settles-and-drain-survives`，有 Missions 未提交修改；本 feature 不切换、不 reset、不提交这些内容 |
@@ -86,7 +87,7 @@
 | `hyper_agent/adapters/agents/llm_client.py` | POST `/chat/completions`、`json_object`、无重定向、8 MiB 响应界限、可选参数 400 兼容重发及计数 | 本地传输须明确绕过环境代理；兼容重发/shape 重问计入预算和真实 calls |
 | `hyper_agent/adapters/agents/routing.py` | task@media、exact task、最长 dotted prefix、default 的确定性映射 | 在 HyperAgent 扩展 slider 选择；feature=off 保留原优先级；不把它说成已有质量 router |
 | `hyper_agent/adapters/agents/runtime.py` | main/system1 热切换；OptionsShape 选择 S1；S1 对部分错误回退 main；健康结果防旧请求覆盖新配置 | local/API binding 与路由留在 HyperAgent；开启后不通过 legacy S1/CLI 形成第三跳 |
-| `bootstrap/engine_runtime.py` | main/system1 的设置、URL 校验、原子落盘、native keychain、provider 绑定 trust/secret、health/probe/dispatch roster | local 独立配置、能力与版本标识、完整热切换；保持 legacy slots 行为 |
+| `bootstrap/engine_runtime.py` | main/system1 的设置、URL 校验、keychain、provider trust/secret、health/probe/roster；已新增 jiuwenswarm-a2a 与 KEYED_KINDS | local 独立配置和版本；兼容已有 openai/CLI/A2A remembered、a2a_attested 与 trust，不能用旧枚举覆盖新 main |
 | `hyper_agent/ports/settings.py`、`api/engine_settings.py` | 内部设置协议和 owner-only loopback API | additive local/settings policy；所有读写/测试继续用相同身份与 Origin 检查 |
 | `core/asking.py` | Asks 构造/打 labels、Core Pydantic 校验、Cost、NotCleared 后的一次 permitted-view retry | 首版保持既有调用；不注入路由器、不替它吞掉业务校验失败 |
 | `core/ingestor/gate.py`、`answers.py` | **GateAnswer 是 JSON**：digest/noise、categories、reason、fast | 中间位置先走 API；独立评测后再准入。不在 HyperAgent 判断 digest/noise 的业务含义 |
@@ -169,7 +170,9 @@ flowchart TB
 | 1–99：混合 | 用第 10 节的确定性阈值选 local/API；越靠右，本地集合单调缩小 | 选 local 后遇技术失败，可在剩余预算与许可内回退 API；不反向循环 |
 | 100：仅 API | 所有普通 ask 选择 API；local/S1/CLI send=0 | API 未配置、不是 HTTP API、失败或未授权时明确失败，不偷换本地 |
 
-**API 目标必须是用户配置的 OpenAI-compatible HTTP API。** 首版可复用 main 的 kind=openai 配置，不另写供应商体系；如果当前 main 是 CLI，混合/API 模式需要用户先配置 API，不能把 CLI 显示成 API。仅本地可在完全没配置 API 时运行。local 与 API 是独立 binding、凭据和 trust；local role 不自动等于 trust=local。
+**API 目标必须是用户配置的 OpenAI-compatible HTTP API。** 首版可复用 main 的 kind=openai 配置，不另写供应商体系；如果当前 main 是 CLI，混合/API 模式需要用户先配置 API，不能把 CLI 显示成 API。仅本地可在完全没配置 API 时运行。local 与 API 是独立 binding、凭据和 trust；local role 不自动等于 trust=local。同一个 endpoint/model 不得伪装成两个不同候选；UI 展示实际目标身份，HTTP 本身不是本地/云端的证明。
+
+最新 main 已提供 `jiuwenswarm-a2a`。它是委派 Agent 后端，不能因为也走 HTTP 就冒充这里的 LLM API；开启 router 时若 main 为 A2A，按 API 目标未配置处理。off 时完整保留其设置、attestation、Agent Card health、probe、凭据和 roster；扩展 local/slider 不删除或重写这些新字段。
 
 “全走本地/API”约束的是目标选择，不保证任意模型能处理所有输入。缺少图片、PDF、tools 或足够窗口时，端点模式明确失败，不能偷偷跨端点。Missions/Workers 的工具执行、sandbox、会话生命周期仍按原协议；不能把控制条解释为本次已实现通用离线 mission。共享发送边界在 0 阻止新的非本地推理，在 100 阻止新的本地/S1/CLI 推理；无法满足端点约束的新 Harness 调用明确 blocked。中间位置普通 ask router 不接管独立 Harness 的引擎 roster，统计要分开。
 
@@ -400,7 +403,7 @@ slider=0 或仅配置本地时，修正 bootstrap 现有 main-only `engine_ready
 2. feature=on 增加 routing namespace：saved strictness、policy/profile version、role、provider identity fingerprint、model revision/digest、量化/runtime/capability version，以及原 request key。不能 local A 与 main B 只因内容相同就命中同一记录。
 3. 推荐按 engine leg record/replay，在 HyperAgent 重演 slider/技术路由，Core 原审核照常运行；全链 record 另存策略版本和安全 trace。replay 不访问真实本地/云端、不静默 live fallback；缺 leg 则明确 ReplayMiss。
 4. cache token 未报告用 None/unknown；本地慢或无费用不等于命中了缓存。不要破坏 main 的 append-only prompt layout 或 Codex session partition。
-5. mission.run 不准入 router，不能因为新增 local slot 就自动加入 dispatch roster。`EngineManager._dispatch_base` 当前会遍历 openai slots，扩展 SLOTS 时须显式排除 local，直到另一个实现切片声明其工具/工作区能力。
+5. mission.run 不进入普通 ask 的动态 local→API 链；如既有 AskHarness 共享该 Agent 引用，按注册 Task 交回已有 mission delegate，并执行同一端点 admission，不能递归再走 router。`EngineManager._dispatch_base` 目前遍历 KEYED_KINDS（openai 与 jiuwenswarm-a2a）；扩展 SLOTS 时显式排除 local，保留现有 A2A/CLI roster，不能把 local 自动变成 mission 执行体。
 6. Worker 按 engine/model/trust generation 分区；保留 ADR-0041 的 reset/owed/review 行为。禁止运行到一半无感换模型继续工具执行。
 
 ## 18. 质量评测与控制条调优
@@ -456,8 +459,8 @@ slider=0 或仅配置本地时，修正 bootstrap 现有 main-only `engine_ready
 | E04 | URL/model/量化/runtime/schema/profile 更换 | 中间位置旧质量准入失效；0 不冒充已受测 |
 | E05 | in-flight local A 后改 B/slider | 原 ask 不拼接 B；旧 health 不覆盖 B；下一 ask 用新配置 |
 | E06 | probe 或 slider draft 变化但不 Save | 文件/引擎/keychain/trust/saved slider 不变，零自动推理 |
-| E07 | 只有 local；另测 main 是 CLI | 0 可用支持的 local；中间/100 不把 CLI 当 API，有明确 setup 状态 |
-| E08 | 新增 local slot 后列 roster | local 不自动加入 mission；既有 roster/off 行为保持 |
+| E07 | 只有 local；另测 main 是 CLI / jiuwenswarm-a2a / 重复 local 目标 | 0 可用支持的 local；中间/100 不冒充有效 API，有明确 setup 状态 |
+| E08 | 新增 local slot 后列 roster，切回 A2A | local 不自动加入 mission；A2A attestation/remembered/roster 与 off 行为保持 |
 
 ### R：控制条与路由（12）
 
@@ -542,7 +545,7 @@ slider=0 或仅配置本地时，修正 bootstrap 现有 main-only `engine_ready
 |---|---|---|
 | I01 | owner UI 拖动→保存→重启→发请求 | saved slider 与实际目标一致；端点标签、语言、credential 边界正确 |
 | I02 | fake 本地进程正常→kill→重连，不同 slider | 0 不 API，中间可回退，100 不 local；不声称生产 supervisor |
-| I03 | 大 surface/Codex main/off 路径 | 开启时 API target 校验；关闭时 cache_order/session partition 不变 |
+| I03 | 大 surface/Codex/A2A main/off 路径 | 开启时 API target 校验；关闭时 cache/session/A2A attestation 与委派能力不变 |
 | I04 | local/slider 与 Missions/Worker 并存 | 不中途换模型/重放效果；端点守卫不被独立 Harness 绕过 |
 | I05 | 本地排队慢/短 deadline/并发请求 | queue 纳入总 deadline，无无限等待/生产 rate limit |
 | I06 | 完整回归/arch/types/conformance | Core 仍只依赖 Agent；无 Core router/adapter import，旧契约兼容 |
@@ -623,6 +626,7 @@ main→feature 的持续同步若要无人值守，需要明确的执行者：�
 uv sync --locked
 uv run --locked pytest tests/hyper_agent/adapters/agents/test_routing.py tests/hyper_agent/test_engine_runtime.py
 uv run --locked pytest tests/hyper_agent/test_engine_trust_settings.py tests/hyper_agent/test_dispatch_roster.py
+uv run --locked pytest tests/hyper_agent/test_engine_runtime_a2a.py tests/hyper_agent/adapters/agents/test_jiuwenswarm_agent.py
 uv run --locked pytest tests/hyper_agent/conformance tests/hyper_agent/adapters/agents/test_call_policy.py
 uv run --locked pytest tests/hyper_agent/adapters/agents/test_http_400_physical_157.py tests/hyper_agent/adapters/agents/test_hard_money_preflight.py
 uv run --locked pytest tests/core/test_asking.py tests/core/ingestor/test_reduction.py tests/core/commander/test_reduction.py
@@ -654,11 +658,11 @@ make check
 仓库文件链接固定至本次 SHA，issue 状态是读取时点；历史 issue 的旧术语不覆盖当前代码/ADR。
 
 - [#773 需求](https://github.com/Jianyu010/PPMA/issues/773)、[指定 feature 分支](https://github.com/Jianyu010/PPMA/tree/independent_feature/local_llm)、[#156 通用路由](https://github.com/Jianyu010/PPMA/issues/156)、[#157 预算现状](https://github.com/Jianyu010/PPMA/issues/157)、[#165 进程边界](https://github.com/Jianyu010/PPMA/issues/165)。
-- [AGENTS](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/AGENTS.md)、[ARCHITECTURE](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/ARCHITECTURE.md)。
-- [ADR-0028](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/docs/adr/0028-hyperagent-scope-ports-and-failures.md)、[ADR-0033](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/docs/adr/0033-flow-policy-labels-clearances-engine-trust.md)、[ADR-0040](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/docs/adr/0040-the-request-box-answers-first-from-memory.md)、[ADR-0041](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/docs/adr/0041-workers-are-checkpoints-with-a-layered-delta-track.md)。
-- [Ask port](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/src/ppma/hyper_agent/ports/ask.py)、[RuntimeAgent](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/src/ppma/hyper_agent/adapters/agents/runtime.py)、[RoutingAgent](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/src/ppma/hyper_agent/adapters/agents/routing.py)。
-- [OpenAIAgent](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/src/ppma/hyper_agent/adapters/agents/openai_compat.py)、[LLMClient](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/src/ppma/hyper_agent/adapters/agents/llm_client.py)、[CallPolicy](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/src/ppma/hyper_agent/adapters/agents/call_policy.py)、[Trust labels](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/src/ppma/hyper_agent/ports/trust.py)。
-- [EngineManager](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/src/ppma/bootstrap/engine_runtime.py)、[运行时设置 spec](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/docs/specs/hyperagent-runtime-settings.md)、[Core Asks](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/src/ppma/core/asking.py)、[Gate 实际 shape](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/src/ppma/core/ingestor/gate.py)、[Converse 实际 shape](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/src/ppma/core/facade/events.py#L991)。
-- [S1 fake 独立进程验收](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/tests/hyper_agent/conformance/test_external_s1_process.py)、[现有 CI 触发范围](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/.github/workflows/ci.yml)。
+- [AGENTS](https://github.com/Jianyu010/PPMA/blob/0a7a5b5ef582e70225cae6a90a0b0f2a5fd31bfd/AGENTS.md)、[ARCHITECTURE](https://github.com/Jianyu010/PPMA/blob/0a7a5b5ef582e70225cae6a90a0b0f2a5fd31bfd/ARCHITECTURE.md)。
+- [ADR-0028](https://github.com/Jianyu010/PPMA/blob/0a7a5b5ef582e70225cae6a90a0b0f2a5fd31bfd/docs/adr/0028-hyperagent-scope-ports-and-failures.md)、[ADR-0033](https://github.com/Jianyu010/PPMA/blob/0a7a5b5ef582e70225cae6a90a0b0f2a5fd31bfd/docs/adr/0033-flow-policy-labels-clearances-engine-trust.md)、[ADR-0040](https://github.com/Jianyu010/PPMA/blob/0a7a5b5ef582e70225cae6a90a0b0f2a5fd31bfd/docs/adr/0040-the-request-box-answers-first-from-memory.md)、[ADR-0041](https://github.com/Jianyu010/PPMA/blob/0a7a5b5ef582e70225cae6a90a0b0f2a5fd31bfd/docs/adr/0041-workers-are-checkpoints-with-a-layered-delta-track.md)。
+- [Ask port](https://github.com/Jianyu010/PPMA/blob/0a7a5b5ef582e70225cae6a90a0b0f2a5fd31bfd/src/ppma/hyper_agent/ports/ask.py)、[RuntimeAgent](https://github.com/Jianyu010/PPMA/blob/0a7a5b5ef582e70225cae6a90a0b0f2a5fd31bfd/src/ppma/hyper_agent/adapters/agents/runtime.py)、[RoutingAgent](https://github.com/Jianyu010/PPMA/blob/0a7a5b5ef582e70225cae6a90a0b0f2a5fd31bfd/src/ppma/hyper_agent/adapters/agents/routing.py)。
+- [OpenAIAgent](https://github.com/Jianyu010/PPMA/blob/0a7a5b5ef582e70225cae6a90a0b0f2a5fd31bfd/src/ppma/hyper_agent/adapters/agents/openai_compat.py)、[LLMClient](https://github.com/Jianyu010/PPMA/blob/0a7a5b5ef582e70225cae6a90a0b0f2a5fd31bfd/src/ppma/hyper_agent/adapters/agents/llm_client.py)、[CallPolicy](https://github.com/Jianyu010/PPMA/blob/0a7a5b5ef582e70225cae6a90a0b0f2a5fd31bfd/src/ppma/hyper_agent/adapters/agents/call_policy.py)、[Trust labels](https://github.com/Jianyu010/PPMA/blob/0a7a5b5ef582e70225cae6a90a0b0f2a5fd31bfd/src/ppma/hyper_agent/ports/trust.py)。
+- [EngineManager](https://github.com/Jianyu010/PPMA/blob/0a7a5b5ef582e70225cae6a90a0b0f2a5fd31bfd/src/ppma/bootstrap/engine_runtime.py)、[运行时设置 spec](https://github.com/Jianyu010/PPMA/blob/0a7a5b5ef582e70225cae6a90a0b0f2a5fd31bfd/docs/specs/hyperagent-runtime-settings.md)、[Core Asks](https://github.com/Jianyu010/PPMA/blob/0a7a5b5ef582e70225cae6a90a0b0f2a5fd31bfd/src/ppma/core/asking.py)、[Gate 实际 shape](https://github.com/Jianyu010/PPMA/blob/0a7a5b5ef582e70225cae6a90a0b0f2a5fd31bfd/src/ppma/core/ingestor/gate.py)、[Converse 实际 shape](https://github.com/Jianyu010/PPMA/blob/0a7a5b5ef582e70225cae6a90a0b0f2a5fd31bfd/src/ppma/core/facade/events.py#L991)。
+- [S1 fake 独立进程验收](https://github.com/Jianyu010/PPMA/blob/0a7a5b5ef582e70225cae6a90a0b0f2a5fd31bfd/tests/hyper_agent/conformance/test_external_s1_process.py)、[现有 CI 触发范围](https://github.com/Jianyu010/PPMA/blob/0a7a5b5ef582e70225cae6a90a0b0f2a5fd31bfd/.github/workflows/ci.yml)。
 
 本文件的 local 槽位、slider 设置、HyperAgent 内部选择器/profile 与时间初值是待实施设计；不新增 Core router/目标端口/candidate shape。既有事实、ADR 约束、待开发功能和质量缺口分别注明，不能把建议当作 main 已实现。

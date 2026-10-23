@@ -27,7 +27,7 @@ Core-defined task-contract concern and is not claimed as solved by shape checks.
 
 - All 25 numbered sections and 72 unique acceptance IDs checked.
 - Twenty repository source paths pinned to the revision baseline
-  `a1d4a9ba207d1aabd28eb201586c01bd0e6a830d` and the existing regression paths checked.
+  `0a7a5b5ef582e70225cae6a90a0b0f2a5fd31bfd` and the existing regression paths checked.
 - Desktop handoff and branch copy match; inline Mermaid and standalone source match.
 - Current Mermaid rendered successfully: 14 nodes, 11 edge labels; no node/label overlaps.
 - The rendered flow was inspected visually.
@@ -85,7 +85,7 @@ Tests used the repository's normal non-live selection. No real local LLM, GPU, c
 or quality evaluation was run for this feature. These results establish the existing-code
 baseline; they do not certify a proposed router implementation or its accuracy/cost benefit.
 
-## Current revision: main sync and a new complete check
+## Earlier revision check before the final main advancement
 
 Main advanced to `a1d4a9ba207d1aabd28eb201586c01bd0e6a830d` (#1306). It was merged normally
 into the feature as `6f910c89ebb39e44cfba6b1c61ce9bd6745bf9f4`. The added main history includes
@@ -109,6 +109,30 @@ A new `uv sync --locked` and complete `make check` both passed, exit 0:
 Local logs: `make-check-hyperagent-revision.log` and
 `make-check-hyperagent-revision-result.json` in the evidence directory below. Older check
 records above are retained as historical evidence, not substituted for this latest run.
+
+## Final delivery check after the JiuwenSwarm main update
+
+During the final ref check, main advanced again to `0a7a5b5ef582e70225cae6a90a0b0f2a5fd31bfd` (#1297).
+It adds the JiuwenSwarm A2A backend, including engine settings, UI, credentials and roster
+changes. It was merged normally as `3dc91386e642789f12bca494c6f85290bed34920`. The handoff now
+pins its source links to that main, preserves A2A attestation/remembered settings when the
+feature is off, and requires the slider's API target to remain an OpenAI-compatible LLM API;
+a delegated A2A agent is not silently treated as that target. Shared KEYED_KINDS iteration and
+mission delegation are covered in the compatibility plan.
+
+A new `uv sync --locked` and complete `make check` both passed, exit 0:
+
+- Started: 2026-10-23 20:53:47 +0800; completed: 2026-10-23 20:59:46 +0800.
+- Pytest: **6,123 passed, 11 skipped, 7 deselected**, 7 warnings, 276.11 seconds.
+- Ruff/format: 1,120 files; strict mypy: 906 source files; import contracts: 16 kept, 0 broken.
+- Review-tool unit tests: 85 passed; dashboard unit tests: 174 passed.
+- All four conformance profiles, linking/calendar, generated contracts and contracts-breaking
+  passed. No breaking north-contract changes vs `contracts-v0.6.0`.
+- Logs: `make-check-slider-delivery.log` and `make-check-slider-delivery-result.json`.
+
+The feature adds documentation/Mermaid only relative to this main. These checks do not
+implement or certify the 72 proposed router/slider cases, local model quality, a live A2A
+service, or real API calls. No product-source edit was made to obtain a green result.
 
 ## Branch delivery contract
 
