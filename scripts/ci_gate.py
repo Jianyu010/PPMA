@@ -63,6 +63,7 @@ import argparse
 import base64
 import binascii
 import calendar
+import http.client
 import json
 import os
 import re
@@ -1283,9 +1284,11 @@ def revoke(gh: GitHub, sha: str, workflow: str, conclusion: str, run_url: str) -
         return
     try:
         pulls = [gh.pull(number, wait=False) for number in gh.open_pulls_with_head(sha)]
-    except (TimeoutError, urllib.error.URLError):
+    except (OSError, ValueError, http.client.HTTPException, BudgetSpent):
         # An unreadable base is not a reason to skip: today's reset must land, or a green gate
-        # would outlive the tier-1 run that failed on its head.
+        # would outlive the tier-1 run that failed on its head. OSError covers URLError and a
+        # timeout; the rest covers what ``call`` also raises (a truncated body, #1270, a reset
+        # during the read, a non-JSON 200) and a spent budget.
         pulls = []
     if pulls and not any(targets_default_branch(pull) for pull in pulls):
         base = (pulls[0].get("base") or {}).get("ref")

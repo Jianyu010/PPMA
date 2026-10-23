@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import time
 import urllib.error
@@ -494,11 +495,22 @@ def test_revoke_leaves_a_pr_into_another_branch_alone() -> None:
     assert gh.posted[-1][1] == "failure"
 
 
-def test_revoke_resets_the_gate_when_the_base_cannot_be_read() -> None:
+@pytest.mark.parametrize(
+    "error",
+    [
+        urllib.error.URLError("405"),
+        TimeoutError("timed out"),
+        http.client.IncompleteRead(b""),
+        ConnectionResetError("reset"),
+        ValueError("not JSON"),
+        ci_gate.BudgetSpent("GET /pulls/7"),
+    ],
+)
+def test_revoke_resets_the_gate_when_the_base_cannot_be_read(error: Exception) -> None:
     # Fail closed: an unreadable base must not leave a green gate on a head whose tier 1 failed.
     class Unreadable(FakeGitHub):
         def open_pulls_with_head(self, sha: str, fresh: bool = False) -> list[int]:
-            raise urllib.error.URLError("405")
+            raise error
 
     gh = Unreadable()
     ci_gate.revoke(gh, SHA, "CI", "failure", "run")
