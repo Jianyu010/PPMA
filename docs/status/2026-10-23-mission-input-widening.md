@@ -7,7 +7,12 @@
   (and its digest recomputed), since the Host delivers the body and a Mission reads its provenance
   from it. Egress now rechecks a send that names several routes — the shape a shared input has,
   which no single route id can name — by requiring at least one named route to still be delivering,
-  so withdrawing every authorizing route refuses the send instead of sending it unexamined. The
-  outbox is indexed once per pass rather than once per widened event, and the registration drain
-  wakes the sender per space, so a later space failing cannot swallow the wake for an intent already
-  committed.
+  so withdrawing every authorizing route refuses the send instead of sending it unexamined. Only a
+  send that has not left yet is widened: once ``sent_at`` is set the bytes may already be with the
+  Host, so re-rendering the same message id would deliver a second, different body under an id its
+  reader already saw, and the retry ladder keeps the original instead. A send that was blocked
+  before it ever left is revived by a route that covers the event, because the block was an
+  authorization answer, not an outcome, and the new route is a new answer. The outbox is indexed
+  once per pass rather than once per widened event, and a registration round wakes the sender from
+  inside itself as soon as it commits an intent, so a later pass failing in the same space cannot
+  swallow the wake for a send that already exists.

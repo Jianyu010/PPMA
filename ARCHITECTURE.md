@@ -598,11 +598,14 @@ Missions stays its own component and reaches PPMA only over that protocol.
   `missions` lane and reads the receipt back, so it never invents an acceptance. The doorbell fans
   a recorded envelope out to the mission consumers before the intake filter screens it (§14.2). The
   delivery side drains the committed outbox, rechecks egress per operation against committed state,
-  and commits every outcome through the Core; the retry ladder settles at 30 s and the data budget
-  is 120/hour with a burst of 10, both durable. The lane follows the work: a message the Core
-  commits with no engine goes on the `missions` lane, while one that may have to wait for a model
-  (`mission.report`, `decision.request`) goes on `background`, so a parked item never holds a stop
-  confirmation behind it.
+  and commits every outcome through the Core: it re-reads its row under the per-task lock and
+  commits with that version, so an outcome that loses to a concurrent widening retries instead of
+  writing a stale body back, and a route whose `expires_at` has passed is not delivering, so a send
+  authorized only by lapsed routes is refused rather than delivered. The retry ladder settles at
+  30 s and the data budget is 120/hour with a burst of 10, both durable. The lane follows the work:
+  a message the Core commits with no engine goes on the `missions` lane, while one that may have
+  to wait for a model (`mission.report`, `decision.request`) goes on `background`, so a parked item
+  never holds a stop confirmation behind it.
 - **Registration** (`core/facade/mission_inputs.py`, `core/mission_control/routes.py`,
   `core/mission_control/registration.py`, `runtime/mission_registration.py`): the doorbell's
   producer half. A recording only wakes a bounded, model-free pass; the pass reads each *delivering*
@@ -619,11 +622,13 @@ Missions stays its own component and reaches PPMA only over that protocol.
   `required_refs` and that send's own body, rather than adding a second send: the lookup is keyed by
   task as well as input, because the outbox key omits the task, and egress rechecks the routes a send
   names — the single id when one route backs it, otherwise any one of the named routes still being
-  delivering — so withdrawing every authorizing route refuses the send. The outbox is indexed once
-  per pass, not once per widened event.
+  delivering — so withdrawing every authorizing route refuses the send. Only a send that has not
+  left yet is widened, since once `sent_at` is set the bytes may already be with the Host, and a
+  send blocked before it ever left is revived by a route that covers the event. The outbox is
+  indexed once per pass, not once per widened event.
   The pass that commits a send intent also wakes the outbox drain: no doorbell rings for an event
-  recorded before that intent existed, and the wake is raised per space so a later space failing
-  cannot swallow it. The intent's body is the rendered
+  recorded before that intent existed, and the wake is raised from inside the round that commits it,
+  so a later pass failing in the same space cannot swallow it. The intent's body is the rendered
   `CoreToMission` itself — Host validates it with `parse_mission_message` and blocks anything that
   is not a committed Core → Missions message. Flow labels have no source on a ledger event, so a
   matcher that pins them fails closed and is logged when its scan is created: as a subscription that
