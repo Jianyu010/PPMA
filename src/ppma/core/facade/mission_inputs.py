@@ -298,7 +298,10 @@ class MissionInputRegistration:
                 found = matches.get(key)
                 if found is None:
                     matches[key] = _Match(entry=entry, task=task, routes=[route])
-                    planned[task.task_id] = planned.get(task.task_id, 0) + 1
+                    if key not in records.inputs:
+                        # A held input is already counted by ``_pending``: only an event this
+                        # pass would materialize for the first time spends the budget.
+                        planned[task.task_id] = planned.get(task.task_id, 0) + 1
                 elif route.route_id not in {known.route_id for known in found.routes}:
                     found.routes.append(route)
             scans[route.route_id] = self._scanned(
