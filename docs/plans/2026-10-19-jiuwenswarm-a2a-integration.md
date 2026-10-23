@@ -1,7 +1,8 @@
 # Issue #807 — JiuwenSwarm backend integration plan
 
 - Date: 2026-10-19
-- Status: **Implemented and live-accepted on 2026-10-23 (not yet merged)**; see §7
+- Status: **Merged on 2026-10-23 in [#1297](https://github.com/Jianyu010/PPMA/pull/1297)**, after
+  being implemented and live-accepted the same day; see §7
 - Tracker: [#807](https://github.com/Jianyu010/PPMA/issues/807)
 - Existing architecture: [ADR-0028](../adr/0028-hyperagent-scope-ports-and-failures.md), [ARCHITECTURE.md](../../ARCHITECTURE.md) §2.1, [engine runtime settings](../specs/hyperagent-runtime-settings.md)
 
@@ -313,5 +314,6 @@ repeats would report the real answer twice.
 
 **Still open.** Server-side effect-disablement is attested, not proven; usage is unknown; there
 is no task reconciliation, cancellation proof or recovery across restart, so ambiguous sends stay
-permanent failures. The offline gate is green (`ruff`, `mypy --strict`, `lint-imports`, full
-`pytest`), and the branch is not merged yet.
+permanent failures. The offline gate was green (`ruff`, `mypy --strict`, `lint-imports`, full
+`pytest`) and the work merged as [#1297](https://github.com/Jianyu010/PPMA/pull/1297)
+(commit `0a7a5b5e`).
