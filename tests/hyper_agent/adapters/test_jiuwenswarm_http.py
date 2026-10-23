@@ -263,6 +263,7 @@ def test_request_reaches_the_pinned_address_with_the_configured_host_name() -> N
     assert request["path"] == "/a2a"
     assert request["headers"]["host"] == f"gateway.test:{port}"
     assert request["headers"]["authorization"] == "Bearer OWNER_TOKEN"
+    assert request["headers"]["a2a-version"] == PROTOCOL_VERSION
     assert json.loads(request["body"]) == {"jsonrpc": "2.0", "id": "r1"}
 
 

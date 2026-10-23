@@ -448,7 +448,11 @@ def _admit_token(token: str | None) -> None:
 
 def _headers(token: str | None) -> dict[str, str]:
     """The one header policy both a dispatch and an Agent Card probe use."""
-    headers = {"Accept": "application/json", "User-Agent": "ppma-jiuwenswarm-a2a/1"}
+    headers = {
+        "A2A-Version": PROTOCOL_VERSION,
+        "Accept": "application/json",
+        "User-Agent": "ppma-jiuwenswarm-a2a/1",
+    }
     if token is not None:
         headers["Authorization"] = f"Bearer {token}"
     return headers
