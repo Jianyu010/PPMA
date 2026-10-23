@@ -5,9 +5,11 @@ measures nothing), R06 (the local-first set never grows as the dial rises, and a
 is the API's), R07/R08 (a second failure ends the ask rather than looping back to the first target),
 R09 (a budget refusal is the owner's policy: never a network fault and never a reason to swap
 targets), B02/B03 (one expiry covers both legs, so a backup gets only what is left of it), B04 (a
-spent slice may switch; a spent bound may not send again), R12 (off restores the old answer for
-every task spelling), R17 (no fallback exists and the router says so instead of inventing one), S01
-(no send for a label the target may not see), plus the H cases the shadow offers are counted under.
+spent slice may switch; a spent bound may not send again), B05 (a money refusal buys no second
+attempt, not even the one that looks free), S11 (a switch re-sends the frozen prompt: nothing is
+rebuilt, re-reduced or re-trimmed for the second leg), R12 (off restores the old answer for every
+task spelling), R17 (no fallback exists and the router says so instead of inventing one), S01 (no
+send for a label the target may not see), plus the H cases the shadow offers are counted under.
 
 Offline: both legs are recording stand-ins; no socket and no provider is involved.
 """
@@ -31,7 +33,14 @@ from ppma.hyper_agent.adapters.agents.local_router import (
 from ppma.hyper_agent.adapters.agents.shadow_pairs import BUSY, STORED
 from ppma.hyper_agent.adapters.agents.switch_stats import SwitchStats
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
-from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskBudget, AskRequest, TextShape
+from ppma.hyper_agent.ports.ask import (
+    Agent,
+    AskAnswer,
+    AskBudget,
+    AskRequest,
+    ContextBlock,
+    TextShape,
+)
 from ppma.hyper_agent.ports.errors import (
     BudgetExhaustedError,
     NotClearedError,
@@ -292,11 +301,13 @@ def test_a_permanent_failure_propagates_without_a_second_target() -> None:
 
 
 def test_an_exhausted_budget_is_the_owners_policy_not_an_outage() -> None:
-    """§20 R09: a leg refusing for want of budget is not swapped for the other target.
+    """§20 R09, B05: a leg refusing for want of budget is not swapped for the other target.
 
     Money, tokens and the ask's own time are the owner's decision (ADR-0028 §5), not the engine's
     availability. Trying the second target would spend a second budget or pass a refusal off as an
-    outage, so the reason travels to the Core unchanged.
+    outage, so the reason travels to the Core unchanged. ``max_cost_usd`` admits nothing at this
+    layer, so the refusal has to be read as a policy, and the local leg — which would cost no API
+    money and is therefore the tempting "free" bypass — stays untouched too (B05).
     """
     api = Leg("api", error=BudgetExhaustedError("the ask budget is spent"))
     local = Leg("local")
@@ -304,6 +315,22 @@ def test_an_exhausted_budget_is_the_owners_policy_not_an_outage() -> None:
     with pytest.raises(BudgetExhaustedError, match="budget is spent"):
         _run(router)
     assert not local.seen, "a refusal for money is not an availability failure"
+
+
+def test_a_money_refusal_keeps_the_api_unsent_when_local_refused_first() -> None:
+    """§20 B05: a refusal for money produces no egress at all, whichever leg refused.
+
+    With the dial at the local end the engine is asked first; if *it* refuses for budget, trying
+    the API would turn the owner's spending decision into a way to spend after all. B03's zero
+    egress holds here, and the router does not launder the refusal through the free-looking engine
+    either — it reports the refusal it was given.
+    """
+    api = Leg("api")
+    local = Leg("local", error=BudgetExhaustedError("the ask budget is spent"))
+    router = _router(api, local, _view(strictness=0))
+    with pytest.raises(BudgetExhaustedError, match="budget is spent"):
+        _run(router)
+    assert not api.seen, "a refusal for money may not become an API send"
 
 
 # --- the owner's bound ----------------------------------------------------------------------
@@ -489,6 +516,33 @@ def test_a_bound_the_first_target_spent_starts_no_second_one(dial: int) -> None:
     assert len(first.seen) == 1
     assert second.seen == [], "the bound is spent, so there is no second send"
     assert stats.snapshot().failed == 1
+
+
+# --- one frozen prompt, only the slice is redrawn (S11) -----------------------------------
+
+
+def test_a_switch_re_sends_the_frozen_prompt_unchanged() -> None:
+    """§20 S11: the second leg gets the request the first leg got, not a rebuilt or trimmed one.
+
+    Context reduction has already run by the time ``ask`` is called, so a leg that failed must not
+    cause it to run again: with reduction in front of the router, a per-leg rebuild would multiply
+    that work for every retry and could hand the backup a different question than the one the
+    owner's deadline was set for. The only field a leg may see differently is its own slice of that
+    deadline.
+    """
+    clock = Clock()
+    api = Leg("api", error=TransientInferenceError("api is down"))
+    local = Leg("local")
+    router = _router(api, local, _view(strictness=100, seconds=30.0), clock=clock)
+    frozen = replace(
+        _ask(),
+        context=(ContextBlock(label="SURFACE_EXTERNAL", content='{"entries": []}'),),
+    )
+    _run(router, frozen)
+    first, second = api.seen[0], local.seen[0]
+    assert second is not first
+    assert replace(second, deadline=first.deadline) == first, "only the deadline differs per leg"
+    assert replace(second, deadline=None) == frozen, "nothing was reduced, trimmed or restamped"
 
 
 # --- what the owner can see afterwards (#773 §16) -----------------------------------------
