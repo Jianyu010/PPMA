@@ -800,7 +800,9 @@ Three levels, raw to meaning:
    changes after. An app's own record stays (rule 10): the user's entry (for *Forget this*, "the
    user asked PPMA not to rely on this") stands beside it, linked `contradicts`, prevails as the
    newer claim and marks the record `challenged` on every surface (`core/surface/challenges.py`,
-   #1143) until that app reports a change, which takes the user's entry back (spec §14 rule 19).
+   #1143) until that app reports a change, which takes the user's entry back (spec §14 rule 19). An
+   app's record a model bound to a verb that was dropped (an entry id that does not exist) is
+   observed as its own entry, never lost (spec §14 rule 20, #1318).
 3. **Skeleton** — the permanent record of what PPMA did and why: a node per event, entry,
    decision, command, outcome, mission, plan and plug-in version, with typed links and a one-line
    summary, written in the same commit as the change. `explain` reads it.
