@@ -415,6 +415,38 @@ def test_an_early_non_sensitive_pair_does_not_swallow_a_later_credential() -> No
     assert '"model": "gpt"' in clean
 
 
+def test_a_credential_after_three_other_pairs_is_still_redacted() -> None:
+    """The recursion cap must not decide whether a later credential is published (#988 F34)."""
+    clean = redact('{"timestamp":"t","level":"info","service":"x","api_key":"sk-live"}')
+    assert "sk-live" not in clean
+    assert '"timestamp":"t"' in clean
+
+
+def test_unquoted_and_pem_sensitive_values_are_redacted_whole() -> None:
+    """An unquoted value with spaces and a private-key body are not one token (#988 F35)."""
+    # Built at run time: a literal marker would be read as a real key by the secrets scanner.
+    begin = "-----BEGIN " + "RSA PRIVATE KEY-----"
+    end = "-----END " + "RSA PRIVATE KEY-----"
+    clean = redact(
+        "DB_PASSWORD=correct horse battery staple\n"
+        "kept=line\n"
+        "before\n"
+        f"{begin}\nMIIEbodyline\n{end}\nafter\n"
+    )
+    for leaked in ("horse", "battery", "MIIEbodyline", begin):
+        assert leaked not in clean
+    assert "kept=line" in clean
+    assert "before" in clean
+    assert "after" in clean
+
+
+def test_an_unterminated_private_key_block_is_redacted_to_the_end() -> None:
+    begin = "-----BEGIN " + "OPENSSH PRIVATE KEY-----"
+    clean = redact(f"{begin}\nbodysecret\n")
+    assert "bodysecret" not in clean
+    assert begin not in clean
+
+
 def test_run_together_and_environment_credential_names_are_redacted() -> None:
     clean = redact(
         "DB_PASS=dbsecret PGPASSWORD=pgsecret PASSWD=passwdsecret MYSQL_PWD=mysqlsecret "

@@ -189,11 +189,19 @@ def _redacted_tuple(match: re.Match[str]) -> str:
 
 def redact(text: str) -> str:
     """Bound and redact a log before it may leave the executor."""
+    # A private-key block's body lines carry no key of their own, so the pair passes cannot see
+    # them; the block is redacted whole, and to the end of the text when its END marker is missing
+    # (#988 F35).
+    text = _PEM_BLOCK.sub("[REDACTED]", text)
     text = re.sub(
         r"""(?im)((?:\\*["']?)authorization(?:\\*["']?)\s*[:=]\s*).*$""",
         r"\1[REDACTED]",
         text,
     )
+    # A sensitive key's value runs to the end of its line: an unquoted value with spaces or a
+    # malformed quote must not publish its tail.  This pass also sees every pair before an earlier
+    # non-sensitive greedy value can swallow it (#988 F34, F35).
+    text = _redact_sensitive_rest(text)
     text = _TUPLE_PAIR.sub(_redacted_tuple, text)
     text = _redact_pairs(text, _MAX_REDACTION_DEPTH)
     # An ``Authorization`` header printed as a tuple or a bare ``Bearer`` token has no ``:``/``=``
@@ -236,6 +244,38 @@ _PLAIN_VALUE = re.compile(
     # re-redact the placeholder (which would leave a stray ``]`` behind it).
     _KEY_PAIR_START + r"""(?!\[REDACTED\])(?P<value>(?:\\.|[^\s"',}\]&])+)"""
 )
+
+_PAIR_START = re.compile(_KEY_PAIR_START)
+"""The pair prefix alone, for passes that rewrite the rest of the line themselves."""
+
+_PEM_BLOCK = re.compile(r"(?is)-----BEGIN [A-Z0-9 ]+-----.*?(?:-----END [A-Z0-9 ]+-----|\Z)")
+"""A private-key block; its body carries no key, so it must be redacted from its markers."""
+
+
+def _redact_sensitive_rest(text: str) -> str:
+    """Redact a sensitive key's value to the end of its line.
+
+    ``DB_PASSWORD=correct horse battery staple`` has no quote or delimiter after its first word,
+    so the token passes would publish the rest; for a credential, dropping the rest of the line is
+    the safe direction.  Running before the pair passes also means a later credential is redacted
+    even when an earlier non-sensitive value is greedy over the same line (#988 F34, F35).
+    """
+    if not text:
+        return text
+    parts: list[str] = []
+    last = 0
+    for match in _PAIR_START.finditer(text):
+        if match.start() < last or not _sensitive_key(match.group("key")):
+            continue
+        newline = text.find("\n", match.end())
+        stop = len(text) if newline < 0 else newline
+        parts.append(text[last : match.start()])
+        quote = match.group("quote")
+        parts.append(f"{quote}{match.group('key')}{quote}{match.group('sep')} [REDACTED]")
+        last = stop
+    parts.append(text[last:])
+    return "".join(parts)
+
 
 _MAX_REDACTION_DEPTH = 3
 """How far into an ordinary key's value the redaction looks: ``env='X={"auth": "..."}'`` is two.
