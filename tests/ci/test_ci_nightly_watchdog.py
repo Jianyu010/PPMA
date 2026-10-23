@@ -405,6 +405,23 @@ def test_the_guard_cancels_a_scheduled_duplicate() -> None:
     assert judge([own], at + timedelta(hours=27)).missing
 
 
+def test_a_cancelled_run_is_not_tonights_night() -> None:
+    """#1306 review F9: the concurrency group cancelled the timer's pending run."""
+    timer = night(
+        datetime(2026, 10, 22, 18, 0, 31, tzinfo=UTC),
+        done=datetime(2026, 10, 22, 21, 5, tzinfo=UTC),
+        run_id=29,
+    )
+    timer["conclusion"] = "cancelled"
+    at = datetime(2026, 10, 22, 21, 10, tzinfo=UTC)
+    own = night(at, status="in_progress", event="schedule", run_id=30)
+    gh = FakeGitHub([own, timer])
+    assert guard(gh, at, 30)[0] is True
+    assert gh.writes() == []
+    starter = FakeGitHub([timer])
+    assert start(starter, at).startswith("dispatched")
+
+
 def test_the_guard_ignores_a_hand_run() -> None:
     at = datetime(2026, 10, 22, 19, tzinfo=UTC)
     own = night(at, status="in_progress", event="schedule", run_id=30)

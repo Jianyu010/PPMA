@@ -81,9 +81,16 @@ def tonight(now: datetime) -> datetime:
 
 
 def tonights_run(runs: list[dict[str, Any]], now: datetime) -> dict[str, Any] | None:
-    """The night run created for tonight's slot, if one exists."""
+    """The night run created for tonight's slot that may still run the night, if one exists."""
     since = tonight(now) - SLACK
-    found = [r for r in runs if is_night(r) and parse(r["created_at"]) >= since]
+    # A cancelled or skipped run never ran the night: e.g. the `nightly` concurrency group cancels
+    # a pending run when the other starter's run queues behind it. Counting it would make `guard`
+    # cancel the only run left and `start` dispatch none (#1306 review F9).
+    found = [
+        r
+        for r in runs
+        if is_night(r) and r.get("conclusion") not in UNFINISHED and parse(r["created_at"]) >= since
+    ]
     return max(found, key=lambda r: parse(r["created_at"])) if found else None
 
 

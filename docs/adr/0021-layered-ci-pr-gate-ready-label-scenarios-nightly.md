@@ -611,7 +611,8 @@ covers the nightly, and points 2 and 3 apply to it as follows:
   follows `SOAK_NIGHTLY`; a hand run is `Nightly (by hand)` and follows only its `soak` input.
 - **Once a night.** `nightly.yml` keeps its 18:00 UTC `schedule` as the fallback starter, so the
   nightly keeps running on a host without the timer. A scheduled run's first job, `night`
-  (`ci_nightly_watchdog.py guard`), cancels the run when another night run exists for tonight;
+  (`ci_nightly_watchdog.py guard`), cancels the run when another night run exists for tonight
+  that was not itself cancelled or skipped (the concurrency group cancels a pending run);
   every other job waits for it and skips after the cancel, and a cancelled run is no completed
   night for the watchdog. Whichever starter comes first runs the night. The guard fails open: an
   error lets the run go ahead, since a double night beats none.
