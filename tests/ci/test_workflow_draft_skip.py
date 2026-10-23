@@ -1,0 +1,36 @@
+"""Work in progress takes no runner job and no review tokens (#1217)."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+WORKFLOWS = Path(__file__).resolve().parents[2] / ".github/workflows"
+
+
+def _on_block(source: str) -> str:
+    block = re.search(r"(?ms)^on:\n(.*?)^\S", source)
+    assert block is not None
+    return block.group(1)
+
+
+def test_opencode_review_has_no_push_trigger() -> None:
+    on = _on_block((WORKFLOWS / "opencode-review.yml").read_text(encoding="utf-8"))
+    assert not re.search(r"(?m)^  push:", on)
+    assert "ready_for_review" in on
+
+
+def test_opencode_review_skips_drafts() -> None:
+    source = (WORKFLOWS / "opencode-review.yml").read_text(encoding="utf-8")
+    assert "!github.event.pull_request.draft" in source
+
+
+def test_pr_status_runs_on_a_draft_only_for_its_conversion() -> None:
+    source = (WORKFLOWS / "pr-status.yml").read_text(encoding="utf-8")
+    job = re.search(r"(?ms)^  status:\n(.*?)^    runs-on:", source)
+    assert job is not None
+    cond = job.group(1)
+    assert "!github.event.pull_request.draft" in cond
+    assert "github.event.action == 'converted_to_draft'" in cond
+    assert "github.event.workflow_run.conclusion != 'skipped'" in cond
+    assert "ready_for_review" in _on_block(source)

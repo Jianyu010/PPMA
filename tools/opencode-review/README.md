@@ -261,16 +261,13 @@ Notes:
   defensible medium finding ("queue has no drain path"). Temperature is 0.1.
 - Latency: DeepSeek-V4-Pro took 50–60 s for a small PR; DeepSeek-V4.1-Flash took 13–15 s.
 
-## Push reviews (since 2026-10-16)
+## Push reviews (2026-10-16 to 2026-10-22, removed in #1217)
 
-The workflow also runs on `push` to any branch (except `dependabot/**` and `gh-readonly-queue/**`;
-bot pushes and branch deletions are ignored). `review-pr` then:
-- **skips** the push if the branch has an open PR, or if the head commit came from a merged PR.
-  The PR review already covers those, so each change is reviewed once.
-- otherwise reviews the commits the push adds: `before..after`, or `default...after` for a
-  new branch. Findings appear as **annotations on the commit's check** (critical → error,
-  high/medium → warning, at most 10 of each) and in the job summary. This needs no extra
-  token permission. A newer push to the same branch cancels the older run.
+The workflow used to run on `push` to any branch too, reviewing a branch with no PR and taking a
+runner job on every push to a draft only to skip it. A branch is work in progress until its PR is
+ready for review, so there is no `push` trigger any more: the first review comes with
+`ready_for_review` (or the `opencode-review` label, or a dispatch). `review-pr`'s push mode (`review_push`)
+is unused until a trigger needs it again.
 
 ## Jianyu010/PPMA (transferred from ThinkFlowLab on 2026-10-16)
 
@@ -369,7 +366,6 @@ on `Rate limit exceeded`, failing correct PRs. Now:
   cause. `merge-gate` then reads "no OpenCode review of this commit yet", and its 15-minute sweep
   (`scripts/ci_gate.py` `rerun_review`) re-runs that review run once it has been over 10 minutes,
   up to attempt 3; the status then ends "review re-run (2/3)".
-  A push review has no sweep, so one that cannot run fails its job instead; re-run it by hand.
   Without slot files (and `REVIEW_SLOTS` > 0) a review fails closed with an `::error::`.
 
 ## Runners
