@@ -88,3 +88,20 @@ def test_request_wording_proposes_without_mutating_a_setting() -> None:
     assert proposal('He wrote "don\'t bother me before 7"', hours) is None
     assert proposal("Don't bother me before 24:60", hours) is None
     assert hours == QuietHours().model_dump()
+
+
+def test_a_before_time_request_reuses_only_an_overnight_start() -> None:
+    # OpenCode F5: a daytime or disabled interval's start would make the proposal quiet for
+    # most of the day instead of only before the requested time.
+    assert proposal("Don't bother me before 7", {"start": "22:00", "end": "07:00"}) == {
+        "start": "22:00",
+        "end": "07:00",
+    }
+    assert proposal("Don't bother me before 7", {"start": "12:00", "end": "13:00"}) == {
+        "start": "22:00",
+        "end": "07:00",
+    }
+    assert proposal("Don't bother me before 9", {"start": "09:00", "end": "09:00"}) == {
+        "start": "22:00",
+        "end": "09:00",
+    }

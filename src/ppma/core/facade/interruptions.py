@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, tzinfo
 from typing import Any
 
 from ppma.core import interruptions as policy
@@ -10,7 +10,7 @@ from ppma.core import proactivity
 from ppma.core.decisions import ActivationDecision, BasisRef, Delta
 from ppma.core.facade.commits import Commit, decision
 from ppma.core.facade.zones import Zones
-from ppma.core.feed import feed_items
+from ppma.core.feed import feed_items, instant
 
 PENDING = "interruptions/pending/"
 
@@ -37,11 +37,7 @@ class Interruptions:
         zone = await self._zones.get(space)
         today = (at or self._commit.clock()).astimezone(zone.info()).date().isoformat()
         used = sum(
-            datetime.fromisoformat(str(row.value["reserved_at"]))
-            .astimezone(zone.info())
-            .date()
-            .isoformat()
-            == today
+            _reserved_on(row.value, zone.info(), today)
             for row in await state.list(space, prefix=policy.RECEIPTS)
         )
         return {**setting, "zone": zone.zone, "used": used, "day": today}
@@ -103,6 +99,8 @@ class Interruptions:
 
         Only stored commands are considered. No caller-supplied text, time, id or severity
         can bypass the policy. User-request answers are separate feed items, never candidates.
+        Candidates are the ordinary feed window plus items already held or reserved, so an
+        install's older history takes no slot and is never announced again.
         """
         result: dict[str, Any] = {}
 
@@ -113,14 +111,15 @@ class Interruptions:
             zone = (await self._zones.get(space)).info()
             quiet = policy.is_quiet(now, zone, setting["quiet_hours"])
             commands = await self._commit.state.list(space, prefix="commands/")
-            by_id = {str(row.value.get("command_id")): row.value for row in commands}
+            by_id = {
+                str(row.value.get("command_id")): (row.value, row.updated_at) for row in commands
+            }
             labels = {
                 row.key.removeprefix("calibration/labels/"): row.value
                 for row in await self._commit.state.list(space, prefix="calibration/labels/")
             }
-            items = feed_items(
-                [(row.value, row.updated_at) for row in commands], labels, {}, now, limit=None
-            )
+            items = feed_items([(row.value, row.updated_at) for row in commands], labels, {}, now)
+            listed = {str(item["id"]) for item in items}
             reserved = {
                 row.key.removeprefix(policy.RECEIPTS): row.value
                 for row in await self._commit.state.list(space, prefix=policy.RECEIPTS)
@@ -129,40 +128,54 @@ class Interruptions:
                 row.key.removeprefix(PENDING): row.value
                 for row in await self._commit.state.list(space, prefix=PENDING)
             }
+            # Held and already-reserved items may be older than the feed window. Look only
+            # those up, never every historical command: old news must not take today's slots.
+            for id_ in set(pending) | set(reserved):
+                if id_ in listed or id_ not in by_id:
+                    continue
+                value, updated_at = by_id[id_]
+                items.extend(feed_items([(value, updated_at)], labels, {}, now, limit=None))
+                listed.add(id_)
+            items.sort(key=lambda item: (item["created_at"], item["id"]))
             used = setting["used"]
             ready: list[str] = []
+            ready_items: list[dict[str, Any]] = []
             held: dict[str, str] = {}
             deltas: list[Delta] = []
             active: set[str] = set()
+            due_at: dict[bool, datetime] = {}
             for item in items:
                 id_ = str(item["id"])
-                raw = by_id[id_]
-                expires = raw.get("expires_at")
-                expired = isinstance(expires, str) and datetime.fromisoformat(expires) <= now
+                raw = by_id[id_][0]
+                expires = instant(raw.get("expires_at"))
+                expired = expires is not None and expires <= now
                 if expired or (item["kind"] == "question" and item["status"] != "pending"):
                     continue
                 active.add(id_)
                 if id_ in reserved:
                     # Existing allowance may be retried, but never wakes someone during quiet
                     # hours just because the original HTTP response was lost.
-                    reserved_day = (
-                        datetime.fromisoformat(str(reserved[id_]["reserved_at"]))
-                        .astimezone(zone)
-                        .date()
-                        .isoformat()
-                    )
-                    if not quiet and setting["cap"] > 0 and reserved_day == setting["day"]:
+                    if (
+                        not quiet
+                        and setting["cap"] > 0
+                        and _reserved_on(reserved[id_], zone, setting["day"])
+                    ):
                         ready.append(id_)
+                        ready_items.append(item)
                     continue
                 capped = used >= setting["cap"]
                 if quiet or capped:
-                    due = policy.next_allowed(now, zone, setting["quiet_hours"], capped=capped)
-                    value = {"not_before": due.isoformat()}
+                    if capped not in due_at:
+                        due_at[capped] = policy.next_allowed(
+                            now, zone, setting["quiet_hours"], capped=capped
+                        )
+                    value = {"not_before": due_at[capped].isoformat()}
                     held[id_] = value["not_before"]
                     if pending.get(id_) != value:
                         deltas.append(Delta(key=f"{PENDING}{id_}", value=value))
                     continue
                 ready.append(id_)
+                ready_items.append(item)
                 used += 1
                 deltas.append(
                     Delta(
@@ -176,7 +189,7 @@ class Interruptions:
             for id_ in pending:
                 if id_ not in active or id_ in ready:
                     deltas.append(Delta(key=f"{PENDING}{id_}", value=None))
-            result = {"ready": ready, "held": held}
+            result = {"ready": ready, "held": held, "items": ready_items}
             return decision(
                 self._ids(),
                 rationale="release interruptions within the owner's budget",
@@ -187,8 +200,17 @@ class Interruptions:
 
         async with self._locks.setdefault(space, asyncio.Lock()):
             # Idle polls write no decisions. Commit.apply rebuilds under contention, so
-            # concurrent processes cannot both take the last slot.
+            # concurrent processes cannot both take the last slot; an unchanged version reuses
+            # this build instead of reading every record a second time.
             initial = await build(await self._commit.state.version(space))
             if initial.deltas:
-                await self._commit.apply(space, build, trigger="interruptions:release")
+                await self._commit.apply(
+                    space, build, trigger="interruptions:release", initial=initial
+                )
         return result
+
+
+def _reserved_on(value: Any, zone: tzinfo, day: str) -> bool:
+    """Whether a receipt's instant falls on the owner's local ``day`` (tolerates bad records)."""
+    at = instant(value.get("reserved_at"))
+    return at is not None and at.astimezone(zone).date().isoformat() == day

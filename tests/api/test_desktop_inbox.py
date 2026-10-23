@@ -592,6 +592,12 @@ def test_main_wires_the_feed_reader_and_opens_the_item() -> None:
     # #746 review: where notifications cannot show, the watcher claims nothing, so the
     # connector's own path still shows (and falls back)
     assert "claim: (id) => Notification.isSupported() && claimOnce(id)" in main
+    # #1200 review F2: deferring a referenced notice only where a notification can be shown,
+    # so unsupported platforms keep the claim/notify/503 fallback above
+    assert "defer: (notice) => Boolean(notice.ref) && Notification.isSupported()" in main
+    # #1200 review F6: an older PPMA without the budgeted poll route keeps the plain feed reader
+    assert "response.status === 404 || response.status === 405" in main
+    assert "/_local/feed`" in main
     assert "ask: showAsk" in main
     assert "answer: answerFeed" in main
     assert "/answer`" in main

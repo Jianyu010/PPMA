@@ -20,6 +20,8 @@ from ppma.core.facade.interruptions import Interruptions
 from ppma.core.interruptions import OwnerSetting
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.storage.adapters.sqlite import SqliteEventLedger, SqliteStateStore
+from ppma.storage.ports.read import CommitProvenance
+from ppma.storage.ports.write import StateChange
 from ppma_contracts.ids import new_ulid
 from tests.api import helpers
 from tests.runtime.helpers import Built, build_runtime
@@ -119,7 +121,7 @@ async def test_expired_questions_and_notices_never_reserve_a_slot(tmp_path: Path
     assert len((await built.core.release_interruptions(SPACE))["held"]) == 2
     clock.now += timedelta(hours=8)
     result = await built.core.release_interruptions(SPACE)
-    assert result == {"ready": [], "held": {}}
+    assert result == {"ready": [], "held": {}, "items": []}
     feed = await built.views.feed_items(SPACE, now=clock.now)
     assert next(item for item in feed if item["kind"] == "question")["status"] == "expired"
     assert (await built.core.interruption_budget(SPACE))["used"] == 0
@@ -167,7 +169,7 @@ async def test_owner_routes_validate_and_do_not_count_reads(tmp_path: Path) -> N
     # Local routes are enabled by the normal bootstrap's local tap; attach it explicitly here.
     from ppma.api.interruptions import interruptions_router
 
-    app.include_router(interruptions_router(built.views, []))
+    app.include_router(interruptions_router([]))
     response = await helpers.request(
         app,
         "PUT",
@@ -223,6 +225,88 @@ async def test_budget_routes_are_loopback_and_owner_only(monkeypatch: pytest.Mon
             client=("203.0.113.9", 1),
         )
         assert remote.status == 403
+
+
+def stored_command(id_: str, at: datetime, *, expires_at: object) -> StateChange:
+    """A command record as a historical writer may have left it (bypassing the Committer)."""
+    return StateChange(
+        key=f"commands/{id_}",
+        value={
+            "command_id": id_,
+            "decision_id": f"decision-{id_}",
+            "issued_at": at.isoformat(),
+            "target": "inbox",
+            "type": "ui.notify",
+            "args": {"title": id_, "body": "x"},
+            "expires_at": expires_at,
+        },
+    )
+
+
+async def seed(built: Built, clock: Clock, changes: list[StateChange]) -> None:
+    await built.state.commit(
+        SPACE,
+        changes,
+        CommitProvenance(actor="test", trigger="legacy", decision_id=None, basis=(), at=clock.now),
+    )
+
+
+@pytest.mark.anyio
+async def test_a_legacy_naive_or_bad_expiry_does_not_break_release(tmp_path: Path) -> None:
+    # OpenCode F1: a stored command's naive or malformed expiry must not fail the poll.
+    clock = Clock()
+    built = build_runtime(tmp_path, clock=clock)
+    await built.core.pin_interruptions(
+        SPACE,
+        OwnerSetting(pinned_cap=10, pinned_quiet_hours={"start": "00:00", "end": "00:00"}),
+    )
+    await seed(
+        built,
+        clock,
+        [
+            # A naive instant reads as UTC, as the Core writes them.
+            stored_command(
+                "naive", clock.now - timedelta(minutes=1), expires_at="2026-10-23T01:00:00"
+            ),
+            stored_command("bad", clock.now - timedelta(minutes=2), expires_at="not-an-instant"),
+        ],
+    )
+    result = await built.core.release_interruptions(SPACE)
+    assert set(result["ready"]) == {"naive", "bad"}
+    assert (await built.core.interruption_budget(SPACE))["used"] == 2
+
+
+@pytest.mark.anyio
+async def test_history_outside_the_feed_window_takes_no_slot(tmp_path: Path) -> None:
+    # OpenCode F3: only the ordinary window plus already-held items are candidates, so an
+    # install's older commands neither take today's slots nor come back as news.
+    clock = Clock(datetime(2026, 10, 22, 10, tzinfo=UTC))
+    built = build_runtime(tmp_path, clock=clock)
+    await built.core.pin_interruptions(
+        SPACE,
+        OwnerSetting(pinned_cap=10, pinned_quiet_hours={"start": "00:00", "end": "00:00"}),
+    )
+    ids = [f"old-{n:03d}" for n in range(205)]
+    expires_at = (clock.now + timedelta(days=2)).isoformat()
+    await seed(
+        built,
+        clock,
+        [
+            stored_command(id_, clock.now + timedelta(seconds=n), expires_at=expires_at)
+            for n, id_ in enumerate(ids)
+        ]
+        # old-000 was held by an older release, so it stays a candidate outside the window.
+        + [
+            StateChange(
+                key="interruptions/pending/old-000", value={"not_before": clock.now.isoformat()}
+            )
+        ],
+    )
+    result = await built.core.release_interruptions(SPACE)
+    assert result["ready"] == ["old-000", *ids[5:14]]
+    assert not {"old-001", "old-002", "old-003", "old-004"} & set(result["ready"])
+    assert [item["id"] for item in result["items"]] == result["ready"]
+    assert (await built.core.interruption_budget(SPACE))["used"] == 10
 
 
 @pytest.mark.anyio

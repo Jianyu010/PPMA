@@ -614,7 +614,7 @@ def create_app(
         app.include_router(local_router(guards))
         app.include_router(timezone_router(guards))
         app.include_router(proactivity_router(guards))
-        app.include_router(interruptions_router(views, guards, inbox))
+        app.include_router(interruptions_router(guards, inbox))
         app.include_router(imports_router(guards))
         app.include_router(feed_router(views, guards, inbox))
         if apps is not None:

@@ -164,7 +164,7 @@ def _question(
     if value.get("target") != records.INBOX_APP or not isinstance(question, str):
         return None
     options = args.get("options")
-    expires = _instant(value.get("expires_at"))
+    expires = instant(value.get("expires_at"))
     if status is None:
         state = "expired" if expires is not None and expires <= now else "pending"
     elif status in _ANSWERED:
@@ -187,7 +187,7 @@ def _question(
     }
 
 
-def _instant(raw: Any) -> datetime | None:
+def instant(raw: Any) -> datetime | None:
     """An ISO instant (naive reads as UTC, as the Core writes them), or ``None``."""
     if not isinstance(raw, str):
         return None

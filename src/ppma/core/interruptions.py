@@ -104,4 +104,8 @@ def proposal(text: str, hours: Mapping[str, str]) -> dict[str, Any] | None:
     hour, minute = int(found[1]), int(found[2] or 0)
     if hour > 23 or minute > 59:
         return None
-    return {"start": hours["start"], "end": f"{hour:02d}:{minute:02d}"}
+    # Keep the current start only for an overnight interval. A daytime or disabled interval
+    # (equal endpoints) must not turn "before 07:00" into a quiet window from noon/midnight
+    # until the next morning; fall back to the ordinary evening start instead.
+    start = hours["start"] if hours["start"] > hours["end"] else QuietHours().start
+    return {"start": start, "end": f"{hour:02d}:{minute:02d}"}
