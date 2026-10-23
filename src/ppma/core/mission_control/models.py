@@ -16,7 +16,7 @@ from collections.abc import Mapping
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 
 from ppma.common.mission_protocol import (
     AttemptDisposition,
@@ -340,6 +340,19 @@ class MissionInputAttempt(_Record):
     processing_at: AwareUtc | None = None
     processed_at: AwareUtc | None = None
     created_at: AwareUtc
+
+    @field_validator("input_key")
+    @classmethod
+    def _composed_input_key(cls, value: str) -> str:
+        """An input key is the composed ``<event>:<kind>`` form, so every address it derives exists.
+
+        ``keys.input_record_key_of`` appends this value to the task's prefix to find the logical
+        input the assignment belongs to. A bare event id or a whole re-quoted value would compose a
+        record key that never exists, and the settlement would silently do nothing (§321), so the
+        shape is refused where the record is built instead.
+        """
+        keys.parse_input_key(value)
+        return value
 
 
 class MissionControl(_Record):

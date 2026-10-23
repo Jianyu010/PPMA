@@ -61,6 +61,7 @@ from ppma.core.commit import Applied, MissionCommitted
 from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, DecisionKind, StaleDecision
 from ppma.core.mission_control import dependencies, inputs, keys, lifecycle, scope
+from ppma.core.mission_control.inputs import PhaseStep
 from ppma.core.mission_control.lifecycle import LifecycleAction
 from ppma.core.mission_control.models import (
     ControlState,
@@ -812,8 +813,18 @@ class MissionMessages:
         verified = payload.phase is InputPhase.PROCESSED
         failed = payload.phase is InputPhase.FAILED
         now = self._clock()
-        records: list[MissionRecord] = []
-        answered = 0
+        # Both an input's assignments can be settled by one report (a retried input has more than
+        # one binding, §322), and each settlement writes the SAME logical record. A plan may not
+        # write one key twice ("its order would matter"), so the writes are collected under their
+        # canonical key: the logical input is settled once, by the furthest claim.
+        # Resolve every reported key before anything is written: a report is committed whole or not
+        # at all, and whether a logical input's evidence has a home depends on what else the same
+        # message names (§322). One report may settle both records of one input, in which case the
+        # assignment is where the proof belongs. A settlement is collected apart from the report's
+        # own writes and applied after them: the same message may name a logical input and the
+        # assignment that already accepted it, and the accepted claim is the further verdict.
+        resolved: list[tuple[str, MissionInput | MissionInputAttempt, PhaseStep]] = []
+        covered: set[str] = set()
         for raw in payload.delivery_keys:
             record = await self._record(space, raw)
             if not isinstance(record, (MissionInput, MissionInputAttempt)):
@@ -837,22 +848,100 @@ class MissionMessages:
                     f"input {raw} is the logical record; a processed claim names the assigned"
                     " input_attempts/ record that carries its evidence",
                 )
-            answered += 1
             step = inputs.advance_phase(
                 record.phase,
                 processing_evidence=processing or verified,
                 receipts_verified=verified,
                 failed=failed,
             )
-            if step.changed:
-                records.append(self._advanced(record, step.phase, payload, now=now))
-        if not answered:
+            if isinstance(record, MissionInputAttempt) and step.changed:
+                # This assignment advances, so it keeps the report's evidence on its own record.
+                covered.add(keys.input_record_key_of(record.task_id, record.input_key))
+            resolved.append((raw, record, step))
+        records: dict[str, MissionRecord] = {}
+        settlements: dict[str, MissionRecord] = {}
+        for raw, record, step in resolved:
+            if not step.changed:
+                # §321: an assignment that is already processed settles its logical input even
+                # though the report moves nothing. The claim may have landed before the logical
+                # record existed, or before this settlement existed, and a processed assignment is
+                # terminal, so no later report would ever reach the settlement below. Without this
+                # a finished input stays in the owed phases for the task's life (§247, §487).
+                if isinstance(record, MissionInputAttempt):
+                    settled = await self._settled_input(space, record, payload, now=now)
+                    if settled is not None:
+                        settlements[key_of(settled)] = settled
+                continue
+            if (
+                isinstance(record, MissionInput)
+                and payload.evidence_refs
+                and key_of(record) not in covered
+            ):
+                # §322 keeps a claim's evidence on `mission_input_attempts/…`, and §321 gives the
+                # logical record its queue and processing status only, so `_advanced` has no field
+                # to keep `evidence_refs` in. `model_copy` does not validate, so accepting the
+                # claim would move the phase while the proof vanished. Refusing keeps the status
+                # reachable: the same claim sent without evidence still advances, and sent at the
+                # assignment it keeps its evidence. A report that moves no phase has nothing to
+                # lose, and one that names the assignment put the proof where it belongs.
+                return _refused(
+                    message,
+                    MissionErrorCode.INVALID_MESSAGE,
+                    f"input {raw} is the logical record, which keeps no evidence; name the"
+                    " input_attempts/ record of its assignment, or send the status without it",
+                )
+            advanced = self._advanced(record, step.phase, payload, now=now)
+            records[key_of(advanced)] = advanced
+            if isinstance(advanced, MissionInputAttempt):
+                settled = await self._settled_input(space, advanced, payload, now=now)
+                if settled is not None:
+                    settlements[key_of(settled)] = settled
+        # §321: a settlement is the further verdict on a logical input, so it replaces whatever the
+        # report itself wrote for that key. A sender may name the input and the assignment that
+        # already accepted it in one message, and the report's own phase must not win by position.
+        records.update(settlements)
+        if not resolved:
             return _refused(
                 message,
                 MissionErrorCode.REFERENCE_UNAVAILABLE,
                 "none of the reported delivery keys is a committed input",
             )
-        return _outcome(message, SubmitStatus.COMMITTED, records=records, task=task)
+        return _outcome(message, SubmitStatus.COMMITTED, records=tuple(records.values()), task=task)
+
+    async def _settled_input(
+        self,
+        space: str,
+        attempt: MissionInputAttempt,
+        payload: InputProgressPayload,
+        *,
+        now: datetime,
+    ) -> MissionRecord | None:
+        """The logical input, settled by the assignment's accepted processing claim (§321).
+
+        §11 keeps the claim and its evidence on ``mission_input_attempts/…`` and the logical
+        record's queue and processing status on ``mission_inputs/…``. A processed claim may only
+        name the assignment, so without this the logical input could never leave the pending set:
+        ``TaskSnapshot.pending_count``/``backlog`` read its phase, and a finished input would be
+        counted as backlog for the rest of the task's life (§247, §487).
+
+        Only the accepted processing claim is copied. A claim that work has started stays on the
+        assignment, which §322 makes the home of per-assignment progress, and a failed or
+        re-opened assignment is not a verdict on the input — the work is still owed. An input that
+        already left the owed phases has nothing left to settle either.
+        """
+        if attempt.phase is not InputPhase.PROCESSED:
+            return None
+        logical = await self._record(
+            space, keys.input_record_key_of(attempt.task_id, attempt.input_key)
+        )
+        if not isinstance(logical, MissionInput):
+            return None
+        if logical.phase not in {InputPhase.RECEIVED, InputPhase.PROCESSING}:
+            return None
+        step = inputs.advance_phase(logical.phase, processing_evidence=True, receipts_verified=True)
+        if not step.changed or step.phase is logical.phase:
+            return None
+        return self._advanced(logical, step.phase, payload, now=now)
 
     def _advanced(
         self,

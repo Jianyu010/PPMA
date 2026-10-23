@@ -202,7 +202,7 @@ def mission_input() -> MissionInput:
 
 def mission_input_attempt() -> MissionInputAttempt:
     return MissionInputAttempt(
-        input_key="input-key-1",
+        input_key=keys.input_key("input-key-1", "event"),
         task_id="task-1",
         binding="e2:" + ULID_A + ":" + ULID_B,
         owner_epoch=2,
@@ -349,7 +349,12 @@ SAMPLES: tuple[tuple[str, MissionRecord], ...] = (
     (keys.route_key("route-1"), mission_route()),
     (keys.attempt_key(ULID_B), mission_attempt()),
     (keys.input_record_key("task-1", ULID_D, "event"), mission_input()),
-    (keys.input_attempt_key("input-key-1", "e2:" + ULID_A + ":" + ULID_B), mission_input_attempt()),
+    (
+        keys.input_attempt_key(
+            keys.input_key("input-key-1", "event"), "e2:" + ULID_A + ":" + ULID_B
+        ),
+        mission_input_attempt(),
+    ),
     (keys.control_key("control-1"), mission_control()),
     (keys.outbox_key(ULID_C), mission_outbox()),
     (keys.receipt_key("mission:task-1", ULID_C), mission_receipt()),
@@ -417,6 +422,47 @@ def test_a_value_that_is_the_wrong_record_for_its_key_is_refused() -> None:
     """A route-shaped value under a task key must fail, not parse as a route."""
     with pytest.raises(ValueError, match="names MissionTask"):
         parse_mission_record(keys.task_key("task-1"), mission_route().model_dump())
+
+
+def test_parse_input_key_inverts_the_composer_even_for_a_key_holding_a_colon() -> None:
+    """The composer quotes each part, so a composed key holds exactly one literal ``:``."""
+    composed = keys.input_key("input:7", "event")
+    assert composed == "input%3A7:event"
+    assert keys.parse_input_key(composed) == ("input:7", "event")
+
+
+@pytest.mark.parametrize("value", ["input-9", "input-9:", ":event", "a:b:c", ""])
+def test_parse_input_key_refuses_a_value_that_is_not_the_composed_form(value: str) -> None:
+    with pytest.raises(ValueError, match="an input key is '<event>:<kind>'"):
+        keys.parse_input_key(value)
+
+
+@pytest.mark.parametrize("value", ["a b:event", "input%2D4:event", "a/b:event", "a+b:event"])
+def test_parse_input_key_refuses_a_key_the_composer_would_not_produce(value: str) -> None:
+    """Having two parts is not enough: an unencoded part composes a different logical key.
+
+    A raw space or a stray ``+`` still splits into two non-empty parts, but
+    :func:`keys.input_key` would encode it, so the value addresses a record that never exists and a
+    settlement would silently no-op. A raw ``/`` additionally adds a path segment to a state key.
+    """
+    with pytest.raises(ValueError, match="is not a composed input key"):
+        keys.parse_input_key(value)
+
+
+def test_an_attempt_refuses_an_input_key_the_composer_would_not_produce() -> None:
+    """The canonical check reaches the model boundary, where the invariant has to hold."""
+    value = mission_input_attempt().model_dump()
+    value["input_key"] = "a b:event"
+    with pytest.raises(ValidationError, match="is not a composed input key"):
+        MissionInputAttempt.model_validate(value)
+
+
+def test_an_attempt_refuses_an_input_key_that_is_not_the_composed_form() -> None:
+    """An attempt derives the logical key from its own, so a bare id would address nothing."""
+    value = mission_input_attempt().model_dump()
+    value["input_key"] = "input-9"
+    with pytest.raises(ValidationError, match="an input key is '<event>:<kind>'"):
+        MissionInputAttempt.model_validate(value)
 
 
 def test_a_record_with_an_unknown_field_is_refused() -> None:
