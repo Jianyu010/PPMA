@@ -2,21 +2,28 @@
 
 Date: 2026-10-23 (Asia/Shanghai). Part of #773.
 
-This change adds design documentation and an editable Mermaid flow. It does not implement
-local/API inference, the slider, or semantic-quality escalation. The 82 acceptance cases in
-the handoff are planned cases, not 82 newly implemented tests.
+This revision documents optional local deployment, a HyperAgent-owned local/API router,
+paired shadow learning, asymmetric fallback and one shared 30-second interactive reply deadline.
+It does not implement these features or install a runtime/model. The **124 acceptance cases**
+are planned cases, not newly implemented or executed product tests.
 
-The current revision corrects the original Core-heavy design: engine routing, the slider and
-technical fallback belong to HyperAgent behind the existing Agent port. Core retains task
-framing, task checks where defined, calibration and commit. No Core routing coordinator, TargetedAsks
-port or local-specific converse candidate shape is required. The owner slider is 0=local-only,
-100=API-only, with deterministic monotonic selection between the endpoints; failed endpoint
-calls cannot silently use the other target. Semantic-quality escalation remains a separate
-Core-defined task-contract concern and is not claimed as solved by shape checks. In particular,
-the current converse TextShape path has no universal factual-quality checker. The October 23
-quality review replaces the placeholder difficulty score with an exact evaluated-bucket match
-and a reproducible threshold, separates historical evidence from per-answer quality, and keeps
-#773's online semantic-quality step explicitly incomplete.
+The user explicitly replaced strict endpoints with **0=local-first and 100=API-first**;
+both permit the other engine as fallback. Local backs up API availability, while API backs up
+local technical/quality failures, within independent permissions and at most one target switch.
+API-only remains a complete path. Hardware inspection recommends at most three catalogued
+choices; installation starts only after the owner selects a model and requests installation.
+Technical installation success and per-task quality eligibility are separate states.
+
+Routing remains behind the existing Agent port in HyperAgent. Core owns task framing,
+labels, semantic criteria and commit. A proposed read-only shared AnswerReview contract
+requires Core-side review and conformance in the same implementation increment; it is not
+an already available main API. There is no Core router, TargetedAsks port or local-specific
+converse candidate shape. The current converse TextShape has no universal factual verifier.
+API/local agreement is weak reference evidence, checked against independent anchors and
+Core-confirmed corrections; it is not a per-answer truth probability.
+
+The historical records below preserve earlier gates and designs. The earlier strict-endpoint,
+fixed-threshold and 82-case design is superseded by this revision and must not be implemented.
 
 ## Source and scope
 
@@ -29,16 +36,16 @@ and a reproducible threshold, separates historical evidence from per-answer qual
 
 ## Document validation
 
-- All 25 numbered sections and 82 unique acceptance IDs checked.
-- Twenty repository source paths pinned to the revision baseline
-  `0a7a5b5ef582e70225cae6a90a0b0f2a5fd31bfd` and the existing regression paths checked.
-- Desktop handoff and branch copy match; inline Mermaid and standalone source match.
-- Current Mermaid rendered successfully: 15 nodes, 14 edge labels; no node/label overlaps.
-- The rendered flow was inspected visually.
-- The original Core-owned routing implementation was too broad. This revision explicitly
-  locates the router inside HyperAgent and leaves Core's semantic responsibilities in place,
-  following ADR-0028. The document and graph include strict slider endpoints, remaining-budget
-  fallback, fresh per-provider permissions and unchanged business prompts/shapes.
+- All 25 numbered sections and 124 unique planned acceptance IDs are checked.
+- Twenty repository source paths remain pinned to the inspected product baseline
+  `0a7a5b5ef582e70225cae6a90a0b0f2a5fd31bfd`; existing regression paths are checked.
+- Desktop and branch documents match; inline and standalone Mermaid sources match.
+- The current English Mermaid renders with 18 nodes and 16 edge labels, with no detected
+  node/label overlaps; the rendered result was visually inspected.
+- Synthetic numerical checks cover the 43/50 reference example, cost/risk/latency selection,
+  frozen-input preference monotonicity, tie behavior and shared-deadline allocation.
+- These checks validate document structure and arithmetic, not router or installer behavior.
+  Results are stored in `document-validation.json` and `dual-fallback-policy-review.json`.
 
 ## Existing-code checks actually executed
 
@@ -145,7 +152,11 @@ source above. Document validation and diff checks were repeated; the passing ful
 reused for this unchanged product tree rather than claimed as a new run. Source citations
 remain pinned to the inspected code baseline `0a7a5b5e`.
 
-## Quality-routing design review, 2026-10-23
+## Historical quality-routing design review, before the new preference/fallback requirements
+
+This historical review used strict endpoints and a fixed evidence threshold. Those policy
+choices are superseded by the current handoff; its earlier arithmetic record is retained
+only as historical evidence.
 
 The issue was re-read and main/feature refs were refreshed: main remains
 `1a5a12c6801122f257b323243ca736cbc086a2eb`, with the already tested product source unchanged.
@@ -184,6 +195,43 @@ The product/dependency/contract/workflow/test tree still matches the full passin
 `3dc91386e642789f12bca494c6f85290bed34920`; the diff outside `docs/` is empty. The earlier
 6,123-pass full gate is reused for this unchanged product tree, not represented as a new run.
 Only the documentation and Mermaid design are revised in this review.
+
+## Current optional-deployment and dual-fallback review, 2026-10-23
+
+The user confirmed preference endpoints and a total 30-second interactive deadline, then
+requested optional hardware-based model selection and installation. The handoff now specifies:
+
+- API-only, managed installation, and attaching an existing local service; no implicit
+  downloads when viewing settings or when the API fails.
+- Separate installation, service and task-quality states; audited catalog identities;
+  runtime/hash/platform validation; cancellable, resumable and idempotent jobs; ownership-aware
+  reuse/removal; and no automatic takeover of an external Ollama instance.
+- Read-only detection on this Mac: Apple M2 Pro, arm64, 16 GiB unified memory. The proposed
+  Qwen3.5 4B starting candidate and 2B/9B alternatives were checked against current official
+  Ollama pages. They are candidates for validation, not PPMA performance/quality certifications.
+- An API-first request can sample the same input to local without waiting for its result.
+  Core-owned comparison rubrics, unknown accounting, independent anchors, held-out windows,
+  version invalidation and sampling-bias reporting precede profile publication. Comparison
+  and audit API costs count toward net savings; agreeing with an API is not truth.
+- API availability failure may use local; local technical or Core-defined quality failure may
+  use API. A frozen request has at most one target switch, never returns a previously rejected
+  candidate, and can promote an existing matching shadow without duplicating work or usage.
+- Queueing, preparation, calls, checks and reply processing share the same 30-second deadline.
+  A cancelled future does not prove GPU work stopped; non-preemptible work remains busy.
+  In-flight atomic Core commits retain existing idempotent recovery semantics.
+- The new shared review/control-plane contracts remain proposals under ADR-0028 review and
+  conformance rules. No Accepted ADR, product source, dependency or workflow is changed.
+
+The synthetic cost example chooses local at s=25 (J_local=0.3166667 vs J_api=1.0333333)
+and API at s=90 (J_local=1.1833333). The conservative reference example is 43/50=0.86,
+with a two-sided 95% Wilson lower bound of 0.7381354280. These are arithmetic examples,
+not measured model results. The old fixed-threshold arithmetic is no longer the active policy.
+
+The unchanged product tree reuses the full passing gate at
+`3dc91386e642789f12bca494c6f85290bed34920`: 6,123 passed, 11 skipped, 7 deselected. No new
+full product test run is claimed. Current document/diagram checks and the diff outside `docs/`
+are checked again before delivery. No runtime or weights were installed, and no model-quality,
+latency or cost-saving result was measured. Final branch refs are recorded after push.
 
 ## Branch delivery contract
 

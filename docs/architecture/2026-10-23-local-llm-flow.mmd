@@ -13,43 +13,52 @@ config:
     fontSize: '16px'
   flowchart:
     htmlLabels: false
-    nodeSpacing: 45
-    rankSpacing: 65
+    wrappingWidth: 280
+    nodeSpacing: 55
+    rankSpacing: 75
 ---
 flowchart TB
-  request["Core Stage\nExisting Labelled AskRequest"]
-  slider["Owner Slider\n0 = Local Only / 100 = API Only"]
-  subgraph ha["HyperAgent"]
-    policy["Engine Router\nEvaluated Bucket / Slider / Capability"]
-    target{"Selected Target?"}
-    localguard["Local Guard\nCapacity / Clearance / Remaining Bounds"]
-    local["Local LLM Server\nOriginal Task and Answer Shape"]
-    valid{"Local Technical Checks Pass?\nShape / Nonempty / Not Truncated"}
-    fallback{"0 < Slider < 100\nand API Send Permitted?"}
-    apiguard["API Guard\nFresh Mode / Clearance / Budget"]
-    api["Configured API Engine\nOriginal Request"]
-    apivalid{"API Technical Checks Pass?\nSame Validation Rules"}
-    blocked["Explicit Block / Failure\nNo Endpoint Rule Bypass"]
-    accepted["One Returned Answer\nSemantic Quality Not Assessed by HA"]
-    legacy["Feature Off\nExisting Main / S1 / Media Routing"]
-  end
-  review["Core Task Checks Where Defined\nReply / Commit via Existing Path"]
+  request["Core Stage\nExisting Labelled AskRequest\nShared 30-Second Reply Deadline"]
+  slider["Owner Preference\n0 = Local First / 100 = API First"]
+  setup["Optional Local Setup\nDetect / Recommend / Select / Install\nVerify Runtime and Latency"]
+  review["Core Task Review and Pair Rubric\nProposed Read-Only Shared Contract"]
 
+  subgraph ha["HyperAgent"]
+    binding["Local Availability\nAPI-only When Local Is Absent"]
+    policy["Engine Router\nEvidence / Cost / Latency / Preference"]
+    first["Run First Target\nClearance / Capability / Remaining Time"]
+    valid{"Technical + Applicable Review\nUsable Candidate?"}
+    fallback{"Allowed Failure?\nOther Target Available Within Bounds?"}
+    second["Other Target Once\nLocal Quality Failure to API\nAPI Unavailable to Local"]
+    secondvalid{"Technical + Applicable Review\nUsable Backup?"}
+    accepted["One Answer with Review Status\nActual Engine Provenance"]
+    failed["Failure / Clarification\nNo More Target Switches"]
+    legacy["Feature Off\nExisting Agent Routing"]
+    shadow["Sampled Local Shadow\nSame Input / No Tools or Effects\nDoes Not Delay API Reply"]
+    compare["Pair Evaluation\nCore-Owned Rubric / Unknown Allowed"]
+    profile["Versioned Evidence for Next Requests\nReference Agreement + Independent Anchors\nCost / Latency / Coverage"]
+  end
+
+  result["Core Reply / Commit\nExisting Authority and Checks"]
+
+  setup --> binding
+  binding -. Availability .-> policy
   request --> policy
-  slider -. Saved Policy .-> policy
-  policy --> target
-  target -- Local --> localguard --> local --> valid
-  target -- API --> apiguard
-  target -- Off --> legacy
-  localguard -. Unavailable / Too Large .-> fallback
-  local -. Typed Failure .-> fallback
+  slider -. Saved Preference .-> policy
+  policy --> first --> valid
+  policy -- Off --> legacy --> accepted
   valid -- Yes --> accepted
-  valid -- No --> fallback
-  fallback -- Yes --> apiguard --> api --> apivalid
-  apivalid -- Yes --> accepted
-  apivalid -- No --> blocked
-  api -. Typed Failure .-> blocked
-  fallback -- No --> blocked
-  apiguard -. Denied .-> blocked
-  legacy --> accepted
-  accepted --> review
+  valid -- Failure --> fallback
+  fallback -- Yes --> second --> secondvalid
+  fallback -- No --> failed
+  secondvalid -- Yes --> accepted
+  secondvalid -- No --> failed
+  first -. API-first Sample .-> shadow
+  first -. API Candidate .-> compare
+  shadow -. Local Candidate .-> compare
+  compare --> profile
+  profile -. Next Requests .-> policy
+  review -. Check Verdict .-> valid
+  review -. Check Verdict .-> secondvalid
+  review -. Comparison Contract .-> compare
+  accepted --> result
