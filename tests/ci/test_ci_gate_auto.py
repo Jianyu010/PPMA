@@ -28,6 +28,7 @@ from scripts.ci_gate import (
     GitHub,
     auto,
     auto_for_sha,
+    finish,
     guard,
     sweep,
     verdict,
@@ -170,7 +171,7 @@ class FakeGitHub(GitHub):
     def issue_comments(self, number: int, since: str) -> list[dict[str, Any]]:
         return self.discussion_list
 
-    def open_pulls_with_head(self, sha: str) -> list[int]:
+    def open_pulls_with_head(self, sha: str, fresh: bool = False) -> list[int]:
         return self.heads
 
     def base_changed_at(self, number: int) -> str:
@@ -670,7 +671,7 @@ def test_a_success_whose_check_fails_is_set_back_and_the_error_raised() -> None:
 class _SecondPrOpensDuringWrite(FakeGitHub):
     """Another PR with the same head opens between the judged reads and the success write."""
 
-    def open_pulls_with_head(self, sha: str) -> list[int]:
+    def open_pulls_with_head(self, sha: str, fresh: bool = False) -> list[int]:
         return [7, 9] if self.posted else [7]
 
 
@@ -691,7 +692,7 @@ def test_a_shared_head_is_repaired_even_when_this_pr_moved_on() -> None:
 class _HeadsReadFails(FakeGitHub):
     """GitHub fails the shared-head read that checks a success write."""
 
-    def open_pulls_with_head(self, sha: str) -> list[int]:
+    def open_pulls_with_head(self, sha: str, fresh: bool = False) -> list[int]:
         if self.posted:
             raise urllib.error.URLError("connection reset")
         return [7]
@@ -733,13 +734,262 @@ def test_the_human_route_taking_over_during_a_write_gets_its_result_back() -> No
 
 def test_an_http_error_near_the_deadline_stays_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
     def refused(*args: Any, **kwargs: Any) -> Any:
-        raise urllib.error.HTTPError("u", 502, "bad gateway", Message(), None)
+        # A 4xx is GitHub answering for good; a retryable 5xx this near the deadline is the
+        # budget instead (test_a_backoff_that_would_pass_the_deadline_is_the_budget).
+        raise urllib.error.HTTPError("u", 403, "forbidden", Message(), None)
 
     monkeypatch.setattr(urllib.request, "urlopen", refused)
     gh = GitHub("o/r", "t")
     gh.deadline = time.monotonic() + 0.5
     with pytest.raises(urllib.error.HTTPError):
         gh.call("GET", "/pulls/7")
+
+
+class _Answer:
+    """What ``urlopen`` hands back: a context manager over one body."""
+
+    def __init__(self, raw: bytes) -> None:
+        self._raw = raw
+
+    def __enter__(self) -> _Answer:
+        return self
+
+    def __exit__(self, *args: Any) -> None:
+        return None
+
+    def read(self) -> bytes:
+        return self._raw
+
+
+def _serving(*replies: int | bytes) -> tuple[list[urllib.request.Request], Any]:
+    """A ``urlopen`` answering ``replies`` in order (an ``int`` raises that status code)."""
+    left: list[int | bytes] = list(replies)
+    asked: list[urllib.request.Request] = []
+
+    def urlopen(request: urllib.request.Request, timeout: float) -> Any:
+        asked.append(request)
+        reply = left.pop(0) if left else b"{}"
+        if isinstance(reply, int):
+            raise urllib.error.HTTPError(request.full_url, reply, "serving", Message(), None)
+        return _Answer(reply)
+
+    return asked, urlopen
+
+
+def test_a_transient_5xx_on_a_read_is_retried_until_it_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked, urlopen = _serving(500, b'{"number": 7}')
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    gh = GitHub("o/r", "t")
+    assert gh.call("GET", "/pulls/7") == {"number": 7}
+    assert [request.get_method() for request in asked] == ["GET", "GET"]
+
+
+def test_a_read_that_keeps_getting_5xx_raises_after_four_tries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sleeps: list[float] = []
+    monkeypatch.setattr(time, "sleep", sleeps.append)  # the backoff takes no time in the test
+    asked, urlopen = _serving(*([500] * 5))
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    gh = GitHub("o/r", "t")
+    with pytest.raises(urllib.error.HTTPError) as raised:
+        gh.call("GET", f"/commits/{SHA}/pulls?per_page=100")  # the call #1208 failed on
+    assert raised.value.code == 500
+    assert len(asked) == 4
+    assert sleeps == [1.0, 2.0, 4.0]
+
+
+def test_open_pulls_fall_back_to_the_open_list_when_the_commit_route_keeps_failing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+    pulls = json.dumps(
+        [
+            {"number": 7, "state": "open", "head": {"sha": SHA}},
+            {"number": 8, "state": "open", "head": {"sha": "f" * 40}},
+        ]
+    ).encode()
+    asked, urlopen = _serving(*([500] * 4), pulls)
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    gh = GitHub("o/r", "t")
+    assert gh.open_pulls_with_head(SHA) == [7]
+    assert "/pulls?state=open" in asked[-1].full_url
+
+
+def test_the_open_list_fallback_is_made_once_per_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+    pulls = json.dumps(
+        [
+            {"number": 7, "state": "open", "head": {"sha": SHA}},
+            {"number": 8, "state": "open", "head": {"sha": "f" * 40}},
+        ]
+    ).encode()
+    asked, urlopen = _serving(*([500] * 4), pulls, *([500] * 4))  # both shas lose the cheap route
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    gh = GitHub("o/r", "t")
+    assert gh.open_pulls_with_head(SHA) == [7]
+    assert gh.open_pulls_with_head("f" * 40) == [8]
+    listings = [request.full_url for request in asked if "/pulls?state=open" in request.full_url]
+    assert len(listings) == 1  # the second fallback reuses the run's one listing
+
+
+def test_a_fresh_read_lists_again_past_the_runs_listing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+    before = json.dumps([{"number": 7, "state": "open", "head": {"sha": SHA}}]).encode()
+    after = json.dumps(
+        [
+            {"number": 7, "state": "open", "head": {"sha": SHA}},
+            {"number": 9, "state": "open", "head": {"sha": SHA}},
+        ]
+    ).encode()
+    _asked, urlopen = _serving(*([500] * 4), before, after)
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    gh = GitHub("o/r", "t")
+    assert gh.open_pulls_with_head(SHA) == [7]
+    # The check after a write must see a PR opened since the run's listing (#1218).
+    assert gh.open_pulls_with_head(SHA, fresh=True) == [7, 9]
+    assert gh.open_pulls_with_head(SHA) == [7, 9]  # and later fallbacks reuse the newer listing
+
+
+class _FreshAfterWrite(FakeGitHub):
+    """Records whether each shared-head read may reuse the run's listing."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.fresh_reads: list[bool] = []
+
+    def open_pulls_with_head(self, sha: str, fresh: bool = False) -> list[int]:
+        self.fresh_reads.append(fresh)
+        return [7]
+
+
+def test_the_check_after_a_success_write_reads_the_open_prs_fresh() -> None:
+    gh = _FreshAfterWrite()
+    auto(gh, 7, REQUIRED, "run")
+    assert [state for _, state, _ in gh.posted] == ["success"]
+    assert gh.fresh_reads == [False, True]
+
+
+def test_finish_reads_the_open_prs_fresh() -> None:
+    # A PR opened since the run's listing must be seen before `finish` posts success (#1231).
+    gh = _FreshAfterWrite()
+    finish(gh, 7, SHA, "success", "run", REQUIRED)
+    assert gh.fresh_reads[0] is True  # finish's own check; the route it hands over to follows
+
+
+def test_once_the_commit_route_is_down_a_run_stops_trying_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+    pulls = json.dumps(
+        [
+            {"number": 7, "state": "open", "head": {"sha": SHA}},
+            {"number": 8, "state": "open", "head": {"sha": "f" * 40}},
+        ]
+    ).encode()
+    asked, urlopen = _serving(*([500] * 4), pulls, pulls)
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    gh = GitHub("o/r", "t")
+    assert gh.open_pulls_with_head(SHA) == [7]
+    tried = len(asked)
+    # Each try of the route costs 1+2+4 s of backoff (#1231): later reads skip it this run.
+    assert gh.open_pulls_with_head("f" * 40) == [8]
+    assert gh.open_pulls_with_head(SHA, fresh=True) == [7]
+    later = [request.full_url for request in asked[tried:]]
+    assert not any("/commits/" in url for url in later)
+    assert len(later) == 1  # only the fresh read listed again
+
+
+def test_open_pulls_do_not_hide_a_4xx(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked, urlopen = _serving(404)
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    gh = GitHub("o/r", "t")
+    with pytest.raises(urllib.error.HTTPError):
+        gh.open_pulls_with_head(SHA)
+    assert len(asked) == 1
+
+
+def test_a_5xx_on_a_graphql_query_is_retried_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked, urlopen = _serving(503, b'{"data": {}}')
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    gh = GitHub("o/r", "t")
+    body = {"query": "query($n:Int!){repository{pullRequest(number:$n){id}}}", "variables": {}}
+    assert gh.call("POST", "https://api.github.com/graphql", body) == {"data": {}}
+    assert [request.get_method() for request in asked] == ["POST", "POST"]
+
+
+def test_a_5xx_on_an_anonymous_graphql_query_is_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked, urlopen = _serving(503, b'{"data": {}}')
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    gh = GitHub("o/r", "t")
+    body = {"query": "{ viewer { login } }", "variables": {}}
+    assert gh.call("POST", "https://api.github.com/graphql", body) == {"data": {}}
+    assert [request.get_method() for request in asked] == ["POST", "POST"]
+
+
+@pytest.mark.parametrize(
+    ("query", "reads"),
+    [
+        ("query($n:Int!){repository{pullRequest(number:$n){id}}}", True),
+        ("  \n query{viewer{login}}", True),
+        ("# a comment\nquery{viewer{login}}", True),
+        ("{ viewer { login } }", True),
+        ("mutation($n:Int!){updatePullRequest(input:$n){clientMutationId}}", False),
+        (" mutation{updatePullRequest(input:$n){clientMutationId}}", False),
+        ("subscription{pullRequest(number:7){id}}", False),
+        ("", False),
+    ],
+)
+def test_graphql_is_read_ignores_whitespace_and_comments_and_knows_shorthand(
+    query: str, reads: bool
+) -> None:
+    assert ci_gate._graphql_is_read(query) is reads
+
+
+def test_a_5xx_on_a_graphql_mutation_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked, urlopen = _serving(*([500] * 5))
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    gh = GitHub("o/r", "t")
+    body = {"query": "mutation($n:Int!){updatePullRequest(input:$n){clientMutationId}}"}
+    with pytest.raises(urllib.error.HTTPError):
+        gh.call("POST", "https://api.github.com/graphql", body)
+    assert len(asked) == 1
+
+
+def test_a_5xx_on_a_status_write_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked, urlopen = _serving(*([500] * 5))
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    gh = GitHub("o/r", "t")
+    with pytest.raises(urllib.error.HTTPError):
+        gh.status(SHA, "failure", "the gate failed")
+    assert [request.get_method() for request in asked] == ["POST"]
+
+
+def test_a_4xx_read_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked, urlopen = _serving(*([404] * 5))
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    gh = GitHub("o/r", "t")
+    with pytest.raises(urllib.error.HTTPError) as raised:
+        gh.call("GET", "/pulls/7")
+    assert raised.value.code == 404
+    assert len(asked) == 1
+
+
+def test_a_backoff_that_would_pass_the_deadline_is_the_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sleeps: list[float] = []
+    monkeypatch.setattr(time, "sleep", sleeps.append)  # a correct gate never reaches the sleep
+    asked, urlopen = _serving(*([500] * 5))
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    gh = GitHub("o/r", "t")
+    gh.deadline = time.monotonic() + 0.5  # less than the first backoff's 1 s
+    with pytest.raises(BudgetSpent):
+        gh.call("GET", "/pulls/7")
+    assert len(asked) == 1
+    assert sleeps == []
 
 
 def test_a_graphql_read_is_bounded_by_the_deadline() -> None:
@@ -790,6 +1040,61 @@ def test_a_clipped_call_that_times_out_is_the_budget(monkeypatch: pytest.MonkeyP
     gh.deadline = time.monotonic() + 60  # time left: a real failure stays one
     with pytest.raises(TimeoutError):
         gh.call("GET", "/pulls/7")
+
+
+def test_a_read_that_times_out_once_is_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[str] = []
+
+    def flaky(request: urllib.request.Request, timeout: float) -> Any:
+        asked.append(request.get_method())
+        if len(asked) == 1:
+            raise TimeoutError("timed out")
+        return _Answer(b'{"number": 7}')
+
+    monkeypatch.setattr(urllib.request, "urlopen", flaky)
+    assert GitHub("o/r", "t").call("GET", "/pulls/7") == {"number": 7}
+    assert asked == ["GET", "GET"]
+
+
+def test_a_write_that_times_out_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[str] = []
+
+    def slow(request: urllib.request.Request, timeout: float) -> Any:
+        asked.append(request.get_method())
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(urllib.request, "urlopen", slow)
+    with pytest.raises(TimeoutError):
+        GitHub("o/r", "t").call("POST", "/issues/7/comments", {"body": "x"})
+    assert asked == ["POST"]
+
+
+def test_a_review_run_github_lists_late_still_clears_the_review(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gh = FakeGitHub()
+    answers: list[list[dict[str, Any]]] = [[], [dict(RUN)]]  # first answer spuriously empty
+
+    def review_runs(sha: str) -> list[dict[str, Any]]:
+        return answers.pop(0) if answers else [dict(RUN)]
+
+    monkeypatch.setattr(gh, "review_runs", review_runs)
+    assert _state(gh) == "success"
+
+
+def test_a_review_run_github_never_lists_keeps_it_pending(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gh = FakeGitHub()
+    looked: list[str] = []
+
+    def review_runs(sha: str) -> list[dict[str, Any]]:
+        looked.append(sha)
+        return []
+
+    monkeypatch.setattr(gh, "review_runs", review_runs)
+    assert "did not come from main's review workflow" in _reason(gh)
+    assert len(looked) == ci_gate.REVIEW_LOOKUPS + 1
 
 
 def test_the_sweep_stops_when_its_budget_is_spent() -> None:

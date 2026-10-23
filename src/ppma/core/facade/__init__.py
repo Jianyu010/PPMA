@@ -16,6 +16,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from ppma.common.space import ASK_SPACE
 from ppma.core.calibration import Calibrator
 from ppma.core.commander.commander import Commander
 from ppma.core.commander.plan_timers import PLAN_END, PLAN_STEP
@@ -706,12 +707,15 @@ class EpistemicCore:
     ) -> Handled:
         """Route one trigger to its handler; one commit per handle (plan §9.1 rule 1).
 
-        Every model question asked on the way shows times in the space's zone (#668).
+        Every model question asked on the way shows times in the space's zone (#668) and names
+        the space, so an engine never carries one space's context into another's (#1199).
         """
         zone = USER_ZONE.set((await self._zones.get(trigger.space)).info())
+        space = ASK_SPACE.set(trigger.space)
         try:
             return await self._route(trigger, profile, on_delta=on_delta)
         finally:
+            ASK_SPACE.reset(space)
             USER_ZONE.reset(zone)
 
     async def _route(

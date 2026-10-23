@@ -104,10 +104,27 @@ CODEX = "chatgpt-codex-connector"
 CODEX_BLOCKING = re.compile(r"!\[P[01] Badge\]")
 MAINTAINER_ROLES = frozenset({"admin", "maintain"})
 API = os.environ.get("GITHUB_API_URL", "https://api.github.com")
+RETRY_5XX = frozenset({500, 502, 503, 504})  # a transient server error, worth one more read
+RETRY_DELAYS_S = (1.0, 2.0, 4.0)  # 4 tries in all for a read GitHub keeps failing
+REVIEW_LOOKUPS = 2  # extra lookups of the review run when GitHub lists none for a reviewed head
+NOT_FROM_MAIN = "the OpenCode review of this commit did not come from main's review workflow"
 
 
 class BudgetSpent(Exception):
     """The sweep's time is up; the call was not made."""
+
+
+def _graphql_is_read(query: str) -> bool:
+    """True when a GraphQL document reads: a ``query`` operation or anonymous shorthand.
+
+    Leading whitespace and ``#`` comment lines do not decide it (#1218); a ``mutation``, a
+    ``subscription`` and anything else stay un-retried.
+    """
+    rest = query.lstrip()
+    while rest.startswith("#"):
+        _, _, rest = rest.partition("\n")
+        rest = rest.lstrip()
+    return rest.startswith("query") or rest.startswith("{")
 
 
 class GitHub:
@@ -117,39 +134,65 @@ class GitHub:
         self.repo = repo
         self.token = token
         self.deadline: float | None = None  # ``time.monotonic()`` after which no call is made
+        self._open_pulls: list[dict[str, Any]] | None = None  # the fallback listing, made once
 
     def call(self, method: str, path: str, body: Any = None) -> Any:
-        """One REST call; returns parsed JSON (None for an empty body)."""
+        """One REST call; returns parsed JSON (None for an empty body).
+
+        A read GitHub answers with a transient 5xx is retried with a short backoff: reads are
+        idempotent (every ``GET``, and a GraphQL read — a ``query`` or anonymous shorthand,
+        never a ``mutation``), so another try cannot double an effect. A write is never retried —
+        it may have landed — and nor is a 4xx: GitHub answered, and the answer stands. A read that
+        times out or cannot connect with time left is retried the same way (#1220).
+        """
         url = path if path.startswith("http") else f"{API}/repos/{self.repo}{path}"
         data = json.dumps(body).encode() if body is not None else None
-        request = urllib.request.Request(url, data=data, method=method)
-        request.add_header("Authorization", f"Bearer {self.token}")
-        request.add_header("Accept", "application/vnd.github+json")
-        request.add_header("X-GitHub-Api-Version", "2022-11-28")
-        timeout = 30.0
         # A fail-closed status write is never held back by the deadline: the verdict must land.
         # Under a deadline its own short timeout keeps the sweep inside the job (150 + 10 < 180 s).
         # Every other call is bounded by it: GraphQL reads (POST) and a success write too, which
         # must not land without the read that checks it afterwards.
         fail_closed = path.startswith("/statuses/") and (body or {}).get("state") != "success"
         deadline = None if fail_closed else self.deadline
-        if self.deadline is not None and deadline is None:
-            timeout = WRITE_TIMEOUT_S
-        elif deadline is not None:
-            timeout = min(timeout, deadline - time.monotonic())
-            if timeout <= 0:
-                raise BudgetSpent(f"{method} {path}")
-        try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                raw = response.read()
-        except urllib.error.HTTPError:
-            raise  # GitHub answered: a real error, whatever the time left
-        except (TimeoutError, urllib.error.URLError) as exc:
-            # A call clipped to the time left that runs out is the budget, not a GitHub failure.
-            if deadline is not None and time.monotonic() >= deadline - 1:
-                raise BudgetSpent(f"{method} {path}") from exc
-            raise
-        return json.loads(raw) if raw else None
+        query = str(body.get("query") or "") if isinstance(body, dict) else ""
+        reads = method == "GET" or _graphql_is_read(query)
+        backoffs = RETRY_DELAYS_S if reads else ()
+        attempt = 0
+        while True:
+            if attempt:
+                # The backoff is part of the sweep's budget: it never sleeps past the deadline.
+                if deadline is not None and time.monotonic() + backoffs[attempt - 1] >= deadline:
+                    raise BudgetSpent(f"{method} {path}")
+                time.sleep(backoffs[attempt - 1])
+            timeout = 30.0
+            if self.deadline is not None and deadline is None:
+                timeout = WRITE_TIMEOUT_S
+            elif deadline is not None:
+                timeout = min(timeout, deadline - time.monotonic())
+                if timeout <= 0:
+                    raise BudgetSpent(f"{method} {path}")
+            request = urllib.request.Request(url, data=data, method=method)
+            request.add_header("Authorization", f"Bearer {self.token}")
+            request.add_header("Accept", "application/vnd.github+json")
+            request.add_header("X-GitHub-Api-Version", "2022-11-28")
+            try:
+                with urllib.request.urlopen(request, timeout=timeout) as response:
+                    raw = response.read()
+            except urllib.error.HTTPError as exc:
+                # GitHub answered: a real error, whatever the time left. A transient 5xx on a
+                # read is the one exception — it still has a try coming.
+                if attempt < len(backoffs) and exc.code in RETRY_5XX:
+                    attempt += 1
+                    continue
+                raise
+            except (TimeoutError, urllib.error.URLError) as exc:
+                # A call clipped to the time left that runs out is the budget, not a GitHub failure.
+                if deadline is not None and time.monotonic() >= deadline - 1:
+                    raise BudgetSpent(f"{method} {path}") from exc
+                if attempt < len(backoffs):
+                    attempt += 1
+                    continue
+                raise
+            return json.loads(raw) if raw else None
 
     def role(self, user: str) -> str:
         """The user's repository role name (``admin``, ``maintain``, ``write``, ...)."""
@@ -167,9 +210,27 @@ class GitHub:
             time.sleep(5)
         return data
 
-    def open_pulls_with_head(self, sha: str) -> list[int]:
-        """Numbers of the open PRs whose head commit is ``sha``."""
-        data = self.call("GET", f"/commits/{sha}/pulls?per_page=100") or []
+    def open_pulls_with_head(self, sha: str, fresh: bool = False) -> list[int]:
+        """Numbers of the open PRs whose head commit is ``sha``.
+
+        ``/commits/{sha}/pulls`` is the cheap read, but GitHub has answered it with a 5xx for
+        every try while other routes worked (#1208): then the open PRs are listed instead —
+        once per run, so every later fallback reuses that listing (#1218). A ``fresh`` read,
+        a check that guards a success write, lists them again: a PR may have opened since.
+        Once the route has failed, the run stops trying it: each try costs its backoff (#1231).
+        """
+        if self._open_pulls is None:
+            try:
+                data = self.call("GET", f"/commits/{sha}/pulls?per_page=100") or []
+            except urllib.error.HTTPError as exc:
+                if exc.code not in RETRY_5XX:
+                    raise
+                self._open_pulls = self.pages("/pulls?state=open")
+                data = self._open_pulls
+        else:
+            if fresh:
+                self._open_pulls = self.pages("/pulls?state=open")
+            data = self._open_pulls
         return sorted(
             int(pr["number"])
             for pr in data
@@ -326,16 +387,37 @@ def _started(run: dict[str, Any]) -> tuple[int, str]:
     GitHub's check run ``id`` grows with every new run, so it orders runs even when ``started_at``
     is null (a queued run, a re-run cancelled before it started). Without an ``id`` the start time
     decides, and a run without one is the newest, so a missing time never hides a newer result.
+    It orders runs of the same skip state only: ``latest_runs`` never lets a skipped run supersede
+    a run that ran, whatever their ids.
     """
     return int(run.get("id") or 0), str(run.get("started_at") or "\uffff")
 
 
+def _skipped(run: dict[str, Any]) -> bool:
+    """Whether a check run completed without running (GitHub concluded it ``skipped``)."""
+    return run.get("status") == "completed" and run.get("conclusion") == "skipped"
+
+
 def latest_runs(runs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """The newest check run of each name; an older run of the same name is superseded."""
+    """The newest check run of each name; an older run of the same name is superseded.
+
+    A completed ``skipped`` run never supersedes a run of the same name that is not skipped,
+    whatever their ids: two workflow runs can fire on one head a second apart (draft→ready) and
+    the later one may skip a job the earlier one ran (#1219), so the skip must not hide the run
+    that counts. Among non-skipped runs the newest wins as before, and when every run of a name
+    is skipped the newest skipped one stands, so a check that only ever skipped still reports
+    skipped.
+    """
     latest: dict[str, dict[str, Any]] = {}
     for run in runs:
         name = run.get("name", "")
-        if name not in latest or _started(run) > _started(latest[name]):
+        kept = latest.get(name)
+        if kept is None:
+            latest[name] = run
+        elif _skipped(kept) != _skipped(run):
+            if _skipped(kept):  # a run that ran beats even a newer skipped one
+                latest[name] = run
+        elif _started(run) > _started(kept):
             latest[name] = run
     return latest
 
@@ -543,7 +625,7 @@ def review_problems(
         for run in runs
     )
     if not produced:
-        return ["the OpenCode review of this commit did not come from main's review workflow"]
+        return [NOT_FROM_MAIN]
     if since and str(latest.get("submitted_at") or "") < since:
         return ["the OpenCode review of this commit predates the PR's base change"]
     return []
@@ -739,6 +821,16 @@ def auto_problems(
     problems = tier1_problems(runs, required)
     reviews = gh.reviews(number)
     review_issues = review_problems(sha, reviews, gh.review_runs(sha), since)
+    for delay in RETRY_DELAYS_S[:REVIEW_LOOKUPS]:
+        # GitHub sometimes lists no run for a head that has one (#1220): look again a few times
+        # before saying so. Still not found, it stays a problem: the gate never passes on a guess.
+        if review_issues != [NOT_FROM_MAIN]:
+            break
+        if gh.deadline is not None and time.monotonic() + delay >= gh.deadline:
+            break  # the sweep's budget: the problem stands
+        print(f"auto: #{number}: no run of main's review workflow listed for it; looking again")
+        time.sleep(delay)
+        review_issues = review_problems(sha, reviews, gh.review_runs(sha), since)
     problems += review_issues
     threads = gh.threads(number)
     if not review_issues:
@@ -905,7 +997,9 @@ def _post(
         # A second PR opened with this head meanwhile shares this commit's status; the gate never
         # passes such a commit (auto_problems), so a success is checked against it too.
         others = (
-            [n for n in gh.open_pulls_with_head(sha) if n != number] if state == "success" else []
+            [n for n in gh.open_pulls_with_head(sha, fresh=True) if n != number]
+            if state == "success"
+            else []
         )
     except Exception:
         # An unchecked success does not stand, whatever stopped the check (the deadline, GitHub);
@@ -1098,7 +1192,7 @@ def finish(
     if result != "success":
         gh.status(sha, "failure", "scenario gate failed", run_url)
         return
-    others = [n for n in gh.open_pulls_with_head(sha) if n != number]
+    others = [n for n in gh.open_pulls_with_head(sha, fresh=True) if n != number]
     tier1 = tier1_problems(gh.check_runs(sha), required)
     if others:
         shared = ", ".join(f"#{n}" for n in others)

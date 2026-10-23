@@ -922,7 +922,7 @@ def test_cli_model_choice_round_trips_from_editor_to_engine_settings() -> None:
     assert json.loads(result.stdout) == {
         "originallySaved": "previous-model",
         "afterSwitch": "",
-        "payload": {"kind": "codex", "model": "cheaper-test-model"},
+        "payload": {"kind": "codex", "model": "cheaper-test-model", "session": "same"},
     }
 
 
@@ -2528,3 +2528,90 @@ def test_model_backend_switch_restores_remembered_settings_and_drafts() -> None:
         "draft": "edited",
         "cli": "opus",
     }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_model_gui_codex_session_mode_is_codex_only_and_saved_with_it() -> None:
+    """#1199: the session mode shows for codex, starts from its saved value, and is sent on
+    Save; another backend shows no such field and sends none."""
+    model = (ASSETS / "js" / "model.js").as_uri()
+    client = (ASSETS / "js" / "client.js").as_uri()
+    script = """
+      class TestNode {
+        constructor(tag, text = null) {
+          this.tag = tag; this.text = text; this.children = [];
+          this.events = {}; this.attrs = {}; this.isConnected = true;
+        }
+        setAttribute(k, v) { this.attrs[k] = v; }
+        addEventListener(name, cb) { this.events[name] = cb; }
+        append(child) { this.children.push(child); }
+        replaceChildren() { this.children = []; }
+        closest() { return null; }
+        contains() { return false; }
+        querySelector() { return null; }
+        flatten() { return [this, ...this.children.flatMap(n =>
+          typeof n.flatten === "function" ? n.flatten() : [])]; }
+        set textContent(value) { this.text = value; this.children = []; }
+        get textContent() { return this.text ?? this.children.map(c => c.textContent).join(""); }
+      }
+      globalThis.Node = TestNode;
+      globalThis.document = { createElement: tag => new TestNode(tag),
+        createTextNode: text => new TestNode("text", text), activeElement: null };
+      globalThis.window = { location: { search: "" }, setInterval: () => 1,
+        clearInterval: () => {}, addEventListener: () => {}, removeEventListener: () => {},
+        dispatchEvent: () => {} };
+      globalThis.CustomEvent = class { constructor(type) { this.type = type; } };
+      const main = {slot:"main",kind:"codex",model:"gpt-6-luna",session:"fresh",
+        status:"works",detail:null,trust:"cloud",cleared:[],trust_source:"default",
+        remembered:{codex:{model:"gpt-6-luna",session:"fresh"}}};
+      const puts = [];
+      globalThis.fetch = async (url, options = {}) => {
+        if (url === "/_local/engines/main" && options.method === "PUT") {
+          const body = JSON.parse(options.body);
+          puts.push(body);
+          return new Response(JSON.stringify({...main, ...body}), {status:200});
+        }
+        if (url === "/_local/engines") return new Response(JSON.stringify([main,
+          {slot:"system1",kind:null,status:"not_configured",trust:"cloud",cleared:[],
+           trust_source:"default"}]), {status:200});
+        if (url === "/_local/engines/dispatch" || url === "/_local/engines/health")
+          return new Response("[]", {status:200});
+        throw new Error("Unexpected request: " + url);
+      };
+      const {setSetupToken} = await import(__CLIENT__);
+      setSetupToken("test-owner-token");
+      const {renderModel} = await import(__MODEL__);
+      const root = new TestNode("root");
+      renderModel(root);
+      await new Promise(r => setImmediate(r));
+      const summary = root.flatten().some(n => n.textContent === "A fresh session for every ask");
+      root.flatten().find(n => n.tag === "button" && n.textContent === "Update").events.click();
+      const select = () => root.flatten().find(n => n.attrs["data-engine-session"] === "main");
+      const selected = select().children.find(n => "selected" in n.attrs).attrs.value;
+      select().events.change({ target: { value: "same" } });
+      root.flatten().find(n => n.tag === "button" && n.textContent === "Save").events.click();
+      await new Promise(r => setTimeout(r, 20));
+      root.flatten().find(n => n.tag === "button" && n.textContent === "Update").events.click();
+      const kind = root.flatten().find(n => n.attrs.id === "main-kind");
+      kind.events.change({ target: { value: "claude-code" } });
+      const hidden = select() === undefined;
+      root.flatten().find(n => n.tag === "button" && n.textContent === "Save").events.click();
+      await new Promise(r => setTimeout(r, 20));
+      console.log(JSON.stringify({summary, selected, hidden, puts}));
+    """.replace("__CLIENT__", json.dumps(client)).replace("__MODEL__", json.dumps(model))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    observed = json.loads(result.stdout)
+    assert observed["summary"] is True
+    assert observed["selected"] == "fresh"
+    assert observed["hidden"] is True
+    assert observed["puts"][0] == {"kind": "codex", "model": "gpt-6-luna", "session": "same"}
+    assert "session" not in observed["puts"][1]
+    assert observed["puts"][1]["kind"] == "claude-code"

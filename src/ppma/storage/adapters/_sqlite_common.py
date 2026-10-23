@@ -14,9 +14,11 @@ and never closes the connection under a running statement.
 import asyncio
 import contextlib
 import json
+import math
 import os
 import sqlite3
 import threading
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from types import TracebackType
@@ -25,6 +27,17 @@ from typing import Any, Self, TypeVar
 from ppma.storage.ports.read import CommitProvenance
 
 _T = TypeVar("_T")
+
+_WAL_SWITCH_RETRY_DELAYS: tuple[float, ...] = (0.01, 0.02, 0.05, 0.1, 0.2, 0.4, 0.8)
+"""Backoff between WAL-switch retries (#1133). ``PRAGMA journal_mode = WAL`` can return
+SQLITE_BUSY at once, regardless of ``busy_timeout``, while another connection holds the
+database; these sleeps bound the total retry window to ~1.6s, further capped by the
+connection's ``busy_timeout`` (#1216)."""
+
+
+def _is_busy(exc: sqlite3.Error) -> bool:
+    """Whether ``exc`` is a BUSY-class error (primary code SQLITE_BUSY, #1133)."""
+    return (exc.sqlite_errorcode & 0xFF) == sqlite3.SQLITE_BUSY
 
 
 class StorageClosedError(RuntimeError):
@@ -70,7 +83,13 @@ class SqliteStoreBase:
     Subclasses set ``_SCHEMA_SQL`` (semicolon-separated DDL, applied idempotently on connect) and
     provide synchronous ``_sync_*`` methods run through :meth:`_run`. ``path`` defaults to a
     per-instance in-memory database; pass a file path (the same one to several adapters) for
-    durability. An injected ``connection`` is caller-owned and is **not** closed here.
+    durability. An injected ``connection`` is caller-owned and is **not** closed here — not on
+    :meth:`close`, and not when the open itself fails: a failed setup closes only a connection
+    the store opened itself, then re-raises.
+
+    Constructing a store may block for up to about ``busy_timeout`` seconds in total: the
+    WAL-switch retry sleeps are capped by it and the schema's lock wait gets only what they left
+    (#1216).
     """
 
     _SCHEMA_SQL: str = ""
@@ -82,25 +101,125 @@ class SqliteStoreBase:
         connection: sqlite3.Connection | None = None,
         busy_timeout: float = 5.0,
     ) -> None:
+        # Reject a bad timeout before anything is opened (#1245): NaN raised ValueError and
+        # infinity OverflowError only at the millisecond conversion below — past the connect,
+        # outside the cleanup try, leaking the connection — and a negative one silently meant
+        # no wait at all.
+        if not math.isfinite(busy_timeout) or busy_timeout < 0:
+            raise ValueError(
+                f"busy_timeout must be a finite, non-negative number of seconds, "
+                f"got {busy_timeout!r}"
+            )
+        self._busy_timeout_ms = int(busy_timeout * 1000)
         self._owns_connection = connection is None
         if connection is None:
             db_path = ":memory:" if path is None else str(path)
-            connection = sqlite3.connect(db_path, check_same_thread=False, isolation_level=None)
+            # timeout installs the busy handler before the first statement runs, so the
+            # pragmas, the WAL switch and the schema below all wait under it (#1133).
+            connection = sqlite3.connect(
+                db_path,
+                check_same_thread=False,
+                isolation_level=None,
+                timeout=busy_timeout,
+            )
         self._conn = connection
         self._db_lock = threading.Lock()
         self._gate = asyncio.Lock()
         self._close_task: asyncio.Task[None] | None = None
         self._inflight: set[asyncio.Future[Any]] = set()
         self._closed = False
-        with self._db_lock:
-            self._conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout * 1000)}")
-            self._conn.execute("PRAGMA foreign_keys = ON")
-            with contextlib.suppress(sqlite3.DatabaseError):
-                # :memory: and some filesystems do not support WAL; either is fine here.
+        # One deadline for the whole open (#1216): each schema statement waits only what is
+        # left of it, then later statements get the full timeout back.
+        deadline = time.monotonic() + busy_timeout
+        try:
+            with self._db_lock:
+                self._conn.execute(f"PRAGMA busy_timeout = {self._busy_timeout_ms}")
+                self._conn.execute("PRAGMA foreign_keys = ON")
+                self._switch_to_wal(busy_timeout)
+                try:
+                    self._create_schema(deadline)
+                finally:
+                    self._conn.execute(f"PRAGMA busy_timeout = {self._busy_timeout_ms}")
+        except BaseException:
+            # A failed open must not leak what it opened (#1232): close the store's own
+            # connection — never an injected one, which stays the caller's — then re-raise.
+            if self._owns_connection:
+                with contextlib.suppress(sqlite3.Error):
+                    self._close_connection()
+            raise
+
+    def _switch_to_wal(self, busy_timeout: float) -> None:
+        """Switch to WAL, retrying BUSY with a backoff bounded by ``busy_timeout`` (#1133, #1216).
+
+        The journal-mode switch needs exclusive access and can return SQLITE_BUSY at
+        once, regardless of ``busy_timeout``, while another connection holds the
+        database — typically several processes opening one fresh file. Dropping the
+        switch there used to leave the file in rollback mode, where concurrent opens
+        starve each other's schema statements past the busy timeout. Retry a bounded
+        number of times — the fixed schedule totals ~1.6s — but stop once the
+        cumulative sleep would exceed the connection's configured ``busy_timeout``
+        (0 means no retry sleep), so an open blocks at most about ``busy_timeout``;
+        other failures (in-memory databases, filesystems without WAL support) stay
+        suppressed, either mode works.
+        """
+        delays = _WAL_SWITCH_RETRY_DELAYS
+        slept = 0.0
+        while True:
+            try:
                 self._conn.execute("PRAGMA journal_mode = WAL")
+                return
+            except sqlite3.DatabaseError as exc:
+                if not delays or not _is_busy(exc):
+                    return
+                if slept + delays[0] > busy_timeout:
+                    return
+                time.sleep(delays[0])
+                slept += delays[0]
+                delays = delays[1:]
+
+    def _wait_at_most(self, deadline: float) -> None:
+        """Let the next statement's busy handler wait only until ``deadline`` (#1216)."""
+        remaining = max(0.0, deadline - time.monotonic())
+        self._conn.execute(f"PRAGMA busy_timeout = {int(remaining * 1000)}")
+
+    def _create_schema(self, deadline: float) -> None:
+        """Apply ``_SCHEMA_SQL`` inside one BEGIN IMMEDIATE transaction (#1133).
+
+        Plain autocommit DDL reads the schema and only then upgrades each statement to
+        a write lock, so under contention every statement risks the upgrade path SQLite
+        refuses at once (it skips the busy handler to avoid a read/write deadlock) and
+        burns its own wait. BEGIN IMMEDIATE takes the write lock up front — through the
+        busy handler — before any schema read, and one wait covers the whole schema. An
+        injected connection that is already inside a transaction keeps it: the DDL joins
+        the caller's transaction, which stays theirs to commit. Each statement that can wait
+        for a lock (BEGIN, the DDL, a rollback-journal COMMIT) waits only what is left of
+        ``deadline``, so the waits together stay within the open's budget (#1216) — except
+        the failure-path ROLLBACK, which runs under the configured ``busy_timeout``
+        restored first, so a rollback that needs the busy handler is not starved by what
+        the open spent (#1232).
+        """
+        began = False
+        if not self._conn.in_transaction:
+            self._wait_at_most(deadline)
+            self._conn.execute("BEGIN IMMEDIATE")
+            began = True
+        try:
             for statement in self._SCHEMA_SQL.split(";"):
                 if statement.strip():
+                    self._wait_at_most(deadline)
                     self._conn.execute(statement)
+            if began:
+                self._wait_at_most(deadline)
+                self._conn.execute("COMMIT")
+        except BaseException:
+            if began:
+                # The configured wait comes back before the ROLLBACK: it must not run
+                # under the deadline-shortened busy_timeout the COMMIT waited under (#1232).
+                with contextlib.suppress(sqlite3.Error):
+                    self._conn.execute(f"PRAGMA busy_timeout = {self._busy_timeout_ms}")
+                with contextlib.suppress(sqlite3.Error):
+                    self._conn.execute("ROLLBACK")
+            raise
 
     async def _run(self, fn: Callable[..., _T], *args: Any) -> _T:
         """Run synchronous ``fn(conn, *args)`` in a worker thread, serialized and close-safe.

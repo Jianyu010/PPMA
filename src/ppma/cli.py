@@ -8,6 +8,7 @@ an empty one (#461).
 import argparse
 import asyncio
 import logging
+import math
 import socket
 import sqlite3
 import sys
@@ -115,6 +116,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     serve.add_argument(
         "--agent-model", help="Optional model for --agent claude-code, codex or opencode."
+    )
+    serve.add_argument(
+        "--agent-timeout",
+        type=float,
+        metavar="SECONDS",
+        help=(
+            "Per-ask wall limit of every ask that sets none (default 120). A slow model can be "
+            "given longer; a task with its own bound, such as a dispatch's envelope, keeps it."
+        ),
     )
     serve.add_argument(
         "--engine-settings",
@@ -230,6 +240,10 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--backup-dir applies to the default path; the fake profile keeps nothing")
         if args.backup_interval <= 0:
             parser.error("--backup-interval must be a positive number of seconds")
+        if args.agent_timeout is not None and not (
+            math.isfinite(args.agent_timeout) and args.agent_timeout > 0
+        ):
+            parser.error("--agent-timeout must be a positive, finite number of seconds")
         if args.cassette_reuse and args.inference != "record":
             parser.error("--cassette-reuse is only valid with --inference record")
         if args.synthetic and args.inference != "record":
@@ -263,6 +277,7 @@ def main(argv: list[str] | None = None) -> int:
             calibration=args.calibration,
             agent=args.agent or ("fake" if args.profile == "fake" else "configured"),
             agent_model=args.agent_model,
+            agent_timeout=args.agent_timeout,
             plugins=args.plugins,
             auth=args.auth,
             agent_trust=args.agent_trust,

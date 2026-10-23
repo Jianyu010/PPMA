@@ -17,7 +17,7 @@ from ppma_code.changes import Change
 from ppma_code.github import GitHub
 from ppma_code.manifest import APP, MANIFEST
 from ppma_code.sensor import Sensor
-from ppma_code.settle import MAX_HOLD, QUIET, Settler, fold
+from ppma_code.settle import MAX_ALSO, MAX_HOLD, QUIET, Settler, fold
 
 from .conftest import Repo
 from .test_app import ME, FakeAsker, North
@@ -164,6 +164,84 @@ def test_local_commits_fold_into_the_newest_with_their_subjects() -> None:
     jsonschema.validate(report.payload, declared(report.type))
 
 
+def test_a_report_over_the_also_cap_says_how_many_it_left_out() -> None:
+    changes = [local("commit_made", i, f"a{i}", f"subject {i}") for i in range(26)]
+    folded = fold(changes)
+    report = folded.report
+    assert len(report.payload["also"]) == MAX_ALSO
+    assert report.payload["also_omitted"] == 5
+    assert [a["sha"] for a in report.payload["also"]] == [f"a{i}" for i in range(5, 25)]
+    assert [c.payload["sha"] for c in folded.omitted] == [f"a{i}" for i in range(5)]
+    jsonschema.validate(report.payload, declared(report.type))
+
+
+def test_a_github_report_over_the_cap_counts_its_omitted_too() -> None:
+    round_ = [
+        pr(
+            "review_submitted",
+            i,
+            reviewer=f"r{i}",
+            review="COMMENTED",
+            review_id=i,
+            body="note",
+            truncated=False,
+        )
+        for i in range(26)
+    ]
+    report = fold(round_).report
+    assert len(report.payload["also"]) == MAX_ALSO
+    assert report.payload["also_omitted"] == 5
+    jsonschema.validate(report.payload, declared(report.type))
+
+
+def test_a_fold_within_the_also_cap_leaves_nothing_out() -> None:
+    changes = [local("commit_made", i, f"a{i}", f"subject {i}") for i in range(21)]
+    folded = fold(changes)
+    report = folded.report
+    assert len(report.payload["also"]) == MAX_ALSO
+    assert "also_omitted" not in report.payload
+    assert folded.omitted == ()
+    jsonschema.validate(report.payload, declared(report.type))
+
+
+def test_a_refold_keeps_the_settled_leads_recorded_omissions() -> None:
+    settled = fold([local("commit_made", i, f"a{i}", f"subject {i}") for i in range(26)]).report
+    assert settled.payload["also_omitted"] == 5
+    folded = fold([local("commit_made", 10, "z1", "older"), settled])
+    report = folded.report
+    assert report.type == f"{APP}.commit_made"
+    assert [a["sha"] for a in report.payload["also"]] == ["z1"]
+    assert report.payload["also_omitted"] == 5
+    assert report.payload["also_omitted_types"] == {f"{APP}.commit_made": 5}
+    assert folded.omitted == ()
+    jsonschema.validate(report.payload, declared(report.type))
+
+
+def test_a_settled_non_lead_change_keeps_no_report_keys_and_counts_its_omissions() -> None:
+    settled = fold([local("commit_made", i, f"a{i}", f"subject {i}") for i in range(26)]).report
+    assert settled.payload["also_omitted"] == 5
+    report = fold([settled, local("merged", 30, "m1", "merge main into feat/x")]).report
+    assert report.type == f"{APP}.merged"  # a merge out-ranks the settled report
+    [item] = report.payload["also"]
+    assert item["type"] == f"{APP}.commit_made"
+    assert {"also", "also_omitted", "also_omitted_types"}.isdisjoint(item)
+    assert report.payload["also_omitted"] == 5
+    assert report.payload["also_omitted_types"] == {f"{APP}.commit_made": 5}
+    jsonschema.validate(report.payload, declared(report.type))
+
+
+def test_a_settled_lead_folded_with_a_newer_change_keeps_its_omissions() -> None:
+    settled = fold([local("commit_made", i, f"a{i}", f"subject {i}") for i in range(26)]).report
+    assert settled.payload["also_omitted"] == 5
+    newer = local("branch_switched", 30, "a25", "checkout", **{"from": "main", "to": "feat/y"})
+    report = fold([settled, newer]).report
+    assert report.type == f"{APP}.commit_made"  # the settled report still out-ranks it
+    assert [a["type"] for a in report.payload["also"]] == [f"{APP}.branch_switched"]
+    assert report.payload["also_omitted"] == 5
+    assert report.payload["also_omitted_types"] == {f"{APP}.commit_made": 5}
+    jsonschema.validate(report.payload, declared(report.type))
+
+
 def test_the_settler_holds_until_quiet_or_too_long_and_lets_urgent_through() -> None:
     settler = Settler()
     settler.add([pr("pr_updated", 0)], T0)
@@ -305,6 +383,174 @@ def test_the_replay_counts_a_day_before_and_after(tmp_path: Path) -> None:
     path = tmp_path / "events.json"
     path.write_text(json.dumps(events))
     assert replay.main([str(path), "--asks-per-event", "2"]) == 0
+
+
+def test_the_replay_counts_what_the_also_cap_left_out() -> None:
+    day = [local("commit_made", i, f"a{i}", f"subject {i}") for i in range(26)]
+    result = replay.replay(day)
+    assert sum(result.before.values()) == 26
+    assert sum(result.after.values()) == 1
+    assert sum(result.folded.values()) == 20
+    assert result.omitted == {f"{APP}.commit_made": 5}
+    assert sum(result.folded.values()) + sum(result.omitted.values()) == 25
+    text = replay.render(result, asks_per_event=2.62, entries_per_event=0.56)
+    assert "| **all** | **26** | **1** | **20** | **5** | **0** | **0** |" in text
+
+
+def test_the_replay_counts_a_settled_reports_own_omitted() -> None:
+    settled = fold([local("commit_made", i, f"a{i}", f"subject {i}") for i in range(26)]).report
+    result = replay.replay([settled])
+    assert sum(result.before.values()) == 1
+    assert result.after == {f"{APP}.commit_made": 1}
+    assert sum(result.folded.values()) == MAX_ALSO
+    assert result.omitted == {f"{APP}.commit_made": 5}
+    counted = sum(result.after.values()) + sum(result.folded.values())
+    assert counted + sum(result.omitted.values()) == 26
+
+
+def test_a_refold_does_not_double_count_a_settled_reports_omitted() -> None:
+    settled = fold(
+        [
+            pr(
+                "review_submitted",
+                i,
+                reviewer=f"r{i}",
+                review="COMMENTED",
+                review_id=i,
+                body="note",
+                truncated=False,
+            )
+            for i in range(26)
+        ]
+    ).report
+    assert settled.payload["also_omitted"] == 5
+    more = [
+        pr(
+            "review_submitted",
+            26 + i,
+            reviewer=f"s{i}",
+            review="COMMENTED",
+            review_id=100 + i,
+            body="more",
+            truncated=False,
+        )
+        for i in range(25)
+    ]
+    result = replay.replay([settled, *more])
+    assert sum(result.before.values()) == 26
+    assert sum(result.after.values()) == 1
+    assert result.omitted == {f"{APP}.review_submitted": 5}
+    counted = sum(result.after.values()) + sum(result.folded.values())
+    assert counted + sum(result.omitted.values()) == 26
+
+
+def test_the_replay_counts_a_settled_reports_omitted_under_their_own_types() -> None:
+    changes = [pr("checks_failed", 0, checks="failing", failing=["t"])] + [
+        pr("assignees_changed", i, assignees=[f"u{i}"], added=[f"u{i}"], removed=[])
+        for i in range(1, 26)
+    ]
+    report = fold(changes).report
+    assert report.type == f"{APP}.checks_failed"
+    assert report.payload["also_omitted"] == 5
+    result = replay.replay([report])
+    assert result.after == {f"{APP}.checks_failed": 1}
+    assert result.omitted == {f"{APP}.assignees_changed": 5}
+    text = replay.render(result, asks_per_event=2.62, entries_per_event=0.56)
+    line = next(row for row in text.splitlines() if row.startswith("Urgent changes"))
+    assert f"{APP}.assignees_changed" in line
+    assert f"{APP}.checks_failed" not in line
+
+
+def test_an_old_settled_report_without_types_counts_under_unknown() -> None:
+    settled = fold([local("commit_made", i, f"a{i}", f"subject {i}") for i in range(26)]).report
+    old = Change(
+        settled.type,
+        {k: v for k, v in settled.payload.items() if k != "also_omitted_types"},
+        settled.occurred_at,
+    )
+    assert replay.replay([old]).omitted == {"unknown": 5}
+    switched = local("branch_switched", 30, "a25", "checkout", **{"from": "main", "to": "feat/y"})
+    report = fold([old, switched]).report
+    assert report.payload["also_omitted"] == 5
+    assert report.payload["also_omitted_types"] == {"unknown": 5}
+
+
+def test_render_names_urgent_changes_the_also_cap_left_out() -> None:
+    changes = [pr("checks_failed", 0, checks="failing", failing=["t"])] + [
+        pr("assignees_changed", i, assignees=[f"u{i}"], added=[f"u{i}"], removed=[])
+        for i in range(1, 26)
+    ]
+    folded = fold(changes)
+    assert folded.report.type == f"{APP}.checks_failed"
+    assert [c.type for c in folded.omitted] == [f"{APP}.assignees_changed"] * 5
+    result = replay.Replay()
+    replay._count(result, folded)
+    text = replay.render(result, asks_per_event=2.62, entries_per_event=0.56)
+    line = next(row for row in text.splitlines() if row.startswith("Urgent changes"))
+    assert "Urgent changes dropped: none" in line
+    assert f"{APP}.assignees_changed" in line
+
+
+def test_render_gives_an_omitted_type_that_never_came_in_a_row() -> None:
+    settled = fold(
+        [
+            pr(
+                "review_submitted",
+                i,
+                reviewer=f"r{i}",
+                review="COMMENTED",
+                review_id=i,
+                body="note",
+                truncated=False,
+            )
+            for i in range(26)
+        ]
+    ).report
+    assert settled.payload["also_omitted"] == 5
+    assert settled.payload["also_omitted_types"] == {f"{APP}.review_submitted": 5}
+    report = Change(
+        f"{APP}.checks_passed",
+        {
+            **pr("checks_passed", 0, checks="passing").payload,
+            "also_omitted": settled.payload["also_omitted"],
+            "also_omitted_types": settled.payload["also_omitted_types"],
+        },
+        T0,
+    )
+    result = replay.replay([report])
+    assert result.before == {f"{APP}.checks_passed": 1}
+    assert result.omitted == {f"{APP}.review_submitted": 5}
+    text = replay.render(result, asks_per_event=2.62, entries_per_event=0.56)
+    assert f"| `{APP}.checks_passed` | 1 | 1 | 0 | 0 | 0 | 0 |" in text
+    assert f"| `{APP}.review_submitted` | 0 | 0 | 0 | 5 | 0 | 0 |" in text
+    assert f"Left out of `also`: `{APP}.review_submitted` 5" in text
+    urgent = next(row for row in text.splitlines() if row.startswith("Urgent changes"))
+    assert urgent == "Urgent changes dropped: none; left out of `also`: none."
+    table = [
+        [cell.strip() for cell in row.split("|")[1:-1]]
+        for row in text.splitlines()
+        if row.startswith("|") and not row.startswith("|---")
+    ]
+    head, *types, all_ = table
+    assert head[0] == "type"
+    assert all_[0] == "**all**"
+    column = head.index("left out of `also`")
+    assert sum(int(row[column]) for row in types) == int(all_[column].strip("*"))
+
+
+def test_render_shows_an_old_reports_untyped_omissions() -> None:
+    settled = fold([local("commit_made", i, f"a{i}", f"subject {i}") for i in range(26)]).report
+    old = Change(
+        settled.type,
+        {k: v for k, v in settled.payload.items() if k != "also_omitted_types"},
+        settled.occurred_at,
+    )
+    result = replay.replay([old])
+    assert result.omitted == {"unknown": 5}
+    text = replay.render(result, asks_per_event=2.62, entries_per_event=0.56)
+    assert f"| `{APP}.commit_made` | 1 | 1 | {MAX_ALSO} | 0 | 0 | 0 |" in text
+    assert "| type not recorded | 0 | 0 | 0 | 5 | 0 | 0 |" in text
+    assert "Left out of `also`: type not recorded 5" in text
 
 
 def test_a_failure_on_an_older_head_does_not_name_the_report() -> None:

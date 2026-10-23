@@ -504,6 +504,13 @@ def _engine_settings(config: dict[str, Any]) -> dict[str, Any]:
     return {key: item for key, item in config.items() if key not in PIN_KEYS}
 
 
+def _retire_sessions(agent: Agent | None) -> None:
+    """Retire a replaced codex agent's sessions, so their files go now, not at exit (#1199)."""
+    inner = agent.inner if isinstance(agent, ClearedAgent) else agent
+    if isinstance(inner, CliAgent):
+        inner.retire_sessions()
+
+
 def _normalize(slot: Slot, value: EngineUpdate) -> dict[str, Any]:
     if slot == "system1" and value.kind in {"claude-code", "codex", "opencode"}:
         raise ValueError("System-1 supports OpenAI-compatible APIs only")
@@ -511,10 +518,15 @@ def _normalize(slot: Slot, value: EngineUpdate) -> dict[str, Any]:
         if value.api_key or value.base_url or value.model:
             raise ValueError("An unconfigured slot cannot have API settings")
         return {"kind": None}
+    if value.session is not None and value.kind != "codex":
+        raise ValueError("Only the codex backend has a session mode")
     if value.kind in {"claude-code", "codex", "opencode"}:
         if value.api_key or value.base_url:
             raise ValueError("CLI models use local login, not an API URL or key")
         model = value.model.strip() if value.model else None
+        if value.kind == "codex":
+            # A codex Core ask resumes its task's session unless the owner chose fresh (#1199).
+            return {"kind": "codex", "model": model or None, "session": value.session or "same"}
         return {"kind": value.kind, "model": model or None}
     if not value.base_url or not value.model or not value.model.strip():
         raise ValueError("OpenAI-compatible engines require a base URL and model")
@@ -596,6 +608,7 @@ class EngineManager:
                 clock=self._clock,
                 hidden=(self.path.parent,),
                 files=self._files,
+                session=value.get("session", "same") == "same",
             )
         client = LLMClient(base_url=value["base_url"], model=value["model"], api_key=secret)
         return OpenAIAgent(client, clock=self._clock, files=self._files)
@@ -631,6 +644,7 @@ class EngineManager:
                         base_url=raw.get("base_url"),
                         model=raw.get("model"),
                         allow_insecure_http=raw.get("allow_insecure_http", False),
+                        session=raw.get("session") if raw.get("kind") == "codex" else None,
                     ),
                 )
                 if config["kind"] is not None:
@@ -804,6 +818,7 @@ class EngineManager:
             model=current.get("model"),
             has_api_key=self._has_key[slot] and current["kind"] == "openai",
             allow_insecure_http=current.get("allow_insecure_http", False),
+            session=current.get("session"),
             status=self._status[slot],
             detail=self._detail[slot],
             trust=self._trust(current).level.value,
@@ -1077,7 +1092,9 @@ class EngineManager:
                 self._cli_verified[slot] = None
                 self._request_failed[slot] = False
                 self._cli_observation_id[slot] += 1
+                previous = self.agent.selected(slot)
                 self.agent.replace(slot, replacement)
+                _retire_sessions(previous)
                 return self._view(slot)
 
     def set_trust(self, slot: Slot, change: TrustUpdate) -> EngineView:
@@ -1257,7 +1274,10 @@ class EngineManager:
             # Serialize the vault read with writers: a concurrent URL change
             # must not make us send another provider's key to the draft URL.
             secret = await asyncio.to_thread(self._saved_probe_key, slot, config["base_url"])
-        selected = self._guarded(config, self._build(config, secret))
+        # A draft probe never opens a codex session: it would write a session file that
+        # nothing resumes (#1199 review F4).
+        draft = config | {"session": "fresh"} if config["kind"] == "codex" else config
+        selected = self._guarded(config, self._build(draft, secret))
         if selected is None:
             raise ValueError("Select a model to test")
         # The same retry as any ask, so one 429 does not read as a broken engine (#852).

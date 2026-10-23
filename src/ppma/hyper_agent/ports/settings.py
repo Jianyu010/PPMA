@@ -10,6 +10,9 @@ Slot = Literal["main", "system1"]
 Kind = Literal["openai", "claude-code", "codex", "opencode"]
 Trust = Literal["local", "approved-cloud", "cloud"]
 Label = Literal["health", "financial", "personal"]
+Session = Literal["same", "fresh"]
+"""How codex answers the Core's asks (#1199): ``same`` resumes one session per task so the
+provider's prompt cache holds, sending only what changed; ``fresh`` starts a new one every ask."""
 
 
 class EngineUpdate(BaseModel):
@@ -23,6 +26,8 @@ class EngineUpdate(BaseModel):
     api_key: str | None = Field(default=None, repr=False)
     clear_api_key: bool = False
     allow_insecure_http: bool = False
+    session: Session | None = None
+    """Codex only (#1199); omitted means ``same``. Any other backend refuses it."""
 
 
 class RememberedEngine(BaseModel):
@@ -36,6 +41,7 @@ class RememberedEngine(BaseModel):
     model: str | None = None
     allow_insecure_http: bool = False
     has_api_key: bool = False
+    session: Session | None = None
 
 
 class EngineView(BaseModel):
@@ -47,6 +53,8 @@ class EngineView(BaseModel):
     model: str | None = None
     allow_insecure_http: bool = False
     has_api_key: bool = False
+    session: Session | None = None
+    """Codex's session mode (#1199); ``None`` for every other backend."""
     status: Literal["not_configured", "untested", "works", "failing"]
     detail: str | None = None
     trust: Trust = "cloud"

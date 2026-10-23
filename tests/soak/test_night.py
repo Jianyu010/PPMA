@@ -19,7 +19,13 @@ from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports import AskRequest, PermanentInferenceError
 from tests.api import system_helpers as v0
 from tests.soak import apps, driver, scenario
-from tests.soak.__main__ import main
+from tests.soak.__main__ import (
+    _drain_seconds,
+    _parser,
+    _phase_seconds,
+    _stall_seconds,
+    main,
+)
 from tests.soak.checks import run_checks
 from tests.soak.metrics import measure
 
@@ -195,6 +201,44 @@ def test_the_cli_writes_a_report_and_compares_the_next_night(tmp_path: Path) -> 
     assert second["previous"] == str(reports[0])
     assert second["comparison"]["breaches"] == []
     assert Path(second["run"]["cassette"]).is_file()
+    # The night records the driver bounds it ran with (#564 F10).
+    assert (first["run"]["phase_timeout"], first["run"]["drain_timeout"]) == (60.0, 1800.0)
+
+
+def test_the_driver_bounds_follow_the_configured_ask_limit() -> None:
+    """#564 F10: a slow model is not timed out by the driver's own phase and drain caps."""
+    default = _parser().parse_args(["--agent", "fake"])
+    assert (_stall_seconds(default), _phase_seconds(default), _drain_seconds(default)) == (
+        600.0,
+        3600.0,
+        1800.0,
+    )
+    slow = _parser().parse_args(["--agent", "fake", "--agent-timeout", "600"])
+    assert (_stall_seconds(slow), _phase_seconds(slow), _drain_seconds(slow)) == (
+        1320.0,
+        12000.0,
+        6000.0,
+    )
+    # A flag still wins over the derived bound.
+    explicit = _parser().parse_args(
+        [
+            "--agent",
+            "fake",
+            "--agent-timeout",
+            "600",
+            "--stall-seconds",
+            "5",
+            "--phase-timeout",
+            "60",
+            "--drain-timeout",
+            "30",
+        ]
+    )
+    assert (_stall_seconds(explicit), _phase_seconds(explicit), _drain_seconds(explicit)) == (
+        5.0,
+        60.0,
+        30.0,
+    )
 
 
 @pytest.mark.anyio

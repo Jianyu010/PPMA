@@ -12,6 +12,14 @@ import { busyLabel } from "./pending.js";
 
 export const MAX_REREAD = 50; // ppma.core.filters.MAX_REREAD
 
+/** How long one filters read may hang before it is abandoned (#1190): a slow route must not
+ *  stop the polls forever. */
+export const FILTER_READ_TIMEOUT_MS = 30_000;
+
+/** How long one filter lift may hang before it is abandoned (#1214): a stop that never answers
+ *  must not freeze the section — polls skip and buttons stay disabled while the lift is busy. */
+export const FILTER_LIFT_TIMEOUT_MS = 30_000;
+
 /** The app a filter belongs to: the part of its match before the colon (`code:*` → `code`). */
 export const appOf = (row) => String(row.match ?? "").split(":")[0];
 
@@ -20,8 +28,14 @@ export const appOf = (row) => String(row.match ?? "").split(":")[0];
  * without, every filter grouped by app, each group named by ``appName(app)``. Returns ``redraw``,
  * for when the names change, and ``reload``, which reads the filters again (skipped while a lift
  * is on its way, since the lift reloads when it answers, and while a read is pending, #1167).
+ * Every read is bounded by ``readTimeoutMs`` (#1190), so even one that never answers lets go of
+ * the polls; every lift by ``liftTimeoutMs`` (#1214), so even one that never answers lets go of
+ * the section and says the stop may or may not have landed.
  */
-export function renderFilters(root, { app = null, appName = (id) => id } = {}) {
+export function renderFilters(
+  root,
+  { app = null, appName = (id) => id, readTimeoutMs = FILTER_READ_TIMEOUT_MS, liftTimeoutMs = FILTER_LIFT_TIMEOUT_MS } = {},
+) {
   const state = {
     loaded: false,
     rows: [],
@@ -37,7 +51,8 @@ export function renderFilters(root, { app = null, appName = (id) => id } = {}) {
     reads: 0,
     seen: null,
     // The read a poll waits for (#1167): a slow route never stacks reads. A lift's read starts
-    // anyway and takes its place, so a hung older read does not stop the polls after it.
+    // anyway and takes its place, so a hung older read does not stop the polls after it; each
+    // read is bounded (#1190), so even one that never answers lets go of the polls in time.
     pending: null,
   };
 
@@ -49,7 +64,7 @@ export function renderFilters(root, { app = null, appName = (id) => id } = {}) {
     let rows = state.rows;
     let error = null;
     try {
-      const found = (await intakeFilters.list())?.filters ?? [];
+      const found = (await intakeFilters.list({ signal: AbortSignal.timeout(readTimeoutMs) }))?.filters ?? [];
       rows = app === null ? found : found.filter((row) => appOf(row) === app);
     } catch (failure) {
       error = describe(failure);
@@ -76,6 +91,20 @@ export function renderFilters(root, { app = null, appName = (id) => id } = {}) {
   };
 
   const draw = () => {
+    // #1188: the toggle event is a queued task, so a poll can redraw between the owner's click
+    // and it. Read each group's open state from the DOM before rebuilding, or that redraw would
+    // fold the group back to where the last toggle event left it.
+    for (const group of root.querySelectorAll?.(".filter-app") ?? []) {
+      const name = group.getAttribute?.("data-filters-app");
+      if (!name) continue;
+      if (group.open) state.openApps.add(name);
+      else state.openApps.delete(name);
+    }
+    // #1214: the stopped fold races the same way; its flag is only written by the queued toggle
+    // task, so a redraw in between would fold it back.
+    for (const fold of root.querySelectorAll?.(".filter-lifted") ?? []) {
+      state.openLifted = Boolean(fold.open);
+    }
     const active = state.rows.filter((row) => row.status === "active");
     const lifted = state.rows.filter((row) => row.status !== "active");
     const groups = [...new Set(active.map(appOf))].sort();
@@ -91,7 +120,7 @@ export function renderFilters(root, { app = null, appName = (id) => id } = {}) {
         h(
           "details",
           {
-            class: "pick-group",
+            class: "pick-group filter-lifted",
             "data-filters": "lifted",
             open: state.openLifted,
             ontoggle: (event) => {
@@ -199,7 +228,7 @@ export function renderFilters(root, { app = null, appName = (id) => id } = {}) {
     state.message = null;
     draw();
     try {
-      const result = await intakeFilters.lift(row.filter_id, reread);
+      const result = await intakeFilters.lift(row.filter_id, reread, { signal: AbortSignal.timeout(liftTimeoutMs) });
       const what = row.holds ?? row.match;
       state.message = {
         tone: "ok",
@@ -209,9 +238,16 @@ export function renderFilters(root, { app = null, appName = (id) => id } = {}) {
       };
       delete state.reread[row.filter_id];
     } catch (error) {
-      state.message = { tone: "error", text: describe(error) };
+      // #1214: a lift that ran out of its bound may still land on PPMA's side, so the message
+      // says what it does not know; the re-read below shows where things stand.
+      state.message = timedOut(error)
+        ? { tone: "error", text: t("PPMA did not confirm this stop in time. It may or may not have landed; the filters are read again now.") }
+        : { tone: "error", text: describe(error) };
     }
     state.busy = null;
+    // #1225: the re-read can hang for its whole bound, so let go of the section first — the
+    // buttons work again and the message shows while it is still on its way.
+    draw();
     await load({ force: true });
   };
 
@@ -225,7 +261,14 @@ export function renderFilters(root, { app = null, appName = (id) => id } = {}) {
   };
 }
 
+/** Whether `error` is a read or lift abandoned by its bound (#1190, #1214): a TimeoutError or an
+ * AbortError from the abort signal, never PPMA's own word for anything. */
+const timedOut = (error) => error?.name === "TimeoutError" || error?.name === "AbortError";
+
 function describe(error) {
   if (error instanceof PpmaError) return error.message;
+  // #1214: the browser's own DOMException text ("The operation was aborted due to timeout")
+  // is not something to show inside a translated sentence.
+  if (timedOut(error)) return t("PPMA did not answer in time");
   return String(error?.message ?? error);
 }

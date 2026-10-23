@@ -78,6 +78,19 @@ ALSO = {
     "first, at most 20: each change's type, time and own fields; the item's view is this "
     "event's.",
 }
+ALSO_OMITTED = {
+    **_N,
+    "description": "How many older changes the `also` list left out beyond its 20, "
+    "the newest kept (#1160); a re-folded settled report adds the omissions it "
+    "already recorded (#1234).",
+}
+ALSO_OMITTED_TYPES = {
+    "type": "object",
+    "additionalProperties": _N,
+    "description": "How `also_omitted` splits by the left-out changes' types (#1234): "
+    "{change type: count}, summing to `also_omitted`; a re-folded settled report "
+    'carries its recorded counts forward, an older report\'s under "unknown".',
+}
 LOCAL = _object(
     {
         "repo": _REPO,
@@ -88,6 +101,8 @@ LOCAL = _object(
         "from": _SN,
         "to": _SN,
         "also": ALSO,
+        "also_omitted": ALSO_OMITTED,
+        "also_omitted_types": ALSO_OMITTED_TYPES,
     },
     ["repo", "worktree", "sha", "subject"],
 )
@@ -127,6 +142,8 @@ ITEM = _object(
             "description": "The new comments, oldest first (at most 20, the newest).",
         },
         "also": ALSO,
+        "also_omitted": ALSO_OMITTED,
+        "also_omitted_types": ALSO_OMITTED_TYPES,
     },
     ["repo", "number", "kind", "title", "url", "state"],
 )

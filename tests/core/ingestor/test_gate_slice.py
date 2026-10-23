@@ -7,7 +7,7 @@ keeps the external/internal split and never varies between two calls for the sam
 
 import pytest
 
-from ppma.core.ingestor.gate_slice import GATE_SLICE_TOKENS, blocks
+from ppma.core.ingestor.gate_slice import GATE_SLICE_TOKENS, blocks, content_words
 from ppma.core.ingestor.surfaces import Surfaces, Thresholds
 from ppma.core.surface.entry import Entry, Link, LinkKind
 from ppma.core.surface.size import measure
@@ -135,3 +135,28 @@ def test_the_closest_entry_stays_even_when_every_entry_is_over_the_budget() -> N
     ]
     external, internal = select(_surface(*big), message())
     assert len(external) + len(internal) == 1
+
+
+def test_common_words_and_contractions_are_not_content_words() -> None:
+    """#1187: ``has``, ``not`` and the like carry grammar, not a claim, and a contraction
+    counts as its stem (``it's`` → ``it``, ``don't`` → ``do``), so a shared ``don't`` is
+    filler; a possessive stem ("john's" → "john") still matches its plain form."""
+    assert content_words(("Package has not arrived",)) == frozenset({"package", "arrived"})
+    contraction = "It's the parcel\u2019s fault, don't blame me; she can\u2019t, won\u2019t"
+    assert content_words((contraction,)) == frozenset({"parcel", "fault", "blame"})
+    assert content_words(("John's car", "john")) == frozenset({"john", "car"})
+
+
+def test_claims_sharing_only_a_modal_share_no_content_word() -> None:
+    """#1215: ``cannot``, ``can`` and ``may`` carry grammar, not a claim, so two claims that
+    share only such a word are unrelated for the gate's and the exit check's closeness score."""
+    assert (
+        content_words(("Package cannot be delivered",))
+        & content_words(("We cannot find the receipt",))
+        == frozenset()
+    )
+    assert content_words(("We can attend",)) & content_words(("They can decline",)) == frozenset()
+    assert (
+        content_words(("The parcel may arrive",)) & content_words(("The fee may rise",))
+        == frozenset()
+    )

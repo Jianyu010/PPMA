@@ -23,9 +23,11 @@
 #   PPMA_REPO=<repo>     owner/name on GitHub (default: Jianyu010/PPMA)
 #   PPMA_PORT=<port>     loopback port PPMA listens on (default: 8765)
 #   PPMA_NO_OPEN=1       don't open PPMA at the end
-#   PPMA_CONNECTORS="eventkit code"
-#                        also install these standalone connectors, each as its own tool, started
-#                        at login on macOS (#627, ADR-0037). Installed ones upgrade on every re-run.
+#   PPMA_CONNECTORS="eventkit code obsidian"
+#                        also install these standalone connectors, each as its own tool (#627,
+#                        ADR-0037). Login-start connectors are configured on macOS; Obsidian is
+#                        manual-start because its vault must be explicitly selected. Installed
+#                        connectors upgrade on every re-run.
 # Flags:
 #   --uninstall          remove the app, the `ppma` command and standalone connectors; keeps
 #                        ~/.config/ppma and your data (also each connector's data and link)
@@ -83,7 +85,7 @@ if [ "${1:-}" = "--uninstall" ]; then
     for dist in $(uv tool list 2>/dev/null | sed -n 's/^\(ppma-connector-[a-z0-9-]*\) v.*/\1/p'); do
       name="${dist#ppma-connector-}"
       say "Removing the $name connector (its data and link are kept)"
-      if [ "$PLATFORM" = darwin ] && [ -x "$(uv tool dir --bin)/ppma-$name" ]; then
+      if [ "$PLATFORM" = darwin ] && [ "$name" != obsidian ] && [ -x "$(uv tool dir --bin)/ppma-$name" ]; then
         "$(uv tool dir --bin)/ppma-$name" --login off || warn "could not stop the $name connector"
       fi
       uv tool uninstall "$dist" >/dev/null 2>&1 || warn "could not remove $dist"

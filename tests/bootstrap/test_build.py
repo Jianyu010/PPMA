@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from ppma.bootstrap import build, load_calibration
+from ppma.bootstrap import build, build_llm_client, load_calibration
 from ppma.cli import main
 from ppma.core.calibration import Learning
 from ppma.core.decisions import CommandDraft
@@ -213,6 +213,48 @@ def test_cli_record_passes_synthetic_and_no_cassette_to_build(
     main(["serve", "--data-dir", str(tmp_path), "--inference", "record", "--synthetic"])
     assert seen["cassette"] is None
     assert seen["synthetic"] is True
+
+
+def test_cli_passes_the_agent_timeout_to_build(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    seen: dict[str, object] = {}
+
+    def fake_build(profile: str, **kwargs: object) -> object:
+        seen.update(kwargs)
+        return object()
+
+    monkeypatch.setattr("ppma.cli.build", fake_build)
+    monkeypatch.setattr("ppma.cli._run_server", lambda *args, **kwargs: None)
+    main(["serve", "--data-dir", str(tmp_path), "--agent-timeout", "600"])
+    assert seen["agent_timeout"] == 600.0
+
+
+def test_build_refuses_a_non_positive_agent_timeout() -> None:
+    with pytest.raises(ValueError, match="agent_timeout"):
+        build("fake", agent_timeout=0)
+
+
+@pytest.mark.parametrize("value", [float("inf"), float("nan"), -1.0])
+def test_build_refuses_an_unbounded_agent_timeout(value: float) -> None:
+    """An infinite ask never expires, and its transport timeout overflows the socket (#564)."""
+    with pytest.raises(ValueError, match="positive, finite"):
+        build("fake", agent_timeout=value)
+
+
+def test_cli_refuses_an_unbounded_agent_timeout() -> None:
+    with pytest.raises(SystemExit):
+        main(["serve", "--agent-timeout", "1e999"])
+
+
+def test_the_llm_client_timeout_covers_a_longer_ask_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A 600 s ask must not be cut first by the client's own 300 s transport timeout (#564)."""
+    monkeypatch.setenv("PPMA_LLM_BASE_URL", "http://127.0.0.1:1/v1")
+    monkeypatch.delenv("PPMA_LLM_TIMEOUT", raising=False)
+    assert build_llm_client(agent_timeout=600).timeout == 600
+    assert build_llm_client().timeout == 300
 
 
 def test_cli_cassette_reuse_needs_record(tmp_path: Path) -> None:

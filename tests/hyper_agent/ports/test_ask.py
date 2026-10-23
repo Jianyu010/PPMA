@@ -62,7 +62,8 @@ def test_request_defaults() -> None:
     assert request.attachments == ()
     assert request.tools == ()
     assert request.budget == AskBudget()
-    assert request.budget.max_seconds == 120.0
+    # None leaves the per-ask wall limit to the deployment (120 s, or --agent-timeout; #564).
+    assert request.budget.max_seconds is None
     assert request.budget.max_tokens is None
     assert request.deadline is None
 
