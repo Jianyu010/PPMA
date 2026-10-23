@@ -1,0 +1,52 @@
+# Human-filed issue triage (#1260): an issue a person opened always carries both `agent/human-only`
+# ("no bot") and `status/review-needed`, is assigned the CODEOWNERS owner when nobody is assigned,
+# and gets one comment that @-mentions them. A bot-authored issue is left exactly as it is.
+# Runs main's script, never anything from an issue; only the issue number passes through the shell.
+# Re-run by hand for one issue:
+#   gh workflow run issue-triage.yml -f issue=<n>
+name: Issue triage
+
+on:
+  issues:
+    types: [opened]
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: Issue number to triage
+        required: true
+
+permissions:
+  issues: write
+  contents: read
+
+concurrency:
+  group: issue-triage-${{ github.event.issue.number || inputs.issue }}
+  cancel-in-progress: false
+
+jobs:
+  triage:
+    runs-on: [self-hosted, ppma-gate] # hosted runners are billing-blocked (#342)
+    timeout-minutes: 5
+    steps:
+      - name: Fetch main's script and CODEOWNERS (contents API, not git)
+        # Two serial downloads each allow up to 55 s of retries.
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.sha }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/triage/scripts" "$RUNNER_TEMP/triage/.github"
+          for f in scripts/ci_issue_triage.py .github/CODEOWNERS; do
+            curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
+              -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
+              -o "$RUNNER_TEMP/triage/$f" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/$f?ref=$REF"
+          done
+
+      - name: Triage the issue
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ISSUE: ${{ github.event.issue.number || inputs.issue }}
+        run: |
+          python3 -I "$RUNNER_TEMP/triage/scripts/ci_issue_triage.py" \
+            --issue "$ISSUE" --codeowners "$RUNNER_TEMP/triage/.github/CODEOWNERS"

@@ -1,0 +1,4 @@
+# Default owner (#1260): the maintainer a human-filed issue is assigned to and reminded about.
+# This file is read by `.github/workflows/issue-triage.yml`; a more specific rule can be added
+# later for a path, but an issue has no path, so only a catch-all rule speaks for it.
+* @Jianyu010

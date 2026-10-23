@@ -5,7 +5,9 @@ model proposes labels as strict JSON; **this file decides**: only axis labels fr
 ``LABELING.md`` manifest survive (``type/*``, ``source/*``, ``priority/*``, ``area/*``,
 ``size/*``), never ``agent/*``, ``blocker`` or ``priority/critical``, ``priority/medium`` when
 the model gives none, one ``priority/*`` and at most one ``size/*``. An issue a human already
-labeled (any ``type/*``, ``source/*``, ``priority/*``, ``agent/*`` or ``blocker``) is skipped.
+labeled (any ``type/*``, ``source/*``, ``priority/*``, ``agent/*`` or ``blocker``) is skipped;
+``agent/human-only`` alone is not such a label, because issue triage sets it on every human-filed
+issue (#1260).
 
 ``AUTOLABEL_MODE=apply`` (default) adds the labels, posts one comment and clears
 ``status/triage`` once the issue meets the lint rules; ``suggest`` posts the proposal only and
@@ -38,6 +40,7 @@ TRIAGE = "status/triage"
 AXES = ("type", "source", "priority", "area", "size")
 HUMAN_ONLY = frozenset({"blocker", "priority/critical"})
 HUMAN_AXES = ("type/", "source/", "priority/", "agent/")
+TRIAGE_LABEL = "agent/human-only"  # set by issue-triage.yml on every human-filed issue (#1260)
 DEFAULT_PRIORITY = "priority/medium"
 DEFAULT_SOURCE = "source/user"
 BODY_LIMIT = 4000
@@ -76,8 +79,14 @@ def allowed_labels(manifest: dict[str, str]) -> dict[str, str]:
 
 
 def human_labeled(label_names: list[str]) -> bool:
-    """Whether the issue already carries a label a human chose (``status/*`` is automation)."""
-    return any(n.startswith(HUMAN_AXES) or n == "blocker" for n in label_names)
+    """Whether the issue already carries a label a human chose (``status/*`` is automation).
+
+    ``agent/human-only`` is not evidence of a person's choice: issue triage sets it on every
+    human-filed issue (#1260), and the model still labels what is left to label.
+    """
+    return any(
+        (n.startswith(HUMAN_AXES) and n != TRIAGE_LABEL) or n == "blocker" for n in label_names
+    )
 
 
 def build_prompt(
