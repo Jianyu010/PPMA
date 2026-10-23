@@ -19,7 +19,9 @@ from ppma.common.mission_protocol import (
     SubmitReceipt,
     SubmitStatus,
 )
-from ppma.core.commit import Committer, StaleDecision
+from ppma.core import records
+from ppma.core.commit import Committer
+from ppma.core.decisions import StaleDecision
 from ppma.core.mission_control import keys
 from ppma.core.mission_control.models import (
     MissionOutbox,
@@ -250,9 +252,14 @@ def test_commit_mission_pins_the_ledger_boundary_inside_the_same_commit() -> Non
         # The boundary is a read of the ledger, never a write to it.
         assert await harness.ledger.head(SPACE) == 3
         observed = harness.state_observations()
-        assert [(item.space, item.version) for item in observed] == [(SPACE, 1)]
+        # The space is marked discoverable first (§17 step 1), so a restart finds a space
+        # whose only writes are mission records; the marker lives in the system space.
+        assert [(item.space, item.version) for item in observed] == [
+            (records.SYSTEM_SPACE, 1),
+            (SPACE, 1),
+        ]
         # Observed in the plan's own order, so the tap sees the commit the plan described.
-        assert [change.key for change in observed[0].changes] == [
+        assert [change.key for change in observed[1].changes] == [
             keys.route_key("route-1"),
             keys.scope_key("scope-1"),
             keys.outbox_key(OUTBOX_ID),
@@ -297,7 +304,11 @@ def test_commit_mission_refuses_a_pinned_plan_when_no_boundary_was_wired() -> No
             )
         assert await harness.state.version(SPACE) == 0
         assert list(await harness.state.list(SPACE)) == []
-        assert harness.observed == []
+        # Nothing lands in the space. The one write is the discoverability marker, which
+        # belongs to the system space and moves no version or compare-and-set token here.
+        assert [(item.space, item.version) for item in harness.state_observations()] == [
+            (records.SYSTEM_SPACE, 1)
+        ]
 
     asyncio.run(scenario())
 
@@ -321,8 +332,12 @@ def test_commit_mission_reports_a_stale_decision_and_writes_nothing() -> None:
 
         assert await harness.state.version(SPACE) == 1
         assert await harness.state.get(SPACE, keys.route_key("route-1")) is None
-        # A refused decision is not observed either: the tap only sees commits that happened.
-        assert [item.version for item in harness.state_observations()] == [1]
+        # A refused decision is not observed either: the tap sees the marker and the one
+        # commit that happened, never the attempt that was refused.
+        assert [(item.space, item.version) for item in harness.state_observations()] == [
+            (records.SYSTEM_SPACE, 1),
+            (SPACE, 1),
+        ]
 
     asyncio.run(scenario())
 

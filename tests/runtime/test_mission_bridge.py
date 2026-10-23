@@ -28,6 +28,7 @@ from ppma.runtime.mission_bridge import (
     mission_lane_profile,
     sender_key_of,
 )
+from ppma_contracts.envelope import Message
 from ppma_contracts.ids import new_ulid
 from tests.mission_contract import fixtures
 from tests.runtime.helpers import event
@@ -210,7 +211,6 @@ async def test_a_settled_lane_without_a_committed_receipt_is_recorded_not_approv
     answer = await bridge.submit(_status())
 
     assert answer.status is SubmitStatus.RECORDED
-    assert answer.status is not SubmitStatus.COMMITTED
     assert len(sink.queued) == 1
 
 
@@ -377,7 +377,7 @@ async def test_a_snapshot_read_without_a_task_id_is_denied(clock: ManualClock) -
 # ---------------------------------------------------------------- the doorbell fan-out (§14.2)
 
 
-def _recorded(message: MissionToCore, *, app_type: str | None = None):
+def _recorded(message: MissionToCore, *, app_type: str | None = None) -> Message:
     """The app message one envelope is recorded as: type on the envelope, body in the payload."""
     body = message.model_dump(mode="json")
     payload = {key: value for key, value in body.items() if key not in {"type", "space"}}
