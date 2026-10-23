@@ -177,17 +177,18 @@ def _recorded(record: Path) -> str | None:
 
 def install_record(record: Path | None = None) -> dict[str, str | None] | None:
     """What ``scripts/install.sh`` recorded (``channel``, ``ref``, ``version``, ``commit``), or
-    ``None`` for a PPMA it did not install (a dev checkout, a CI run)."""
+    ``None`` for a PPMA it did not install (a dev checkout, a CI run) or a record naming none."""
     try:
         data = json.loads((record or RECORD).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     if not isinstance(data, dict):
         return None
-    return {
+    recorded = {
         key: value if isinstance(value := data.get(key), str) and value else None
         for key in ("channel", "ref", "version", "commit")
     }
+    return recorded if any(recorded.values()) else None
 
 
 def _checkout() -> Path | None:
