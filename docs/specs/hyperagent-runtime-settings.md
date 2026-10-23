@@ -166,8 +166,26 @@ endpoint, model and trust, and it joins no dispatch roster and no mission. `PUT
 `localhost`, and is the path for a service the owner installed and started themselves — nothing
 is downloaded there. Its transport never uses `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` and refuses
 redirects, so a prompt bound for `127.0.0.1` cannot be handed to a proxy. The probe is
-`GET /models` over the same transport: it proves reachability and the model's presence without a
-prompt, so it spends no tokens.
+`GET <base>/models` over the same transport: it proves reachability and the model's presence
+without a prompt, so it spends no tokens.
+
+**A binding records the endpoint the owner gave; the client speaks the path that endpoint mounts.**
+Ollama's natural spelling is its daemon root — `http://127.0.0.1:11434` is what its own docs, the
+attach flow after a managed install, and its `/api/*` API all use — but that root serves neither
+`/models` nor `/chat/completions` (measured against a real daemon: both answer 404). Its
+OpenAI-shaped API sits one segment down, at `/v1`. So a base URL with an empty path is read as
+"this runtime's root" and `/v1` is appended for both the probe and the routed leg; a URL that
+already names a path (`/v1`, a gateway's own base, a proxy prefix) is used as given, so a working
+spelling is never rewritten. One rule, two callers, and the stored binding keeps what the owner
+typed — the card shows the address PPMA was pointed at, not a spelling it rebuilt.
+
+The probe therefore reports four states, each naming the address it asked, because an owner
+fixing a local engine needs to know which of them happened: nothing answered there; something
+answered and refused the request (`answered HTTP 404, not a model list` — another service on the
+port, D11); something answered with a body that is no model list (`not a local model runtime`);
+or the runtime answered and does not list the configured model. Naming the endpoint is the point
+when a second service owns the port: the owner has to know which address was checked before
+deciding what, if anything, to stop — and PPMA stops nothing that is not its own (§8.5).
 
 `engines.json` stores both under `routing` and `local`, in one atomic `0600` write with the slots.
 The local section holds no credential. A saved `policy_version` other than this build's is shown

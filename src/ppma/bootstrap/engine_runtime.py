@@ -48,6 +48,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import replace
@@ -520,10 +521,33 @@ def _local_url(value: str) -> str:
     return url
 
 
+def _local_client_url(value: str) -> str:
+    """The OpenAI-compatible base a local binding is actually spoken to at (§8.4).
+
+    A binding records the endpoint as the owner gave it, and the natural spelling of an Ollama
+    daemon is its root: ``http://127.0.0.1:11434`` is what Ollama's documentation, this build's
+    attach flow and its own ``/api/*`` API all use. That root serves neither ``/models`` nor
+    ``/chat/completions`` — measured against a real daemon, both answer 404 — because Ollama
+    mounts its OpenAI-shaped API one segment down, at ``/v1``. A bare root is therefore read as
+    "this runtime's root" and the protocol segment is added; a URL that names a path (``/v1``, a
+    proxy prefix, a gateway's own base) is taken as given, so a working spelling is never
+    rewritten.
+    """
+    url = value.strip().rstrip("/")
+    return f"{url}/v1" if urlsplit(url).path in {"", "/"} else url
+
+
 def _new_local_binding(
     mode: DeploymentMode, base_url: str, model: str, provider: str
 ) -> dict[str, Any]:
-    """A validated local binding: a loopback endpoint, a model name and a known provider (§8.1)."""
+    """A validated local binding: a loopback endpoint, a model name and a provider label (§8.1).
+
+    The provider is recorded for the owner and the card, and no code branches on it: every local
+    binding is spoken to as an OpenAI-shaped endpoint whatever it says, so a value this build has
+    never heard of would be a label that changes nothing rather than a second transport. Requiring
+    it non-blank keeps the record readable; claiming it is validated against a list would be a
+    promise the build does not keep.
+    """
     if mode not in {"managed", "external"}:
         raise ValueError("A local binding needs a deployment mode of managed or external")
     if not model or not model.strip():
@@ -616,22 +640,41 @@ def _gib(size: int) -> str:
 
 
 def _local_probe(base_url: str, model: str) -> tuple[bool, str | None]:
-    """Whether a bound local engine lists its model, over a proxy-free GET (#773 §12)."""
+    """Whether a bound local engine lists its model, over a proxy-free GET (#773 §12).
+
+    The answer distinguishes four states an owner acts on differently, and names the endpoint it
+    asked: nothing answered at that address; something answered and refused the request (another
+    service on the port, §8.5); something answered with a body that is not a model list; or the
+    runtime answered and does not hold the configured model. Naming the URL is the whole point
+    when a second service owns the port — the owner has to know which address PPMA checked before
+    deciding what, if anything, to stop.
+    """
+    url = _local_client_url(base_url)
     request = urllib.request.Request(
-        base_url.rstrip("/") + "/models",
+        url + "/models",
         headers={"Accept": "application/json"},
         method="GET",
     )
     opener = urllib.request.build_opener(_NoRedirect(), urllib.request.ProxyHandler({}))
     try:
         with opener.open(request, timeout=HEALTH_HTTP_TIMEOUT) as response:
-            data = json.loads(response.read(1_048_576))
+            body = response.read(1_048_576)
+    except urllib.error.HTTPError as refusal:
+        # It answered and refused. Saying "nothing answered" would send the owner looking in the
+        # wrong place, and an occupied port is exactly the case that needs a true report (§8.5).
+        return False, f"{url} answered HTTP {refusal.code}, not a model list"
     except (OSError, ValueError, TypeError):
-        return False, "The local engine did not answer on its endpoint"
+        return False, f"Nothing answered at {url}"
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return False, f"Something answered at {url}, but not a local model runtime"
     if not isinstance(data, dict) or not isinstance(data.get("data"), list):
-        return False, "The local endpoint did not list any model"
+        return False, f"Something answered at {url}, but not a local model runtime"
     ids = [entry.get("id") for entry in data["data"] if isinstance(entry, dict)]
-    return (True, None) if model in ids else (False, "The local endpoint does not list this model")
+    if model in ids:
+        return True, None
+    return False, f"The local engine at {url} does not list {model}"
 
 
 def _a2a_url(value: str, *, allow_insecure_http: bool) -> str:
@@ -929,13 +972,15 @@ class EngineManager:
 
         The transport is proxy-free (§12): a loopback engine is not reachable through a proxy,
         and honoring one would hand the owner's prompts to it. No API key is read or sent: a
-        local endpoint needs none, and the main slot's key must never travel to it.
+        local endpoint needs none, and the main slot's key must never travel to it. The endpoint is
+        read through ``_local_client_url`` so a binding records the daemon root while the client
+        still speaks the OpenAI-shaped path that root mounts (§8.4).
         """
         binding = self._local_binding
         if binding is None or self._local_mode == "none":
             return None
         client = LLMClient(
-            base_url=binding["base_url"],
+            base_url=_local_client_url(binding["base_url"]),
             model=binding["model"],
             post=post_json_direct,
         )

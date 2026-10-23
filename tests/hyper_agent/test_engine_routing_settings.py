@@ -1,14 +1,19 @@
 """#773 D0: the routing preference, the one local engine and the migration boundary.
 
-Offline: the manager builds ``ReplyAgent`` stand-ins for the API slot and never opens a socket
-for the local engine (its transport is checked, not called, and the probe is injected).
+Offline: the manager builds ``ReplyAgent`` stand-ins for the API slot, and the local engine's
+transport is checked rather than called. The probe tests below do open one loopback socket each,
+to a server this file starts itself — that is what proves which path PPMA asks for, and no
+provider, key or outbound connection is involved.
 """
 
 import asyncio
+import contextlib
 import json
+import threading
 import time
 import urllib.request
 from collections.abc import Callable, Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +25,7 @@ from pydantic import ValidationError
 from ppma.api.engine_settings import router_for
 from ppma.bootstrap import engine_runtime as engine_module
 from ppma.bootstrap.engine_runtime import EngineManager
+from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.local.catalog import CATALOG
 from ppma.hyper_agent.ports.local_install import CandidateList, HardwareSnapshot
@@ -518,6 +524,135 @@ def test_probing_with_no_binding_answers_without_network(
     monkeypatch.setattr("ppma.bootstrap.engine_runtime._local_probe", probe)
     manager = _manager(tmp_path / "engines.json", monkeypatch)
     assert asyncio.run(manager.probe_local()).status == "not_installed"
+
+
+# --- the endpoint spelling the runtime actually serves --------------------------------------
+
+
+@contextlib.contextmanager
+def _endpoint(routes: dict[str, tuple[int, bytes]]) -> Iterator[tuple[str, list[str]]]:
+    """A loopback server answering only ``routes``, standing in for a local runtime.
+
+    It is what a real daemon looks like to the probe: ``/v1/models`` answers, the daemon's own
+    root does not. Every path asked for is recorded, so a test can assert which address PPMA
+    chose instead of only what it concluded.
+    """
+    seen: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        """Answer the mapped paths; 404 everything else, as an unhelpful neighbour would."""
+
+        def do_GET(self) -> None:
+            """Answer this path as mapped, recording that it was asked for."""
+            seen.append(self.path)
+            status, payload = routes.get(self.path, (404, b"404 page not found"))
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, fmt: str, *args: object) -> None:
+            """Keep one request from printing a line into the test output."""
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}", seen
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+LISTED = b'{"object":"list","data":[{"id":"qwen3:4b"}]}'
+
+
+def test_the_probe_reads_a_bare_daemon_root_at_its_protocol_segment() -> None:
+    """A pasted Ollama root serves no ``/models``; PPMA asks the path that root mounts (§8.4).
+
+    Measured on a real daemon: ``GET /models`` answers 404 while ``GET /v1/models`` lists the
+    models, so this is the difference between a working local engine and one that always fails.
+    """
+    with _endpoint({"/v1/models": (200, LISTED)}) as (url, seen):
+        assert engine_module._local_probe(url, "qwen3:4b") == (True, None)
+    assert seen == ["/v1/models"]
+
+
+def test_a_url_that_already_names_a_path_is_not_rewritten() -> None:
+    """The spelling that already works — what the shipped default saves — is left alone."""
+    with _endpoint({"/v1/models": (200, LISTED)}) as (url, seen):
+        assert engine_module._local_probe(url + "/v1", "qwen3:4b") == (True, None)
+    assert seen == ["/v1/models"]
+
+
+@pytest.mark.parametrize(
+    ("saved", "asked"),
+    [
+        ("http://127.0.0.1:11434", "http://127.0.0.1:11434/v1"),
+        ("http://127.0.0.1:11434/", "http://127.0.0.1:11434/v1"),
+        ("http://127.0.0.1:11434/v1", "http://127.0.0.1:11434/v1"),
+        ("http://127.0.0.1:8080/gateway", "http://127.0.0.1:8080/gateway"),
+        ("http://[::1]:11434", "http://[::1]:11434/v1"),
+    ],
+)
+def test_a_bare_endpoint_gains_only_the_protocol_segment(saved: str, asked: str) -> None:
+    """One rule for both the probe and the routed client, so they cannot drift apart."""
+    assert engine_module._local_client_url(saved) == asked
+
+
+def test_another_service_on_the_port_is_reported_not_killed() -> None:
+    """§8.5/D11: an occupied port is identified by what it answers, and nothing is stopped."""
+    with _endpoint({}) as (url, seen):
+        ready, detail = engine_module._local_probe(url, "qwen3:4b")
+    assert ready is False
+    assert detail == f"{url}/v1 answered HTTP 404, not a model list"
+    assert seen == ["/v1/models"], "a refusal is an answer: the port is spoken to, not restarted"
+
+
+def test_a_body_that_is_not_a_model_list_is_named_as_such() -> None:
+    """A web page on the port is not a runtime, and saying so is what lets the owner look."""
+    with _endpoint({"/v1/models": (200, b"<html>not a model server</html>")}) as (url, _seen):
+        ready, detail = engine_module._local_probe(url, "qwen3:4b")
+    assert ready is False
+    assert detail == f"Something answered at {url}/v1, but not a local model runtime"
+
+
+def test_a_runtime_without_the_model_says_which_model_is_missing() -> None:
+    listed = b'{"object":"list","data":[{"id":"llama3.2:3b"}]}'
+    with _endpoint({"/v1/models": (200, listed)}) as (url, _seen):
+        ready, detail = engine_module._local_probe(url, "qwen3:4b")
+    assert ready is False
+    assert detail == f"The local engine at {url}/v1 does not list qwen3:4b"
+
+
+def test_a_closed_port_says_nothing_answered() -> None:
+    """The one case where "nothing is there" is the truth, and it names the address too."""
+    with _endpoint({}) as (url, _seen):
+        pass
+    ready, detail = engine_module._local_probe(url, "qwen3:4b")
+    assert ready is False
+    assert detail == f"Nothing answered at {url}/v1"
+
+
+def test_the_routed_leg_speaks_the_same_segment_as_the_probe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The binding keeps the owner's spelling; the client is built on the mounted path (§8.4)."""
+    real = LLMClient
+    built: list[str] = []
+
+    def spy(**kwargs: Any) -> Any:
+        built.append(kwargs["base_url"])
+        return real(**kwargs)
+
+    monkeypatch.setattr(engine_module, "LLMClient", spy)
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    manager.attach_local(_attach(base_url="http://127.0.0.1:11434"))
+    saved = json.loads((tmp_path / "engines.json").read_text(encoding="utf-8"))
+    assert built == ["http://127.0.0.1:11434/v1"]
+    assert saved["local"]["binding"]["base_url"] == "http://127.0.0.1:11434"
 
 
 # --- the loopback transport -----------------------------------------------------------------
