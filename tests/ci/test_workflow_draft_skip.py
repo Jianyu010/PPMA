@@ -33,4 +33,7 @@ def test_pr_status_runs_on_a_draft_only_for_its_conversion() -> None:
     assert "!github.event.pull_request.draft" in cond
     assert "github.event.action == 'converted_to_draft'" in cond
     assert "github.event.workflow_run.conclusion != 'skipped'" in cond
+    # Only a PR's run has labels to set (#1229).
+    assert 'fromJSON(\'["pull_request","pull_request_target"]\')' in cond
+    assert "github.event.workflow_run.event" in cond
     assert "ready_for_review" in _on_block(source)

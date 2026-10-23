@@ -21,11 +21,14 @@ permissions:
 jobs:
   status:
     # A draft is work in progress (#1217): only its conversion runs, to drop pr/ready; marking it
-    # ready recomputes every label. A skipped upstream run (a draft's) changes nothing.
+    # ready recomputes every label. A skipped upstream run (a draft's) changes nothing, and nor does
+    # a run that is not a PR's (CI on a push to main, a dispatch): no PR's labels to set (#1229).
     if: >-
       ${{ github.event_name == 'pull_request_target'
           && (!github.event.pull_request.draft || github.event.action == 'converted_to_draft')
-      || github.event_name == 'workflow_run' && github.event.workflow_run.conclusion != 'skipped' }}
+      || github.event_name == 'workflow_run' && github.event.workflow_run.conclusion != 'skipped'
+          && contains(fromJSON('["pull_request","pull_request_target"]'),
+                      github.event.workflow_run.event) }}
     runs-on: [self-hosted, ppma-gate] # hosted runners are billing-blocked (#342)
     timeout-minutes: 10
     concurrency:
