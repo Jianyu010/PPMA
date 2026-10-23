@@ -32,6 +32,18 @@ from ppma_contracts.envelope import Message
         "I found nothing.",
         "no",
         "No unplaced items",
+        # #1305 review: filler by vocabulary, every negation with its reason, symbol placeholders
+        "None detected.",
+        "None was found",
+        "None observed",
+        "There's nothing unplaced.",
+        "nothing was found",
+        "null — the user did it",
+        "nil: nothing to place",
+        "NA — nothing to place",
+        "_",
+        "__",
+        "''",
     ],
 )
 def test_a_nothing_names_no_presupposition(text: str) -> None:
@@ -49,6 +61,10 @@ def test_a_nothing_names_no_presupposition(text: str) -> None:
         "no invitation from PPMA was sent, yet Alex accepted one",
         "none of the messages PPMA sent reached Alex",
         "no record of a booking PPMA made",
+        # #1305 review F1: a "nothing" that names what PPMA did is a finding too
+        "nothing PPMA sent reached Alex",
+        "nothing in PPMA's record explains why Alex accepted",
+        "nothing was sent to Alex yet he replied",
     ],
 )
 def test_a_real_presupposition_is_kept(text: str) -> None:

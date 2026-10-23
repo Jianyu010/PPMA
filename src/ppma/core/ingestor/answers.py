@@ -13,30 +13,52 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ppma.core.surface.verb_types import ExtractRecord, VerbApplication
 
-_NOTHING = r"(nothing|none|no|n a|na|null|nil|not applicable)"
-_FILLER = re.compile(
-    rf"(there (is|are|was|were) |i found |found )?{_NOTHING}"
-    r"( (unplaced|found|here|to report|items?|presuppositions?|applies|apply))*"
-)
-"""An item that is only a "no", read on its words alone: "none", "N.A.", "There is nothing
-unplaced", "I found nothing" (#1278, #1282 F1)."""
+_NEGATIONS = ("not applicable", "nothing", "none", "null", "nil", "n a", "na", "no")
+"""How a model says "no" in ``unplaced``, as normalised words (``N/A`` reads ``n a``)."""
+_LEADS = ("there is ", "there are ", "there was ", "there were ", "there s ", "i found ", "found ")
+"""Words a "no" may come after: "There's nothing unplaced", "I found nothing"."""
+_FILLER = frozenset(
+    {
+        "a", "all", "any", "applicable", "applies", "apply", "are", "at", "be", "detected",
+        "found", "here", "identified", "is", "item", "items", "missing", "needed", "new", "noted",
+        "observed", "of", "presupposition", "presuppositions", "present", "relevant", "report",
+        "s", "seen", "so", "that", "to", "unplaced", "was", "were", "yet",
+    }
+)  # fmt: skip
+"""Words that, after a "no", still say nothing: "None detected", "nothing was found"."""
+_EXCEPT = frozenset({"beyond", "but", "except", "besides", "other", "else"})
+"""A "nothing" or "none" these follow points at what is already on record: "nothing beyond the
+recorded status" (#1278)."""
 _REASONED = re.compile(
-    r"\s*((nothing|none|no|n/a|n\.a\.?|not applicable)\s*([\u2014\u2013:;,(]|\s-\s)|nothing\s)",
+    r"\s*(?:(?:there\s*(?:is|are|was|were|'s)|i\s+found|found)\s+)?"
+    r"(?:not\s+applicable|nothing|none|null|nil|n/a|n\.a\.?|na|no)"
+    r"\s*(?:[\u2014\u2013:;,(]|-\s)",
     re.IGNORECASE,
 )
-"""A "no" with its reason after it: "nothing — the user opened the PR himself", "none: the user's
-own push", "nothing beyond the recorded status". A "no" or "none" that goes straight on in words
-names what PPMA did not do ("no invitation from PPMA was sent", "none of the messages PPMA sent
-reached Alex"): a finding, kept (#1282 F2)."""
+"""A "no" followed by its reason after a separator: "nothing — the user opened the PR
+himself", "nil: nothing to place" (#1278, #1305 review F3)."""
 
 
 def presupposes(text: str) -> bool:
-    """Whether an ``unplaced`` item names something: it has a word, it is not only a "no", and it
-    is not a "no" followed by its reason (#1278, #1282)."""
-    words = " ".join(re.sub(r"[^\w']+", " ", text.lower()).split())
-    if not words:
+    """Whether an ``unplaced`` item names something PPMA has no record of (#1278, #1282).
+
+    It names nothing when it has no letter or digit; when a "no" (after an optional "There is",
+    "I found") is followed by its reason after a separator; or when the "no" is followed only by
+    filler words or by "beyond"/"but"/"except". A "no" that goes on to name what PPMA did ("no
+    invitation from PPMA was sent", "nothing PPMA sent reached Alex") is a finding, kept.
+    """
+    if not any(char.isalnum() for char in text) or _REASONED.match(text):
         return False
-    return _FILLER.fullmatch(words) is None and _REASONED.match(text) is None
+    words = " ".join(re.sub(r"[^a-z0-9]+", " ", text.lower()).split())
+    for lead in _LEADS:
+        if words.startswith(lead):
+            words = words[len(lead) :]
+            break
+    for negation in _NEGATIONS:
+        if words == negation or words.startswith(f"{negation} "):
+            rest = words[len(negation) :].split()
+            return not (all(word in _FILLER for word in rest) or rest[0] in _EXCEPT)
+    return True
 
 
 class _Answer(BaseModel):
