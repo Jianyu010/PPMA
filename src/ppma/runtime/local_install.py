@@ -41,6 +41,7 @@ from ppma.hyper_agent.ports.local_install import (
     InstallPhase,
     InstallRequest,
 )
+from ppma.hyper_agent.ports.local_process import ProcessHandle
 
 WALK: tuple[InstallPhase, ...] = (
     InstallPhase.PREPARING_RUNTIME,
@@ -177,6 +178,46 @@ class InstallJobs:
             return self._store(
                 job.model_copy(update={"profile": profile, "probe_seconds": profile.cold_seconds})
             )
+
+    def record_managed(self, job_id: str, handle: ProcessHandle) -> InstallJob:
+        """Keep the runtime process this job started, so a later stop knows what it may stop.
+
+        Written before the service is asked whether it came up, because the process exists from the
+        moment it is launched: a start that never answers still leaves a process behind, and the
+        record has to name it or nobody can ever end it (D11, D12).
+
+        This is the one write a finished job still accepts. A stop the owner asked for can land
+        between the launch and this line, and the process is running either way; refusing the
+        record would leave a runtime PPMA started with no way for anyone to name it again.
+        """
+        with self._lock:
+            job = self._require(job_id)
+            return self._store(job.model_copy(update={"managed": handle}))
+
+    def forget_managed(self, job_id: str) -> InstallJob:
+        """Drop the process record once that process is gone, so a reused pid is never stopped.
+
+        A pid outlives its process and the system hands it out again; keeping the handle after a
+        stop would leave a later ``ollama`` at that pid looking like the one PPMA launched (D11).
+        It is the second write a finished job accepts, for the same reason as ``record_managed``.
+        """
+        with self._lock:
+            job = self._require(job_id)
+            return self._store(job.model_copy(update={"managed": None}))
+
+    def managed_jobs(self) -> tuple[InstallJob, ...]:
+        """Jobs that started a runtime PPMA may stop, newest first, at most one per endpoint."""
+        with self._lock:
+            jobs = sorted(self._jobs.values(), key=lambda job: job.created_at, reverse=True)
+            seen: set[str] = set()
+            found: list[InstallJob] = []
+            for job in jobs:
+                handle = job.managed
+                if handle is None or handle.endpoint in seen:
+                    continue
+                seen.add(handle.endpoint)
+                found.append(job)
+            return tuple(found)
 
     def pause(self, job_id: str) -> InstallJob:
         """Stop reading without claiming anything was deleted: the phase is kept to resume to."""

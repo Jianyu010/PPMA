@@ -98,7 +98,7 @@ nothing, so it never marks an engine as failing.
 | PUT | `/_local/routing` | Save the dial, the interactive bound and the shadow switch (#773) |
 | GET | `/_local/routing/diagnostics` | How many asks switched, to what, and why; counts only (#773) |
 | PUT | `/_local/routing/local` | Connect a local service the owner already runs (#773) |
-| DELETE | `/_local/routing/local` | Forget the local engine and switch routing off (#773) |
+| DELETE | `/_local/routing/local` | Forget the local engine, switch routing off, and stop a runtime PPMA started (#773) |
 | POST | `/_local/routing/local/probe` | Non-generating check that the local engine lists its model |
 | GET | `/_local/routing/local/candidates` | What this machine could install; read-only (#773) |
 | PUT | `/_local/routing/local/selection` | Record the candidate the owner chose; installs nothing (#773) |
@@ -316,9 +316,33 @@ fewer bytes than were recorded, and an unknown total stays `None` so the GUI sho
 progress rather than 0%. The record's `install_volume` names the volume the hardware probe
 measured — the owner's home — because this build pulls into the runtime's own store, which PPMA
 neither chooses nor moves; naming the app's config directory would have pointed a later check at a
-volume no model lands on. **Nothing launches a process**: the launcher does not exist in this build,
-so `starting` is a health check on a service the owner already runs and no endpoint claims to have
-started a runtime it did not install.
+volume no model lands on.
+
+**A launch is PPMA's; a reuse is not.** `starting` asks the endpoint for its version first: a service
+that answers is reused and nothing is started (D11). Only when nothing answers — and only when the
+composition root supplied a launcher — does PPMA start `<runtime> serve` on the endpoint it is
+already configured for, so a port held by another service is never launched over: it is reused if it
+is a compatible runtime, and reported otherwise. The launch is an argv list handed to `exec`, never a
+string handed to a shell, in its own session with no inherited descriptor and its output appended to
+`local-runtime.log` beside the install records, so a started runtime outlives the request that asked
+for it and holds no terminal (§8.4, D16). `OLLAMA_HOST` names the loopback address and port; the model
+store is deliberately left to the daemon's own default, so the owner's existing downloads are shared
+rather than pulled a second time, and nothing is deleted (D12). The process is recorded on the job
+*before* the health wait, because it exists from the moment it is launched: a start that never answers
+still leaves a runtime running, and that record is the only thing that names it.
+
+**Ownership is a claim the host can check, not a flag PPMA keeps.** A pid is reused by the operating
+system, so the record also keeps the launch command's name and the host re-reads that process's own
+command line before touching it; when the command line cannot be read, the answer is "not mine"
+(D11). Stopping is therefore possible only for a process PPMA started *and* can still recognise: a
+`DELETE /_local/routing/local` forgets the binding first, under the same lock as every other routing
+change, so no send can reach the endpoint once it returns, and only then asks that one process to
+exit. It sends `SIGTERM` and waits a bounded five seconds; it never escalates to `SIGKILL`, so a
+runtime that ignores the ask is reported as still running rather than forced on the owner's machine.
+An instance the owner runs, and one attached from elsewhere, has no handle on the install record and
+is never stopped. Detaching stops a service; it deletes no model files. Starting is today a step of
+the install walk, so a detached runtime has no "start it again" control yet: the model stays on disk,
+and re-attaching expects a service the owner started.
 
 **The runtime is Ollama on loopback, reached without an opener.** `OllamaRuntime` speaks
 `http.client` to `127.0.0.1:11434` rather than an opener built from the environment, which is
@@ -395,9 +419,8 @@ the transfer through the progress callback instead of being reported as a failur
 already written stay on disk for the next attempt. A digest is compared on its hex bytes, so
 `sha256:abc` and `abc` are the same manifest, and a tag without an explicit `:latest` matches the
 spelling the runtime stores. Blocking calls run in a worker thread, so the loop that accepted the
-job is never held for the length of a download. Nothing here launches a process: this build attaches
-to a runtime the owner already runs, so `starting` is a health check and the runner claims to have
-started nothing it did not.
+job is never held for the length of a download. `starting` prefers what is already there: the runner
+launches nothing when the endpoint answers, and claims nothing about a process it did not start.
 
 **The settings page carries the dial.** *Configure your model* shows one «Model preference» card
 under the Main agent: a single thumb with «Local first» at 0 and «API first» at 100, the fixed

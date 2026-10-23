@@ -9,6 +9,7 @@ the seam, and a stand-in answers for it.
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -29,6 +30,7 @@ from ppma.hyper_agent.ports.local_install import (
     InstallPhase,
     InstallRequest,
 )
+from ppma.hyper_agent.ports.local_process import ProcessHandle
 from ppma.hyper_agent.ports.local_runtime import (
     PROBE_PROMPT,
     LocalRuntimeError,
@@ -570,3 +572,153 @@ async def test_a_cancel_between_two_checks_stops_the_run_and_claims_no_profile()
     assert done.phase is InstallPhase.CANCELLED
     assert done.profile is None
     assert done.probe_seconds is None
+
+
+# --------------------------------------------------------------- starting what nothing answers
+
+_WHEN = datetime(2026, 10, 24, 12, 0, tzinfo=UTC)
+
+
+class FakeLauncher:
+    """A ``LocalProcessHost`` a test scripts: it may come up, never come up, or refuse outright."""
+
+    def __init__(
+        self,
+        *,
+        comes_up: bool = True,
+        failure: BaseException | None = None,
+        on_start: Callable[[], None] | None = None,
+    ) -> None:
+        self.starts: list[str] = []
+        self.stops: list[ProcessHandle] = []
+        self.up = False
+        self._comes_up = comes_up
+        self._failure = failure
+        self._on_start = on_start
+
+    def available(self) -> str | None:
+        return "/opt/bin/ollama"
+
+    def start(self, endpoint: str) -> ProcessHandle:
+        self.starts.append(endpoint)
+        if self._on_start is not None:
+            self._on_start()
+        if self._failure is not None:
+            raise self._failure
+        self.up = self._comes_up
+        return ProcessHandle(pid=777, endpoint=endpoint, command="ollama", started_at=_WHEN)
+
+    def running(self, handle: ProcessHandle) -> bool:
+        return self.up
+
+    def stop(self, handle: ProcessHandle) -> bool:
+        self.stops.append(handle)
+        self.up = False
+        return True
+
+
+class BootableRuntime(FakeRuntime):
+    """A runtime the prepare step can ask, and which answers nothing until it is launched."""
+
+    def __init__(self, launcher: FakeLauncher) -> None:
+        super().__init__(pulled=_landed())
+        self._launcher = launcher
+        self._prepared = False
+
+    def version(self) -> str:
+        if not self._launcher.up:
+            if self._prepared:
+                raise LocalRuntimeError("nothing answers there", unreachable=True)
+            self._prepared = True
+        return super().version()
+
+
+@pytest.mark.anyio
+async def test_a_service_that_already_answers_is_reused_and_nothing_is_started() -> None:
+    jobs = _jobs()
+    job = jobs.start(_request())
+    launcher = FakeLauncher()
+    done = await InstallRunner(jobs, FakeRuntime(pulled=_landed()), launcher=launcher).run(
+        job.job_id
+    )
+    assert done.phase is InstallPhase.READY_UNPROFILED
+    assert launcher.starts == []
+    assert done.managed is None
+
+
+@pytest.mark.anyio
+async def test_nothing_answering_and_no_launcher_is_a_recorded_failure() -> None:
+    jobs = _jobs()
+    job = jobs.start(_request())
+    launcher = FakeLauncher()
+    done = await InstallRunner(jobs, BootableRuntime(launcher)).run(job.job_id)
+    assert done.phase is InstallPhase.FAILED
+    assert done.error is InstallError.START_FAILED
+    assert "cannot start a local runtime" in (done.error_detail or "")
+
+
+@pytest.mark.anyio
+async def test_a_launched_runtime_is_recorded_and_the_walk_goes_on() -> None:
+    jobs = _jobs()
+    job = jobs.start(_request())
+    launcher = FakeLauncher()
+    done = await InstallRunner(jobs, BootableRuntime(launcher), launcher=launcher).run(job.job_id)
+    assert launcher.starts == ["http://127.0.0.1:11434"]
+    assert done.phase is InstallPhase.READY_UNPROFILED
+    assert done.managed is not None
+    assert done.managed.pid == 777
+    assert done.managed.command == "ollama"
+
+
+@pytest.mark.anyio
+async def test_a_launch_that_never_answers_is_failed_and_the_process_is_still_named() -> None:
+    """The process exists from the moment it starts, so the record says so before the wait."""
+    jobs = _jobs()
+    job = jobs.start(_request())
+    launcher = FakeLauncher(comes_up=False)
+    runner = InstallRunner(jobs, BootableRuntime(launcher), launcher=launcher, ready_seconds=0.01)
+    done = await runner.run(job.job_id)
+    assert done.phase is InstallPhase.FAILED
+    assert done.error is InstallError.START_FAILED
+    assert "pid 777" in (done.error_detail or "")
+    assert done.managed is not None
+    assert done.managed.pid == 777
+
+
+@pytest.mark.anyio
+async def test_a_launch_that_cannot_start_is_one_sentence_not_a_trace() -> None:
+    jobs = _jobs()
+    job = jobs.start(_request())
+    launcher = FakeLauncher(failure=OSError("no ollama executable on this machine"))
+    done = await InstallRunner(jobs, BootableRuntime(launcher), launcher=launcher).run(job.job_id)
+    assert done.phase is InstallPhase.FAILED
+    assert done.error is InstallError.START_FAILED
+    assert "no ollama executable" in (done.error_detail or "")
+    assert done.managed is None
+
+
+@pytest.mark.anyio
+async def test_a_runtime_that_may_not_bind_that_endpoint_is_refused_not_launched() -> None:
+    jobs = _jobs()
+    job = jobs.start(_request())
+    launcher = FakeLauncher(failure=ValueError("a managed runtime serves loopback"))
+    done = await InstallRunner(jobs, BootableRuntime(launcher), launcher=launcher).run(job.job_id)
+    assert done.phase is InstallPhase.FAILED
+    assert done.error is InstallError.START_FAILED
+    assert "loopback" in (done.error_detail or "")
+
+
+@pytest.mark.anyio
+async def test_a_cancel_during_the_launch_keeps_the_process_on_the_record() -> None:
+    """A process already started outlives the decision to stop, so it must remain stoppable."""
+    jobs = _jobs()
+    job = jobs.start(_request())
+
+    def cancel() -> None:
+        jobs.cancel(job.job_id)
+
+    launcher = FakeLauncher(on_start=cancel)
+    done = await InstallRunner(jobs, BootableRuntime(launcher), launcher=launcher).run(job.job_id)
+    assert done.phase is InstallPhase.CANCELLED
+    assert done.managed is not None
+    assert done.managed.pid == 777

@@ -19,9 +19,11 @@ Three rules shape the walk:
   already on disk stay for the next attempt.
 
 Blocking calls run in a worker thread so the loop that accepted the job is not held for the length
-of a download. Nothing here launches a process: this build attaches to a runtime the owner already
-runs, so ``starting`` is a health check until a launcher exists, and this module never claims to
-have started something it did not (§8.5).
+of a download. ``starting`` prefers what is already there: a runtime answering on the configured
+endpoint is reused and nothing is launched. Only when nothing answers, and only when the composition
+root supplied a launcher, does PPMA start a runtime of its own — and it records the process it
+started, because that record is the whole difference between a process PPMA may stop and one that
+belongs to the owner (§8.4, D11, D12).
 """
 
 from __future__ import annotations
@@ -31,6 +33,7 @@ import re
 
 from ppma.hyper_agent.ports.local_benchmark import BenchmarkVerdict
 from ppma.hyper_agent.ports.local_install import InstallError, InstallJob, InstallPhase
+from ppma.hyper_agent.ports.local_process import LocalProcessHost
 from ppma.hyper_agent.ports.local_runtime import (
     LocalRuntime,
     LocalRuntimeError,
@@ -42,6 +45,17 @@ from ppma.runtime.local_install import FINISHED, InstallJobs
 
 FAILURE_SENTENCE_CHARS = 200
 """One line for the owner; a runtime's message is bounded rather than forwarded whole."""
+
+READY_SECONDS = 60.0
+"""How long a runtime PPMA just started is given to answer, in seconds.
+
+Loading a model's runtime is fast but not instant — a first launch unpacks nothing and binds a
+socket, yet a busy machine may take a while — so this is generous on purpose. It bounds a *start*,
+not a reply: the interactive 30-second budget belongs to answering the owner (§15).
+"""
+
+_POLL_SECONDS = 0.5
+"""How often the wait above asks again; a launched daemon binds its port in well under a second."""
 
 
 class _Stopped(Exception):
@@ -57,9 +71,15 @@ class InstallRunner:
         runtime: LocalRuntime,
         *,
         minimum_version: str = "",
+        launcher: LocalProcessHost | None = None,
+        ready_seconds: float = READY_SECONDS,
     ) -> None:
         self._jobs = jobs
         self._runtime = runtime
+        # Who can start a runtime on this machine, if anyone can; ``None`` keeps the flow to
+        # reusing a service that is already running, which is how it behaved before a launcher.
+        self._launcher = launcher
+        self._ready_seconds = ready_seconds
         # No catalog entry pins a minimum runtime version yet, so the default checks nothing. The
         # check exists because a pull against a daemon too old to resolve a digest would otherwise
         # fail later and less clearly (§8.3).
@@ -92,7 +112,7 @@ class InstallRunner:
             if job.phase is InstallPhase.VERIFYING:
                 return self._verify(job)
             if job.phase is InstallPhase.STARTING:
-                return self._start(job)
+                return await self._start(job)
             if job.phase is InstallPhase.BENCHMARKING:
                 return await self._benchmark(job)
         except LocalRuntimeError as exc:
@@ -145,13 +165,30 @@ class InstallRunner:
             )
         return self._advance(job)
 
-    def _start(self, job: InstallJob) -> InstallJob:
-        """Check the service answers and holds the model; a launcher is where a start would happen.
+    async def _start(self, job: InstallJob) -> InstallJob:
+        """Make sure a runtime answers, starting one only if nothing does and PPMA can own it.
 
-        This build attaches to a runtime the owner already runs, so there is no process to launch
-        and none is claimed: PPMA does not start what it did not install (§8.5).
+        Three outcomes, and the order matters: a service that already answers is reused (D11) and
+        no process is created; nothing answering plus no launcher is a recorded failure rather than
+        a silent wait; and a launch is recorded *before* the health wait, so a runtime that never
+        comes up is still named on the record and can be stopped (D12).
         """
-        self._runtime.version()
+        try:
+            await asyncio.to_thread(self._runtime.version)
+        except LocalRuntimeError as exc:
+            if not exc.unreachable:
+                raise
+            if self._launcher is None:
+                return self._fail(
+                    job,
+                    InstallError.START_FAILED,
+                    "Nothing is running there and this build cannot start a local runtime.",
+                )
+            return await self._launch(job)
+        return self._started(job)
+
+    def _started(self, job: InstallJob) -> InstallJob:
+        """The service answers: check it actually holds the model this job pinned."""
         if self._landed(job) is None:
             return self._fail(
                 job,
@@ -159,6 +196,42 @@ class InstallRunner:
                 "The runtime answers, but does not hold the model.",
             )
         return self._advance(job)
+
+    async def _launch(self, job: InstallJob) -> InstallJob:
+        """Start a runtime PPMA owns, wait for it to answer, and keep the process on the record."""
+        assert self._launcher is not None  # the caller checked
+        try:
+            handle = await asyncio.to_thread(self._launcher.start, self._runtime.base_url)
+        except (OSError, ValueError) as exc:
+            return self._fail(job, InstallError.START_FAILED, _sentence(exc))
+        recorded = self._jobs.record_managed(job.job_id, handle)
+        if recorded.phase is not job.phase:
+            # The owner cancelled while the process was starting; it exists, so it is recorded,
+            # and the stop path can find it even though the job no longer walks.
+            return recorded
+        ready = await self._wait_for_service()
+        if ready is None:
+            return self._fail(
+                job,
+                InstallError.START_FAILED,
+                f"The runtime PPMA started (pid {handle.pid}) did not answer within "
+                f"{self._ready_seconds:.0f} s.",
+            )
+        return self._started(job)
+
+    async def _wait_for_service(self) -> str | None:
+        """Poll the version endpoint until it answers, or the wait runs out; its answer or None."""
+        deadline = self._ready_seconds
+        waited = 0.0
+        while waited < deadline:
+            try:
+                return await asyncio.to_thread(self._runtime.version)
+            except LocalRuntimeError as exc:
+                if not exc.unreachable:
+                    raise
+            await asyncio.sleep(min(_POLL_SECONDS, deadline - waited))
+            waited += _POLL_SECONDS
+        return None
 
     async def _benchmark(self, job: InstallJob) -> InstallJob:
         """Run the install's synthetic checks and record what each one showed (§8.4, D13).
@@ -220,8 +293,8 @@ class InstallRunner:
         return self._jobs.fail(job.job_id, error, detail[:FAILURE_SENTENCE_CHARS])
 
 
-def _sentence(exc: LocalRuntimeError) -> str:
-    """The runtime's own words as one line, bounded, so the owner reads why rather than a trace."""
+def _sentence(exc: BaseException) -> str:
+    """A failure's own words as one line, bounded, so the owner reads why rather than a trace."""
     return " ".join(str(exc).split())[:FAILURE_SENTENCE_CHARS]
 
 

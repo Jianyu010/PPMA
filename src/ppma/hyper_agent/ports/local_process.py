@@ -1,0 +1,74 @@
+"""Starting a local runtime this PPMA owns, and proving it is still the one it started (#773 §8.4).
+
+The install flow has three ways to reach a service, and only one of them gives PPMA a process:
+
+* the owner already runs a compatible daemon — the flow reuses it and starts nothing (D11);
+* the owner attached a service they started — PPMA only ever reads from it (D12);
+* nothing answers on the endpoint PPMA is configured for — the flow may start a copy it manages,
+  and then, and only then, may it stop one.
+
+Ownership is not a flag this module keeps; it is a claim the host can check. A pid alone is not
+identity — the operating system reuses them — so a handle also carries the command PPMA launched,
+and :meth:`LocalProcessHost.running` answers "is the process with this pid still *that* command".
+A host that cannot confirm it must answer ``False``: refusing to stop is always safe, stopping the
+owner's own daemon is not (D11, D12).
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Protocol
+
+from pydantic import BaseModel, Field
+
+
+class ProcessHandle(BaseModel):
+    """One runtime process PPMA started, with what is needed to recognise it later.
+
+    ``command`` is the launch command's basename, kept so the ownership check compares a name
+    rather than trusting a pid: ``ollama`` at a pid PPMA remembers, or nothing.
+    """
+
+    pid: int = Field(gt=0)
+    endpoint: str = Field(min_length=1)
+    """The loopback address the process was told to serve, as the owner's PPMA will call it."""
+    command: str = Field(min_length=1)
+    started_at: datetime
+
+
+class LocalProcessHost(Protocol):
+    """The platform half of the launcher: find a runtime, start one, recognise it, stop it.
+
+    Implementations are injected by ``bootstrap`` (§8.5), so the install walk never learns which
+    operating system it is on. Every method may block; the caller runs it in a worker thread.
+    """
+
+    def available(self) -> str | None:
+        """The runtime executable this machine already has, or ``None`` when there is none.
+
+        "Available" is not "installed by PPMA": this build launches a runtime the machine has
+        rather than downloading and verifying a distribution of its own (§8.4 names the download
+        as work this build does not do yet).
+        """
+        ...
+
+    def start(self, endpoint: str) -> ProcessHandle:
+        """Launch a managed runtime serving ``endpoint``, and return how to recognise it.
+
+        The endpoint must be loopback: a local engine never binds a routable address (§8.4). An
+        implementation raises ``ValueError`` for anything else, and a launch failure raises
+        ``OSError`` rather than returning a handle nobody can use.
+        """
+        ...
+
+    def running(self, handle: ProcessHandle) -> bool:
+        """Whether that process is still alive *and* still the command PPMA launched."""
+        ...
+
+    def stop(self, handle: ProcessHandle) -> bool:
+        """Ask the process to exit; ``True`` when it did, ``False`` when it was not PPMA's to stop.
+
+        A ``False`` is not an error: it is the answer for a process that already exited, and for
+        one whose pid now belongs to something else. Implementations never force-kill (§8.4).
+        """
+        ...

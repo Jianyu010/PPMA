@@ -20,6 +20,7 @@ from ppma.hyper_agent.ports.local_install import (
     InstallPhase,
     InstallRequest,
 )
+from ppma.hyper_agent.ports.local_process import ProcessHandle
 from ppma.runtime.local_install import FINISHED, WALK, InstallJobs
 
 NOW = datetime(2026, 10, 23, 12, 0, tzinfo=UTC)
@@ -353,3 +354,46 @@ def test_a_stored_job_carries_everything_a_resume_needs() -> None:
     ):
         assert field in dumped, field
     assert InstallJob.model_validate(dumped) == job
+
+
+def _handle(endpoint: str = "http://127.0.0.1:11434", *, pid: int = 777) -> ProcessHandle:
+    return ProcessHandle(
+        pid=pid, endpoint=endpoint, command="ollama", started_at=datetime(2026, 10, 23, tzinfo=UTC)
+    )
+
+
+def test_a_started_runtime_is_recorded_on_its_job() -> None:
+    jobs = _jobs()
+    job = jobs.start(_request())
+    recorded = jobs.record_managed(job.job_id, _handle())
+    assert recorded.managed is not None
+    assert recorded.managed.pid == 777
+    assert [entry.job_id for entry in jobs.managed_jobs()] == [job.job_id]
+
+
+def test_a_stopped_runtime_is_forgotten_so_a_reused_pid_is_never_stopped() -> None:
+    jobs = _jobs()
+    job = jobs.start(_request())
+    jobs.record_managed(job.job_id, _handle())
+    assert jobs.forget_managed(job.job_id).managed is None
+    assert jobs.managed_jobs() == ()
+
+
+def test_one_endpoint_names_at_most_one_runtime() -> None:
+    """Two jobs that started runtimes on one port describe one process, and the newest wins."""
+    jobs = _jobs()
+    first = jobs.start(_request())
+    jobs.record_managed(first.job_id, _handle(pid=111))
+    jobs.cancel(first.job_id)
+    second = jobs.start(_request(idempotency_key="key-2"))
+    jobs.record_managed(second.job_id, _handle(pid=222))
+    assert [job.managed.pid for job in jobs.managed_jobs() if job.managed] == [222]
+
+
+def test_a_finished_job_still_accepts_the_process_it_started() -> None:
+    """A cancel can land between the launch and the record; the process runs either way."""
+    jobs = _jobs()
+    job = jobs.start(_request())
+    jobs.cancel(job.job_id)
+    assert jobs.record_managed(job.job_id, _handle()).managed is not None
+    assert jobs.forget_managed(job.job_id).managed is None

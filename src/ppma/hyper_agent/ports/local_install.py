@@ -26,6 +26,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from ppma.hyper_agent.ports.local_benchmark import BenchmarkProfile
+from ppma.hyper_agent.ports.local_process import ProcessHandle
 
 Tier = Literal["lightweight", "balanced", "stronger"]
 """The three sizes a chooser may offer; more than three options is not a choice (§8.2)."""
@@ -218,6 +219,14 @@ class InstallJob(BaseModel):
 
     ``None`` until ``benchmarking`` has asked anything, which is also what a job cancelled earlier
     reports: no profile is better than a profile that describes checks nobody ran (§8.4, D13).
+    """
+    managed: ProcessHandle | None = None
+    """The runtime process this install started, when it had to start one.
+
+    ``None`` is the common case and says PPMA started nothing: a runtime the owner already runs is
+    reused and an attached service is only ever read. When it is set, this is the only process PPMA
+    may stop, and the record carries what is needed to recognise it later rather than trusting a
+    pid the operating system may have reused (§8.4, D11, D12).
     """
     error: InstallError | None = None
     error_detail: str | None = None

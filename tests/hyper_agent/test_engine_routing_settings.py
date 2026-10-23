@@ -13,6 +13,7 @@ import threading
 import time
 import urllib.request
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -29,7 +30,12 @@ from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.local.catalog import CATALOG
 from ppma.hyper_agent.ports.local_benchmark import Measurement, SyntheticAsk, SyntheticCheck
-from ppma.hyper_agent.ports.local_install import CandidateList, HardwareSnapshot
+from ppma.hyper_agent.ports.local_install import (
+    CandidateList,
+    HardwareSnapshot,
+    InstallRequest,
+)
+from ppma.hyper_agent.ports.local_process import ProcessHandle
 from ppma.hyper_agent.ports.local_runtime import PulledModel, PullProgress
 from ppma.hyper_agent.ports.settings import (
     POLICY_VERSION,
@@ -41,6 +47,7 @@ from ppma.hyper_agent.ports.settings import (
     ShadowUpdate,
 )
 from ppma.runtime.local_benchmark import plan
+from ppma.runtime.local_install import InstallJobs
 from tests.hyper_agent.test_engine_runtime import MemorySecrets, ReplyAgent
 
 API_URL = EngineUpdate(kind="openai", base_url="https://api.example.test/v1", model="api-model")
@@ -445,13 +452,14 @@ def test_a_loopback_tls_endpoint_is_accepted(
     assert view.local.base_url == "https://[::1]:8443/v1"
 
 
-def test_detaching_forgets_the_binding_and_switches_off(
+@pytest.mark.anyio
+async def test_detaching_forgets_the_binding_and_switches_off(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path = tmp_path / "engines.json"
     manager = _manager(path, monkeypatch)
     manager.attach_local(_attach())
-    view = manager.detach_local()
+    view = await manager.detach_local()
     assert view.settings.enabled is False
     assert view.local.deployment_mode == "none"
     assert view.local.base_url is None
@@ -1505,3 +1513,105 @@ def test_the_attach_route_needs_the_setup_token(
     job = _ready(client)
     del client.headers["X-PPMA-Setup-Token"]
     assert client.post(f"/_local/routing/local/install/{job['job_id']}/attach").status_code == 401
+
+
+# --- detaching stops the runtime PPMA started, and nothing else ---------------------------
+
+
+class _Launcher:
+    """A ``LocalProcessHost`` that answers for the ownership question and records a stop."""
+
+    def __init__(self, *, mine: bool = True) -> None:
+        self.stops: list[ProcessHandle] = []
+        self._mine = mine
+
+    def available(self) -> str | None:
+        return "/opt/bin/ollama"
+
+    def start(self, endpoint: str) -> ProcessHandle:
+        raise AssertionError("detaching never starts a runtime")
+
+    def running(self, handle: ProcessHandle) -> bool:
+        return self._mine
+
+    def stop(self, handle: ProcessHandle) -> bool:
+        if not self._mine:
+            return False
+        self.stops.append(handle)
+        return True
+
+
+def _started(jobs: InstallJobs, endpoint: str, *, pid: int = 777) -> ProcessHandle:
+    """A walking install record that names a runtime PPMA launched on ``endpoint``."""
+    job = jobs.start(
+        InstallRequest(
+            catalog_id="qwen3-4b-q4",
+            model="qwen3:4b",
+            digest="sha256:" + "a" * 64,
+            snapshot_id="snap-1",
+            catalog_revision="rev-1",
+            install_volume="/Users/owner",
+            idempotency_key="click-1",
+        )
+    )
+    handle = ProcessHandle(
+        pid=pid,
+        endpoint=endpoint,
+        command="ollama",
+        started_at=datetime(2026, 10, 24, tzinfo=UTC),
+    )
+    jobs.record_managed(job.job_id, handle)
+    return handle
+
+
+@pytest.mark.anyio
+async def test_detaching_stops_the_runtime_it_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "engines.json"
+    launcher = _Launcher()
+    manager = _manager(path, monkeypatch, install_process=launcher)
+    manager.attach_local(_attach())
+    handle = _started(manager.install_jobs, "http://127.0.0.1:11434")
+    await manager.detach_local()
+    assert launcher.stops == [handle]
+    # Forgotten once it is gone: a pid outlives its process and could be reused (D11).
+    assert manager.install_jobs.managed_jobs() == ()
+
+
+@pytest.mark.anyio
+async def test_a_runtime_on_another_port_is_someone_elses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "engines.json"
+    launcher = _Launcher()
+    manager = _manager(path, monkeypatch, install_process=launcher)
+    manager.attach_local(_attach())
+    _started(manager.install_jobs, "http://127.0.0.1:11500")
+    await manager.detach_local()
+    assert launcher.stops == []
+
+
+@pytest.mark.anyio
+async def test_a_process_that_is_no_longer_ppmas_is_left_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "engines.json"
+    launcher = _Launcher(mine=False)
+    manager = _manager(path, monkeypatch, install_process=launcher)
+    manager.attach_local(_attach())
+    _started(manager.install_jobs, "http://127.0.0.1:11434")
+    await manager.detach_local()
+    assert launcher.stops == []
+
+
+@pytest.mark.anyio
+async def test_detaching_without_a_launcher_still_forgets_the_binding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "engines.json"
+    manager = _manager(path, monkeypatch, install_process=None)
+    manager.attach_local(_attach())
+    _started(manager.install_jobs, "http://127.0.0.1:11434")
+    view = await manager.detach_local()
+    assert view.local.deployment_mode == "none"

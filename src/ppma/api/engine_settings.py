@@ -141,11 +141,11 @@ def router_for(manager: EngineSettings, *, setup_token: str) -> APIRouter:
             raise HTTPException(status_code=503, detail="Unable to save engine settings") from None
 
     @router.delete("/_local/routing/local", response_model=RoutingView)
-    def detach_local(response: Response) -> RoutingView:
+    async def detach_local(response: Response) -> RoutingView:
         """Forget the local engine and switch routing off; a managed model's files stay."""
         response.headers["Cache-Control"] = "no-store"
         try:
-            return manager.detach_local()
+            return await manager.detach_local()
         except OSError:
             raise HTTPException(status_code=503, detail="Unable to save engine settings") from None
 

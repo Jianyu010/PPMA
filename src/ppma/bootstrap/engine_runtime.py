@@ -84,6 +84,7 @@ from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_http import (
 from ppma.hyper_agent.adapters.harnesses.roster import Candidate
 from ppma.hyper_agent.adapters.local.catalog import disk_shortfall, entry, recommend
 from ppma.hyper_agent.adapters.local.hardware import probe as probe_hardware
+from ppma.hyper_agent.adapters.local.process_host import PosixProcessHost
 from ppma.hyper_agent.ports.ask import Agent, AskBudget, AskRequest, TextShape
 from ppma.hyper_agent.ports.local_install import (
     Candidate as InstallCandidate,
@@ -96,6 +97,7 @@ from ppma.hyper_agent.ports.local_install import (
     InstallRequest,
     InstallStart,
 )
+from ppma.hyper_agent.ports.local_process import LocalProcessHost, ProcessHandle
 from ppma.hyper_agent.ports.local_runtime import LocalRuntime
 from ppma.hyper_agent.ports.settings import (
     POLICY_VERSION,
@@ -854,6 +856,14 @@ def _normalize(slot: Slot, value: EngineUpdate) -> dict[str, Any]:
     }
 
 
+class _PlatformLauncher:
+    """Marker type for "build this platform's launcher", distinct from ``None`` = cannot launch."""
+
+
+PLATFORM_LAUNCHER: _PlatformLauncher = _PlatformLauncher()
+"""The default ``install_process``: launch what this machine has, logging beside its records."""
+
+
 class EngineManager:
     """Mutable local engine registry behind a fixed Agent port."""
 
@@ -866,6 +876,7 @@ class EngineManager:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         default_trust: EngineTrust | None = None,
         install_runtime: LocalRuntime | None = None,
+        install_process: LocalProcessHost | _PlatformLauncher | None = PLATFORM_LAUNCHER,
     ) -> None:
         self.path = path or DEFAULT_PATH
         self._default_trust = default_trust or EngineTrust.of(TrustLevel.CLOUD)
@@ -904,7 +915,20 @@ class EngineManager:
         self._install_runtime: LocalRuntime = (
             install_runtime if install_runtime is not None else OllamaRuntime()
         )
-        self._install_runner = InstallRunner(self.install_jobs, self._install_runtime)
+        # Who can start a runtime on this machine (#773 §8.4). The default launches a runtime the
+        # machine already has, logging beside the install records; a test passes a fake, and
+        # ``None`` says this host cannot launch at all, leaving ``starting`` to ask a service the
+        # owner already runs and to record the absence rather than wait for one that never comes.
+        self._install_process: LocalProcessHost | None
+        if isinstance(install_process, _PlatformLauncher):
+            self._install_process = PosixProcessHost(
+                log_path=self.path.with_name("local-runtime.log")
+            )
+        else:
+            self._install_process = install_process
+        self._install_runner = InstallRunner(
+            self.install_jobs, self._install_runtime, launcher=self._install_process
+        )
         # One walk per job: a second click on resume cannot double-step a running record.
         self._install_tasks: dict[str, asyncio.Task[InstallJob]] = {}
         self._config: dict[str, dict[str, Any]] = {slot: {"kind": None} for slot in SLOTS}
@@ -1410,9 +1434,17 @@ class EngineManager:
                 api_ready=self.agent.selected("main") is not None,
             )
 
-    def detach_local(self) -> RoutingView:
-        """Forget the local engine and switch routing off; a managed model's files stay (§8.1)."""
+    async def detach_local(self) -> RoutingView:
+        """Forget the local engine, switch routing off and stop a runtime PPMA started (§8.1).
+
+        The binding is forgotten first, under the same lock as every other routing change, so no
+        send can reach the endpoint once this returns. Only then is a process asked to exit, and
+        only the one PPMA launched: an instance the owner runs, and one attached from elsewhere,
+        has no handle on the install record and is left alone. A model's files stay either way —
+        detaching a service is not deleting a download.
+        """
         with self._guard, self._update_lock:
+            binding = self._local_binding
             settings = RoutingSettings.model_validate(
                 {
                     **self._routing.model_dump(mode="json"),
@@ -1431,11 +1463,42 @@ class EngineManager:
             self._migration_required = False
             self._legacy_policy_version = None
             self._bind_local()
-            return RoutingView(
+            view = RoutingView(
                 settings=self._routing.model_copy(),
                 local=self._local_view(),
                 api_ready=self.agent.selected("main") is not None,
             )
+        stopped = await asyncio.to_thread(self._stop_managed, (binding or {}).get("base_url"))
+        if stopped is not None:
+            logger.info("local: stopped the runtime PPMA started on %s", stopped.endpoint)
+        return view
+
+    def _stop_managed(self, endpoint: str | None) -> ProcessHandle | None:
+        """Stop the runtime PPMA started for ``endpoint``, if any, and only if it is still ours.
+
+        Ownership is answered by the record and re-proved by the process's own command line: a
+        pid alone proves nothing, because the system reuses it. ``stop`` refuses when the command
+        line is not the one PPMA launched, so a runtime the owner restarted by hand survives.
+        Nothing here escalates past a polite termination, and nothing is deleted.
+        """
+        host = self._install_process
+        if host is None or not endpoint:
+            return None
+        key = _local_client_url(endpoint)
+        for job in self.install_jobs.managed_jobs():
+            handle = job.managed
+            if handle is None or _local_client_url(handle.endpoint) != key:
+                continue
+            try:
+                if host.stop(handle):
+                    # The handle is dropped once the process is gone: a pid outlives its process,
+                    # and a later one could carry the same command name (D11).
+                    self.install_jobs.forget_managed(job.job_id)
+                    return handle
+                logger.info("local: pid %s is no longer the runtime PPMA started", handle.pid)
+            except OSError:
+                logger.warning("local: could not stop pid %s", handle.pid, exc_info=True)
+        return None
 
     async def probe_local(self) -> LocalEngineView:
         """A non-generating health check of the bound local engine (§8.4).
