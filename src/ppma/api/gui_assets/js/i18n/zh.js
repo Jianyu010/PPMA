@@ -4,6 +4,26 @@
 // The body between the braces is strict JSON (double quotes, no trailing comma):
 // scripts/i18n_report.py and tests/api/test_i18n.py read it as JSON.
 export default {
+  "General": "通用",
+  "About PPMA": "关于 PPMA",
+  "Version, for bug reports": "版本信息，用于反馈问题",
+  "Timezone, language, privacy": "时区、语言、隐私",
+  "Back to {page}": "返回{page}",
+  "Not installed (runs from a checkout)": "未经安装程序安装（从源码目录运行）",
+  "PPMA version": "PPMA 版本",
+  "Install": "安装方式",
+  "North contract": "北向契约",
+  "Operating system": "操作系统",
+  "CPU": "CPU",
+  "Python": "Python",
+  "System-1": "System-1",
+  "Copy for a bug report": "复制，用于反馈问题",
+  "Copied. Paste it into your bug report.": "已复制，粘贴到你的问题反馈里即可。",
+  "This window can't reach the clipboard. Select the lines and copy them.": "此窗口无法访问剪贴板，请选中这些内容后手动复制。",
+  "Reading PPMA's version…": "正在读取 PPMA 的版本…",
+  "What to include when you report a problem. It names versions only: no keys, tokens or personal data.": "反馈问题时请附上这些信息。这里只有版本信息，不含密钥、令牌或个人数据。",
+  "PPMA is not connected, so its version is unknown. Open PPMA from its desktop app and retry.": "PPMA 未连接，因此无法得知其版本。请从桌面应用打开 PPMA 后重试。",
+
   "Interruptions": "打扰设置",
   "The feed always updates. Banners and question windows wait during quiet hours or after your daily limit.": "动态会照常更新。安静时段或达到每日上限后，通知横幅和提问窗口将推迟显示。",
   "Timezone: {zone}. Reserved today: {used}. Quiet hours: {source}.": "时区：{zone}。今日已占用：{used} 次。安静时段来源：{source}。",
