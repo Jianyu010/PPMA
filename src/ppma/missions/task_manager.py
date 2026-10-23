@@ -327,7 +327,10 @@ class TaskManager:
         ):
             if _snapshot_metadata(snapshot) != _snapshot_metadata(current):
                 return False
-            snapshot = _with_merged_attempts(current, snapshot)
+            try:
+                snapshot = _with_merged_attempts(current, snapshot)
+            except ValueError:
+                return False
         if key in self._reconciling:
             previous = self._deferred_snapshots.get(key, self._snapshots.get(key))
             self._observe_snapshot_attempt(snapshot, previous)
@@ -353,18 +356,19 @@ class TaskManager:
     ) -> None:
         """Retain attempt evidence even when the full snapshot is queued during revocation."""
         key = (snapshot.space, snapshot.task_id)
-        attempts = {
-            (reference.owner_epoch, reference.dispatch_id, reference.attempt_id)
-            for reference in snapshot.attempt_references
-        }
         if snapshot.lifecycle in (
             TaskLifecycle.PAUSED,
             TaskLifecycle.COMPLETED,
             TaskLifecycle.FAILED,
         ):
-            ended = set(self._active_attempts.get(key, {}))
-            ended.update(attempts)
-            for ended_attempt in ended:
+            # A terminal task lifecycle only accounts for its explicit current attempt.
+            # Retained references can belong to older owners and still need stop reconciliation.
+            ended_attempt = (
+                (snapshot.execution_epoch, snapshot.dispatch_id, snapshot.attempt_id)
+                if snapshot.dispatch_id is not None and snapshot.attempt_id is not None
+                else None
+            )
+            if ended_attempt is not None:
                 identity = (snapshot.space, snapshot.task_id, *ended_attempt)
                 self._active_attempts.get(key, {}).pop(ended_attempt, None)
                 self._stopping_attempts.discard(identity)

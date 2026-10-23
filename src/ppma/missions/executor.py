@@ -103,6 +103,23 @@ class MissionExecutor:
             return self._ack(request, disposition)
 
         execution_already_ended = self._states.get(key) is ExecutionState.STOPPED
+        if execution_already_ended:
+            # _run has reached its terminal proposal and may be awaiting the durable result sink.
+            # Cancelling it here would drop that proposal without retaining a retry record.
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout=self._stop_timeout)
+            except asyncio.CancelledError:
+                if not task.cancelled():
+                    # Cancellation belongs to the caller; it is not proof the child attempt stopped.
+                    raise
+                return self._ack(request, StopDisposition.UNKNOWN)
+            except TimeoutError:
+                return self._ack(request, StopDisposition.UNKNOWN)
+            except Exception:
+                # The execution itself ended; a failed proposal sink is tracked by _run.
+                logger.exception("mission result task failed while stop awaited terminal proposal")
+            return self._ack(request, StopDisposition.CONFIRMED_STOPPED)
+
         task.cancel()
         try:
             await asyncio.wait_for(asyncio.shield(task), timeout=self._stop_timeout)
@@ -111,8 +128,7 @@ class MissionExecutor:
                 # Cancellation belongs to the caller; it is not proof the child attempt stopped.
                 raise
             self._states[key] = ExecutionState.STOPPED
-            if not execution_already_ended:
-                await self._report_stopped(key, binding)
+            await self._report_stopped(key, binding)
             return self._ack(request, StopDisposition.CONFIRMED_STOPPED)
         except TimeoutError:
             return self._ack(request, StopDisposition.UNKNOWN)

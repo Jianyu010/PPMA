@@ -184,7 +184,7 @@ def test_completed_snapshot_releases_attempt_for_the_next_bounded_dispatch(
     asyncio.run(run())
 
 
-def test_paused_or_terminal_snapshot_without_binding_releases_prior_attempts(
+def test_paused_or_terminal_snapshot_without_binding_does_not_confirm_prior_attempts(
     tmp_path: Path,
 ) -> None:
     async def run() -> None:
@@ -207,8 +207,9 @@ def test_paused_or_terminal_snapshot_without_binding_releases_prior_attempts(
             result = await manager.handle(
                 _control(ControlOperation.START, revision=3, binding=_binding(tmp_path))
             )
-            assert result.kind is ControlResultKind.APPLIED
-            assert len(execution.starts) == 1
+            assert result.kind is ControlResultKind.UNKNOWN
+            assert result.reason == "prior execution attempt is not reconciled"
+            assert not execution.starts
 
     asyncio.run(run())
 
@@ -682,6 +683,30 @@ def test_snapshot_restores_all_retained_attempts_for_epoch_revoke() -> None:
     asyncio.run(run())
 
 
+def test_terminal_snapshot_does_not_confirm_retained_old_epoch_attempts() -> None:
+    async def run() -> None:
+        execution = FakeExecution((ExecutionState.STOPPED,))
+        manager = TaskManager(execution, report=_record, sleep=_no_wait)
+        assert manager.apply_snapshot(
+            _snapshot(
+                TaskLifecycle.COMPLETED,
+                revision=4,
+                epoch=6,
+                dispatch_id="dispatch-6",
+                attempt_id="attempt-6",
+                retained_attempts=(AttemptReference(5, "dispatch-5", "attempt-5"),),
+            )
+        )
+
+        result = await manager.handle(_control(ControlOperation.REVOKE, revision=4, epoch=5))
+
+        assert result.kind is ControlResultKind.STOPPED
+        assert [request.dispatch_id for request in execution.stops] == ["dispatch-5"]
+        assert result.attempt_dispositions[0].confirmation.confirmed
+
+    asyncio.run(run())
+
+
 def test_same_revision_snapshot_merges_only_additional_attempt_evidence() -> None:
     manager = TaskManager(FakeExecution(), report=_record)
     first_attempt = AttemptReference(5, "dispatch-5a", "attempt-5a")
@@ -710,6 +735,32 @@ def test_same_revision_snapshot_merges_only_additional_attempt_evidence() -> Non
     assert applied is not None
     assert applied.retained_attempts == (first_attempt, second_attempt)
     assert not manager.apply_snapshot(conflicting)
+
+
+def test_same_revision_snapshot_rejects_oversized_attempt_union_without_raising() -> None:
+    manager = TaskManager(FakeExecution(), report=_record)
+    first = _snapshot(
+        TaskLifecycle.REVOKED,
+        revision=4,
+        epoch=1,
+        retained_attempts=tuple(
+            AttemptReference(0, f"dispatch-a-{index}", f"attempt-a-{index}") for index in range(80)
+        ),
+    )
+    second = _snapshot(
+        TaskLifecycle.REVOKED,
+        revision=4,
+        epoch=1,
+        retained_attempts=tuple(
+            AttemptReference(0, f"dispatch-b-{index}", f"attempt-b-{index}") for index in range(80)
+        ),
+    )
+
+    assert manager.apply_snapshot(first)
+    assert not manager.apply_snapshot(second)
+    applied = manager.snapshot("space-1", "task-1")
+    assert applied is not None
+    assert applied.retained_attempts == first.retained_attempts
 
 
 def test_snapshot_rejects_more_than_the_bounded_retained_attempts() -> None:

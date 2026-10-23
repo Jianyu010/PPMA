@@ -15,7 +15,7 @@ from ppma.hyper_agent.ports.harness import (
     DispatchResult,
 )
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
-from ppma.missions.execution import ExecutionState, StopRequest, confirm_stop
+from ppma.missions.execution import ExecutionState, StopDisposition, StopRequest, confirm_stop
 from ppma.missions.executor import (
     MAX_PENDING_RESULTS,
     MAX_RETAINED_STATES,
@@ -166,6 +166,38 @@ def test_result_sink_failure_keeps_proposal_for_host_retry(tmp_path: Path) -> No
         assert accepted[0].outcome is DispatchOutcome.COMPLETED
         assert not executor._runs
         assert not executor._bindings
+
+    asyncio.run(run())
+
+
+def test_stop_during_terminal_result_submission_waits_without_cancelling_proposal(
+    tmp_path: Path,
+) -> None:
+    async def run() -> None:
+        submission_started = asyncio.Event()
+        allow_submission = asyncio.Event()
+        accepted: list[DispatchResult] = []
+
+        async def report(_: ExecutionBinding, result: DispatchResult) -> None:
+            submission_started.set()
+            await allow_submission.wait()
+            accepted.append(result)
+
+        executor = MissionExecutor(ImmediateHarness(), report, stop_timeout=1)
+        await executor.start(_binding(tmp_path))
+        await asyncio.wait_for(submission_started.wait(), timeout=1)
+        request = StopRequest("control-1", "dispatch-1", "attempt-1")
+        stopping = asyncio.create_task(executor.stop(request))
+        await asyncio.sleep(0)
+        assert not stopping.done()
+
+        allow_submission.set()
+        acknowledgement = await asyncio.wait_for(stopping, timeout=1)
+
+        assert acknowledgement.disposition is StopDisposition.CONFIRMED_STOPPED
+        assert len(accepted) == 1
+        assert accepted[0].outcome is DispatchOutcome.COMPLETED
+        assert not executor._pending_results
 
     asyncio.run(run())
 
