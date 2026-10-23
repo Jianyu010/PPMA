@@ -236,7 +236,9 @@ the event with each read resource re-pointed to its stored file, and deletes the
   commit wakes the Commander (wake kind `unplaced`). The mark is
   committed state, rendered on the entry; it is never cleared in place: an entry that supersedes
   it (the user or a record accounted for it) starts placed. Batch intake does not ask it.
-  An `unplaced` item that is blank or says "nothing"/"none" names nothing and is dropped, and an
+  An `unplaced` item that is blank, a placeholder, only a "no" ("none", "There is nothing
+  unplaced") or a "no" followed by its reason ("nothing — the user did it") names nothing and is
+  dropped (#1282; "no invitation was sent" still names a finding), and an
   event whose type its app declares `responds_to_ppma: false` is never marked (ADR-0032
   Amendment 3, #1278).
 

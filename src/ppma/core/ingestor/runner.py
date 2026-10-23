@@ -110,11 +110,11 @@ class Runner:
         PPMA did. Only its app's manifest declaring the type ``responds_to_ppma: false`` says
         no; an unregistered app, an undeclared type or a manifest that does not parse may."""
         record = await self.state.get(SYSTEM_SPACE, manifest_key(message.source.app))
-        if record is None:
-            return True
+        if record is None or not isinstance(record.value, Mapping):
+            return True  # a record that is not an object never aborts the replay (#1282 F3)
         try:
             manifest = AppManifest.model_validate(dict(record.value))
-        except ValidationError:
+        except (ValidationError, ValueError, TypeError):
             return True
         declared = next((decl for decl in manifest.emits if decl.type == message.type), None)
         return declared is None or declared.responds_to_ppma

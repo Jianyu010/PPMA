@@ -13,16 +13,30 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ppma.core.surface.verb_types import ExtractRecord, VerbApplication
 
-_NAMES_NOTHING = re.compile(
-    r"\s*(nothing|none|n/?a|null|nil|not applicable|no)(\W.*)?", re.IGNORECASE | re.DOTALL
+_NOTHING = r"(nothing|none|no|n a|na|null|nil|not applicable)"
+_FILLER = re.compile(
+    rf"(there (is|are|was|were) |i found |found )?{_NOTHING}"
+    r"( (unplaced|found|here|to report|items?|presuppositions?|applies|apply))*"
 )
-"""A model's "no" written into ``unplaced`` ("nothing — the user opened the PR himself",
-"none"): it names no presupposition (#1278)."""
+"""An item that is only a "no", read on its words alone: "none", "N.A.", "There is nothing
+unplaced", "I found nothing" (#1278, #1282 F1)."""
+_REASONED = re.compile(
+    r"\s*((nothing|none|no|n/a|n\.a\.?|not applicable)\s*([\u2014\u2013:;,(]|\s-\s)|nothing\s)",
+    re.IGNORECASE,
+)
+"""A "no" with its reason after it: "nothing — the user opened the PR himself", "none: the user's
+own push", "nothing beyond the recorded status". A "no" or "none" that goes straight on in words
+names what PPMA did not do ("no invitation from PPMA was sent", "none of the messages PPMA sent
+reached Alex"): a finding, kept (#1282 F2)."""
 
 
 def presupposes(text: str) -> bool:
-    """Whether an ``unplaced`` item names something: neither blank nor a "nothing" (#1278)."""
-    return bool(text.strip()) and _NAMES_NOTHING.fullmatch(text) is None
+    """Whether an ``unplaced`` item names something: it has a word, it is not only a "no", and it
+    is not a "no" followed by its reason (#1278, #1282)."""
+    words = " ".join(re.sub(r"[^\w']+", " ", text.lower()).split())
+    if not words:
+        return False
+    return _FILLER.fullmatch(words) is None and _REASONED.match(text) is None
 
 
 class _Answer(BaseModel):
