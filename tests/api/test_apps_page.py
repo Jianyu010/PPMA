@@ -35,8 +35,8 @@ def test_windows_app_picker_explains_missing_github_connector() -> None:
     source = (ASSETS / "js" / "apps.js").read_text(encoding="utf-8")
     assert 'data-apps": "github-setup-help"' in source
     assert "scripts/setup-github.ps1" in source
-    assert "found.candidate_id.split(\":\").pop() === \"code\"" in source
-    assert "linked.app_id === \"code\"" in source
+    assert 'found.candidate_id.split(":").pop() === "code"' in source
+    assert 'linked.app_id === "code"' in source
 
 
 SCRIPT = """
