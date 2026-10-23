@@ -19,13 +19,13 @@ The collector is Python 3.10+ with no third-party dependencies. The site is stat
   loopback/local export;
 - `publish.py` is never called with `--publish-repo`; the upstream publisher refuses a private
   publishing target, and this integration does not bypass that check;
-- `.github/workflows/dashboard.yml` runs the collector with read-only permissions and uploads
-  `dashboard/dist` as a run artifact. It does not commit, push, deploy Pages or call the multi-repo
-  public dashboard.
+- `.github/workflows/dashboard.yml` runs the collector with read-only permissions (`contents`,
+  `actions`, `issues`, `pull-requests`, `checks` and `statuses`, all `read`) and uploads
+  `dashboard/dist` as a run artifact. It does not commit, push, deploy Pages or call the
+  multi-repo public dashboard.
 
 The generated snapshot contains issue and PR titles, bodies, authors and links, plus run metadata.
-Keep `dashboard/dist`, `dashboard/.sync` and `dashboard/.cache` out of commits; they are ignored
-here.
+Keep `dashboard/dist` and `dashboard/.cache` out of commits; they are ignored here.
 
 ## Local use
 
@@ -41,13 +41,15 @@ make dashboard                            # collect into dashboard/dist and serv
 ```bash
 GSB_ALLOW_PRIVATE=1 python3 dashboard/publish.py \
   --repo Jianyu010/PPMA --output dashboard/dist \
-  --settings dashboard/board-config.ppma.json --incremental
+  --settings dashboard/board-config.ppma.json
 python3 dashboard/server.py
 ```
 
-The first run uses the compatibility mode (one page of runs); later runs with
-`dashboard/.sync/state.json` present resume incrementally and build history. The server binds
-loopback only.
+Every run uses the template's compatibility mode: one page of Actions runs, plus the current
+issues, PRs and releases. Upstream's incremental mode (`--incremental`) keeps `.sync/` and
+`site/data/history/` between runs through its publisher, which commits them to a target
+repository; this copy never publishes, so that path is off and there is no checkpoint to resume
+from. The server binds loopback only.
 
 Separate commands, if you prefer:
 
@@ -106,6 +108,13 @@ make dashboard-test
 This runs the vendored unit tests (`dashboard/tests`, stdlib `unittest`). The tree keeps its own
 style — it is out of ruff, mypy and the repository's pytest paths — and `make check` runs these
 tests through this target, in the same way it runs `tools/opencode-review`'s suite.
+
+## License
+
+The vendored `single-repo/` template carries **Apache-2.0** ([`LICENSE`](LICENSE)); the upstream
+repository's root `LICENSE` (MIT) is a different file and does not cover this subtree. The files
+PPMA changed carry a notice naming the change, and [`NOTICE`](NOTICE) records the source and the
+modifications. [`UPSTREAM.md`](UPSTREAM.md) pins the commit.
 
 ## Updating from upstream
 

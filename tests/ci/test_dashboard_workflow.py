@@ -35,20 +35,26 @@ def test_the_board_watches_this_repository_only() -> None:
         assert any(re.search(pattern, name) for name in names), f"{pattern} matches no workflow"
 
 
-def test_the_workflow_collects_incrementally_with_read_only_permissions() -> None:
+def test_the_workflow_collects_with_read_only_permissions() -> None:
     source = WORKFLOW.read_text(encoding="utf-8")
     block = re.search(r"(?ms)^permissions:\n(.*?)^\S", source)
     assert block is not None
     granted = dict(re.findall(r"(?m)^\s+([a-z-]+):\s*([a-z]+)", block.group(1)))
     # Nothing may write: the board is private and has no publication target.
     assert set(granted.values()) == {"read"}
-    assert set(granted) == {"contents", "actions", "issues", "pull-requests"}
+    # checks/statuses are read so PR cards can show CI state and merge-gate contexts.
+    assert set(granted) == {
+        "contents",
+        "actions",
+        "issues",
+        "pull-requests",
+        "checks",
+        "statuses",
+    }
 
     assert "workflow_dispatch:" in source
     assert "persist-credentials: false" in source
     assert 'GSB_ALLOW_PRIVATE: "1"' in source
-    assert "--incremental" in source
-    assert "dashboard/.sync/state.json" in source
     assert "upload-artifact@v4" in source
     assert "github.ref == 'refs/heads/main'" in source
     # No publish path: the upstream publisher would refuse a private target anyway.
@@ -56,6 +62,11 @@ def test_the_workflow_collects_incrementally_with_read_only_permissions() -> Non
     assert "deploy-pages" not in source
     assert "pages: write" not in source
     assert "contents: write" not in source
+    # Incremental history needs that publisher to keep .sync/ between runs, so the
+    # workflow neither asks for it nor caches a checkpoint it would never write.
+    assert "--incremental" not in source
+    assert "actions/cache" not in source
+    assert "dashboard/.sync" not in source
 
 
 def test_the_vendored_tree_is_kept_out_of_the_gate_linters() -> None:

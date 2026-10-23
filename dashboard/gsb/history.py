@@ -1,4 +1,5 @@
 """Stable public shards and reversible counters; no credentials or report bodies."""
+# Modified by PPMA (#1299): see dashboard/NOTICE and UPSTREAM.md for the change.
 from __future__ import annotations
 
 from collections import Counter

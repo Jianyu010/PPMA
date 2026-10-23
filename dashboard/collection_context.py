@@ -1,4 +1,5 @@
 """Validate workflow inputs before minting repository-scoped App tokens."""
+# Modified by PPMA (#1299): see dashboard/NOTICE and UPSTREAM.md for the change.
 from __future__ import annotations
 
 import json

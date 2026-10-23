@@ -46,7 +46,7 @@ review-tool-test: ## Unit tests of the OpenCode PR reviewer (tools/opencode-revi
 # collection needs GSB_ALLOW_PRIVATE=1 and only exports to loopback. dashboard/ keeps its own
 # style, like tools/opencode-review, so it is out of ruff and mypy; its tests run here.
 dashboard-collect: ## Collect PPMA's board into dashboard/dist (needs GITHUB_TOKEN or gh auth)
-	GSB_ALLOW_PRIVATE=1 python3 dashboard/publish.py --repo Jianyu010/PPMA --output dashboard/dist --settings dashboard/board-config.ppma.json $(if $(wildcard dashboard/.sync/state.json),--incremental,)
+	GSB_ALLOW_PRIVATE=1 python3 dashboard/publish.py --repo Jianyu010/PPMA --output dashboard/dist --settings dashboard/board-config.ppma.json
 
 dashboard: dashboard-collect ## Collect the board and serve it on 127.0.0.1:8790
 	python3 dashboard/server.py

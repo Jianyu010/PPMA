@@ -4,12 +4,14 @@ Vendored from [`agent-CI-Infra/dashboard`](https://github.com/agent-CI-Infra/das
 `single-repo/` template.
 
 - Commit: `be80e33e4a6b33ead619f45069ed460494a94613` (2026-10-23)
-- License: MIT; see [`LICENSE`](LICENSE).
+- License: Apache-2.0; see [`LICENSE`](LICENSE), copied from the template's `single-repo/LICENSE`.
+  The upstream repository's root `LICENSE` is a different (MIT) file and does not cover this
+  subtree. [`NOTICE`](NOTICE) names the source and the files PPMA changed.
 
 ## What was copied
 
 `gsb/`, `static/`, `tests/`, `publish.py`, `server.py`, `setup.py`, `collection_context.py`,
-`collect_with_oidc.py`, `run_records.py`, `run.sh`, `LICENSE`, `.gitignore`.
+`collect_with_oidc.py`, `run_records.py`, `run.sh`, `LICENSE` (Apache-2.0), `.gitignore`.
 
 Not copied: `.github/` (PPMA uses `.github/workflows/dashboard.yml`), `site/` (generated),
 `test/` (the template's Playwright journey and fixture site), `docs/` (upstream documentation
@@ -17,7 +19,8 @@ describes the public Pages deployment this copy does not use).
 
 ## Local patches
 
-These are the only changes from the upstream commit. Re-apply them when updating.
+These are the only changes from the upstream commit. Re-apply them when updating. Each patched
+file also carries a one-line notice naming the change (Apache-2.0 section 4(b)).
 
 1. `publish.py`: `--repo` defaults to `Jianyu010/PPMA`; `board-config.json` is read as UTF-8.
 2. `gsb/config.py`: `Config.repo` defaults to `Jianyu010/PPMA`.
@@ -32,7 +35,7 @@ These are the only changes from the upstream commit. Re-apply them when updating
   upstream `board-config.json` is left untouched as the template default, so `dashboard/tests`
   keeps exercising upstream behaviour; every PPMA command passes `--settings` explicitly.
 - `README.md`: upstream's template README is replaced by PPMA's integration notes (how to run
-  this copy, what stays private). `UPSTREAM.md` (this file) is new.
+  this copy, what stays private). `UPSTREAM.md` (this file) and `NOTICE` are new.
 
 Everything else is upstream. Prefer fixing a defect upstream and re-vendoring over growing this
 list.

@@ -1,4 +1,5 @@
 """Runtime configuration, all overridable through ``GSB_*`` environment variables."""
+# Modified by PPMA (#1299): see dashboard/NOTICE and UPSTREAM.md for the change.
 
 from __future__ import annotations
 

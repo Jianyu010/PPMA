@@ -42,9 +42,11 @@ make dashboard-test     # the vendored collector's unit tests
 From a `Dashboard` run, download the `ppma-dashboard` artifact, unzip it and run
 `python3 dashboard/server.py --directory <unzipped-directory>`.
 
-The first collection uses the template's compatibility mode (one page of runs). With
-`dashboard/.sync/state.json` present, later runs resume incrementally; the workflow restores that
-directory from the Actions cache between runs.
+Every run uses the template's compatibility mode: one page of Actions runs, plus the current
+issues, PRs and releases. The template's incremental history keeps `.sync/` state and
+`site/data/history/` between runs through its publisher, which writes to a target repository;
+since this board is never published, that path is off (#1299 follow-up), so there is no `.sync`
+checkpoint or cache yet.
 
 ## Configuration
 

@@ -9,6 +9,7 @@ reports it downloaded to a bundle directory, and the workflow keeps that bundle
 as an Actions artifact until the source artifacts expire. The Pages deployment
 then attaches the reports that have not expired yet (attach()).
 """
+# Modified by PPMA (#1299): see dashboard/NOTICE and UPSTREAM.md for the change.
 from __future__ import annotations
 
 import base64

@@ -1,4 +1,5 @@
 """Bounded, nonsecret rerun hints fetched from the collector's trusted bot."""
+# Modified by PPMA (#1299): see dashboard/NOTICE and UPSTREAM.md for the change.
 from __future__ import annotations
 
 import json

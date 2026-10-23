@@ -14,6 +14,10 @@ permissions:
   actions: read
   issues: read
   pull-requests: read
+  # PR cards read statusCheckRollup and /commits/{sha}/check-runs, and PPMA's
+  # Gate commits a `merge-gate` status; without these the PR CI data is empty.
+  checks: read
+  statuses: read
 
 concurrency:
   group: dashboard-${{ github.ref }}
@@ -33,26 +37,18 @@ jobs:
         with:
           python-version: "3.12"
 
-      # The .sync checkpoint is generated data; the repository never commits it. A cache hit
-      # resumes incremental collection, a miss starts with the compatibility snapshot.
-      - uses: actions/cache@v4
-        with:
-          path: dashboard/.sync
-          key: dashboard-sync-${{ github.run_id }}
-          restore-keys: dashboard-sync-
-
+      # Each run rebuilds the snapshot from one page of runs (the template's
+      # compatibility mode). Incremental history needs the upstream publisher
+      # to keep .sync/ and site/data/history between runs; PPMA never
+      # publishes, so it is a follow-up in #1299, not a cache here.
       - name: Collect the board
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GSB_ALLOW_PRIVATE: "1"
         run: |
           set -euo pipefail
-          args=(--repo "$GITHUB_REPOSITORY" --output dashboard/dist
-                --settings dashboard/board-config.ppma.json)
-          if [ -f dashboard/.sync/state.json ]; then
-            args+=(--incremental)
-          fi
-          python3 dashboard/publish.py "${args[@]}" | tee "$RUNNER_TEMP/dashboard-result.json"
+          python3 dashboard/publish.py --repo "$GITHUB_REPOSITORY" --output dashboard/dist \
+            --settings dashboard/board-config.ppma.json | tee "$RUNNER_TEMP/dashboard-result.json"
           test -s dashboard/dist/index.html
 
       - uses: actions/upload-artifact@v4

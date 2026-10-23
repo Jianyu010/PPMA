@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Generate a static site and commit site/ for the repository's Pages workflow."""
+# Modified by PPMA (#1299): see dashboard/NOTICE and UPSTREAM.md for the change.
 from __future__ import annotations
 
 import argparse
