@@ -142,7 +142,9 @@ def test_the_nightly_fetches_no_git() -> None:
     source = (root / ".github" / "workflows" / "nightly.yml").read_text()
     assert "uses: actions/checkout" not in source
     assert source.count("/tarball/$GITHUB_SHA") == 2  # soak and live
-    report = source.split("\n  report:\n", 1)[1]
+    report = source.split("\n  report:\n", 1)[1].split("\n  tag:\n", 1)[0]
+    tag = source.split("\n  tag:\n", 1)[1]
+    assert tag.count("/contents/scripts/") == 1  # the tag job's scripts, one bounded loop (#1303)
     # The report and findings scripts are fetched from the contents API, each with its own step
     # and timeout, so one slow fetch cannot redden or starve the other (#594 reviews F1, F11).
     assert report.count("/contents/scripts/") == 2

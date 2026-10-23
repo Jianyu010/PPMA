@@ -720,10 +720,16 @@ deadline falls back to a rule. The core decides when to escalate; HyperAgent ret
 Types that cross a component boundary, the Protocols every component publishes, and domain-free
 utilities (ids, time). Nothing in it does work, and it imports nothing from any component.
 
-**Build version (#1262, ADR-0021 Amendment 13).** `common.version` is where PPMA's version comes
-from: a `main` commit is a dev build of the next release, `X.(Y+1).0.devN`, with `X.Y` from the
-newest ancestor stable tag `ppma-vX.Y.0` (`0.0` before one) and `N` the commits since it
-(`git rev-list --count`, the compare API's `ahead_by`); the tagged commit is `X.Y.0`. No PR writes it; `pyproject.toml`'s version is only the floor the release PR sets.
+**Build version (#1262, #1303, ADR-0021 Amendment 14).** `common.version` is where PPMA's version
+comes from. The patch number belongs to the nightly: a stable release is `X.Y.0`, a `main` commit
+that passed the full nightly is tagged `ppma-vX.Y.(Z+1)` by the nightly's `tag` job
+(`scripts/ci_nightly_tag.py`), and a commit between tags is a dev build of the next nightly,
+`X.Y.(Z+1).devN`, with `X.Y.Z` from the newest ancestor `ppma-vX.Y.Z` tag (stable or nightly;
+`0.0.0` before one, so `0.0.1.devN`) and `N` the commits since it (`git rev-list --count`, the
+compare API's `ahead_by`); a tagged commit is its tag's version. No PR writes it;
+`pyproject.toml`'s version is only the floor the release PR sets. Wherever a stable version is
+chosen (the installer's `stable` channel, the release job, the upgrade test, signed connectors) it
+is `X.Y.0` only; `PPMA_CHANNEL=nightly` installs the newest `X.Y.Z`.
 `scripts/install.sh` runs the module by path before PPMA is installed (git for a checkout with
 history, the compare API for its shallow clone) and records the result in `desktop.json` and the
 tool environment's `install.json`. The running PPMA (`build_version()`) reads that record, then

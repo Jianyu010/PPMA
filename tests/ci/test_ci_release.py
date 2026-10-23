@@ -18,6 +18,7 @@ from scripts.ci_release import (
     build_range,
     last_release_date,
     next_version,
+    nightlies_in,
     notes,
     owed,
     prepare,
@@ -29,6 +30,7 @@ from scripts.ci_release import (
     section_body,
     set_lock_version,
     set_version,
+    stable,
 )
 from scripts.ci_upgrade import Result
 
@@ -66,9 +68,15 @@ def test_a_release_is_owed_until_the_changelog_has_one_on_or_after_its_day() -> 
     assert owed(date(2026, 10, 26), late, force=True) is None
 
 
-def test_versions_bump_the_minor_of_the_newest_tag() -> None:
+def test_versions_bump_the_minor_of_the_newest_stable_tag() -> None:
     assert next_version([], "0.0.0") == "0.1.0"
-    assert next_version(["ppma-v0.1.0", "ppma-v0.3.1", "ppma-vjunk"], "0.0.0") == "0.4.0"
+    assert next_version(["ppma-v0.1.0", "ppma-v0.3.0", "ppma-vjunk"], "0.0.0") == "0.4.0"
+    # A nightly tag X.Y.Z (Z > 0) is no stable version (ADR-0021 Amendment 14).
+    assert next_version(["ppma-v0.1.0", "ppma-v0.1.7"], "0.0.0") == "0.2.0"
+    assert stable(["ppma-v0.1.0", "ppma-v0.1.7", "ppma-v0.2.0", "contracts-v0.4.0"]) == [
+        (0, 1, 0),
+        (0, 2, 0),
+    ]
 
 
 def test_only_the_project_version_is_set() -> None:
@@ -105,12 +113,35 @@ def test_the_lock_records_the_release_version() -> None:
 
 
 def test_the_notes_name_the_build_range_they_cover() -> None:
-    """ADR-0021 Amendment 13: this release's dev builds since the previous X.Y.0 tag."""
-    assert build_range((0, 1, 0), 137) == "Covers the builds `0.2.0.dev1` → `0.2.0.dev137`."
-    assert build_range(None, 0) == "Covers the builds `0.1.0.dev*` up to this commit."
-    body = section_body([(5, "feat: x")], first=False, builds=build_range((0, 2, 0), 3))
-    assert body == "- feat: x (#5)\n\nCovers the builds `0.3.0.dev1` → `0.3.0.dev3`.\n"
+    """ADR-0021 Amendment 14: the nightlies since the previous X.Y.0 tag, else its dev builds."""
+    assert build_range((0, 1, 0), 9, [(0, 1, 1), (0, 1, 5), (0, 1, 3)]) == (
+        "Covers the nightly builds `0.1.1` → `0.1.5`."
+    )
+    assert build_range((0, 1, 0), 9, [(0, 1, 1)]) == "Covers the nightly build `0.1.1`."
+    assert build_range((0, 1, 0), 9, [(0, 1, 1), (0, 1, 2)], tagged=False) == (
+        "Covers the nightly builds `0.1.1` → `0.1.2`, then dev builds of `0.1.3`."
+    )
+    assert build_range((0, 1, 0), 137) == (
+        "Covers the builds `0.1.1.dev1` → `0.1.1.dev137` (no nightly was tagged since `0.1.0`)."
+    )
+    assert build_range(None, 0) == "Covers the builds `0.0.1.dev*` up to this commit."
+    body = section_body(
+        [(5, "feat: x")], first=False, builds=build_range((0, 2, 0), 3, [(0, 2, 1)])
+    )
+    assert body == "- feat: x (#5)\n\nCovers the nightly build `0.2.1`.\n"
     assert section_body([], first=False) == "No PRs merged since the last release.\n"
+
+
+def test_the_notes_count_only_nightlies_since_the_stable_tag_in_the_candidate() -> None:
+    tags = {
+        "ppma-v0.1.0": "s0",
+        "ppma-v0.1.1": "n1",
+        "ppma-v0.1.2": "n2",
+        "ppma-v0.1.3": "off",  # not in the candidate's history
+        "ppma-v0.0.4": "n1",  # below the stable tag
+    }
+    assert nightlies_in(tags, (0, 1, 0), {"n1", "n2", "c"}) == [(0, 1, 1), (0, 1, 2)]
+    assert nightlies_in(tags, None, {"n1"}) == []
 
 
 def test_sections_go_above_the_newest_and_notes_read_them_back() -> None:
@@ -275,7 +306,7 @@ def test_prepare_opens_the_first_release_pr_on_the_newest_proved_commit() -> Non
     blobs = [body["content"] for m, p, body in gh.writes if p == "/git/blobs"]
     assert 'version = "0.1.0"' in blobs[0]
     assert "## 0.1.0 — 2026-10-23\nThe first stable release" in blobs[1]
-    assert "Covers the builds `0.1.0.dev*` up to this commit." in blobs[1]
+    assert "Covers the builds `0.0.1.dev*` up to this commit." in blobs[1]
     commit = next(body for _, p, body in gh.writes if p == "/git/commits")
     assert commit["parents"] == ["c" * 40]
     ref = next(body for _, p, body in gh.writes if p == "/git/refs")
@@ -436,3 +467,28 @@ def test_a_dry_run_runs_no_upgrade_test() -> None:
     done = _prepare(_second(), date(2026, 11, 6), dry_run=True)
     assert "would test the upgrade from ppma-v0.1.0" in done
     assert ASKED == []
+
+
+def test_a_release_after_nightlies_upgrades_from_the_stable_tag_and_names_them() -> None:
+    """ADR-0021 Amendment 14: nightly tags are no stable version and no upgrade base."""
+    gh = _second()
+    gh.tag_refs.update({"ppma-v0.1.1": "n" * 40, "ppma-v0.1.2": "c" * 40})
+    gh.compared = [
+        {"sha": "n" * 40, "commit": {"message": "feat: x (#7)"}, "parents": [{}]},
+        {"sha": "c" * 40, "commit": {"message": "fix: y (#8)"}, "parents": [{}]},
+    ]
+    ASKED.clear()
+    assert "#900 releases ppma-v0.2.0" in _prepare(gh, date(2026, 11, 6))
+    assert ASKED == [("ppma-v0.1.0", "c" * 40, "0.2.0")]
+    pull = next(body for _, p, body in gh.writes if p == "/pulls")
+    assert "Covers the nightly builds `0.1.1` → `0.1.2`." in pull["body"]
+
+
+def test_publish_refuses_a_nightly_version_as_stable() -> None:
+    gh = FakeGitHub(
+        files={("pyproject.toml", "main"): set_version(PYPROJECT, "0.1.3")},
+        tags={"ppma-v0.1.0": "h" * 40},
+    )
+    with pytest.raises(ValueError, match=r"stable means X\.Y\.0"):
+        publish(Release(gh), dry_run=False)
+    assert gh.writes == []

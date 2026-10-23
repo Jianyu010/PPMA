@@ -28,7 +28,7 @@ __all__ = [
 
 
 def ppma_version() -> str:
-    """The running PPMA's build version (``ppma.common.version``, ADR-0021 Amendment 13)."""
+    """The running PPMA's build version (``ppma.common.version``, ADR-0021 Amendment 14)."""
     return build_version()
 
 

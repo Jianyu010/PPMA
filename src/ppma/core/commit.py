@@ -176,7 +176,7 @@ def _utcnow() -> datetime:
 
 
 PPMA_VERSION = build_version()
-"""The build version PPMA records as its ``app_version`` (ADR-0021 Amendment 13)."""
+"""The build version PPMA records as its ``app_version`` (ADR-0021 Amendment 14)."""
 
 
 @dataclass(frozen=True, slots=True)

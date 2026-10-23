@@ -1,0 +1,181 @@
+"""A green full nightly tags its commit ``ppma-vX.Y.(Z+1)`` (ADR-0021 Amendment 14, #1303).
+
+Runs last in ``.github/workflows/nightly.yml`` (main's code, a ``ppma-gate`` runner), from the
+fetched scripts' root, through the REST API only (git to github.com stalls on hp-laptop, #518):
+
+    python3 -m scripts.ci_nightly_tag --needs '<toJSON(needs)>' [--dry-run]
+
+It tags the run's commit only when all of these hold, and otherwise says why and succeeds:
+
+1. the run is on ``main`` and every job it needs succeeded (a red run tags nothing);
+2. the night was full: the soak and the live tests ran and passed, the same proof a release
+   candidate needs (``ci_release.proved``; a night with the soak off is partial);
+3. the commit has no ``ppma-v*`` tag yet (a re-run, or a release tag on it, leaves it alone);
+4. the newest ``ppma-v*`` tag (stable or nightly) is an ancestor of the commit: compare status
+   ``ahead``. ``behind`` or ``diverged`` means the run is stale, older than that tag, and a tag on
+   it would number an older build higher.
+
+The tag is the newest tag's next patch, ``X.Y.(Z+1)`` (``0.0.1`` before any tag), the version
+``ppma.common.version`` gives every build after it. It is created once (``POST /git/refs``) and
+never moved: when the name already exists, on this commit it is done, elsewhere it is left as
+it is with a warning. No GitHub Release: a nightly is a tag; stable releases (``X.Y.0``) come
+from ``scripts.ci_release``. Standard library only; the decision is a pure function, tested
+offline.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import urllib.error
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+from scripts.ci_gate import GitHub
+from scripts.ci_release import TAG_PREFIX, _text, proved, released
+
+BASE_REF = "refs/heads/main"
+
+
+@dataclass(frozen=True)
+class Decision:
+    """The tag to create (``None``: none) and why."""
+
+    tag: str | None
+    reason: str
+
+
+def next_tag(newest: tuple[int, int, int] | None) -> str:
+    """The nightly tag after ``newest``: its next patch (``ppma-v0.0.1`` before any tag)."""
+    major, minor, patch = newest or (0, 0, 0)
+    return f"{TAG_PREFIX}{major}.{minor}.{patch + 1}"
+
+
+def decide(
+    *,
+    ref: str,
+    sha: str,
+    needs: dict[str, Any],
+    jobs: list[dict[str, Any]],
+    tags: dict[str, str],
+    compare: Callable[[str], str],
+) -> Decision:
+    """Whether this nightly run tags ``sha``; ``tags`` maps every ``ppma-v*`` tag to its commit
+    and ``compare(tag)`` is the compare API's status of ``tag...sha``."""
+    if ref != BASE_REF:
+        return Decision(None, f"not main ({ref})")
+    failed = sorted(name for name, job in needs.items() if job.get("result") != "success")
+    if failed:
+        return Decision(None, f"the night is red: {', '.join(failed)} did not succeed")
+    if not proved(jobs):
+        return Decision(None, "the night was partial: the soak and the live tests did not both run")
+    here = sorted(tag for tag, tagged in tags.items() if tagged == sha and released([tag]))
+    if here:
+        return Decision(None, f"{sha[:7]} is already tagged {', '.join(here)}")
+    versions = released(list(tags))
+    if not versions:
+        return Decision(next_tag(None), "the first tag")
+    newest = TAG_PREFIX + _text(versions[-1])
+    status = compare(newest)
+    if status != "ahead":
+        return Decision(None, f"the run is stale: {sha[:7]} is {status} of {newest}")
+    tag = next_tag(versions[-1])
+    if tag in tags:  # cannot happen while `newest` is the highest; never move it if it does
+        return Decision(None, f"{tag} already exists on {tags[tag][:7]}; left as it is")
+    return Decision(tag, f"the night is green and full; {sha[:7]} follows {newest}")
+
+
+class Tagger:
+    """The API calls of the job, on one repository."""
+
+    def __init__(self, gh: GitHub) -> None:
+        self.gh = gh
+
+    def tags(self) -> dict[str, str]:
+        """Every ``ppma-v*`` tag and the commit it names (lightweight tags: the ref's object)."""
+        refs = self.gh.call("GET", f"/git/matching-refs/tags/{TAG_PREFIX}") or []
+        found = {}
+        for item in refs:
+            obj = item.get("object") or {}
+            sha = str(obj.get("sha"))
+            if obj.get("type") == "tag":  # an annotated tag: the commit it points at
+                sha = str((self.gh.call("GET", f"/git/tags/{sha}") or {})["object"]["sha"])
+            found[str(item["ref"]).removeprefix("refs/tags/")] = sha
+        return found
+
+    def compare(self, tag: str, sha: str) -> str:
+        """The compare API's status of ``tag...sha`` (``ahead``: ``tag`` is an ancestor)."""
+        data = self.gh.call("GET", f"/compare/{tag}...{sha}?per_page=1") or {}
+        return str(data.get("status"))
+
+    def jobs(self, run_id: str) -> list[dict[str, Any]]:
+        """The jobs of this run's latest attempt, with their steps."""
+        return self.gh.pages(f"/actions/runs/{run_id}/jobs", key="jobs", limit=2)
+
+    def create(self, tag: str, sha: str) -> str:
+        """Create ``tag`` on ``sha`` once; never move an existing one. Returns what happened."""
+        try:
+            self.gh.call("POST", "/git/refs", {"ref": f"refs/tags/{tag}", "sha": sha})
+        except urllib.error.HTTPError as exc:
+            if exc.code != 422:
+                raise
+            existing = self.tags().get(tag)
+            if existing == sha:
+                return f"{tag} was already on {sha[:7]}"
+            print(f"::warning::{tag} already exists on {str(existing)[:7]}; not moved")
+            return f"{tag} exists on {str(existing)[:7]}; left as it is"
+        return f"tagged {tag} on {sha[:7]}"
+
+
+def run(gh: GitHub, *, ref: str, sha: str, run_id: str, needs: dict[str, Any], dry: bool) -> str:
+    """Decide and, unless ``dry``, tag; returns the line for the log and the run summary."""
+    tagger = Tagger(gh)
+    jobs = tagger.jobs(run_id) if ref == BASE_REF and needs else []
+    tags = tagger.tags()
+    decision = decide(
+        ref=ref,
+        sha=sha,
+        needs=needs,
+        jobs=jobs,
+        tags=tags,
+        compare=lambda tag: tagger.compare(tag, sha),
+    )
+    if decision.tag is None:
+        return f"nightly tag: none ({decision.reason})"
+    if dry:
+        return f"nightly tag: would tag {decision.tag} on {sha[:7]} ({decision.reason})"
+    return f"nightly tag: {tagger.create(decision.tag, sha)} ({decision.reason})"
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Entry point for ``nightly.yml``'s ``tag`` job."""
+    parser = argparse.ArgumentParser(prog="ci_nightly_tag", description=__doc__)
+    parser.add_argument("--needs", required=True, help="toJSON(needs) of the tag job")
+    parser.add_argument("--dry-run", action="store_true", help="read only, tag nothing")
+    args = parser.parse_args(argv)
+    gh = GitHub(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
+    try:
+        line = run(
+            gh,
+            ref=os.environ.get("GITHUB_REF", ""),
+            sha=os.environ["GITHUB_SHA"],
+            run_id=os.environ["GITHUB_RUN_ID"],
+            needs=json.loads(args.needs),
+            dry=args.dry_run,
+        )
+    except (ValueError, KeyError, urllib.error.URLError) as exc:
+        print(f"::error::nightly tag: {exc}", file=sys.stderr)
+        return 1
+    print(line)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as handle:
+            handle.write(f"## Nightly tag\n\n{line}\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

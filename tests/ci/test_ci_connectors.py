@@ -25,6 +25,7 @@ from scripts.ci_connectors import (
     KEY_ENV,
     PUBLIC_KEY,
     SIGNATURE,
+    Assets,
     attach_all,
     build_wheels,
     connector_dirs,
@@ -33,6 +34,7 @@ from scripts.ci_connectors import (
     main,
     sign,
 )
+from scripts.ci_gate import GitHub
 
 ROOT = Path(__file__).resolve().parents[2]
 SIGNER = Ed25519PrivateKey.generate()
@@ -209,3 +211,15 @@ def test_without_the_key_nothing_is_attached(
     monkeypatch.delenv("PPMA_CONNECTOR_SIGNING_KEY", raising=False)
     assert main([]) == 0
     assert "not set" in capsys.readouterr().out
+
+
+def test_only_stable_tags_get_connectors() -> None:
+    """A nightly tag ``X.Y.Z`` (Z > 0) has no GitHub Release (ADR-0021 Amendment 14)."""
+
+    class Tags(GitHub):
+        def call(self, method: str, path: str, body: Any = None) -> Any:
+            assert (method, path) == ("GET", "/git/matching-refs/tags/ppma-v")
+            names = ["ppma-v0.1.0", "ppma-v0.1.1", "ppma-v0.1.9", "ppma-v0.2.0", "ppma-v0.2.3"]
+            return [{"ref": f"refs/tags/{n}", "object": {"sha": n}} for n in names]
+
+    assert Assets(Tags("o/r", "t")).newest_tags() == ["ppma-v0.2.0", "ppma-v0.1.0"]
