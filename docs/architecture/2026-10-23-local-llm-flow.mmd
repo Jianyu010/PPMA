@@ -1,0 +1,47 @@
+---
+config:
+  layout: elk
+  theme: base
+  themeVariables:
+    primaryColor: '#E8F3FF'
+    primaryTextColor: '#17456D'
+    primaryBorderColor: '#9BB8D0'
+    lineColor: '#718096'
+    clusterBkg: '#FAFCFF'
+    clusterBorder: '#C6D5E3'
+    fontFamily: 'Arial, sans-serif'
+    fontSize: '16px'
+  flowchart:
+    htmlLabels: false
+    nodeSpacing: 45
+    rankSpacing: 65
+---
+flowchart TB
+  request["Core Stage\nLabelled AskRequest"]
+  policy["Core Routing Policy\nTask / Size / Risk / Budget"]
+  eligible{"Local Eligible?"}
+  legacy["Existing Main / S1 Path\nPer-engine Trust Check"]
+  localguard["Local Invocation Guard\nBinding / Clearance / Bounds"]
+  local["Local LLM Server\nHTTP / JSON"]
+  quality{"Core Validation\nAccept Candidate?"}
+  remote{"Fallback Authorized\nand Budget Remaining?"}
+  mainguard["Main Invocation Guard\nFresh Clearance / Remaining Bounds"]
+  main["Configured Main Engine\nOriginal Request"]
+  blocked["Explicit Block / Failure\nNo Hidden Remote Send"]
+  accepted["One Accepted Answer\nActual Winner / Full Attempt Trace"]
+  commit["Existing Core Review / Commit\nReply or Memory Proposal"]
+
+  request --> policy --> eligible
+  eligible -- No --> legacy
+  eligible -- Yes --> localguard
+  localguard --> local
+  local --> quality
+  localguard -. Unavailable .-> remote
+  local -. Typed Failure .-> remote
+  quality -- Yes --> accepted
+  quality -- No --> remote
+  remote -- Yes --> mainguard --> main
+  remote -- No --> blocked
+  main --> accepted
+  legacy --> accepted
+  accepted --> commit
