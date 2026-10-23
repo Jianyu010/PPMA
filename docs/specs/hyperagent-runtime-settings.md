@@ -189,6 +189,20 @@ candidate id this machine was not offered is refused because it was never review
 saved window starts conservatively at 8k, because the advertised window is not the usable one, and
 the choice persists with the other local settings.
 
+**Shadow samples are drawn, not chosen.** When the owner turns shadow learning on, the local
+engine may later be asked the same frozen request the API is answering anyway — after the reply,
+never before it, and never with the reply's tools or side effects. Whether a given request is
+drawn is a digest of its request id under the cohort seed
+(`hyper_agent/adapters/agents/shadow_sampling.py`): `hash()` is salted per process, so a restart
+would resample the same request, and a retry would turn a skipped one into a sampled one. Until
+the cohort holds 50 comparable pairs the warmup rate applies (1.0), after that the steady rate
+(0.1); both are the handoff's starting points, not measurements. The decision carries the rate in
+force, so a report divides by the chance each request had of being drawn instead of describing
+only the requests that happened to be sampled — the difference between "the local model was fast
+and right" and an estimate over the traffic. A skip records which kind it was: the owner's
+switch, no attached engine, or the draw. The draw is the only part that exists today: nothing
+runs a shadow yet, so no switch or rate claims a learning effect.
+
 **The settings page carries the dial.** *Configure your model* shows one «Model preference» card
 under the Main agent: a single thumb with «Local first» at 0 and «API first» at 100, the fixed
 sentence *if one engine fails or its answer isn't good enough, PPMA may switch to the other one;
