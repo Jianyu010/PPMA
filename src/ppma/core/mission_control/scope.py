@@ -25,7 +25,7 @@ procedure for ``R ⊆ G``, and every point is a witness a reviewer can read.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -172,17 +172,31 @@ def _label_options(clause: MatchClause) -> tuple[frozenset[Sensitivity], ...]:
     return tuple(options)
 
 
-def _cube(clause: MatchClause, domains: dict[str, tuple[str, ...]]) -> tuple[MatchPoint, ...]:
-    """Every abstract point inside one clause's cell (identity fields times labels)."""
+def _cube_size(clause: MatchClause, domains: dict[str, tuple[str, ...]]) -> int:
+    """How many abstract points one clause's cell holds, *without* building them.
+
+    The count is the product of the domains of the fields the clause leaves free, times the
+    number of label subsets it admits. Multiplying a handful of integers has to happen *before*
+    :data:`MAX_POINTS` can be enforced; materialising the points first (the previous shape) let a
+    hostile matcher allocate gigabytes before the cap was ever compared.
+    """
+    free = [name for name in FIELD_NAMES if getattr(clause, name) is None]
+    cells = 1
+    for name in free:
+        cells *= len(domains[name])
+    return cells * len(_label_options(clause))
+
+
+def _points(clause: MatchClause, domains: dict[str, tuple[str, ...]]) -> Iterator[MatchPoint]:
+    """Every abstract point inside one clause's cell (identity fields times labels), lazily."""
     free = [name for name in FIELD_NAMES if getattr(clause, name) is None]
     pinned = dict(_clause_values(clause))
-    points = []
+    options = _label_options(clause)
     for values in product(*(domains[name] for name in free)):
         merged = {**pinned, **dict(zip(free, values, strict=True))}
         fields = tuple((name, merged[name]) for name in FIELD_NAMES)
-        for labels in _label_options(clause):
-            points.append(MatchPoint(fields=fields, labels=labels))
-    return tuple(points)
+        for labels in options:
+            yield MatchPoint(fields=fields, labels=labels)
 
 
 def check_matcher_subset(
@@ -200,16 +214,17 @@ def check_matcher_subset(
     """
     all_clauses = (*grant.clauses, *grant.except_, *requested.clauses, *requested.except_)
     domains = _domains(all_clauses)
-    cubes = {index: _cube(clause, domains) for index, clause in enumerate(requested.clauses)}
-    total = sum(len(cube) for cube in cubes.values())
-    if total > max_points:
-        return ScopeDecision(
-            ScopeVerdict.UNSUPPORTED,
-            f"matcher is too broad to decide: {total} abstract points exceed the {max_points} cap",
-        )
-    for index, cube in cubes.items():
-        clause = requested.clauses[index]
-        for point in cube:
+    total = 0
+    for clause in requested.clauses:
+        total += _cube_size(clause, domains)
+        if total > max_points:
+            return ScopeDecision(
+                ScopeVerdict.UNSUPPORTED,
+                f"matcher is too broad to decide: {total} abstract points exceed the"
+                f" {max_points} cap (refused before enumerating them)",
+            )
+    for clause in requested.clauses:
+        for point in _points(clause, domains):
             if not _matches_any(requested.clauses, point):
                 continue  # unreachable, but keeps the OR semantics honest
             if _matches_any(requested.except_, point):

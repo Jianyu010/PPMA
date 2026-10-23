@@ -151,6 +151,23 @@ def _unique(ids: Sequence[str]) -> bool:
     return len(set(ids)) == len(ids)
 
 
+def _route_expiry(
+    granted: datetime | None,
+    requested: datetime | None,
+) -> datetime | None:
+    """The expiry a committed route may carry: never later than the grant's own (§10.1).
+
+    An install that names no expiry under a bounded grant inherits that bound, so a subscription
+    can never outlive the authorization that created it. When the grant states no expiry, the
+    route keeps whatever the request asked for (still possibly none).
+    """
+    if granted is None:
+        return requested
+    if requested is None:
+        return granted
+    return min(requested, granted)
+
+
 _RESULT_STATES = {
     ControlResultValue.STOPPED: ControlState.STOPPED,
     ControlResultValue.APPLIED: ControlState.APPLIED,
@@ -809,6 +826,17 @@ class MissionMessages:
                     MissionErrorCode.REFERENCE_UNAVAILABLE,
                     f"no committed input {raw} for task {task.task_id}",
                 )
+            if verified and isinstance(record, MissionInput):
+                # §15 (doc §14 row for `input.progress`): a processed claim is accepted only with
+                # an authorized assignment and per-input execution evidence, and §11 keeps that
+                # evidence on `mission_input_attempts/…`, never on the logical input. Accepting it
+                # here would move the status while dropping the proof on the floor.
+                return _refused(
+                    message,
+                    MissionErrorCode.INVALID_MESSAGE,
+                    f"input {raw} is the logical record; a processed claim names the assigned"
+                    " input_attempts/ record that carries its evidence",
+                )
             answered += 1
             step = inputs.advance_phase(
                 record.phase,
@@ -834,15 +862,24 @@ class MissionMessages:
         *,
         now: datetime,
     ) -> MissionRecord:
-        """The record with its phase advanced and only the timestamps that phase proves."""
+        """The record with its phase advanced and only the fields its schema can keep.
+
+        The claim's timestamps and evidence are written on the assignment's own record: §11 gives
+        ``mission_input_attempts/…`` the received/processing/processed claim, its evidence and the
+        accepted verdict, while ``mission_inputs/…`` carries the logical input's queue and
+        processing status. Writing them on the logical record (the previous shape) put keys in a
+        model that does not declare them, and ``model_copy`` does not validate, so the values never
+        reached the serialised record — the evidence was silently discarded.
+        """
         updates: dict[str, Any] = {"phase": phase}
-        if phase is InputPhase.PROCESSING:
-            updates["processing_at"] = now
-        elif phase is InputPhase.PROCESSED:
-            updates["processed_at"] = now
-        if payload.evidence_refs:
-            updates["evidence_refs"] = payload.evidence_refs
-        if isinstance(record, MissionInput):
+        if isinstance(record, MissionInputAttempt):
+            if phase is InputPhase.PROCESSING:
+                updates["processing_at"] = now
+            elif phase is InputPhase.PROCESSED:
+                updates["processed_at"] = now
+            if payload.evidence_refs:
+                updates["evidence_refs"] = payload.evidence_refs
+        else:
             updates["updated_at"] = now
         return record.model_copy(update=updates)
 
@@ -862,6 +899,11 @@ class MissionMessages:
                 f"no scope {payload.scope_id} granted to task {task.task_id}",
             )
         now = self._clock()
+        # Retiring is checked *before* the grant's own liveness and expiry: withdrawing a
+        # subscription only ever removes work, so it must stay available after the authorization
+        # that created the route has lapsed. Refusing it would leave a route nobody can retire.
+        if payload.operation is RouteOperation.RETIRE:
+            return await self._on_retire(space, task, message, payload, now=now)
         if not granted.live:
             return _refused(
                 message,
@@ -874,8 +916,6 @@ class MissionMessages:
                 MissionErrorCode.SCOPE_DENIED,
                 f"scope {granted.scope_id} expired",
             )
-        if payload.operation is RouteOperation.RETIRE:
-            return await self._on_retire(space, task, message, payload, now=now)
         # An install is new authorization, so it is fenced by the owner epoch it is granted under:
         # a request that names an epoch the task or the grant has left would otherwise commit a
         # route the current owner never authorized, and recovery re-arms it after a restart (§17).
@@ -913,7 +953,10 @@ class MissionMessages:
             # The real boundary is pinned inside the commit by the storage capability (§12.3);
             # a value read here could not be the one the route starts at.
             start_sequence=0,
-            expires_at=payload.requested_expiry,
+            # A route never outlives the grant that authorized it: an install that omits
+            # `requested_expiry` inherits the grant's bound rather than becoming perpetual, so
+            # nothing keeps delivering after the authorization lapsed (§10.1).
+            expires_at=_route_expiry(granted.expires_at, payload.requested_expiry),
             installed_at=now,
             created_at=now,
         )

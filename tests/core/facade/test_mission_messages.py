@@ -16,6 +16,8 @@ from typing import Any
 
 from ppma.common.mission_protocol import (
     AttemptDisposition,
+    ContentKind,
+    ContentRef,
     ControlOperation,
     ControlResultPayload,
     ControlResultValue,
@@ -494,6 +496,42 @@ def test_i08_verified_processing_evidence_advances_the_input() -> None:
     _run(scenario())
 
 
+def test_a_processed_claim_on_the_logical_input_is_refused_not_silently_dropped() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task(), await harness.attempt())
+        logical = keys.input_record_key(TASK_ID, "input-3", "event")
+        await harness.seed(
+            MissionInput(
+                task_id=TASK_ID,
+                event_id="input-3",
+                ledger_seq=1,
+                phase=InputPhase.PROCESSING,
+                registered_at=AT,
+                updated_at=AT,
+            )
+        )
+        message = _message(
+            InputProgressPayload(
+                delivery_keys=(logical,),
+                phase=InputPhase.PROCESSED,
+                evidence_refs=(ContentRef(kind=ContentKind.URI, ref="file:///out/report.md"),),
+            )
+        )
+        await harness.handle(message)
+        # §11 keeps the claim, its evidence and the accepted verdict on
+        # `mission_input_attempts/…`; `mission_inputs/…` carries only the logical input's status,
+        # so a PROCESSED claim naming it has nowhere to keep the proof. Dropping the evidence was
+        # the old behaviour: the status moved and the record looked processed with no evidence.
+        recorded = await harness.stored(keys.receipt_key(sender_key(TASK_ID), message.message_id))
+        assert recorded["error"]["code"] == MissionErrorCode.INVALID_MESSAGE.value
+        input_record = await harness.stored(logical)
+        assert input_record["phase"] == InputPhase.PROCESSING.value
+
+    _run(scenario())
+
+
 def test_a_progress_report_for_no_known_input_is_refused() -> None:
     harness = Harness()
 
@@ -583,7 +621,7 @@ def test_a_duplicate_request_is_updated_in_place_never_multiplied() -> None:
 # ------------------------------------------------------------------ route grants
 
 
-def _scope(*, historical: bool = False) -> MissionScope:
+def _scope(*, historical: bool = False, expires_at: datetime | None = None) -> MissionScope:
     return MissionScope(
         scope_id=SCOPE_ID,
         task_id=TASK_ID,
@@ -591,6 +629,7 @@ def _scope(*, historical: bool = False) -> MissionScope:
         matcher=_matcher(),
         granted_decision_id=new_ulid(),
         historical=historical,
+        expires_at=expires_at,
         created_at=AT,
     )
 
@@ -698,6 +737,69 @@ def test_retiring_a_committed_route_records_why() -> None:
             )
         )
         await harness.handle(message)
+        retired = await harness.stored(keys.route_key("route-1"))
+        assert retired["state"] == RouteState.RETIRED.value
+        assert retired["retired_cause"] == "no longer needed"
+
+    _run(scenario())
+
+
+def test_an_install_that_names_no_expiry_inherits_the_grants_bound() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        grant_expiry = AT + timedelta(hours=2)
+        await harness.seed(await harness.task(), _scope(expires_at=grant_expiry))
+        await harness.ledger.append(SPACE, _event())
+        message = _message(
+            RouteRequestPayload(
+                scope_id=SCOPE_ID,
+                operation=RouteOperation.INSTALL,
+                route_id="route-1",
+                matcher=_matcher(),
+                reason="watch calendar",
+            )
+        )
+        await harness.handle(message)
+        route = await harness.stored(keys.route_key("route-1"))
+        # A route never outlives the grant that authorized it: omitting `requested_expiry` must
+        # not make it perpetual, or delivery continues after the authorization lapsed (§10.1).
+        assert datetime.fromisoformat(route["expires_at"]) == grant_expiry
+
+    _run(scenario())
+
+
+def test_retiring_a_route_still_works_after_its_grant_expired() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task(), _scope(expires_at=AT - timedelta(hours=1)))
+        route = MissionRoute(
+            route_id="route-1",
+            task_id=TASK_ID,
+            scope_id=SCOPE_ID,
+            owner_epoch=0,
+            route_revision=0,
+            matcher=_matcher(),
+            reason="watch calendar",
+            state=RouteState.INSTALLED,
+            start_sequence=1,
+            expires_at=AT - timedelta(hours=1),
+            installed_at=AT - timedelta(hours=2),
+            created_at=AT - timedelta(hours=2),
+        )
+        await harness.seed(route)
+        message = _message(
+            RouteRequestPayload(
+                scope_id=SCOPE_ID,
+                operation=RouteOperation.RETIRE,
+                route_id="route-1",
+                reason="no longer needed",
+            )
+        )
+        await harness.handle(message)
+        # Withdrawing a subscription only removes work, so it stays available after the grant that
+        # created the route has lapsed; refusing it would leave a route nobody can retire.
         retired = await harness.stored(keys.route_key("route-1"))
         assert retired["state"] == RouteState.RETIRED.value
         assert retired["retired_cause"] == "no longer needed"

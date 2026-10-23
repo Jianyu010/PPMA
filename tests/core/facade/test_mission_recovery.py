@@ -217,6 +217,7 @@ def _route(
     *,
     state: RouteState = RouteState.ACTIVE,
     start_sequence: int = 80,
+    expires_at: datetime | None = None,
 ) -> MissionRoute:
     return MissionRoute(
         route_id=route_id,
@@ -228,6 +229,7 @@ def _route(
         reason="watch this pull request's CI",
         state=state,
         start_sequence=start_sequence,
+        expires_at=expires_at,
         installed_at=NOW,
         activated_at=NOW,
         created_at=NOW,
@@ -754,6 +756,28 @@ async def test_l13_recovery_order_is_stable() -> None:
     assert list(survey.owed) != sorted(survey.owed)
     assert list(survey.scans) != sorted(survey.scans)
     assert await recovery.survey(SPACE) == survey
+
+
+@pytest.mark.anyio
+async def test_l14_an_expired_route_is_not_rearmed_but_stays_committed() -> None:
+    recovery, state, seam = await _harness(
+        _task("task-live"),
+        _task("task-lapsed"),
+        _route("live-route", "task-live", expires_at=NOW + timedelta(hours=1)),
+        _route("lapsed-route", "task-lapsed", expires_at=NOW - timedelta(hours=1)),
+    )
+    survey = await recovery.survey(SPACE)
+
+    # A subscription may not outlive the grant that authorized it, so a route whose expiry has
+    # passed is not handed back for another delivery scan (§10.1).
+    assert survey.scans == ("live-route",)
+    # Recovery does not rewrite the record either: retiring an expired route is the Mission's
+    # call, and a survey that deleted it would take that decision away from it.
+    lapsed = await _stored(state, keys.route_key("lapsed-route"))
+    assert lapsed is not None
+    assert lapsed["state"] == RouteState.ACTIVE.value
+    # A survey is a pure read, so nothing was committed.
+    assert seam.commits == 0
 
 
 # ------------------------------------------------------------------ R: resume

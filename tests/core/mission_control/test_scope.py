@@ -157,6 +157,48 @@ def test_unprovable_expression_is_unsupported_not_out_of_scope() -> None:
     assert "cap" in decision.reason
 
 
+def test_a_capped_matcher_is_refused_before_its_points_are_built() -> None:
+    """The cap is compared against an arithmetic size, never after materialising the points.
+
+    A ``route.request`` is model-free, so a clause that pins nothing but sits beside a wide domain
+    reaches this checker with no engine involved. Counting the cell first (121 app values times
+    121 event types times every label subset) is what makes the cap a refusal instead of a
+    post-allocation observation on the Runtime's event loop; the previous shape built all 200k+
+    points and only then compared the total.
+    """
+    grant = _matcher(*(MatchClause(app=f"app-{n}", event_type=f"event-{n}") for n in range(120)))
+    requested = _matcher(MatchClause())
+
+    decision = check_matcher_subset(grant, requested)
+
+    assert decision.verdict is ScopeVerdict.UNSUPPORTED
+    assert not decision.exceeds_grant
+    assert "before enumerating" in decision.reason
+
+
+def test_the_point_count_is_a_product_never_a_built_cube() -> None:
+    """The size of a cell is arithmetic; only a cell inside the cap is enumerated (§10.1)."""
+    # Imported here so the behavioural test above still collects against the shape before the
+    # counting helpers existed: a module-level import would only ever report the ImportError.
+    from ppma.core.mission_control.scope import (
+        FIELD_NAMES,
+        _cube_size,
+        _label_options,
+        _points,
+    )
+
+    domains: dict[str, tuple[str, ...]] = {name: ("a", "b", "c") for name in FIELD_NAMES}
+    clause = MatchClause()
+
+    size = _cube_size(clause, domains)
+
+    assert size == 3 ** len(FIELD_NAMES) * len(_label_options(clause))
+    # The same cell, enumerated: no point exists until it is asked for.
+    assert len(tuple(_points(clause, {"app": ("a",), **{n: ("a",) for n in FIELD_NAMES}}))) == len(
+        _label_options(clause)
+    )
+
+
 def test_an_unconstrained_route_is_out_of_scope_for_a_pinned_grant() -> None:
     """An empty clause admits everything, so it cannot sit inside a pinned grant."""
     assert check_matcher_subset(_matcher(CI), _matcher(MatchClause())).exceeds_grant

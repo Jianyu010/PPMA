@@ -348,7 +348,7 @@ def _plan(records: _Records, *, now: datetime) -> _Plan:
         inspect=_inspections(records, tasks, now=now),
         resume=_resumes(records, tasks, held),
         owed=_owed(records),
-        scans=_scans(records),
+        scans=_scans(records, now=now),
         held=tuple(
             (task_id, reason) for task_id in sorted(held) for reason in sorted(held[task_id])
         ),
@@ -612,16 +612,25 @@ def _owed(records: _Records) -> tuple[MissionOutbox, ...]:
     return tuple(owed)
 
 
-def _scans(records: _Records) -> tuple[str, ...]:
+def _scans(records: _Records, *, now: datetime) -> tuple[str, ...]:
     """Route ids whose durable scan must be re-armed, in committed-boundary order (§17 step 4).
 
-    Every route that was committed and not retired hands over again, so an install that was
-    interrupted keeps its ``cursor``/``boundary`` instead of restarting from "now" and losing the
-    events in between. A route with a scan record orders by that record's committed boundary; one
-    whose scan was never written falls back to the boundary the route itself committed.
+    Every route that was committed, not retired and not expired hands over again, so an install
+    that was interrupted keeps its ``cursor``/``boundary`` instead of restarting from "now" and
+    losing the events in between. A route with a scan record orders by that record's committed
+    boundary; one whose scan was never written falls back to the boundary the route itself
+    committed.
+
+    An expired route is skipped rather than re-armed: a subscription may not outlive the grant
+    that authorized it, so recovery must not restart delivering events for one whose expiry has
+    passed (§10.1). The record stays committed — retiring it is still the Mission's call.
     """
     scans = {scan.route_id: scan for scan in records.scans}
-    routes = [route for route in records.routes if route.state in _DELIVERING]
+    routes = [
+        route
+        for route in records.routes
+        if route.state in _DELIVERING and (route.expires_at is None or route.expires_at > now)
+    ]
     routes.sort(key=lambda route: (_boundary_of(route, scans), route.route_id))
     return tuple(route.route_id for route in routes)
 
