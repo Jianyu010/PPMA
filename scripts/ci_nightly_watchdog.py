@@ -11,10 +11,11 @@ ADR-0021 Amendment 8 as amended) and, as the fallback, by ``.github/workflows/ni
   already exists (created since tonight's 18:00 UTC slot, less an hour of slack). Whichever of the
   host timer and the fallback schedule comes first starts the night; the other finds it and stops,
   so a night runs once.
-- ``check``: when no night run has *completed* on ``main`` in the last 26 hours and none started in
-  that window is still queued or running, open one ``Nightly missing (YYYY-MM-DD)`` issue
-  (``source/nightly``, ``type/ci``, ``priority/high``), or comment once per missed night on the one
-  already open. When a night has completed again, close it.
+- ``check``: when no night run has *completed* on ``main`` in the last 26 hours (a cancelled or
+  skipped run does not count) and none created in the last 12 hours is still queued or running,
+  open one ``Nightly missing (YYYY-MM-DD)`` issue (``source/nightly``, ``type/ci``,
+  ``priority/high``), or comment once per missed night on the one already open. When a night has
+  completed again, close it; a night that merely started does not.
 
 A night run is one the schedule started (before #1304) or a dispatch titled ``Nightly`` (the
 workflow's ``run-name`` for ``night=true``); a hand run of the workflow without it is not a night.
@@ -45,6 +46,10 @@ NIGHT_TITLE = "Nightly"  # nightly.yml's run-name for a night run
 SLOT_HOUR = 18  # tonight's nightly starts at 18:00 UTC (02:00 Asia/Shanghai)
 SLACK = timedelta(hours=1)  # a run created a little before the slot still counts as tonight's
 WINDOW = timedelta(hours=26)
+# A night's longest plausible run: the soak and live jobs' default caps (300 + 156 min), the report,
+# and time in the queue. A run unfinished after this is stuck, not in progress.
+RUN_GRACE = timedelta(hours=12)
+UNFINISHED = {"cancelled", "skipped", "stale"}
 LABEL = "source/nightly"
 TITLE_PREFIX = "Nightly missing ("
 LABELS = [LABEL, "type/ci", "priority/high"]
@@ -84,26 +89,34 @@ class Verdict:
     """What ``check`` concluded: ``missing`` names the night, ``last`` the last completed run."""
 
     missing: bool
+    completed: bool  # a night ran to the end inside the window
     night: date
     last: dict[str, Any] | None
     running: dict[str, Any] | None
 
 
 def judge(runs: list[dict[str, Any]], now: datetime) -> Verdict:
-    """Whether a night is missing: none completed in ``WINDOW`` and none in it is still going."""
+    """Whether a night is missing: none ran to the end in ``WINDOW`` and none is plausibly going."""
     nights = [r for r in runs if is_night(r)]
-    done = [r for r in nights if r.get("status") == "completed"]
+    # A run cancelled or skipped (e.g. a pending run replaced in the `nightly` concurrency group)
+    # is `completed` with a fresh `updated_at`, but no night ran: only a run that ended counts.
+    done = [
+        r
+        for r in nights
+        if r.get("status") == "completed" and r.get("conclusion") not in UNFINISHED
+    ]
     last = max(done, key=lambda r: parse(r["updated_at"])) if done else None
-    # A queued run from long ago is a stalled runner, not a night in progress: only a run created
-    # inside the window keeps the alarm quiet.
+    # Only a run younger than a night's longest plausible run keeps the alarm quiet: `start`
+    # dispatches a new run every night, so a stuck nightly always has some young unfinished run,
+    # and a 26-hour bound would hide it forever (#1306 review F1).
     going = [
         r
         for r in nights
-        if r.get("status") != "completed" and now - parse(r["created_at"]) <= WINDOW
+        if r.get("status") != "completed" and now - parse(r["created_at"]) <= RUN_GRACE
     ]
     running = max(going, key=lambda r: parse(r["created_at"])) if going else None
     recent = last is not None and now - parse(last["updated_at"]) <= WINDOW
-    return Verdict(not recent and running is None, tonight(now).date(), last, running)
+    return Verdict(not recent and running is None, recent, tonight(now).date(), last, running)
 
 
 def marker(night: date) -> str:
@@ -194,20 +207,20 @@ def check(gh: GitHub, now: datetime, dry_run: bool = False) -> str:
     verdict = judge(gh.runs(), now)
     alarms = gh.open_alarms()
     if not verdict.missing:
-        run = verdict.running or verdict.last
-        state = "running" if verdict.running else "completed"
-        if not alarms:
+        if not verdict.completed or not alarms:
+            # Only a night that ran to the end closes the alarm; one that merely started may still
+            # stall (#1306 review F2).
+            run = verdict.last if verdict.completed else verdict.running
+            state = "completed" if verdict.completed else "running"
             return f"ok: a nightly {state} recently (run {run['id'] if run else '?'})"
+        last = verdict.last
+        assert last is not None  # completed: a night ran to the end inside the window
         numbers = ", ".join(f"#{a['number']}" for a in alarms)
         if dry_run:
             return f"ok; would close {numbers}"
         for alarm in alarms:
-            link = f"[run {run['id']}]({run['html_url']})" if run else "a run"
-            gh.call(
-                "POST",
-                f"/issues/{alarm['number']}/comments",
-                {"body": f"A nightly is {state} again: {link}."},
-            )
+            body = f"A nightly completed again: [run {last['id']}]({last['html_url']})."
+            gh.call("POST", f"/issues/{alarm['number']}/comments", {"body": body})
             gh.call(
                 "PATCH",
                 f"/issues/{alarm['number']}",

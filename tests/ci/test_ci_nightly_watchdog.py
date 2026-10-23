@@ -20,6 +20,7 @@ from scripts.ci_nightly_watchdog import (
     check,
     judge,
     marker,
+    parse,
     start,
     tonight,
 )
@@ -152,9 +153,43 @@ def test_a_run_in_progress_is_not_missing() -> None:
 
 
 def test_a_run_stuck_in_the_queue_for_days_is_missing() -> None:
-    # A queued run older than the window is a stopped runner, not a night in progress.
+    # A queued run older than a night's longest run is a stopped runner, not a night in progress.
     gh = FakeGitHub([night(NOW - timedelta(days=3), status="queued")])
     assert check(gh, NOW) == "missing; opened #42"
+
+
+def test_a_stuck_nightly_alarms_although_start_adds_a_run_every_night() -> None:
+    """#1306 review F1: each night's dispatch leaves a young unfinished run behind a stuck one."""
+    last = night(datetime(2026, 10, 20, 18, tzinfo=UTC))
+    stuck = [
+        night(datetime(2026, 10, d, 18, tzinfo=UTC), status="queued", run_id=d) for d in (21, 22)
+    ]
+    # A pending run replaced in the `nightly` group is `completed` but `cancelled`: no night ran.
+    replaced = night(
+        datetime(2026, 10, 21, 18, tzinfo=UTC),
+        done=datetime(2026, 10, 21, 20, tzinfo=UTC),
+        run_id=9,
+    )
+    replaced["conclusion"] = "cancelled"
+
+    def seen(at: datetime) -> list[dict[str, Any]]:
+        return [r for r in (last, *stuck, replaced) if parse(r["created_at"]) <= at]
+
+    at = datetime(2026, 10, 22, 6, 1, tzinfo=UTC)  # 12 h after the 21st's run was dispatched
+    assert judge(seen(at), at).missing
+    at = datetime(2026, 10, 22, 20, tzinfo=UTC)  # the 22nd's run is young: maybe in progress
+    assert not judge(seen(at), at).missing
+    at = datetime(2026, 10, 23, 6, 1, tzinfo=UTC)
+    assert judge(seen(at), at).missing
+
+
+def test_a_run_that_only_started_does_not_close_the_alarm() -> None:
+    """#1306 review F2: only a night that ran to the end closes the alarm."""
+    gh = FakeGitHub(
+        [night(NOW - timedelta(hours=2), status="in_progress")], alarms=[alarm(5, "2026-10-21")]
+    )
+    assert check(gh, NOW).startswith("ok: a nightly running")
+    assert gh.writes() == []
 
 
 def test_a_hand_run_is_not_a_night() -> None:

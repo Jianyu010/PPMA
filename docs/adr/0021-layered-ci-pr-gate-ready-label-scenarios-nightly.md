@@ -614,10 +614,13 @@ covers the nightly, and points 2 and 3 apply to it as follows:
   hour), so the late fallback finds the timer's run and stops.
 - **A missing night is an issue.** `tools/ci/nightly-watchdog.timer` runs `check` every hour on the
   host itself, so a stopped runner or a dropped schedule still reaches it (`nightly-watch.yml` at
-  23:30 UTC is its fallback). When no night run completed on `main` in the last 26 hours and none
-  created in that window is queued or running, it opens one `Nightly missing (YYYY-MM-DD)` issue
+  23:30 UTC is its fallback). When no night run ran to the end on `main` in the last 26 hours (a
+  cancelled or skipped run does not count) and none created in the last 12 hours, a night's longest
+  plausible run, is queued or running, it opens one `Nightly missing (YYYY-MM-DD)` issue
   (`source/nightly`, `type/ci`, `priority/high`) naming the last run and the expected night, or
-  comments once per further missed night on the open one; the next completed night closes it.
+  comments once per further missed night on the open one. Only the next completed night closes it,
+  not one that merely started, so a nightly that starts every night and never finishes still
+  alarms.
 - **Install.** `sh tools/ci/install-nightly-timers` from a checkout of `main` copies the script,
   the units and main's `gate-job-started` hook (which admits `nightly-watch.yml`) to hp-laptop
   over ssh. Until then the fallback schedule starts and checks the night, best-effort.

@@ -9,8 +9,8 @@
 # - start (18:30 UTC, whenever GitHub fires it): dispatch nightly.yml with night=true unless
 #   tonight's night run already exists, so the timer and this schedule never start two nights;
 # - check (23:30 UTC, 07:30 Asia/Shanghai): when no nightly completed on main in the last 26 hours
-#   and none is running, open (or comment once per night on) `Nightly missing (YYYY-MM-DD)`, and
-#   close it once a nightly completes.
+#   and none started in the last 12 hours is running, open (or comment once per night on)
+#   `Nightly missing (YYYY-MM-DD)`, and close it once a nightly completes.
 #
 # A manual run does either: `gh workflow run nightly-watch.yml --ref main -f mode=check`.
 name: Nightly watch
