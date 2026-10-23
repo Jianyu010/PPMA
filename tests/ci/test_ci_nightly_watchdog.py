@@ -18,6 +18,7 @@ from scripts.ci_nightly_watchdog import (
     TITLE_PREFIX,
     GitHub,
     check,
+    guard,
     judge,
     marker,
     parse,
@@ -327,22 +328,85 @@ def test_the_timers_start_and_check_from_the_host() -> None:
     assert "home/.ppma-ci/job-started.sh" in install
 
 
-def test_nightly_is_started_not_scheduled() -> None:
+def _job(source: str, name: str) -> str:
+    """One job's block of a workflow, up to the next job."""
+    block = source.split(f"\n  {name}:\n", 1)[1]
+    return re.split(r"\n  [a-z-]+:\n", block, maxsplit=1)[0]
+
+
+def test_the_schedule_stays_as_a_guarded_fallback() -> None:
+    """#1306 review F5: the nightly keeps running until the host timer is installed."""
     source = (WORKFLOWS / "nightly.yml").read_text(encoding="utf-8")
     on = source.split("\non:\n", 1)[1].split("\nconcurrency:", 1)[0]
-    assert "schedule:" not in on  # one starter a night: the timer, else nightly-watch.yml
+    assert 'cron: "0 18 * * *"' in on
     assert re.search(r"(?m)^      night:\n.*\n        type: boolean\n        default: false", on)
-    assert "run-name: ${{ inputs.night && 'Nightly' || 'Nightly (by hand)' }}" in source
-    assert "github.event_name == 'schedule'" not in source
-    assert source.count("${{ (inputs.night && vars.SOAK_NIGHTLY == 'true')") == 2
+    assert (
+        "run-name: ${{ (github.event_name == 'schedule' || inputs.night) && 'Nightly'"
+        " || 'Nightly (by hand)' }}" in source
+    )
+    on_night = (
+        "${{ ((github.event_name == 'schedule' || inputs.night) && vars.SOAK_NIGHTLY == 'true')"
+    )
+    assert source.count(on_night) == 2
+    # The guard: only on a schedule, on main's code, and allowed to cancel its own run.
+    night = _job(source, "night")
+    assert "if: ${{ github.event_name == 'schedule' }}" in night
+    assert "ppma-gate" in night
+    assert "actions: write" in night
+    assert 'python3 "$script" guard' in night
+    assert "run: ${{ steps.guard.outputs.run }}" in night
+    # Every root job waits for it, starts unless it said `false`, and never after the cancel; a
+    # dispatch skips the guard and its unset output lets the run go ahead.
+    go = "!cancelled() && needs.night.outputs.run != 'false'"
+    for name in ("check", "soak", "status-summary"):
+        job = _job(source, name)
+        assert "needs: [night]" in job, name
+        assert go in job, name
+    # `live` and `report` run on `always()`; they follow `soak` and `check`, which a cancelled
+    # duplicate skips, so a duplicate files no failure issue.
+    assert "needs.soak.result != 'skipped'" in _job(source, "live")
+    assert "needs.check.result != 'skipped'" in _job(source, "report")
 
 
-def test_the_fallback_workflow_starts_then_checks() -> None:
+def test_the_fallback_workflow_checks() -> None:
     source = (WORKFLOWS / "nightly-watch.yml").read_text(encoding="utf-8")
-    assert 'cron: "30 18 * * *"' in source
     assert 'cron: "30 23 * * *"' in source
-    assert "github.event.schedule == '30 18 * * *' && 'start' || 'check'" in source
+    assert 'cron: "30 18 * * *"' not in source  # the start's fallback is nightly.yml's schedule
+    assert (
+        "MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'check' }}" in source
+    )
     assert "uses: actions/checkout" not in source  # no git on hp-laptop (#518)
     assert "/contents/scripts/ci_nightly_watchdog.py" in source
-    assert "actions: write" in source
     assert "issues: write" in source
+
+
+# --- guard: a scheduled run yields to tonight's other night
+
+
+def test_the_guard_runs_the_night_when_it_is_the_only_one() -> None:
+    at = datetime(2026, 10, 22, 21, tzinfo=UTC)
+    own = night(at, status="in_progress", event="schedule", run_id=30)
+    gh = FakeGitHub([own, night(at - timedelta(days=1))])
+    assert guard(gh, at, 30)[0] is True
+    assert gh.writes() == []
+
+
+def test_the_guard_cancels_a_scheduled_duplicate() -> None:
+    timer = night(datetime(2026, 10, 22, 18, 0, 31, tzinfo=UTC), status="in_progress", run_id=29)
+    at = datetime(2026, 10, 22, 21, 5, tzinfo=UTC)  # GitHub's schedule, three hours late
+    own = night(at, status="in_progress", event="schedule", run_id=30)
+    gh = FakeGitHub([own, timer])
+    go, said = guard(gh, at, 30)
+    assert go is False
+    assert "run 29" in said
+    assert gh.writes() == [("POST", "/actions/runs/30/cancel", None)]
+    # A cancelled duplicate is no completed night: the watchdog is not fooled by it.
+    own["status"], own["conclusion"] = "completed", "cancelled"
+    assert judge([own], at + timedelta(hours=27)).missing
+
+
+def test_the_guard_ignores_a_hand_run() -> None:
+    at = datetime(2026, 10, 22, 19, tzinfo=UTC)
+    own = night(at, status="in_progress", event="schedule", run_id=30)
+    hand = night(at - timedelta(minutes=30), title="Nightly (by hand)", run_id=31)
+    assert guard(FakeGitHub([own, hand]), at, 30)[0] is True

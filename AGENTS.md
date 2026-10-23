@@ -398,11 +398,12 @@ failure locally with the same target.
    With `FINDINGS_NIGHTLY=true` (off by default, the owner turns it on), a findings step after the
    report reads the night's artifacts and files what a passing run still hid (#594, Amendment 10);
    a finding never gates a release and the step fails soft.
-   The night is started, not scheduled (#1304, Amendment 8): hp-laptop's `nightly-start.timer`
-   dispatches `nightly.yml` with `night=true` at 18:00 UTC, `nightly-watch.yml`'s schedule is the
-   fallback, and neither starts a second run that night. Every hour `nightly-watchdog.timer` opens
-   one `Nightly missing (date)` issue when no night completed on `main` in 26 hours and none is
-   running. Install both with `sh tools/ci/install-nightly-timers` (from a checkout of `main`).
+   The night starts from the runner's host (#1304, Amendment 8): hp-laptop's `nightly-start.timer`
+   dispatches `nightly.yml` with `night=true` at 18:00 UTC; the workflow's own `schedule` is the
+   fallback, and its `night` job cancels a scheduled run when tonight's already exists. Every hour
+   `nightly-watchdog.timer` opens one `Nightly missing (date)` issue when no night completed on
+   `main` in 26 hours and none is running. Install both with `sh tools/ci/install-nightly-timers`
+   (from a checkout of `main`).
 
 | Step | Fails when | Fix |
 |---|---|---|

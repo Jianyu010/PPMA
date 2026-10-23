@@ -1,7 +1,7 @@
 # Dispatches tonight's nightly from hp-laptop (#1304), started by nightly-start.timer. The script
 # (scripts/ci_nightly_watchdog.py, installed as %h/ppma-ci/nightly-watchdog) dispatches nightly.yml
-# from main with night=true unless tonight's run already exists, so the fallback schedule
-# (nightly-watch.yml) and this timer never start two nights. Install with
+# from main with night=true unless tonight's run already exists; nightly.yml's own fallback
+# `schedule` cancels itself when this one ran first, so a night runs once. Install with
 # tools/ci/install-nightly-timers. The token is the host's `gh` login, or GH_TOKEN (Actions write)
 # in %h/.config/ppma-ci/gate-sweep.env, shared with the gate sweep.
 [Unit]

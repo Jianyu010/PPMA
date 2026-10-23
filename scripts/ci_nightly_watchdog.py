@@ -1,29 +1,32 @@
 #!/usr/bin/env python3
-"""Start tonight's nightly, and raise an alarm when no nightly completed (CI tier 5, #1304).
+"""Start tonight's nightly once, and raise an alarm when no nightly completed (CI tier 5, #1304).
 
 GitHub runs ``schedule`` best-effort: the nightly's 18:00 UTC cron started about three hours late
 and on 2026-10-22 never ran, which looked exactly like a quiet night. A green nightly tags the next
-patch version (#1303), so a missing one stalls the version silently. Two subcommands, run by
-hp-laptop's own timers (``tools/ci/nightly-start.timer`` and ``tools/ci/nightly-watchdog.timer``,
-ADR-0021 Amendment 8 as amended) and, as the fallback, by ``.github/workflows/nightly-watch.yml``:
+patch version (#1303), so a missing one stalls the version silently. hp-laptop's own timers
+(``tools/ci/nightly-start.timer`` and ``tools/ci/nightly-watchdog.timer``, ADR-0021 Amendment 8 as
+amended) run ``start`` and ``check``; ``nightly.yml``'s own ``schedule`` stays as the fallback
+starter, and ``.github/workflows/nightly-watch.yml`` as the fallback ``check``:
 
 - ``start``: dispatch ``nightly.yml`` from ``main`` with ``night=true``, unless tonight's night run
-  already exists (created since tonight's 18:00 UTC slot, less an hour of slack). Whichever of the
-  host timer and the fallback schedule comes first starts the night; the other finds it and stops,
-  so a night runs once.
+  already exists (created since tonight's 18:00 UTC slot, less an hour of slack).
+- ``guard``: the first job of a *scheduled* ``nightly.yml`` run. When another night run exists for
+  tonight, it cancels its own run (every job then skips, and a cancelled run is no completed
+  night); otherwise this run is the night. Whichever starter comes first runs the night, once. It
+  fails open: an API error lets the run go ahead, as a double night beats none.
 - ``check``: when no night run has *completed* on ``main`` in the last 26 hours (a cancelled or
   skipped run does not count) and none created in the last 12 hours is still queued or running,
   open one ``Nightly missing (YYYY-MM-DD)`` issue (``source/nightly``, ``type/ci``,
   ``priority/high``), or comment once per missed night on the one already open. When a night has
   completed again, close it; a night that merely started does not.
 
-A night run is one the schedule started (before #1304) or a dispatch titled ``Nightly`` (the
-workflow's ``run-name`` for ``night=true``); a hand run of the workflow without it is not a night.
+A night run is a scheduled one or a dispatch titled ``Nightly`` (the workflow's ``run-name`` for
+``night=true``); a hand run of the workflow without it is not a night.
 
 Standard library only; the GitHub REST API (hp-laptop fetches no git from github.com, #518). The
 token is ``GITHUB_TOKEN`` or ``GH_TOKEN``, else ``gh auth token`` (the host's own login).
 
-    python3 scripts/ci_nightly_watchdog.py start|check [--repo OWNER/REPO] [--dry-run]
+    python3 scripts/ci_nightly_watchdog.py start|check|guard [--repo OWNER/REPO] [--dry-run]
 """
 
 from __future__ import annotations
@@ -142,8 +145,8 @@ def missing_body(verdict: Verdict, repo: str) -> str:
             "",
             seen,
             f"Expected: the night of {verdict.night.isoformat()}, started at "
-            f"{SLOT_HOUR:02d}:00 UTC by hp-laptop's `nightly-start.timer` (the `nightly-watch.yml` "
-            "schedule is the fallback).",
+            f"{SLOT_HOUR:02d}:00 UTC by hp-laptop's `nightly-start.timer` (the nightly's own "
+            "`schedule` is the fallback).",
             "",
             "A green nightly tags the next patch version (#1303), so the version is stalled until "
             "one completes. Check the timer (`systemctl --user status nightly-start.timer` on "
@@ -261,6 +264,16 @@ def start(gh: GitHub, now: datetime, dry_run: bool = False) -> str:
     return f"dispatched {WORKFLOW} from main with night=true"
 
 
+def guard(gh: GitHub, now: datetime, own: int, dry_run: bool = False) -> tuple[bool, str]:
+    """Whether scheduled run ``own`` is tonight's night; cancels it when another one is."""
+    run = tonights_run([r for r in gh.runs() if r.get("id") != own], now)
+    if run is None:
+        return True, "no other night run tonight: this run is the night"
+    if not dry_run:
+        gh.call("POST", f"/actions/runs/{own}/cancel")
+    return False, f"tonight's night is run {run['id']}: cancelling this duplicate run {own}"
+
+
 def token() -> str:
     """The workflow's token, else the host's ``gh`` login."""
     for name in ("GITHUB_TOKEN", "GH_TOKEN"):
@@ -270,15 +283,33 @@ def token() -> str:
     return done.stdout.strip()
 
 
+def run_guard(dry_run: bool, repo: str) -> int:
+    """The ``guard`` step: write ``run=true|false`` to ``GITHUB_OUTPUT``, failing open."""
+    try:
+        go, said = guard(
+            GitHub(repo, token()), datetime.now(UTC), int(os.environ["GITHUB_RUN_ID"]), dry_run
+        )
+    except Exception as error:  # a double night beats none
+        go, said = True, f"::warning::could not check for tonight's other run ({error}); running"
+    output = os.environ.get("GITHUB_OUTPUT")
+    if output:
+        with open(output, "a", encoding="utf-8") as handle:
+            handle.write(f"run={'true' if go else 'false'}\n")
+    print(f"nightly-watchdog guard: {said}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
-    """Entry point for the host timers and the fallback workflow."""
+    """Entry point for the host timers and the workflows."""
     parser = argparse.ArgumentParser(prog="ci_nightly_watchdog", description=__doc__.split("\n")[0])
-    parser.add_argument("mode", choices=["start", "check"])
+    parser.add_argument("mode", choices=["start", "check", "guard"])
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", "Jianyu010/PPMA"))
     parser.add_argument(
         "--dry-run", action="store_true", help="say what it would do, write nothing"
     )
     args = parser.parse_args(argv)
+    if args.mode == "guard":
+        return run_guard(args.dry_run, args.repo)
     gh = GitHub(args.repo, token())
     act = start if args.mode == "start" else check
     print(f"nightly-watchdog {args.mode}: {act(gh, datetime.now(UTC), args.dry_run)}")

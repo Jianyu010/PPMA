@@ -606,15 +606,18 @@ covers the nightly, and points 2 and 3 apply to it as follows:
 
 - **Started from the host.** `tools/ci/nightly-start.timer` (18:00 UTC) runs
   `scripts/ci_nightly_watchdog.py start`, installed as `~/ppma-ci/nightly-watchdog`, which
-  dispatches `nightly.yml` from `main` with `night=true`. `nightly.yml` has no `schedule` of its
-  own; a night run is titled `Nightly` and follows `SOAK_NIGHTLY`, a hand run is
-  `Nightly (by hand)` and follows only its `soak` input.
-- **Once a night.** `nightly-watch.yml`'s schedule (18:30 UTC) is the fallback starter. Both
-  starters dispatch only when no night run was created since tonight's 18:00 UTC slot (less an
-  hour), so the late fallback finds the timer's run and stops.
+  dispatches `nightly.yml` from `main` with `night=true` unless tonight's night run already exists
+  (created since tonight's 18:00 UTC slot, less an hour). A night run is titled `Nightly` and
+  follows `SOAK_NIGHTLY`; a hand run is `Nightly (by hand)` and follows only its `soak` input.
+- **Once a night.** `nightly.yml` keeps its 18:00 UTC `schedule` as the fallback starter, so the
+  nightly keeps running on a host without the timer. A scheduled run's first job, `night`
+  (`ci_nightly_watchdog.py guard`), cancels the run when another night run exists for tonight;
+  every other job waits for it and skips after the cancel, and a cancelled run is no completed
+  night for the watchdog. Whichever starter comes first runs the night. The guard fails open: an
+  error lets the run go ahead, since a double night beats none.
 - **A missing night is an issue.** `tools/ci/nightly-watchdog.timer` runs `check` every hour on the
-  host itself, so a stopped runner or a dropped schedule still reaches it (`nightly-watch.yml` at
-  23:30 UTC is its fallback). When no night run ran to the end on `main` in the last 26 hours (a
+  host itself, so a stopped runner or a dropped schedule still reaches it (`nightly-watch.yml`'s
+  schedule at 23:30 UTC is its fallback). When no night run ran to the end on `main` in the last 26 hours (a
   cancelled or skipped run does not count) and none created in the last 12 hours, a night's longest
   plausible run, is queued or running, it opens one `Nightly missing (YYYY-MM-DD)` issue
   (`source/nightly`, `type/ci`, `priority/high`) naming the last run and the expected night, or
@@ -623,11 +626,12 @@ covers the nightly, and points 2 and 3 apply to it as follows:
   alarms.
 - **Install.** `sh tools/ci/install-nightly-timers` from a checkout of `main` copies the script,
   the units and main's `gate-job-started` hook (which admits `nightly-watch.yml`) to hp-laptop
-  over ssh. Until then the fallback schedule starts and checks the night, best-effort.
+  over ssh. Until then `nightly.yml`'s schedule starts the night as before, best-effort, and the
+  fallback check is refused by the installed hook, so a missed night alarms only after the install.
 
 `tests/ci/test_ci_nightly_watchdog.py` covers the decisions offline (a night inside the window,
-none, an open issue, a run in progress, a stalled queue, a hand run, a second starter), the units
-and the trigger.
+none, an open issue, a run in progress, a stuck nightly, a hand run, a second starter, the guard),
+the units and the trigger.
 
 ## Amendment 9 (Accepted 2026-10-22, #943): a conversation answer wakes any finding
 
