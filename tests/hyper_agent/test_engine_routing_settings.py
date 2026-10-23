@@ -817,6 +817,10 @@ def test_routing_diagnostics_starts_empty_and_is_not_cached(client: TestClient) 
     assert body["reasons"] == {}
     assert body["last_reason"] is None
     assert body["last_at"] is None
+    # H03/H05: the shadow block is part of the same answer, and it starts as a readable zero.
+    assert body["shadow"]["stored"] == 0
+    assert body["shadow"]["held"] == 0
+    assert body["shadow"]["skips"] == {}
 
 
 def test_routing_diagnostics_needs_the_setup_token(client: TestClient) -> None:
@@ -837,6 +841,19 @@ def test_the_manager_reports_the_counts_the_router_recorded(
     assert counts.switched == 1
     assert counts.reasons == {"timeout": 1}
     assert counts.last_reason == "timeout"
+
+
+def test_the_diagnostics_say_why_no_shadow_pairs_exist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """H05: a sample of zero has to carry its reason, or the absence reads as a fault."""
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    manager.shadow_pairs.note_skip("switched-off")
+    manager.shadow_pairs.note_skip("not-drawn")
+    shadow = manager.routing_counts().shadow
+    assert shadow.skips == {"switched-off": 1, "not-drawn": 1}
+    assert shadow.stored == 0
+    assert shadow.pending == 0
 
 
 def test_put_routing_saves_the_dial(client: TestClient) -> None:

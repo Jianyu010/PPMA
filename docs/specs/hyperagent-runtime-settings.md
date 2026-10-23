@@ -300,6 +300,15 @@ the last one. It holds integers and a timestamp and nothing else — no request 
 or answers — because a diagnostic is what tells a future report whether a switch happened at all and
 what the verdict and source were (handoff §16), not a place to store what the owner said. The counts
 are process-local and describe, they never decide: routing reads the dial and readiness, never these
+counts. The answer carries a `shadow` block beside them, and it is the one that can say *why there
+is no sample*: `stored` is how many pairs were kept, `held`/`pending`/`settled`/`answered`/`failed`
+follow them through the run, and `skips` is a short reason per request that never got a run —
+`switched-off`, `no-local`, `not-drawn`, `other-task`, `unnamed`. A zero with no reason would be
+indistinguishable from a broken shadow, which is exactly what a coverage claim must not be, so the
+two switches stay separate in the counting too: turning routing off does not stop the measurement
+(the shadow switch does), and with no engine attached every request is counted `no-local` rather
+than quietly disappearing. The counts are still integers and words, never a request id, a label, a
+prompt or an answer.
 numbers, so a restart starting at zero cannot change how a reply is answered. A reason is recorded
 against the answering leg and a request that both engines refused is counted as failed with the last
 reason, so the buckets add up to the asks seen rather than double-counting a switch.

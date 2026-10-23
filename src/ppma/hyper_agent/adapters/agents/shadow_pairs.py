@@ -59,6 +59,8 @@ DEFAULT_TTL_SECONDS = 24 * 60 * 60.0
 class ShadowCounts:
     """What the store has done, so a card or a report can say why pairs are missing (H03)."""
 
+    stored: int
+    """Pairs kept since this process started, which is the numerator of coverage (H03)."""
     held: int
     settled: int
     answered: int
@@ -67,6 +69,8 @@ class ShadowCounts:
     busy_skips: int
     dropped: int
     closed_skips: int
+    pending: int
+    skips: dict[str, int]
 
 
 class ShadowPairs:
@@ -95,6 +99,9 @@ class ShadowPairs:
         self._busy_skips = 0
         self._dropped = 0
         self._closed_skips = 0
+        self._stored = 0
+        # Requests the router never offered, by short reason: the denominator coverage needs (H03).
+        self._skips: dict[str, int] = {}
 
     # ------------------------------------------------------------------ reading
 
@@ -123,7 +130,14 @@ class ShadowPairs:
             busy_skips=self._busy_skips,
             dropped=self._dropped,
             closed_skips=self._closed_skips,
+            stored=self._stored,
+            pending=len(records) - len(settled),
+            skips=dict(self._skips),
         )
+
+    def note_skip(self, reason: str) -> None:
+        """Count one request that got no shadow run. The reason is a word, never a request."""
+        self._skips[reason] = self._skips.get(reason, 0) + 1
 
     @property
     def busy(self) -> bool:
@@ -154,6 +168,7 @@ class ShadowPairs:
         self._ids.add(pair.request_id)
         self._trim()
         self._busy = True
+        self._stored += 1
         self._task = asyncio.get_running_loop().create_task(self._run(record, agent))
         # The id and the task only: a pair's words are the owner's and never reach a log (H08).
         logger.debug("shadow: started %s for task %s", pair.request_id, pair.task)

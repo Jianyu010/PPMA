@@ -92,3 +92,12 @@ class ShadowSink(Protocol):
     def collected(self) -> int:
         """How many pairs this build holds, which selects the sampler's warmup or steady rate."""
         ...
+
+    def note_skip(self, reason: str) -> None:
+        """Count one request that got no shadow run, and why (H03).
+
+        A drop with no denominator is indistinguishable from a bug: without this, "no pairs
+        answered" cannot be told apart from "no pairs were ever drawn", and a coverage claim would
+        be unfalsifiable (H05). ``reason`` is a short stable word, never a request's content.
+        """
+        ...

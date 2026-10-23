@@ -71,7 +71,7 @@ from ppma.hyper_agent.adapters.agents.local_router import LocalSends
 from ppma.hyper_agent.adapters.agents.ollama_runtime import OllamaRuntime
 from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
 from ppma.hyper_agent.adapters.agents.runtime import RuntimeAgent
-from ppma.hyper_agent.adapters.agents.shadow_pairs import ShadowPairs
+from ppma.hyper_agent.adapters.agents.shadow_pairs import ShadowCounts, ShadowPairs
 from ppma.hyper_agent.adapters.agents.switch_stats import SwitchStats
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_a2a import JiuwenSwarmA2AHarness
@@ -118,6 +118,7 @@ from ppma.hyper_agent.ports.settings import (
     RoutingSettings,
     RoutingUpdate,
     RoutingView,
+    ShadowCoverage,
     Slot,
     TrustUpdate,
 )
@@ -544,6 +545,23 @@ def _local_client_url(value: str) -> str:
     """
     url = value.strip().rstrip("/")
     return f"{url}/v1" if urlsplit(url).path in {"", "/"} else url
+
+
+def _shadow_coverage(counts: ShadowCounts) -> ShadowCoverage:
+    """Name the store's counters the way the diagnostics route reads them (#773 §18)."""
+    return ShadowCoverage(
+        stored=counts.stored,
+        held=counts.held,
+        settled=counts.settled,
+        answered=counts.answered,
+        failed=counts.failed,
+        pending=counts.pending,
+        duplicates=counts.duplicates,
+        busy_skips=counts.busy_skips,
+        dropped=counts.dropped,
+        closed_skips=counts.closed_skips,
+        skips=dict(counts.skips),
+    )
 
 
 def _new_local_binding(
@@ -1389,12 +1407,15 @@ class EngineManager:
         return None
 
     def routing_counts(self) -> RoutingCounts:
-        """What routing has done since this process started (#773 §16).
+        """What routing and shadow learning have done since this process started (#773 §16).
 
         Read-only and live: these counters describe, they never decide, and a restart starts
         from zero. They carry no label, prompt, answer or request id, so they are safe to show.
+        The shadow block is joined here rather than in the router's counters because it is the
+        store, not the router, that knows what happened to a pair after it was offered.
         """
-        return self.switch_stats.snapshot()
+        counts = self.switch_stats.snapshot()
+        return counts.model_copy(update={"shadow": _shadow_coverage(self.shadow_pairs.counts())})
 
     def routing(self) -> RoutingView:
         """The saved preference, the local engine and whether an API target is usable (§9)."""

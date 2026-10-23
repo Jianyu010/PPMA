@@ -23,7 +23,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
-from ppma.hyper_agent.adapters.agents.shadow_sampling import decide
+from ppma.hyper_agent.adapters.agents.shadow_sampling import SkipReason, decide
 from ppma.hyper_agent.adapters.agents.switch_stats import SwitchStats, reason_for
 from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest
 from ppma.hyper_agent.ports.errors import (
@@ -55,6 +55,28 @@ contract (a command decision, a dispatch) can only be shadowed once a comparison
 "correct" means for it, which is the quality slice's job (D4); until then a mission or tool task is
 never re-run for a sample (H04).
 """
+
+SHADOW_SKIP_SWITCHED_OFF = "switched-off"
+"""The owner has the shadow switch off, so nothing was drawn (H03)."""
+
+SHADOW_SKIP_NO_LOCAL = "no-local"
+"""No local engine is attached, so there is nothing to run a pair on."""
+
+SHADOW_SKIP_NOT_DRAWN = "not-drawn"
+"""The draw said no, which is most requests once the steady rate applies."""
+
+SHADOW_SKIP_OTHER_TASK = "other-task"
+"""A task whose answer this build has no rubric to compare (H04)."""
+
+SHADOW_SKIP_UNNAMED = "unnamed"
+"""The answer carried no request id, so a pair could not be deduplicated (H10)."""
+
+_SKIP_KEYS: dict[SkipReason, str] = {
+    SkipReason.SWITCHED_OFF: SHADOW_SKIP_SWITCHED_OFF,
+    SkipReason.NO_LOCAL: SHADOW_SKIP_NO_LOCAL,
+    SkipReason.NOT_DRAWN: SHADOW_SKIP_NOT_DRAWN,
+}
+"""The sampler's reasons as the short words a counter and a report use."""
 
 DEFAULT_COHORT_SEED = "ppma-local-shadow"
 """The cohort the sampling digest is taken under, stable across restarts by design."""
@@ -230,11 +252,18 @@ class LocalRouterAgent:
         that cannot be deduplicated would weigh twice in any average computed from it (H10).
         """
         sink = self._shadow
-        if sink is None or request.task not in SHADOW_TASKS:
+        if sink is None:
+            return
+        if request.task not in SHADOW_TASKS:
+            sink.note_skip(SHADOW_SKIP_OTHER_TASK)
             return
         local = self._local()
         request_id = answer.provenance.request_id
-        if local is None or not request_id:
+        if local is None:
+            sink.note_skip(SHADOW_SKIP_NO_LOCAL)
+            return
+        if not request_id:
+            sink.note_skip(SHADOW_SKIP_UNNAMED)
             return
         decision = decide(
             request_id,
@@ -244,6 +273,10 @@ class LocalRouterAgent:
             local_attached=True,
         )
         if not decision.sampled:
+            # Every declined request is counted with its reason, so "no pairs" can always be read
+            # as a decision instead of as a silent failure (H03, H05).
+            reason = decision.skipped_reason
+            sink.note_skip(SHADOW_SKIP_NOT_DRAWN if reason is None else _SKIP_KEYS[reason])
             return
         pair = ShadowPair(
             request_id=request_id,
@@ -266,7 +299,12 @@ class LocalRouterAgent:
         view = self._state()
         if not view.settings.enabled or self._local() is None:
             # Off, or nothing local to try: the API leg answers exactly as it did before (#773).
-            return await self._inner.ask(request)
+            answer = await self._inner.ask(request)
+            # The shadow is its own switch (§18): what it measures is the local model's answer to
+            # a question the API answered anyway, not the dial. So a request is offered here too,
+            # and with the switch off, no engine or no request id the reason is counted instead.
+            await self._maybe_shadow(request, answer, view)
+            return answer
         order = self._order(view)
         first = order[0][0]
         started = self._clock()

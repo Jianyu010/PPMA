@@ -306,6 +306,50 @@ def test_after_a_close_nothing_new_starts() -> None:
     asyncio.run(scenario())
 
 
+def test_a_request_the_router_never_offered_is_counted_with_its_reason() -> None:
+    # H03/H05: without a denominator "no pairs answered" cannot be told from "no pairs drawn".
+    store = ShadowPairs()
+    store.note_skip("switched-off")
+    store.note_skip("switched-off")
+    store.note_skip("no-local")
+    counts = store.counts()
+    assert counts.skips == {"switched-off": 2, "no-local": 1}
+    assert counts.stored == 0, "a skipped request is not a pair"
+    assert counts.held == 0
+
+
+def test_the_store_counts_a_pair_it_kept_even_after_it_is_dropped() -> None:
+    # H03: "stored" is what was sampled; "held" is what survives. Coverage needs the first.
+    async def scenario() -> None:
+        agent = SlowAgent()
+        store = ShadowPairs(limit=1)
+        for request_id in ("req-1", "req-2"):
+            agent.release.set()
+            assert await store.offer(_pair(request_id), agent) == STORED
+            await store.idle()
+            agent.release.clear()
+        counts = store.counts()
+        assert (counts.stored, counts.held, counts.dropped) == (2, 1, 1)
+
+    asyncio.run(scenario())
+
+
+def test_a_pair_is_pending_until_its_local_run_ends() -> None:
+    # H03: pending is not settled; a report that showed only settled pairs would understate work.
+    async def scenario() -> None:
+        agent = SlowAgent()
+        store = ShadowPairs()
+        assert await store.offer(_pair(), agent) == STORED
+        counts = store.counts()
+        assert (counts.pending, counts.settled) == (1, 0)
+        agent.release.set()
+        await store.idle()
+        counts = store.counts()
+        assert (counts.pending, counts.settled) == (0, 1)
+
+    asyncio.run(scenario())
+
+
 def test_a_reader_sees_the_same_counts_as_the_store() -> None:
     # H03: the counts are what a card or a report can say about coverage; nothing here is content.
     async def scenario() -> None:

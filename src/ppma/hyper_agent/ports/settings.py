@@ -277,6 +277,36 @@ that caused it are never part of this.
 """
 
 
+class ShadowCoverage(BaseModel):
+    """What shadow learning did with the requests it saw, in counts (#773 §18, H03, H05).
+
+    The point of these numbers is to say what is *missing* as well as what happened: an owner who
+    reads "0 answered, 0 drawn, 41 switched off" learns that the switch is the reason there is no
+    reference score, which is exactly what a sample of zero must not hide. Nothing here is content
+    — no request id, task text, label, prompt or answer — and nothing here decides anything.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    stored: int = 0
+    """Pairs kept since this process started: the requests that did get a local run."""
+    held: int = 0
+    """Pairs still held, after the time-to-live and the bound have had their say."""
+    settled: int = 0
+    answered: int = 0
+    failed: int = 0
+    """Local runs that ended in a named failure, or an answer this build cannot compare."""
+    pending: int = 0
+    """Held pairs whose local run has not finished yet."""
+    duplicates: int = 0
+    busy_skips: int = 0
+    """Skipped because one shadow was already running: a count of the samples not taken (H02)."""
+    dropped: int = 0
+    closed_skips: int = 0
+    skips: dict[str, int] = Field(default_factory=dict)
+    """Why a request was never offered, by short reason, so coverage has a denominator (H05)."""
+
+
 class RoutingCounts(BaseModel):
     """How routing actually answered, counted since this process started (#773 §16).
 
@@ -303,6 +333,8 @@ class RoutingCounts(BaseModel):
     last_reason: SwitchReason | None = None
     """Why the most recent failed attempt ended; ``None`` until one has failed."""
     last_at: datetime | None = None
+    shadow: ShadowCoverage = Field(default_factory=ShadowCoverage)
+    """What shadow learning did, kept beside the routing counts because it is read the same way."""
 
 
 class RoutingView(BaseModel):

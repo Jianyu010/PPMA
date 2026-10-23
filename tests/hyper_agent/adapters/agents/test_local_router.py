@@ -106,6 +106,7 @@ def _view(
     seconds: float = 30.0,
     local: bool = True,
     shadow: bool = False,
+    shadow_rate: float = 1.0,
 ) -> RoutingView:
     return RoutingView(
         settings=RoutingSettings(
@@ -113,7 +114,9 @@ def _view(
             strictness=strictness,
             max_target_switches=switches,
             interactive_deadline_seconds=seconds,
-            shadow=ShadowSettings(enabled=shadow),
+            shadow=ShadowSettings(
+                enabled=shadow, warmup_sample_rate=shadow_rate, steady_sample_rate=shadow_rate
+            ),
         ),
         local=LocalEngineView(
             deployment_mode="external" if local else "none",
@@ -567,6 +570,7 @@ class Sink:
 
     def __init__(self, *, outcome: str = STORED, error: Exception | None = None) -> None:
         self.offers: list[tuple[ShadowPair, Agent]] = []
+        self.skips: list[str] = []
         self.outcome = outcome
         self.error = error
 
@@ -578,6 +582,9 @@ class Sink:
 
     def collected(self) -> int:
         return 0
+
+    def note_skip(self, reason: str) -> None:
+        self.skips.append(reason)
 
 
 def test_the_api_answer_is_also_offered_to_the_local_engine() -> None:
@@ -619,6 +626,7 @@ def test_a_task_the_comparison_cannot_read_is_not_shadowed() -> None:
     request = replace(_ask(), task="command.decide")
     _run(router, request)
     assert sink.offers == []
+    assert sink.skips == ["other-task"]
 
 
 def test_a_request_without_an_id_is_not_shadowed() -> None:
@@ -628,14 +636,27 @@ def test_a_request_without_an_id_is_not_shadowed() -> None:
     router = _router(api, local, _view(shadow=True), shadow=sink)
     _run(router)
     assert sink.offers == []
+    assert sink.skips == ["unnamed"]
 
 
 def test_the_switch_off_draws_nothing_even_at_a_permissive_dial() -> None:
-    # §18: the shadow is the owner's choice, not a consequence of routing being on.
+    # §18: the shadow is the owner's choice, not a consequence of routing being on. H03: the
+    # refusal is counted with its reason, so an empty sample has a readable cause.
     api, local, sink = ApiLeg("api"), Leg("local"), Sink()
     router = _router(api, local, _view(shadow=False), shadow=sink)
     _run(router)
     assert sink.offers == []
+    assert sink.skips == ["switched-off"]
+
+
+def test_a_draw_that_says_no_is_counted_as_not_drawn() -> None:
+    # H05: most requests are not drawn once the steady rate applies; that is a decision, and it
+    # has to be visible as one rather than reading as a shadow that silently failed.
+    api, local, sink = ApiLeg("api"), Leg("local"), Sink()
+    router = _router(api, local, _view(shadow=True, shadow_rate=0.0), shadow=sink)
+    _run(router)
+    assert sink.offers == []
+    assert sink.skips == ["not-drawn"]
 
 
 def test_with_no_local_engine_there_is_nothing_to_shadow() -> None:
@@ -644,6 +665,18 @@ def test_with_no_local_engine_there_is_nothing_to_shadow() -> None:
     router = _router(api, None, _view(local=False, shadow=True), shadow=sink)
     _run(router)
     assert sink.offers == []
+    assert sink.skips == ["no-local"]
+
+
+def test_the_shadow_follows_its_own_switch_not_the_dial() -> None:
+    # §18: two switches, two meanings. Turning routing off stops PPMA choosing the local model;
+    # it does not stop measuring it, which is what an owner who left learning on asked for.
+    api, local, sink = ApiLeg("api"), Leg("local"), Sink()
+    router = _router(api, local, _view(enabled=False, shadow=True), shadow=sink)
+    answer = _run(router)
+    assert answer.provenance.adapter == "api"
+    assert [pair.request_id for pair, _ in sink.offers] == ["req-1"]
+    assert sink.skips == []
 
 
 def test_a_pair_the_store_cannot_keep_does_not_cost_the_owners_reply() -> None:
