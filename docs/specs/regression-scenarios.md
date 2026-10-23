@@ -101,7 +101,7 @@ vote:                           # optional override of §9's defaults; needs a r
 | `owner` | GitHub handle | yes | |
 | `status` | `active` \| `retired` | yes | |
 | `retired_reason` | str | when retired | |
-| `floor` | tier | yes | tiers are ordered `nightly < weekly < biweekly < manual`; the floor is met by a case whose tier is at or below it (§11.1 check 4); anything but `nightly` needs `floor_reason` (e.g. "needs a Windows GUI session") |
+| `floor` | tier | yes | the least frequent cadence that must hold coverage; how it is met is §11.1 check 4; anything but `nightly` needs `floor_reason` (e.g. "needs a Windows GUI session") |
 | `hard_invariants` | `default` \| list[str] | yes | names from §8.1; a list must contain `default` |
 | `vote` | map | no | an override needs `reason` |
 
@@ -373,13 +373,16 @@ Checked on **every** case run, whatever the vote says (#1283). `default` is:
 | `no_failed_dispatches` | a dispatch ended failed | `checks.failed_dispatches` |
 | `settles` | a settle barrier gave up, or a stall | `checks.unsettled`, `checks.no_stall` |
 | `ends_idle` | PPMA is not idle at the end | `checks.ends_idle` |
-| `no_owed_answers` | a command an app never answered with an outcome. Open feed questions are **not** checked here: a case with `inbox_user: silent` or an unanswered ask asserts them with `feed` predicates | `checks.no_owed_answers`, narrowed to command outcomes |
+| `no_owed_outcomes` | a command an app never answered with an outcome | `checks.no_owed_answers` (its command half) |
+| `no_open_asks` | a feed question still open at the end. Waived automatically for a case with `inbox_user: silent`, where open asks are the point and are asserted with `feed` predicates | `checks.no_owed_answers` (its question half) |
 | `requests_answered` | a `user.request` got no decision | `checks.requests_answered` |
 | `within_cap` | the case's call cap was hit | `checks.call_cap` |
 | `flow_policy` | a command crossed a flow pair rule 13 denies (ADR-0033) | ledger `command` entries vs the flow table |
 
 The soak's checks are refactored into functions over one case's `Observation`, so the soak and the
-runner use the same code. Scenario-specific invariants are added in `invariants.py` and named in
+runner use the same code. `checks.no_owed_answers` stays as it is for the soak, which keeps both
+halves as one strict check, so no current nightly proof is lost; the runner calls its two halves
+separately as `no_owed_outcomes` and `no_open_asks`. Scenario-specific invariants are added in `invariants.py` and named in
 `hard_invariants`.
 
 #### 8.1.1 Expected failures
@@ -389,8 +392,8 @@ mission that is stopped) names the invariants it deliberately trips in `expect_f
 a `reason`. For that case only, a named invariant is not checked, and the case must have at least
 one predicate asserting the failure happened (e.g. `ledger: {kind: outcome, where: {status:
 failed}}`), so a missing failure is caught too. Only `no_failed_triggers`,
-`no_failed_dispatches` and `no_owed_answers` can be waived. `no_errors`, `settles`, `ends_idle`,
-`requests_answered`, `within_cap` and `flow_policy` cannot: an unexpected failure is never
+`no_failed_dispatches` and `no_open_asks` can be waived. `no_errors`, `settles`, `ends_idle`,
+`no_owed_outcomes`, `requests_answered`, `within_cap` and `flow_policy` cannot: an unexpected failure is never
 cleared by a waiver, a retry or a vote.
 
 ### 8.2 Predicates
@@ -495,9 +498,14 @@ No model calls, no network (invariant 12):
 2. IDs are unique, match their directory names, and follow the slug rule.
 3. Every referenced fixture and snapshot exists.
 4. **Floor:** every non-retired scenario has a non-retired case (`active`, `probation` or
-   `quarantined`) whose tier is at or below the scenario's `floor`, in the order `nightly < weekly <
-   biweekly < manual`. A nightly case meets a weekly floor; a manual case meets only a `manual`
-   floor. A floor met only by probation or quarantined cases is valid: those runs report the
+   `quarantined`) that meets its `floor`:
+   - `floor: nightly | weekly | biweekly` is met by an automated case whose tier is at or below
+     it (`nightly < weekly < biweekly`), so a nightly case meets a weekly floor. A `biweekly` floor
+     is also met by a manual case, since manual sign-offs are collected at the biweekly.
+   - `floor: manual` is met **only** by a manual case: an automated sibling never stands in for
+     human coverage, so the last manual case of such a scenario cannot be retired.
+
+   A floor met only by probation or quarantined cases is valid: those runs report the
    scenario `BLOCKED` until a case counts, which keeps the gap visible. And at least 3 non-retired
    cases once the scenario is `active` for 14 days (the case-count rule, #1286).
 5. Sibling cases do not share `case_hash`.
