@@ -292,11 +292,16 @@ Context: `CATEGORIES`, `VERBS`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`,
 > invitation, an answer to a question, a confirmation of a booking. If it does, and neither surface
 > nor the open work shows PPMA doing that, list in `unplaced` what it takes for granted, each as a
 > short noun phrase ("an invitation sent on the user's behalf"); give your reasoning in the
-> rationale, not there. Do not apply verbs as if the earlier action had happened.
+> rationale, not there. Do not apply verbs as if the earlier action had happened. Only an action
+> PPMA itself took counts: what the user, other people or bots did is never PPMA's, however much
+> the event answers it. When nothing is unplaced, leave `unplaced` empty; never write "nothing"
+> or "none" in it.
 
 The last paragraph is single-event only (`RESPONDS_ADDITION`); batch intake (§4) keeps the
 paragraphs above it. A non-empty `unplaced` on an app event marks the entries the event created,
-or an `episode` the Core creates (spec §14 rule 12, #262).
+or an `episode` the Core creates (spec §14 rule 12, #262). The Core drops an item that is blank
+or says "nothing"/"none", and marks nothing for an event type its app declares
+`responds_to_ppma: false` (ADR-0032 Amendment 3, #1278).
 
 The `until` and `tier` lines are strict about leaving `until` out (#1148, owner): `until` is the
 only thing that lets a situation leave the surface (no age-out, no size limit), and live on

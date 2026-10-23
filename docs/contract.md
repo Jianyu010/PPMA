@@ -137,7 +137,7 @@ On the wire, names are snake_case; the MCP bridge maps them to MCP's camelCase (
 ```
 AppManifest {
   app, version, display_name,
-  emits:     [ { type, description, payload_schema, sensitivity? } ],
+  emits:     [ { type, description, payload_schema, sensitivity?, responds_to_ppma? } ],
   tools:     [ { name, description, input_schema, output_schema?,
                  effect: none|create|update|delete|external|send,
                  reversible, requires_confirmation, default_threshold,
@@ -161,6 +161,9 @@ AppManifest {
   event type carries, for flow policy (§6a). An event type without one is unlabelled, which PPMA
   treats as `health`, `financial` and `personal` at once: a connector or app that wants its
   data to reach other apps declares it.
+- `responds_to_ppma` (bool, default `true`): `false` says events of the type report activity the
+  app observes (the user's, other people's, bots'), never a response to something PPMA did, so
+  PPMA never tells the user it cannot place one (PPMA spec §14 rule 12, ADR-0032 Amendment 3).
 - `holding` (optional) marks a tool that claims a piece of work for PPMA or releases it
   (ADR-0039). Its args name the work's URI; the app settles a race and answers `rejected` when
   the claim lost. A holding tool's `effect` is never `none`.
