@@ -68,8 +68,16 @@ if (-not (Test-Path -LiteralPath $connectorPython)) { throw "GitHub connector ru
 if ($LASTEXITCODE -ne 0) { throw 'Could not save the GitHub CLI credential in Windows Credential Manager.' }
 
 Write-Host "Configuring GitHub access for $repoPath..."
+# Do not use the full --check here: it scans GitHub's issue/PR history, which may fail
+# independently of a valid login (rate limits, repository-specific access, transient errors).
+Write-Host 'Verifying GitHub credentials with the connector (GET /user only)...'
+try {
+    Invoke-Native $connectorPython @('-m','ppma_code.main','--check-auth')
+} catch {
+    throw "The connector could not authenticate to GitHub. Check gh auth status, HTTPS_PROXY, and Windows Credential Manager. $_"
+}
+Write-Host 'GitHub authentication succeeded. Starting the connector...'
 Invoke-Native $connectorPython @('-m','ppma_code.main','--repo',$repoPath,'--no-dialogs','--login','on')
-Invoke-Native $connectorPython @('-m','ppma_code.main','--check')
 
 # Ensure the desktop backend is available; the user may link apps later from the desktop UI.
 $ready = $false
@@ -100,7 +108,9 @@ if (-not (@($linked) | Where-Object app_id -eq 'code')) {
         } catch { }
         if (-not $candidate) { Start-Sleep -Seconds 1 }
     }
-    if (-not $candidate) { throw 'PPMA did not discover Git & GitHub. Check the connector process and rerun.' }
+    if (-not $candidate) {
+        throw 'GitHub authentication worked, but PPMA did not discover the local connector. Check the per-user Task Scheduler/Run-key startup and port 8791, then rerun.'
+    }
     $body = @{ candidate_id = 'code' } | ConvertTo-Json -Compress
     Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$port/_local/apps" -Headers $headers -ContentType 'application/json' -Body $body -TimeoutSec 20 | Out-Null
 }
@@ -112,5 +122,8 @@ for ($i = 0; $i -lt 20; $i++) {
     if ($card.status -eq 'connected') { $connected = $true; break }
     Start-Sleep -Seconds 1
 }
-if (-not $connected) { throw 'Git & GitHub is paired but its command stream did not connect. Rerun this script after checking PPMA.exe.' }
+if (-not $connected) {
+    $detail = if ($card -and $card.status_detail) { [string]$card.status_detail } else { 'No connected stream reported.' }
+    throw "GitHub authentication succeeded but the PPMA app stream is not connected: $detail Check PPMA.exe, loopback port 8791 and the connector login task."
+}
 Write-Host 'Git & GitHub is connected to PPMA.' -ForegroundColor Green
