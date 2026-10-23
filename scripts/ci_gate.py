@@ -452,6 +452,17 @@ def targets_default_branch(pull: dict[str, Any]) -> bool:
     return not ref or not default or ref == default
 
 
+def note_non_default(gh: GitHub, sha: str, run_url: str) -> None:
+    """Replace the verdict a PR's old base earned with a pending note (#1298).
+
+    A head that never carried a ``merge-gate`` keeps none: only a verdict that exists can go
+    stale, and a PR that is born into an integration branch was never reviewed or judged.
+    """
+    description = gh.gate_description(sha)
+    if description and description != NON_DEFAULT:
+        gh.status(sha, "pending", NON_DEFAULT, run_url)
+
+
 def ready_problems(
     role: str, pull: dict[str, Any], runs: list[dict[str, Any]], required: list[str]
 ) -> list[str]:
@@ -915,7 +926,8 @@ def _judge(
     pull = gh.pull(number, wait=wait)
     if not targets_default_branch(pull):
         base = (pull.get("base") or {}).get("ref")
-        print(f"auto: #{number} targets `{base}`, not the default branch; no merge-gate")
+        note_non_default(gh, pull["head"]["sha"], run_url)  # a stale verdict cannot stand
+        print(f"auto: #{number} targets `{base}`, not the default branch; tier 1 only")
         return False
     if LABEL in {label["name"] for label in pull.get("labels", [])}:
         print(f"auto: #{number} has `{LABEL}`; the human route posts the gate")
@@ -1155,7 +1167,7 @@ def guard(gh: GitHub, event: dict[str, Any], required: list[str], run_url: str) 
             # A PR retargeted away from the default branch would keep the verdict its old base
             # earned: replace it, so a hand-merge into the integration branch never reads a
             # `main` verdict. The sweep evaluates the head again if the base moves back (#1298).
-            gh.status(sha, "pending", NON_DEFAULT, run_url)
+            note_non_default(gh, sha, run_url)
             gh.comment(
                 number,
                 f"This PR targets `{base}`, not the default branch, so it has no "

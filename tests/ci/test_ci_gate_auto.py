@@ -650,6 +650,18 @@ def test_the_sweep_re_checks_only_what_the_automatic_route_posted() -> None:
     assert gh.posted[-1][1] == "success"
 
 
+def test_the_sweep_replaces_a_stale_green_on_a_non_default_pr() -> None:
+    gh = FakeGitHub()
+    gh.gates[SHA] = AUTO_SUCCESS
+    gh.pr["base"] = INTEGRATION
+    sweep(gh, REQUIRED, "run")
+    assert gh.posted == [(SHA, "pending", NON_DEFAULT)]
+    gh = FakeGitHub()  # a head that never carried a gate keeps none
+    gh.pr["base"] = INTEGRATION
+    sweep(gh, REQUIRED, "run")
+    assert gh.posted == []
+
+
 def test_the_sweep_judges_again_a_pr_whose_base_came_back() -> None:
     gh = FakeGitHub()
     gh.gates[SHA] = NON_DEFAULT
