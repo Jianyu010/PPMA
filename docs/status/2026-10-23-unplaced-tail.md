@@ -1,0 +1,1 @@
+- 2026-10-23 — **Rule 12 reads a "no"'s tail (#1313)**: an `unplaced` item like "no, Alex never received the invitation PPMA sent" is kept, since a reason after a comma, colon, semicolon or bracket that names PPMA is a finding (a dash still always marks a reason); "none other than Alex …" is kept; "It's nothing", "That's none" and "I see nothing" are dropped.
