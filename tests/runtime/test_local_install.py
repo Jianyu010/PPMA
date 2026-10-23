@@ -126,6 +126,37 @@ def test_bytes_stay_inside_what_the_job_was_opened_for() -> None:
         jobs.progress(job.job_id, -1)
 
 
+def test_a_finished_download_is_not_yet_a_ready_install() -> None:
+    """A10: 100% of the bytes is a download claim; readiness is the walk's last phase.
+
+    The GUI shows a percentage, so this is the number an owner is most likely to read as "done".
+    It is not: verification, a start and the technical checks still have to happen, and only
+    ``ready_unprofiled`` ends the job.
+    """
+    jobs = _jobs()
+    job = jobs.advance(jobs.start(_request()).job_id)
+    assert job.phase is InstallPhase.DOWNLOADING
+    job = jobs.progress(job.job_id, 3000)
+    assert (job.completed_bytes, job.total_bytes) == (3000, 3000)
+    assert job.phase is InstallPhase.DOWNLOADING, "bytes are recorded, not a phase change"
+    assert job.phase not in FINISHED
+
+
+def test_readiness_is_a_technical_claim_not_a_quality_one() -> None:
+    """A10: ``ready_unprofiled`` says a service answered; a profile is a separate record.
+
+    Nothing here grades the model: the walk can finish with no profile at all, and the phase's own
+    name says so. A technically working install is not a claim that this model is good — the
+    quality slice is a later, separate step (§8.4, §22 D3).
+    """
+    jobs = _jobs()
+    job = jobs.start(_request())
+    for _ in WALK[1:]:
+        job = jobs.advance(job.job_id)
+    assert job.phase is InstallPhase.READY_UNPROFILED
+    assert job.profile is None, "no benchmark wrote one, so none is claimed"
+
+
 def test_an_unknown_size_still_takes_bytes_and_reports_that_it_does_not_know() -> None:
     """``None`` is "the manifest did not say", which the GUI shows as indeterminate, not as 0%."""
     jobs = _jobs()

@@ -106,7 +106,11 @@ def test_a_fresh_install_ships_switching_off(
 def test_an_api_only_install_is_ready_without_any_local_model(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """E09: a local model is optional — the API slot alone makes routing usable (§9)."""
+    """E09/I07: a local model is optional — the API slot alone makes routing usable (§9).
+
+    I07 is the clean-machine case: nothing was ever installed, no job exists, and the settings page
+    still answers with a usable view rather than an error or a demand to install something.
+    """
     manager = _manager(tmp_path / "engines.json", monkeypatch)
     manager.update("main", API_URL)
     view = manager.routing()

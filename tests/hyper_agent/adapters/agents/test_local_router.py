@@ -4,9 +4,10 @@ The §20 cases this file carries by name: R01 (the feature off is the legacy pat
 measures nothing), R06 (the local-first set never grows as the dial rises, and a tie at the midpoint
 is the API's), R07/R08 (a second failure ends the ask rather than looping back to the first target),
 R09 (a budget refusal is the owner's policy: never a network fault and never a reason to swap
-targets), R12 (off restores the old answer for every task spelling), R17 (no fallback exists and the
-router says so instead of inventing one), S01 (no send for a label the target may not see), plus the
-H cases the shadow offers are counted under.
+targets), B02/B03 (one expiry covers both legs, so a backup gets only what is left of it), B04 (a
+spent slice may switch; a spent bound may not send again), R12 (off restores the old answer for
+every task spelling), R17 (no fallback exists and the router says so instead of inventing one), S01
+(no send for a label the target may not see), plus the H cases the shadow offers are counted under.
 
 Offline: both legs are recording stand-ins; no socket and no provider is involved.
 """
@@ -92,6 +93,30 @@ class Clock:
         current = self.now
         self.now = self.now + timedelta(seconds=self.advance)
         return current
+
+
+class Spends(Leg):
+    """A leg that burns part of the owner's bound before it answers or fails.
+
+    Real time passing is the one thing a slice must react to, and a clock that only moves when a
+    leg says so keeps the arithmetic exact (#773 §15).
+    """
+
+    def __init__(
+        self,
+        label: str,
+        *,
+        clock: Clock,
+        seconds: float,
+        error: BaseException | None = None,
+    ) -> None:
+        super().__init__(label, error=error)
+        self._clock = clock
+        self._seconds = seconds
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        self._clock.now = self._clock.now + timedelta(seconds=self._seconds)
+        return await super().ask(request)
 
 
 def _ask(deadline: datetime | None = None, sensitivity: frozenset[str] | None = None) -> AskRequest:
@@ -418,6 +443,52 @@ def test_a_turn_with_no_time_left_never_starts_a_leg() -> None:
         _run(router, _ask(deadline=NOW + timedelta(seconds=FINALIZE_RESERVE_SECONDS)))
     assert not api.seen
     assert not local.seen
+
+
+@pytest.mark.parametrize("dial", [0, 100])
+def test_a_slow_first_target_leaves_the_backup_only_the_remainder(dial: int) -> None:
+    """B02/B03: one expiry covers both legs, so the backup gets what is left of it.
+
+    The first target spends 20 s of the owner's 30 s before it fails. The other target may then be
+    tried, but only inside the bound that is left — a slice recomputed per leg would hand it 12 s
+    and run the reply past the owner's own deadline.
+    """
+    clock = Clock()
+    down = TransientInferenceError("the first target went away")
+    api: Leg = Spends("api", clock=clock, seconds=20.0, error=down) if dial == 100 else Leg("api")
+    local: Leg = (
+        Spends("local", clock=clock, seconds=20.0, error=down) if dial == 0 else Leg("local")
+    )
+    first, second = (api, local) if dial == 100 else (local, api)
+    _run(_router(api, local, _view(strictness=dial), clock=clock))
+    assert (len(first.seen), len(second.seen)) == (1, 1)
+    deadline = second.seen[0].deadline
+    assert deadline is not None
+    # 20 s spent, plus the 2 s a remaining 10 s allows: 15 s and 12 s never both fit in 30.
+    assert (deadline - NOW).total_seconds() == pytest.approx(22.0)
+    assert deadline <= NOW + timedelta(seconds=30 - FINALIZE_RESERVE_SECONDS)
+
+
+@pytest.mark.parametrize("dial", [0, 100])
+def test_a_bound_the_first_target_spent_starts_no_second_one(dial: int) -> None:
+    """B04: a spent *slice* may switch; a spent *bound* may not send again.
+
+    The first target uses all 30 s before failing, so nothing is left for the other one. The owner
+    gets that failure rather than an attempt the router would have to cut off on its first byte.
+    """
+    clock = Clock()
+    down = TransientInferenceError("the first target went away")
+    api: Leg = Spends("api", clock=clock, seconds=30.0, error=down) if dial == 100 else Leg("api")
+    local: Leg = (
+        Spends("local", clock=clock, seconds=30.0, error=down) if dial == 0 else Leg("local")
+    )
+    first, second = (api, local) if dial == 100 else (local, api)
+    stats = SwitchStats()
+    with pytest.raises(TransientInferenceError):
+        _run(_router(api, local, _view(strictness=dial), clock=clock, stats=stats))
+    assert len(first.seen) == 1
+    assert second.seen == [], "the bound is spent, so there is no second send"
+    assert stats.snapshot().failed == 1
 
 
 # --- what the owner can see afterwards (#773 §16) -----------------------------------------
