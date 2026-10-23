@@ -45,4 +45,7 @@ def test_workflow_serializes_duplicate_events_and_is_bounded() -> None:
     assert "group: e2e-closure-coordinator" in source
     assert "cancel-in-progress: false" in source
     assert "timeout-minutes: 20" in source
-    assert "--max-pages 15" in source
+    # Stage A's own MAX_PULLS window is 20 pages; a smaller cap would page past the newest
+    # pull requests and then trip its safety bound (#1081 F6).
+    assert "--max-pages 20" in source
+    assert "--max-pages 15" not in source

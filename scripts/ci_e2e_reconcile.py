@@ -18,6 +18,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import PurePosixPath
@@ -25,6 +26,7 @@ from typing import Any, Protocol, cast
 
 from scripts.ci_api import Api, ApiError
 from scripts.ci_e2e_closure import (
+    ASSERTION,
     MAX_PAGES,
     PER_PAGE,
     PullLink,
@@ -41,7 +43,6 @@ BOT_LOGIN = "github-actions[bot]"
 EVIDENCE_SCHEMA = "ppma-e2e-evidence-v1"
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
-ASSERTION = re.compile(r"[A-Za-z0-9_.:/-]{1,160}\Z")
 ARTIFACT = re.compile(
     r"e2e-evidence-(?P<issue>[1-9][0-9]*)-(?P<route>[a-z-]+)-(?P<run>[1-9][0-9]*)-(?P<attempt>[1-9][0-9]*)\Z"
 )
@@ -54,7 +55,7 @@ ROUTES = {
     "windows-native": "windows-native",
     "gui-windows": "gui",
 }
-RESULTS = {"PASS", "FAIL", "BLOCKED", "NOT_RUN", "STALE"}
+RESULTS = {"PASS", "FAIL", "BLOCKED", "NOT_RUN", "SKIPPED", "STALE"}
 ALLOWED_FILES = {"receipt.json", "redacted.log", "soak-report.redacted.json"}
 MAX_RUNS = 100
 MAX_ARTIFACT_BYTES = 2_000_000
@@ -205,7 +206,11 @@ def _unpack(raw: bytes) -> dict[str, bytes]:
         total += info.file_size
         if total > MAX_UNPACKED_BYTES:
             raise ValueError("artifact exceeds the unpacked size bound")
-        files[info.filename] = archive.read(info)
+        try:
+            files[info.filename] = archive.read(info)
+        except (EOFError, OSError, RuntimeError, zipfile.BadZipFile, zlib.error) as exc:
+            # A truncated or corrupt deflate stream is a bad artifact, not a crash (#1081 F3).
+            raise ValueError("artifact entry cannot be decompressed") from exc
     if "receipt.json" not in files:
         raise ValueError("artifact has no receipt")
     return files
@@ -247,12 +252,16 @@ def validate_artifact(
         raise ValueError("receipt schema is unsupported")
     if type(issue) is not int or issue <= 0 or issue != int(match.group("issue")):
         raise ValueError("receipt Issue binding is invalid")
-    if route not in ROUTES or route != match.group("route"):
+    if not isinstance(route, str) or route not in ROUTES or route != match.group("route"):
         raise ValueError("receipt route binding is invalid")
-    if result not in RESULTS:
+    if not isinstance(result, str) or result not in RESULTS:
         raise ValueError("receipt result is invalid")
+    # The title carries the target binding: without it a run cannot be attributed, and its
+    # artifact could otherwise stand in for a different Issue or route (#1081 F7).
     title = RUN_TITLE.fullmatch(str(run.get("display_title") or ""))
-    if title is not None and (int(title.group("issue")) != issue or title.group("route") != route):
+    if title is None:
+        raise ValueError("workflow run title is not bound to a target")
+    if int(title.group("issue")) != issue or title.group("route") != route:
         raise ValueError("workflow run title has a different target")
     if not isinstance(tested_sha, str) or SHA.fullmatch(tested_sha) is None:
         raise ValueError("receipt commit binding is invalid")
@@ -330,8 +339,8 @@ def validate_artifact(
         raise ValueError("artifact name has the wrong run attempt")
     return Evidence(
         issue=issue,
-        route=ROUTES[cast(str, route)],
-        result=cast(str, result),
+        route=ROUTES[route],
+        result=result,
         tested_sha=tested_sha,
         fingerprint=fingerprint,
         workflow_url=workflow_url,
@@ -341,8 +350,21 @@ def validate_artifact(
     )
 
 
-def collect_evidence(api: Api, repo: str) -> tuple[dict[tuple[int, str], Evidence], dict[int, str]]:
-    """Read the newest artifact per Issue/route; never fall back past a malformed newer run."""
+def _artifact_attempt(artifact: dict[str, Any]) -> int:
+    match = ARTIFACT.fullmatch(str(artifact.get("name") or ""))
+    return int(match.group("attempt")) if match is not None else 0
+
+
+def collect_evidence(
+    api: Api, repo: str, *, wanted: set[tuple[int, str]] | None = None
+) -> tuple[dict[tuple[int, str], Evidence], dict[tuple[int, str], str]]:
+    """Read the newest artifact per Issue/route; never fall back past a malformed newer run.
+
+    ``wanted`` narrows the scan to the Issue/route pairs that are actually required: runs for
+    other targets are skipped and the scan stops once every wanted pair has been considered
+    (#1081 F9). Problems are keyed by (Issue, route) so one route's failure cannot mask or
+    block another's (#1081 F1).
+    """
     runs = _keyed_page(
         api,
         "/actions/workflows/e2e-evidence.yml/runs?event=workflow_dispatch&status=completed",
@@ -354,13 +376,29 @@ def collect_evidence(api: Api, repo: str) -> tuple[dict[tuple[int, str], Evidenc
         reverse=True,
     )
     selected: dict[tuple[int, str], Evidence] = {}
-    problems: dict[int, str] = {}
+    problems: dict[tuple[int, str], str] = {}
     considered: set[tuple[int, str]] = set()
     for run in runs[:MAX_RUNS]:
         run_id = run.get("id")
         if type(run_id) is not int or run_id <= 0:
             continue
+        title = RUN_TITLE.fullmatch(str(run.get("display_title") or ""))
+        title_key: tuple[int, str] | None = None
+        if title is not None:
+            title_key = (int(title.group("issue")), ROUTES.get(title.group("route"), ""))
+            if wanted is not None and title_key[1] and title_key not in wanted:
+                continue
         artifacts = _keyed_page(api, f"/actions/runs/{run_id}/artifacts", "artifacts")
+        # A re-run leaves an artifact per attempt beside the newest one; the newest attempt is
+        # the evidence, whatever order the API lists them in (#1081 F2).
+        artifacts.sort(
+            key=lambda row: (
+                _artifact_attempt(row),
+                str(row.get("created_at") or ""),
+                int(row["id"]) if type(row.get("id")) is int else 0,
+            ),
+            reverse=True,
+        )
         for artifact in artifacts:
             match = ARTIFACT.fullmatch(str(artifact.get("name") or ""))
             if match is None:
@@ -368,24 +406,33 @@ def collect_evidence(api: Api, repo: str) -> tuple[dict[tuple[int, str], Evidenc
             key = (int(match.group("issue")), ROUTES.get(match.group("route"), ""))
             if not key[1] or key in considered:
                 continue
+            if wanted is not None and key not in wanted:
+                continue
             considered.add(key)
             artifact_id = artifact.get("id")
             if type(artifact_id) is not int or artifact_id <= 0 or artifact.get("expired") is True:
-                problems[key[0]] = f"{key[1]}: newest evidence artifact is unavailable"
+                problems[key] = f"{key[1]}: newest evidence artifact is unavailable"
                 continue
             try:
                 raw = _download_artifact(api, artifact_id)
                 evidence = validate_artifact(raw, run=run, artifact=artifact, repo=repo)
-            except (ApiError, OSError, ValueError, zipfile.BadZipFile) as exc:
-                problems[key[0]] = f"{key[1]}: newest evidence artifact is invalid ({exc})"
+            except (
+                ApiError,
+                EOFError,
+                OSError,
+                TypeError,
+                ValueError,
+                zipfile.BadZipFile,
+                zlib.error,
+            ) as exc:
+                problems[key] = f"{key[1]}: newest evidence artifact is invalid ({exc})"
                 continue
             selected[key] = evidence
-        title = RUN_TITLE.fullmatch(str(run.get("display_title") or ""))
-        if title is not None:
-            key = (int(title.group("issue")), ROUTES.get(title.group("route"), ""))
-            if key[1] and key not in considered:
-                considered.add(key)
-                problems[key[0]] = f"{key[1]}: newest evidence run produced no artifact"
+        if title_key is not None and title_key[1] and title_key not in considered:
+            considered.add(title_key)
+            problems[title_key] = f"{title_key[1]}: newest evidence run produced no artifact"
+        if wanted is not None and wanted <= considered:
+            break
     return selected, problems
 
 
@@ -596,7 +643,8 @@ def run(
 ) -> dict[int, str]:
     snapshot = collect(api, repo, max_pages)
     inventory = analyze(snapshot)
-    evidence, problems = collect_evidence(api, repo)
+    wanted = {(result.number, route) for result in inventory for route in result.routes}
+    evidence, problems = collect_evidence(api, repo, wanted=wanted)
     receipts = verified_receipts(snapshot, inventory, evidence, trusted_sha)
     results = analyze(snapshot, verified_evidence=receipts)
     issues = _issue_map(snapshot)
@@ -610,14 +658,32 @@ def run(
     outcomes: dict[int, str] = {}
     by_number = {result.number: result for result in results}
     for number in selected:
-        body = render_summary(
-            by_number[number],
-            issue=issues[number],
-            evidence=evidence,
-            trusted_sha=trusted_sha,
-            problem=problems.get(number),
+        result = by_number[number]
+        # Only a required route's problem blocks this Issue; a stray artifact for a route its
+        # acceptance text does not ask for is not evidence against it (#1081 F1).
+        problem = "; ".join(
+            problems[(number, route)] for route in result.routes if (number, route) in problems
         )
-        outcomes[number] = upsert_comment(api, writer, number, body)
+        try:
+            body = render_summary(
+                result,
+                issue=issues[number],
+                evidence=evidence,
+                trusted_sha=trusted_sha,
+                problem=problem or None,
+            )
+            outcomes[number] = upsert_comment(api, writer, number, body)
+        except (
+            ApiError,
+            KeyError,
+            OSError,
+            TypeError,
+            ValueError,
+            json.JSONDecodeError,
+        ) as exc:
+            # One unreachable or unusual Issue must not stop a sweep before the others
+            # (#1081 F8); the failure is reported in the outcome map and by the exit status.
+            outcomes[number] = f"failed: {exc}"
     return outcomes
 
 
@@ -627,7 +693,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--trusted-sha", required=True)
     parser.add_argument("--target-issue", type=int, default=0)
     parser.add_argument("--target-pr", type=int, default=0)
-    parser.add_argument("--max-pages", type=int, default=15)
+    parser.add_argument("--max-pages", type=int, default=MAX_PAGES)
     args = parser.parse_args(argv)
     try:
         if not re.fullmatch(r"[\w.-]+/[\w.-]+", args.repo):
@@ -657,6 +723,8 @@ def main(argv: list[str] | None = None) -> int:
             max_pages=args.max_pages,
         )
         print(json.dumps(outcomes, sort_keys=True))
+        if any(value.startswith("failed: ") for value in outcomes.values()):
+            return 1
     except (ApiError, KeyError, OSError, TypeError, ValueError, json.JSONDecodeError) as exc:
         print(f"e2e-reconcile: {exc}", file=sys.stderr)
         return 1

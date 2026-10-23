@@ -6,6 +6,7 @@ import hashlib
 import json
 import urllib.error
 import zipfile
+import zlib
 from collections.abc import Callable
 from email.message import Message
 from io import BytesIO
@@ -304,7 +305,243 @@ def test_exact_comment_bound_is_allowed_but_overflow_fails_closed() -> None:
 def test_latest_targeted_run_without_an_artifact_blocks_old_evidence() -> None:
     evidence, problems = reconcile.collect_evidence(MissingArtifactApi(), REPO)  # type: ignore[arg-type]
     assert evidence == {}
-    assert problems == {7: "offline: newest evidence run produced no artifact"}
+    assert problems == {(7, "offline"): "offline: newest evidence run produced no artifact"}
+
+
+class RerunApi:
+    """One re-run whose artifacts are listed oldest attempt first."""
+
+    def json(self, path: str) -> Any:
+        if path.startswith("/actions/workflows/e2e-evidence.yml/runs?"):
+            return {
+                "total_count": 1,
+                "workflow_runs": [
+                    _run(run_attempt=2, created_at="2026-10-22T00:00:00Z"),
+                ],
+            }
+        if path == f"/actions/runs/{RUN_ID}/artifacts?per_page=100&page=1":
+            return {
+                "total_count": 2,
+                "artifacts": [
+                    {"id": 1, "name": f"e2e-evidence-7-offline-check-{RUN_ID}-1"},
+                    {"id": 2, "name": f"e2e-evidence-7-offline-check-{RUN_ID}-2"},
+                ],
+            }
+        raise AssertionError(path)
+
+
+def test_a_rerun_uses_its_newest_attempt_whatever_order_the_api_lists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(reconcile, "_download_artifact", lambda *_: _zip(_receipt()))
+    evidence, problems = reconcile.collect_evidence(RerunApi(), REPO)  # type: ignore[arg-type]
+    assert problems == {}
+    assert evidence[(7, "offline")].run_id == RUN_ID
+
+
+class SweepApi:
+    """Three completed runs whose artifacts are never listed for two of them."""
+
+    def __init__(self) -> None:
+        self.paths: list[str] = []
+
+    def json(self, path: str) -> Any:
+        self.paths.append(path)
+        if path.startswith("/actions/workflows/e2e-evidence.yml/runs?"):
+            return {
+                "total_count": 3,
+                "workflow_runs": [
+                    _run(id=1, created_at="2026-10-22T00:00:00Z"),
+                    _run(
+                        id=2,
+                        created_at="2026-10-21T00:00:00Z",
+                        display_title="E2E #8 live-suite",
+                        html_url=f"https://github.com/{REPO}/actions/runs/2",
+                    ),
+                    _run(
+                        id=3,
+                        created_at="2026-10-20T00:00:00Z",
+                        display_title="E2E #9 offline-check",
+                        html_url=f"https://github.com/{REPO}/actions/runs/3",
+                    ),
+                ],
+            }
+        if path.endswith("/artifacts?per_page=100&page=1"):
+            return {"total_count": 0, "artifacts": []}
+        raise AssertionError(path)
+
+    def artifact_calls(self) -> int:
+        return sum("artifacts" in path for path in self.paths)
+
+
+def test_only_wanted_routes_are_scanned_and_the_scan_stops_once_they_are_known() -> None:
+    api: Any = SweepApi()
+    evidence, problems = reconcile.collect_evidence(api, REPO, wanted={(7, "offline")})
+    assert evidence == {}
+    assert problems == {(7, "offline"): "offline: newest evidence run produced no artifact"}
+    assert api.artifact_calls() == 1
+
+
+def test_an_artifact_that_cannot_be_decompressed_is_a_problem_not_a_crash(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def boom(*_args: Any, **_kwargs: Any) -> reconcile.Evidence:
+        raise zlib.error("Error -3 while decompressing data")
+
+    monkeypatch.setattr(reconcile, "_download_artifact", lambda *_: b"zip")
+    monkeypatch.setattr(reconcile, "validate_artifact", boom)
+    evidence, problems = reconcile.collect_evidence(RerunApi(), REPO)  # type: ignore[arg-type]
+    assert evidence == {}
+    assert problems[(7, "offline")].startswith("offline: newest evidence artifact is invalid")
+
+
+def test_a_malformed_receipt_type_is_rejected_as_a_validation_error() -> None:
+    receipt = _receipt()
+    receipt["route"] = []
+    with pytest.raises(ValueError, match="route binding"):
+        reconcile.validate_artifact(_zip(receipt), run=_run(), artifact=_artifact(), repo=REPO)
+    receipt = _receipt()
+    receipt["result"] = []
+    with pytest.raises(ValueError, match="result is invalid"):
+        reconcile.validate_artifact(_zip(receipt), run=_run(), artifact=_artifact(), repo=REPO)
+
+
+def test_a_skipped_receipt_is_valid_stage_b_evidence() -> None:
+    item = reconcile.validate_artifact(
+        _zip(_receipt(result="SKIPPED", assertions=[])),
+        run=_run(),
+        artifact=_artifact(),
+        repo=REPO,
+    )
+    assert item.result == "SKIPPED"
+
+
+def test_a_run_without_a_parseable_title_is_not_evidence() -> None:
+    with pytest.raises(ValueError, match="not bound to a target"):
+        reconcile.validate_artifact(
+            _zip(_receipt()),
+            run=_run(display_title="E2E evidence"),
+            artifact=_artifact(),
+            repo=REPO,
+        )
+
+
+def test_assertion_ids_use_stage_a_s_bound() -> None:
+    longest = "a" * 120
+    item = reconcile.validate_artifact(
+        _zip(_receipt(assertions=[{"id": longest, "passed": True}])),
+        run=_run(),
+        artifact=_artifact(),
+        repo=REPO,
+    )
+    assert item.assertions == (longest,)
+    with pytest.raises(ValueError, match="assertion ID"):
+        reconcile.validate_artifact(
+            _zip(_receipt(assertions=[{"id": "a" * 121, "passed": True}])),
+            run=_run(),
+            artifact=_artifact(),
+            repo=REPO,
+        )
+
+
+def _verified(snapshot: dict[str, Any]) -> closure.Result:
+    base = closure.analyze(snapshot)[0]
+    return closure.Result(
+        base.number,
+        base.title,
+        closure.State.VERIFIED_PASSED,
+        base.routes,
+        base.linked_pulls,
+        ("all required routes have current evidence",),
+        base.fingerprint,
+    )
+
+
+def test_a_non_required_route_problem_does_not_block_a_verified_issue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    snapshot = _snapshot()
+    monkeypatch.setattr(reconcile, "collect", lambda *_args, **_kwargs: snapshot)
+    monkeypatch.setattr(reconcile, "analyze", lambda *_args, **_kwargs: [_verified(snapshot)])
+    monkeypatch.setattr(
+        reconcile,
+        "collect_evidence",
+        lambda *_args, **_kwargs: (
+            {},
+            {(7, "soak"): "soak: newest evidence artifact is unavailable"},
+        ),
+    )
+    writer = FakeWriter()
+    outcomes = reconcile.run(FakeApi([]), writer, REPO, trusted_sha=TESTED_SHA)  # type: ignore[arg-type]
+    assert outcomes == {7: "created"}
+    body = writer.calls[0][2]["body"]
+    assert "keep open" not in body
+    assert "newest evidence artifact is unavailable" not in body
+
+
+def test_a_required_route_problem_blocks_the_summary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    snapshot = _snapshot()
+    monkeypatch.setattr(reconcile, "collect", lambda *_args, **_kwargs: snapshot)
+    monkeypatch.setattr(reconcile, "analyze", lambda *_args, **_kwargs: [_verified(snapshot)])
+    monkeypatch.setattr(
+        reconcile,
+        "collect_evidence",
+        lambda *_args, **_kwargs: (
+            {},
+            {(7, "offline"): "offline: newest evidence artifact is invalid"},
+        ),
+    )
+    writer = FakeWriter()
+    reconcile.run(FakeApi([]), writer, REPO, trusted_sha=TESTED_SHA)  # type: ignore[arg-type]
+    body = writer.calls[0][2]["body"]
+    assert "`BLOCKED`" in body
+    assert "offline: newest evidence artifact is invalid" in body
+    assert "keep open" in body
+
+
+def test_one_unreachable_issue_does_not_stop_a_sweep(monkeypatch: pytest.MonkeyPatch) -> None:
+    snapshot = _snapshot()
+    snapshot["issues"].append(
+        {
+            "number": 8,
+            "state": "open",
+            "title": "Other feature",
+            "body": "## Acceptance criteria\nEverything is done.",
+            "labels": [],
+        }
+    )
+    snapshot["pulls"].append(
+        {
+            "number": 21,
+            "state": "closed",
+            "body": "Closes #8",
+            "merged_at": "2026-10-21T00:00:00Z",
+            "merge_commit_sha": "d" * 40,
+            "head": {"sha": "e" * 40},
+        }
+    )
+    monkeypatch.setattr(reconcile, "collect", lambda *_args, **_kwargs: snapshot)
+    monkeypatch.setattr(reconcile, "collect_evidence", lambda *_args, **_kwargs: ({}, {}))
+
+    def fake_upsert(_api: Any, _writer: Any, number: int, _body: str) -> str:
+        if number == 7:
+            raise ValueError("Issue #7 has more than 300 comments")
+        return "created"
+
+    monkeypatch.setattr(reconcile, "upsert_comment", fake_upsert)
+    outcomes = reconcile.run(FakeApi([]), FakeWriter(), REPO, trusted_sha=TESTED_SHA)  # type: ignore[arg-type]
+    assert outcomes[7].startswith("failed: ")
+    assert outcomes[8] == "created"
+
+
+def test_the_default_page_bound_matches_stage_a(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+    monkeypatch.setattr(reconcile, "run", lambda *_args, **kwargs: captured.update(kwargs) or {})
+    monkeypatch.setenv("GITHUB_TOKEN", "token")
+    assert reconcile.main(["--repo", REPO, "--trusted-sha", TESTED_SHA]) == 0
+    assert captured["max_pages"] == closure.MAX_PAGES
 
 
 def test_write_client_refuses_close_labels_and_issue_body_mutations() -> None:
