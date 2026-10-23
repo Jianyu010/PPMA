@@ -162,13 +162,23 @@ def pull_titles(commits: list[dict[str, Any]]) -> list[tuple[int, str]]:
     return sorted(found.items())
 
 
-def section_body(pulls: list[tuple[int, str]], first: bool) -> str:
-    """The new CHANGELOG section's body."""
+def build_range(newest: tuple[int, int, int] | None, count: int) -> str:
+    """The ``main`` builds a release covers (ADR-0021 Amendment 13): the dev builds of this
+    release since the previous stable tag ``X.Y.0``, up to the candidate, its ``count``-th."""
+    if newest is None:
+        return "Covers the builds `0.1.0.dev*` up to this commit."
+    major, minor, _ = newest
+    return f"Covers the builds `{major}.{minor + 1}.0.dev1` → `{major}.{minor + 1}.0.dev{count}`."
+
+
+def section_body(pulls: list[tuple[int, str]], first: bool, builds: str | None = None) -> str:
+    """The new CHANGELOG section's body, ending with the build range when ``builds`` names one."""
+    tail = f"\n{builds}\n" if builds else ""
     if first:
-        return "The first stable release: everything on `main` up to this commit.\n"
+        return "The first stable release: everything on `main` up to this commit.\n" + tail
     if not pulls:
-        return "No PRs merged since the last release.\n"
-    return "".join(f"- {title} (#{number})\n" for number, title in pulls)
+        return "No PRs merged since the last release.\n" + tail
+    return "".join(f"- {title} (#{number})\n" for number, title in pulls) + tail
 
 
 def add_section(changelog: str | None, version: str, day: date, body: str) -> str:
@@ -397,7 +407,8 @@ def prepare(rel: Release, today: date, *, force: bool, dry_run: bool, upgrade: U
     if pyproject is None:
         raise ValueError(f"no pyproject.toml at {found.sha}")
     version = next_version(list(tags), project_version(pyproject))
-    body = section_body(pull_titles(commits), first=newest is None)
+    builds = build_range(newest, len(commits))
+    body = section_body(pull_titles(commits), first=newest is None, builds=builds)
     files = {
         "pyproject.toml": set_version(pyproject, version),
         "CHANGELOG.md": add_section(rel.file("CHANGELOG.md", found.sha), version, today, body),

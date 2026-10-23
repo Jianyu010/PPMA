@@ -21,10 +21,10 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 from urllib.parse import unquote
 
+from ppma.common.version import build_version
 from ppma.core import changeability, records
 from ppma.core.calibration import tally_deltas
 from ppma.core.decisions import (
@@ -175,14 +175,8 @@ def _utcnow() -> datetime:
     return datetime.now(UTC)
 
 
-def _ppma_version() -> str:
-    try:
-        return version("ppma")
-    except PackageNotFoundError:
-        return "0.0.0"
-
-
-PPMA_VERSION = _ppma_version()
+PPMA_VERSION = build_version()
+"""The build version PPMA records as its ``app_version`` (ADR-0021 Amendment 13)."""
 
 
 @dataclass(frozen=True, slots=True)
