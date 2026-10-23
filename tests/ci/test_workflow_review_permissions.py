@@ -28,4 +28,5 @@ def test_the_gate_may_ask_for_a_relevance_re_check() -> None:
     granted = dict(re.findall(r"(?m)^\s+([a-z-]+):\s*([a-z]+)", block.group(1)))
     # The re-check posts its request comment on the PR first; read-only answers 403 (#1255).
     assert granted.get("issues") == "write"
+    assert granted.get("pull-requests") == "write"
     assert granted.get("actions") == "write"
