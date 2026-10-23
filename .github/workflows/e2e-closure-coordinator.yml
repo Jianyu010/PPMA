@@ -27,10 +27,12 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: e2e-closure-coordinator
-  # Every run recomputes from current state and writes one idempotent comment per Issue, so the
-  # newest event may supersede an older sweep instead of queueing behind it (#1317 F1).
-  cancel-in-progress: true
+  # One queue per target: narrowing is per Issue, pull request, evidence run or sweep, so a newer
+  # event for the same target may supersede an older run of that target only (#1317 F2). A full
+  # sweep (schedule, or dispatch with issue=0) is its own group and is never cancelled once
+  # started, so a narrow event cannot drop it and a sweep cannot drop a narrow run.
+  group: e2e-closure-coordinator-${{ github.event.pull_request.number || github.event.issue.number || github.event.workflow_run.id || inputs.issue || 'sweep' }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' && !(github.event_name == 'workflow_dispatch' && inputs.issue == 0) }}
 
 jobs:
   reconcile:

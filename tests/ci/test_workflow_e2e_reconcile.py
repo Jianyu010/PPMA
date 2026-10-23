@@ -48,12 +48,25 @@ def test_workflow_runs_on_the_trusted_self_hosted_pool() -> None:
     assert parsed["jobs"]["reconcile"]["runs-on"] == ["self-hosted", "ppma-gate"]
 
 
-def test_workflow_serializes_supersedable_runs_and_stays_bounded() -> None:
+def test_workflow_queues_per_target_and_never_cancels_a_full_sweep() -> None:
+    parsed = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    concurrency = parsed["concurrency"]
+    # A narrow run reconciles one target, so only the same target may supersede it; a full sweep
+    # is its own group and is never cancelled, so neither scope can drop the other (#1317 F2).
+    group = concurrency["group"]
+    assert "e2e-closure-coordinator-" in group
+    for scope in (
+        "github.event.pull_request.number",
+        "github.event.issue.number",
+        "github.event.workflow_run.id",
+        "inputs.issue",
+    ):
+        assert scope in group
+    assert "'sweep'" in group
+    cancel = concurrency["cancel-in-progress"]
+    assert "github.event_name != 'schedule'" in cancel
+    assert "inputs.issue == 0" in cancel
     source = WORKFLOW.read_text(encoding="utf-8")
-    assert "group: e2e-closure-coordinator" in source
-    # Each run recomputes from current state, so a newer event may supersede a queued sweep
-    # instead of holding the shared runner pool (#1317 F1).
-    assert "cancel-in-progress: true" in source
     assert "timeout-minutes: 10" in source
     # Stage A's own MAX_PULLS window is 20 pages; a smaller cap would page past the newest
     # pull requests and then trip its safety bound (#1081 F6).
