@@ -179,6 +179,35 @@ def test_completed_snapshot_releases_attempt_for_the_next_bounded_dispatch(
     asyncio.run(run())
 
 
+def test_paused_or_terminal_snapshot_without_binding_releases_prior_attempts(
+    tmp_path: Path,
+) -> None:
+    async def run() -> None:
+        for lifecycle in (
+            TaskLifecycle.PAUSED,
+            TaskLifecycle.COMPLETED,
+            TaskLifecycle.FAILED,
+        ):
+            execution = FakeExecution()
+            manager = TaskManager(execution, report=_record)
+            manager.apply_snapshot(
+                _snapshot(
+                    TaskLifecycle.RUNNING,
+                    dispatch_id="dispatch-old",
+                    attempt_id="attempt-old",
+                )
+            )
+            manager.apply_snapshot(_snapshot(lifecycle, revision=2))
+            manager.apply_snapshot(_snapshot(TaskLifecycle.READY, revision=3))
+            result = await manager.handle(
+                _control(ControlOperation.START, revision=3, binding=_binding(tmp_path))
+            )
+            assert result.kind is ControlResultKind.APPLIED
+            assert len(execution.starts) == 1
+
+    asyncio.run(run())
+
+
 def test_retryable_control_rejections_are_re_evaluated_after_snapshot_arrives(
     tmp_path: Path,
 ) -> None:
@@ -490,6 +519,95 @@ def test_input_rejection_for_missing_snapshot_is_retryable() -> None:
         )
         retried = await manager.deliver_input("space-1", message)
         assert retried.disposition is InputDisposition.DEFERRED
+
+    asyncio.run(run())
+
+
+def test_input_binding_mismatch_is_rechecked_after_snapshot_catches_up() -> None:
+    async def run() -> None:
+        execution = FakeExecution()
+        manager = TaskManager(execution, report=_record, input_injector=execution)
+        manager.apply_snapshot(
+            _snapshot(
+                TaskLifecycle.RUNNING,
+                dispatch_id="dispatch-old",
+                attempt_id="attempt-old",
+                can_inject=True,
+            )
+        )
+        message = TaskInput(
+            "task-1",
+            1,
+            "event-ahead",
+            120,
+            "observation",
+            "ref:ahead",
+            "dispatch-new",
+            "attempt-new",
+        )
+        first = await manager.deliver_input("space-1", message)
+        assert first.disposition is InputDisposition.REJECTED
+        manager.apply_snapshot(
+            _snapshot(
+                TaskLifecycle.RUNNING,
+                revision=2,
+                dispatch_id="dispatch-new",
+                attempt_id="attempt-new",
+                can_inject=True,
+            )
+        )
+        retried = await manager.deliver_input("space-1", message)
+        assert retried.disposition is InputDisposition.RECEIVED
+        assert not retried.duplicate
+        assert len(execution.inputs) == 1
+
+    asyncio.run(run())
+
+
+def test_resumed_snapshot_clears_a_failed_pause_stopping_marker() -> None:
+    async def run() -> None:
+        execution = FakeExecution()
+        manager = TaskManager(
+            execution, report=_record, input_injector=execution, stop_max_inspections=0
+        )
+        manager.apply_snapshot(
+            _snapshot(
+                TaskLifecycle.PAUSING,
+                revision=2,
+                dispatch_id="dispatch-1",
+                attempt_id="attempt-1",
+                can_inject=True,
+            )
+        )
+        pause = _control(
+            ControlOperation.PAUSE,
+            revision=2,
+            dispatch_id="dispatch-1",
+            attempt_id="attempt-1",
+        )
+        assert (await manager.handle(pause)).kind is ControlResultKind.UNKNOWN
+        manager.apply_snapshot(
+            _snapshot(
+                TaskLifecycle.RUNNING,
+                revision=3,
+                dispatch_id="dispatch-1",
+                attempt_id="attempt-1",
+                can_inject=True,
+            )
+        )
+        message = TaskInput(
+            "task-1",
+            1,
+            "event-after-resume",
+            121,
+            "observation",
+            "ref:resume",
+            "dispatch-1",
+            "attempt-1",
+        )
+        result = await manager.deliver_input("space-1", message)
+        assert result.disposition is InputDisposition.RECEIVED
+        assert len(execution.inputs) == 1
 
     asyncio.run(run())
 

@@ -266,6 +266,7 @@ class TaskManager:
         self._active_attempts: dict[tuple[str, str], dict[tuple[int, str, str], None]] = {}
         self._confirmed_stopped: set[tuple[str, str, int, str, str]] = set()
         self._stopping_attempts: set[tuple[str, str, int, str, str]] = set()
+        self._stop_in_flight: set[tuple[str, str, int, str, str]] = set()
         self._reconciling: set[tuple[str, str]] = set()
         self._deferred_snapshots: dict[tuple[str, str], TaskSnapshot] = {}
         self._inputs: dict[tuple[str, str], OrderedDict[tuple[str, str, str], _AcceptedInput]] = {}
@@ -291,7 +292,8 @@ class TaskManager:
         ):
             return False
         if key in self._reconciling:
-            self._observe_snapshot_attempt(snapshot)
+            previous = self._deferred_snapshots.get(key, self._snapshots.get(key))
+            self._observe_snapshot_attempt(snapshot, previous)
             self._deferred_snapshots[key] = snapshot
             return True
         self._apply_snapshot_now(snapshot)
@@ -300,15 +302,18 @@ class TaskManager:
     def _apply_snapshot_now(self, snapshot: TaskSnapshot) -> None:
         """Update snapshot and attempt projections without awaiting another operation."""
         key = (snapshot.space, snapshot.task_id)
+        previous = self._snapshots.get(key)
         self._snapshots[key] = snapshot
-        self._observe_snapshot_attempt(snapshot)
+        self._observe_snapshot_attempt(snapshot, previous)
         self._revoked_epochs = {
             revoked
             for revoked in self._revoked_epochs
             if revoked[:2] != key or revoked[2] >= snapshot.owner_epoch
         }
 
-    def _observe_snapshot_attempt(self, snapshot: TaskSnapshot) -> None:
+    def _observe_snapshot_attempt(
+        self, snapshot: TaskSnapshot, previous: TaskSnapshot | None = None
+    ) -> None:
         """Retain attempt evidence even when the full snapshot is queued during revocation."""
         key = (snapshot.space, snapshot.task_id)
         attempt = None
@@ -318,13 +323,19 @@ class TaskManager:
                 snapshot.dispatch_id,
                 snapshot.attempt_id,
             )
-        if attempt is not None and snapshot.lifecycle in (
+        if snapshot.lifecycle in (
+            TaskLifecycle.PAUSED,
             TaskLifecycle.COMPLETED,
             TaskLifecycle.FAILED,
         ):
-            self._active_attempts.get(key, {}).pop(attempt, None)
-            self._stopping_attempts.discard((snapshot.space, snapshot.task_id, *attempt))
-            self._confirmed_stopped.add((snapshot.space, snapshot.task_id, *attempt))
+            ended = set(self._active_attempts.get(key, {}))
+            if attempt is not None:
+                ended.add(attempt)
+            for ended_attempt in ended:
+                identity = (snapshot.space, snapshot.task_id, *ended_attempt)
+                self._active_attempts.get(key, {}).pop(ended_attempt, None)
+                self._stopping_attempts.discard(identity)
+                self._confirmed_stopped.add(identity)
         if (
             snapshot.lifecycle
             in (TaskLifecycle.RUNNING, TaskLifecycle.WAITING, TaskLifecycle.PAUSING)
@@ -339,6 +350,16 @@ class TaskManager:
             not in self._confirmed_stopped
         ):
             self._active_attempts.setdefault(key, {})[attempt] = None
+            if (
+                previous is not None
+                and previous.task_revision < snapshot.task_revision
+                and previous.lifecycle
+                in (TaskLifecycle.PAUSED, TaskLifecycle.PAUSING, TaskLifecycle.READY)
+                and previous.dispatch_id == snapshot.dispatch_id
+                and previous.attempt_id == snapshot.attempt_id
+                and (snapshot.space, snapshot.task_id, *attempt) not in self._stop_in_flight
+            ):
+                self._stopping_attempts.discard((snapshot.space, snapshot.task_id, *attempt))
 
     async def handle(self, control: TaskControl) -> TaskControlResult:
         """Handle one committed control and report its result without changing Core state."""
@@ -497,8 +518,10 @@ class TaskManager:
                 snapshot.dispatch_id,
                 snapshot.attempt_id,
             ) or message.owner_epoch != snapshot.execution_epoch:
-                return self._cache_input(
-                    key, message, InputDisposition.REJECTED, "attempt binding mismatch"
+                return InputDeliveryResult(
+                    message.delivery_key,
+                    InputDisposition.REJECTED,
+                    reason="attempt binding mismatch; snapshot may need to catch up",
                 )
             if snapshot.lifecycle not in (TaskLifecycle.RUNNING, TaskLifecycle.WAITING):
                 return self._cache_input(
@@ -622,14 +645,18 @@ class TaskManager:
             request.attempt_id,
         )
         self._stopping_attempts.add(attempt_key)
-        confirmation = await confirm_stop(
-            self._execution,
-            request,
-            timeout=self._stop_timeout,
-            inspection_interval=self._stop_inspection_interval,
-            max_inspections=self._stop_max_inspections,
-            sleep=self._sleep,
-        )
+        self._stop_in_flight.add(attempt_key)
+        try:
+            confirmation = await confirm_stop(
+                self._execution,
+                request,
+                timeout=self._stop_timeout,
+                inspection_interval=self._stop_inspection_interval,
+                max_inspections=self._stop_max_inspections,
+                sleep=self._sleep,
+            )
+        finally:
+            self._stop_in_flight.discard(attempt_key)
         if not confirmation.confirmed and attempt_key in self._confirmed_stopped:
             confirmation = StopConfirmation(request, ExecutionState.STOPPED)
         kind = _stop_result_kind(confirmation)
@@ -638,15 +665,18 @@ class TaskManager:
             self._active_attempts.get((control.space, control.task_id), {}).pop(
                 (control.owner_epoch, request.dispatch_id, request.attempt_id), None
             )
-            self._confirmed_stopped.add(
-                (
-                    control.space,
-                    control.task_id,
-                    control.owner_epoch,
-                    request.dispatch_id,
-                    request.attempt_id,
-                )
-            )
+            self._confirmed_stopped.add(attempt_key)
+        else:
+            latest = self._snapshots.get((control.space, control.task_id))
+            if (
+                latest is not None
+                and latest.task_revision > control.task_revision
+                and latest.lifecycle in (TaskLifecycle.RUNNING, TaskLifecycle.WAITING)
+                and (latest.dispatch_id, latest.attempt_id)
+                == (request.dispatch_id, request.attempt_id)
+                and latest.execution_epoch == control.owner_epoch
+            ):
+                self._stopping_attempts.discard(attempt_key)
         return TaskControlResult(
             control.control_id,
             kind,
@@ -701,14 +731,18 @@ class TaskManager:
                         confirmation = StopConfirmation(request, ExecutionState.STOPPED)
                     else:
                         self._stopping_attempts.add(identity)
-                        confirmation = await confirm_stop(
-                            self._execution,
-                            request,
-                            timeout=self._stop_timeout,
-                            inspection_interval=self._stop_inspection_interval,
-                            max_inspections=self._stop_max_inspections,
-                            sleep=self._sleep,
-                        )
+                        self._stop_in_flight.add(identity)
+                        try:
+                            confirmation = await confirm_stop(
+                                self._execution,
+                                request,
+                                timeout=self._stop_timeout,
+                                inspection_interval=self._stop_inspection_interval,
+                                max_inspections=self._stop_max_inspections,
+                                sleep=self._sleep,
+                            )
+                        finally:
+                            self._stop_in_flight.discard(identity)
                         if not confirmation.confirmed and identity in self._confirmed_stopped:
                             confirmation = StopConfirmation(request, ExecutionState.STOPPED)
                     processed.add((epoch, dispatch_id, attempt_id))

@@ -25,8 +25,13 @@ logger = logging.getLogger(__name__)
 
 AttemptKey = tuple[str, str]
 MAX_RETAINED_STATES = 1024
+MAX_PENDING_RESULTS = 1024
 ResultSink = Callable[[ExecutionBinding, DispatchResult], Awaitable[None]]
 InputSink = Callable[[ExecutionBinding, TaskInput], Awaitable[bool]]
+
+
+class PendingResultOverflowError(RuntimeError):
+    """Raised when failed result proposals exceed the bounded retry queue."""
 
 
 class MissionExecutor:
@@ -55,13 +60,21 @@ class MissionExecutor:
         self._runs: dict[AttemptKey, asyncio.Task[None]] = {}
         self._states: OrderedDict[AttemptKey, ExecutionState] = OrderedDict()
         self._bindings: dict[AttemptKey, ExecutionBinding] = {}
-        self._pending_results: dict[AttemptKey, tuple[ExecutionBinding, DispatchResult]] = {}
+        self._pending_results: OrderedDict[AttemptKey, tuple[ExecutionBinding, DispatchResult]] = (
+            OrderedDict()
+        )
+        self._result_lock = asyncio.Lock()
 
     async def start(self, binding: ExecutionBinding) -> None:
         """Start one attempt exactly once in this process; no automatic retry is performed."""
         key = self._key(binding.dispatch_id, binding.attempt_id)
         if key in self._runs or key in self._states:
             raise RuntimeError("execution attempt already exists")
+        if len(self._runs) + len(self._pending_results) >= MAX_PENDING_RESULTS:
+            raise PendingResultOverflowError(
+                f"mission executor capacity is full ({MAX_PENDING_RESULTS} active or "
+                "pending attempts)"
+            )
         if binding.envelope.dispatch_id != binding.dispatch_id:
             raise ValueError("execution binding dispatch ID does not match its envelope")
         self._bindings[key] = binding
@@ -158,7 +171,11 @@ class MissionExecutor:
                 self._states[key] = ExecutionState.UNKNOWN
                 return
             self._states[key] = ExecutionState.STOPPED
-            await self._send_result(binding, result)
+            try:
+                await self._send_result(binding, result)
+            except PendingResultOverflowError:
+                self._states[key] = ExecutionState.UNKNOWN
+                logger.exception("mission result proposal exceeded the bounded retry queue")
         finally:
             self._forget_live_handles(key)
 
@@ -184,15 +201,25 @@ class MissionExecutor:
 
     async def _send_result(self, binding: ExecutionBinding, result: DispatchResult) -> bool:
         key = self._key(binding.dispatch_id, binding.attempt_id)
-        self._pending_results[key] = (binding, result)
-        try:
-            await self._result_sink(binding, result)
-        except Exception:
-            # Keep the proposal available for Host-driven retry; success is never implied.
-            logger.exception("could not submit mission result proposal for Core review")
-            return False
-        self._pending_results.pop(key, None)
-        return True
+        async with self._result_lock:
+            try:
+                await self._result_sink(binding, result)
+            except Exception as exc:
+                # Keep the proposal available for Host-driven retry; success is never implied.
+                if (
+                    key not in self._pending_results
+                    and len(self._pending_results) >= MAX_PENDING_RESULTS
+                ):
+                    raise PendingResultOverflowError(
+                        f"pending result queue is full ({MAX_PENDING_RESULTS}); "
+                        f"proposal for {binding.dispatch_id}/{binding.attempt_id} was not retained"
+                    ) from exc
+                self._pending_results[key] = (binding, result)
+                self._pending_results.move_to_end(key)
+                logger.exception("could not submit mission result proposal for Core review")
+                return False
+            self._pending_results.pop(key, None)
+            return True
 
     def _forget_live_handles(self, key: AttemptKey) -> None:
         """Drop finished Task/envelope references while retaining bounded stop evidence."""

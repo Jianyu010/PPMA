@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+import ppma.missions.executor as executor_module
 from ppma.hyper_agent.ports.harness import (
     Budget,
     DispatchEnvelope,
@@ -15,7 +16,12 @@ from ppma.hyper_agent.ports.harness import (
 )
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 from ppma.missions.execution import ExecutionState, StopRequest, confirm_stop
-from ppma.missions.executor import MAX_RETAINED_STATES, MissionExecutor
+from ppma.missions.executor import (
+    MAX_PENDING_RESULTS,
+    MAX_RETAINED_STATES,
+    MissionExecutor,
+    PendingResultOverflowError,
+)
 from ppma.missions.task_manager import ExecutionBinding
 
 
@@ -185,5 +191,39 @@ def test_finished_attempts_release_envelopes_and_keep_bounded_state(tmp_path: Pa
         assert not executor._runs
         assert not executor._bindings
         assert len(executor._states) <= MAX_RETAINED_STATES
+
+    asyncio.run(run())
+
+
+def test_pending_result_queue_is_bounded_and_reports_overflow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def run() -> None:
+        async def fail(_: ExecutionBinding, __: DispatchResult) -> None:
+            raise ConnectionError("Host unavailable")
+
+        monkeypatch.setattr(executor_module, "MAX_PENDING_RESULTS", 2)
+        executor = MissionExecutor(ImmediateHarness(), fail)
+        base = _binding(tmp_path)
+        for index in range(2):
+            dispatch_id = f"dispatch-{index}"
+            attempt_id = f"attempt-{index}"
+            envelope = replace(base.envelope, dispatch_id=dispatch_id)
+            binding = ExecutionBinding(envelope, dispatch_id, attempt_id)
+            assert not await executor._send_result(binding, _result(dispatch_id))
+        assert len(executor._pending_results) == 2
+
+        dispatch_id = "dispatch-overflow"
+        attempt_id = "attempt-overflow"
+        binding = ExecutionBinding(
+            replace(base.envelope, dispatch_id=dispatch_id), dispatch_id, attempt_id
+        )
+        with pytest.raises(PendingResultOverflowError, match="queue is full"):
+            await executor._send_result(binding, _result(dispatch_id))
+        assert len(executor._pending_results) == 2
+        with pytest.raises(PendingResultOverflowError, match="capacity is full"):
+            await executor.start(binding)
+        assert not executor._runs
+        assert MAX_PENDING_RESULTS > 0
 
     asyncio.run(run())
