@@ -6,7 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 # FastAPI + uvicorn serve the north contract (ADR-0002); SSE uses Starlette's StreamingResponse.
 dependencies = [
-    "fastapi>=0.115",
+    "fastapi>=0.151.0",
     "httpx>=0.27",
     "ppma-contracts",
     "ppma-bridge[host]",
@@ -56,11 +56,11 @@ dev = [
     "ppma-connector-obsidian",
     "import-linter>=2.1",
     "mypy>=1.13",
-    "pre-commit>=4",
+    "pre-commit>=4.7.0",
     "pytest>=8",
     "pytest-xdist==3.8.0",
     "types-jsonschema>=4.23",
-    "ruff>=0.8",
+    "ruff>=0.17.1",
 ]
 
 # ---------------------------------------------------------------- ruff
