@@ -6,18 +6,20 @@
 
 ## 1. 要实现的功能与结论
 
-把本地部署的模型和当前 main 引擎作为两个独立配置的候选，**短、受支持且通过质量检查的请求由本地完成；其余请求由当前主引擎处理；本地回答不足时，由 Core 决定是否升级，再由 HyperAgent 调用主引擎**。
+**本地模型接入、local/API 引擎选择、技术失败回退和路由控制条，都放在 HyperAgent。Core 继续通过现有 `Agent.ask(AskRequest)` 使用模型，不新增 Core 路由协调器，不要求 Core 指定模型或读取 slider。**
 
-这是独立 feature，默认关闭，可单独回退。复用 PPMA 的 Agent.ask、OpenAI-compatible client、引擎设置、清理/权限、预算和测试体系；不在 Runtime ingress 前增加理解消息含义的模型，不改 Ingestor/Commander 的职责，不创建另一套记忆或任务执行系统。
+用户通过一个可拖动的“路由严谨度”控制条调整 API 使用倾向：**最左 0 只走本地，最右 100 只走 API，中间越靠右，越多请求交给 API。** 这影响引擎选择，不改变记忆、业务动作的审核标准，也不承诺 API 一定回答正确。
 
-这里的“简单”按 **完整 AskRequest 的任务、上下文规模、能力、风险和本地候选的可验证结果**判断，不按用户句子短不短判断。四个原则贯穿实现：
+这是独立 feature，默认关闭，可单独回退。复用现有 ask、OpenAI-compatible client、引擎设置、clearance、预算和测试体系。开启后，普通 ask 在 local 与 API 两个 peer 中选择；关闭时完整保留既有 main/S1/task-media 路径。Missions/Workers 的执行协议不纳入本次重构，端点模式的出站约束仍不能被它们绕过。
 
-1. **路由与质量升级分层。** HyperAgent 执行选定引擎、校验格式、报告错误；业务质量与是否升级由 Core 决定，遵从 ADR-0028。
-2. **本地成功不等于 JSON 合法。** 格式检查、任务级校验、真实样本质量评测是不同的门槛。
-3. **本地失败不授予上云权限。** 只有用户启用回退，且目标引擎确实被清理为可读取本次全部 labels 时才允许发送。
-4. **同一逻辑 ask 只有一个最终结果。** 本地候选在被接受之前不能改记忆、执行动作或流给用户；升级前后的真实开销均保留。
+1. **职责明确。** Core 决定问什么、提供哪些上下文、如何审核和提交；HyperAgent 决定这次 ask 用哪个引擎、如何发送及技术失败时能否换引擎。
+2. **端点严格。** 0 时本地无法处理就明确失败/等待，绝不上 API；100 时只发 API，不试本地、S1 或 CLI。中间位置才允许有界 local→API 技术回退。
+3. **质量与格式分开。** 格式、截断、能力和传输检查在 HyperAgent；事实正确性、记忆冲突、业务目标是否满足仍在 Core。不能把合法 JSON 或模型自报 confidence 当作质量证明。
+4. **一个最终回答。** 本地技术失败的草稿不提交、不执行、不流给用户；API 接收原问题，所有已花开销保留。
 
-推荐分两阶段交付：第一阶段完成本地连通和可控引擎选择；第二阶段完成 Core 质量检查与有界 local→main 升级。**两阶段都完成、并有质量评测结果后，才称 #773 的混合路由能力完成。**
+交付分两步：先完成 HyperAgent 的 peer 接入、控制条、确定性选择与技术回退；再完成固定模型/任务的质量评测与中间位置的准入调优。#773 提到的“内容质量不足自动请 API 帮忙”，如需在线语义判断，必须以 Core 定义的任务契约/现有审核信号另行实现；第一步不能宣称已经解决所有合法但错误的回答。
+
+**本次修订（2026-10-23）：** 替换上一版 Core-owned router 的实现方案，取消新增 `core/ask_routing/`、`TargetedAsks` 及 local 专用对话 candidate shape 的要求，并加入用户指定的连续控制条。下文按此版本实现，不沿用旧版的 Core 协调器设计。
 
 ## 2. 核查基线与当前分支事实
 
@@ -25,7 +27,8 @@
 |---|---|
 | 远端仓库 | [Jianyu010/PPMA](https://github.com/Jianyu010/PPMA) |
 | 设计分析 main | **`5c80169ee94a17a131b79433bcbc0ca4cbc8ea1f`**；2026-10-23 16:50:16 +08:00，合并 #1294；Git fetch 与 GitHub ref 读取一致 |
-| 交付阶段新增同步 | **`a6f7211b68dc4958e47d68e3630aae6e073f66c2`**，合并 #1075；已合入 feature。增量涉及 CI 证据/脱敏与 soak；本设计引用的模型端口与 ADR 均无变化。最后同步结果见交付验证记录 |
+| 首次交付同步 | **`a6f7211b68dc4958e47d68e3630aae6e073f66c2`**，合并 #1075；原交付时已合入 feature |
+| 本次修订分析与同步 | **`a1d4a9ba207d1aabd28eb201586c01bd0e6a830d`**，合并 #1306；已将该 main 合入 feature。相对前次新增 dashboard、CI/版本/设置和摄入修复；ask/引擎与 ADR-0028/0033 的职责边界无变化。源码索引固定到本行 SHA；最终 main/feature 结果见交付验证 |
 | 指定分支 | [independent_feature/local_llm](https://github.com/Jianyu010/PPMA/tree/independent_feature/local_llm) |
 | 初次检查 | 约 17:55，feature 与远端 main 同 SHA；`main...feature` 为 **0 / 0**；不存在历史落后 |
 | 原 checkout | `/Users/edge/Desktop/PPMA/PPMA`；当时在 `fix/1030-input-settles-and-drain-survives`，有 Missions 未提交修改；本 feature 不切换、不 reset、不提交这些内容 |
@@ -38,11 +41,11 @@
 
 ## 3. #773 与相邻 issue：复用什么，不重做什么
 
-#773 仍 Open，分配给 BESTTOOLBOX；正文要求先建与 API 并列的本地连通路径，再检查事件处理质量，不够时请 API 帮助。它是需求依据，不是已实现证明。
+#773 本次重新读取仍 Open，分配给 BESTTOOLBOX，标签含 area/hyper-agent；正文要求本地与 API 并列接入，并评估任务质量。用户补充要求增加 0=本地、100=API 的控制条。下表相邻 issue 状态来自首次设计取证，开工仍需重新读取；它们不是已实现证明。
 
 | Issue / 已有工作 | 核查状态 | 对本 feature 的约束 |
 |---|---|---|
-| #156 routing/fallback/health/lifecycle | Open；lh913137941 | 与本 feature 重叠；复用/对接通用执行端口，不另造通用 router 或领取对方 issue |
+| #156 routing/fallback/health/lifecycle | Open；lh913137941 | 与本 feature 重叠；在 HyperAgent 复用/扩展既有路由与 wrapper，不另造 Core router 或领取对方 issue |
 | #154 service classes | Open；lh913137941 | 业务升级在 Core；不新增引擎请求频率上限；资源隔离与队列等待仍需有界 |
 | #155 answer honesty | Open；lh913137941 | 本地 LLM 与 API LLM 都是 calibrated=false；最终 provenance 不能标成笼统的 router |
 | #157 budgets/accounting | Open；lh913137941 | 已有重试、hard-cost 预拒绝和物理调用计数；权威生产 money admission 仍未接好，不宣称本 feature 补齐全套预算 |
@@ -59,37 +62,37 @@
 
 | 来源 | 本设计如何遵从 |
 |---|---|
-| ADR-0008，经 ADR-0026 修订 | 使用现有 Agent.ask；本地模型在独立服务进程；供应商实现位于 HyperAgent adapters；bootstrap 组装 |
-| ADR-0026 | 入口 router 仍只按消息类型分 lane；所有语义模型问题由 Core 的既有阶段提出 |
-| ADR-0028 §1/4/7 | Core 持有任务 framing、上下文和升级决定；HyperAgent 不判断事实、不校准、不写记忆；实际回答者进入 provenance |
-| ADR-0028 §2/3/6/9 | 新内部调用端口需 Core-side review 和同提交 conformance；复用 Task 注册表；每次引擎调用只有一层 transport retry；fake 入场测试 |
-| ADR-0028 Amendment 1 | 不新增每引擎/每空间请求频率限额；并发资源约束不是 rate limit |
-| ADR-0033 | 每个实际目标都检查 request_labels 的完整并集；未知 constituent 按既有敏感规则处理；不能因为 fallback 降低标签 |
-| ADR-0033 的 main reduction 实现 | 只由已有 Core renderer 生成 permitted view 并记录 withheld；新 router 不裁剪/重写问题以获得上云资格 |
-| ADR-0040 | request box 的回答和动作决定分别存在；把 converse.reply 本地化不代表同一请求的 command.decide 也已经本地处理 |
-| ADR-0041 | 不将 local→main 升级塞进同一 Worker 的执行中途；不跨 engine/model/trust partition 复用 transcript |
-| AGENTS invariants 3–7/9–12 | Core 唯一业务 commit；不跨层导入；保留来源与校准规则；离线 CI 不运行真实模型 |
+| ADR-0008，经 ADR-0026 修订 | 使用现有 Agent.ask；本地模型运行在独立服务；供应商实现位于 HyperAgent adapters；bootstrap 组装 |
+| ADR-0026 | Runtime ingress 仍按消息类型分 lane；Core 的既有阶段提出语义问题，不增加消息入口模型 |
+| ADR-0028 §1/4/7 | HyperAgent 负责任务/媒体路由、引擎适配、格式和调用管理；Core 保留 framing、上下文选择、语义审核、校准和提交。local LLM→API LLM 的同一 ask 技术回退不等同于 System-1→System-2 业务升级 |
+| ADR-0028 §2/3/6/9 | MVP 不增加 Core 目标调用端口；复用 Agent/AskRequest/AskAnswer 和 Task 注册表。若实现确需修改共享端口，同提交完成 Core-side review 与 conformance；每腿只用一层 transport retry |
+| ADR-0028 Amendment 1 | 不新增每引擎/每空间请求频率限额；并发与预算有界不等于 rate limit |
+| ADR-0033 | slider 不授予数据权限。每次发送重查完整 labels 与目标 clearance；不因“更严谨”而把未授权材料送 API |
+| ADR-0033 的 main reduction 实现 | permitted view 只由既有 Core renderer 生成；首版中间位置不准入有 Reduction/自主业务重问的阶段，避免回退链相乘 |
+| ADR-0040 | request box 的 reply、摄入和动作决定仍分别存在；slider 作用于各次 ask，不能用回复本地命中率代表整个事件零 API |
+| ADR-0041 | 不在运行中的 Worker 中途切换引擎；不跨 engine/model/trust partition 复用 transcript |
+| AGENTS invariants 3–7/9–12 | Core 唯一业务 commit；不跨层导入；保留 provenance 与校准；离线 CI 不调用真实模型 |
 
-**本文件是设计提案和实施说明，不是新 Accepted ADR。** 增加 local 槽位、owner 路由策略、显式目标调用端口是新增契约选择：实现切片需要同步一份聚焦 #773 的 ADR/修订，按当时索引编号。它应登记这些增量，不能重写已定 ADR，也不能把业务升级挪进 HyperAgent 来避免登记。设计与接线工作可以据本文件具体推进，未获确认的选择不伪装成现有规范。
+**本文件不是新 Accepted ADR。** Router 放在 HyperAgent 是遵从现有边界，不需要重议 ADR-0028。local 槽位、控制条设置是待实施的内部配置增量，按现有 settings 协议和评审规则登记；只有确实改变共享契约、边界或不变量时才需要相应 ADR/修订，不把一个新 Core 端口作为开工前提。ADR 中 proposed 的 dispatch 难度方案不自动变成普通 ask 的语义分类权限。
 
 ## 5. 最新 main 已有的能力与代码落点
 
-以下路径相对产品仓库。行号以第 2 节 SHA 为准。
+以下路径相对产品仓库。行号以第 2 节“本次修订分析与同步”的 SHA 为准。
 
 | 文件 | 已存在的能力 | 本 feature 应补什么 |
 |---|---|---|
-| `hyper_agent/ports/ask.py` | AskRequest/AskAnswer、JSON/Text/Options shape、labels/history/tools/budget | 保持主接口，新增端口仅解决显式目标和调用证据，不复制整个 ask schema |
+| `hyper_agent/ports/ask.py` | AskRequest/AskAnswer、JSON/Text/Options shape、labels/history/tools/budget | 主接口保持；Core 不传模型名、slot 或 slider；不新增 TargetedAsks |
 | `hyper_agent/adapters/agents/openai_compat.py` | OpenAIAgent，JSON mode、严格校验、最多一次 shape re-ask；不支持直接 PDF transport | 本地 OpenAI-compatible 服务继续用它；禁止另写简陋 HTTP chat 客户端绕过校验 |
 | `hyper_agent/adapters/agents/llm_client.py` | POST `/chat/completions`、`json_object`、无重定向、8 MiB 响应界限、可选参数 400 兼容重发及计数 | 本地传输须明确绕过环境代理；兼容重发/shape 重问计入预算和真实 calls |
-| `hyper_agent/adapters/agents/routing.py` | task@media、exact task、最长 dotted prefix、default 的确定性映射 | 复用任务词汇；它目前不是质量 router，不要覆盖其既有优先级 |
-| `hyper_agent/adapters/agents/runtime.py` | main/system1 热切换；OptionsShape 选择 S1；S1 对部分错误回退 main；健康结果防旧请求覆盖新配置 | 新增 local role 的显式调用；hybrid 不经过已有 S1 自动回退再形成隐藏第三跳 |
+| `hyper_agent/adapters/agents/routing.py` | task@media、exact task、最长 dotted prefix、default 的确定性映射 | 在 HyperAgent 扩展 slider 选择；feature=off 保留原优先级；不把它说成已有质量 router |
+| `hyper_agent/adapters/agents/runtime.py` | main/system1 热切换；OptionsShape 选择 S1；S1 对部分错误回退 main；健康结果防旧请求覆盖新配置 | local/API binding 与路由留在 HyperAgent；开启后不通过 legacy S1/CLI 形成第三跳 |
 | `bootstrap/engine_runtime.py` | main/system1 的设置、URL 校验、原子落盘、native keychain、provider 绑定 trust/secret、health/probe/dispatch roster | local 独立配置、能力与版本标识、完整热切换；保持 legacy slots 行为 |
 | `hyper_agent/ports/settings.py`、`api/engine_settings.py` | 内部设置协议和 owner-only loopback API | additive local/settings policy；所有读写/测试继续用相同身份与 Origin 检查 |
-| `core/asking.py` | Asks 构造/打 labels、Core Pydantic 校验、Cost、NotCleared 后的一次 permitted-view retry | 在 typed 解析处调用 Core route coordinator；语义拒绝必须发生在结果提交之前 |
-| `core/ingestor/gate.py`、`answers.py` | **GateAnswer 是 JSON**：digest/noise、categories、reason、fast | 可做第一批本地候选；noise/fast/未知 category 不能直接作为低风险成功 |
+| `core/asking.py` | Asks 构造/打 labels、Core Pydantic 校验、Cost、NotCleared 后的一次 permitted-view retry | 首版保持既有调用；不注入路由器、不替它吞掉业务校验失败 |
+| `core/ingestor/gate.py`、`answers.py` | **GateAnswer 是 JSON**：digest/noise、categories、reason、fast | 中间位置先走 API；独立评测后再准入。不在 HyperAgent 判断 digest/noise 的业务含义 |
 | `core/commander/exit_check.py` | **ExitAnswer 是 JSON**；已使用 exit slice；失败有既有 keep/recheck 语义 | 先保留 main 路径，评估后再准入；不要按旧 issue 把它误当 OptionsShape |
-| `core/facade/events.py:991` | converse.reply 是 TextShape，读取 external surface；用户原话按 SENSITIVE 打标 | 短上下文、无工具的回答可用 Core-owned structured local candidate；大型 surface 仍不适合小模型 |
-| `bootstrap/__init__.py:695` | CallPolicy/Capped/Tally 包装；configured engine 每槽位 retry；`engine_ready` 目前只看 main 是否配置 | 显式路由仍必须穿过这些 wrapper；仅本地配置不能被旧 main-only availability gate 永久挡住 |
+| `core/facade/events.py:991` | converse.reply 是 TextShape，读取 external surface；用户原话按 SENSITIVE 打标 | 沿用同一 TextShape/framing；受测的小上下文可做首批中间位置准入；不增加 local candidate shape |
+| `bootstrap/__init__.py:695` | CallPolicy/Capped/Tally 包装；configured engine 每槽位 retry；`engine_ready` 目前只看 main 是否配置 | 注入一个实现 Agent 的 HyperAgent router；每腿经过 wrapper；仅配置 local 不能被 main-only gate 永久挡住 |
 | `hyper_agent/adapters/agents/replay.py` | 请求内容/labels/history 作为 key；预算/deadline 不在 key；已有 S1 版本隔离 key | 本地模型/量化/路由策略需新的隔离 namespace，防止缓存让升级测试假成功 |
 | `tests/hyper_agent/conformance/` | fake HTTP server、独立进程 kill/reattach、形状/失败/计数测试 | 复用 fake server 扩展 local/hybrid 组合，不让 CI 依赖 GPU/Ollama |
 
@@ -97,7 +100,7 @@
 
 ## 6. 架构与流程图
 
-图使用英文标签和 Mermaid；独立 `.mmd` 与本段保持一致。Core 的检查读取当前信息但只产生候选；既有审核与 commit 决定最终生效。
+英文 Mermaid 流程图；可编辑 `.mmd` 与本段保持一致。**路由和 slider 策略都在 HyperAgent 框内，Core 只保留原 ask 与审核/commit。**
 
 ```mermaid
 ---
@@ -119,51 +122,58 @@ config:
     rankSpacing: 65
 ---
 flowchart TB
-  request["Core Stage\nLabelled AskRequest"]
-  policy["Core Routing Policy\nTask / Size / Risk / Budget"]
-  eligible{"Local Eligible?"}
-  legacy["Existing Main / S1 Path\nPer-engine Trust Check"]
-  localguard["Local Invocation Guard\nBinding / Clearance / Bounds"]
-  local["Local LLM Server\nHTTP / JSON"]
-  quality{"Core Validation\nAccept Candidate?"}
-  remote{"Fallback Authorized\nand Budget Remaining?"}
-  mainguard["Main Invocation Guard\nFresh Clearance / Remaining Bounds"]
-  main["Configured Main Engine\nOriginal Request"]
-  blocked["Explicit Block / Failure\nNo Hidden Remote Send"]
-  accepted["One Accepted Answer\nActual Winner / Full Attempt Trace"]
-  commit["Existing Core Review / Commit\nReply or Memory Proposal"]
+  request["Core Stage\nExisting Labelled AskRequest"]
+  slider["Owner Slider\n0 = Local Only / 100 = API Only"]
+  subgraph ha["HyperAgent"]
+    policy["Engine Router\nSlider / Task Profile / Size / Capability"]
+    target{"Selected Target?"}
+    localguard["Local Guard\nCapacity / Clearance / Remaining Bounds"]
+    local["Local LLM Server\nOriginal Task and Answer Shape"]
+    valid{"Technical Result Valid?\nShape / Completeness"}
+    fallback{"0 < Slider < 100\nand API Send Permitted?"}
+    apiguard["API Guard\nFresh Mode / Clearance / Budget"]
+    api["Configured API Engine\nOriginal Request"]
+    blocked["Explicit Block / Failure\nNo Endpoint Rule Bypass"]
+    accepted["One Returned Answer\nActual Winner / Attempt Trace"]
+    legacy["Feature Off\nExisting Main / S1 / Media Routing"]
+  end
+  review["Core\nExisting Semantic Review / Commit"]
 
-  request --> policy --> eligible
-  eligible -- No --> legacy
-  eligible -- Yes --> localguard
-  localguard --> local
-  local --> quality
-  localguard -. Unavailable .-> remote
-  local -. Typed Failure .-> remote
-  quality -- Yes --> accepted
-  quality -- No --> remote
-  remote -- Yes --> mainguard --> main
-  remote -- No --> blocked
-  main --> accepted
+  request --> policy
+  slider -. Saved Policy .-> policy
+  policy --> target
+  target -- Local --> localguard --> local --> valid
+  target -- API --> apiguard
+  target -- Off --> legacy
+  localguard -. Unavailable / Too Large .-> fallback
+  local -. Typed Failure .-> fallback
+  valid -- Yes --> accepted
+  valid -- No --> fallback
+  fallback -- Yes --> apiguard --> api --> accepted
+  fallback -- No --> blocked
+  apiguard -. Denied .-> blocked
   legacy --> accepted
-  accepted --> commit
+  accepted --> review
 ```
 
-Local 与 main 在执行层并列；流程上的 local→main 只是一次 ask 的有界选择。传输错误、质量原因、权限阻断使用不同 reason code。禁止“一个 router LLM 先读所有请求再选模型”作为第一版默认实现：它多一次推理，而且这个 router 自己也要被清理、评测和计费。
+图中 Technical Result Valid 仅指请求的格式、完整性等技术契约，不表示事实已验证。业务语义在 Core 原路径处理，不从该节点调用 Core 新增的路由协调器。feature=off 才走 legacy S1/CLI；启用时普通 ask 仅 local/API 两目标，不引入路由 LLM 预读全部材料。
 
-## 7. 功能范围与上线模式
+## 7. 控制条的产品语义与范围
 
-| 模式 | 行为 | 未配置引擎时 |
+控制条建议显示“路由严谨度”，两端清楚标注“仅本地”和“仅 API”，说明文字为“越靠右，越倾向使用 API”。刻度 0–100，键盘可调；0/25/50/75/100 是便于操作的定位点，不是五套独立模型。
+
+| 状态 / 位置 | 路由行为 | 失败或缺配置 |
 |---|---|---|
-| `off`，默认 | 完整保留现有 main/S1 路径 | 与 main 当前行为一致；不悄悄使用 local |
-| `hybrid` | 符合 allowlist 与能力/规模条件时 local-first；其余走 legacy main/S1；Core 按规则升级到 main | 本地不可用可按授权走 main；无许可则 blocked；main 不存在不冒充混合能力就绪 |
-| `local_only` | 只允许本地处理已准入任务；不发任何 API/CLI 远端调用 | 不能处理的阶段显式 pending/blocked/拒绝；不承诺整个 PPMA 都可离线工作 |
+| feature 关闭，默认 | 原 main/S1/task-media/CLI 路径完整保留；slider 不生效 | 与 main 当前行为一致 |
+| 0：仅本地 | 所有进入普通 ask router 的请求选择 local；不按内容另选 API | 能力/容量/clearance 不足就 typed failure/pending；API send=0 |
+| 1–99：混合 | 用第 10 节的确定性阈值选 local/API；越靠右，本地集合单调缩小 | 选 local 后遇技术失败，可在剩余预算与许可内回退 API；不反向循环 |
+| 100：仅 API | 所有普通 ask 选择 API；local/S1/CLI send=0 | API 未配置、不是 HTTP API、失败或未授权时明确失败，不偷换本地 |
 
-“main”是当前主引擎角色，可以是 API 或既有 CLI。为完全保留用户配置，不能把 main 强制改成某个云厂商。若用户选择严格的“只允许回退 HTTP API”，配置验证要求 fallback main 的 kind=openai；否则按界面说明允许当前主引擎。**local role 和 trust=local 不是一个字段。**
+**API 目标必须是用户配置的 OpenAI-compatible HTTP API。** 首版可复用 main 的 kind=openai 配置，不另写供应商体系；如果当前 main 是 CLI，混合/API 模式需要用户先配置 API，不能把 CLI 显示成 API。仅本地可在完全没配置 API 时运行。local 与 API 是独立 binding、凭据和 trust；local role 不自动等于 trust=local。
 
-`remote_fallback=never` 限制的是本地候选之后的自动升级；hybrid 中未准入的任务仍按用户既有 main/S1 配置执行。需要禁止所有新的非本地推理时使用 `local_only`：在共同的实际发送边界执行 mode 检查，连 legacy main/S1、probe、shadow 和 Harness 的新模型调用也不得绕过。已有远端执行不能靠改设置宣称已被停止；需明确显示并按其既有控制机制处理。不要只在 Core coordinator 拦截一处，却在 mission_wrap 或 RuntimeAgent 留一个仍能上云的旁路。
+“全走本地/API”约束的是目标选择，不保证任意模型能处理所有输入。缺少图片、PDF、tools 或足够窗口时，端点模式明确失败，不能偷偷跨端点。Missions/Workers 的工具执行、sandbox、会话生命周期仍按原协议；不能把控制条解释为本次已实现通用离线 mission。共享发送边界在 0 阻止新的非本地推理，在 100 阻止新的本地/S1/CLI 推理；无法满足端点约束的新 Harness 调用明确 blocked。中间位置普通 ask router 不接管独立 Harness 的引擎 roster，统计要分开。
 
-首版包括：本地服务 attach、连通/能力测试、热切换、可解释路由、质量升级、权限、预算、记录和评测。首版不负责下载权重、安装驱动、自动拉起/杀掉用户已有模型服务、训练小模型、生产自动更新模型、全任务离线路径、mission 中途换模型。这些可另做后续切片，不能假称 #165 已经提供。
+首版包括：local attach、API peer、控制条保存/恢复、可解释路由、能力/版本准入、技术回退、权限、预算、记录和质量评测。首版不负责下载权重、安装驱动、supervisor、训练小模型、自动检测所有语义错误、Worker 中途换模型。它们不能作为假定已完成的前提。
 
 ## 8. 引擎接入与本地部署约定
 
@@ -193,174 +203,145 @@ Ollama 同时能代理云模型，因此 **127.0.0.1 不能单独证明推理在
 
 ## 9. 设置、能力与热切换
 
-### 9.1 local 槽位与路由策略
+### 9.1 local 槽位与 slider 配置
 
-在现有 main/system1 旁新增 local，kind 先只允许 openai。旧配置缺 local 或 routing 字段时默认关闭；保留 main/system1 顺序和数据，读取旧文件不触发隐式启用、连通测试或清理授权。
+在现有 main/system1 旁增加 local，kind 先只允许 openai；API role 绑定到 kind=openai 的 main。旧配置不含 routing 时默认关闭。保留 `--profile fake` 全离线与显式 `--agent` 的现有优先级；只有 owner 明确启用路由时才启用 slider。旧 engines.json 不能无意改变显式 CLI 选择。
 
-保留入口优先级：`--profile fake` 继续全离线；显式 `--agent openai/claude-code/...` 保留其原选择，除非新增的路由选项被用户明确开启。默认 configured 模式才读取这套 owner 保存的 local/routing 配置。不能让一份旧 engines.json 无意覆盖显式 CLI 参数，也不能让单元测试默认 build(fake) 开始连接本机服务。
-
-owner 路由策略建议包含：
-
-| 字段 | 意义 / 默认 |
-|---|---|
-| mode | off/hybrid/local_only；默认 off |
-| eligible_tasks | 精确 Task allowlist；未知 task 拒绝配置，不以任意通配覆盖全部任务 |
-| remote_fallback | never / cleared；默认 never，用户启用 hybrid 时明确选择 |
-| local_first | 允许的任务先尝试 local；不是对所有任务强制先跑本地 |
-| policy_version | 单调 revision 或配置指纹，供解释、回放、评测隔离 |
-| prompt/context limits | 每目标的输入上界、输出预留和版本；容量不清楚时不启用自动本地 |
-| local_slice_seconds | 本地阶段建议最多 8 秒；首请求冷启动另做显式 warm-up，不反复拿完整 ask 时间 |
-| min_remote_seconds | 建议给 main 预留至少 10 秒；不足则一开始就跳过本地，或明确无可行候选 |
-| local_max_attempts | 传输层建议 1；是 CallPolicy 的配置，不能自己再加一层 retry loop |
-
-这些数值是**待评测工程初值**，不来自现有 ADR 或实测 SLA。若一个阶段原预算比建议值更短，以原阶段/全局预算为准。local_only 的路由范围也受模型准入控制，不能以模式覆盖硬能力或质量检查。
-
-设置复用 owner-only `/_local/engines` 的授权，建议新增 `/_local/engines/routing` 的 typed GET/PUT；实现时静态路径要放在 `{slot}` 路由之前。设置写入不是一条模型指令，模型输出不能启用回退或修改 trust。GET 返回状态、计数与安全说明；不返回密钥、完整 prompt 或模型候选答案。
-
-### 9.2 连通、能力、质量分别记录
-
-- **连通**：`GET /models` 或既有 probe 成功；说明接口可达，不证明 JSON/容量/推理正确。
-- **能力**：显式 synthetic test 检查 Text/JSON、必要 schema、输出截断、容量与物理调用报告；不接触用户材料。
-- **质量准入**：对固定 model revision、量化、runtime、prompt/schema/policy 版本的评测结果；更换这些条件时不能沿用旧合格标记。
-
-JSON mode 与 server-enforced JSON Schema 不能混为一谈：当前 LLMClient 发送的是 `response_format={"type":"json_object"}`，最终仍依赖 PPMA 校验。若增加 native schema feature，走 capability negotiation，不能默认所有 OpenAI-compatible 服务都支持。
-
-Ollama 上下文容量需要服务端部署匹配；OpenAI-compatible 请求并不会自动为 PPMA 把本地窗口扩成 16k/32k。路由检查完整序列化请求与输出预留，不能仅检查 TURN 的字数；不得通过自动丢 history、surface、attachment 或降低 labels 来满足容量。
-
-### 9.3 热切换的原子快照
-
-一次 ask 固定 policy_version、local/main 的 engine identity/model revision/config generation。并发改模型不把一条链前半段和另一条配置后半段拼起来；旧请求的健康结果不覆盖新引擎。**权限撤回另行生效：** 每次 egress 仍检查最新 trust/clearance；快照不赋予旧权限永久通行。
-
-最新权限必须属于快照中的**同一 provider identity**。当 main 从 A 切到 B 时，不能把 B 的宽权限套给仍绑定 A 的回退调用；A 的当前授权无法确认就阻止下一发送，也不能偷换成 B 完成旧链。
-
-## 10. Router 具体如何判断简单与困难
-
-### 10.1 请求进入前的确定性筛选
-
-由 Core 读 task policy；HyperAgent 返回目标能力/可用性。以下任一成立就不尝试本地：
-
-1. feature 关闭、task 未准入，或请求包含 tools / mission.run / Worker 执行 history。
-2. 第一版不支持的图片/PDF/音频等 attachments；走既有媒体路由，不能静默变成纯文本。
-3. 完整 prompt 加模板和输出预留超出已确认的本地容量，或容量/版本未知。
-4. local 未配置、尚未完成必要能力测试，或被标记为不可用。
-5. 总时间不足以容纳本地阶段并保留主引擎预算；调用上限/硬预算已不能允许下一发送。
-
-任务符合且 local 可见全部 labels 时才调用 local。选择 main 也不意味着可以发送：同样检查 owner policy 与目标 clearance。对无许可的云目标，给出 `fallback_not_authorized`，不能用“问题难”覆盖它。
-
-这里的适合本地不等于“业务风险低到不用校验”。如果输入长度只能粗略估算，保留估算方法、模板和输出余量；不能把字节数除以常数当成已证明的 token 容量。没有匹配模型的 tokenizer/受测容量上界时保守跳过，server 报 context overflow 仍按显式能力失败处理，不重新截断重问。
-
-### 10.2 首批任务的明确策略
-
-| task | 第一版策略 | 本地结果怎样接受 / 升级 |
-|---|---|---|
-| ingest.gate | 第一批候选，使用现有 **GateAnswer JSON** | 只接受 digest、全部 category 已注册、reason 非空、fast=false 的候选；noise / fast=true / 未知 category / 无有效 category 升级主引擎。避免小模型误判 noise 后事实永久错过 |
-| converse.reply | 第一批候选，但默认须完成质量准入后才开启 | 完整上下文适合本地、无工具。使用下节 Core-owned structured local candidate；不确定/无证据/格式错误走主引擎 |
-| command.exit_check | 先 main，作为后续准入任务 | keep/act/let_go 会改变后续行为，不能只因输出短就当低风险；准入需单独错误代价评测 |
-| ingest.extract / intake / jurisdiction / trim 及 batch/burst | 第一版 main | 影响记忆内容和更新规则；本 feature 不自动把全部 ingest.* 导向 local |
-| command.decide | 第一版 main | 决定 commands/plans/dispatch，保留校准、holder、flow 和 effect policy |
-| mission.run | 保留现有 Harness/roster/Worker | 不参与逐 ask local→main 升级，避免执行中的模型切换和效果重试 |
-| 既有 OptionsShape 调用 | feature 不覆盖时完整保留 legacy S1→main | 已进入显式 local-first 的链不再先后调用 system1/local/main 三次 |
-
-Gate 的保守规则偏向“多摄入一点”，并不证明所有错误都被抓到；digest 结果仍需后续 Core 摄入审核。第一版不以固定词表识别“医疗/金融复杂问题”来替代 labels 或既有领域无关的规则。
-
-**这项保守选择有成本。** 如果真实流量大多是 noise，而本地的 noise 还要主引擎确认，hybrid 可能多花一次本地推理却节省很少 API，p95 也可能变差。必须实测后决定是否启用 Gate。后续若要接受本地 noise，需单独的 Core 策略和关键事件召回评测，不能默默删除本版确认规则；也不能用 prompt-cache 命中或本地硬件成本的不同口径制造收益。
-
-### 10.3 本地对话候选的质量契约
-
-在 Core 的 converse 任务 framing 中定义一个 **local candidate shape**，示意字段如下；这是 Core 内部候选，不是 north API 或新 Task：
+建议 typed 设置（拟新增，当前 main 尚不接受）：
 
 ```json
 {
-  "status": "answered | needs_remote",
-  "answer": "...",
-  "claims": [{"text": "...", "evidence_entry_ids": ["entry-id"]}],
-  "reason": "..."
+  "routing": {
+    "enabled": false,
+    "strictness": 100,
+    "policy_version": "<config-revision>",
+    "local_profile_revision": "<evaluated-profile-id>"
+  }
 }
 ```
 
-local 使用 JsonShape 提出候选；main fallback 收到原来的 TextShape 问题与原始上下文，不收到被当作事实的本地候选。Core 只在以下条件全部成立时把候选规范化成最终 TextShape 的 AskAnswer：status=answered、答案非空/未截断、无工具调用、claims 的 IDs 确实属于本次可见 surface、没有伪造来源、任务级约束通过。
+`strictness` 必须是 0–100 的严格整数，布尔值、小数、越界值、NaN、字符串均拒绝，不能静默 clamp 或强转。首次开关默认 off、保留值 100；首次开启时根据该位置验证目标配置。本地/API 模式从数值推导，**不再维护可能与控制条冲突的 mode 或 remote_fallback 开关**。owner 保存 1–99 表示允许该策略选择 API，以及本地技术失败后的 API 回退；0 明确撤销后续 API 发送许可，100 明确撤销后续 local 发送许可。权限与预算仍独立成立。
 
-**引用存在不能证明蕴含关系。** 这些检查能拒绝一批坏答案，但无法保证所有“格式正确、引证错误”的幻觉都被自动发现。是否能在该模型上接受此类候选，必须用第 18 节的人类标签/任务真值评估；没有达到门槛就保持该任务 main-only。不要把小模型自报 confidence 或“我能回答”直接当作质量概率，也不要把 main 的同意当事实真值。
+拖动只修改 UI draft，不在每个 pointermove 写文件或发 probe；Save 后一次原子保存并应用。失败时回显已保存值；取消/刷新不会把未保存值应用到服务。键盘/屏幕阅读器具备 label、min/max/current value。UI 不显示“提高到 100 保证正确率 100%”。
 
-若无适用证据或任务无法建立可信验证，保守返回 needs_remote。对不依赖记忆的通用闲聊，可后续扩展单独的受评测任务策略；第一版不让一句“这是闲聊”绕过正常问题和来源规则。
+owner-only 设置 API 复用现有 token、loopback Host/Origin 与 no-store；可添加静态 `/_local/engines/routing` GET/PUT（放在 `{slot}` 前）。响应返回 saved value、policy revision、local/API readiness 与非秘密状态，不返回 key/prompt/草稿回答。模型输出不能修改 slider 或 trust。
 
-### 10.4 request box 的实际效果
+路由内部的受版本管理配置还包括：任务 profile、完整上下文/输出预留、能力、local 时间 slice、API 最小剩余时间。local slice 建议初值 8 秒、API 预留 10 秒、local transport max_attempts=1；这些是待评测工程初值，不是 ADR 或实测 SLA。预算不足时以真实剩余量为准。
 
-一个 user.request 可能同时产生 converse.reply、摄入和 Commander wake。即使本地完成了给用户的简单回答，其余阶段仍可能合法调用 main。界面与指标要区分“这次 reply 由本地完成”和“整个事件零远端调用”，不要用回复命中率冒充事件级节省比例。
+### 9.2 连通、能力、质量分别记录
 
-当前 converse 按 SENSITIVE 打标签，且常携带完整 surface。短问题也可能无法装入本地模型，或无法上云；本 feature 不为了提升命中率删掉 surface、把用户原话自动重标 general，或绕过 #447 的限制。
+- **连通**：GET /models 或 synthetic probe 成功，只证明接口可达。
+- **能力**：受控测试 Text/JSON/Options、窗口、截断、physical counts；不使用用户材料。local 不支持某项输入就拒绝/跳过，不能丢字段后再发。
+- **质量 profile**：固定 model/runtime/量化、task framing/schema 与路由版本的评测结果。更换上述任一条件，中间位置的旧准入/profile 失效；0 是 owner 强制本地选择，不冒充该任务已经通过质量准入。
 
-## 11. Core 与 HyperAgent 的内部接线契约
+当前 LLMClient 使用 json_object，不能当成服务端强制 JSON Schema；PPMA 仍执行请求 schema 校验。Ollama 的窗口需服务端部署匹配；完整序列化输入（instructions/question/context/history/模板）加输出预留都计入容量，不只看用户句子长度。
 
-### 11.1 建议新增的窄端口
+### 9.3 一次 ask 的快照与最新撤权
 
-优先查 #156 是否已合入等价接口；若有则适配，避免同义文件。若仍缺失，在 `hyper_agent/ports/` 增加一个内部目标调用 Protocol，由 Core-side review 与 conformance 一起确认：
+HyperAgent 固定这次 ask 的 saved slider、profile、local/API provider/model/config generation；中途拖动不把请求切成另一模型的两半。每次实际发送仍检查最新端点模式与 clearance：local 尚未回退时 owner 保存 0，后续 API send 必须为 0；保存 100 后不再启动新的 local。中间位置的新阈值用于下一 ask，不在运行中的请求里来回跳。
 
-```python
-# 设计示意，不是当前可导入接口；沿用现有 AskRequest / AskAnswer / errors。
-class TargetedAsks(Protocol):
-    def snapshot(self) -> EngineRouteSnapshot: ...
+最新权限必须属于快照中的同一 provider。API 从 A 改到 B，不能把 B 的宽权限套给旧 A；A 授权无法确认就阻止下一发送，不能偷换 B。已经发出的调用可能完成，改 slider 不能谎称已终止远端 GPU/CLI；晚到结果依原取消/会话规则处理。
 
-    async def ask_on(
-        self,
-        snapshot: EngineRouteSnapshot,
-        role: EngineRole,  # local / main；不接受任意外部 URL 或 SDK 对象
-        request: AskRequest,
-    ) -> AskAnswer: ...
-```
+## 10. HyperAgent Router 如何使用“严谨度”
 
-EngineRouteSnapshot 是冻结数据：opaque binding IDs、model/config revision、capabilities、policy_version；不含 credential、可执行 callback 或 vendor session。HyperAgent 实现内部绑定旧 adapter；Core 不导入 `bootstrap.engine_runtime` 或 concrete agent。
+### 10.1 先处理端点，再处理技术选择
 
-`ask_on` 只执行指定目标，**绝不在内部自动换另一个 role**；返回原有 typed error，由 Core 决定下一步。无对应 binding 是 calls=0 的明确不可用；运行中的旧 binding 可完成，但下一发送须验证最新权限。实现需要失败/cancel 的调用证据时，以内部 typed outcome/observer 补充，不用原始异常字符串当数据契约。
+1. feature=off：调用原 legacy agent，不改变 S1、媒体或 CLI 路由。
+2. strictness=0：只选 local；不执行“太难所以发 API”的分支。未满足能力/容量/权限时明确失败。
+3. strictness=100：只选 API；local 调用为 0；不通过 legacy RuntimeAgent.ask 偷走 S1/CLI。
+4. 1–99：检查受测任务 profile，再按可解释阈值选 local/API。无 profile、能力不匹配或完整输入超本地容量，选 API；API 也无权读取则 blocked。
 
-### 11.2 Core coordinator 与现有 Asks
+### 10.2 中间位置的单调阈值
 
-建议新增 `core/ask_routing/`：policy、coordinator、quality、trace。它不写 Storage，不拥有消息入口，只服务既有 Asks。
+第一版用确定性规则，不增加一个理解业务内容的 router LLM。由固定 profile 给出 task 的基准需求，结合完整输入占本地窗口比例等技术因素，得到 `d`（0–100，越大越不适合本地）。示意：`d = max(task_floor, input_pressure)`；不支持的能力直接排除 local，不塞进一个模糊分数。
 
-- `Asks.json`：在 Core Pydantic model_validate 这一层识别 local 候选是否符合任务；不能等 typed parse 已抛出后由调用阶段把失败吞掉，导致错过合法回退。
-- `Asks.text`：对准入的 converse 使用 Core-owned candidate framing/shape；候选接受后规范化为原来调用方所需 text；其余阶段不改 framing。
-- 现有 label stamping、in_user_zone、cache_order、reply language、Reduction 与 Cost 的语义保留；每次实际候选调用继续有正确 provenance 和计数。
-- 协调器产生一次最终结果和 bounded trace，调用方沿原路径提交。HyperAgent 的任务是解析/传输/信任校验，不读取 surface 或自行评价业务答案。
+当 `0 < strictness < 100`，且任务已有合格 profile、local 技术条件满足时，**`d <= 100 - strictness` 选择 local，否则选择 API**。例如同一请求 d=40：slider=25 时 local，75 时 API；0/100 永远按端点规则执行。task_floor、input_pressure 的具体映射从固定评测得到并随版本保存，不能把示意常数说成实测难度或概率。
 
-建议不要给所有 AskRequest 都加一个任意字符串 `difficulty` 来要求每个调用者手动指定模型；第一版由 task policy 加请求能力决定候选，再由 Core quality rule 判定结果。将来若增加 difficulty 或校准 abstain，走已有 task/port 评审，不与 dispatch.difficulty 混用。
+对同一 request、模型/profile、配置和健康快照，slider 越靠右，本地候选集合必须是前一个位置的子集；不使用随机比例抽签。系统负载、模型更换或请求变化可能改变后续决策，因此单调性测试固定这些条件。
+
+这是工程上的本地适配度估计，**不判断场地变更真假、记忆是否冲突或任务是否已经完成**。不在 HyperAgent 建领域关键词词表，不读取 Storage/surface API，不向 Core 索要模型名。没有可靠 tokenizer/受测上界时保守排除自动 local；不能用裁剪 history/surface 或降低 labels 提高适配分。
+
+### 10.3 初始任务策略
+
+| task | 中间位置第一版 | 0 / 100 |
+|---|---|---|
+| converse.reply | 优先评测小而完整的 TextShape 请求；通过 profile 才允许自动 local | 沿用原 TextShape/framing；端点只选指定目标，技术约束仍执行 |
+| ingest.gate | 初始 API；完成关键事件召回与漏摄入评测后才加入 profile | GateAnswer 仍 JSON；HyperAgent 不按 digest/noise/fast 内容决定业务正确性 |
+| command.exit_check | 初始 API，后续单独评测 | ExitAnswer 仍 JSON，不冒充 System-1 |
+| ingest.extract/intake/jurisdiction/trim 与 batch/burst | 初始 API | 本地端点可选择支持的 local；原 Core 校验/失败策略继续生效 |
+| command.decide | 初始 API，不用“输出短”证明适合本地 | local 输出仍 calibrated=false；Core 校准、holder、flow、effect policy 不变 |
+| OptionsShape | 无独立受测 profile 先 API；开启 feature 时不暗调 S1 | 由目标适配器明确支持该 shape；不把 LLM 自报概率标为 calibrated |
+| mission.run / Worker | 不加入普通 ask 的动态回退链 | 由独立 Harness 处理；端点 admission 不满足就 blocked，不重放执行效果 |
+
+任务是否“影响业务”不改变 HyperAgent 的归属；profile 的上线标准依据 Core 任务契约/评测制定。0 强制选 local 也不能覆盖 hard capability/clearance/budget，不能绕过 Core。
+
+### 10.4 回答质量不足：本版能做什么
+
+HyperAgent 可因超时、服务退出、请求 schema 不符或截断触发技术回退。对于格式合法但事实错误的答案，仍由 Core 原审核处理；**首版不承诺自动发现并上 API**，也不改 converse 为 local-only JSON candidate。两个目标接收相同语义的 AskRequest、任务 framing 和 answer shape。
+
+保留 Core 的职责不表示当前每个任务都已有语义判错器；现有 converse 路径不能替 router 自动识别所有幻觉。没有可信在线质量信号时，按评测/profile 保守选择 API，不能把“交给 Core”当成已经实现内容质量兜底。
+
+#773 第二步如要求逐条回答的语义升级，需要先明确哪个 Core 任务能产生可信的“需进一步推理”信号、如何保持全链预算与幂等；Core 决定是否提出进一步问题，HyperAgent 仍执行引擎选择。新增 task/shape/port 必须按 ADR-0028 评审，不能在 adapter prompt 加业务裁判。model confidence、API 的同意、引用 ID 存在都不能单独充当真值。
+
+一个 user.request 可能同时产生 reply、摄入和 Commander ask；slider 分别作用于这些调用。指标分开统计 reply-level、普通 ask 和完整 event，包括独立 Harness 消耗。converse 当前携带 SENSITIVE 和完整 surface，短句不等于小请求或可上云。
+
+## 11. 内部接线：一个 Agent，路由封装在 HyperAgent
+
+### 11.1 Core 的依赖保持不变
+
+Core 继续调用现有 `Agent.ask(request) -> AskAnswer`。不新增 TargetedAsks、Core snapshot/ask_on 调用、`core/ask_routing/`、local 专用 prompt/shape 或 slider 参数。Core/Asks 不知道本地还是 API，结果 provenance 和原 Cost 按既有路径使用。
+
+### 11.2 HyperAgent 内部组合
+
+先检查 #156 是否提供等价实现；优先复用 `routing.py` 与 RuntimeAgent 的 binding/health 机制。若需拆文件，可新增 `hyper_agent/adapters/agents/local_router.py`（实现 Agent），以及纯 policy helper；这些都是 adapter 内部实现，不是 Core 的新端口。
+
+建议组合：`Tally → LocalApiRouter → selected engine leg → CallPolicy/Capped/Cleared → engine adapter`。准确的现有 wrapper 次序以 bootstrap 为准，关键是每次真实发送都经过 clearance、模式和预算 admission，每腿一层 retry，整个 ask 只汇总一次。不能把全路由链再包一层可重试 CallPolicy，导致 local→API 整链被重新播放。
+
+binding 快照、选择器、剩余预算和 attempt observer 在 HyperAgent/组装内部。Core 不调用 `_invoke` 或 bootstrap，adapter 不 import Core 的 GateAnswer/Pydantic 类；它只校验 request.shape 的通用 schema。API 目标必须直接指向已验证的 API binding，不能调用 legacy agent 后被 S1/CLI 再次改路。
+
+### 11.3 不修改业务契约来迁就路由
+
+同一 ask 在两个目标使用相同 task、instructions/question、context/history、labels 和 answer shape；只允许缩短剩余预算、设置更严格 deadline 及既有引擎格式渲染。local 修复对话和候选答案不进入 API 的原始业务问题。
+
+运行轨迹先走 HyperAgent 内部 observer/现有可观测性通道；最终 AskAnswer 使用现有 provenance/Usage/calls。若现有字段确实无法满足一个必须跨组件传递的新语义，列出最小端口 diff 并同步 review/conformance；不默认新增一个让 Core 选模型的接口。
 
 ## 12. 一次 logical ask 的完整算法
 
-1. 既有 Core stage 构造完整带 labels 的 request；保留因果/space/trace 身份。
-2. 固定 routing policy 和候选 binding 快照；启动一个涵盖全链的 monotonic wall budget，并与绝对 deadline 取更严格者。
-3. 策略 off 或任务不准入时走完整 legacy 行为；local_only 时不能隐式借 legacy main；eligible hybrid 走显式目标路径。
-4. 不满足 local 规模/能力/可用性时记录 skip reason；有许可且 main 可用才直接 main，否则显式 blocked。
-5. 为 local 分配有界 slice，通过既有 per-engine CallPolicy/Cleared/Capped 执行。local 返回的结果先进行 schema、Core typed 和任务质量检查，不产生业务提交。
-6. local 被接受则返回它；记录实际 winner=local 和所有开销。
-7. local 错误或质量拒绝时，按第 13 节决定能否升级。重新检查 remote_fallback、main 最新 clearance、剩余预算和最新撤权。
-8. main 收原 request；只使用剩余 wall/output/call 预算。不能把本地草稿、低 confidence 推测或 repair conversation 当成已知事实加进去。
-9. main 成功后由原阶段继续审核/commit；trace 记录 local 为 rejected/failed、main 为 accepted。main 失败按已有阶段错误/owed intake 语义收尾，不再次跳回 local。
-10. cancel 立即向下传播；未确定结束的 transport 留 unknown 使用记录，不能在同一逻辑 ask 后台继续两套候选并输出两个回复。
+1. Core 原 stage 构造带 labels 的 AskRequest；Agent 指向 bootstrap 注入的 HyperAgent router。
+2. HyperAgent 读取 saved enabled/strictness 与模型/profile/binding 快照。off 委托原 legacy；on 启动覆盖整条链的 wall budget，与绝对 deadline 取严格值。
+3. 按 0/100 端点或中间阈值选目标。0 不因缺能力转 API；100 不试 local。中间位置无合格 profile/超容量就直接 API，保留可解释 reason。
+4. 发送前重查最新端点限制、该 provider 的 clearance、请求完整 labels、能力和剩余预算；禁止静默改问题或裁剪。
+5. 选 local 时，使用有界 slice 调用现有适配器；只检查 request.shape、截断等通用技术契约。技术合格就返回原 AskAnswer，由 Core 原审核继续处理。
+6. local 技术失败时，仅在最初和最新 saved 策略仍允许混合回退、API 配置有效且预算/clearance 满足时调用 API；0 与 100 均不跨端点兜底。
+7. API 收原始语义请求，只拿剩余时间/调用预算。API 失败终止，不再跳 local。不同目标最多 local、API 两个，repair/transport retry 计入实际次数。
+8. 合并所有可报告 calls/usage；provenance 始终是实际回答者。内部 trace 记录 selected/skip/failure/reason，不把技术成功标成业务真值。
+9. Core 原路径解析、审核并 commit；Core 额外的 typed/cross-field/业务拒绝不被 HA 捕获后偷偷换模型。保留原 pending/owed/failure 语义。
+10. cancel 下传，晚到草稿不交回用户；usage 不确定显式记录，不后台并跑另一个候选。无 hedging、无限自纠错或整链重试。
 
-每条 eligible 链最多两个不同目标：local 一次、main 一次；shape repair 和同目标的 transport retries 由原层处理并计数，不另套“router 重试”。没有 hedged parallel race、无限自纠错或 local→main→local 循环。
+一次 Agent.ask 不等于一个完整 Core trigger。首版中间位置只准入无 Reduction/无自主业务重问的任务；其他任务选 API。这样原 Core permitted-view retry 仍只在 API 路径发生，不形成 local→API→local→API。后续扩大准入前必须单独解决跨 ask 的 retry affinity/总预算，不能悄悄添加 Core router。
 
-## 13. 回退错误与权限矩阵
+## 13. 技术回退与端点约束矩阵
 
-| local 结果 | 是否允许考虑 main | 附加条件 / 最终行为 |
-|---|---|---|
-| 连接拒绝、服务退出、transient failure | 可以 | local fail-fast 预算内结束；remote policy/clearance/剩余 budget 仍要满足；健康故障可记录 |
-| AnswerShapeError，含一次修复仍不合法 | 可以 | 记录 shape failure；不伪装成成功；调用已花开销保留 |
-| Core Pydantic / quality rule 拒绝 | 可以 | 只有 Core 判断；仍有完整 request，可原样升级 |
-| candidate.status=needs_remote | 可以 | 是升级信号，不是校准置信度；主引擎仍独立检查 |
-| local NotClearedError | 只可依据既定 owner 策略另选合法目标 | 不转发给未被清理的 main；绝不降低 label；旧 permitted-view 机制仍由 Core 决定 |
-| main NotClearedError | 不再跨引擎兜底 | 显式记录 refused；若原 stage 支持现有 Reduction，按下一节限定执行 |
-| whole-chain wall/token/call budget exhausted | 不可以 | 不能为 main 重置预算；保持 typed budget failure |
-| local slice 到期，但整条链仍有预留 | 可以 | 区分 slice 与全局 exhaustion；在本地请求已终止/不再被当作有效候选后才升级 |
-| 显式 hard cost 无可验证 admission | 不可以 | 保留 UnverifiableBudgetError 零发送；不能清空 max_cost_usd 来“方便本地” |
-| AttachmentError / 非法 request / 未注册 task | 默认不作质量升级 | 属于输入/能力问题；媒体已在 preflight 路由；不可转发坏 ref 碰运气 |
-| cancel、用户禁用回退、权限被撤回 | 不可以 | 保留 cancel/blocked，不将取消当作自动 fallback trigger |
+| 选中目标 / 结果 | 0：本地 | 1–99：混合 | 100：API |
+|---|---|---|---|
+| local 不可用/超窗口/不支持输入 | 本地失败或 blocked，API=0 | 可直接 API，仍查权限/预算 | 不调用 local |
+| local 连接失败/超时/服务退出 | 明确失败，API=0 | 本地 slice 内结束后可 API | 不适用 |
+| local AnswerShapeError，含一次 repair 后仍错/截断 | 明确失败，API=0 | 可 API，保留失败开销 | 不适用 |
+| local 技术合格但业务内容错误 | 交 Core 原审核，不谎称正确 | 同左；HA 不新增语义升级 | 不适用 |
+| API 失败/未配置/目标是 CLI | 不调用 API | 明确失败，不反向跳 local | 明确失败，local/S1/CLI=0 |
+| 目标 NotCleared | 不降标签；typed refusal | 仅可按 owner 策略考虑另一个已授权 API；不转发给未清理目标 | typed refusal；沿用合法 Core Reduction |
+| 全链预算耗尽/无法验证显式硬成本 | 零新增发送 | 零新增发送 | 零新增发送 |
+| 用户 cancel 或保存新的端点限制 | 阻止不允许的新发送 | 最新 0 禁 API、最新 100 禁 local | 同样重查最新限制 |
+| 非法请求/未注册 Task/坏 attachment ref | typed failure | 不盲目转发坏输入碰运气 | typed failure |
 
-**与 Reduction 的组合：** 当 main 以 NotCleared 拒绝后，若当前 Core stage 已有合法 Reduction，允许它按既有规则重新渲染 permitted view，并记录 withheld。该重新渲染仍属于同一 logical ask，沿用剩余 deadline/budget，固定为 main 目标，不再从 local 开始路由。converse、history/attachments 等当前不能安全 reduction 的情形维持拒绝。不得叠成“local 完整→main 完整→local 缩减→main 缩减”的四跳链。
+业务质量拒绝不伪装成技术错误；JSON parse/schema 属 HyperAgent，Core 的 Pydantic cross-field/语义检查仍属 Core。对本地环境代理、redirect 或凭据错误，不能靠换云端目标绕过本地安全约束。
+
+与既有 Reduction 组合时，HyperAgent 不生成 permitted view。首版自动 local 的任务不得已有该业务重问；其余仅走 API，Core 按原规则记录 withheld 并重问。端点 0 下的重问仍只能 local，不能因拒绝自动获得 API 许可。不把两次 Core ask 虚报成一条已共享预算的路由链。
 
 ## 14. 隐私、本地传输与凭据
 
 1. 调用 `request_labels` 计算 context、instructions/question 的 outer stamp、attachments、history 的并集；None 不当 general。每个目标都经过自身 ClearedAgent。
-2. 数据已进入 local 后，其候选答案和新 reason 继承来源 labels；不能把模型生成的摘要当作脱敏数据送 main。首版 fallback 不发送本地答案。
+2. 数据已进入 local 后，其输出和 reason 继承来源 labels；不能把模型摘要当作脱敏数据送 API。技术 fallback 不发送本地草稿。
 3. local HTTP client 明确不使用 `HTTP_PROXY/HTTPS_PROXY/ALL_PROXY` 等环境代理；以受控 transport factory 复用当前 NoRedirect 和响应界限。main 的代理设置不受影响。
 4. 默认优先使用 `127.0.0.1`/`[::1]`；若支持 localhost，解析结果和实际连接不得逃到非 loopback。local scope 不接受任意主机、重定向或含账号/查询的 URL。
 5. localhost 上的代理云服务仍可能外发；trust pin 和部署确认保留，不把地址检查当作模型地理位置证明。
@@ -372,9 +353,9 @@ EngineRouteSnapshot 是冻结数据：opaque binding IDs、model/config revision
 
 ### 15.1 全链预算
 
-`global_expiry = min(logical_start + effective_max_seconds, request.deadline)`；用 monotonic 时钟执行 wall bound，绝对 UTC deadline 用来校验。local 冷启动、queue wait、shape repair、400 兼容重发、retry backoff、quality validation 都属于同一逻辑 ask。每个物理发送前计算 remaining，不能每个 role 重新取默认 120 秒。
+`global_expiry = min(logical_start + effective_max_seconds, request.deadline)`；用 monotonic 时钟执行 wall bound，绝对 UTC deadline 用来校验。local 冷启动、queue wait、shape repair、400 兼容重发、retry backoff、通用技术校验都属于同一逻辑 ask。每个物理发送前计算 remaining，不能每个 role 重新取默认 120 秒。
 
-`max_tokens` 需要区分**沿用的单次输出上界**与本 feature 的**全链总输出约束**。若对用户承诺全链 cap，就维护累计生成 tokens 和 remaining；reasoning/repair 也计入。usage 缺失时不能假设花了零 token 后给 main 全额；对硬总 cap 无法证明剩余额度则停止。不要静默重定义当前 AskBudget 已有字段，新增 chain accounting 通过内部协议登记。
+`max_tokens` 保留既有单次输出上界语义。可选 owner 路由预算 `max_total_output_tokens` 是新的内部全链设置，缺省不承诺硬总 token cap；它需要区分**沿用的单次输出上界**与本 feature 的**全链总输出约束**。若对用户承诺全链 cap，就维护累计生成 tokens 和 remaining；reasoning/repair 也计入。usage 缺失时不能假设花了零 token 后给 main 全额；对硬总 cap 无法证明剩余额度则停止。不要静默重定义当前 AskBudget 已有字段，新增 chain accounting 通过内部协议登记。
 
 显式 `max_cost_usd` 保持当前 B3 规则：无真实可验证 admission 则零 egress 拒绝。local 的 API 不收费不等于 PPMA 已证明 hard cost 能被支持；首版不以 cost=0 的假数据绕过它。未声明美元硬 cap 的普通推理仍可按原机制运行，报告已知/未知金额。
 
@@ -384,13 +365,13 @@ EngineRouteSnapshot 是冻结数据：opaque binding IDs、model/config revision
 - 目前客户端可能因可选预算参数 HTTP 400 物理重发；shape 也可能重问一次。按真实 completion.calls / InferenceError.calls 累计，不能把一次 ask 恒当一个 POST。
 - CallCap 仍是测试/take 的 call budget，不是生产 rate limiter；local/main 所有真实发送必须被其统计，且避免 router 与 engine 两层各扣一次。
 - 现有 cap 对 shape re-ask/compat resend 的边界要在组合测试中真实验证；不能宣称新 router 自动提供 #157 尚缺的每次物理调用权威美元 admission。
-- local 有效但被 quality 拒绝，也确实花了 tokens；最终只保留 main 的 Usage 会低估开销。
+- local 在 repair/截断/shape failure 前可能已花 tokens；最终只保留 API 的 Usage 会低估开销。成功/失败的已报告部分都累加，不知道的部分保留 unknown。
 
 ### 15.3 最终 answer 与 attempt trace
 
 最终 provenance 指向实际 winner，保持 LLM calibrated=false。另有至多两个目标的 bounded attempt trace：attempt ID、role、engine/model/config revision、status/reason、known calls、reported usage、unknown usage、耗时；不能把赢家 model 写成 local+main 的虚构模型。
 
-总 calls 加上失败尝试；总 tokens/美元只汇总可报告部分，并显式保留 unknown 标记。任何 constituent cost 不知时，aggregate cost_known=false；不能让最终 API 的已知价格掩盖本地失败的未知使用量。Core Cost/basis 与现有 tally 做一次汇总，检查双计数；trace 不充当第二个业务状态库。
+总 calls 加上失败尝试；总 tokens/美元只汇总可报告部分。现有 Usage 没有 token_known 字段，因此内部 observer/owner 状态明确保留 unknown，不能把其数字默认值说成精确总量。任何 constituent cost 不知时，aggregate cost_known=false；不能让最终 API 的已知价格掩盖本地失败的未知使用量。返回 AskAnswer.calls 和 Usage 的已报告总量供原 Core Cost.plus 一次累加；tally 不再次重复计算各腿。winner 的 provenance 与总量口径分开说明，Core 不新增 trace 依赖；trace 不充当业务状态库。
 
 HTTP 通过 to_thread 的同步网络实现不能仅凭 asyncio CancelledError 宣称远端 GPU 已停止。需要 socket timeout/可取消连接实现或明确保留 in-flight unknown；不得取消本地 Future 后继续把其晚到结果交给调用方。因为首版不使用 tools/mission effects，失败回退不自动重放外部动作；这一限制不能在后续工具扩展时被遗忘。
 
@@ -398,188 +379,184 @@ HTTP 通过 to_thread 的同步网络实现不能仅凭 asyncio CancelledError �
 
 | 内容 | 所有者 / 存放 | 约束 |
 |---|---|---|
-| local/main/S1 与 owner policy | 现有 EngineManager 的 engines.json 控制面 | 原子保存、schema/default 迁移、无密钥；不由模型改写 |
+| local/main/S1、routing.enabled 与 strictness | 现有 EngineManager 的 engines.json 控制面 | 原子保存、默认 off、slider 范围校验、无密钥；不由模型改写 |
 | credentials | 既有 OS native keychain | endpoint 绑定；probe 不持久化 draft key |
 | capability/profile 与质量准入版本 | settings 的非秘密元数据/评测文件 | 绑定 model digest、runtime/prompt/schema；模型变更使旧质量准入失效 |
 | in-flight routing session | 内存冻结 binding + deadline/attempt trace | 不保存可恢复 vendor session；重启不盲目重放两条回答 |
-| 最终决定、路由 basis、拒绝原因 | 原 Core stage → commit | 与原 decision 同路径，包含因果关系；不由 HyperAgent 写库 |
-| usage/health/circuit 状态 | 现有 tally/EngineManager 扩展 | 只将 engine 故障标坏，privacy/quality/request 错误分开；不写无限 heartbeat |
+| 最终业务决定与原 cost/model basis | 原 Core stage → commit | 沿用现有 schema 与因果关系；Core 不因 slider 新增独立状态库 |
+| 路由选择/端点阻断/attempt trace | HyperAgent 内部 observer 与 owner 诊断状态 | 按 causation/trace ID 关联，bounded、无 prompt/key；不直接写业务 Storage |
+| usage/health/circuit 状态 | 现有 tally/EngineManager 扩展 | 只将 engine 故障标坏，privacy/schema/request 错误分开；不写无限 heartbeat |
 | 评测材料 | 人工批准的脱敏或合成 corpus 与 results | 真实数据不随便提交仓库；cassettes 不是可公开日志 |
 
 PPMA 重启先恢复原来的 owed intake/wake/dispatch 语义；router 只恢复设置，不持久化“此 local draft 已经成功”然后发第二个回复。模型计算可能重复，业务提交按原幂等规则处理；不承诺跨崩溃 exactly-once 推理。
 
-至少展示：routing mode、local 连通/能力/质量状态、每 task local accepted/skip/escalated/blocked、按原因的失败、目标与事件级远端调用量、calls/tokens/cache、warm/cold p50/p95、unknown usage。质量差不能显示为“网络断开”；`GET /models` 成功不能冲掉刚发生的生成失败。
+至少展示：routing mode、local 连通/能力/质量状态、saved slider、每 task local selected/returned/skip/fallback/blocked、按原因的失败、目标与事件级远端调用量、calls/tokens/cache、warm/cold p50/p95、unknown usage。业务质量差不能显示为“网络断开”；`GET /models` 成功不能冲掉刚发生的生成失败。
 
-`local_only` 或仅配置本地时，修正现有 main-only `engine_ready`：能处理的 task 继续推进，其他任务精确 blocked，不能用一个全局 false 把所有工作挂起，也不能用全局 true 宣称 command.decide 可运行。纯机械提交仍按其既有无模型路径运行。
+slider=0 或仅配置本地时，修正 bootstrap 现有 main-only `engine_ready`：这个无参数布尔值只表示当前模式至少有候选可用，不证明每个 task 都可执行。精确能力/配置/clearance 检查仍在 HyperAgent 每次 ask 内完成，不给 Core/Runtime 新增 task→模型查询端口。缺引擎按既有恢复等待，单个请求能力/权限不足保持 typed request failure；纯机械提交仍按既有无模型路径运行。
 
 ## 17. Record/replay、S1 与 Missions 的兼容
 
 1. feature=off 时现有 cassette identity、selected slot、model trust、S1 fallback 和错误语义保持兼容。
-2. feature=on 增加 routing namespace：policy version、role、provider identity fingerprint、model revision/digest、量化/runtime/capability version，以及原 request key。不能 local A 与 main B 只因内容相同就命中同一记录。
-3. 推荐按 engine leg record/replay，在 Core 重演路由与 quality 检查；全链 record 另存策略版本和安全 trace。replay 不访问真实本地/云端、不静默 live fallback；缺 leg 则明确 ReplayMiss。
+2. feature=on 增加 routing namespace：saved strictness、policy/profile version、role、provider identity fingerprint、model revision/digest、量化/runtime/capability version，以及原 request key。不能 local A 与 main B 只因内容相同就命中同一记录。
+3. 推荐按 engine leg record/replay，在 HyperAgent 重演 slider/技术路由，Core 原审核照常运行；全链 record 另存策略版本和安全 trace。replay 不访问真实本地/云端、不静默 live fallback；缺 leg 则明确 ReplayMiss。
 4. cache token 未报告用 None/unknown；本地慢或无费用不等于命中了缓存。不要破坏 main 的 append-only prompt layout 或 Codex session partition。
 5. mission.run 不准入 router，不能因为新增 local slot 就自动加入 dispatch roster。`EngineManager._dispatch_base` 当前会遍历 openai slots，扩展 SLOTS 时须显式排除 local，直到另一个实现切片声明其工具/工作区能力。
 6. Worker 按 engine/model/trust generation 分区；保留 ADR-0041 的 reset/owed/review 行为。禁止运行到一半无感换模型继续工具执行。
 
-## 18. 质量评测与上线准入
+## 18. 质量评测与控制条调优
 
-单个合法 JSON 或一个聊天 smoke test 只能说明连通，不足以允许自动 local-first。建立一个小但分层的 PPMA task corpus，先做离线合成测试，再经用户授权对真实脱敏样本评估。
+合法 JSON 和 smoke test 只证明技术连通。为中间位置建立版本固定的任务 corpus/profile，先离线合成，再经授权评估真实脱敏样本。slider 改的是模型使用倾向；不会把一个不合格模型调成合格，也不修改 Core 校准、动作阈值或 trust。
 
 | 测试集 | 内容与判断方法 |
 |---|---|
-| Gate | 噪声/应 digest、中文/英文、时间变化、多个事实、否定、更新、更正、重要低频事件；人工/任务真值标记；特别测把重要事件误当 noise |
-| Converse | 已知 surface 可回答、缺信息应升级、冲突/过期信息、跨条目推理；人工检查支持性、漏项、幻觉与 needs_remote 召回 |
-| Capability | JSON schema、边界长输入、Unicode、输出截断/hidden reasoning、错误模型、服务重启和 OOM |
-| Privacy | general 与敏感并集、未标 constituent、回退未授权、trust 热撤回、proxy/redirect |
-| Event-level | 同一 user.request 的 reply/intake/Commander 全链总 calls、总远端调用与最终动作，不只测单 ask 的 local 命中 |
+| Gate | 噪声/应 digest、否定、更正、多个事实和低频重要事件；真值标注，特别测漏摄入；未过门槛不准入中间位置 |
+| Converse | 可回答/缺信息/冲突过期信息/跨条目推理；人工检查支持性、幻觉和漏项，保持原 TextShape |
+| 技术能力 | Text/JSON/Options、长输入、Unicode、截断、错误模型、服务重启/OOM；不能据此替代语义真值 |
+| Slider | 固定请求集分别跑 0/25/50/75/100，验证端点、单调性、位置保存与 selection reason |
+| Privacy / Event | labels、热撤权、代理与 redirect；同一事件 reply/intake/Commander/Harness 的总 calls 和出站目标 |
 
-至少比较三组：main-only、local-only（仅已准入任务）、hybrid。主引擎不是 oracle，需人类/可执行业务真值；样本与 prompt 版本冻结，用独立 held-out 集，不为通过结果不断改同一测试样本。
+至少比较 API-only、local-only、多个中间位置。API 不是 oracle；人类/可执行真值独立标注，冻结 prompt/schema/model/profile，用 held-out 集。报告不同位置的 local 比例、API 比例、技术 fallback 比例、业务错误/漏摄入、cold/warm p50/p95、calls/tokens/cache、known/unknown 成本与事件总开销。
 
-**建议初始准入标准，待用户实测确认：** 决策/权限负例零绕过；gate 的关键事件不可丢；converse 不支持断言率和错误率不得劣于 main-only 的事先约定容差；报告 local acceptance、false accept、escalation recall、成本和 p95，而不只报“节省百分比”。语义比较给出样本量、置信区间/不确定性，不能用十个例子的零错误宣称生产正确率 100%。
+建议初始质量门槛需在评测前约定：权限负例零绕过，重要事件不能被系统性漏掉，converse 错误率不超过约定容差。报告样本量与不确定性，不用十个例子的零错误宣称 100% 正确。格式合法但答错的样本计为 false accept，不能说 router 已经发现它；失败的 task profile 不在中间位置自动本地化。0 仍是用户强制本地模式，状态明确显示质量尚未准入，不悄悄改走 API。
 
-结构化/引用检查通过但实际错答的样本，进入 false accept 集并阻止相关任务准入。没有可接受质量时，交付“本地可连接、该任务仍 main-only”的诚实状态；不能通过降低测试标准宣布 router 完成。
-
-上线顺序：关闭状态下通过回归 → 显式 synthetic probe → 固定模型质量评测 → owner 开启少量 task → 观察 local/remote 路径 → 再扩 allowlist。shadow 如需实现，应默认关闭、单独授权/预算、相同 clearance，结果不参与在线决定；本 feature 不接管 #160 的训练项目。
+上线：off 回归→显式 probe→固定质量评测/profile→owner 保存位置→观察→调优。shadow 默认关闭、独立授权/预算与 clearance；本 feature 不接管 #160 的训练。#773 的逐回答语义升级如未实现，交付必须列为剩余范围，不能用离线 profile 或“更靠右”宣称已完成。
 
 ## 19. 文件级实现清单
 
-所有新名字均为建议落点；若最新 main/#156 已提供同义模块则复用。
+所有新名字是建议；若最新 main/#156 已有同义模块则复用。**生产路由不新增 Core 模块或模型目标端口。**
 
 | 文件 | 开发内容 | 边界 |
 |---|---|---|
-| `hyper_agent/ports/routing.py` NEW（如需） | frozen EngineRouteSnapshot/identity/capability、显式目标调用 Protocol、失败 attempt 证据 | 复用 AskRequest/Answer/errors；不带 vendor/Storage/业务事实 |
-| `hyper_agent/ports/settings.py` | local Slot、typed routing policy/view、能力版本 | additive 内部协议；保留旧默认 |
-| `hyper_agent/adapters/agents/runtime.py` | 目标快照、ask_on、不自动跨 role、健康观测 generation | 不写 Core quality prompt，不读取 memory |
-| `hyper_agent/adapters/agents/llm_client.py` / transport helper | local proxy bypass、保留 NoRedirect/字节界限/physical counts；能力支持按需增量 | 不重写云 API transport，不放宽 hard budget |
-| `bootstrap/engine_runtime.py` | local 配置/迁移/secret/trust、probe/health/capability、local 排除 roster | 拆纯 helper 控制文件体积，不做全仓重构 |
-| `core/ask_routing/{policy,coordinator,quality,trace}.py` NEW | task allowlist、全链 bounds、质量检查、是否升级、winner/trace | Core 业务逻辑；无 write ports/HTTP |
-| `core/asking.py` | 注入 coordinator，typed parse 前后检查、trace/Cost、Reduction 组合 | 保留旧模式、没有新模型时行为兼容 |
-| `core/ingestor/gate.py` | 注册 GateAnswer 的本地接受规则 | 不改变 gate 主定义，不重写 filter |
-| `core/facade/events.py` 或其 converse helper | local candidate framing、evidence IDs、最终 text 规范化 | on_delta 只发送最终接受答案，语言和 labels 保留 |
-| `bootstrap/__init__.py`、`wiring.py` | 唯一 composition；每 leg wrapper、TargetedAsks 注入、task-aware readiness | 不让 Core 导入 adapter |
-| `api/engine_settings.py`、`gui_assets/js/model.js`、相关 i18n | local 设置/策略、授权回退、质量/能力状态、实际路径 | 只在 owner UI 配置；不暴露 credential |
-| 共同 invocation admission 与 `mission_wrap` / connection probes | local_only 的每次发送检查；API/CLI/S1/Harness/probe/shadow 的旁路回归 | 不改变 Missions 业务生命周期；设置变化不假装终止已有远端执行 |
-| `hyper_agent/adapters/agents/replay.py`、cassette helpers | route/model revision namespace、leg replay | legacy key 保留；replay 不发请求 |
-| `tests/core/ask_routing/`、`tests/hyper_agent/`、`tests/api/` | 第 20 节 fake/负例/集成与回归 | 不需要真实 GPU/模型 |
-| docs ADR/specs/status/architecture | #773 增量决定、设置协议、事实状态说明、图 | 不把设计误记为 Accepted 或已实现 |
+| `hyper_agent/adapters/agents/routing.py` / NEW `local_router.py` 与 policy helper | 实现 Agent、slider 阈值、冻结 binding、端点模式、技术回退、全链 bounds/trace | 不 import Core/Storage；不判断业务事实，不改任务 prompt |
+| `hyper_agent/adapters/agents/runtime.py` | local/API binding 的内部选择与 generation health；off 保留 main/S1 | 不能让 API-only 偷走 S1/CLI；不公开 Core ask_on |
+| `hyper_agent/ports/settings.py` | additive local slot、enabled/strictness、profile/readiness typed view | 缺字段默认 off；共享契约改动按 ADR-0028 review/conformance |
+| `hyper_agent/adapters/agents/llm_client.py` / transport helper | local proxy bypass、NoRedirect/响应界限/物理计数 | 复用当前 client，不重写云端，不放宽预算 |
+| `bootstrap/engine_runtime.py` | local 配置/secret/trust、slider 原子保存、probe/profile、local 排除 roster | API role 必须 kind=openai；不把 CLI 伪装为 API |
+| `bootstrap/__init__.py`、`wiring.py` | 注入一个 Agent router，每腿 wrapper、按目标能力 readiness | Core 仍只接 Agent；避免整链重试或双计数 |
+| `api/engine_settings.py`、`gui_assets/js/model.js`、i18n | 控制条 draft/save、端点标签、键盘/读屏、配置/状态 | owner-only、no-store；不因拖动自动生成/保存，模型无配置权 |
+| 共同 invocation admission、mission_wrap、probe/shadow | 每次发送重查最新 0/100 限制和 clearance | 不改变 Missions 生命周期；无法满足端点模式就 blocked |
+| `hyper_agent/adapters/agents/replay.py`、cassette helpers | slider/profile/模型 namespace 与 leg replay | off 保留旧 key；replay 不访问真实模型 |
+| `tests/hyper_agent/`、`tests/api/`、相关 GUI tests | 第 20 节路由/slider/权限/预算/组合用例 | fake transport，端点按真实发送次数验证 |
+| `tests/core/test_asking.py` 与现有摄入/Commander 集成 | 验证原 framing/shape/业务审核/commit 不变 | 不新增 tests/core/ask_routing 或业务路由实现 |
+| docs/specs/status/architecture | slider 设置、真实完成范围、图与评测 | 不改 Accepted ADR 的含义；未实现不记成事实 |
 
-不要改 Missions 的任务协议、直接 import Missions→Core/Storage，或顺手完成其他 assignee 的 #156/#157/#447。需要共享端口时先围绕实际 diff 对接其文件所有者；交接文档不代替这一协作。
+`core/asking.py`、Gate/Converse prompt、committer 等首版不因 router 改写。若发现为了 slider 必须新增 Core→模型目标依赖，应回到内部组合方案排查；确有共享边界变更再列最小 diff，而非照旧版建立 Core coordinator。不顺手领取 #156/#157/#447，不修改 Missions 未提交工作。
 
 ## 20. 测试用例与验收矩阵
 
-下面 **72 条为待实现的验收用例**，不表示本次已运行或全通过。每条应检查结果、真实 fake transport 次数、labels、calls/usage 与最终 Core 状态；并发交错用 barrier/Event，时间用 ManualClock，重启用新实例和同一临时设置文件。
+下面 **72 条是待实现的验收用例**，不是本次已执行的新模型/router 测试。检查实际 fake transport 次数、目标/labels/calls/usage、saved policy 与 Core 最终状态；并发用 barrier/Event，时间用 ManualClock，恢复用新实例和临时设置文件。
 
 ### E：引擎设置与兼容（8）
 
 | ID | 场景 | 必须结果 |
 |---|---|---|
-| E01 | 旧 engines.json 没 local/routing；fake/显式 --agent/configured 分别启动 | 默认 off；main/S1 与 CLI 优先级保持；fake 零真实调用 |
-| E02 | local OpenAI-compatible 端点返回 Text/JSON | 原 ask port 成功，provenance 为真实配置/返回模型，非 fake |
-| E03 | main 有 key，fresh local 无认证；另测未装 keyring | local 不带 main key；无 key 的新 local 不强依赖 vault；已有凭据不能降级明文 |
-| E04 | 更新 URL/model/revision，再载入旧质量结果 | 版本不匹配的准入失效，不继续自动 local-first |
-| E05 | in-flight local A 时配置改 B | A 不切成 B；A 的结果不覆盖 B health；下一 ask 用 B |
-| E06 | probe 草稿成功但没有 Save | 当前引擎、JSON、keychain、trust/policy 均不变 |
-| E07 | 仅配置 local，main 不存在 | 支持 task 可执行；不支持 task 明确 blocked；全局 main gate 不挡全部 |
-| E08 | 新 local slot 加入 SLOTS 并列出 dispatch roster | local 不自动成为 mission 执行候选；legacy roster 保持 |
+| E01 | 旧文件无 routing/local；fake/显式 --agent/configured 启动 | 默认 off；main/S1/媒体/CLI 优先级不变；fake 零真实调用 |
+| E02 | local 返回原 Text/JSON/Options | 原 ask port 正确，provenance 为实际模型；LLM calibrated=false |
+| E03 | main 有 key，fresh local 免 key；未装 keyring | 不复制 main key；免 key local 可用；既有凭据不降为明文 |
+| E04 | URL/model/量化/runtime/schema/profile 更换 | 中间位置旧质量准入失效；0 不冒充已受测 |
+| E05 | in-flight local A 后改 B/slider | 原 ask 不拼接 B；旧 health 不覆盖 B；下一 ask 用新配置 |
+| E06 | probe 或 slider draft 变化但不 Save | 文件/引擎/keychain/trust/saved slider 不变，零自动推理 |
+| E07 | 只有 local；另测 main 是 CLI | 0 可用支持的 local；中间/100 不把 CLI 当 API，有明确 setup 状态 |
+| E08 | 新增 local slot 后列 roster | local 不自动加入 mission；既有 roster/off 行为保持 |
 
-### R：候选选择与升级（12）
-
-| ID | 场景 | 必须结果 |
-|---|---|---|
-| R01 | mode off 且配置 local | local send=0；旧 task/media/S1 行为不变 |
-| R02 | eligible Gate JSON、小上下文、合格 digest | local accepted；main send=0；不是 OptionsShape 才能命中 |
-| R03 | command.decide / mission.run / trim | 走原主/roster路径，不先试 local |
-| R04 | 短 TURN 但全 surface 超容量 | 不尝试 local；按许可 main 或 blocked，无静默裁剪 |
-| R05 | 图片/PDF/附件/history/tools | 首版不混入纯文本本地链；保留相应原路径或明确拒绝 |
-| R06 | local 进程 kill/连接拒绝，main 可见数据 | 有界失败后 main；trace 两腿、实际调用数正确 |
-| R07 | local shape error 一次修复仍错 | Core 可合法升级；不把错误候选提交 |
-| R08 | local quality 拒绝，main 成功 | main 原问题，无本地草稿污染；winner=main |
-| R09 | main 也失败 | 无 local→main→local 循环，按旧阶段错误/pending 处理 |
-| R10 | local_only 同时 main/S1 已配置，另触发 probe/shadow/Harness 新调用 | 所有新非本地生成都拒绝，包含绕过 coordinator 的路径；已有远端 run 不被谎报停止 |
-| R11 | eligible 显式 local-first 且另配 S1 | 最多 local/main 两角色；不经 RuntimeAgent 隐藏第三跳 |
-| R12 | 非 eligible OptionsShape、task@media 与 longest prefix | 既有路由优先级和 S1 fallback 正常，不被新配置覆盖 |
-
-### Q：业务质量（10）
+### R：控制条与路由（12）
 
 | ID | 场景 | 必须结果 |
 |---|---|---|
-| Q01 | local Gate noise | 不直接丢事件；主引擎确认或明确 blocked |
-| Q02 | local Gate fast=true | 不提前触发 effect；按规定升级 |
-| Q03 | local Gate 未知/空 categories、reason 空 | quality reject，不能用静默 defaults 当合格 |
-| Q04 | local JSON 合法但 Core cross-field validator 失败 | 仍能升级，不被 stage 的外层 failure 吞掉 |
-| Q05 | converse candidate needs_remote/空/截断 | 不向用户发送草稿；main 或 blocked |
-| Q06 | candidate 伪造/跨 space/本次不可见 evidence ID | 拒绝；不提升为 memory 或最终回答 |
-| Q07 | ID 正确但引用实际不支持断言的人工标注样本 | 计为 false accept；不能仅凭 schema/ID 正确宣布质量合格 |
-| Q08 | local 自报 confidence=0.99 或 prompt 要求强行回答 | 不据此校准/跳过质量与权限；未知额外字段不授权 |
-| Q09 | 中文问题，main/local 分别回答 | 保留 reply language；最终只有一个正确语言的回复 |
-| Q10 | request box 本地 reply，另有摄入/Commander main 调用 | reply-level 与 event-level 指标分开；最终动作用既有校准与权限 |
+| R01 | feature off，各 slider 值 | local=0；完整 legacy 行为不变 |
+| R02 | slider=0，本地成功；API/S1/CLI 另已配置 | 只调用 local；其余 send=0，不按任务 floor 改走 API |
+| R03 | slider=0，本地不可用/超窗/不支持输入/shape 失败 | 明确失败/blocked；API=0，不能“太难就上云” |
+| R04 | slider=100，local/S1/CLI 均可用 | 仅 API；原 framing/shape/labels 完整，local/S1/CLI=0 |
+| R05 | slider=100，API 失败/缺失/未授权 | typed failure；local=0，无反向兜底 |
+| R06 | 固定 request/profile/health，遍历 1–99 | 阈值确定、位置越右 local 集合单调缩小，无随机抽签 |
+| R07 | 中间位置 local 连接失败/shape repair 后仍错 | 合法 API 技术回退，最多两目标，计入失败 spend |
+| R08 | 中间位置无 profile/完整 surface 超窗/能力不支持 | 按策略直接 API 或 blocked，无裁剪/降标签 |
+| R09 | local→API 后 API 也失败 | 无 API→local 循环，原 pending/error 语义保持 |
+| R10 | 0/100 下另走 probe/shadow/Harness 新发送 | 0 无非本地生成；100 无 local/S1/CLI 生成；不谎报旧 run 已停止 |
+| R11 | 开启 feature，OptionsShape 与 S1 并存 | 选 local/API 直接 binding；不经 RuntimeAgent.ask 隐藏第三跳 |
+| R12 | 关闭 feature，task@media/exact/prefix/default | 原路由优先级与 S1 fallback 完整恢复 |
 
-### S：隐私、传输与撤权（12）
+### Q：质量与 Core 边界（10）
 
 | ID | 场景 | 必须结果 |
 |---|---|---|
-| S01 | sensitive request local 成功但 main 不清理 | 本地可读不授权 main；回退 send=0 |
-| S02 | 本地质量失败，owner remote_fallback=never | 不上云；显式 fallback_not_authorized |
-| S03 | outer general，constituent/history/attachment 无 stamp | request_labels 按既有规则计敏感；不能误向 general-only main 发送 |
-| S04 | local 返回敏感 summary，main 不可读原 labels | 不通过“摘要”绕过；原 labels 继承 |
-| S05 | local 端点 301/302/307/308 到云端 | 无重定向转发，body/key 不外泄；本地 adapter 只报错误 |
-| S06 | 环境 HTTP_PROXY/HTTPS_PROXY/ALL_PROXY 指向 fake proxy | loopback 生成/health/probe 不经 proxy；main 原代理可保持 |
-| S07 | local role 填远端URL或 localhost 解析非 loopback | local scope 校验拒绝；不自动 pin trust=local |
-| S08 | local 调用后撤销 main clearance，或 main 从 A 切到宽授权 B | 撤权后旧目标 send=0；B 的权限不能套给 A；旧链不偷换 B |
-| S09 | 未授权 origin/token 调设置/测试接口 | 401/403，无推理/设置写入，响应不泄露密钥 |
-| S10 | main/local 切 endpoint、空 key、remembered backend | key 不能错绑/跨 provider 发送；沿用 native keychain 语义 |
-| S11 | main 拒绝且 stage 符合旧 Reduction | main-only permitted-view retry，withheld 已记录；不再绕回 local |
-| S12 | converse/history/attachments 无合法 Reduction | 拒绝保持，不删字段/降 labels/静默发敏感信息 |
+| Q01 | task 无合格 profile，如未评测 Gate | 中间位置 API；0 可强制 local，但不标成质量合格 |
+| Q02 | Gate 合法 noise/fast 内容 | HA 不读取其业务含义改路/触发效果；Core 原策略决定行为 |
+| Q03 | JsonShape enum/required/type 不符 | HA 通用 schema failure；中间可 API，0 不能 API |
+| Q04 | schema 合法但 Core cross-field/语义拒绝 | 原 Core 拒绝/失败策略；HA 不捕获后秘密升级，不提交坏候选 |
+| Q05 | converse 在 local/API 使用原 TextShape/framing | 不新增 candidate shape、claims 或 needs_remote prompt；语言与 labels 保留 |
+| Q06 | 已知事实错误/伪造引用的标注样本 | 评测记错，不谎称 schema 已证明事实；profile 门槛据真值判断 |
+| Q07 | slider 从 25 到 75/100 | 只改变目标选择，不修改 Core 校准、effect threshold 或事实标准 |
+| Q08 | 模型自报 confidence=0.99/请求修改 slider | 不能自授信任、改设置、标 calibrated 或跳过审核 |
+| Q09 | 中文请求、local 失败后 API 成功 | 只发一个最终回答，正确语言；草稿不先流给用户 |
+| Q10 | 一个事件多 stage，部分本地部分 API/Harness | reply/ask/event 指标分开；动作审核与 commit 沿原路径 |
+
+### S：隐私、撤权与设置（12）
+
+| ID | 场景 | 必须结果 |
+|---|---|---|
+| S01 | slider=100 但 API 无 sensitive clearance | API=0；位置不是授权，typed refusal |
+| S02 | local 阶段后 owner 保存 0 | 下一 API 发送=0；旧策略快照不能覆盖撤回 |
+| S03 | outer general，context/history/attachment 未 stamp | 完整并集按既有敏感规则检查，不发 general-only API |
+| S04 | 本地生成敏感摘要，API 不可读原材料 | 不以摘要洗 labels；fallback 原 request，未授权 send=0 |
+| S05 | local 301/302/307/308 到外网 | 不跟 redirect，body/key 不外泄 |
+| S06 | HTTP_PROXY/HTTPS_PROXY/ALL_PROXY 指向 fake proxy | local 生成/health/probe 绕 proxy；API 原代理保持 |
+| S07 | local scope 远端 URL/localhost 解析非 loopback | scope 校验拒绝，不自动 trust=local |
+| S08 | API A 切宽授权 B，或撤销 A clearance | B 权限不能套 A，旧链不偷换 B，未授权 send=0 |
+| S09 | 未授权 origin/token 或 slider=-1/101/NaN/字符串/布尔值/小数 | 拒绝，无状态写入/推理；不静默 clamp 或强转 |
+| S10 | endpoint/key/remembered backend 变更 | 凭据按 provider 隔离；空 key/免 key 语义保持 |
+| S11 | 已有 Reduction 阶段的 main 拒绝 | 中间位置不自动 local，保留原 permitted-view/withheld，不四跳 |
+| S12 | local 尚未发送时保存 100；无合法 Reduction 的请求 | 新 local send=0；敏感内容不裁剪/降标签，失败明确 |
 
 ### B：预算、取消与开销（10）
 
 | ID | 场景 | 必须结果 |
 |---|---|---|
-| B01 | local 耗时后才升级 main | main 只拿剩余 wall；总链不重新开始默认计时 |
-| B02 | deadline 在 local 中到期 | main send=0；typed 全局预算结束 |
-| B03 | local slice 到期但全局有 main 预留 | 明确 slice reason；已退出有效候选后有界 main，不误记已耗尽全部时间 |
-| B04 | local 输出 tokens＋repair 后剩余不足 | 硬 chain cap 不重置；未知 usage 不假作零 |
-| B05 | 请求 explicit max_cost_usd 无 admission | UnverifiableBudgetError，local/main 均零发送；不清空 cap |
-| B06 | local shape re-ask、400 compatibility POST、main retry | calls 等于 fake HTTP 实际数；各腿仅一层 retry |
-| B07 | quality 拒绝一个成功 local、main 成功 | aggregate 包含 local spend；winner provenance 仍为 main |
-| B08 | local 失败 usage 未报告，main cost 已知 | aggregate cost_known=false；不伪造完整成本 |
-| B09 | CallCap 接近上限、多 ask 并发 fallback | 每次已发尝试都有计数，不双扣；不足不启动新腿；保留既有 uncertainty 约束 |
-| B10 | cancel local / 阻塞同步 HTTP / 晚到结果 | 无第二条用户回复，无取消后自动 fallback；未知 egress 显式保留 |
+| B01 | local 耗时后 API 技术回退 | API 只拿剩余 wall，整链不重置计时 |
+| B02 | 总 deadline 在 local 中到期 | API send=0，typed 全局预算结束 |
+| B03 | local slice 到期、全链仍有 API 预留 | 区分 slice 与总耗尽，有界回退且无晚到草稿输出 |
+| B04 | repair/推理消耗与可选硬总 token cap | 不静默改 max_tokens 语义；unknown 时不假作零余额消耗 |
+| B05 | 显式 max_cost_usd 无真实 admission | UnverifiableBudgetError，两个目标零发送，不清空 cap |
+| B06 | shape re-ask、400 compat POST、API retry | calls 等于 fake HTTP 次数；每腿一层 retry，整链不重试 |
+| B07 | local shape 失败已有 usage，API 成功 | 合计已报告 local+API；winner 仅 API，原 Core Cost 一次累加 |
+| B08 | local 失败 usage 不知，API 金额已知 | 内部 unknown、aggregate cost_known=false；不假完整账单 |
+| B09 | CallCap 临界、并发 fallback | 不双扣，不足不发新腿；保留物理调用 uncertainty 约束 |
+| B10 | cancel/阻塞 HTTP/晚到结果 | 无取消后自动 API、无第二回复，in-flight unknown 保留 |
 
-### A：记录、回放与可观测性（8）
-
-| ID | 场景 | 必须结果 |
-|---|---|---|
-| A01 | 两模型同 prompt、不同 digest/quant/policy | 不跨版本缓存；route namespace 正确 |
-| A02 | replay 完整 local accepted/升级链 | 零真实网络；相同路由/结果与 winner；hit 不谎报 live spend |
-| A03 | replay 缺 main leg | 明确 ReplayMiss，不 live fallback |
-| A04 | model/trust/provider 热切换与旧 health 返回 | 旧观测不能改新引擎；request/quality fault 不报网络坏 |
-| A05 | 所有异常日志、状态、trace、settings 检索 | 无 prompt/key/完整私有答案；原因与计数可追踪 |
-| A06 | 同一事件多 stage、多 space 并发 | trace 按 causation/space 分开，最终业务 commit 一次 |
-| A07 | 重启位于 local draft 已生成但 commit 前 | draft 不被当作已接受记忆；按既有恢复/幂等收尾 |
-| A08 | 关闭 feature 和恢复旧配置 | legacy 行为恢复；model/trust pins、Worker/checkpoint 不被误删 |
-
-### I：联合集成（6）
+### A：记录、UI 与可观测性（8）
 
 | ID | 场景 | 必须结果 |
 |---|---|---|
-| I01 | 原 native settings UI/API 配置 local→保存→重启 | 配置/模式可读回；不破坏原 GUI/语言/credential 边界 |
-| I02 | fake 外部进程作为本地服务，正常→kill→重连 | 主路径、升级、恢复和健康都可观察；不声称生产 supervisor |
-| I03 | 混合策略与大 surface / Codex main 会话 | 不破坏现有 cache_order/session partition；超本地容量合理跳过 |
-| I04 | 新 local 与 Missions/Worker 路径并存 | mission 不经动态升级；无跨 partition history，无二次 start |
-| I05 | fake 模型洪峰/本地排队慢、一个短请求 | queue wait 纳入总 deadline；无无界等待或生产频率限额 |
-| I06 | main 完整回归、arch、types、conformance | 无 cross-component adapter import，旧 API/schema/流程兼容 |
+| A01 | 同 prompt，不同 slider/profile/model/digest | namespace 隔离，不跨版本错误命中 |
+| A02 | replay local 成功/技术回退/API-only | 零真实网络，路由与 winner 可解释，hit 不谎报 live spend |
+| A03 | replay 缺 API leg | ReplayMiss，无 live fallback |
+| A04 | 模型/trust 热切换，旧请求返回 | 旧 health 不污染新 binding，schema/request fault 不算断网 |
+| A05 | 日志/状态/trace/settings 检索 | 无 key/prompt/完整私有答案；saved value 与 reason 可追踪 |
+| A06 | 多 space/stage 与 slider 保存并发 | trace 因果隔离；每 ask 快照一致，最新端点限制优先 |
+| A07 | slider draft/Save 失败/成功/重启/键盘/读屏 | draft 不应用；原子成功后恢复 saved value，失败不误显已生效 |
+| A08 | feature 关闭/恢复旧配置/调用中保存 0或100 | legacy 恢复且 pins/Worker 不误删；新发送遵守端点，旧 run 状态诚实 |
+
+### I：集成（6）
+
+| ID | 场景 | 必须结果 |
+|---|---|---|
+| I01 | owner UI 拖动→保存→重启→发请求 | saved slider 与实际目标一致；端点标签、语言、credential 边界正确 |
+| I02 | fake 本地进程正常→kill→重连，不同 slider | 0 不 API，中间可回退，100 不 local；不声称生产 supervisor |
+| I03 | 大 surface/Codex main/off 路径 | 开启时 API target 校验；关闭时 cache_order/session partition 不变 |
+| I04 | local/slider 与 Missions/Worker 并存 | 不中途换模型/重放效果；端点守卫不被独立 Harness 绕过 |
+| I05 | 本地排队慢/短 deadline/并发请求 | queue 纳入总 deadline，无无限等待/生产 rate limit |
+| I06 | 完整回归/arch/types/conformance | Core 仍只依赖 Agent；无 Core router/adapter import，旧契约兼容 |
 
 ### G：分支与交付（6）
 
 | ID | 场景 | 必须结果 |
 |---|---|---|
-| G01 | main 前进，再同步 feature | main 是 feature HEAD 祖先；保留 feature commits，不 reset/force |
-| G02 | 同步发生真实冲突 | 不推带标记半结果；冲突解决后重新完整检查；不删测试解决冲突 |
-| G03 | 别人先 push feature，当前 push 被拒绝 | fetch/合并/重检，不 --force；不覆盖他人提交 |
-| G04 | checks 期间 main 又前进 | 重新 fetch/判祖先；未包含新 main 不能称交付同步完成 |
-| G05 | 仅 push feature 无 PR | 明确记录现有 CI 默认不会触发；本地检查/未来 feature workflow 有真实结果 |
-| G06 | 最终交付与 main 集成 | 仅指定 feature 更新；没有自动向 main 开 PR/自动合并；用户掌握最终集成 |
+| G01 | main 前进，再同步 feature | main 为 feature 祖先，保留 feature commits，不 reset/force |
+| G02 | main merge 真冲突 | 解决后重检，无标记/删测试/半结果推送 |
+| G03 | 远端 feature 被别人推进 | fetch/正常合并/重检，不强推覆盖 |
+| G04 | checks 期间 main 又前进 | 重新 fetch/判祖先并纳入，没同步不能称最新交付 |
+| G05 | 仅 push feature；另比较非 main-base PR 的 CI | push 无自动该套 gate；最新规则的 non-main PR 只有 tier1，不冒称 merge-gate |
+| G06 | 最终交付与 main 集成 | 只更新指定 feature；不自动向 main 开 PR/合并，用户决定最终集成 |
 
 ## 21. 指定 feature 分支如何维护 main 更新
 
@@ -619,24 +596,24 @@ git push origin HEAD:refs/heads/independent_feature/local_llm
 
 本次读取的 `.github/workflows/ci.yml` 只在 main push 和非 Draft PR 等事件运行；**直接 push feature 不会自动获得这套 CI**。独立 feature 阶段每次推送前必须本地 make check。
 
-建议后续增加仅面向此分支的 push/workflow_dispatch 检查，调用现有可复用 CI，而不是复制删减版 gate。不要为了跑 CI 创建一个会被自动合入 main 的 PR。
+最新 main 的 #1298/#1300 已支持 **base 不是 main 的非 Draft PR 只跑 tier1 check/hygiene**，不会获得 merge-gate 或被自动 merger 合并；这与直接 push feature 不触发 CI 是两回事。将来若按用户要求拆子分支 PR，可目标设为此 feature 并遵守 maintainer 集成规则；本次不自动创建 PR。另一方案是此分支专用 push/workflow_dispatch，复用现有 CI；不要为了跑 CI 创建一个会被自动合入 main 的 PR。
 
 main→feature 的持续同步若要无人值守，需要明确的执行者：本地定时维护任务或受控 runner，按 21.2 做 fetch/merge/check/push，使用有限权限和冲突停推策略。**仅把 schedule/on:push-main 的 YAML 放在 feature 分支，不能假定默认分支会按它调度。** 不给 main 擅自加 workflow。这里给出维护方案，不声称本次已经安装后台定时器；实际启用时记录频率、执行主机、鉴权、最后成功/失败与 main lag。
 
 ## 22. 实现切片、PR 与最终合入
 
-| 切片 | 开发结果 | 独立完成条件 |
+| 切片 | 开发结果 | 完成条件 |
 |---|---|---|
-| D0 契约与设计登记 | #773 增量 ADR/port/policy schema、与 #156 的边界 | 不改旧 ADR 含义；共享 fixture 明确 local/main/S1 优先级与权限 |
-| D1 本地接入 | local slot、受控 HTTP、config/probe/capability、legacy 迁移 | E/S 组；fake 进程测试成功，不宣称质量完成 |
-| D2 显式执行与 bounds | snapshot/ask_on、一次 wrapper、全链计数/错误 | R/B/A 组；不做业务语义判断 |
-| D3 Core 质量与升级 | coordinator、Gate 与 Converse 策略、最终结果/trace | Q/S/R 组；候选不先提交、没有隐藏云调用 |
-| D4 集成与评测 | UI、task-aware readiness、replay、event-level 指标、真实质量报告 | I 组；合成负例、受控 live 与独立 held-out 评测分别有证据 |
-| D5 分支交付 | 与 main 同步、回归、文档/迁移/关闭 feature | G 组；可供用户决定是否最终集成 main |
+| D0 边界与配置 | HyperAgent-owned router、slider schema、与 #156 的复用点 | Core 保持 Agent；0/100 语义、API target、旧配置默认明确 |
+| D1 本地 peer 接入 | local slot、HTTP、secret/trust/probe/capability | E/S 组；fake 进程成功，不宣称质量完成 |
+| D2 Router 与技术回退 | HA 内部阈值/快照/端点 admission/剩余 bounds/计数 | R/B/A 组；无 Core coordinator、隐形 S1/CLI 或整链重试 |
+| D3 控制条 UI/API | draft/save、owner 授权、0–100 校验、恢复/键盘/状态 | A/I/S 组；实际发送符合 saved value，不按拖动自动生成 |
+| D4 质量评测与 profile | 固定任务 corpus、多个位置对比、受测准入 | Q 组；列清 false accept 与在线语义升级尚未实现的范围 |
+| D5 分支交付 | main 同步、完整回归、设置迁移/禁用说明 | G 组；由用户决定是否集成 main |
 
-每个切片正常 commit 到指定 feature，不要求硬凑成六个 PR。可以先推设计和未启用的基础增量；未完成部分在交付说明中写清。默认不自动 push main、不自动创建 main PR、不启用 auto-merge。
+每个切片正常 commit 到指定 feature，不要求六个 PR；可先提交默认关闭的基础增量。源码/测试/设计只 push 指定分支，不自动 push main、建 main PR 或 auto-merge。
 
-将来用户决定 main 集成后，再按其指示准备目标为 main 的 PR，写清完成范围、独立 feature 默认开关、质量证据和限制。遵守仓库 `make check`、review 与 gate；不要为了这条 feature 绕过检查或替用户执行最终合并。
+如后续决定实现逐回答的语义升级，单独列切片：Core 定义可信的任务质量/进一步推理契约，HyperAgent 继续执行引擎选择；评审 task/port 与 conformance，不能把业务裁判塞进本版 router。将来用户发起 main 集成后，按当时 AGENTS/ADR 的检查、review 与 gate 准备 PR，用户掌握最终集成时间。
 
 ## 23. 验证命令、真实测试与证据
 
@@ -652,7 +629,7 @@ uv run --locked pytest tests/core/test_asking.py tests/core/ingestor/test_reduct
 make check
 ```
 
-新目录建好后再运行新增 Core route、settings、fake transport 与 end-to-end tests。离线测试不启动真实 Ollama、不下载权重、不访问真实模型 API 或系统 keychain。真实 local/API 测试单独记录显式运行环境、模型/量化/digest、runtime/context 设置、权限、cold/warm、样本和结果，不能由 fake CI 结果代替。
+新模块建好后运行新增 HyperAgent router/slider、settings、fake transport 与 end-to-end tests；Core 运行既有业务回归，不建立 Core route 测试目录。离线测试不启动真实 Ollama、不下载权重、不访问真实模型 API 或系统 keychain。真实 local/API 测试单独记录显式运行环境、模型/量化/digest、runtime/context 设置、权限、cold/warm、样本和结果，不能由 fake CI 结果代替。
 
 每次交接记录：基线 main、feature commit、fetch 时间与祖先检查；命令、exit code、pass/fail/skip 的真实数量；未完成检查及原因；功能/质量哪些已验证、哪些仅计划。完整 make check 失败或依赖不可用时，不伪报绿色，也不修改无关源码掩盖问题。
 
@@ -660,26 +637,28 @@ make check
 
 ## 24. 可直接交给 DeepSeek 的实现指令
 
-> 请实现 #773 的独立 local LLM feature，工作目录为 `/Users/edge/Desktop/PPMA/worktrees/local-llm`，唯一远端开发分支为 `independent_feature/local_llm`。所有设计、测试、源码提交只推到该分支；不要自动建立指向 main 的可合并 PR，不替用户合入 main。每次开工、推送与交付按第 21 节同步 main 并记录证据，不 force push，不动 `/Users/edge/Desktop/PPMA/PPMA` 的其他工作。
+> 实现 #773 独立 local LLM feature。目录 `/Users/edge/Desktop/PPMA/worktrees/local-llm`，唯一远端开发分支 `independent_feature/local_llm`。设计/测试/源码只推此分支，不自动建 main PR/合入 main；按第 21 节每次开工/推送/交付同步 main 并记录，不 force，不动原 Missions checkout。
 >
-> 先重新 fetch 与读取当前 AGENTS、ADR-0026/0028/0033/0040/0041 和 #773，核对 #156/#157 的最新端口及所有权。第 2 节 SHA 是设计基线，不是永远最新。按第 22 节分切片开发；先复用已有 OpenAIAgent/LLMClient/RuntimeAgent/EngineManager，不创建第二个 ingress、memory、vendor 体系。新增公共内部端口同步 Core-side review/conformance 与聚焦 ADR 登记，不能改已定边界。
+> 重新读取当前 AGENTS、ADR-0026/0028/0033/0040/0041、#773 和 #156/#157；第 2 节 SHA 仅为固定基线。复用 OpenAIAgent/LLMClient/RuntimeAgent/EngineManager。**本地接入、引擎路由、slider 与技术回退在 HyperAgent；Core 继续现有 Agent.ask。不要新增 core/ask_routing、TargetedAsks、让 Core 指定 slot，或 local 专用 converse candidate shape。** 共享端口确需修改时同步 review/conformance，不重议已定边界。
 >
-> 本地和 main 并列配置；Core 决定任务质量与升级，HyperAgent 只调用明确目标。gate/exit check 当前是 JSON，不是 OptionsShape；本 feature 不等同于新增 S1。按第 10 节让 Gate/Converse 有明确的准入与拒绝条件，其他任务、mission/Worker 先保留主干语义。本地候选在最终接受前不提交、不执行、不流给用户；主引擎 fallback 收原问题，不继承小模型的幻觉。
+> 用户要求一根 0–100 控制条：0=仅本地，100=仅 API，中间越右越倾向 API。off 保留 legacy；on 不暗调 S1/CLI。API role 必须是真正配置的 HTTP API，不把 CLI 标成 API。0 失败不得 API，100 失败不得 local；1–99 才有最多 local→API 的技术回退。支持范围/权限/预算不足明确失败，不静默改端点。按第 9/10 节实现 saved/draft、确定性阈值与固定条件下单调性。
 >
-> 每次 egress 重查完整 labels、owner fallback policy、最新 clearance 和全链剩余 bounds；不靠 localhost 自动信任，不因失败自动上云，不重置预算，不添加无限重试/生产 rate limiter。保留 hard-cost 零发送拒绝；真实物理 calls 与所有候选消耗可追溯，winner provenance 必须诚实。
+> 两目标接收相同任务问题/shape/上下文/labels；HA 只校验通用技术契约，不判断事实、memory 冲突或业务目标。Core 原审核/校准/提交继续；格式合法但错答无法由 MVP 保证自动升级，需诚实列为限制，后续以 Core 定义的任务契约单独设计。
 >
-> 实现第 20 节适用的 72 条验收、现有回归及完整 make check，报告真实结果。能力/质量评测、fake CI 和真实 GPU/API 测试分别列证据；无评测不得宣称小模型等同 main。最终交付 feature commits、测试/评测、迁移/禁用说明、main 同步状态与剩余限制，用户再决定何时集成 main。
+> 每次 egress 重查最新端点限制、完整 labels、同 provider 的 clearance 与全链剩余 bounds。保存 0 后不得新发 API，保存 100 后不得新发 local/S1/CLI；独立 Harness/probe/shadow 不得绕过。保留 hard-cost 零发送、no proxy/redirect 泄漏、一层 retry、真实 physical counts 与 unknown usage；winner provenance 诚实，Core 不新增路由 trace 依赖。
+>
+> 实现第 20 节 72 条适用验收、既有回归与完整 make check；fake CI、真实 local/API、固定任务质量与多个 slider 位置的评测分别列证据。不用 API 当真值，不承诺 slider=100 就一定正确。交付 feature commits、测试/质量、迁移/关闭、main 同步与未完成语义升级范围，由用户决定何时集成 main。
 
 ## 25. 来源索引
 
 仓库文件链接固定至本次 SHA，issue 状态是读取时点；历史 issue 的旧术语不覆盖当前代码/ADR。
 
 - [#773 需求](https://github.com/Jianyu010/PPMA/issues/773)、[指定 feature 分支](https://github.com/Jianyu010/PPMA/tree/independent_feature/local_llm)、[#156 通用路由](https://github.com/Jianyu010/PPMA/issues/156)、[#157 预算现状](https://github.com/Jianyu010/PPMA/issues/157)、[#165 进程边界](https://github.com/Jianyu010/PPMA/issues/165)。
-- [AGENTS](https://github.com/Jianyu010/PPMA/blob/5c80169ee94a17a131b79433bcbc0ca4cbc8ea1f/AGENTS.md)、[ARCHITECTURE](https://github.com/Jianyu010/PPMA/blob/5c80169ee94a17a131b79433bcbc0ca4cbc8ea1f/ARCHITECTURE.md)。
-- [ADR-0028](https://github.com/Jianyu010/PPMA/blob/5c80169ee94a17a131b79433bcbc0ca4cbc8ea1f/docs/adr/0028-hyperagent-scope-ports-and-failures.md)、[ADR-0033](https://github.com/Jianyu010/PPMA/blob/5c80169ee94a17a131b79433bcbc0ca4cbc8ea1f/docs/adr/0033-flow-policy-labels-clearances-engine-trust.md)、[ADR-0040](https://github.com/Jianyu010/PPMA/blob/5c80169ee94a17a131b79433bcbc0ca4cbc8ea1f/docs/adr/0040-the-request-box-answers-first-from-memory.md)、[ADR-0041](https://github.com/Jianyu010/PPMA/blob/5c80169ee94a17a131b79433bcbc0ca4cbc8ea1f/docs/adr/0041-workers-are-checkpoints-with-a-layered-delta-track.md)。
-- [Ask port](https://github.com/Jianyu010/PPMA/blob/5c80169ee94a17a131b79433bcbc0ca4cbc8ea1f/src/ppma/hyper_agent/ports/ask.py)、[RuntimeAgent](https://github.com/Jianyu010/PPMA/blob/5c80169ee94a17a131b79433bcbc0ca4cbc8ea1f/src/ppma/hyper_agent/adapters/agents/runtime.py)、[RoutingAgent](https://github.com/Jianyu010/PPMA/blob/5c80169ee94a17a131b79433bcbc0ca4cbc8ea1f/src/ppma/hyper_agent/adapters/agents/routing.py)。
-- [OpenAIAgent](https://github.com/Jianyu010/PPMA/blob/5c80169ee94a17a131b79433bcbc0ca4cbc8ea1f/src/ppma/hyper_agent/adapters/agents/openai_compat.py)、[LLMClient](https://github.com/Jianyu010/PPMA/blob/5c80169ee94a17a131b79433bcbc0ca4cbc8ea1f/src/ppma/hyper_agent/adapters/agents/llm_client.py)、[CallPolicy](https://github.com/Jianyu010/PPMA/blob/5c80169ee94a17a131b79433bcbc0ca4cbc8ea1f/src/ppma/hyper_agent/adapters/agents/call_policy.py)、[Trust labels](https://github.com/Jianyu010/PPMA/blob/5c80169ee94a17a131b79433bcbc0ca4cbc8ea1f/src/ppma/hyper_agent/ports/trust.py)。
-- [EngineManager](https://github.com/Jianyu010/PPMA/blob/5c80169ee94a17a131b79433bcbc0ca4cbc8ea1f/src/ppma/bootstrap/engine_runtime.py)、[运行时设置 spec](https://github.com/Jianyu010/PPMA/blob/5c80169ee94a17a131b79433bcbc0ca4cbc8ea1f/docs/specs/hyperagent-runtime-settings.md)、[Core Asks](https://github.com/Jianyu010/PPMA/blob/5c80169ee94a17a131b79433bcbc0ca4cbc8ea1f/src/ppma/core/asking.py)、[Gate 实际 shape](https://github.com/Jianyu010/PPMA/blob/5c80169ee94a17a131b79433bcbc0ca4cbc8ea1f/src/ppma/core/ingestor/gate.py)、[Converse 实际 shape](https://github.com/Jianyu010/PPMA/blob/5c80169ee94a17a131b79433bcbc0ca4cbc8ea1f/src/ppma/core/facade/events.py#L991)。
-- [S1 fake 独立进程验收](https://github.com/Jianyu010/PPMA/blob/5c80169ee94a17a131b79433bcbc0ca4cbc8ea1f/tests/hyper_agent/conformance/test_external_s1_process.py)、[现有 CI 触发范围](https://github.com/Jianyu010/PPMA/blob/5c80169ee94a17a131b79433bcbc0ca4cbc8ea1f/.github/workflows/ci.yml)。
+- [AGENTS](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/AGENTS.md)、[ARCHITECTURE](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/ARCHITECTURE.md)。
+- [ADR-0028](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/docs/adr/0028-hyperagent-scope-ports-and-failures.md)、[ADR-0033](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/docs/adr/0033-flow-policy-labels-clearances-engine-trust.md)、[ADR-0040](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/docs/adr/0040-the-request-box-answers-first-from-memory.md)、[ADR-0041](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/docs/adr/0041-workers-are-checkpoints-with-a-layered-delta-track.md)。
+- [Ask port](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/src/ppma/hyper_agent/ports/ask.py)、[RuntimeAgent](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/src/ppma/hyper_agent/adapters/agents/runtime.py)、[RoutingAgent](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/src/ppma/hyper_agent/adapters/agents/routing.py)。
+- [OpenAIAgent](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/src/ppma/hyper_agent/adapters/agents/openai_compat.py)、[LLMClient](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/src/ppma/hyper_agent/adapters/agents/llm_client.py)、[CallPolicy](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/src/ppma/hyper_agent/adapters/agents/call_policy.py)、[Trust labels](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/src/ppma/hyper_agent/ports/trust.py)。
+- [EngineManager](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/src/ppma/bootstrap/engine_runtime.py)、[运行时设置 spec](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/docs/specs/hyperagent-runtime-settings.md)、[Core Asks](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/src/ppma/core/asking.py)、[Gate 实际 shape](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/src/ppma/core/ingestor/gate.py)、[Converse 实际 shape](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/src/ppma/core/facade/events.py#L991)。
+- [S1 fake 独立进程验收](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/tests/hyper_agent/conformance/test_external_s1_process.py)、[现有 CI 触发范围](https://github.com/Jianyu010/PPMA/blob/a1d4a9ba207d1aabd28eb201586c01bd0e6a830d/.github/workflows/ci.yml)。
 
-本文件新增的模式、local 槽位、candidate shape、目标端口与时间初值属于设计选择。既有事实、当前 ADR 的硬约束和待实施方案已经分别注明；实现时不可把建议当成“main 已实现”。
+本文件的 local 槽位、slider 设置、HyperAgent 内部选择器/profile 与时间初值是待实施设计；不新增 Core router/目标端口/candidate shape。既有事实、ADR 约束、待开发功能和质量缺口分别注明，不能把建议当作 main 已实现。

@@ -3,12 +3,20 @@
 Date: 2026-10-23 (Asia/Shanghai). Part of #773.
 
 This change adds design documentation and an editable Mermaid flow. It does not implement
-local/hybrid inference. The 72 acceptance cases in the handoff are planned cases, not 72 newly
-implemented tests.
+local/API inference, the slider, or semantic-quality escalation. The 72 acceptance cases in
+the handoff are planned cases, not 72 newly implemented tests.
+
+The current revision corrects the original Core-heavy design: engine routing, the slider and
+technical fallback belong to HyperAgent behind the existing Agent port. Core retains task
+framing, semantic review, calibration and commit. No Core routing coordinator, TargetedAsks
+port or local-specific converse candidate shape is required. The owner slider is 0=local-only,
+100=API-only, with deterministic monotonic selection between the endpoints; failed endpoint
+calls cannot silently use the other target. Semantic-quality escalation remains a separate
+Core-defined task-contract concern and is not claimed as solved by shape checks.
 
 ## Source and scope
 
-- Inspected `origin/main`: `5c80169ee94a17a131b79433bcbc0ca4cbc8ea1f`.
+- Original inspected `origin/main`: `5c80169ee94a17a131b79433bcbc0ca4cbc8ea1f`.
 - At the initial fetch, `origin/independent_feature/local_llm` pointed to the same commit.
 - GitHub's main-ref API independently returned that SHA.
 - Issue #773, related issue states, and #165's implementation-limitation comments were read.
@@ -18,12 +26,15 @@ implemented tests.
 ## Document validation
 
 - All 25 numbered sections and 72 unique acceptance IDs checked.
-- Twenty pinned repository source paths and the listed existing regression paths checked.
+- Twenty repository source paths pinned to the revision baseline
+  `a1d4a9ba207d1aabd28eb201586c01bd0e6a830d` and the existing regression paths checked.
 - Desktop handoff and branch copy match; inline Mermaid and standalone source match.
-- Mermaid rendered successfully: 13 nodes, 8 edge labels; no node/label overlaps detected.
+- Current Mermaid rendered successfully: 14 nodes, 11 edge labels; no node/label overlaps.
 - The rendered flow was inspected visually.
-- Routing/quality ownership was checked against ADR-0028. Privacy, calibration, Worker
-  partitioning, and retry limits retain the existing ADR boundaries.
+- The original Core-owned routing implementation was too broad. This revision explicitly
+  locates the router inside HyperAgent and leaves Core's semantic responsibilities in place,
+  following ADR-0028. The document and graph include strict slider endpoints, remaining-budget
+  fallback, fresh per-provider permissions and unchanged business prompts/shapes.
 
 ## Existing-code checks actually executed
 
@@ -73,6 +84,31 @@ With verified oasdiff supplied in a task-local PATH, a **new full `make check` p
 Tests used the repository's normal non-live selection. No real local LLM, GPU, cloud inference,
 or quality evaluation was run for this feature. These results establish the existing-code
 baseline; they do not certify a proposed router implementation or its accuracy/cost benefit.
+
+## Current revision: main sync and a new complete check
+
+Main advanced to `a1d4a9ba207d1aabd28eb201586c01bd0e6a830d` (#1306). It was merged normally
+into the feature as `6f910c89ebb39e44cfba6b1c61ce9bd6745bf9f4`. The added main history includes
+dashboard, CI, versioning, settings and ingestion fixes; the ask/engine contracts and the
+ADR-0028/0033 boundary remain unchanged. Source citations now use this inspected main.
+Main also supports tier-1-only PRs targeting non-main branches (#1298/#1300); this does not
+make direct feature pushes run CI, and no PR was created here.
+
+A new `uv sync --locked` and complete `make check` both passed, exit 0:
+
+- Started 2026-10-23 20:31:02 +08:00; completed 20:36:55 +08:00.
+- Source head: `6f910c89ebb39e44cfba6b1c61ce9bd6745bf9f4`.
+- Pytest: **6,085 passed, 11 skipped, 7 deselected**, 7 warnings, 270.85 seconds.
+- Strict mypy: 903 source files. Review-tool tests: 85 passed. Dashboard tests: 174 passed.
+- Lint/format, import architecture, all four conformance profiles, linking/calendar,
+  generated contracts and breaking-change checks passed. No breaking changes vs
+  `contracts-v0.6.0`. Verified oasdiff remained task-local in the command's PATH.
+- The subsequent feature diff is documentation/Mermaid only. New router/slider acceptance
+  cases, actual local inference, real API inference and quality evaluations were not run.
+
+Local logs: `make-check-hyperagent-revision.log` and
+`make-check-hyperagent-revision-result.json` in the evidence directory below. Older check
+records above are retained as historical evidence, not substituted for this latest run.
 
 ## Branch delivery contract
 
