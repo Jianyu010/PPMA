@@ -332,7 +332,9 @@ def test_the_check_asks_a_reasoning_model_to_answer_rather_than_deliberate() -> 
     """
     runtime, opened = _runtime(_json_response({"response": "ready"}), clock=_clock(0.0, 1.0))
     runtime.probe("qwen3:8b")
-    body = json.loads(opened[0].calls[0][2])
+    _method, _path, sent = opened[0].calls[0]
+    assert sent is not None
+    body = json.loads(sent)
     assert body["think"] is False
     assert body["options"]["num_predict"] == 16
 
