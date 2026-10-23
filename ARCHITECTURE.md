@@ -562,6 +562,42 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
 
 Missions write their sandbox and staging only. Never authoritative state; never memory (invariant 4).
 
+### Mission control — the Core/Host side (ADR-0044; #1030)
+
+Missions proposes; the Core decides and commits. This is the seam that carries that, built as
+`docs/specs/missions-message-protocol-v0.md` (version 0.1) plus the Core/Host machinery behind it.
+Missions stays its own component and reaches PPMA only over that protocol.
+
+- **Protocol** (`common/mission_protocol.py`, v0): frozen envelopes in both directions, typed
+  payloads, submit/delivery receipts, snapshot reads and the three ports Missions holds
+  (`MissionGateway`, `MissionInbox`, `TaskSnapshotReader`). Parsing keeps `unsupported_version`,
+  `unknown_type` and `invalid_message` apart, and never echoes a payload.
+- **Records** (`core/mission_control/`): a task with its scopes, routes, attempts, controls, input
+  attempts, decision requests, send intents (the outbox) and route scan cursors, each keyed by its
+  own identity. `plan.py` renders them into one `MissionCommit`; `scope.py` decides a requested
+  route by a deterministic subset proof against the granted matcher and never merges its verdicts
+  (in scope, out of scope, unsupported).
+- **One write path** (`core/facade/mission_messages.py`): an inbound message commits its state
+  change and its `MissionReceipt` in the same commit, so an answer never exists without the change
+  it answers. Dedupe is per sender namespace (§12.1), and a stale compare-and-set re-decides
+  instead of dropping the message.
+- **Restart** (`core/facade/mission_recovery.py`): a model-free survey of the committed records,
+  then at most one ordered resume commit — inspect what is active or unconfirmed first, re-arm what
+  is still owed under its own message id, and hand a route's scan over with its committed boundary
+  untouched. Nothing is fabricated: an ACK is not processing, a timeout is not a stop, and a
+  missing liveness record stays missing.
+- **Host transport** (`runtime/mission_bridge.py`, `runtime/mission_delivery.py`): the bridge is the
+  gateway Missions submits to and reads snapshots from; it queues a message on the model-free
+  `missions` lane and reads the receipt back, so it never invents an acceptance. The doorbell fans
+  a recorded envelope out to the mission consumers before the intake filter screens it (§14.2). The
+  delivery side drains the committed outbox, rechecks egress per operation against committed state,
+  and commits every outcome through the Core; the retry ladder settles at 30 s and the data budget
+  is 120/hour with a burst of 10, both durable.
+- **Planned:** the route-scan worker that copies ledger events to Missions as `event.input`
+  intents, and the fenced-epoch confirmation of #1152.
+- **Not here:** the Missions process itself, review verdicts and model questions (the Core's
+  Commander), lanes and timers (the Runtime).
+
 ### Storage — `src/ppma/storage/` (Built)
 
 A thin translation layer to storage backends, the counterpart of HyperAgent for bytes. It keeps and
