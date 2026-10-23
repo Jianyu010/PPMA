@@ -66,6 +66,7 @@ from ppma.core.mission_control.models import (
     parse_mission_record,
 )
 from ppma.core.mission_control.plan import MissionCommit
+from ppma.core.mission_control.registration import RegistrationResult
 from ppma.storage.ports.read import EventLedgerReader, LedgerEntry, StateReader
 from ppma_contracts.envelope import Kind
 
@@ -85,23 +86,6 @@ INPUT_KIND = "event"
 
 _ATTEMPTS = 3
 """How many times one pass is re-decided after a lost CAS before the conflict is raised."""
-
-
-@dataclass(frozen=True, slots=True)
-class RegistrationResult:
-    """What one registration pass recorded, for a caller's report; it authorizes nothing.
-
-    A version with no inputs and no deliveries means the pass found nothing new: no commit was
-    made, so the space did not move.
-    """
-
-    version: int = 0
-    inputs: tuple[str, ...] = ()
-    """The canonical ``MissionInput`` record keys this pass registered."""
-    deliveries: tuple[str, ...] = ()
-    """The outbox message ids this pass queued, one per live assignment."""
-    scans: tuple[str, ...] = ()
-    """The route ids whose scan record this pass wrote or advanced."""
 
 
 @dataclass(frozen=True, slots=True)

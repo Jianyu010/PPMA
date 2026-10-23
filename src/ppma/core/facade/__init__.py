@@ -44,6 +44,7 @@ from ppma.core.facade.flow import Flows
 from ppma.core.facade.holding_policy import HoldingPolicies
 from ppma.core.facade.imports import IMPORT_IDLE, LATE_OPEN, Imports
 from ppma.core.facade.locks import UrgentFirstLock
+from ppma.core.facade.mission_inputs import MissionInputRegistration, RegistrationResult
 from ppma.core.facade.mission_messages import MissionMessages
 from ppma.core.facade.mission_recovery import MissionRecovery
 from ppma.core.facade.proactivity import Proactivity
@@ -206,6 +207,9 @@ class EpistemicCore:
         self._command_locks: dict[str, asyncio.Lock] = {}
         self._recovery = Recovery(committer, state, ledger)
         self._mission_recovery = MissionRecovery(committer, state, ids=ids, clock=clock)
+        self._mission_inputs = MissionInputRegistration(
+            committer, state, ledger, ids=ids, clock=clock
+        )
         self._filtering = Filtering(commit, ledger, ids=ids)
         self._ledger = ledger
         self._rewake: set[str] = set()
@@ -910,6 +914,15 @@ class EpistemicCore:
     async def resume_missions(self, space: str) -> MissionResumption:
         """Survey the committed missions and resume them in one ordered commit (§17)."""
         return await self._mission_recovery.perform(space)
+
+    async def register_mission_inputs(self, space: str) -> RegistrationResult:
+        """Register the events a committed route matches as mission input (§14.1, ADR-0044 §6.3).
+
+        One commit per call: the route cursors advance and the inputs appear as facts, so a
+        restart or a retry reads the cursor instead of registering the same event twice. An
+        event whose task has no live attempt is recorded pending and nothing is sent.
+        """
+        return await self._mission_inputs.register(space)
 
     async def _after_entries(self, space: str, handled: Handled, trigger: str) -> Handled:
         return await self._events.after_entries(space, handled, trigger=trigger)

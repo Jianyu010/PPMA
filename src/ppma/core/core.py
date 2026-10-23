@@ -14,6 +14,7 @@ from ppma.core.commit import Applied
 from ppma.core.credentials import Issued, Revoked
 from ppma.core.decisions import ActivationDecision, DispatchRequest, Refusal
 from ppma.core.filters import HoldResult, IntakeFilter
+from ppma.core.mission_control.registration import RegistrationResult
 from ppma.core.mission_control.survey import MissionResumption
 from ppma.core.triggers import ContinuationTrigger, EventTrigger, Profile, Trigger
 from ppma.core.user_zone import UserZone
@@ -246,5 +247,15 @@ class Core(Protocol):
 
         Startup calls this before it routes anything in the space, and it asks no model, so a
         stop or a route is still confirmed with every engine offline (§17, §21.7 I10).
+        """
+        ...
+
+    async def register_mission_inputs(self, space: str) -> RegistrationResult:
+        """Register the committed events the delivering routes match as mission input.
+
+        One call is one bounded pass over the committed ledger: the route cursors and the inputs
+        they produce commit together, so a retry or a restart reads the cursor instead of
+        registering the same event twice (§14.1, ADR-0044 §6.3). An event whose task has no live
+        attempt is recorded pending and nothing is sent. It asks no model.
         """
         ...
