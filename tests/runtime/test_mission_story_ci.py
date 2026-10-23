@@ -63,7 +63,7 @@ from ppma.core.mission_control.models import (
 from ppma.core.mission_control.plan import MissionCommit
 from ppma.core.triggers import MissionMessageTrigger, is_model_free
 from ppma.storage.ports.read import LedgerEntry
-from ppma_contracts.envelope import Message
+from ppma_contracts.envelope import Message, ResourceRef
 from ppma_contracts.ids import new_ulid
 from ppma_contracts.ingest import MessageBatch
 from tests.runtime import helpers
@@ -92,12 +92,19 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+def _work_uri(sha: str) -> str:
+    """The work this CI event is about, as the app names it: one commit of one pull request."""
+    return f"code://repo/{REPO}/pull/{PULL}/commit/{sha}"
+
+
 def _grant() -> MissionMatcher:
     """The committed grant: this repo's CI for this pull request at this revision, and nothing else.
 
-    The revision is pinned as a ``resource_version`` clause, so the old-SHA event of step 6 is
-    outside the grant by the matcher's own language rather than by arrival order: a fix written for
-    one revision must never be started by a CI run of another.
+    The revision is pinned as a ``work_uri`` clause read from the envelope's ``resources``, so the
+    old-SHA event of step 6 is outside the grant by the matcher's own language rather than by
+    arrival order: a fix written for one revision must never be started by a CI run of another.
+    Nothing here reads an app's own field names (``pull``, ``sha``) or invents identity keys in the
+    payload: ``resources`` is the contract's field for exactly this.
     """
     return MissionMatcher(
         clauses=(
@@ -105,8 +112,7 @@ def _grant() -> MissionMatcher:
                 app="code",
                 event_type="code.ci_finished",
                 group=f"repo={REPO}",
-                resource_id=str(PULL),
-                resource_version=CURRENT_SHA,
+                work_uri=_work_uri(CURRENT_SHA),
             ),
         )
     )
@@ -115,19 +121,27 @@ def _grant() -> MissionMatcher:
 def _ci_payload(sha: str) -> dict[str, object]:
     """A ``code.ci_finished`` payload for one revision of the pull request.
 
-    ``pull``/``sha``/``conclusion`` are the app's own fields. ``resource_id``/``resource_version``
-    are the event schema's identity, which is what :class:`MatchClause` pins and what
-    :func:`ppma.core.mission_control.routes.facts_of` reads, so the grant can name the revision
-    without the matcher inventing a field the envelope does not carry.
+    Only the app's own fields: the identity a matcher pins comes from the envelope's ``resources``,
+    so this stays the shape a real ``code`` event has rather than one bent to fit a clause.
     """
     return {
         "repo": REPO,
         "pull": PULL,
         "sha": sha,
         "conclusion": "failure",
-        "resource_id": str(PULL),
-        "resource_version": sha,
     }
+
+
+def _ci_event(sha: str, *, message_id: str | None = None) -> Message:
+    """One ``code.ci_finished`` event for a revision, with its commit as a resource reference."""
+    return helpers.event(
+        SPACE,
+        "code.ci_finished",
+        app="code",
+        payload=_ci_payload(sha),
+        message_id=message_id,
+        resources=[ResourceRef(uri=_work_uri(sha))],
+    )
 
 
 def _narrower() -> MissionMatcher:
@@ -367,13 +381,7 @@ async def test_a_matched_ci_event_becomes_durable_input_and_waits_for_a_live_att
         approval = await built.runtime.missions.submit(_route_request(_narrower()))
         assert approval.status is SubmitStatus.COMMITTED
 
-        event = helpers.event(
-            SPACE,
-            "code.ci_finished",
-            app="code",
-            payload=_ci_payload(CURRENT_SHA),
-            message_id=EVENT,
-        )
+        event = _ci_event(CURRENT_SHA, message_id=EVENT)
         await built.runtime.doorbell.ingest(SPACE, _batch([event]))
 
         decisions = await helpers.await_decisions(built.state, SPACE)
@@ -427,13 +435,7 @@ async def test_a_live_attempt_turns_the_registered_input_into_a_durable_send_int
         approval = await built.runtime.missions.submit(_route_request(_narrower()))
         assert approval.status is SubmitStatus.COMMITTED
 
-        event = helpers.event(
-            SPACE,
-            "code.ci_finished",
-            app="code",
-            payload=_ci_payload(CURRENT_SHA),
-            message_id=EVENT,
-        )
+        event = _ci_event(CURRENT_SHA, message_id=EVENT)
         await built.runtime.doorbell.ingest(SPACE, _batch([event]))
 
         registered = await _await_input(built, INPUT_KEY)
@@ -493,17 +495,7 @@ async def test_an_acknowledgement_and_a_processed_claim_are_not_processing(tmp_p
         assert approval.status is SubmitStatus.COMMITTED
         await built.runtime.doorbell.ingest(
             SPACE,
-            _batch(
-                [
-                    helpers.event(
-                        SPACE,
-                        "code.ci_finished",
-                        app="code",
-                        payload=_ci_payload(CURRENT_SHA),
-                        message_id=EVENT,
-                    )
-                ]
-            ),
+            _batch([_ci_event(CURRENT_SHA, message_id=EVENT)]),
         )
         registered = await _await_input(built, INPUT_KEY)
         assert registered["assignment"] == "e0:" + DISPATCH + ":" + ATTEMPT
@@ -578,7 +570,9 @@ async def test_a_late_event_for_an_old_revision_starts_no_competing_fix(tmp_path
         routes_before = await _missions_of(built, keys.ROUTES_PREFIX)
         dispatches_before = await built.state.list(SPACE, prefix="dispatches/")
 
-        late = helpers.event(SPACE, "code.ci_finished", app="code", payload=_ci_payload(OLD_SHA))
+        late = _ci_event(OLD_SHA)
+        assert late.payload is not None
+        assert late.payload["sha"] == OLD_SHA
         await built.runtime.doorbell.ingest(SPACE, _batch([late]))
         await helpers.await_decisions(built.state, SPACE)
 
@@ -599,9 +593,7 @@ async def test_a_late_event_for_an_old_revision_starts_no_competing_fix(tmp_path
         # The revision is what excludes it: the same matcher accepts the current SHA and refuses
         # the old one, so the negative is the grant's pin and not an unrelated mismatch.
         assert routes.matcher_matches(_narrower(), routes.facts_of(late)) is False
-        current = helpers.event(
-            SPACE, "code.ci_finished", app="code", payload=_ci_payload(CURRENT_SHA)
-        )
+        current = _ci_event(CURRENT_SHA)
         assert routes.matcher_matches(_narrower(), routes.facts_of(current)) is True
         assert inputs.joins_live(TaskLifecycle.RUNNING, ExecutionCondition.RUNNING) is True
         reread = await _committed(built, keys.route_key(ROUTE))

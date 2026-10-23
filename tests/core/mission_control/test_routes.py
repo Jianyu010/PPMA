@@ -19,8 +19,14 @@ from typing import Any
 from ppma.common.mission_protocol import MatchClause, MissionMatcher
 from ppma.core.filters import grouping_fields, patterns_of
 from ppma.core.mission_control import routes
-from ppma.core.mission_control.routes import EventFacts, clause_matches, facts_of, matcher_matches
-from ppma_contracts.envelope import Kind, Message, Source
+from ppma.core.mission_control.routes import (
+    EventFacts,
+    clause_matches,
+    facts_of,
+    matcher_matches,
+    requires_labels,
+)
+from ppma_contracts.envelope import Kind, Message, ResourceRef, Source
 from ppma_contracts.flow import Sensitivity
 from ppma_contracts.ids import new_ulid
 
@@ -43,6 +49,7 @@ def _event(
     event_type: str = "code.ci_finished",
     kind: Kind = Kind.EVENT,
     payload: dict[str, Any] | None = None,
+    resources: tuple[ResourceRef, ...] = (),
 ) -> Message:
     """One committed ledger message with the fields a route may match on."""
     return Message(
@@ -53,6 +60,7 @@ def _event(
         source=Source(app=app, app_version="0.1.0"),
         occurred_at=AT,
         payload={} if payload is None else payload,
+        resources=resources,
     )
 
 
@@ -179,6 +187,77 @@ def test_a_clause_requiring_a_work_uri_the_event_does_not_declare_matches_nothin
     assert matcher_matches(
         matcher, facts_of(_event(payload={**CI_PAYLOAD, "work_uri": "work://thesis"}))
     )
+
+
+def test_the_work_uri_is_the_envelope_resource_first_reference_first() -> None:
+    """A revision pin is a real contract field, so a story never has to guess an app's own names.
+
+    ``Message.resources`` is where the contract puts "app-owned content this message refers to",
+    so the fact is read from there before any payload entry — and its first non-empty reference
+    is the one a clause compares against.
+    """
+    facts = facts_of(
+        _event(
+            payload=CI_PAYLOAD,
+            resources=(
+                ResourceRef(uri="code://repo/A/pull/42/commit/" + "1" * 40),
+                ResourceRef(uri="code://repo/A/pull/42/commit/" + "2" * 40),
+            ),
+        )
+    )
+
+    assert facts.work_uri == "code://repo/A/pull/42/commit/" + "1" * 40
+    assert matcher_matches(_matcher(MatchClause(app="code", work_uri=facts.work_uri)), facts)
+
+
+def test_the_envelope_resource_outranks_a_payload_work_uri() -> None:
+    """Two sources, one answer: the envelope is the contract's field and is never overridden."""
+    facts = facts_of(
+        _event(
+            payload={**CI_PAYLOAD, "work_uri": "work://from-payload"},
+            resources=(ResourceRef(uri="work://from-envelope"),),
+        )
+    )
+
+    assert facts.work_uri == "work://from-envelope"
+    assert not matcher_matches(
+        _matcher(MatchClause(app="code", work_uri="work://from-payload")), facts
+    )
+
+
+def test_the_payload_work_uri_still_answers_when_the_envelope_carries_none() -> None:
+    """An event whose schema declares the work stays matchable; the envelope wins, not gags."""
+    facts = facts_of(_event(payload={**CI_PAYLOAD, "work_uri": "work://from-payload"}))
+
+    assert facts.work_uri == "work://from-payload"
+
+
+def test_a_revision_pin_excludes_the_other_revision() -> None:
+    """The story-1 negative: one commit is inside the grant, the other is not, all else equal."""
+    current = "1" * 40
+    old = "2" * 40
+    matcher = _matcher(MatchClause(app="code", work_uri="code://repo/A/pull/42/commit/" + current))
+
+    def one(sha: str) -> EventFacts:
+        return facts_of(
+            _event(
+                payload=CI_PAYLOAD,
+                resources=(ResourceRef(uri="code://repo/A/pull/42/commit/" + sha),),
+            )
+        )
+
+    assert matcher_matches(matcher, one(current))
+    assert not matcher_matches(matcher, one(old))
+
+
+def test_requires_labels_says_which_subscriptions_can_never_fire() -> None:
+    """The predicate answers honestly; this is how a caller says so out loud instead of silently."""
+    assert requires_labels(_matcher(MatchClause(app="code", labels=(Sensitivity.PERSONAL,))))
+    assert requires_labels(
+        _matcher(MatchClause(app="code"), except_=(MatchClause(labels=(Sensitivity.FINANCIAL,)),))
+    )
+    assert not requires_labels(_matcher(MatchClause(app="code")))
+    assert not requires_labels(_matcher(MatchClause(app="code", labels=())))
 
 
 def test_a_non_string_payload_field_is_absent_not_stringified() -> None:

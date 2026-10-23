@@ -38,6 +38,7 @@ is one already-committed ledger message, and the models are the committed record
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -63,6 +64,7 @@ from ppma.core.mission_control.models import (
     MissionScan,
     MissionTask,
     OutboxKind,
+    OutboxState,
     parse_mission_record,
 )
 from ppma.core.mission_control.plan import MissionCommit
@@ -71,6 +73,8 @@ from ppma.storage.ports.read import EventLedgerReader, LedgerEntry, StateReader
 from ppma_contracts.envelope import Kind
 
 __all__ = ["INPUT_KIND", "MissionInputRegistration", "RegistrationResult"]
+
+logger = logging.getLogger(__name__)
 
 TRIGGER = "mission.registration"
 """The provenance trigger of every commit this pass makes."""
@@ -224,6 +228,10 @@ class MissionInputRegistration:
         head = await self._ledger.head(space)
         matches: dict[str, _Match] = {}
         scans: dict[str, MissionScan] = {}
+        # Inputs this pass already planned per task: the open-input cap is per task, so two
+        # delivering routes must share one budget instead of each taking a full room (§15).
+        planned: dict[str, int] = {}
+        blocked = 0
         for route in _delivering(records, now=now):
             task = records.tasks.get(route.task_id)
             # An input belongs to a task Core actually committed and has not finished: a route
@@ -250,9 +258,17 @@ class MissionInputRegistration:
                     updated_at=now,
                 )
             window = inputs.scan_window(
-                head, scan.cursor, room=inputs.scan_room(_pending(records.inputs, task.task_id))
+                head,
+                scan.cursor,
+                room=inputs.scan_room(
+                    _pending(records.inputs, task.task_id) + planned.get(task.task_id, 0)
+                ),
             )
             if window.empty:
+                if scan.cursor < head:
+                    # Nothing to read although the ledger moved: the task's open-input cap is full.
+                    # Reported, never retried in a loop — only settling an input makes room (§15).
+                    blocked += 1
                 if created:
                     # A route with nothing to replay still gets its scan persisted: the boundary
                     # it fixes is the record of what the install covered, and the replay state
@@ -260,6 +276,14 @@ class MissionInputRegistration:
                     scans[route.route_id] = self._scanned(
                         scan, route=route, entries=(), head=head, task=task, now=now
                     )
+                    if routes.requires_labels(route.matcher):
+                        # Fail-closed is the right answer, but an authorized subscription that can
+                        # never fire must not be silent: no ledger event carries flow labels (§6.3).
+                        logger.warning(
+                            "route %s requires flow labels, which no ledger event carries; it can "
+                            "never register input",
+                            route.route_id,
+                        )
                 continue
             entries = await self._ledger.read(space, after=window.after, limit=window.limit)
             for entry in entries:
@@ -274,6 +298,7 @@ class MissionInputRegistration:
                 found = matches.get(key)
                 if found is None:
                     matches[key] = _Match(entry=entry, task=task, routes=[route])
+                    planned[task.task_id] = planned.get(task.task_id, 0) + 1
                 elif route.route_id not in {known.route_id for known in found.routes}:
                     found.routes.append(route)
             scans[route.route_id] = self._scanned(
@@ -282,13 +307,23 @@ class MissionInputRegistration:
 
         written_inputs: list[MissionInput] = []
         written_attempts: list[MissionInputAttempt] = []
+        widened_sends: list[MissionOutbox] = []
         intents: list[MissionOutbox] = []
         input_keys: list[str] = []
         delivery_ids: list[str] = []
         for key, match in matches.items():
-            # Deduplicate on the composed key, never on a timestamp: an input this space already
-            # holds is left exactly as it is, so a rescan cannot duplicate a record or a send.
-            if key in records.inputs:
+            # Deduplicate on the composed key, never on a timestamp: a rescan cannot duplicate a
+            # record or a send. A held input is not simply left alone, though — a route that
+            # matched later still authorizes it (§6.3), and only the scan would remember that.
+            held = records.inputs.get(key)
+            if held is not None:
+                widened, send = await self._widened(space, held, match, now=now)
+                if widened is not None:
+                    written_inputs.append(widened)
+                    input_keys.append(key)
+                if send is not None:
+                    widened_sends.append(send)
+                    delivery_ids.append(send.message_id)
                 continue
             attempt = _live_attempt(match.task, records.attempts)
             binding = (
@@ -343,15 +378,17 @@ class MissionInputRegistration:
             *scans.values(),
             *written_inputs,
             *written_attempts,
+            *widened_sends,
         )
         if not written and not intents:
-            return None, RegistrationResult()
+            return None, RegistrationResult(blocked=blocked)
         return (
             MissionCommit(records=written, intents=tuple(intents)),
             RegistrationResult(
                 inputs=tuple(input_keys),
                 deliveries=tuple(delivery_ids),
                 scans=tuple(sorted(scans)),
+                blocked=blocked,
             ),
         )
 
@@ -452,36 +489,112 @@ class MissionInputRegistration:
             updated_at=now,
         )
 
-    # ---------------------------------------------------------------- reads
+    async def _widened(
+        self, space: str, held: MissionInput, match: _Match, *, now: datetime
+    ) -> tuple[MissionInput | None, MissionOutbox | None]:
+        """The held input — and its pending send — rewritten to name a route that matched later.
 
-    async def _read(self, space: str) -> _Records:
-        """Every readable mission record in ``space``, indexed by the identity its key names."""
-        tasks: dict[str, MissionTask] = {}
-        routes: dict[str, MissionRoute] = {}
-        scans: dict[str, MissionScan] = {}
-        attempts: dict[str, MissionAttempt] = {}
-        items: dict[str, MissionInput] = {}
-        for stored in await self._state.list(space, prefix=keys.MISSION_PREFIX):
+        A route installed after an input was registered still authorizes that input: the same
+        committed event matches it now. Recording that only in the scan would leave the input's
+        own ``route_refs``, and the send's ``required_refs``, naming routes that may since have
+        been retired or expired; egress rechecks the routes a send names, so the deduped input
+        could then never be delivered even though a live route covers it (§6.3, §10.1).
+
+        One input and one send stay one input and one send: nothing is written when every matched
+        route is already recorded, which is what makes a repeated pass a no-op.
+        """
+        added = sorted({route.route_id for route in match.routes} - set(held.route_refs))
+        if not added:
+            return None, None
+        route_refs = tuple(sorted({*held.route_refs, *added}))
+        widened = held.model_copy(update={"route_refs": route_refs, "updated_at": now})
+        send = await self._pending_send(space, held)
+        if send is None:
+            return widened, None
+        required = tuple(sorted({*send.required_refs, *(keys.route_key(one) for one in added)}))
+        return widened, send.model_copy(
+            update={
+                # The one id a send may carry is honest only while exactly one route backs it.
+                "route_id": send.route_id if len(route_refs) == 1 else None,
+                "required_refs": required,
+                "updated_at": now,
+            }
+        )
+
+    async def _pending_send(self, space: str, held: MissionInput) -> MissionOutbox | None:
+        """The pending send intent for ``held``, if this pass widened one — read on demand only.
+
+        Outbox rows are the one mission family that grows with every delivery, so they are not
+        part of a pass's ordinary read; they are listed here, and only when a route matched later,
+        which is the one case where an existing send has to change.
+        """
+        wanted = keys.input_key(held.event_id, held.input_kind)
+        for stored in await self._state.list(space, prefix=keys.OUTBOX_PREFIX):
             try:
                 record = parse_mission_record(stored.key, stored.value)
             except ValueError:
-                # An unreadable record is absent, never trusted (the same rule the message
-                # handlers apply): registering against a half-understood route could deliver
-                # input nobody authorized.
                 continue
-            if isinstance(record, MissionTask):
-                tasks[record.task_id] = record
-            elif isinstance(record, MissionRoute):
-                routes[record.route_id] = record
-            elif isinstance(record, MissionScan):
-                scans[record.route_id] = record
-            elif isinstance(record, MissionAttempt):
-                attempts[record.attempt_id] = record
-            elif isinstance(record, MissionInput):
-                items[keys.input_record_key(record.task_id, record.event_id, record.input_kind)] = (
-                    record
-                )
+            if (
+                isinstance(record, MissionOutbox)
+                and record.input_key == wanted
+                and record.state is OutboxState.PENDING
+            ):
+                return record
+        return None
+
+    # ---------------------------------------------------------------- reads
+
+    async def _read(self, space: str) -> _Records:
+        """The five record families a pass decides from, read one prefix each (§6.3).
+
+        Only these are listed. The mission namespace also holds outbox rows, receipts, controls,
+        decision requests, quota and locks — one row per delivery, forever, in the outbox case —
+        and a pass that parsed all of it would pay for the space's whole mission history on every
+        wake. A pass needs routes and scans to know what to read, tasks and attempts to know what
+        may receive input, and existing inputs for the dedupe key and the open-input cap; nothing
+        else can change its answer.
+        """
+        tasks = await self._read_each(
+            space, keys.TASKS_PREFIX, MissionTask, lambda one: one.task_id
+        )
+        routes = await self._read_each(
+            space, keys.ROUTES_PREFIX, MissionRoute, lambda one: one.route_id
+        )
+        scans = await self._read_each(
+            space, keys.SCANS_PREFIX, MissionScan, lambda one: one.route_id
+        )
+        attempts = await self._read_each(
+            space, keys.ATTEMPTS_PREFIX, MissionAttempt, lambda one: one.attempt_id
+        )
+        items = await self._read_each(
+            space,
+            keys.INPUTS_PREFIX,
+            MissionInput,
+            lambda one: keys.input_record_key(one.task_id, one.event_id, one.input_kind),
+        )
         return _Records(tasks=tasks, routes=routes, scans=scans, attempts=attempts, inputs=items)
+
+    async def _read_each[Record: MissionRecord](
+        self,
+        space: str,
+        prefix: str,
+        kind: type[Record],
+        index: Callable[[Record], str],
+    ) -> dict[str, Record]:
+        """One prefix, parsed, keyed by ``index``; an unreadable record is absent, never trusted.
+
+        The same rule the message handlers apply: registering against a half-understood route
+        could deliver input nobody authorized, so a record that does not parse cannot participate.
+        """
+        found: dict[str, Record] = {}
+        for stored in await self._state.list(space, prefix=prefix):
+            try:
+                record = parse_mission_record(stored.key, stored.value)
+            except ValueError:
+                continue
+            if isinstance(record, kind):
+                found[index(record)] = record
+        return found
 
     def _lock(self, space: str) -> asyncio.Lock:
         """The per-space lock that keeps two registration passes from racing one scan."""

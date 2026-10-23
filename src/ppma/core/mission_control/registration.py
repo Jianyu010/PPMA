@@ -21,8 +21,20 @@ class RegistrationResult:
 
     version: int = 0
     inputs: tuple[str, ...] = ()
-    """The canonical ``MissionInput`` record keys this pass registered."""
+    """The canonical ``MissionInput`` record keys this pass registered or widened."""
     deliveries: tuple[str, ...] = ()
-    """The outbox message ids this pass queued, one per live assignment."""
+    """The outbox message ids this pass queued, one per live assignment.
+
+    A pending send whose ``required_refs`` this pass widened is included: it is work the sender
+    has to look at again, even though the row already existed.
+    """
     scans: tuple[str, ...] = ()
     """The route ids whose scan record this pass wrote or advanced."""
+    blocked: int = 0
+    """Routes with ledger entries this pass could not materialize because the task's open-input
+    cap was full (§15).
+
+    Not work the caller may retry: only settling an open input makes room, so a drain that spun on
+    this would spin forever. It is reported so a pass that recorded nothing is still distinguishable
+    from one that was caught up.
+    """

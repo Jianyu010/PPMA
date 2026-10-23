@@ -537,7 +537,7 @@ def test_two_routes_matching_one_event_register_one_input_naming_both() -> None:
     _run(scenario())
 
 
-def test_a_later_route_replaying_a_registered_event_adds_no_second_record_or_send() -> None:
+def test_a_later_route_replaying_a_registered_event_widens_the_one_input_and_send() -> None:
     harness = Harness()
 
     async def scenario() -> None:
@@ -547,17 +547,27 @@ def test_a_later_route_replaying_a_registered_event_adds_no_second_record_or_sen
         await harness.register()
         registered = await harness.inputs()
         sent = await harness.outbox()
+        assert registered[0].route_refs == (ROUTE_ID,)
+        assert sent[0].route_id == ROUTE_ID
 
         # A second route for the same task, installed after the event, still replays it from its
-        # own start_sequence: the event is already registered, so the replay must be a no-op.
+        # own start_sequence. The event is already registered, so nothing is duplicated — but the
+        # newcomer does authorize that input, and leaving it out of the record would let a retired
+        # route block a send a live route covers (§6.3).
         await harness.seed(_route(route_id=OTHER_ROUTE_ID, reason="a second ask, same event"))
         await harness.register()
 
-        assert await harness.inputs() == registered
-        assert len(await harness.inputs()) == 1
-        assert await harness.outbox() == sent
-        assert len(await harness.outbox()) == 1
+        inputs = await harness.inputs()
+        assert len(inputs) == 1
+        assert inputs[0].route_refs == tuple(sorted({ROUTE_ID, OTHER_ROUTE_ID}))
         assert len(await harness.attempts()) == 1
+        sends = await harness.outbox()
+        assert len(sends) == 1
+        # The one route id a send may carry is honest only while a single route backs it.
+        assert sends[0].route_id is None
+        assert sends[0].required_refs == tuple(
+            keys.route_key(route_id) for route_id in sorted({ROUTE_ID, OTHER_ROUTE_ID})
+        )
         # The replay's own progress is still recorded, so it is not re-read forever.
         replay = await harness.scan(OTHER_ROUTE_ID)
         assert replay.cursor == sequence
@@ -637,6 +647,80 @@ def test_a_backlog_is_drained_in_bounded_batches_up_to_the_pending_cap() -> None
         await harness.register()
         assert len(await harness.inputs()) == cap
         assert (await harness.scan()).cursor == scan.cursor
+
+    _run(scenario())
+
+
+def test_a_pass_blocked_by_the_cap_reports_it_instead_of_reporting_nothing_to_do() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        cap = input_rules.PENDING_CAP
+        for _ in range(cap + 3):
+            await harness.append(_event())
+        await harness.seed(_task(), _attempt(), _route())
+
+        filling = await harness.register()
+
+        # The pass that filled the cap was not blocked: it materialized input and moved the cursor.
+        assert len(filling.inputs) == cap
+        assert filling.blocked == 0
+        # A pass left with nothing to do because the cap is full is a different answer from one
+        # with nothing to do because the ledger has not moved, and the caller needs to tell them
+        # apart: the first is a backlog that only settling an input can drain (§15).
+        blocked = await harness.register()
+
+        assert blocked.inputs == ()
+        assert blocked.deliveries == ()
+        assert blocked.blocked == 1
+        assert blocked.version == await harness.state.version(SPACE)
+        # Reported, never retried in a loop: the backlog is exactly where it was.
+        assert len(await harness.inputs()) == cap
+        assert (await harness.scan()).cursor == cap
+
+    _run(scenario())
+
+
+def test_two_routes_share_one_task_wide_pending_cap() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        cap = input_rules.PENDING_CAP
+        # Two subscriptions on one task that match disjoint events: each route on its own would
+        # admit a full cap, so a per-route budget would let one task hold twice the cap (§15).
+        for _ in range(cap):
+            await harness.append(_event(payload={**CI_PAYLOAD, "resource_id": "42"}))
+        for _ in range(cap):
+            await harness.append(_event(payload={**CI_PAYLOAD, "resource_id": "43"}))
+        await harness.seed(
+            _task(),
+            _attempt(),
+            _route(),
+            _route(
+                route_id=OTHER_ROUTE_ID,
+                reason="the second pull, a separate ask",
+                matcher=MissionMatcher(
+                    clauses=(
+                        MatchClause(
+                            app="code",
+                            event_type="code.ci_finished",
+                            group="repo=A",
+                            resource_id="43",
+                        ),
+                    )
+                ),
+            ),
+        )
+
+        result = await harness.register()
+
+        assert len(result.inputs) == cap
+        assert len(await harness.inputs()) == cap
+        # The second route found the budget already spent, so it read nothing and said so.
+        assert result.blocked == 1
+        assert await harness.scan(ROUTE_ID) is not None
+        second = await harness.scan(OTHER_ROUTE_ID)
+        assert second.cursor == 0
 
     _run(scenario())
 

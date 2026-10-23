@@ -5,7 +5,7 @@ so the component tests exercise the real object graph under the asyncio backend 
 model or network call.
 """
 
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -34,7 +34,7 @@ from ppma.storage.adapters.memory import (
     in_memory_storage,
 )
 from ppma.storage.ports.read import LedgerEntry, StateRecord
-from ppma_contracts.envelope import Kind, Message, Source
+from ppma_contracts.envelope import Kind, Message, ResourceRef, Source
 from ppma_contracts.ids import new_ulid
 
 
@@ -189,8 +189,14 @@ def event(
     app: str = "notes",
     payload: Mapping[str, Any] | None = None,
     message_id: str | None = None,
+    resources: Sequence[ResourceRef] = (),
 ) -> Message:
-    """Build an inbound event message (kind=event) from an app."""
+    """Build an inbound event message (kind=event) from an app.
+
+    ``resources`` is the envelope's own field for the app-owned content the event refers to; a
+    matcher reads a ``work_uri`` clause from it, so a test that needs one adds it here rather than
+    duplicating an identity field into the payload.
+    """
     return Message(
         id=message_id or new_ulid(),
         kind=Kind.EVENT,
@@ -199,6 +205,7 @@ def event(
         source=Source(app=app, app_version="0.1.0"),
         occurred_at=datetime.now(UTC),
         payload=dict(payload or {}),
+        resources=list(resources),
     )
 
 

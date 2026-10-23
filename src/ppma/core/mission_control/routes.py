@@ -25,10 +25,17 @@ its own:
   — so a route and a filter can never disagree about how one event is grouped. The field is plural
   on the fact side because one event carries several of them (its sender, list, labels, repo,
   kind); a clause matches when the one field it pins is among them.
-* ``work_uri``, ``resource_id`` and ``resource_version`` are the top-level entries of that name in
-  ``payload`` when they hold a string. :class:`MatchClause` calls these "the event schema's" facts,
-  so the event's own schema is where they are read; a non-string value is not a matchable identity
-  and is treated as absent rather than stringified.
+* ``work_uri`` is the envelope's own ``resources``: the contract's home for "a reference to
+  app-owned content instead of the bytes" (``docs/contract.md`` §3), first reference first. The
+  payload entry of that name is read as a fallback, for an event whose schema declares the work
+  under ``work_uri`` rather than as a resource reference.
+* ``resource_id`` and ``resource_version`` are the top-level ``payload`` entries of that name when
+  they hold a string. :class:`MatchClause` calls these "the event schema's" facts: the contract has
+  no envelope field for them, so an event that wants a revision-scoped subscription declares them
+  in its payload under these names. Nothing here guesses a mapping from an app's own field names
+  (``pull``, ``sha``) — a guess would silently match, or silently stop matching, on a schema this
+  code cannot see. A non-string value is not a matchable identity and is treated as absent rather
+  than stringified, so a clause that pins one fails closed.
 * ``labels`` has no source on the envelope: flow sensitivity is Core policy, not an app fact, so
   ``facts_of`` reports no labels and a clause that requires any can never match a raw ledger
   message. The mapping **fails closed** in every such case — a field the envelope does not carry
@@ -62,10 +69,25 @@ __all__ = [
     "clause_matches",
     "facts_of",
     "matcher_matches",
+    "requires_labels",
 ]
 
 PAYLOAD_FIELDS: tuple[str, ...] = ("work_uri", "resource_id", "resource_version")
-"""The matchable facts an event's own payload may carry, in the order they are read."""
+"""The matchable facts an event's own payload may carry, in the order they are read.
+
+``work_uri`` is only the fallback for it: the envelope's ``resources`` is the primary source.
+"""
+
+
+def requires_labels(matcher: MissionMatcher) -> bool:
+    """Whether any clause of ``matcher`` pins labels, which no ledger event can ever satisfy.
+
+    Flow sensitivity is Core policy rather than an app fact (see the module docstring), so such a
+    clause is a subscription that can never fire. The predicate answers it honestly (it matches
+    nothing); this helper exists so an installer or a registration pass can say so out loud
+    instead of leaving an authorized-but-inert route in place.
+    """
+    return any(clause.labels for clause in (*matcher.clauses, *matcher.except_))
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,10 +130,24 @@ def facts_of(message: Message) -> EventFacts:
         event_type=message.type,
         kind=message.kind,
         groups=frozenset(f"{name}={value}" for name, value in grouping_fields(message.payload)),
-        work_uri=_payload_str(message.payload, "work_uri"),
+        work_uri=_work_uri(message),
         resource_id=_payload_str(message.payload, "resource_id"),
         resource_version=_payload_str(message.payload, "resource_version"),
     )
+
+
+def _work_uri(message: Message) -> str | None:
+    """The work this event is about: its first resource reference, else a payload entry.
+
+    ``Message.resources`` is the contract's own field for "app-owned content this message refers
+    to", so it is read first; the payload fallback keeps an event that declares the work inside
+    its schema matchable too.
+    """
+    if message.resources:
+        # ``ResourceRef.uri`` is a non-empty string by contract, so the first reference is the
+        # answer; there is no "present but empty" case to skip past.
+        return message.resources[0].uri
+    return _payload_str(message.payload, "work_uri")
 
 
 def clause_matches(clause: MatchClause, facts: EventFacts) -> bool:
