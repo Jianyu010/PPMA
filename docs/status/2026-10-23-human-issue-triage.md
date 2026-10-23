@@ -9,9 +9,10 @@
   comments, so a busy issue does not grow a second one. Bot-authored issues (dependency bumps,
   nightly/CI failures, review follow-ups) are left alone, as is an issue already carrying
   `agent/ok`: a maintainer's grant outranks the automation, which neither contradicts nor revokes
-  it, and a login GitHub refuses to assign does not swallow the reminder, while any other
-  assignment failure fails the run once the reminder has landed. The issue is read again just
-  before the writes, so an `agent/ok` grant or an assignee set in the meantime is honoured too.
+  it: the issue is read again just before the writes and the assignees once more just before the
+  assignment, so an `agent/ok` grant or a claim landing in the meantime is honoured. Only a 422
+  (a login GitHub will not assign) is tolerated, announced as a warning with the reminder left in
+  place; any other assignment failure fails the run once the reminder has landed.
   This is the one
   automation allowed to set `agent/human-only`, which
   `scripts/ci_issue_autonomy.py` already treats as a veto, and `scripts/ci_autolabel.py` no longer

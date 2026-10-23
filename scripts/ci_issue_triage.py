@@ -14,9 +14,10 @@ assignee is kept and the comment is edited in place, never stacked (the search f
 pages until it is found, so a busy issue does not grow a second reminder). An issue that already
 carries `agent/ok` is left alone: a maintainer's opt-in outranks this automation, which neither
 contradicts it nor revokes it. The issue is read again immediately before the writes, so a grant
-or an assignee set in the meantime is honoured too. A login GitHub will not accept as an assignee
-does not swallow the reminder, but any other assignment failure is raised once the reminder has
-landed, so the run goes red instead of reporting a half-done triage as success.
+or an assignee set in the meantime is honoured too, and the assignees are read once more just
+before the assignment. A login GitHub will not accept as an assignee (422) does not swallow the
+reminder and is announced as a warning, while any other assignment failure is raised once the
+reminder has landed, so the run goes red instead of reporting a half-done triage as success.
 
 Issue text never reaches a shell or a comment: the comment is a fixed template and the only
 variable in it is a login that came from ``CODEOWNERS`` and matched the login pattern.
@@ -45,7 +46,7 @@ REVIEW = "status/review-needed"
 OPT_IN = "agent/ok"
 PAIR = (NO_BOT, REVIEW)
 COMMENT_PAGES = 10  # 1000 comments; a short page ends the search earlier
-UNASSIGNABLE = (404, 422)  # the login cannot be assigned; any other failure is a real one
+UNASSIGNABLE = (422,)  # a login GitHub will not assign; a 404 means the issue is not visible
 CATCH_ALL = frozenset({"*", "/*", "/**"})  # a pattern that also matches an issue, which has no path
 LOGIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}$")
 
@@ -172,18 +173,26 @@ def run(gh: GitHub, number: int, codeowners_text: str) -> str:
         gh.call("POST", f"/issues/{number}/comments", {"body": body})
     elif mine.get("body") != body:
         gh.call("PATCH", f"/issues/comments/{mine['id']}", {"body": body})
-    if not now.get("assignees"):
+    assigned = bool(now.get("assignees"))
+    if not assigned:
+        # The reminder search above can page through a busy issue; read the assignees once more
+        # right before the write, so a claim landing meanwhile is not joined (#1260 F7).
+        assigned = bool(gh.call("GET", f"/issues/{number}").get("assignees"))
+    if not assigned:
         try:
             gh.call("POST", f"/issues/{number}/assignees", {"assignees": owners[:1]})
+            assigned = True
         except urllib.error.HTTPError as exc:
             if exc.code not in UNASSIGNABLE:
                 # The reminder has landed; a failure that is not the login's fault must fail
-                # the run rather than pass for a finished triage (#1260 F5).
+                # the run rather than pass for a finished triage (#1260 F5, F8).
                 raise
             # The reminder is the point of this workflow; an owner GitHub will not assign to
-            # must not swallow it (#1260 F2).
-            print(f"could not assign {owners[0]}: HTTP {exc.code}", file=sys.stderr)
-    return f"triaged: {', '.join(PAIR)}; owner {', '.join(owners)}"
+            # must not swallow it (#1260 F2). The annotation keeps a dead ping visible instead
+            # of a green run that pages nobody (#1260 F8).
+            print(f"::warning::could not assign {owners[0]}: HTTP {exc.code}", file=sys.stderr)
+    result = f"triaged: {', '.join(PAIR)}; owner {', '.join(owners)}"
+    return result if assigned else f"{result} (not assigned)"
 
 
 def main(argv: list[str] | None = None) -> int:

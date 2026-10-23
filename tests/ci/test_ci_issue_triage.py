@@ -187,20 +187,26 @@ def test_a_reminder_past_the_first_page_is_edited_not_stacked() -> None:
     assert len([c for c in gh.comments if c["body"].startswith(tri.MARKER)]) == 1
 
 
-def test_the_reminder_still_lands_when_the_owner_cannot_be_assigned() -> None:
-    """A login GitHub refuses to assign must not swallow the ping (#1260 F2)."""
+def test_the_reminder_still_lands_when_the_owner_cannot_be_assigned(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A login GitHub refuses to assign must not swallow the ping (#1260 F2, F8)."""
     gh = FakeGitHub()
     gh.assign_status = 422
-    assert tri.run(gh, 7, CODEOWNERS).startswith("triaged")
+    out = tri.run(gh, 7, CODEOWNERS)
+    assert out.startswith("triaged")
+    assert out.endswith("(not assigned)")
+    assert "::warning::could not assign Jianyu010" in capsys.readouterr().err
     assert gh.assignees == []
     assert len(gh.comments) == 1
     assert "@Jianyu010" in gh.comments[0]["body"]
 
 
-def test_a_real_assignment_failure_still_pages_and_fails_the_run() -> None:
-    """A 5xx is not the login's fault, so it must not pass for a finished triage (#1260 F5)."""
+@pytest.mark.parametrize("status", [404, 500])
+def test_a_real_assignment_failure_still_pages_and_fails_the_run(status: int) -> None:
+    """Only 422 is the login's fault; anything else must not pass for a finished triage."""
     gh = FakeGitHub()
-    gh.assign_status = 500
+    gh.assign_status = status
     with pytest.raises(urllib.error.HTTPError):
         tri.run(gh, 7, CODEOWNERS)
     assert len(gh.comments) == 1
@@ -225,6 +231,20 @@ def test_an_assignee_set_between_the_reads_is_kept() -> None:
 
     def claim(gh: FakeGitHub, reads: int) -> None:
         if reads == 2:
+            gh.assignees.append("someone-else")
+
+    gh = FakeGitHub(on_read=claim)
+    tri.run(gh, 7, CODEOWNERS)
+    assert gh.assignees == ["someone-else"]
+    assert not [c for c in gh.writes() if c[1].endswith("/assignees")]
+    assert "@Jianyu010" in gh.comments[0]["body"]
+
+
+def test_a_claim_after_the_reminder_search_is_kept() -> None:
+    """The search can page through a busy issue; a claim landing in it is not joined (#1260 F7)."""
+
+    def claim(gh: FakeGitHub, reads: int) -> None:
+        if reads == 3:
             gh.assignees.append("someone-else")
 
     gh = FakeGitHub(on_read=claim)
