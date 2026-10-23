@@ -841,6 +841,20 @@ class MissionMessages:
                     f"input {raw} is the logical record; a processed claim names the assigned"
                     " input_attempts/ record that carries its evidence",
                 )
+            if isinstance(record, MissionInput) and payload.evidence_refs:
+                # The same loss the guard above closes, for every other phase: §322 keeps a
+                # claim's evidence on `mission_input_attempts/…`, and §321 gives the logical
+                # record its queue and processing status only, so `_advanced` has no field to
+                # keep `evidence_refs` in. `model_copy` does not validate, so accepting the
+                # claim would move the phase while the proof vanished. Refusing keeps both
+                # readings available: the same status sent without evidence still advances, and
+                # sent at the assignment it keeps its evidence.
+                return _refused(
+                    message,
+                    MissionErrorCode.INVALID_MESSAGE,
+                    f"input {raw} is the logical record, which keeps no evidence; name the"
+                    " input_attempts/ record of its assignment, or send the status without it",
+                )
             answered += 1
             step = inputs.advance_phase(
                 record.phase,

@@ -679,6 +679,73 @@ def test_one_report_settling_two_assignments_of_one_input_commits_once() -> None
     _run(scenario())
 
 
+def test_evidence_at_the_logical_input_is_refused_rather_than_dropped() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task(), await harness.attempt())
+        logical = keys.input_record_key(TASK_ID, "input-7", "event")
+        await harness.seed(
+            MissionInput(
+                task_id=TASK_ID,
+                event_id="input-7",
+                ledger_seq=1,
+                phase=InputPhase.RECEIVED,
+                registered_at=AT,
+                updated_at=AT,
+            )
+        )
+        message = _message(
+            InputProgressPayload(
+                delivery_keys=(logical,),
+                phase=InputPhase.PROCESSING,
+                evidence_refs=(ContentRef(kind=ContentKind.URI, ref="file:///out/partial.md"),),
+            )
+        )
+        await harness.handle(message)
+        # §322 keeps a claim's evidence on `mission_input_attempts/…`; §321 gives the logical
+        # record its queue and processing status only, so `_advanced` has nowhere to put the
+        # evidence. Accepting the claim would move the phase and lose the proof silently, which
+        # is the loss the processed guard closes — the same loss for the phases that used to be
+        # let through. The status stays reachable: without evidence it still advances.
+        recorded = await harness.stored(keys.receipt_key(sender_key(TASK_ID), message.message_id))
+        assert recorded["error"]["code"] == MissionErrorCode.INVALID_MESSAGE.value
+        input_record = await harness.stored(logical)
+        assert input_record["phase"] == InputPhase.RECEIVED.value, "the refused claim moved it"
+
+    _run(scenario())
+
+
+def test_the_same_status_without_evidence_still_advances_the_logical_input() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task(), await harness.attempt())
+        logical = keys.input_record_key(TASK_ID, "input-8", "event")
+        await harness.seed(
+            MissionInput(
+                task_id=TASK_ID,
+                event_id="input-8",
+                ledger_seq=1,
+                phase=InputPhase.RECEIVED,
+                registered_at=AT,
+                updated_at=AT,
+            )
+        )
+        message = _message(
+            InputProgressPayload(delivery_keys=(logical,), phase=InputPhase.PROCESSING)
+        )
+        await harness.handle(message)
+        # Refusing the evidence must not refuse the status: an unassigned input's processing
+        # claim is still what §247 records on the logical input, and it carries no proof to lose.
+        recorded = await harness.stored(keys.receipt_key(sender_key(TASK_ID), message.message_id))
+        assert not recorded.get("error"), recorded.get("error")
+        input_record = await harness.stored(logical)
+        assert input_record["phase"] == InputPhase.PROCESSING.value
+
+    _run(scenario())
+
+
 def test_a_progress_report_for_no_known_input_is_refused() -> None:
     harness = Harness()
 
