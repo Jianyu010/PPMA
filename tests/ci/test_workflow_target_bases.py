@@ -1,4 +1,4 @@
-"""A PR whose base is not the default branch gets tier 1 only (#1298)."""
+"""A PR whose base is not `main` gets tier 1 only (#1298)."""
 
 from __future__ import annotations
 
@@ -11,6 +11,13 @@ TARGET = "github.event.pull_request.base.ref == 'main'"
 
 def _source(workflow: str) -> str:
     return (ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8")
+
+
+def _concurrency_group(source: str) -> str:
+    """The workflow's folded ``concurrency.group`` expression, on one line."""
+    found = re.search(r"(?ms)^  group: >-\n(.*?)(?=^  \S)", source)
+    assert found is not None, "no folded concurrency group"
+    return " ".join(found.group(1).split())
 
 
 def _job_if(source: str, job: str) -> str:
@@ -32,3 +39,11 @@ def test_the_automatic_review_runs_only_for_main() -> None:
 
 def test_the_gate_runs_only_for_main() -> None:
     assert TARGET in _job_if(_source("gate.yml"), "guard")
+
+
+def test_a_run_that_reviews_nothing_keeps_its_own_group() -> None:
+    # The group applies before the job's `if`: a run the `if` skips must not cancel a review
+    # the label asked for (#1298, review F8).
+    group = _concurrency_group(_source("opencode-review.yml"))
+    assert "format('skip-{0}', github.run_id)" in group
+    assert "github.event.pull_request.base.ref != 'main'" in group
