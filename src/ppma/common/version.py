@@ -1,13 +1,16 @@
-"""PPMA's build version for every ``main`` commit (ADR-0021 Amendment 13, #1262).
+"""PPMA's build version for every ``main`` commit (ADR-0021 Amendment 14, #1303).
 
-A rolling build is a dev build of the next release, ``X.(Y+1).0.devN``: ``X.Y`` comes from the
-newest stable tag ``ppma-vX.Y.0`` that is an ancestor of the commit (``0.0`` before the first,
-so ``0.1.0.devN``), and ``N`` is the number of commits since that tag
-(``git rev-list --count ppma-vX.Y.0..<sha>``, the same number as the REST compare API's
-``ahead_by``); the tagged commit itself is ``X.Y.0``. Nobody writes it: no PR names its version,
-and computing it twice for one commit gives the same answer. A dev checkout with local edits is
-``…+dirty``; a source with no history PPMA can read is ``<floor>+unknown``, the floor being
-``pyproject.toml``'s version. ``compose`` is the one place the format lives.
+The patch number belongs to the nightly. A stable release is ``X.Y.0``; each ``main`` commit that
+passes the full nightly is tagged ``ppma-vX.Y.(Z+1)`` by the nightly itself; a commit between
+tags is a dev build of the next nightly, ``X.Y.(Z+1).devN``. ``X.Y.Z`` comes from the newest
+``ppma-vX.Y.Z`` tag (stable or nightly) that is an ancestor of the commit (none before the first,
+read as ``0.0.0``, so ``0.0.1.devN``), and ``N`` is the number of commits since that tag
+(``git rev-list --count ppma-vX.Y.Z..<sha>``, the same number as the REST compare API's
+``ahead_by``); the tagged commit itself is ``X.Y.Z``. Nobody writes it: no PR names its version,
+and computing it twice for one commit gives the same answer (until the nightly tags it). A dev
+checkout with local edits is ``…+dirty``; a source with no history PPMA can read is
+``<floor>+unknown``, the floor being ``pyproject.toml``'s version. ``compose`` is the one place
+the format lives.
 
 Three ways in, one rule:
 
@@ -38,7 +41,7 @@ from pathlib import Path
 from typing import Any
 
 TAG_PREFIX = "ppma-v"
-STABLE_TAG = re.compile(r"^ppma-v(\d+)\.(\d+)\.0$")
+TAG = re.compile(r"^ppma-v(\d+)\.(\d+)\.(\d+)$")
 RELEASE_TAG = re.compile(r"^ppma-v(\d+\.\d+\.\d+)$")
 RECORD = Path(sys.prefix) / "share" / "ppma" / "install.json"
 """What ``scripts/install.sh`` installed (channel, ref, version, commit), in the tool env."""
@@ -50,20 +53,27 @@ Get = Callable[[str], tuple[Any, dict[str, str]]]
 failure."""
 
 
-def stable_of(tag: str) -> tuple[int, int] | None:
-    """``(X, Y)`` of a stable tag ``ppma-vX.Y.0``, else ``None`` (other names, patch tags)."""
-    match = STABLE_TAG.match(tag)
-    return (int(match.group(1)), int(match.group(2))) if match else None
+def tag_of(tag: str) -> tuple[int, int, int] | None:
+    """``(X, Y, Z)`` of a version tag ``ppma-vX.Y.Z`` (stable or nightly), else ``None``."""
+    match = TAG.match(tag)
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3))) if match else None
 
 
-def compose(base: tuple[int, int] | None, count: int, *, dirty: bool = False) -> str:
-    """The one place the format lives: ``count`` commits after the stable tag ``X.Y.0``
-    (``base``; none before the first tag, read as ``0.0``) are a dev build of the next release,
-    ``X.(Y+1).0.dev<count>``; the tagged commit itself is ``X.Y.0``. ``+dirty`` marks a tree with
-    local edits. PEP 440 sorts ``0.1.0 < 0.2.0.dev1 < 0.2.0.dev137 < 0.2.0``."""
-    major, minor = base or (0, 0)
-    built = f"{major}.{minor}.0" if base and count == 0 else f"{major}.{minor + 1}.0.dev{count}"
+def compose(base: tuple[int, int, int] | None, count: int, *, dirty: bool = False) -> str:
+    """The one place the format lives: ``count`` commits after the tag ``X.Y.Z`` (``base``;
+    none before the first tag, read as ``0.0.0``) are a dev build of the next nightly,
+    ``X.Y.(Z+1).dev<count>``; the tagged commit itself is ``X.Y.Z``. ``+dirty`` marks a tree
+    with local edits. PEP 440 sorts ``0.1.0 < 0.1.1.dev1 < 0.1.1.dev123 < 0.1.1 < 0.1.2.dev1``."""
+    major, minor, patch = base or (0, 0, 0)
+    tagged = base is not None and count == 0
+    built = f"{major}.{minor}.{patch}" if tagged else f"{major}.{minor}.{patch + 1}.dev{count}"
     return built + ("+dirty" if dirty else "")
+
+
+def next_nightly(base: tuple[int, int, int] | None) -> str:
+    """The version a green nightly tags on a commit whose newest ancestor tag is ``base``."""
+    major, minor, patch = base or (0, 0, 0)
+    return f"{major}.{minor}.{patch + 1}"
 
 
 def unknown(floor: str | None) -> str:
@@ -72,8 +82,8 @@ def unknown(floor: str | None) -> str:
 
 
 def newest_first(tags: Iterable[str]) -> list[str]:
-    """The stable tags among ``tags``, highest ``X.Y`` first."""
-    found = [(base, tag) for tag in tags if (base := stable_of(tag)) is not None]
+    """The version tags among ``tags`` (stable and nightly), highest ``X.Y.Z`` first."""
+    found = [(base, tag) for tag in tags if (base := tag_of(tag)) is not None]
     return [tag for _, tag in sorted(found, reverse=True)]
 
 
@@ -108,7 +118,7 @@ def from_git(root: Path) -> str | None:
     status = _git(root, "status", "--porcelain", "--untracked-files=no")
     if count is None or not count.isdigit() or status is None:
         return None
-    return compose(stable_of(tags[0]) if tags else None, int(count), dirty=bool(status))
+    return compose(tag_of(tags[0]) if tags else None, int(count), dirty=bool(status))
 
 
 _LAST_PAGE = re.compile(r"[?&]page=(\d+)[^>]*>;\s*rel=\"last\"")
@@ -117,7 +127,7 @@ _LAST_PAGE = re.compile(r"[?&]page=(\d+)[^>]*>;\s*rel=\"last\"")
 def from_github(repo: str, sha: str, get: Get, tags: Iterable[str] | None = None) -> str | None:
     """The build version of commit ``sha`` of ``repo`` through the REST API, or ``None``.
 
-    ``N`` is the compare API's ``ahead_by`` from the newest stable tag that is an ancestor
+    ``N`` is the compare API's ``ahead_by`` from the newest version tag that is an ancestor
     (status ``ahead`` or ``identical``); before any tag, every commit ``sha`` reaches, counted
     from the commits list's last page at one commit per page. ``tags`` defaults to the
     repository's ``ppma-v*`` tags.
@@ -129,7 +139,7 @@ def from_github(repo: str, sha: str, get: Get, tags: Iterable[str] | None = None
         for tag in newest_first(tags):
             compared, _ = get(f"/repos/{repo}/compare/{tag}...{sha}?per_page=1")
             if compared.get("status") in ("ahead", "identical"):
-                return compose(stable_of(tag), int(compared["ahead_by"]))
+                return compose(tag_of(tag), int(compared["ahead_by"]))
         listed, headers = get(f"/repos/{repo}/commits?sha={sha}&per_page=1")
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
@@ -165,6 +175,21 @@ def _recorded(record: Path) -> str | None:
     return version if isinstance(version, str) and version else None
 
 
+def install_record(record: Path | None = None) -> dict[str, str | None] | None:
+    """What ``scripts/install.sh`` recorded (``channel``, ``ref``, ``version``, ``commit``), or
+    ``None`` for a PPMA it did not install (a dev checkout, a CI run)."""
+    try:
+        data = json.loads((record or RECORD).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    return {
+        key: value if isinstance(value := data.get(key), str) and value else None
+        for key in ("channel", "ref", "version", "commit")
+    }
+
+
 def _checkout() -> Path | None:
     """The checkout this module runs from (``src/ppma/common/`` → the repository), if any."""
     root = Path(__file__).resolve().parents[3]
@@ -184,6 +209,17 @@ def build_version() -> str:
         return from_checkout
     floor = _installed() or (floor_of(root / "pyproject.toml") if root is not None else None)
     return unknown(floor)
+
+
+@cache
+def build_commit() -> str | None:
+    """The running PPMA's full commit: the installer's record, else its checkout's ``HEAD``,
+    else ``None``. Computed once per process."""
+    recorded = install_record()
+    if recorded is not None and recorded["commit"]:
+        return recorded["commit"]
+    root = _checkout()
+    return _git(root, "rev-parse", "HEAD") if root is not None else None
 
 
 def _token() -> str | None:

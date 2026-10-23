@@ -67,8 +67,8 @@ def _utcnow() -> datetime:
 
 
 def _release(version: str) -> tuple[tuple[int, ...], int]:
-    """The release numbers and the dev number (a dev build sorts before its release, PEP 440;
-    ADR-0021 Amendment 13); a local ``+…`` part is ignored."""
+    """The release numbers and the dev number (a dev build sorts before its nightly, PEP 440;
+    ADR-0021 Amendment 14); a local ``+…`` part is ignored."""
     text = version.strip().lstrip("v")
     match = re.match(r"\d+(?:\.\d+)*", text)
     parts = [int(part) for part in match.group().split(".")] if match else [0]

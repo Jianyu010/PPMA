@@ -94,6 +94,11 @@ jobs:
         if: ${{ success() && steps.sync.outcome == 'success' }}
         run: make review-tool-test
 
+      - name: Dashboard tests (make dashboard-test)
+        timeout-minutes: 5
+        if: ${{ success() && steps.sync.outcome == 'success' }}
+        run: make dashboard-test
+
       - name: Conformance profiles (make conformance-profiles)
         if: ${{ success() && steps.sync.outcome == 'success' }}
         run: make conformance-profiles

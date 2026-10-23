@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import time
 import urllib.error
@@ -20,6 +21,7 @@ from scripts.ci_gate import (
     CHANGED,
     HOLD,
     LABEL,
+    NON_DEFAULT,
     REVIEW_AUTHOR,
     REVIEW_CLEAN,
     SWEEP_SLOT_S,
@@ -462,6 +464,139 @@ def test_a_pr_with_ready_is_left_to_the_human_route() -> None:
     assert _state(gh) == "none"
 
 
+INTEGRATION = {"sha": OLD, "ref": "integration/missions"}
+
+
+def test_a_pr_into_an_integration_branch_gets_no_gate() -> None:
+    # Tier 1 is the requirement there, no review ever runs, and the merger never merges it.
+    gh = FakeGitHub()
+    gh.pr["base"] = INTEGRATION
+    gh.review_list = []
+    assert _state(gh) == "none"
+
+
+def test_an_unreadable_base_still_takes_the_gate() -> None:
+    # Fail strict: an unreadable base never skips the review or the gate.
+    gh = FakeGitHub()
+    gh.pr["base"] = {"sha": OLD}
+    assert _state(gh) == "success"
+    gh = FakeGitHub()
+    gh.pr["base"] = {"sha": OLD, "ref": "main"}
+    assert _state(gh) == "success"
+
+
+def test_revoke_leaves_a_pr_into_another_branch_alone() -> None:
+    gh = FakeGitHub()
+    gh.pr["base"] = INTEGRATION
+    ci_gate.revoke(gh, SHA, "CI", "failure", "run")
+    assert gh.posted == []
+    gh = FakeGitHub()
+    ci_gate.revoke(gh, SHA, "CI", "failure", "run")
+    assert gh.posted[-1][1] == "failure"
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        urllib.error.URLError("405"),
+        TimeoutError("timed out"),
+        http.client.IncompleteRead(b""),
+        ConnectionResetError("reset"),
+        ValueError("not JSON"),
+        ci_gate.BudgetSpent("GET /pulls/7"),
+    ],
+)
+def test_revoke_resets_the_gate_when_the_base_cannot_be_read(error: Exception) -> None:
+    # Fail closed: an unreadable base must not leave a green gate on a head whose tier 1 failed.
+    class Unreadable(FakeGitHub):
+        def open_pulls_with_head(self, sha: str, fresh: bool = False) -> list[int]:
+            raise error
+
+    gh = Unreadable()
+    ci_gate.revoke(gh, SHA, "CI", "failure", "run")
+    assert gh.posted == [(SHA, "failure", "CI concluded failure; fix it and push")]
+
+
+def test_revoke_bounds_the_lookup_and_clears_the_bound() -> None:
+    seen: list[float | None] = []
+
+    class Bounded(FakeGitHub):
+        def open_pulls_with_head(self, sha: str, fresh: bool = False) -> list[int]:
+            seen.append(self.deadline)
+            return []
+
+    gh = Bounded()
+    ci_gate.revoke(gh, SHA, "CI", "failure", "run")
+    assert len(seen) == 1  # a slow read spends its budget, then the reset lands
+    assert seen[0] is not None
+    assert gh.deadline is None
+
+
+def test_guard_leaves_a_pr_into_another_branch_alone() -> None:
+    gh = FakeGitHub()
+    event = {
+        "action": "opened",
+        "sender": {"login": "someone"},
+        "pull_request": {
+            "number": 7,
+            "head": {"sha": SHA},
+            "labels": [],
+            "base": {"ref": "integration/missions"},
+        },
+    }
+    assert guard(gh, event, REQUIRED, "run") is False
+    assert gh.posted == []
+
+
+def _edited(base: str) -> dict[str, Any]:
+    return {
+        "action": "edited",
+        "sender": {"login": "owner"},
+        "changes": {"base": {"ref": {"from": "main", "to": base}}},
+        "pull_request": {
+            "number": 7,
+            "head": {"sha": SHA},
+            "labels": [],
+            "base": {"ref": base},
+        },
+    }
+
+
+def test_a_pr_retargeted_away_loses_the_verdict_its_old_base_earned() -> None:
+    gh = FakeGitHub()
+    gh.gates[SHA] = AUTO_SUCCESS
+    assert guard(gh, _edited("integration/missions"), REQUIRED, "run") is False
+    assert gh.posted == [(SHA, "pending", NON_DEFAULT)]
+
+
+def test_a_pr_retargeted_back_is_judged_again() -> None:
+    gh = FakeGitHub()
+    gh.gates[SHA] = NON_DEFAULT
+    assert guard(gh, _edited("main"), REQUIRED, "run") is False
+    assert gh.posted[-1][1] == "success"
+    gh = FakeGitHub()  # born into an integration branch: no description at all
+    assert guard(gh, _edited("main"), REQUIRED, "run") is False
+    assert gh.posted[-1][1] == "success"
+
+
+def test_a_pr_retargeted_away_loses_ready() -> None:
+    class Recorder(FakeGitHub):
+        def __init__(self) -> None:
+            super().__init__()
+            self.removed: list[int] = []
+
+        def remove_label(self, number: int) -> None:
+            self.removed.append(number)
+
+    gh = Recorder()
+    gh.gates[SHA] = AUTO_SUCCESS  # the verdict `ready` earned, now for the wrong base
+    event = _edited("integration/missions")
+    event["pull_request"]["labels"] = [{"name": LABEL}]
+    assert guard(gh, event, REQUIRED, "run") is False
+    assert gh.removed == [7]
+    assert gh.posted == [(SHA, "pending", NON_DEFAULT)]
+
+
 def test_auto_for_a_sha_needs_exactly_one_open_pr() -> None:
     gh = FakeGitHub()
     auto_for_sha(gh, SHA, REQUIRED, "run")
@@ -548,6 +683,30 @@ def test_the_sweep_re_checks_only_what_the_automatic_route_posted() -> None:
     gh = FakeGitHub()
     gh.gates[SHA] = "automatic route: 1 unresolved Codex P0/P1 thread(s)"
     sweep(gh, REQUIRED, "run")  # the thread was resolved since
+    assert gh.posted[-1][1] == "success"
+
+
+def test_the_sweep_replaces_a_stale_green_on_a_non_default_pr() -> None:
+    gh = FakeGitHub()
+    gh.gates[SHA] = AUTO_SUCCESS
+    gh.pr["base"] = INTEGRATION
+    sweep(gh, REQUIRED, "run")
+    assert gh.posted == [(SHA, "pending", NON_DEFAULT)]
+    gh = FakeGitHub()  # a head that never carried a gate keeps none
+    gh.pr["base"] = INTEGRATION
+    sweep(gh, REQUIRED, "run")
+    assert gh.posted == []
+
+
+def test_the_sweep_judges_again_a_pr_whose_base_came_back() -> None:
+    gh = FakeGitHub()
+    gh.gates[SHA] = NON_DEFAULT
+    gh.pr["base"] = INTEGRATION
+    sweep(gh, REQUIRED, "run")  # still away: the note stands
+    assert gh.posted == []
+    gh = FakeGitHub()
+    gh.gates[SHA] = NON_DEFAULT
+    sweep(gh, REQUIRED, "run")
     assert gh.posted[-1][1] == "success"
 
 

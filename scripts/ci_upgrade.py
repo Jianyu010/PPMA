@@ -2,8 +2,8 @@
 
 A release candidate must take over a data directory the previous stable version made:
 
-1. the previous ``ppma-v*`` tag and the candidate are fetched as API tarballs (not git: git to
-   github.com stalls on hp-laptop, #518) and installed, each in its own venv (``uv sync
+1. the previous stable tag ``ppma-vX.Y.0`` and the candidate are fetched as API tarballs (not
+   git: git to github.com stalls on hp-laptop, #518) and installed, each in its own venv (``uv sync
    --frozen --no-dev``); the candidate carries the version its release PR will set;
 2. the old version is started on a fresh data directory on the default path with the fake agent
    (no model calls), and seeded through its HTTP API: events in two spaces, an import of a file,

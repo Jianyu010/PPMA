@@ -262,6 +262,13 @@ def test_only_an_install_of_the_exact_release_tag_downloads(tmp_path: Path) -> N
     assert release_of(None, record) is None
     record.write_text(json.dumps({"channel": "main", "ref": "main", "version": "1.2.0"}))
     assert release_of("1.2.0", record) is None
+    # A nightly install (ADR-0021 Amendment 14) has no release: its shipped wheels only.
+    nightly = {"channel": "nightly", "ref": "ppma-v1.2.3", "version": "1.2.3"}
+    record.write_text(json.dumps(nightly))
+    assert release_of("1.2.3", record) is None
+    nightly_stable = {"channel": "nightly", "ref": "ppma-v1.3.0", "version": "1.3.0"}
+    record.write_text(json.dumps(nightly_stable))  # the nightly channel on a stable release
+    assert release_of("1.3.0", record) == "ppma-v1.3.0"
 
 
 def test_the_shipped_public_key_is_an_ed25519_key() -> None:

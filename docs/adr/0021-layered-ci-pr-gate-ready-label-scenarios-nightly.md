@@ -20,6 +20,9 @@
 - Proposed 2026-10-23 (#1262): every `main` commit has a build version, a dev build
   `X.(Y+1).0.devN` of the next release derived from history, and no PR carries one; Amendment 4's
   backport patch is retired for 0.x. See "Amendment 13" at the end.
+- Proposed 2026-10-23 (#1303): the patch number belongs to the nightly. A green full nightly tags
+  `ppma-vX.Y.(Z+1)`, merges are `X.Y.(Z+1).devN`, and stable is `X.Y.0` only; supersedes
+  Amendment 13's format. See "Amendment 14" at the end.
 
 ## Context
 
@@ -598,6 +601,42 @@ safe `issue_comment` path for PR conversation comments.
 acceptance test is a reply on a pending finding turning `merge-gate` green within 15 minutes
 without a manual dispatch (issue #943).
 
+**Note (2026-10-23, #1304): the nightly is started by the host too, and a missing night alarms.**
+The nightly's own 18:00 UTC `schedule` had the same flaw: every run started about three hours late,
+and on 2026-10-22 none ran, which looked exactly like a quiet night. Since a green nightly tags the
+next patch version (#1303), a missing night stalls the version silently. The rule of point 1 now
+covers the nightly, and points 2 and 3 apply to it as follows:
+
+- **Started from the host.** `tools/ci/nightly-start.timer` (18:00 UTC) runs
+  `scripts/ci_nightly_watchdog.py start`, installed as `~/ppma-ci/nightly-watchdog`, which
+  dispatches `nightly.yml` from `main` with `night=true` unless tonight's night run already exists
+  (created since tonight's 18:00 UTC slot, less an hour). A night run is titled `Nightly` and
+  follows `SOAK_NIGHTLY`; a hand run is `Nightly (by hand)` and follows only its `soak` input.
+- **Once a night.** `nightly.yml` keeps its 18:00 UTC `schedule` as the fallback starter, so the
+  nightly keeps running on a host without the timer. A scheduled run's first job, `night`
+  (`ci_nightly_watchdog.py guard`), cancels the run when another night run exists for tonight
+  that was not itself cancelled or skipped (the concurrency group cancels a pending run);
+  every other job waits for it and skips after the cancel, and a cancelled run is no completed
+  night for the watchdog. Whichever starter comes first runs the night. The guard fails open: an
+  error lets the run go ahead, since a double night beats none.
+- **A missing night is an issue.** `tools/ci/nightly-watchdog.timer` runs `check` every hour on the
+  host itself, so a stopped runner or a dropped schedule still reaches it (`nightly-watch.yml`'s
+  schedule at 23:30 UTC is its fallback). When no night run ran to the end on `main` in the last 26 hours (a
+  cancelled or skipped run does not count) and none created in the last 12 hours, a night's longest
+  plausible run, is queued or running, it opens one `Nightly missing (YYYY-MM-DD)` issue
+  (`source/nightly`, `type/ci`, `priority/high`) naming the last run and the expected night, or
+  comments once per further missed night on the open one. Only the next completed night closes it,
+  not one that merely started, so a nightly that starts every night and never finishes still
+  alarms.
+- **Install.** `sh tools/ci/install-nightly-timers` from a checkout of `main` copies the script,
+  the units and main's `gate-job-started` hook (which admits `nightly-watch.yml`) to hp-laptop
+  over ssh. Until then `nightly.yml`'s schedule starts the night as before, best-effort, and the
+  fallback check is refused by the installed hook, so a missed night alarms only after the install.
+
+`tests/ci/test_ci_nightly_watchdog.py` covers the decisions offline (a night inside the window,
+none, an open issue, a run in progress, a stuck nightly, a hand run, a second starter, the guard),
+the units and the trigger.
+
 ## Amendment 9 (Accepted 2026-10-22, #943): a conversation answer wakes any finding
 
 **Why.** Amendment 7 point 1 let a finding be answered in its inline thread, and a finding with no
@@ -707,8 +746,9 @@ joins a CN pool, and that the model pools are untouched.
 
 ## Amendment 13 (Proposed 2026-10-23, #1262): every `main` commit has a build version
 
-Status: **Proposed**; the owner accepts it. The format is the owner's decision of 2026-10-23
-(#1262). Amends Amendment 4 point 1 ("a backport bumps the patch", "`main` keeps the last
+Status: **Proposed**; the owner accepts it. **Its format and point 4 are superseded by
+Amendment 14** (#1303, the same day): read the rule below as history. The format is the owner's
+decision of 2026-10-23 (#1262). Amends Amendment 4 point 1 ("a backport bumps the patch", "`main` keeps the last
 released number between releases") and retires point 5 (backports) for 0.x. Background on SemVer,
 PEP 440 and pre-releases: #1262, "Background for the team: how version numbers work".
 
@@ -778,3 +818,81 @@ no meaning.
 - A dev checkout counts its own local tags; one without `ppma-v*` tags fetched reads `0.1.0.devN`.
 - `scripts/install.ps1` still records the floor on Windows, and the installed PPMA there reads
   `+unknown` until it writes the record too.
+
+## Amendment 14 (Proposed 2026-10-23, #1303): the patch number belongs to the nightly
+
+Status: **Proposed**; the owner accepts it. The rule is the owner's decision of 2026-10-23
+(#1303), part of the three-cadence plan (#1284: nightly, weekly rollback checkpoints, biweekly
+stable releases); this amendment is the nightly step only. It **supersedes Amendment 13's
+format** (`X.(Y+1).0.devN` counted from the newest stable tag) and its point 4 (the patch number
+stays free); the rest of Amendment 13 stands: the number is a pure function of a commit and the
+tags, no PR names it, `ppma.common.version` computes it from git or the compare API, and
+version-keyed rules compare builds in PEP 440 order. Amends Amendment 4 point 1 ("a stable
+version is the tag `ppma-vX.Y.Z`").
+
+**Why.** Under Amendment 13 the patch number was unused until 1.0, and a build's number said
+nothing about whether it had passed the nightly. The owner wants each build that passes the full
+nightly to be a real, tagged version that a person can install and name, the merges between two
+nightlies to read as dev builds of the next one, and a stable release to be recognisable from its
+number alone.
+
+1. **The rule.**
+
+   | Event | Version | Where it lives |
+   |---|---|---|
+   | Biweekly stable release | `X.Y.0` (`Y+1`; the patch and `devN` back to 0) | tag `ppma-vX.Y.0` + GitHub Release (the release PR, Amendment 4) |
+   | Merge to `main` | `X.Y.(Z+1).devN` | computed: `N` = commits since the newest ancestor `ppma-v*` tag, stable or nightly |
+   | Full nightly passes on a `main` commit | `X.Y.(Z+1)` | tag `ppma-vX.Y.(Z+1)` on that commit, created by the nightly |
+   | Nightly fails or does not run | unchanged; `devN` keeps growing | the nightly issue, and #1304's alarm |
+
+   Worked example: `0.1.0` → merge `0.1.1.dev1` → … `0.1.1.dev123` → green nightly `0.1.1` →
+   merge `0.1.2.dev1` → red nightly (still `0.1.2.devN`) → green nightly `0.1.2` → biweekly
+   release `0.2.0`. PEP 440 order:
+   `0.1.0 < 0.1.1.dev1 < 0.1.1.dev123 < 0.1.1 < 0.1.2.dev1 < 0.1.2 < 0.2.0`. A large `devN`
+   is itself a signal: the nightly has been red for a while. A tagged commit reads its tag's
+   version; a dev checkout with local edits is `…+dirty`; with no tag at all a commit is
+   `0.0.1.devN`.
+2. **Stable means `X.Y.0`, and only that.** A `ppma-vX.Y.Z` tag with `Z > 0` is a nightly build,
+   never a stable one. Everything that chooses a stable version reads `X.Y.0` tags only:
+   `scripts/install.sh`'s and `scripts/install.ps1`'s `stable` channel, `scripts/ci_release.py`
+   (the newest release, the next version, the upgrade test's previous version, the release
+   notes' range; `publish` refuses an `X.Y.Z` with `Z > 0`), and `scripts/ci_connectors.py`. The
+   patch-means-fixes-only convention is set aside until 1.0 (owner; revisit then, #1263); there
+   are still no backports in 0.x.
+3. **The nightly tags.** A final `nightly.yml` job, `tag`, on a `ppma-gate` runner with
+   `contents: write`, runs `scripts/ci_nightly_tag.py` through the REST API (no git, #518). It
+   creates `ppma-vX.Y.(Z+1)`, the newest tag's next patch, on the run's commit only when the run is
+   on `main`, every job it needs succeeded, the soak and the live tests ran and passed (the same
+   proof as a release candidate; a night with the soak off is partial), the commit has no
+   `ppma-v*` tag yet, and the newest `ppma-v*` tag is an ancestor of the commit (compare status
+   `ahead`; a stale run, `behind` or `diverged`, tags nothing). It creates a tag once and never
+   moves one. It is `continue-on-error`, so a failed tag call never makes the run unsuccessful
+   and costs the release job no candidate. A nightly is a tag with no GitHub Release.
+4. **A nightly channel.** `PPMA_CHANNEL=nightly` installs the newest `ppma-vX.Y.Z` tag (a stable
+   release when it is the newest); `stable` stays the default and `main` stays rolling. The
+   desktop tray updates within the channel.
+5. **Connectors download only on stable.** Signed connectors are attached to stable releases
+   only. A nightly install offers the connector wheels it ships and no download: a nightly has
+   no GitHub Release, and its base stable release's index is signed for that release's PPMA
+   version, so it would never verify (`ppma_bridge.connector_download.release_of` returns no
+   release for `Z > 0`). It is never offered a download that does not exist.
+6. **Release notes name the nightlies.** A stable release's notes say which nightlies it covers
+   (`0.1.1` → `0.1.N`, then the dev builds after the last when the candidate itself is untagged),
+   or, with no nightly since the last stable tag, its dev builds `X.Y.1.dev1` → `X.Y.1.devN`.
+
+**Rejected: `0.Y.N` per merge** (every merge a patch). It misuses the patch: thousands of
+patches a month, none of them proved, and nothing left to mark a build that passed the nightly.
+
+**Rejected: `X.(Y+1).0.devN+M`** with a local segment for the nightly. It keeps Amendment 13's
+dev builds and marks proved ones locally, but leaves `Z` unused, a local segment is not
+installable from an index and is ignored in ordering, and the nightly would still have no
+version of its own.
+
+**Consequences.**
+- After a green nightly, `ppma --version` on the tagged commit is `X.Y.(Z+1)`, and the next merge
+  reads `X.Y.(Z+2).dev1`; until the nightly tags, the same commit reads `X.Y.(Z+1).devN`, the one
+  moment a fixed commit's number changes besides a stable tag.
+- The first nightly tag can only be verified after the first green full nightly with this job
+  on `main`.
+- `scripts/install.ps1` still records the floor on Windows (Amendment 13), so a Windows nightly
+  install reads `+unknown` until it writes the build version too.

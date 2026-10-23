@@ -1,0 +1,81 @@
+# Stage-C coordinator for #988. Trusted-main only; its sole mutation is one Issue comment.
+name: E2E closure coordinator
+
+on:
+  workflow_dispatch:
+  issues:
+    types: [opened, edited, reopened, closed, labeled, unlabeled]
+  pull_request_target:
+    types: [closed]
+  workflow_run:
+    workflows: [E2E evidence]
+    types: [completed]
+  schedule:
+    - cron: "37 3 * * *"
+
+permissions:
+  actions: read
+  checks: read
+  contents: read
+  issues: write
+  pull-requests: read
+
+jobs:
+  reconcile:
+    # Every path runs trusted code only: a pull_request_target event takes its workflow file,
+    # workflow_sha and scripts from the base branch, so a merge into any other branch must not
+    # run here (#1081 F10). Label and triage automation acts as a Bot on routine labelling; those
+    # events are skipped so they cannot queue sweeps ahead of the gate, while a Bot that closes,
+    # reopens or edits an Issue still reconciles it (#1317 F1, F5).
+    if: >-
+      ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')
+          && (github.event_name != 'pull_request_target'
+              || (github.event.pull_request.merged == true
+                  && github.event.pull_request.base.ref == 'main'))
+          && (github.event_name != 'issues'
+              || github.event.sender.type != 'Bot'
+              || !contains(fromJSON('["labeled", "unlabeled"]'), github.event.action)) }}
+    runs-on: [self-hosted, ppma-gate] # hosted runners are billing-blocked (#342)
+    timeout-minutes: 10
+    # Job-level, not workflow-level, so a run the guard skips never joins the group at all
+    # (#1317 F3). Single-flight: a merged PR, its `issues: closed` event and an evidence run can
+    # all reconcile the same state, and two concurrent runs would race on one Issue's summary
+    # comment (two creates, or a PATCH with older data) (#1317 F4).
+    concurrency:
+      group: e2e-closure-coordinator
+      cancel-in-progress: false
+    steps:
+      - name: Fetch trusted coordinator scripts at the workflow commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          # A fresh per-run directory: the pool is shared, so a fixed path could still hold a
+          # previous job's files and `python3 -m` would import them (#1317 F6).
+          source_dir=$(mktemp -d "$RUNNER_TEMP/coordinator.XXXXXX")
+          mkdir -p "$source_dir/scripts"
+          for file in ci_api.py ci_e2e_closure.py ci_e2e_reconcile.py; do
+            curl -sSfL --connect-timeout 10 --max-time 120 --retry 5 --retry-all-errors \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github.raw+json" \
+              -o "$source_dir/scripts/$file" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/$file?ref=$REF"
+          done
+          echo "SOURCE_DIR=$source_dir" >> "$GITHUB_ENV"
+
+      - name: Reconcile evidence and upsert summaries
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TRUSTED_SHA: ${{ github.workflow_sha }}
+        run: |
+          cd "$SOURCE_DIR"
+          # Every run reconciles the same full scope. GitHub keeps only one pending run per
+          # concurrency group, so a newer queued run drops the one waiting — with a shared scope
+          # that costs nothing, while a narrowed run that got dropped would leave its Issue
+          # unreconciled (#1317 F3). The sweep is idempotent: an unchanged summary is not
+          # PATCHed, so an event that changes nothing writes nothing.
+          # 20 pages x 100 rows is Stage A's own MAX_PULLS/MAX_PAGES window; a smaller cap
+          # would page past the newest pull requests and then fail its safety bound (#1081 F6).
+          python3 -m scripts.ci_e2e_reconcile \
+            --repo "$GITHUB_REPOSITORY" --trusted-sha "$TRUSTED_SHA" --max-pages 20

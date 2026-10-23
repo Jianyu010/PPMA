@@ -131,7 +131,7 @@ function Resolve-InstallRef {
     if ($env:PPMA_REF) { return @{ Channel = 'ref'; Ref = $env:PPMA_REF } }
     $channel = if ($env:PPMA_CHANNEL) { $env:PPMA_CHANNEL } else { 'stable' }
     if ($channel -eq 'main') { return @{ Channel = 'main'; Ref = 'main' } }
-    if ($channel -ne 'stable') { throw "Unknown PPMA_CHANNEL '$channel' (stable or main)." }
+    if ($channel -ne 'stable' -and $channel -ne 'nightly') { throw "Unknown PPMA_CHANNEL '$channel' (stable, nightly or main)." }
     $tags = @()
     $git = Get-CommandPath 'git'
     if ($git) {
@@ -147,12 +147,15 @@ function Resolve-InstallRef {
             if ($LASTEXITCODE -eq 0) { $tags = @($output | ForEach-Object { ($_ -split '/')[-1] }) }
         }
     }
-    $versions = @($tags | Where-Object { $_ -match '^ppma-v\d+\.\d+\.\d+$' } | Sort-Object {
+    # Stable means X.Y.0 only; X.Y.Z with Z > 0 is a nightly build (ADR-0021 Amendment 14). The
+    # nightly channel takes the newest X.Y.Z, stable or nightly.
+    $pattern = if ($channel -eq 'nightly') { '^ppma-v\d+\.\d+\.\d+$' } else { '^ppma-v\d+\.\d+\.0$' }
+    $versions = @($tags | Where-Object { $_ -match $pattern } | Sort-Object {
         $v = $_ -replace '^ppma-v', ''; [version]$v
     })
-    if ($versions.Count) { return @{ Channel = 'stable'; Ref = $versions[-1] } }
-    Write-WarningLine 'No stable ppma-v* release exists yet; installing main.'
-    return @{ Channel = 'stable'; Ref = 'main' }
+    if ($versions.Count) { return @{ Channel = $channel; Ref = $versions[-1] } }
+    Write-WarningLine "No $channel ppma-v* tag exists yet; installing main."
+    return @{ Channel = $channel; Ref = 'main' }
 }
 function New-Shortcut([string]$Path, [string]$Target, [string]$Icon) {
     $shell = New-Object -ComObject WScript.Shell

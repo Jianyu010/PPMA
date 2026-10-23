@@ -8,10 +8,12 @@
 # follows a tier-1 run, the review, the 15-minute sweep or a dispatch (`revoke`, `auto`, `merge`)
 # is in gate-queue.yml, whose runs belong to main's commit and so stay off the PR.
 #
-# - guard: a new PR starts with `merge-gate` pending; new commits and title/body/base edits drop
-#   `ready`; `ready` from a non-maintainer, on a draft, on a conflicting PR or before tier 1 is
-#   green is removed with a comment (scripts/ci_gate.py). A `pr/hold` change or a draft conversion
-#   re-evaluates the automatic route.
+# - guard: a PR into `main` starts with `merge-gate` pending; new commits and
+#   title/body/base edits drop `ready`; `ready` from a non-maintainer, on a draft, on a
+#   conflicting PR or before tier 1 is green is removed with a comment (scripts/ci_gate.py). A
+#   `pr/hold` change or a draft conversion re-evaluates the automatic route.
+#   A PR into another branch (an integration branch) has no gate: `merge-gate` qualifies a merge
+#   into `main`, and the merger does not merge anything else (#1298).
 #   Its last step, finish, posts the `merge-gate` commit status once `ready` is accepted: success
 #   only for the reviewed, still-current head whose tier-1 checks still pass. The scenario gate
 #   (tier 3, full fixture takes against the suite) was removed with the fixture backend (#278), so
@@ -30,10 +32,15 @@ jobs:
   guard:
     # A draft's pushes and edits take no gate runner (#510): its gate is not green, and the events
     # that matter on a draft (converted_to_draft, ready_for_review, a label) still run. A draft
-    # lists this check as skipped until it is ready for review.
+    # lists this check as skipped until it is ready for review. A PR into anything but `main`
+    # takes no gate: tier 1 is its requirement, and the merger lists only `main` (#1298, the same
+    # literal scripts/ci_merge.py uses). A base change still runs it, so a PR retargeted away from
+    # `main` loses the verdict its old base earned.
     if: >-
-      ${{ !github.event.pull_request.draft
-      || !contains(fromJSON('["opened","reopened","synchronize","edited"]'), github.event.action) }}
+      ${{ (github.event.pull_request.base.ref == 'main'
+      && (!github.event.pull_request.draft
+      || !contains(fromJSON('["opened","reopened","synchronize","edited"]'), github.event.action)))
+      || github.event.changes.base.ref != null }}
     runs-on: [self-hosted, ppma-gate] # hp-laptop bridge (#342): runners that never run PR code
     timeout-minutes: 5
     permissions:

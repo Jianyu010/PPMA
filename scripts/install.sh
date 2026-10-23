@@ -15,8 +15,12 @@
 #   4. writes ~/.config/ppma/desktop.json and opens PPMA.
 #
 # Options (environment):
-#   PPMA_CHANNEL=stable  the newest stable version, the newest `ppma-v*` tag (default; ADR-0021
+#   PPMA_CHANNEL=stable  the newest stable version, the newest `ppma-vX.Y.0` tag (default; ADR-0021
 #                        Amendment 4). Until the first tag exists it installs `main`, with a warning.
+#   PPMA_CHANNEL=nightly the newest nightly build, the newest `ppma-vX.Y.Z` tag: a commit that
+#                        passed the full nightly (ADR-0021 Amendment 14), or a stable release when
+#                        it is newer. Connectors download only on stable; a nightly offers the
+#                        connector wheels it ships.
 #   PPMA_CHANNEL=main    the rolling version: `main` as it is now
 #   PPMA_REF=<ref>       pin an exact branch or tag instead of a channel
 #   PPMA_SOURCE=<path>   install from a local checkout instead of fetching (development)
@@ -123,10 +127,16 @@ remote_tags() {
   fi
 }
 
-# The newest stable tag (highest X.Y.Z), or nothing when there is none yet.
-newest_stable() {
+# The newest version tag (highest X.Y.Z, stable or nightly), or nothing when there is none yet.
+newest_tag() {
   sed -n 's|.*refs/tags/ppma-v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$|\1|p' |
     sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1 | sed 's/^/ppma-v/'
+}
+
+# The newest stable tag: stable means X.Y.0 only (a patch above 0 is a nightly, ADR-0021
+# Amendment 14), or nothing when there is none yet.
+newest_stable() {
+  grep -E 'refs/tags/ppma-v[0-9]+\.[0-9]+\.0$' | newest_tag
 }
 
 if [ -n "$HANDOVER_SRC" ]; then
@@ -134,7 +144,7 @@ if [ -n "$HANDOVER_SRC" ]; then
   CHANNEL="$HANDOVER_CHANNEL"
   REF="$HANDOVER_REF"
   case "$CHANNEL" in
-    stable | main | ref) [ -n "$REF" ] || die "handed over without a ref (channel $CHANNEL)" ;;
+    stable | nightly | main | ref) [ -n "$REF" ] || die "handed over without a ref (channel $CHANNEL)" ;;
     source) ;;
     *) die "handed over with an unknown channel '$CHANNEL'" ;;
   esac
@@ -156,7 +166,16 @@ else
         REF=main
       fi
       ;;
-    *) die "unknown PPMA_CHANNEL '$CHANNEL' (stable or main)" ;;
+    nightly)
+      tags="$(remote_tags)" ||
+        die "couldn't list $REPO's tags. While the repo is private you need GitHub access: 'gh auth login' or an ssh key."
+      REF="$(printf '%s\n' "$tags" | newest_tag)"
+      if [ -z "$REF" ]; then
+        warn "no nightly or stable version (ppma-v* tag) yet; installing the rolling version (main) instead"
+        REF=main
+      fi
+      ;;
+    *) die "unknown PPMA_CHANNEL '$CHANNEL' (stable, nightly or main)" ;;
   esac
 fi
 
@@ -234,7 +253,7 @@ command -v uv >/dev/null 2>&1 || die "uv could not be installed"
 # ------------------------------------------------------------------ 3. ppma
 
 # What exactly is installed: its commit (ADR-0021 Amendment 4) and its build version
-# (Amendment 13): from git for a checkout with history (PPMA_SOURCE), else from the compare API
+# (Amendment 14): from git for a checkout with history (PPMA_SOURCE), else from the compare API
 # for this shallow clone's commit, else the pyproject.toml floor marked +unknown.
 COMMIT="$(git -C "$SRC" rev-parse HEAD 2>/dev/null || true)"
 FLOOR="$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' "$SRC/pyproject.toml" | head -n 1)"

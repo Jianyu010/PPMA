@@ -13,16 +13,54 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ppma.core.surface.verb_types import ExtractRecord, VerbApplication
 
-_NAMES_NOTHING = re.compile(
-    r"\s*(nothing|none|n/?a|null|nil|not applicable|no)(\W.*)?", re.IGNORECASE | re.DOTALL
+_NEGATIONS = ("not applicable", "nothing", "none", "null", "nil", "n a", "na", "no")
+"""How a model says "no" in ``unplaced``, as normalised words (``N/A`` reads ``n a``)."""
+_LEADS = ("there is ", "there are ", "there was ", "there were ", "there s ", "i found ", "found ")
+"""Words a "no" may come after: "There's nothing unplaced", "I found nothing"."""
+_FILLER = frozenset(
+    {
+        "a", "above", "all", "any", "applicable", "applies", "apply", "are", "at", "be", "change",
+        "changed", "changes", "detected", "found", "here", "identified", "is", "issue", "issues",
+        "item", "items", "missing", "needed", "new", "noted", "observed", "of", "pending",
+        "presupposition", "presuppositions", "present", "problem", "problems", "record",
+        "recorded", "records", "relevant", "report", "required", "s", "seen", "so", "that",
+        "the", "to", "unplaced", "was", "were", "yet",
+    }
+)  # fmt: skip
+"""Words that, after a "no", still say nothing: "None detected", "nothing was found"."""
+_EXCEPT = frozenset({"beyond", "but", "except", "besides", "other", "else"})
+"""A "nothing" or "none" these follow points at what is already on record: "nothing beyond the
+recorded status" (#1278)."""
+_REASONED = re.compile(
+    r"\s*(?:(?:there\s*(?:is|are|was|were|'s)|i\s+found|found)\s+)?"
+    r"(?:not\s+applicable|nothing|none|null|nil|n/a|n\.a\.?|na|no)"
+    r"\s*(?:[\u2014\u2013:;,(]|-\s)",
+    re.IGNORECASE,
 )
-"""A model's "no" written into ``unplaced`` ("nothing — the user opened the PR himself",
-"none"): it names no presupposition (#1278)."""
+"""A "no" followed by its reason after a separator: "nothing — the user opened the PR
+himself", "nil: nothing to place" (#1278, #1305 review F3)."""
 
 
 def presupposes(text: str) -> bool:
-    """Whether an ``unplaced`` item names something: neither blank nor a "nothing" (#1278)."""
-    return bool(text.strip()) and _NAMES_NOTHING.fullmatch(text) is None
+    """Whether an ``unplaced`` item names something PPMA has no record of (#1278, #1282).
+
+    It names nothing when it has no letter or digit; when a "no" (after an optional "There is",
+    "I found") is followed by its reason after a separator; or when the "no" is followed only by
+    filler words or by "beyond"/"but"/"except". A "no" that goes on to name what PPMA did ("no
+    invitation from PPMA was sent", "nothing PPMA sent reached Alex") is a finding, kept.
+    """
+    if not any(char.isalnum() for char in text) or _REASONED.match(text):
+        return False
+    words = " ".join(re.sub(r"[^a-z0-9]+", " ", text.lower()).split())
+    for lead in _LEADS:
+        if words.startswith(lead):
+            words = words[len(lead) :]
+            break
+    for negation in _NEGATIONS:
+        if words == negation or words.startswith(f"{negation} "):
+            rest = words[len(negation) :].split()
+            return not (all(word in _FILLER for word in rest) or rest[0] in _EXCEPT)
+    return True
 
 
 class _Answer(BaseModel):
