@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from ppma.hyper_agent.ports.local_install import Candidate, CandidateList, HardwareSnapshot
 
-CATALOG_REVISION = "2026-10-23.1"
+CATALOG_REVISION = "2026-10-23.2"
 """The revision of this list. A saved choice names it so a later build can tell it is stale."""
 
 MAX_OFFERED = 3
@@ -62,12 +62,17 @@ CATALOG: tuple[Candidate, ...] = (
         tier="balanced",
         reason="The usual first trial on a recent laptop.",
     ),
+    # The one digest this build could verify: read from the registry manifest a local daemon
+    # resolved for this tag (``GET /api/tags``), not from a page's short hash, with the size the
+    # store reported. A pinned digest keeps its meaning when the tag is re-pointed upstream, which
+    # is the whole reason to pin one; the entries above stay unresolved because no manifest for
+    # them was seen here, and an install must refuse those rather than pull a moving tag.
     Candidate(
         catalog_id="qwen3-8b",
         label="stronger",
         model="qwen3:8b",
-        digest=None,
-        download_bytes=5 * _GIB,
+        digest="sha256:500a1f067a9f782620b40bee6f7b0c89e17ae61f686b92c24933e4ca4b2b8b41",
+        download_bytes=5_225_388_164,
         memory_bytes=9 * _GIB,
         context_tokens=40_960,
         tier="stronger",

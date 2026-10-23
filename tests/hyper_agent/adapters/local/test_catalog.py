@@ -99,9 +99,19 @@ def test_no_more_than_three_options_are_offered() -> None:
     assert len(offered.candidates) == MAX_OFFERED == 3
 
 
-def test_an_unresolved_digest_is_shown_rather_than_resolved_at_install_time() -> None:
-    """The catalog pins no manifest yet, so an install must refuse instead of pulling a tag."""
-    assert all(candidate.digest is None for candidate in CATALOG)
+def test_a_candidate_is_pinned_by_a_manifest_digest_or_shown_unresolved() -> None:
+    """A digest is pinned from a manifest this build saw, never resolved at install time.
+
+    One candidate was verified against the registry manifest a local daemon resolved; the rest
+    carry ``None`` and an install must refuse them rather than pull whatever a tag points at.
+    """
+    pinned = [candidate for candidate in CATALOG if candidate.digest is not None]
+    assert pinned, "nothing could be installed at all"
+    for candidate in pinned:
+        digest = candidate.digest or ""
+        assert digest.startswith("sha256:")
+        assert len(digest.removeprefix("sha256:")) == 64
+    assert len(pinned) < len(CATALOG), "an unresolved digest must still be representable"
 
 
 def test_an_advertised_window_is_carried_as_advertised_not_as_a_promise() -> None:
