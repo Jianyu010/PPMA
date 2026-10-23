@@ -162,6 +162,20 @@ class InstallJobs:
                 raise ValueError("downloaded bytes cannot exceed the size this job was opened for")
             return self._store(job.model_copy(update={"completed_bytes": completed_bytes}))
 
+    def record_probe(self, job_id: str, seconds: float) -> InstallJob:
+        """Keep how long the synthetic answer took, so the install can report a latency at all.
+
+        Recorded separately from the phase so a probe that succeeded is not lost when the next step
+        fails: the owner's question is "how long did it take", and that answer does not depend on
+        what happened afterwards.
+        """
+        if seconds < 0:
+            raise ValueError("a measured interval cannot be negative")
+        with self._lock:
+            job = self._require(job_id)
+            self._require_walking(job)
+            return self._store(job.model_copy(update={"probe_seconds": seconds}))
+
     def pause(self, job_id: str) -> InstallJob:
         """Stop reading without claiming anything was deleted: the phase is kept to resume to."""
         with self._lock:

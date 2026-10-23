@@ -262,6 +262,21 @@ answer took *n* seconds. It is a shallow technical check, not a quality judgemen
 answer and a slow right one both read as a number, and a model that fails only under a long real
 request shows up here or not at all. The prompt carries nothing the owner wrote.
 
+**One runner steps the record, and a stop is not a failure.** `InstallRunner` walks a job one phase
+at a time over the runtime port, and every phase is entered only after the one before it was
+*proved*: the download is followed by a check that the store holds the pinned digest, `starting` is
+followed by a check that the service answers and still holds the model, and `benchmarking` asks the
+synthetic question. A runtime error becomes a recorded reason chosen by the phase it happened in —
+`runtime-missing`, `download-failed`, `verify-failed`, `start-failed`, `benchmark-failed` — with one
+bounded sentence for the owner, never a stack trace. A pause or a cancel raised from the GUI aborts
+the transfer through the progress callback instead of being reported as a failure, and the bytes
+already written stay on disk for the next attempt. A digest is compared on its hex bytes, so
+`sha256:abc` and `abc` are the same manifest, and a tag without an explicit `:latest` matches the
+spelling the runtime stores. Blocking calls run in a worker thread, so the loop that accepted the
+job is never held for the length of a download. Nothing here launches a process: this build attaches
+to a runtime the owner already runs, so `starting` is a health check and the runner claims to have
+started nothing it did not.
+
 **The settings page carries the dial.** *Configure your model* shows one «Model preference» card
 under the Main agent: a single thumb with «Local first» at 0 and «API first» at 100, the fixed
 sentence *if one engine fails or its answer isn't good enough, PPMA may switch to the other one;

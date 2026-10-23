@@ -178,6 +178,12 @@ class InstallJob(BaseModel):
     """Where a paused job goes back to; ``None`` unless ``phase`` is ``paused``."""
     completed_bytes: int = Field(default=0, ge=0)
     total_bytes: int | None = Field(default=None, ge=0)
+    probe_seconds: float | None = Field(default=None, ge=0.0)
+    """How long the first synthetic answer took, once one has been asked; ``None`` before that.
+
+    It is a latency observation, not a grade: a profile may later weigh it, and nothing reads it as
+    "fast therefore good" (§8.4).
+    """
     error: InstallError | None = None
     error_detail: str | None = None
     """One bounded sentence for the owner; never a stack trace and never a prompt or an answer."""
