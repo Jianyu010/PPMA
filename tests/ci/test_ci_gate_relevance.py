@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import io
 import urllib.error
 from datetime import UTC, datetime
@@ -248,3 +249,23 @@ def test_a_forbidden_call_is_named_with_github_s_message(
     assert request_relevance(cast(GitHub, gh), PULL, [PROBLEM], now=NOW) == ""
     out = capsys.readouterr().out
     assert "failed at request comment: HTTP Error 403: Forbidden (Resource not accessible)" in out
+
+
+def test_an_unreadable_error_body_still_logs_the_bare_error(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # #1270: a truncated body raises IncompleteRead, which is no OSError; the sweep goes on.
+    class Truncated(io.BytesIO):
+        def read(self, size: int | None = -1) -> bytes:
+            raise http.client.IncompleteRead(b"{")
+
+    class Forbidden(Fake):
+        def call(self, method: str, path: str, body: Any = None) -> Any:
+            if path.endswith("/comments") and method == "POST":
+                raise urllib.error.HTTPError(path, 403, "Forbidden", Message(), Truncated())
+            return super().call(method, path, body)
+
+    gh = Forbidden()
+    gh.runs = [run(7)]
+    assert request_relevance(cast(GitHub, gh), PULL, [PROBLEM], now=NOW) == ""
+    assert "failed at request comment: HTTP Error 403: Forbidden\n" in capsys.readouterr().out
