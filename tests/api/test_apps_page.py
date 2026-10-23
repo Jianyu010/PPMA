@@ -30,6 +30,15 @@ def test_the_app_list_takes_a_timeout_signal() -> None:
     assert 'call("GET", "/_local/apps", undefined, { signal })' in source
 
 
+def test_windows_app_picker_explains_missing_github_connector() -> None:
+    """#1256: a user must see the actual GitHub setup path, not a generic OAuth form."""
+    source = (ASSETS / "js" / "apps.js").read_text(encoding="utf-8")
+    assert 'data-apps": "github-setup-help"' in source
+    assert "scripts/setup-github.ps1" in source
+    assert "found.candidate_id.split(\":\").pop() === \"code\"" in source
+    assert "linked.app_id === \"code\"" in source
+
+
 SCRIPT = """
 globalThis.window = { location: { search: "" } };
 const { plainDescription } = await import(__APPS__);
