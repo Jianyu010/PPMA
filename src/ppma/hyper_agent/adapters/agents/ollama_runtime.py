@@ -162,6 +162,12 @@ class OllamaRuntime:
                 "model": model,
                 "prompt": prompt,
                 "stream": False,
+                # A reasoning model left to deliberate spends the whole budget thinking and
+                # returns an empty answer with done_reason "length". Measured on qwen3:8b — the one
+                # candidate this build pins — where the probe with 16 tokens answered "" and the
+                # same request with this flag answered "ready". The question is whether the model
+                # can answer, so it is asked to answer.
+                "think": False,
                 "options": {"num_predict": PROBE_TOKENS},
             },
         )
@@ -169,7 +175,13 @@ class OllamaRuntime:
         failure = answer.get("error")
         if isinstance(failure, str) and failure.strip():
             raise LocalRuntimeError(f"the local runtime failed the check: {failure.strip()}")
+        reasoned = answer.get("thinking")
         text = answer.get("response")
+        if not (isinstance(text, str) and text.strip()) and isinstance(reasoned, str) and reasoned:
+            raise LocalRuntimeError(
+                "the model reasoned instead of answering: this runtime ignored the request not to "
+                "think, so the probe timed a deliberation and not an answer"
+            )
         return ProbeAnswer(
             model=model,
             text=text if isinstance(text, str) else "",

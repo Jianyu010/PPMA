@@ -772,6 +772,68 @@ def test_a_candidate_this_machine_is_not_offered_is_refused(
     assert "not a candidate" in response.json()["detail"]
 
 
+def _disk_moving(monkeypatch: pytest.MonkeyPatch, *frees: int) -> None:
+    """The same machine read several times with free disk changing, as a running one does."""
+    readings = iter(frees)
+
+    def read() -> HardwareSnapshot:
+        return HardwareSnapshot(
+            snapshot_id="snap-fixed",
+            platform="darwin",
+            machine="arm64",
+            cpu_count=10,
+            memory_bytes=16 * GIB,
+            free_disk_bytes=next(readings, frees[-1]),
+            accelerator="apple-silicon",
+        )
+
+    monkeypatch.setattr("ppma.bootstrap.engine_runtime.probe_hardware", read)
+
+
+def test_free_disk_moving_between_choosing_and_installing_is_not_a_changed_machine(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A browser writing to disk while the card is open must not refuse the owner's click.
+
+    Free disk is not machine identity: it moves by itself in seconds. When the snapshot id folded
+    it in, the confirm step refused with "the machine changed" on a real box — measured here — so
+    the install could not be started at all. It is re-checked against the download instead.
+    """
+    _disk_moving(monkeypatch, 100 * GIB, 97 * GIB, 96 * GIB)
+    chosen = client.put(
+        "/_local/routing/local/selection",
+        json={"catalog_id": "qwen3-8b", "snapshot_id": "snap-fixed"},
+    )
+    assert chosen.status_code == 200
+    started = client.post(
+        "/_local/routing/local/install",
+        json={"catalog_id": "qwen3-8b", "snapshot_id": "snap-fixed", "idempotency_key": "click-1"},
+    )
+    assert started.status_code == 202
+
+
+def test_a_disk_that_no_longer_holds_the_download_says_by_how_much(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The other half of not checking disk in the id: check it against the download, and say so.
+
+    "Not a candidate" would be true and useless here — this machine can run the model, it just
+    cannot download it right now — so the refusal names both numbers.
+    """
+    _disk_moving(monkeypatch, 1 * GIB)
+    response = client.post(
+        "/_local/routing/local/install",
+        json={"catalog_id": "qwen3-8b", "snapshot_id": "snap-fixed", "idempotency_key": "click-1"},
+    )
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert "no longer fits" in detail
+    assert "4.9 GB" in detail
+    assert "1.0 GB" in detail
+    assert "not a candidate" not in detail
+    assert client.get("/_local/routing/local/install").json() == []
+
+
 def test_an_unknown_candidate_id_is_refused(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1141,6 +1203,12 @@ def test_a_finished_install_becomes_the_local_engine_in_one_save(
     # Routing is on as part of the same save, not as a second step that could fail on its own.
     assert body["settings"]["enabled"] is True
     assert response.headers["cache-control"] == "no-store"
+    # The install timed this model answering, so the state row says connected rather than
+    # "not checked yet" under a line that just reported the seconds it took.
+    assert body["local"]["status"] == "works"
+    assert "0.2 s" in (body["local"]["detail"] or "")
+    # The record names the volume the probe measured, not this app's config directory.
+    assert job["install_volume"] == str(Path.home())
 
 
 def test_what_was_attached_survives_a_restart(

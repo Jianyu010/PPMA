@@ -290,6 +290,7 @@ def test_the_check_asks_one_capped_synthetic_question() -> None:
                     "model": "qwen3:4b",
                     "prompt": PROBE_PROMPT,
                     "stream": False,
+                    "think": False,
                     "options": {"num_predict": 16},
                 }
             ).encode(),
@@ -321,6 +322,33 @@ def test_a_blank_answer_is_answered_rather_than_judged_here() -> None:
 def test_a_missing_answer_field_is_an_empty_answer_not_a_crash() -> None:
     runtime, _ = _runtime(_json_response({"done": True}), clock=_clock(0.0, 1.0))
     assert runtime.probe("qwen3:4b").text == ""
+
+
+def test_the_check_asks_a_reasoning_model_to_answer_rather_than_deliberate() -> None:
+    """Measured on qwen3:8b: with 16 tokens it reasoned to the cap and answered nothing.
+
+    The first probe of the one candidate this build pins therefore failed the install with
+    "benchmark-failed" and the answer was empty. Asking for the answer returns "ready".
+    """
+    runtime, opened = _runtime(_json_response({"response": "ready"}), clock=_clock(0.0, 1.0))
+    runtime.probe("qwen3:8b")
+    body = json.loads(opened[0].calls[0][2])
+    assert body["think"] is False
+    assert body["options"]["num_predict"] == 16
+
+
+def test_a_runtime_that_ignored_that_request_is_named_rather_than_counted_as_silence() -> None:
+    """An empty answer produced by reasoning is a different fact from an empty answer.
+
+    The owner can act on the first (the runtime is older than the flag); "the model answered
+    nothing" would send them looking at the model instead.
+    """
+    runtime, _ = _runtime(
+        _json_response({"response": "", "thinking": "Okay, the user wants one word…"}),
+        clock=_clock(0.0, 1.0),
+    )
+    with pytest.raises(LocalRuntimeError, match="reasoned instead of answering"):
+        runtime.probe("qwen3:8b")
 
 
 def test_a_daemon_that_reports_an_error_in_the_body_fails_the_check() -> None:

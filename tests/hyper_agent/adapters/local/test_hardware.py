@@ -13,6 +13,7 @@ import shutil
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -43,9 +44,28 @@ def test_the_probe_reads_the_machine_it_runs_on() -> None:
 def test_an_unchanged_machine_reads_the_same_snapshot_id(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(os, "sysconf", _sysconf(16 * GIB))
     monkeypatch.setattr(platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(shutil, "disk_usage", _free(100 * GIB))
     first, second = hardware.probe(), hardware.probe()
     assert first.snapshot_id == second.snapshot_id
     assert first == second
+
+
+def test_free_disk_moving_alone_does_not_read_as_a_changed_machine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Disk moves by itself while a chooser is open; that must not invalidate the choice.
+
+    Measured on this machine: two reads seconds apart differed by megabytes because a browser was
+    writing. An id that folds disk in makes every confirmation fail with "the machine changed".
+    """
+    monkeypatch.setattr(os, "sysconf", _sysconf(16 * GIB))
+    monkeypatch.setattr(platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(shutil, "disk_usage", _free(100 * GIB))
+    before = hardware.probe()
+    monkeypatch.setattr(shutil, "disk_usage", _free(99 * GIB))
+    after = hardware.probe()
+    assert after.free_disk_bytes != before.free_disk_bytes
+    assert after.snapshot_id == before.snapshot_id
 
 
 def test_a_changed_machine_reads_a_new_snapshot_id(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -83,6 +103,15 @@ def test_the_probe_never_fails_on_a_machine_it_cannot_describe(
     assert snapshot.memory_bytes == 0
     assert snapshot.free_disk_bytes == 0
     assert snapshot.snapshot_id
+
+
+def _free(free: int) -> Callable[[object], SimpleNamespace]:
+    """A disk reading with fixed free space, so a test states the machine instead of reading it."""
+
+    def read(_path: object) -> SimpleNamespace:
+        return SimpleNamespace(total=500 * GIB, used=500 * GIB - free, free=free)
+
+    return read
 
 
 def _refuse(_path: object) -> object:

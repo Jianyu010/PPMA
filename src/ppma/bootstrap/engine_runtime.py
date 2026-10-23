@@ -81,9 +81,12 @@ from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_http import (
     fetch_agent_card,
 )
 from ppma.hyper_agent.adapters.harnesses.roster import Candidate
-from ppma.hyper_agent.adapters.local.catalog import recommend
+from ppma.hyper_agent.adapters.local.catalog import disk_shortfall, entry, recommend
 from ppma.hyper_agent.adapters.local.hardware import probe as probe_hardware
 from ppma.hyper_agent.ports.ask import Agent, AskBudget, AskRequest, TextShape
+from ppma.hyper_agent.ports.local_install import (
+    Candidate as InstallCandidate,
+)
 from ppma.hyper_agent.ports.local_install import (
     CandidateList,
     InstallError,
@@ -143,6 +146,12 @@ HEALTH_INTERVAL = 1.0
 # both change only when the owner logs in or out or edits the CLI's providers (#855 review).
 DISPATCH_PROBE_TTL = 300.0
 # Health probes never invoke a billable inference prompt.
+
+
+def _gib(size: int) -> str:
+    """Bytes as gigabytes with one decimal, for a sentence an owner reads."""
+    return f"{size / 1024**3:.1f}"
+
 
 LOCAL_PROVIDER = "ollama"
 """The one reviewed local runtime of this version (#773 §8.3): an OpenAI-shaped API."""
@@ -1404,6 +1413,43 @@ class EngineManager:
             self._local_detail = detail
             return self._local_view()
 
+    def _reread_machine(self, snapshot_id: str) -> CandidateList:
+        """Read the machine again, refusing a choice made against a machine that has changed.
+
+        The id names the machine, so this refuses a different platform, memory or CPU count. It
+        deliberately does not refuse on free disk: that moves by itself while the chooser is open,
+        and the disk is checked against this candidate's download in ``_offered_candidate``.
+        """
+        offered = recommend(probe_hardware())
+        if snapshot_id != offered.snapshot.snapshot_id:
+            raise ValueError(
+                "the machine changed since it was inspected; read the candidates again and choose"
+            )
+        return offered
+
+    def _offered_candidate(self, offered: CandidateList, catalog_id: str) -> InstallCandidate:
+        """The candidate this machine still offers, or a reason the choice cannot be honoured.
+
+        A candidate that fits the machine but no longer fits the disk gets its own sentence, with
+        the two numbers, rather than the same "not a candidate" as an install this hardware could
+        never hold: the owner can act on a shortfall and cannot act on a mystery.
+        """
+        chosen = next(
+            (candidate for candidate in offered.candidates if candidate.catalog_id == catalog_id),
+            None,
+        )
+        if chosen is not None:
+            return chosen
+        known = entry(catalog_id)
+        short = disk_shortfall(known, offered.snapshot) if known is not None else 0
+        if known is not None and short:
+            raise ValueError(
+                f"{known.model} no longer fits: the download needs "
+                f"{_gib(known.download_bytes)} GB and {_gib(offered.snapshot.free_disk_bytes)} GB "
+                "is free, so free some space and read the candidates again"
+            )
+        raise ValueError(f"{catalog_id} is not a candidate this machine can install")
+
     def local_candidates(self) -> CandidateList:
         """What this machine could install, read-only (#773 §8.5).
 
@@ -1421,21 +1467,8 @@ class EngineManager:
         id this machine is not offered is refused too, so a saved choice always names a candidate
         that was reviewed and that fits.
         """
-        offered = recommend(probe_hardware())
-        if change.snapshot_id != offered.snapshot.snapshot_id:
-            raise ValueError(
-                "the machine changed since it was inspected; read the candidates again and choose"
-            )
-        chosen = next(
-            (
-                candidate
-                for candidate in offered.candidates
-                if candidate.catalog_id == change.catalog_id
-            ),
-            None,
-        )
-        if chosen is None:
-            raise ValueError(f"{change.catalog_id} is not a candidate this machine can install")
+        offered = self._reread_machine(change.snapshot_id)
+        chosen = self._offered_candidate(offered, change.catalog_id)
         selection = CatalogSelection(
             catalog_id=chosen.catalog_id,
             variant=chosen.model,
@@ -1463,21 +1496,8 @@ class EngineManager:
         request names only the choice: the tag, the digest, the size and the volume come from this
         build's catalog and this PPMA's own data directory, never from the browser.
         """
-        offered = recommend(probe_hardware())
-        if change.snapshot_id != offered.snapshot.snapshot_id:
-            raise ValueError(
-                "the machine changed since it was inspected; read the candidates again and choose"
-            )
-        chosen = next(
-            (
-                candidate
-                for candidate in offered.candidates
-                if candidate.catalog_id == change.catalog_id
-            ),
-            None,
-        )
-        if chosen is None:
-            raise ValueError(f"{change.catalog_id} is not a candidate this machine can install")
+        offered = self._reread_machine(change.snapshot_id)
+        chosen = self._offered_candidate(offered, change.catalog_id)
         if not chosen.digest:
             raise ValueError("this candidate has no pinned digest, so it cannot be installed yet")
         job = self.install_jobs.start(
@@ -1487,7 +1507,10 @@ class EngineManager:
                 digest=chosen.digest,
                 snapshot_id=offered.snapshot.snapshot_id,
                 catalog_revision=offered.catalog_revision,
-                install_volume=str(self.path.parent),
+                # Where the download would land. This build pulls into the runtime's own store
+                # (Ollama's, which PPMA neither chooses nor moves), so the record names the volume
+                # the probe measured — the owner's home — rather than this app's config directory.
+                install_volume=str(Path.home()),
                 idempotency_key=change.idempotency_key,
                 total_bytes=chosen.download_bytes,
             )
@@ -1554,7 +1577,7 @@ class EngineManager:
             raise ValueError(
                 f"a local service is already attached at {attached_url}; disconnect it first"
             )
-        return self.attach_local(
+        view = self.attach_local(
             LocalAttach(
                 mode="external",
                 base_url=runtime_url,
@@ -1562,6 +1585,21 @@ class EngineManager:
                 provider=self._install_runtime.provider,
                 enable=True,
             )
+        )
+        if job.probe_seconds is None:
+            return view
+        with self._guard:
+            # This process has just timed the model answering the install's own question, so the
+            # state row can say so instead of "not checked yet" under that same sentence.
+            if self._local_status == "untested":
+                self._local_status = "works"
+                self._local_detail = (
+                    f"answered the install's test question in {job.probe_seconds:.1f} s"
+                )
+        return RoutingView(
+            settings=view.settings,
+            local=self._local_view(),
+            api_ready=view.api_ready,
         )
 
     def _walk_install(self, job_id: str) -> None:

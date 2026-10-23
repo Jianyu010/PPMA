@@ -6,9 +6,14 @@ writes, and never contacts a model. Every field degrades to a documented "unknow
 failing the settings page: an owner may open the local card on a machine that will not report its
 memory, and that must show as "cannot size a model here", not as a broken page.
 
-The snapshot id is derived from the reading, so re-reading an unchanged machine is stable and a
-changed machine (freed disk, a different volume) gets a new id. That is what lets an install
-refuse a choice made against a snapshot that no longer holds (§8.5).
+The snapshot id names the *machine*, not its current weather: it is derived from the fields that
+say what this computer is (platform, machine, CPU count, physical memory, accelerator), so two
+readings of the same machine agree. Free disk is deliberately outside it. Disk moves by itself on
+a running machine — a browser cache, a log, another download — so an id built from it changes
+between drawing the chooser and pressing the button, and every confirmation would be refused as
+"the machine changed". Disk is instead re-checked against the chosen download's size at the moment
+of the choice, which is the check §8.5 actually asks for ("重新核对磁盘/兼容性"); a machine that
+really changed — different memory, another CPU, another platform — still gets a new id.
 """
 
 from __future__ import annotations
@@ -56,7 +61,11 @@ def _accelerator(machine: str) -> str:
 
 
 def _snapshot_id(fields: tuple[str, ...]) -> str:
-    """A stable id for one reading of the machine."""
+    """A stable id for one machine, from the fields that identify it and not the ones that drift.
+
+    Free disk is not one of them: it is a live quantity, re-read at every preflight, and folding it
+    in here would make the id change between showing the chooser and confirming the choice.
+    """
     digest = hashlib.sha256("\x1f".join(fields).encode("utf-8")).hexdigest()
     return digest[:16]
 
@@ -73,9 +82,7 @@ def probe(volume: Path | None = None) -> HardwareSnapshot:
     free = _free_disk(volume)
     cpu_count = max(1, os.cpu_count() or 1)
     return HardwareSnapshot(
-        snapshot_id=_snapshot_id(
-            (sys.platform, machine, str(cpu_count), str(memory), str(free), accelerator)
-        ),
+        snapshot_id=_snapshot_id((sys.platform, machine, str(cpu_count), str(memory), accelerator)),
         platform=sys.platform,
         machine=machine,
         cpu_count=cpu_count,

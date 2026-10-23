@@ -121,6 +121,20 @@ def recommend(
     )
 
 
+def entry(catalog_id: str, *, catalog: tuple[Candidate, ...] = CATALOG) -> Candidate | None:
+    """The reviewed candidate with this id, whether or not it fits this machine."""
+    return next((candidate for candidate in catalog if candidate.catalog_id == catalog_id), None)
+
+
+def disk_shortfall(candidate: Candidate, snapshot: HardwareSnapshot) -> int:
+    """How many bytes this machine is short of the download, or ``0`` when it fits.
+
+    Read after a choice, against the disk as it is *now*: free space is not part of the snapshot id,
+    so the moment of confirming is the moment to check it (§8.5 "重新核对磁盘/兼容性").
+    """
+    return max(0, candidate.download_bytes - snapshot.free_disk_bytes)
+
+
 def _no_candidates_note(snapshot: HardwareSnapshot) -> str:
     """One bounded sentence: what was missing, so the owner can tell whether to bother."""
     if snapshot.memory_bytes <= 0:

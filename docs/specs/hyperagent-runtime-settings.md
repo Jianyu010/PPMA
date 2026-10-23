@@ -193,8 +193,13 @@ when the tag moves upstream, which is the whole reason to pin one.
 **Choosing is not installing.** `PUT /_local/routing/local/selection` records the candidate the
 owner picked, the variant tag it maps to, its digest and the window to start from, and nothing
 else: the local engine is not bound, routing is not enabled and nothing is downloaded. The request
-names the `snapshot_id` the choice was made against, so a machine that now reads differently is
-refused and the chooser is shown again rather than an install using a size that no longer fits; a
+names the `snapshot_id` the choice was made against. That id names the *machine* — platform,
+machine, CPU count, physical memory, accelerator — and deliberately not its free disk: disk moves
+by itself while the card is open, and an id that folded it in refused every confirmation on a real
+box with "the machine changed". A machine of another shape is still refused and its chooser shown
+again; free disk is re-read at the choice and compared with the download it would spend, and a
+shortfall gets its own sentence with both numbers ("`qwen3:8b` no longer fits: the download needs
+4.9 GB and 1.0 GB is free"), because that owner can act and one reading "not a candidate" cannot. A
 candidate id this machine was not offered is refused because it was never reviewed for it. The
 saved window starts conservatively at 8k, because the advertised window is not the usable one, and
 the choice persists with the other local settings.
@@ -228,7 +233,11 @@ repointing an engine the owner connected is a change they did not ask for, so it
 endpoint named and they can disconnect it first. The deployment mode recorded is `external` on
 purpose: this build pulls a model into a runtime the owner runs and never launches one, so `managed`
 would claim a process PPMA does not own. The model is PPMA's; the service is theirs. A refusal writes
-nothing, so a 422 leaves the previous state exactly as it was.
+nothing, so a 422 leaves the previous state exactly as it was. Because the same flow has just timed
+this model answering, the attached engine starts at `works` with that measurement ("answered the
+install's test question in 2.0 s") rather than at `untested` directly under a line reporting the
+same seconds; a later process holds no measurement of its own and says `untested` again, which is
+what it then knows.
 
 **Shadow samples are drawn, not chosen.** When the owner turns shadow learning on, the local
 engine may later be asked the same frozen request the API is answering anyway — after the reply,
@@ -278,9 +287,12 @@ PPMA starts comes back `paused` with `interrupted` — the old phase is a memory
 stopped, never evidence that it is still running, so the next step re-checks the disk and the
 process instead of trusting a flag. Bytes follow the disk, not the record: a resume may report
 fewer bytes than were recorded, and an unknown total stays `None` so the GUI shows indeterminate
-progress rather than 0%. **Nothing starts a job yet**: the launcher and the benchmark do not exist
-in this build, so no endpoint opens one — shipping a control whose effect does not exist would be
-worse than shipping none.
+progress rather than 0%. The record's `install_volume` names the volume the hardware probe
+measured — the owner's home — because this build pulls into the runtime's own store, which PPMA
+neither chooses nor moves; naming the app's config directory would have pointed a later check at a
+volume no model lands on. **Nothing launches a process**: the launcher does not exist in this build,
+so `starting` is a health check on a service the owner already runs and no endpoint claims to have
+started a runtime it did not install.
 
 **The runtime is Ollama on loopback, reached without an opener.** `OllamaRuntime` speaks
 `http.client` to `127.0.0.1:11434` rather than an opener built from the environment, which is
@@ -295,8 +307,14 @@ because that digest is what a pinned catalog choice is compared against: the str
 the daemon's claim, and the store is what a caller can check.
 
 **A model that downloaded is not a model that answers.** After the bytes and the digest, the flow
-asks one synthetic question — a fixed prompt, a sixteen-token cap, a non-streaming call — and times
-it with PPMA's own wall clock rather than the daemon's `total_duration` report. That is the whole
+asks one synthetic question — a fixed prompt, a sixteen-token cap, a non-streaming call, thinking
+turned off — and times it with PPMA's own wall clock rather than the daemon's `total_duration`
+report. The thinking flag is not a nicety: `qwen3:8b`, the one candidate this build pins, spent all
+sixteen tokens deliberating and returned an empty answer (`done_reason: length`), so the install
+failed with `benchmark-failed` on hardware that answers in two seconds. The same request with the
+flag answers "ready". A runtime that ignores the flag is named for it — "reasoned instead of
+answering" — instead of being reported as a model that said nothing, because the two send an owner
+looking in different places. That is the whole
 claim of the `benchmarking` phase: the weights load and the model returns text at all, and the first
 answer took *n* seconds. It is a shallow technical check, not a quality judgement: a fast wrong
 answer and a slow right one both read as a number, and a model that fails only under a long real

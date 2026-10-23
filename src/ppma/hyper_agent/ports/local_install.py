@@ -31,9 +31,11 @@ Evidence = Literal["unprofiled", "measured"]
 class HardwareSnapshot(BaseModel):
     """One reading of the machine the app runs on, enough to filter a catalog.
 
-    ``snapshot_id`` is derived from the fields, so two readings of an unchanged machine agree and
-    a changed one gets a new id: a candidate chosen against one snapshot cannot silently be
-    installed against another (§8.5, "重新核对磁盘/兼容性").
+    ``snapshot_id`` names the machine, not its current weather: it is derived from the identity
+    fields (platform, machine, CPU count, memory, accelerator), so two readings of an unchanged
+    machine agree and a real change gets a new id. Free disk is outside it — it moves on its own
+    while the chooser is open — and is re-checked against the chosen download at the moment of the
+    choice instead (§8.5, "重新核对磁盘/兼容性").
     """
 
     snapshot_id: str = Field(min_length=1)
