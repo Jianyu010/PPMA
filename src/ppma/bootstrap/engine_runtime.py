@@ -71,6 +71,7 @@ from ppma.hyper_agent.adapters.agents.local_router import LocalSends
 from ppma.hyper_agent.adapters.agents.ollama_runtime import OllamaRuntime
 from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
 from ppma.hyper_agent.adapters.agents.runtime import RuntimeAgent
+from ppma.hyper_agent.adapters.agents.shadow_pairs import ShadowPairs
 from ppma.hyper_agent.adapters.agents.switch_stats import SwitchStats
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_a2a import JiuwenSwarmA2AHarness
@@ -964,6 +965,9 @@ class EngineManager:
         # The local sends in flight, which an uninstall waits for before deleting the model
         # (§8.2, D15): the router counts them, because it is the one place a local send starts.
         self.local_sends = LocalSends()
+        # Where a drawn shadow pair goes (§18, D3). In memory only, bounded, and cancelled with the
+        # switch: a pair holds the owner's own words, so it never touches the disk (H08).
+        self.shadow_pairs = ShadowPairs(clock=clock)
         self._local_status: Literal["not_installed", "untested", "works", "failing", "stopped"] = (
             "not_installed"
         )
@@ -1420,6 +1424,10 @@ class EngineManager:
             if next_settings != self._routing:
                 self._persist(self._config, self._dispatch, routing=next_settings)
             self._routing = next_settings
+            if not next_settings.shadow.enabled:
+                # Turning the switch off stops the comparison in flight too, not just new ones
+                # (§8.2, H08); an already-answered pair is dropped with the rest of the store.
+                self.shadow_pairs.cancel_pending()
             self._migration_required = False
             self._legacy_policy_version = None
             return RoutingView(
@@ -1509,6 +1517,8 @@ class EngineManager:
         detaching a service is not deleting a download.
         """
         view, endpoint = self._release()
+        # Nothing local is a target any more, so the shadow that would ask it stops with it.
+        await self.shadow_pairs.stop()
         stopped = await asyncio.to_thread(self._stop_managed, endpoint)
         if stopped is not None:
             logger.info("local: stopped the runtime PPMA started on %s", stopped.endpoint)
@@ -1540,6 +1550,10 @@ class EngineManager:
                 "PPMA's to delete; remove it with the local runtime the owner uses"
             )
         _, endpoint = self._release()
+        # The shadow first: it is PPMA's own in-flight work, and a model cannot be deleted while a
+        # run is still reading it (§8.1). Cancelling beats waiting here — the answer would be
+        # thrown away with the pair anyway, since nothing is going to compare it.
+        await self.shadow_pairs.stop()
         # The binding is gone, so no new send can start; the ones already writing hold the binding
         # they froze, and cutting them off would fail a reply the owner is waiting for. They get the
         # same bound a reply has, and a send that outlives its own deadline is reported rather than

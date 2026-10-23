@@ -23,6 +23,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
+from ppma.hyper_agent.adapters.agents.shadow_sampling import decide
 from ppma.hyper_agent.adapters.agents.switch_stats import SwitchStats, reason_for
 from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest
 from ppma.hyper_agent.ports.errors import (
@@ -31,6 +32,7 @@ from ppma.hyper_agent.ports.errors import (
     TransientInferenceError,
 )
 from ppma.hyper_agent.ports.settings import RouteTarget, RoutingView, SwitchReason
+from ppma.hyper_agent.ports.shadow import ShadowPair, ShadowSink
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +46,18 @@ MIN_SLICE_SECONDS = 2.0
 """Below this an attempt cannot answer, so it is not started at all."""
 
 Target = RouteTarget
+
+SHADOW_TASKS: tuple[str, ...] = ("converse.reply",)
+"""The tasks this build shadows: the interactive reply, whose answer is free text.
+
+Widening this is a quality decision rather than a plumbing one. A task whose answer has its own
+contract (a command decision, a dispatch) can only be shadowed once a comparison knows what
+"correct" means for it, which is the quality slice's job (D4); until then a mission or tool task is
+never re-run for a sample (H04).
+"""
+
+DEFAULT_COHORT_SEED = "ppma-local-shadow"
+"""The cohort the sampling digest is taken under, stable across restarts by design."""
 
 _SWITCHABLE: tuple[type[BaseException], ...] = (
     TransientInferenceError,
@@ -155,6 +169,8 @@ class LocalRouterAgent:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         stats: SwitchStats | None = None,
         sends: LocalSends | None = None,
+        shadow: ShadowSink | None = None,
+        cohort_seed: str = DEFAULT_COHORT_SEED,
     ) -> None:
         # Named ``_inner`` like every other decorator here, so the chain walks through to the
         # runtime agent it wraps (the API leg) without knowing about this adapter.
@@ -166,6 +182,9 @@ class LocalRouterAgent:
         self._stats = stats
         # Counts the local sends in flight, which an uninstall waits for before deleting (§8.2).
         self._sends = sends
+        # Where a drawn pair goes (§18); None keeps a bare router from shadowing anything.
+        self._shadow = shadow
+        self._cohort = cohort_seed
 
     @property
     def name(self) -> str:
@@ -199,6 +218,49 @@ class LocalRouterAgent:
             return await agent.ask(request)
         finally:
             self._sends.end()
+
+    async def _maybe_shadow(
+        self, request: AskRequest, answer: AskAnswer, view: RoutingView
+    ) -> None:
+        """Offer the request the API just answered to the shadow store, if it was drawn.
+
+        This is the sampler's first caller: it supplies what the dice are not allowed to own — the
+        owner's switch, whether an engine is attached, and how many pairs already exist — and then
+        gets out of the way. A request without a stable id is not shadowed at all, because a pair
+        that cannot be deduplicated would weigh twice in any average computed from it (H10).
+        """
+        sink = self._shadow
+        if sink is None or request.task not in SHADOW_TASKS:
+            return
+        local = self._local()
+        request_id = answer.provenance.request_id
+        if local is None or not request_id:
+            return
+        decision = decide(
+            request_id,
+            cohort_seed=self._cohort,
+            settings=view.settings.shadow,
+            pairs_collected=sink.collected(),
+            local_attached=True,
+        )
+        if not decision.sampled:
+            return
+        pair = ShadowPair(
+            request_id=request_id,
+            task=request.task,
+            probability=decision.probability,
+            window=decision.window.value,
+            created_at=self._clock(),
+            # The frozen request the foreground sent: the same input, shape and labels (H01).
+            request=request,
+            api_text=answer.text,
+        )
+        try:
+            await sink.offer(pair, local)
+        except Exception as exc:  # a comparison that cannot start is not a failed reply (H02)
+            logger.warning(
+                "shadow: the pair for %s was not kept (%s)", request_id, type(exc).__name__
+            )
 
     async def ask(self, request: AskRequest) -> AskAnswer:
         view = self._state()
@@ -236,6 +298,10 @@ class LocalRouterAgent:
             # A switch is counted with the failure that caused it, so the reason belongs to the
             # target that did not answer rather than to the one that did.
             self._record(first, target, reasons[0] if reasons else None)
+            if target == "api":
+                # The API answered: this is the request a shadow may also ask the local engine.
+                # Offered, never awaited — the owner's reply does not wait for a comparison (H02).
+                await self._maybe_shadow(request, answer, view)
             return answer
         self._record(first, None, reasons[-1] if reasons else "out-of-time")
         if last is not None:

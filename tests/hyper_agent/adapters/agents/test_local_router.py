@@ -6,6 +6,7 @@ Offline: both legs are recording stand-ins; no socket and no provider is involve
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -18,15 +19,22 @@ from ppma.hyper_agent.adapters.agents.local_router import (
     LocalSends,
     attempt_seconds,
 )
+from ppma.hyper_agent.adapters.agents.shadow_pairs import BUSY, STORED
 from ppma.hyper_agent.adapters.agents.switch_stats import SwitchStats
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
-from ppma.hyper_agent.ports.ask import AskAnswer, AskBudget, AskRequest, TextShape
+from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskBudget, AskRequest, TextShape
 from ppma.hyper_agent.ports.errors import (
     BudgetExhaustedError,
     NotClearedError,
     TransientInferenceError,
 )
-from ppma.hyper_agent.ports.settings import LocalEngineView, RoutingSettings, RoutingView
+from ppma.hyper_agent.ports.settings import (
+    LocalEngineView,
+    RoutingSettings,
+    RoutingView,
+    ShadowSettings,
+)
+from ppma.hyper_agent.ports.shadow import ShadowPair
 from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
@@ -97,6 +105,7 @@ def _view(
     switches: int = 1,
     seconds: float = 30.0,
     local: bool = True,
+    shadow: bool = False,
 ) -> RoutingView:
     return RoutingView(
         settings=RoutingSettings(
@@ -104,6 +113,7 @@ def _view(
             strictness=strictness,
             max_target_switches=switches,
             interactive_deadline_seconds=seconds,
+            shadow=ShadowSettings(enabled=shadow),
         ),
         local=LocalEngineView(
             deployment_mode="external" if local else "none",
@@ -126,6 +136,8 @@ def _router(
     clock: Clock | None = None,
     stats: SwitchStats | None = None,
     sends: LocalSends | None = None,
+    shadow: Sink | None = None,
+    cohort_seed: str = "test-cohort",
 ) -> LocalRouterAgent:
     return LocalRouterAgent(
         api,
@@ -134,6 +146,8 @@ def _router(
         clock=clock or Clock(),
         stats=stats,
         sends=sends,
+        shadow=shadow,
+        cohort_seed=cohort_seed,
     )
 
 
@@ -530,3 +544,122 @@ def test_a_local_failure_does_not_open_the_api_to_a_label_it_may_not_see() -> No
 
     assert inner.seen == [], "a failed local leg is not a clearance for the API"
     assert len(local.seen) == 1
+
+
+# --- the shadow (§18, D3): one pair offered, never waited for ------------------------------
+
+
+class ApiLeg(Leg):
+    """A leg whose answer carries the request id a pair has to be named after."""
+
+    def __init__(self, label: str, *, request_id: str | None = "req-1") -> None:
+        super().__init__(label)
+        self.request_id = request_id
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        answer = await super().ask(request)
+        assert answer.provenance is not None
+        return replace(answer, provenance=replace(answer.provenance, request_id=self.request_id))
+
+
+class Sink:
+    """A shadow store that only records what it was offered; the local run is not its test."""
+
+    def __init__(self, *, outcome: str = STORED, error: Exception | None = None) -> None:
+        self.offers: list[tuple[ShadowPair, Agent]] = []
+        self.outcome = outcome
+        self.error = error
+
+    async def offer(self, pair: ShadowPair, agent: Agent) -> str:
+        self.offers.append((pair, agent))
+        if self.error is not None:
+            raise self.error
+        return self.outcome
+
+    def collected(self) -> int:
+        return 0
+
+
+def test_the_api_answer_is_also_offered_to_the_local_engine() -> None:
+    # H01: the pair carries the frozen request itself, so the local leg is asked the same thing
+    # rather than a question rebuilt from it, and H03: the rate it was drawn at travels with it.
+    api, local, sink = ApiLeg("api"), Leg("local"), Sink()
+    router = _router(api, local, _view(shadow=True), shadow=sink)
+    request = _ask()
+    answer = _run(router, request)
+    assert answer.provenance.adapter == "api"
+    ((pair, agent),) = sink.offers
+    assert pair.request is request
+    assert agent is local
+    assert pair.request_id == "req-1"
+    assert pair.task == "converse.reply"
+    assert pair.api_text == "from api"
+    # The warmup rate is the one in force with no pairs collected yet, and it is what a later
+    # score is divided by, so it is recorded rather than assumed.
+    assert (pair.probability, pair.window) == (1.0, "warmup")
+    # The foreground did not run the local leg: the store does that after the reply.
+    assert not local.seen
+
+
+def test_a_local_answer_is_not_shadowed() -> None:
+    # There is nothing to compare: the local engine already answered this request, and asking it
+    # a second time would only spend the machine twice on one question.
+    api, local, sink = ApiLeg("api"), Leg("local"), Sink()
+    router = _router(api, local, _view(strictness=0, shadow=True), shadow=sink)
+    answer = _run(router)
+    assert (answer.provenance.adapter, len(local.seen), api.seen) == ("local", 1, [])
+    assert sink.offers == []
+
+
+def test_a_task_the_comparison_cannot_read_is_not_shadowed() -> None:
+    # H04: only the interactive reply is shadowed. A dispatch or a command decision has its own
+    # contract, and comparing it needs a rubric the quality slice has not defined yet.
+    api, local, sink = ApiLeg("api"), Leg("local"), Sink()
+    router = _router(api, local, _view(shadow=True), shadow=sink)
+    request = replace(_ask(), task="command.decide")
+    _run(router, request)
+    assert sink.offers == []
+
+
+def test_a_request_without_an_id_is_not_shadowed() -> None:
+    # H10: a pair that cannot be deduplicated would weigh twice in any average built from it, so
+    # a request this build cannot name is not shadowed at all.
+    api, local, sink = ApiLeg("api", request_id=None), Leg("local"), Sink()
+    router = _router(api, local, _view(shadow=True), shadow=sink)
+    _run(router)
+    assert sink.offers == []
+
+
+def test_the_switch_off_draws_nothing_even_at_a_permissive_dial() -> None:
+    # §18: the shadow is the owner's choice, not a consequence of routing being on.
+    api, local, sink = ApiLeg("api"), Leg("local"), Sink()
+    router = _router(api, local, _view(shadow=False), shadow=sink)
+    _run(router)
+    assert sink.offers == []
+
+
+def test_with_no_local_engine_there_is_nothing_to_shadow() -> None:
+    # The draw needs an engine to run on; the sampler's own reason for skipping says so.
+    api, sink = ApiLeg("api"), Sink()
+    router = _router(api, None, _view(local=False, shadow=True), shadow=sink)
+    _run(router)
+    assert sink.offers == []
+
+
+def test_a_pair_the_store_cannot_keep_does_not_cost_the_owners_reply() -> None:
+    # H02: a comparison that cannot start is skipped, never raised into the reply the owner is
+    # waiting for. The answer is the API's, unchanged.
+    api, local, sink = ApiLeg("api"), Leg("local"), Sink(error=RuntimeError("no room"))
+    router = _router(api, local, _view(shadow=True), shadow=sink)
+    answer = _run(router)
+    assert (answer.provenance.adapter, answer.text) == ("api", "from api")
+    assert len(sink.offers) == 1
+
+
+def test_a_busy_store_leaves_the_reply_untouched() -> None:
+    # H02: one shadow at a time. The second request is skipped, and its reply is still the API's.
+    api, local, sink = ApiLeg("api"), Leg("local"), Sink(outcome=BUSY)
+    router = _router(api, local, _view(shadow=True), shadow=sink)
+    answer = _run(router)
+    assert (answer.provenance.adapter, answer.text) == ("api", "from api")
+    assert [pair.request_id for pair, _ in sink.offers] == ["req-1"]

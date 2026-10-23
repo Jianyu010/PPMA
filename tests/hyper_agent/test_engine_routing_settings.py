@@ -48,6 +48,7 @@ from ppma.hyper_agent.ports.settings import (
     RoutingUpdate,
     ShadowUpdate,
 )
+from ppma.hyper_agent.ports.shadow import ShadowPair
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 from ppma.runtime.local_benchmark import plan
 from ppma.runtime.local_install import InstallJobs
@@ -219,6 +220,70 @@ def test_a_partial_shadow_change_keeps_the_other_rate(
 def test_a_shadow_rate_must_be_a_fraction(monkeypatch: pytest.MonkeyPatch, rate: object) -> None:
     with pytest.raises(ValidationError):
         ShadowUpdate(steady_sample_rate=rate)
+
+
+def test_turning_the_switch_off_cancels_the_shadow_that_is_already_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§8.2/H08: the switch stops the comparison in flight, and forgotten pairs leave with it."""
+
+    class Waiting:
+        """A local engine that answers only when the test lets it."""
+
+        def __init__(self) -> None:
+            self.started = asyncio.Event()
+            self.release = asyncio.Event()
+            self.seen: list[AskRequest] = []
+
+        @property
+        def name(self) -> str:
+            return "waiting"
+
+        async def ask(self, request: AskRequest) -> AskAnswer:
+            self.seen.append(request)
+            self.started.set()
+            await self.release.wait()
+            return AskAnswer(
+                text="never used",
+                json=None,
+                options=None,
+                calibrated=False,
+                provenance=ModelProvenance(
+                    adapter="waiting", model="waiting", at=datetime.now(UTC)
+                ),
+                usage=Usage(input_tokens=1, output_tokens=1),
+            )
+
+    path = tmp_path / "engines.json"
+    manager = _manager(path, monkeypatch)
+    manager.set_routing(RoutingUpdate(shadow=ShadowUpdate(enabled=True)))
+    waiting = Waiting()
+    now = datetime.now(UTC)
+
+    async def scenario() -> None:
+        pair = ShadowPair(
+            request_id="req-1",
+            task="converse.reply",
+            probability=1.0,
+            window="warmup",
+            created_at=now,
+            request=AskRequest(
+                task="converse.reply",
+                instructions="reply",
+                question="hello",
+                shape=TextShape(),
+                budget=AskBudget(max_seconds=30),
+            ),
+            api_text="from the api",
+        )
+        assert await manager.shadow_pairs.offer(pair, waiting) == "stored"
+        await waiting.started.wait()
+        manager.set_routing(RoutingUpdate(shadow=ShadowUpdate(enabled=False)))
+        assert manager.shadow_pairs.busy is False, "nothing is left running"
+        assert manager.shadow_pairs.records() == (), "the pair left with the configuration"
+        assert waiting.seen, "the run had really started before the switch"
+
+    asyncio.run(scenario())
 
 
 # --- an older feature configuration is shown, never reinterpreted --------------------------

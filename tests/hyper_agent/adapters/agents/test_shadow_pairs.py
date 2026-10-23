@@ -1,0 +1,321 @@
+"""The shadow store: what it keeps, what it refuses, and what it never writes down (#773 §18).
+
+The store is the only place a shadow run exists. Its tests are therefore about the three ways a
+shadow could hurt the reply it shadows — waiting for it, queueing behind it, keeping it for ever —
+and about the one thing it must never do with the owner's words, which is log them.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from ppma.hyper_agent.adapters.agents.shadow_pairs import (
+    BUSY,
+    CLOSED,
+    DUPLICATE,
+    STORED,
+    ShadowPairs,
+)
+from ppma.hyper_agent.ports.ask import (
+    Agent,
+    AskAnswer,
+    AskBudget,
+    AskRequest,
+    TextShape,
+)
+from ppma.hyper_agent.ports.shadow import ShadowPair
+from ppma.hyper_agent.ports.types import ModelProvenance, Usage
+
+NOW = datetime(2026, 10, 24, 9, 0, tzinfo=UTC)
+
+
+def _request(question: str = "hello") -> AskRequest:
+    return AskRequest(
+        task="converse.reply",
+        instructions="reply",
+        question=question,
+        shape=TextShape(),
+        budget=AskBudget(max_seconds=30),
+    )
+
+
+def _pair(request_id: str = "req-1", *, at: datetime = NOW, question: str = "hello") -> ShadowPair:
+    return ShadowPair(
+        request_id=request_id,
+        task="converse.reply",
+        probability=1.0,
+        window="warmup",
+        created_at=at,
+        request=_request(question),
+        api_text="from the api",
+    )
+
+
+class SlowAgent:
+    """An agent that answers only when the test lets it, so "in flight" lasts as long as needed."""
+
+    def __init__(self, text: str | None = "from the local", error: BaseException | None = None):
+        self.text = text
+        self.error = error
+        self.seen: list[AskRequest] = []
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    @property
+    def name(self) -> str:
+        return "slow"
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        self.seen.append(request)
+        self.started.set()
+        await self.release.wait()
+        if self.error is not None:
+            raise self.error
+        return AskAnswer(
+            text=self.text,
+            json=None,
+            options=None,
+            calibrated=False,
+            provenance=ModelProvenance(adapter="slow", model="slow", at=NOW),
+            usage=Usage(input_tokens=1, output_tokens=1),
+        )
+
+
+class Clock:
+    """A clock the test moves by hand, because the time-to-live is a rule worth testing."""
+
+    def __init__(self) -> None:
+        self.now = NOW
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+def _offer(store: ShadowPairs, pair: ShadowPair, agent: Agent) -> str:
+    return asyncio.run(store.offer(pair, agent))
+
+
+def test_a_drawn_pair_is_kept_with_the_exact_request_the_api_saw() -> None:
+    # H01: the pair is the frozen value, not a re-built question, so "same input, shape and
+    # labels" is identity rather than a claim the local leg could quietly break.
+    async def scenario() -> None:
+        agent = SlowAgent()
+        store = ShadowPairs()
+        pair = _pair()
+        assert await store.offer(pair, agent) == STORED
+        agent.release.set()
+        await store.idle()
+        assert agent.seen == [pair.request]
+        assert agent.seen[0] is pair.request
+        assert store.collected() == 1
+        (record,) = store.records()
+        assert record.pair is pair
+        assert record.local_text == "from the local"
+        assert record.settled
+
+    asyncio.run(scenario())
+
+
+def test_the_foreground_is_not_made_to_wait_for_the_local_leg() -> None:
+    # H02: offer returns while the local run is still going, which is what keeps a reply inside
+    # its 30 seconds even when the model is slow.
+    async def scenario() -> None:
+        agent = SlowAgent()
+        store = ShadowPairs()
+        assert await store.offer(_pair(), agent) == STORED
+        # The offer has returned and the run has not: the reply is not behind it.
+        assert not store.records()[0].settled
+        assert store.busy
+        agent.release.set()
+        await store.idle()
+        assert store.records()[0].settled
+        assert not store.busy
+
+    asyncio.run(scenario())
+
+
+def test_a_second_offer_while_one_runs_is_skipped_rather_than_queued() -> None:
+    # H02: a queue of pending shadows would only grow into work nobody asked for, so the second
+    # offer is dropped and counted instead.
+    async def scenario() -> None:
+        first, second = SlowAgent(), SlowAgent()
+        store = ShadowPairs()
+        assert await store.offer(_pair("req-1"), first) == STORED
+        await first.started.wait()
+        assert await store.offer(_pair("req-2"), second) == BUSY
+        assert second.seen == []
+        assert store.counts().busy_skips == 1
+        assert store.collected() == 1
+        first.release.set()
+        await store.idle()
+
+    asyncio.run(scenario())
+
+
+def test_one_request_never_becomes_two_pairs() -> None:
+    # H10: two records of one request would weigh twice in any average computed from them.
+    async def scenario() -> None:
+        agent = SlowAgent()
+        store = ShadowPairs()
+        assert await store.offer(_pair("req-1"), agent) == STORED
+        agent.release.set()
+        await store.idle()
+        agent.release.clear()
+        assert await store.offer(_pair("req-1"), agent) == DUPLICATE
+        assert store.counts().duplicates == 1
+        assert store.collected() == 1
+
+    asyncio.run(scenario())
+
+
+def test_a_full_store_drops_the_oldest_pair_and_says_so() -> None:
+    # H08: bounded in memory, with a count, so "why is this sample missing" has an answer.
+    async def scenario() -> None:
+        agent = SlowAgent()
+        store = ShadowPairs(limit=2)
+        for index, request_id in enumerate(("req-1", "req-2")):
+            agent.release.set()
+            assert await store.offer(_pair(request_id), agent) == STORED
+            await store.idle()
+            agent.release.clear()
+            assert index >= 0
+        assert [record.pair.request_id for record in store.records()] == ["req-1", "req-2"]
+
+        agent.release.set()
+        assert await store.offer(_pair("req-3"), agent) == STORED
+        await store.idle()
+        assert [record.pair.request_id for record in store.records()] == ["req-2", "req-3"]
+        assert store.counts().dropped == 1
+
+    asyncio.run(scenario())
+
+
+def test_a_pair_is_forgotten_when_it_outlives_its_day() -> None:
+    # H08: the owner's words are not kept for ever, and the forgetting needs no request to read
+    # them — it happens on the next look, because a shadow run is not a store for later.
+    async def scenario() -> None:
+        clock = Clock()
+        agent = SlowAgent()
+        store = ShadowPairs(ttl_seconds=60.0, clock=clock)
+        agent.release.set()
+        assert await store.offer(_pair("req-1"), agent) == STORED
+        await store.idle()
+        assert store.collected() == 1
+        clock.now = NOW + timedelta(seconds=61)
+        assert store.collected() == 0
+        assert store.records() == ()
+        # Forgotten means forgotten: the same id may be drawn again rather than counted a
+        # duplicate of a pair nobody holds.
+        agent.release.clear()
+        assert await store.offer(_pair("req-1", at=clock.now), agent) == STORED
+
+    asyncio.run(scenario())
+
+
+def test_the_owners_words_never_reach_a_log(caplog: pytest.LogCaptureFixture) -> None:
+    # H08: a log or a crash dump is not a copy of the owner's traffic. The id and the task are
+    # routing facts; the question and both answers are not.
+    async def scenario() -> None:
+        agent = SlowAgent(text="a private answer")
+        store = ShadowPairs()
+        with caplog.at_level(logging.DEBUG, logger="ppma.hyper_agent.adapters.agents.shadow_pairs"):
+            agent.release.set()
+            assert await store.offer(_pair(question="a private question"), agent) == STORED
+            await store.idle()
+
+    asyncio.run(scenario())
+    logged = caplog.text
+    assert "req-1" in logged
+    assert "converse.reply" in logged
+    assert "a private question" not in logged
+    assert "a private answer" not in logged
+    assert "from the api" not in logged
+
+
+def test_a_local_failure_is_recorded_as_a_failure_not_as_an_empty_answer() -> None:
+    # H05: "the model broke" must not read as "the model said nothing", or a failed run would
+    # teach whatever an empty answer teaches.
+    async def scenario() -> None:
+        agent = SlowAgent(error=RuntimeError("connection refused"))
+        store = ShadowPairs()
+        agent.release.set()
+        assert await store.offer(_pair(), agent) == STORED
+        await store.idle()
+        (record,) = store.records()
+        assert record.failure == "RuntimeError"
+        assert record.local_text is None
+        assert record.settled
+        counts = store.counts()
+        assert (counts.answered, counts.failed) == (0, 1)
+
+    asyncio.run(scenario())
+
+
+def test_a_non_text_answer_is_a_failure_rather_than_an_empty_text() -> None:
+    # H05: a JSON answer is not a text this slice can compare, and reading its absent field as
+    # "" would silently enter an empty answer into the comparison.
+    async def scenario() -> None:
+        agent = SlowAgent(text=None)
+        store = ShadowPairs()
+        agent.release.set()
+        assert await store.offer(_pair(), agent) == STORED
+        await store.idle()
+        (record,) = store.records()
+        assert record.local_text is None
+        assert record.failure == "answered in a non-text shape"
+        assert store.counts().answered == 0
+
+    asyncio.run(scenario())
+
+
+def test_turning_the_switch_off_cancels_the_run_that_is_already_going() -> None:
+    # §8.2/H08: "stop" stops the shadow work, not just the next offer. The pair is dropped too,
+    # because it belongs to a configuration the owner has just left.
+    async def scenario() -> None:
+        agent = SlowAgent()
+        store = ShadowPairs()
+        assert await store.offer(_pair(), agent) == STORED
+        await agent.started.wait()
+        await store.stop()
+        assert not store.busy
+        assert store.records() == ()
+        assert store.collected() == 0
+        # Not final: the owner may switch it back on in the same session.
+        agent.release.set()
+        assert await store.offer(_pair("req-2"), agent) == STORED
+
+    asyncio.run(scenario())
+
+
+def test_after_a_close_nothing_new_starts() -> None:
+    # H08: the process is leaving, so nothing outlives it — no task, no held pair, no new offer.
+    async def scenario() -> None:
+        agent = SlowAgent()
+        store = ShadowPairs()
+        assert await store.offer(_pair(), agent) == STORED
+        await agent.started.wait()
+        await store.close()
+        assert store.records() == ()
+        assert await store.offer(_pair("req-2"), agent) == CLOSED
+        assert store.counts().closed_skips == 1
+
+    asyncio.run(scenario())
+
+
+def test_a_reader_sees_the_same_counts_as_the_store() -> None:
+    # H03: the counts are what a card or a report can say about coverage; nothing here is content.
+    async def scenario() -> None:
+        agent = SlowAgent()
+        store = ShadowPairs()
+        agent.release.set()
+        assert await store.offer(_pair(), agent) == STORED
+        await store.idle()
+        counts = store.counts()
+        assert (counts.held, counts.settled, counts.answered, counts.failed) == (1, 1, 1, 0)
+        assert store.collected() == counts.held
+
+    asyncio.run(scenario())

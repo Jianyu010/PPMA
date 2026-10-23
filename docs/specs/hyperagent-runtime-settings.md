@@ -277,8 +277,20 @@ the cohort holds 50 comparable pairs the warmup rate applies (1.0), after that t
 force, so a report divides by the chance each request had of being drawn instead of describing
 only the requests that happened to be sampled — the difference between "the local model was fast
 and right" and an estimate over the traffic. A skip records which kind it was: the owner's
-switch, no attached engine, or the draw. The draw is the only part that exists today: nothing
-runs a shadow yet, so no switch or rate claims a learning effect.
+switch, no attached engine, or the draw.
+
+A drawn pair is then actually run. The router offers it to
+`hyper_agent/adapters/agents/shadow_pairs.py` only after the API has answered, and only for the
+interactive reply: a command decision or a dispatch has its own contract, and comparing one needs a
+rubric that does not exist yet (H04). The store asks the local engine the frozen request as a task
+of its own, so the reply never waits for it, and a request that arrives while one shadow is running
+is skipped rather than queued — a queue would only grow into work nobody asked for. One request id
+never becomes two pairs (a retry would otherwise weigh twice in any average), the store is bounded
+to 200 pairs for a day, and it is in memory only, logging ids and task names and never the owner's
+words. Turning the switch off, or detaching the model, cancels the run in flight and drops the
+pairs with it, because they belong to a configuration the owner has just left. What does not exist
+yet is the comparison: pairs are kept and nothing weighs them, so no switch or rate claims a
+learning effect, and the reference scores a routing decision would read are still absent.
 
 **What switched is countable, and the counts carry no content.** `GET
 /_local/routing/diagnostics` reports, per process, how many asks the router saw, which engine was

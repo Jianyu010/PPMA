@@ -1,0 +1,253 @@
+"""Where a drawn pair goes, and the one local run it may share (#773 §18, H02, H08, H10).
+
+The sampler decides whether a request the API is answering may also be asked of the local engine.
+This module is the answer to "then what": it holds the pairs, starts the second leg without making
+the owner wait for it, and keeps the result for a comparison that does not exist yet.
+
+Three rules shape it, and each one is a way a shadow run could hurt the reply it shadows.
+
+*One shadow at a time.* A local model answering twice at once splits the machine that is also
+serving the foreground, and the doc's rule is that a shadow that cannot start is **skipped, not
+queued** — the owner's reply never waits behind a comparison, and a queue of pending shadows would
+only grow into work nobody asked for. So the second offer while one is running is answered
+"busy" and dropped, with a count that says so.
+
+*Bounded, and forgotten on time.* Pairs hold the owner's own words, so they live in memory only,
+behind a limit and a time-to-live: the oldest pair is dropped when the store is full, and every
+pair expires a day after it was drawn. Nothing is written to disk and nothing is logged but ids and
+task names (H08), so a log or a crash dump is not a copy of the owner's traffic.
+
+*One pair per request.* A retry, a re-read or a second draw of the same request never becomes a
+second pair (H10), because two records of one request would weigh twice in any average computed
+from them.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+
+from ppma.hyper_agent.ports.ask import Agent
+from ppma.hyper_agent.ports.shadow import ShadowPair, ShadowRecord
+
+logger = logging.getLogger(__name__)
+
+STORED = "stored"
+"""The pair was kept and its local run started."""
+
+DUPLICATE = "duplicate"
+"""This request already has a pair, so the offer was dropped (H10)."""
+
+BUSY = "busy"
+"""A local shadow is still running, so this one is skipped rather than queued (H02)."""
+
+CLOSED = "closed"
+"""Shadow learning was turned off or the process is leaving, so nothing new starts (H08)."""
+
+DEFAULT_PAIR_LIMIT = 200
+"""How many pairs are held at once; older ones are dropped first."""
+
+DEFAULT_TTL_SECONDS = 24 * 60 * 60.0
+"""A pair is forgotten a day after it was drawn, whether or not anything compared it."""
+
+
+@dataclass(frozen=True, slots=True)
+class ShadowCounts:
+    """What the store has done, so a card or a report can say why pairs are missing (H03)."""
+
+    held: int
+    settled: int
+    answered: int
+    failed: int
+    duplicates: int
+    busy_skips: int
+    dropped: int
+    closed_skips: int
+
+
+class ShadowPairs:
+    """The bounded pair store, and the single local run it allows at a time.
+
+    The clock is injected because the time-to-live is a rule worth testing without waiting a day;
+    nothing else here is time-dependent.
+    """
+
+    def __init__(
+        self,
+        *,
+        limit: int = DEFAULT_PAIR_LIMIT,
+        ttl_seconds: float = DEFAULT_TTL_SECONDS,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._limit = max(limit, 1)
+        self._ttl = timedelta(seconds=ttl_seconds)
+        self._clock = clock
+        self._records: list[ShadowRecord] = []
+        self._ids: set[str] = set()
+        self._busy = False
+        self._closed = False
+        self._task: asyncio.Task[None] | None = None
+        self._duplicates = 0
+        self._busy_skips = 0
+        self._dropped = 0
+        self._closed_skips = 0
+
+    # ------------------------------------------------------------------ reading
+
+    def collected(self) -> int:
+        """How many pairs are held, which is what selects the sampler's warmup or steady rate."""
+        # Expired pairs count as gone: the rate a request is drawn at should follow the pairs that
+        # still exist, not the ones this store has forgotten but not yet swept (H08).
+        self._expire()
+        return len(self._records)
+
+    def records(self) -> tuple[ShadowRecord, ...]:
+        """Every held pair, oldest first, after forgetting the ones that outlived their day."""
+        self._expire()
+        return tuple(self._records)
+
+    def counts(self) -> ShadowCounts:
+        """What this store has done so far; counters, never content."""
+        records = self.records()
+        settled = [record for record in records if record.settled]
+        return ShadowCounts(
+            held=len(records),
+            settled=len(settled),
+            answered=sum(1 for record in settled if record.local_text is not None),
+            failed=sum(1 for record in settled if record.failure is not None),
+            duplicates=self._duplicates,
+            busy_skips=self._busy_skips,
+            dropped=self._dropped,
+            closed_skips=self._closed_skips,
+        )
+
+    @property
+    def busy(self) -> bool:
+        """Whether a shadow run is in flight, which is why a new one would be skipped."""
+        return self._busy
+
+    # ------------------------------------------------------------------ offering
+
+    async def offer(self, pair: ShadowPair, agent: Agent) -> str:
+        """Keep ``pair`` and start its local run, or answer why it was not kept.
+
+        Returns immediately: the run continues as a task, because the caller is answering the owner
+        and must not wait for a comparison (H02). Every refusal is a normal outcome — a full store,
+        a busy engine, a closed switch — and never an exception the reply would have to handle.
+        """
+        self._expire()
+        if self._closed:
+            self._closed_skips += 1
+            return CLOSED
+        if pair.request_id in self._ids:
+            self._duplicates += 1
+            return DUPLICATE
+        if self._busy:
+            self._busy_skips += 1
+            return BUSY
+        record = ShadowRecord(pair=pair)
+        self._records.append(record)
+        self._ids.add(pair.request_id)
+        self._trim()
+        self._busy = True
+        self._task = asyncio.get_running_loop().create_task(self._run(record, agent))
+        # The id and the task only: a pair's words are the owner's and never reach a log (H08).
+        logger.debug("shadow: started %s for task %s", pair.request_id, pair.task)
+        return STORED
+
+    def cancel_pending(self) -> None:
+        """Forget the held pairs and cancel the run in flight without waiting for it.
+
+        The switch can be turned off from a request handler that cannot await the shadow it is
+        cancelling, so the cancellation itself is synchronous; ``stop`` is the awaiting form for
+        the paths that can wait. Forgetting the pairs is part of it: they belong to a configuration
+        the owner has just left.
+        """
+        self._records.clear()
+        self._ids.clear()
+        task, self._task = self._task, None
+        self._busy = False
+        if task is not None and not task.done():
+            task.cancel()
+
+    async def stop(self) -> None:
+        """Cancel the run in flight and forget the held pairs, but keep taking new ones.
+
+        This is what turning the shadow switch off, or detaching the engine it would ask, does
+        (§8.2: disabling local stops its shadow work). It is deliberately not final: the owner may
+        switch it back on in the same session, and the store then starts from empty rather than
+        from pairs that belong to a configuration that no longer exists.
+        """
+        task = self._task
+        self.cancel_pending()
+        await self._join(task)
+
+    async def close(self) -> None:
+        """Stop accepting pairs and cancel the run in flight, so nothing outlives the switch."""
+        self._closed = True
+        await self.stop()
+
+    async def idle(self) -> None:
+        """Wait for the run in flight, if any; the foreground never calls this."""
+        await self._join(self._task)
+
+    @staticmethod
+    async def _join(task: asyncio.Task[None] | None) -> None:
+        """Wait for one shadow run to finish, whether it answered or was cancelled."""
+        if task is not None and not task.done():
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+    # ------------------------------------------------------------------ internals
+
+    async def _run(self, record: ShadowRecord, agent: Agent) -> None:
+        """Ask the local engine the frozen request, and settle the record either way."""
+        pair = record.pair
+        try:
+            answer = await agent.ask(pair.request)
+        except Exception as exc:  # a shadow failure is a datum, never a failure of the reply
+            self._settle(record, record.with_failure(type(exc).__name__, self._clock()))
+            logger.info("shadow: %s did not answer (%s)", pair.request_id, type(exc).__name__)
+            return
+        finally:
+            # Only a run that is still the current one clears the busy flag: a cancelled run that
+            # has already been replaced must not open the door for a second shadow (H02).
+            if self._task is asyncio.current_task():
+                self._busy = False
+                self._task = None
+        text = answer.text
+        if text is None:
+            # A JSON or options answer is not a text this slice can compare; saying so keeps it
+            # out of the answered count instead of reading an absent field as an empty answer (H05).
+            self._settle(record, record.with_failure("answered in a non-text shape", self._clock()))
+            return
+        self._settle(record, record.with_answer(text, self._clock()))
+        logger.info("shadow: %s answered", pair.request_id)
+
+    def _settle(self, record: ShadowRecord, settled: ShadowRecord) -> None:
+        """Replace the pending record with its settled form, where it still exists."""
+        for index, held in enumerate(self._records):
+            if held is record:
+                self._records[index] = settled
+                return
+
+    def _trim(self) -> None:
+        """Drop the oldest pairs beyond the limit, counting each one so a report can say so."""
+        while len(self._records) > self._limit:
+            dropped = self._records.pop(0)
+            self._ids.discard(dropped.pair.request_id)
+            self._dropped += 1
+
+    def _expire(self) -> None:
+        """Forget pairs older than the time-to-live; they hold the owner's words."""
+        if not self._records:
+            return
+        oldest = self._clock() - self._ttl
+        kept = [record for record in self._records if record.pair.created_at >= oldest]
+        if len(kept) != len(self._records):
+            self._ids = {record.pair.request_id for record in kept}
+            self._records = kept

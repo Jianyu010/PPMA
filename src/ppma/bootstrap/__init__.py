@@ -740,6 +740,9 @@ def build(
             clock=_utcnow,
             stats=manager.switch_stats,
             sends=manager.local_sends,
+            # The shadow store is the sampler's consumer: the router draws a pair, the store runs
+            # it without the owner waiting, and both are closed by the same switch (§18, H02).
+            shadow=manager.shadow_pairs,
         )
     built_agent = TallyAgent(inner, mode=inference, cassette=store, cap=cap)
     missions: Harness | None = None
