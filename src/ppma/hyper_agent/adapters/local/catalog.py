@@ -8,9 +8,10 @@ headroom for the system and the context that shares the window, and its download
 free disk. Nothing is offered "close enough" and nothing is trimmed to fit — an option that would
 not answer inside the interactive bound is worse than no option.
 
-*No unpinned download.* A candidate whose digest this build has not resolved carries ``None`` and
-is offered as a name the chooser knows but the installer must refuse. A tag can be re-pointed; a
-digest cannot, so an unresolved one is shown, not silently resolved at install time.
+*No unpinned download.* A candidate is pulled only at a digest this build resolved beforehand: a
+tag can be re-pointed, a digest cannot. Every entry below is pinned; the field stays nullable so a
+future one can be listed while its digest is still unknown, and an install must refuse that one
+rather than resolve it on the way to the download.
 
 Ordering is by the resource a trial would cost, smallest first. That is deliberate: the doc asks
 for ranking by measured latency and task quality, and this build has no measurements on the
@@ -22,8 +23,13 @@ from __future__ import annotations
 
 from ppma.hyper_agent.ports.local_install import Candidate, CandidateList, HardwareSnapshot
 
-CATALOG_REVISION = "2026-10-23.2"
-"""The revision of this list. A saved choice names it so a later build can tell it is stale."""
+CATALOG_REVISION = "2026-10-24.1"
+"""The revision of this list. A saved choice names it so a later build can tell it is stale.
+
+``.2`` (2026-10-23) pinned one digest; this revision pins the other two and replaces the rounded
+download figures with the observed totals, so a choice saved against the older list names figures
+this build no longer stands behind.
+"""
 
 MAX_OFFERED = 3
 """The most options a chooser shows: more than three is a menu, not a choice (§8.2)."""
@@ -37,15 +43,23 @@ weights, and the window, the prompt and the rest of the app need the remainder.
 
 _GIB = 1024**3
 
+# Where every figure below comes from, so a later build can tell what was observed from what was
+# rounded. A digest is the sha256 of the registry manifest body for that tag
+# (``registry.ollama.ai/v2/library/<name>/manifests/<tag>``, manifest v2) — the value a daemon
+# reports as the model's own digest in ``/api/tags``. That recipe was checked, not assumed: hashing
+# the fetched bodies reproduces the digests the store reported for every model this machine held,
+# one of them (``llama3.2:3b``) pulled here for the purpose. ``download_bytes`` is that manifest's
+# layers plus its config blob, the total a pull reports, and each computed total equals the size the
+# store reports for that tag — which is why the round "about 2 GB" figures gave way to the observed
+# ones: this number decides whether a download is offered at all and how a shortfall is worded.
+# Memory and window stay the publisher's guidance, never a measurement of this machine.
 CATALOG: tuple[Candidate, ...] = (
-    # Digest left unresolved on purpose: this build pins no manifest, so an install must refuse
-    # the candidate rather than pull whatever the tag points at today.
     Candidate(
         catalog_id="llama32-3b",
         label="lightweight",
         model="llama3.2:3b",
-        digest=None,
-        download_bytes=2 * _GIB,
+        digest="sha256:a80c4f17acd55265feec403c7aef86be0c25983ab279d83f3bcd3abbcb5b8b72",
+        download_bytes=2_019_393_189,
         memory_bytes=4 * _GIB,
         context_tokens=131_072,
         tier="lightweight",
@@ -55,18 +69,13 @@ CATALOG: tuple[Candidate, ...] = (
         catalog_id="qwen3-4b",
         label="balanced",
         model="qwen3:4b",
-        digest=None,
-        download_bytes=3 * _GIB,
+        digest="sha256:359d7dd4bcdab3d86b87d73ac27966f4dbb9f5efdfcc75d34a8764a09474fae7",
+        download_bytes=2_497_293_931,
         memory_bytes=5 * _GIB,
         context_tokens=40_960,
         tier="balanced",
         reason="The usual first trial on a recent laptop.",
     ),
-    # The one digest this build could verify: read from the registry manifest a local daemon
-    # resolved for this tag (``GET /api/tags``), not from a page's short hash, with the size the
-    # store reported. A pinned digest keeps its meaning when the tag is re-pointed upstream, which
-    # is the whole reason to pin one; the entries above stay unresolved because no manifest for
-    # them was seen here, and an install must refuse those rather than pull a moving tag.
     Candidate(
         catalog_id="qwen3-8b",
         label="stronger",

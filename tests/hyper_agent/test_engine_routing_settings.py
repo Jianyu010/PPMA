@@ -18,10 +18,11 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from ppma.api.engine_settings import router_for
+from ppma.bootstrap import engine_runtime as engine_module
 from ppma.bootstrap.engine_runtime import EngineManager
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.local.catalog import CATALOG
-from ppma.hyper_agent.ports.local_install import HardwareSnapshot
+from ppma.hyper_agent.ports.local_install import CandidateList, HardwareSnapshot
 from ppma.hyper_agent.ports.local_runtime import (
     PROBE_PROMPT,
     ProbeAnswer,
@@ -738,7 +739,10 @@ def test_choosing_a_candidate_records_it_without_installing_anything(
     selection = body["local"]["catalog_selection"]
     assert selection["catalog_id"] == "qwen3-4b"
     assert selection["variant"] == "qwen3:4b"
-    assert selection["digest"] is None
+    # A choice carries the pinned digest, so a later install pulls those bytes and no other.
+    assert selection["digest"] == (
+        "sha256:359d7dd4bcdab3d86b87d73ac27966f4dbb9f5efdfcc75d34a8764a09474fae7"
+    )
     # The advertised window is not trusted as the usable one.
     assert selection["context_tokens"] == 8192
     # Nothing was bound, enabled or started by choosing (§8.3).
@@ -989,13 +993,29 @@ def test_an_install_leaves_the_local_engine_unbound_until_it_finishes(
 
 
 def test_a_candidate_without_a_pinned_digest_cannot_be_installed(
-    install_client: tuple[TestClient, _FakeRuntime],
+    install_client: tuple[TestClient, _FakeRuntime], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A tag can be re-pointed; a digest cannot, so an unresolved one is refused (§8.3)."""
+    """A tag can be re-pointed; a digest cannot, so an unresolved one is refused (§8.3).
+
+    Every candidate this build ships is pinned, so the refusal is exercised by removing a digest
+    from the offer: the field stays nullable for a future entry, and the guard must keep refusing
+    rather than resolve a tag on the way to a download.
+    """
     client, runtime = install_client
+    unpinned = (PINNED.model_copy(update={"digest": None}),)
+    monkeypatch.setattr(
+        engine_module,
+        "recommend",
+        lambda snapshot: CandidateList(
+            snapshot=snapshot,
+            catalog_revision="rev-unpinned",
+            candidates=unpinned,
+            api_only=False,
+        ),
+    )
     response = client.post(
         "/_local/routing/local/install",
-        json={"catalog_id": "qwen3-4b", "snapshot_id": "snap-fixed", "idempotency_key": "click-1"},
+        json={"catalog_id": "qwen3-8b", "snapshot_id": "snap-fixed", "idempotency_key": "click-1"},
     )
     assert response.status_code == 422
     assert "pinned digest" in response.json()["detail"]

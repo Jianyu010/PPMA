@@ -184,11 +184,18 @@ a machine that will not report its memory is offered nothing rather than a guess
 what a trial would cost, smallest first, because this build has no latency or quality measurements
 on the owner's hardware: every candidate reports `unprofiled`, and an empty list is a normal
 `api_only` answer with one bounded sentence, not an error or a prompt to install. A candidate
-carries a manifest digest only when this build saw that manifest: `qwen3:8b` is pinned from the
-registry manifest a local daemon resolved for the tag, with the size the store reported, while the
-other two carry `digest: null` because no manifest for them was seen here, and an install refuses an
-unresolved digest rather than pull a tag that can be re-pointed. A pinned digest keeps its meaning
-when the tag moves upstream, which is the whole reason to pin one.
+carries a manifest digest, and this build pins all three: each digest is the sha256 of that tag's
+registry manifest body, which is what a daemon reports as the model's own digest in `GET /api/tags`,
+and `download_bytes` is that manifest's layers plus its config blob — the total a pull reports. The
+recipe is checked rather than assumed: hashing a tag's fetched body reproduces the digest the store
+reports for that model, on every model this machine held — including `llama3.2:3b`, pulled here for
+the purpose, which then reported exactly the pinned digest and exactly the pinned total — and each
+computed total equals the reported size byte for byte, which is why the other two entries' round
+"about 2 GB" figures gave way to their observed totals: that number decides whether a download is
+offered at all and how a shortfall is worded. `digest` stays nullable, and an install refuses an
+unresolved one rather than pull a tag that can be re-pointed: a pinned digest keeps its meaning when
+the tag moves upstream, which is the whole reason to pin one. No candidate in this build is in that
+state.
 
 **Choosing is not installing.** `PUT /_local/routing/local/selection` records the candidate the
 owner picked, the variant tag it maps to, its digest and the window to start from, and nothing
@@ -352,11 +359,13 @@ invented position. An older saved config shows its `migration_required` note wit
 **The same card offers the install, and a candidate is a name with its cost.** Below the switch the
 card lists what this machine could install: at most three candidates, each a tier name, the model
 tag, the download size and the publisher's memory suggestion, plus «Not tried on this machine yet»
-while no measurement exists. A candidate this build has not pinned a digest for still appears, with
-the sentence that PPMA cannot install it yet and a disabled button: the honest answer is a visible
-refusal, not a hidden row that makes the machine look unable to install anything. The sizes are the
-publisher's figures for the download and the model's declared memory need, never a measurement of
-this machine, and the card says so.
+while no measurement exists. A candidate this build has not pinned a digest for would still appear,
+with the sentence that PPMA cannot install it yet and a disabled button: the honest answer is a
+visible refusal, not a hidden row that makes the machine look unable to install anything. None of the
+three shipped candidates is in that state — each carries its pinned digest — so that branch guards a
+future entry rather than warning the owner today. The download figure is that manifest's own total,
+the bytes a pull reports, while the memory figure is the publisher's guidance for the weights and
+never a measurement of this machine; the card says which is which.
 
 An open job is one row that reports the phase in words («Downloading the model», «Checking what was
 downloaded», «Asking it one test question», …), the bytes that landed against the manifest total, and

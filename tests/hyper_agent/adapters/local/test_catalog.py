@@ -99,19 +99,32 @@ def test_no_more_than_three_options_are_offered() -> None:
     assert len(offered.candidates) == MAX_OFFERED == 3
 
 
-def test_a_candidate_is_pinned_by_a_manifest_digest_or_shown_unresolved() -> None:
-    """A digest is pinned from a manifest this build saw, never resolved at install time.
+def test_every_candidate_is_pinned_by_a_manifest_digest() -> None:
+    """Each offer names a manifest this build resolved, never a tag to resolve at install time.
 
-    One candidate was verified against the registry manifest a local daemon resolved; the rest
-    carry ``None`` and an install must refuse them rather than pull whatever a tag points at.
+    The digests are the sha256 of each tag's registry manifest body — the value a daemon reports as
+    the model's own digest in ``/api/tags`` — and the sizes are those manifests' layers plus their
+    config blobs, so an offer and a shortfall sentence use the bytes a pull reports rather than a
+    rounded "about 2 GB".
     """
-    pinned = [candidate for candidate in CATALOG if candidate.digest is not None]
-    assert pinned, "nothing could be installed at all"
-    for candidate in pinned:
+    for candidate in CATALOG:
         digest = candidate.digest or ""
-        assert digest.startswith("sha256:")
-        assert len(digest.removeprefix("sha256:")) == 64
-    assert len(pinned) < len(CATALOG), "an unresolved digest must still be representable"
+        assert digest.startswith("sha256:"), candidate.catalog_id
+        assert len(digest.removeprefix("sha256:")) == 64, candidate.catalog_id
+        assert candidate.download_bytes > 0, candidate.catalog_id
+    digests = [candidate.digest for candidate in CATALOG]
+    assert len(set(digests)) == len(digests), "two candidates cannot pin the same manifest"
+
+
+def test_an_unresolved_digest_stays_representable_and_is_never_resolved_here() -> None:
+    """The rule outlives this list: a future entry may be listed before its digest is known.
+
+    ``recommend`` passes ``None`` through rather than resolving a tag on the way to an offer, so a
+    chooser can still show the name while an install refuses it (§8.3).
+    """
+    unpinned = CATALOG[0].model_copy(update={"digest": None})
+    offered = recommend(_machine(), catalog=(unpinned,))
+    assert [candidate.digest for candidate in offered.candidates] == [None]
 
 
 def test_an_advertised_window_is_carried_as_advertised_not_as_a_promise() -> None:
