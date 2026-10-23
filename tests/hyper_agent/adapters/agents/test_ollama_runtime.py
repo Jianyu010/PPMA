@@ -1,0 +1,269 @@
+"""Ollama over loopback, tested without a socket (#773 §8.4).
+
+The client is the part of the managed install that touches the owner's own machine, so its rules
+are checked here against a recording stand-in: no proxy is ever consulted, a pull is streamed and
+bounded, and what the daemon says it resolved is what the caller can verify.
+"""
+
+from __future__ import annotations
+
+import http.client
+import importlib
+import json
+from pathlib import Path
+from typing import cast
+
+import pytest
+
+from ppma.hyper_agent.adapters.agents.ollama_runtime import (
+    MAX_LINE_BYTES,
+    OllamaRuntime,
+)
+from ppma.hyper_agent.ports.local_runtime import LocalRuntimeError, PullProgress
+
+
+class FakeResponse:
+    """A response the client reads: a status, a stream of lines, and a body."""
+
+    def __init__(
+        self, status: int = 200, *, lines: list[bytes] | None = None, body: bytes = b"{}"
+    ) -> None:
+        self.status = status
+        self._lines = list(lines or [])
+        self._body = body
+        self.closed = False
+
+    def readline(self) -> bytes:
+        return self._lines.pop(0) if self._lines else b""
+
+    def read(self, amount: int = -1) -> bytes:
+        return self._body
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class FakeConnection:
+    """A connection that records the request it was given and answers with a prepared response."""
+
+    def __init__(self, response: FakeResponse) -> None:
+        self.response = response
+        self.calls: list[tuple[str, str, bytes | None]] = []
+        self.closed = False
+
+    def request(
+        self,
+        method: str,
+        url: str,
+        body: bytes | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        self.calls.append((method, url, body))
+
+    def getresponse(self) -> FakeResponse:
+        return self.response
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _runtime(
+    *responses: FakeResponse, base_url: str = "http://127.0.0.1:11434"
+) -> tuple[OllamaRuntime, list[FakeConnection]]:
+    """A client whose connections are handed out in order; every one is recorded."""
+    pending = list(responses)
+    opened: list[FakeConnection] = []
+
+    def connect(host: str, port: int, timeout: float) -> http.client.HTTPConnection:
+        connection = FakeConnection(pending.pop(0))
+        opened.append(connection)
+        return cast("http.client.HTTPConnection", connection)
+
+    return OllamaRuntime(base_url, connect=connect), opened
+
+
+def _json_response(payload: dict[str, object]) -> FakeResponse:
+    return FakeResponse(body=json.dumps(payload).encode())
+
+
+def _events(*payloads: dict[str, object]) -> FakeResponse:
+    return FakeResponse(lines=[json.dumps(item).encode() + b"\n" for item in payloads])
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "http://example.com:11434",
+        "https://127.0.0.1:11434",
+        "http://0.0.0.0:11434",
+        "http://192.168.1.5:11434",
+    ],
+)
+def test_a_local_runtime_must_be_a_loopback_http_endpoint(base_url: str) -> None:
+    """Any other address is somebody else's machine, which is not a local model (§12)."""
+    with pytest.raises(ValueError, match="loopback"):
+        OllamaRuntime(base_url)
+
+
+def test_the_version_is_read_from_the_daemon() -> None:
+    runtime, opened = _runtime(_json_response({"version": "0.12.3"}))
+    assert runtime.version() == "0.12.3"
+    assert opened[0].calls == [("GET", "/api/version", None)]
+    assert opened[0].closed
+
+
+def test_a_daemon_that_will_not_name_its_version_is_not_usable() -> None:
+    runtime, _ = _runtime(_json_response({"version": "  "}))
+    with pytest.raises(LocalRuntimeError, match="version"):
+        runtime.version()
+
+
+def test_the_model_list_reports_those_with_a_digest() -> None:
+    """The digest is the whole point: it is what a pinned choice is compared against."""
+    runtime, _ = _runtime(
+        _json_response(
+            {
+                "models": [
+                    {"model": "qwen3:4b", "digest": "sha256:abc", "size": 3300000000},
+                    {"model": "no-digest", "size": 1},
+                    "not a record",
+                    {"model": "qwen3:2b", "digest": "sha256:def", "size": -1},
+                ]
+            }
+        )
+    )
+    models = runtime.models()
+    assert [(model.model, model.digest, model.size_bytes) for model in models] == [
+        ("qwen3:4b", "sha256:abc", 3300000000),
+        ("qwen3:2b", "sha256:def", 0),
+    ]
+
+
+def test_a_daemon_that_answers_no_list_is_an_error_not_an_empty_store() -> None:
+    """An empty store and "I could not tell you" must not read the same: one hides a deletion."""
+    runtime, _ = _runtime(_json_response({"not": "a list"}))
+    with pytest.raises(LocalRuntimeError, match="list its models"):
+        runtime.models()
+
+
+def test_a_pull_streams_progress_and_answers_what_the_tag_resolved_to() -> None:
+    runtime, opened = _runtime(
+        _events(
+            {"status": "pulling manifest"},
+            {"status": "pulling", "digest": "sha256:blob", "completed": 10, "total": 100},
+            {"status": "pulling", "digest": "sha256:blob", "completed": 100, "total": 100},
+            {"status": "success"},
+            {"status": "this line is after success and must not be read"},
+        ),
+        _json_response({"models": [{"model": "qwen3:4b", "digest": "sha256:abc", "size": 100}]}),
+    )
+    seen: list[PullProgress] = []
+    pulled = runtime.pull("qwen3:4b", on_progress=seen.append)
+    assert pulled.digest == "sha256:abc"
+    assert pulled.size_bytes == 100
+    # The status line carries no byte count, and is reported as unknown rather than as zero.
+    assert [(item.status, item.completed_bytes, item.total_bytes) for item in seen] == [
+        ("pulling manifest", None, None),
+        ("pulling", 10, 100),
+        ("pulling", 100, 100),
+    ]
+    assert opened[0].calls == [
+        ("POST", "/api/pull", json.dumps({"model": "qwen3:4b", "stream": True}).encode())
+    ]
+    assert opened[0].closed
+
+
+def test_a_pull_that_the_daemon_reports_as_failed_raises_that_reason() -> None:
+    runtime, _ = _runtime(_events({"error": "manifest unknown"}))
+    with pytest.raises(LocalRuntimeError, match="manifest unknown") as caught:
+        runtime.pull("qwen3:4b")
+    # The daemon answered properly; retrying the same pull will not help.
+    assert caught.value.transient is False
+
+
+def test_a_refused_pull_is_worth_retrying() -> None:
+    runtime, _ = _runtime(FakeResponse(status=503))
+    with pytest.raises(LocalRuntimeError) as caught:
+        runtime.pull("qwen3:4b")
+    assert caught.value.transient is True
+
+
+def test_an_unreachable_daemon_is_transient_so_the_job_can_wait() -> None:
+    def refusing(host: str, port: int, timeout: float) -> http.client.HTTPConnection:
+        return cast("http.client.HTTPConnection", _Raising())
+
+    runtime = OllamaRuntime(connect=refusing)
+    with pytest.raises(LocalRuntimeError) as caught:
+        runtime.models()
+    assert caught.value.transient is True
+    assert "not reachable" in str(caught.value)
+
+
+class _Raising:
+    """A connection that cannot even be opened: the daemon is not listening."""
+
+    def request(self, *args: object, **kwargs: object) -> None:
+        raise ConnectionRefusedError("nobody home")
+
+    def getresponse(self) -> FakeResponse:
+        raise AssertionError("no response without a request")
+
+    def close(self) -> None:
+        return None
+
+
+def test_an_oversized_progress_line_is_refused_instead_of_buffered() -> None:
+    runtime, _ = _runtime(FakeResponse(lines=[b"x" * (MAX_LINE_BYTES + 1)]))
+    with pytest.raises(LocalRuntimeError, match="oversized"):
+        runtime.pull("qwen3:4b")
+
+
+def test_a_progress_line_that_is_not_json_is_refused() -> None:
+    runtime, _ = _runtime(FakeResponse(lines=[b"<html>not json</html>\n"]))
+    with pytest.raises(LocalRuntimeError, match="not JSON"):
+        runtime.pull("qwen3:4b")
+
+
+def test_a_pull_that_finished_without_the_model_is_not_an_install() -> None:
+    """Success in the stream is the daemon's claim; the store is what the caller can check."""
+    runtime, _ = _runtime(_events({"status": "success"}), _json_response({"models": []}))
+    with pytest.raises(LocalRuntimeError, match="does not list the model"):
+        runtime.pull("qwen3:4b")
+
+
+def test_a_tag_without_an_explicit_latest_matches_the_spelling_the_daemon_uses() -> None:
+    runtime, _ = _runtime(
+        _events({"status": "success"}),
+        _json_response({"models": [{"model": "qwen3:latest", "digest": "sha256:abc", "size": 5}]}),
+    )
+    assert runtime.pull("qwen3").digest == "sha256:abc"
+
+
+def test_a_blank_tag_is_refused_before_any_request() -> None:
+    runtime, opened = _runtime()
+    with pytest.raises(ValueError, match="blank"):
+        runtime.pull("   ")
+    assert opened == []
+
+
+def test_removing_a_model_asks_the_daemon_to_delete_that_one() -> None:
+    runtime, opened = _runtime(_json_response({"status": "success"}))
+    runtime.remove("qwen3:4b")
+    assert opened[0].calls == [
+        ("DELETE", "/api/delete", json.dumps({"model": "qwen3:4b"}).encode())
+    ]
+
+
+def test_the_client_never_consults_an_environment_proxy() -> None:
+    """§12: a proxy between the owner and their own machine is the failure this avoids.
+
+    Checked at the source, because a later "simplification" to ``urllib.request`` would silently
+    reintroduce ``HTTP_PROXY`` handling that no behavioural test would catch on a machine without
+    a proxy set.
+    """
+    module = importlib.import_module("ppma.hyper_agent.adapters.agents.ollama_runtime")
+    source = Path(cast("str", module.__file__)).read_text(encoding="utf-8")
+    assert "urllib.request" not in source
+    assert "ProxyHandler" not in source
+    assert "getproxies" not in source
+    assert "http.client.HTTPConnection(" in source

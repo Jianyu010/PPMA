@@ -238,10 +238,21 @@ PPMA starts comes back `paused` with `interrupted` — the old phase is a memory
 stopped, never evidence that it is still running, so the next step re-checks the disk and the
 process instead of trusting a flag. Bytes follow the disk, not the record: a resume may report
 fewer bytes than were recorded, and an unknown total stays `None` so the GUI shows indeterminate
-progress rather than 0%. **Nothing starts a job yet**: the downloader, the runtime launcher and the
-benchmark are injected implementations that do not exist in this build, so the record is written
-and tested but no endpoint opens one — shipping a control whose effect does not exist would be
+progress rather than 0%. **Nothing starts a job yet**: the launcher and the benchmark do not exist
+in this build, so no endpoint opens one — shipping a control whose effect does not exist would be
 worse than shipping none.
+
+**The runtime is Ollama on loopback, reached without an opener.** `OllamaRuntime` speaks
+`http.client` to `127.0.0.1:11434` rather than an opener built from the environment, which is
+stronger than clearing a proxy variable: no `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`, no `no_proxy`
+exception and no redirect handler is consulted at all, so neither prompts nor model bytes can be
+routed through a proxy and a redirect cannot move a local call somewhere else. Any address that is
+not loopback is refused when the client is built. A pull is an NDJSON stream read line by line with
+a cap on the line length and the line count, so a broken or hostile daemon cannot grow this process
+without bound; progress events carry the runtime's own byte counts and report "unknown" where the
+daemon gives none. What a pull answers is the model as the store now holds it, digest included,
+because that digest is what a pinned catalog choice is compared against: the stream's "success" is
+the daemon's claim, and the store is what a caller can check.
 
 **The settings page carries the dial.** *Configure your model* shows one «Model preference» card
 under the Main agent: a single thumb with «Local first» at 0 and «API first» at 100, the fixed
