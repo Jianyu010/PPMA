@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import lzma
 import urllib.error
 import zipfile
 import zlib
@@ -382,17 +383,73 @@ def test_only_wanted_routes_are_scanned_and_the_scan_stops_once_they_are_known()
     assert api.artifact_calls() == 1
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        zlib.error("Error -3 while decompressing data"),
+        lzma.LZMAError("Corrupt input data"),
+        NotImplementedError("compression type 99"),
+    ],
+)
 def test_an_artifact_that_cannot_be_decompressed_is_a_problem_not_a_crash(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, error: Exception
 ) -> None:
     def boom(*_args: Any, **_kwargs: Any) -> reconcile.Evidence:
-        raise zlib.error("Error -3 while decompressing data")
+        raise error
 
     monkeypatch.setattr(reconcile, "_download_artifact", lambda *_: b"zip")
     monkeypatch.setattr(reconcile, "validate_artifact", boom)
     evidence, problems = reconcile.collect_evidence(RerunApi(), REPO)  # type: ignore[arg-type]
     assert evidence == {}
     assert problems[(7, "offline")].startswith("offline: newest evidence artifact is invalid")
+
+
+class UnlistableApi:
+    """A run whose artifact listing cannot be read."""
+
+    def json(self, path: str) -> Any:
+        if path.startswith("/actions/workflows/e2e-evidence.yml/runs?"):
+            return {
+                "total_count": 1,
+                "workflow_runs": [_run(created_at="2026-10-22T00:00:00Z")],
+            }
+        if path.endswith("/artifacts?per_page=100&page=1"):
+            raise ValueError("artifacts is malformed")
+        raise AssertionError(path)
+
+
+def test_an_unreadable_run_listing_is_a_problem_not_a_crash() -> None:
+    evidence, problems = reconcile.collect_evidence(UnlistableApi(), REPO)  # type: ignore[arg-type]
+    assert evidence == {}
+    assert problems[(7, "offline")] == (
+        "offline: newest evidence run is unreadable (artifacts is malformed)"
+    )
+
+
+def test_a_targeted_event_scans_only_that_issue(monkeypatch: pytest.MonkeyPatch) -> None:
+    snapshot = _snapshot()
+    snapshot["issues"].append(
+        {
+            "number": 8,
+            "state": "open",
+            "title": "Other feature",
+            "body": "## Acceptance criteria\nEverything is done.",
+            "labels": [],
+        }
+    )
+    monkeypatch.setattr(reconcile, "collect", lambda *_args, **_kwargs: snapshot)
+    captured: dict[str, Any] = {}
+
+    def fake_evidence(*_args: Any, **kwargs: Any) -> tuple[dict[Any, Any], dict[Any, str]]:
+        captured.update(kwargs)
+        return {}, {}
+
+    monkeypatch.setattr(reconcile, "collect_evidence", fake_evidence)
+    monkeypatch.setattr(reconcile, "upsert_comment", lambda *_args: "created")
+    api: Any = FakeApi([])
+    outcomes = reconcile.run(api, FakeWriter(), REPO, trusted_sha=TESTED_SHA, target_issue=8)
+    assert outcomes == {8: "created"}
+    assert captured["wanted"] == {(8, "offline")}
 
 
 def test_a_malformed_receipt_type_is_rejected_as_a_validation_error() -> None:

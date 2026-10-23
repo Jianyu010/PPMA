@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import lzma
 import os
 import re
 import sys
@@ -208,8 +209,17 @@ def _unpack(raw: bytes) -> dict[str, bytes]:
             raise ValueError("artifact exceeds the unpacked size bound")
         try:
             files[info.filename] = archive.read(info)
-        except (EOFError, OSError, RuntimeError, zipfile.BadZipFile, zlib.error) as exc:
-            # A truncated or corrupt deflate stream is a bad artifact, not a crash (#1081 F3).
+        except (
+            EOFError,
+            NotImplementedError,
+            OSError,
+            RuntimeError,
+            zipfile.BadZipFile,
+            lzma.LZMAError,
+            zlib.error,
+        ) as exc:
+            # A truncated, unsupported or corrupt compression stream is a bad artifact, not a
+            # crash (#1081 F3).
             raise ValueError("artifact entry cannot be decompressed") from exc
     if "receipt.json" not in files:
         raise ValueError("artifact has no receipt")
@@ -388,7 +398,15 @@ def collect_evidence(
             title_key = (int(title.group("issue")), ROUTES.get(title.group("route"), ""))
             if wanted is not None and title_key[1] and title_key not in wanted:
                 continue
-        artifacts = _keyed_page(api, f"/actions/runs/{run_id}/artifacts", "artifacts")
+        try:
+            artifacts = _keyed_page(api, f"/actions/runs/{run_id}/artifacts", "artifacts")
+        except (ApiError, KeyError, OSError, TypeError, ValueError) as exc:
+            # An unreadable run listing is a problem for that run's target, never a reason to
+            # abandon the sweep (#1081 F3).
+            if title_key is not None and title_key[1]:
+                considered.add(title_key)
+                problems[title_key] = f"{title_key[1]}: newest evidence run is unreadable ({exc})"
+            continue
         # A re-run leaves an artifact per attempt beside the newest one; the newest attempt is
         # the evidence, whatever order the API lists them in (#1081 F2).
         artifacts.sort(
@@ -419,9 +437,11 @@ def collect_evidence(
             except (
                 ApiError,
                 EOFError,
+                NotImplementedError,
                 OSError,
                 TypeError,
                 ValueError,
+                lzma.LZMAError,
                 zipfile.BadZipFile,
                 zlib.error,
             ) as exc:
@@ -643,7 +663,18 @@ def run(
 ) -> dict[int, str]:
     snapshot = collect(api, repo, max_pages)
     inventory = analyze(snapshot)
-    wanted = {(result.number, route) for result in inventory for route in result.routes}
+    by_inventory = {result.number: result for result in inventory}
+    # A targeted event knows its scope before any artifact is read, so the evidence scan is
+    # narrowed to that Issue rather than every open one (#1081 F9).
+    targeted = target_numbers(
+        snapshot,
+        inventory,
+        {},
+        target_issue=target_issue,
+        target_pr=target_pr,
+    )
+    scope = targeted if (target_issue or target_pr) else list(by_inventory)
+    wanted = {(number, route) for number in scope for route in by_inventory[number].routes}
     evidence, problems = collect_evidence(api, repo, wanted=wanted)
     receipts = verified_receipts(snapshot, inventory, evidence, trusted_sha)
     results = analyze(snapshot, verified_evidence=receipts)

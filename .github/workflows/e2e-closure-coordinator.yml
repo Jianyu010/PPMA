@@ -32,10 +32,14 @@ concurrency:
 
 jobs:
   reconcile:
+    # Every path runs trusted-main code only: a pull_request_target event takes its workflow
+    # file, workflow_sha and scripts from the base branch, so a merge into any other branch
+    # must not run here (#1081 F10).
     if: >-
       ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')
           && (github.event_name != 'pull_request_target'
-              || github.event.pull_request.merged == true) }}
+              || (github.event.pull_request.merged == true
+                  && github.event.pull_request.base.ref == 'main')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
