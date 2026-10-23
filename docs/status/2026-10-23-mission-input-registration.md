@@ -10,4 +10,5 @@
   route of the task and a pass left with nothing to do because the cap is full reports the blocked
   backlog instead of reporting an idle scan. A route whose matcher requires flow labels — which no
   ledger event carries — is logged when its scan is created, so an authorized subscription that can
-  never fire is not silent.
+  never fire is not silent; one whose *exception* names labels is logged separately as too broad,
+  because it does fire and its exception never subtracts.

@@ -620,7 +620,10 @@ Missions stays its own component and reaches PPMA only over that protocol.
   The pass that commits a send intent also wakes the outbox drain: no doorbell rings for an event
   recorded before that intent existed. The intent's body is the rendered
   `CoreToMission` itself — Host validates it with `parse_mission_message` and blocks anything that
-  is not a committed Core → Missions message.
+  is not a committed Core → Missions message. Flow labels have no source on a ledger event, so a
+  matcher that pins them fails closed and is logged when its scan is created: as a subscription that
+  can never fire when the labels are in a clause, and as a route that registers more than it was
+  authorized to when they are in an exception (it still fires, and the exception never subtracts).
 - **Planned:** the fenced-epoch confirmation of #1152.
 - **Not here:** the Missions process itself, review verdicts and model questions (the Core's
   Commander), lanes and timers (the Runtime).

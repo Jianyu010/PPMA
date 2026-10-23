@@ -22,6 +22,7 @@ from ppma.core.mission_control import routes
 from ppma.core.mission_control.routes import (
     EventFacts,
     clause_matches,
+    excludes_on_labels,
     facts_of,
     matcher_matches,
     requires_labels,
@@ -253,11 +254,23 @@ def test_a_revision_pin_excludes_the_other_revision() -> None:
 def test_requires_labels_says_which_subscriptions_can_never_fire() -> None:
     """The predicate answers honestly; this is how a caller says so out loud instead of silently."""
     assert requires_labels(_matcher(MatchClause(app="code", labels=(Sensitivity.PERSONAL,))))
-    assert requires_labels(
-        _matcher(MatchClause(app="code"), except_=(MatchClause(labels=(Sensitivity.FINANCIAL,)),))
-    )
     assert not requires_labels(_matcher(MatchClause(app="code")))
     assert not requires_labels(_matcher(MatchClause(app="code", labels=())))
+
+
+def test_a_labels_exception_is_reported_as_a_dead_exception_not_a_dead_route() -> None:
+    """An exception on labels cannot subtract, so the route fires on what it meant to skip.
+
+    That is the opposite mistake from a labels *clause*: reporting both as "can never register
+    input" would tell the operator the route is inert when it is in fact too broad.
+    """
+    dead_exception = _matcher(
+        MatchClause(app="code"), except_=(MatchClause(labels=(Sensitivity.FINANCIAL,)),)
+    )
+
+    assert excludes_on_labels(dead_exception)
+    assert not requires_labels(dead_exception)
+    assert matcher_matches(dead_exception, facts_of(_event(payload=CI_PAYLOAD)))
 
 
 def test_a_non_string_payload_field_is_absent_not_stringified() -> None:

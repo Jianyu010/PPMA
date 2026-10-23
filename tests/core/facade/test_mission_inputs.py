@@ -21,9 +21,12 @@ BLOCKS any body that does not parse as a committed Core -> Missions message (§9
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
+
+import pytest
 
 from ppma.common.mission_protocol import (
     CoreToMission,
@@ -62,6 +65,7 @@ from ppma.core.mission_control.models import (
 from ppma.core.mission_control.plan import MissionCommit
 from ppma.storage.adapters.memory import in_memory_storage
 from ppma_contracts.envelope import Kind, Message, Source
+from ppma_contracts.flow import Sensitivity
 from ppma_contracts.ids import new_ulid
 
 AT = datetime(2026, 10, 22, 12, 0, 0, tzinfo=UTC)
@@ -752,3 +756,75 @@ def test_the_first_scan_fixes_its_boundary_at_the_install_head() -> None:
         assert scan.live_joined is True
 
     _run(scenario())
+
+
+# ------------------------------------------------------- warnings an installer can act on
+
+
+def test_a_subscription_that_can_never_fire_says_so_when_its_scan_is_created(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Fail-closed is silent by construction, so the one moment it is knowable must not be."""
+    harness = Harness()
+    dead = MissionMatcher(clauses=(MatchClause(app="code", labels=(Sensitivity.PERSONAL,)),))
+
+    async def scenario() -> None:
+        await harness.seed(_task(), _attempt(), _route(matcher=dead))
+
+        with caplog.at_level(logging.WARNING, logger="ppma.core.facade.mission_inputs"):
+            await harness.register()
+
+    _run(scenario())
+
+    logged = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("requires flow labels" in message for message in logged), logged
+    assert not any("excepts on flow labels" in message for message in logged), logged
+
+
+def test_a_dead_exception_is_reported_as_too_broad_not_as_inert(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The route does fire here; saying "can never register" would hide that it over-delivers."""
+    harness = Harness()
+    broad = MissionMatcher(
+        clauses=(MatchClause(app="code", event_type="code.ci_finished"),),
+        except_=(MatchClause(labels=(Sensitivity.FINANCIAL,)),),
+    )
+
+    async def scenario() -> None:
+        await harness.seed(_task(), _attempt(), _route(matcher=broad))
+
+        with caplog.at_level(logging.WARNING, logger="ppma.core.facade.mission_inputs"):
+            await harness.register()
+
+    _run(scenario())
+
+    logged = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("excepts on flow labels" in message for message in logged), logged
+    assert not any("requires flow labels" in message for message in logged), logged
+
+
+def test_an_inert_route_with_something_to_replay_is_reported_too(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The warning cannot hang off the idle branch: a backfilled install has entries to scan."""
+    harness = Harness()
+    dead = MissionMatcher(clauses=(MatchClause(app="code", labels=(Sensitivity.PERSONAL,)),))
+
+    async def scenario() -> None:
+        await harness.append(_event())
+        # Installed at the start of the ledger, so the first pass has one event to replay.
+        await harness.seed(_task(), _attempt(), _route(matcher=dead, start_sequence=0))
+
+        with caplog.at_level(logging.WARNING, logger="ppma.core.facade.mission_inputs"):
+            result = await harness.register()
+
+        # The pass did scan: it is not the idle case that used to be the only place to warn.
+        assert result.scans == (ROUTE_ID,)
+        assert await harness.inputs() == ()
+        assert (await harness.scan()).cursor == 1
+
+    _run(scenario())
+
+    logged = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("requires flow labels" in message for message in logged), logged

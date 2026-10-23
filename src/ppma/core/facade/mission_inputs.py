@@ -264,6 +264,27 @@ class MissionInputRegistration:
                     _pending(records.inputs, task.task_id) + planned.get(task.task_id, 0)
                 ),
             )
+            if created:
+                # Say what the subscription can do once, when it is first seen: a route installed
+                # with a backfill has a non-empty window, so hanging this off the idle branch would
+                # leave exactly the routes that scan something unreported.
+                if routes.requires_labels(route.matcher):
+                    # Fail-closed is the right answer, but an authorized subscription that can
+                    # never fire must not be silent: no ledger event carries flow labels (§6.3).
+                    logger.warning(
+                        "route %s requires flow labels, which no ledger event carries; it can "
+                        "never register input",
+                        route.route_id,
+                    )
+                if routes.excludes_on_labels(route.matcher):
+                    # The opposite failure, and the dangerous one: this route does fire, and its
+                    # exception never subtracts, so it registers what it was told to skip.
+                    logger.warning(
+                        "route %s excepts on flow labels, which no ledger event carries; the "
+                        "exception never applies, so the route registers more than it was "
+                        "authorized to",
+                        route.route_id,
+                    )
             if window.empty:
                 if scan.cursor < head:
                     # Nothing to read although the ledger moved: the task's open-input cap is full.
@@ -276,14 +297,6 @@ class MissionInputRegistration:
                     scans[route.route_id] = self._scanned(
                         scan, route=route, entries=(), head=head, task=task, now=now
                     )
-                    if routes.requires_labels(route.matcher):
-                        # Fail-closed is the right answer, but an authorized subscription that can
-                        # never fire must not be silent: no ledger event carries flow labels (§6.3).
-                        logger.warning(
-                            "route %s requires flow labels, which no ledger event carries; it can "
-                            "never register input",
-                            route.route_id,
-                        )
                 continue
             entries = await self._ledger.read(space, after=window.after, limit=window.limit)
             for entry in entries:
