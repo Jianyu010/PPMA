@@ -1,0 +1,241 @@
+"""ADR-0046: each app's handle joins the entry its report landed on, from typed facts only.
+
+Covers points 2-4 and 7 below the system test (``tests/api/test_entry_handles.py``): how a
+handle joined (``own``, ``model``, ``identity``, ``rule-20``), one handle on one entry (a move), a
+removal report, an event that shaped several entries, the redirect to the entry holding an
+app's handle, rule 20 finding another app's entry by identity, and the read-only sentence
+leaving the claim once another app's handle may change the item.
+"""
+
+from datetime import UTC, datetime
+from typing import Any
+
+from ppma.core.ingestor.applying import Pending, apply_all
+from ppma.core.ingestor.changeability import apply_newest, mark_unchangeable
+from ppma.core.ingestor.handles import attach_handles
+from ppma.core.surface.categories import BUILTIN_CATEGORIES, by_name
+from ppma.core.surface.entry import Claim, Entries, Entry, Evidence, Handle, Origin, Tier, Times
+from ppma.core.surface.handles import can_change, handles_of
+from ppma.core.surface.primitives import Actor
+from ppma.core.surface.verb_types import Applied, ExtractRecord, VerbApplication
+from ppma.core.surface.verbs import BUILTIN_VERBS
+from ppma_contracts.envelope import Kind, Message, Source
+from tests.core.surface.helpers import counter_ids
+
+NOW = datetime(2026, 10, 23, 11, 23, tzinfo=UTC)
+VERBS = {verb.name: verb for verb in BUILTIN_VERBS}
+CATEGORIES = by_name(BUILTIN_CATEGORIES)
+READ_ONLY = "PPMA can read it but not change it"
+EVENTS = {"gcal": "01M5M83RV3GS1K968T2GWVKSKA", "eventkit": "01M5M83RV3GS1K968T2GWVKSKB"}
+"""Each app's report, as a ledger id."""
+
+
+def _event(
+    app: str, item_id: str, *, writable: bool | None = None, type_: str = "", event_id: str = ""
+) -> Message:
+    payload: dict[str, Any] = {"id": item_id, "calendar": "Home"}
+    if writable is not None:
+        payload["writable"] = writable
+    return Message(
+        id=event_id or EVENTS[app],
+        kind=Kind.EVENT,
+        type=type_ or f"{app}.event_added",
+        space="space1",
+        source=Source(app=app, app_version="0.1.0"),
+        occurred_at=NOW,
+        payload=payload,
+    )
+
+
+def _entry(
+    entry_id: str,
+    *,
+    app: str = "gcal",
+    data: dict[str, Any] | None = None,
+    evidence_from: str | None = None,
+    handles: tuple[Handle, ...] = (),
+    text: str = "Play tennis with friends",
+    category: str = "commitment",
+) -> Entry:
+    evidence = (Evidence(event_id=evidence_from, at=NOW, summary="seen"),) if evidence_from else ()
+    return Entry(
+        entry_id=entry_id,
+        category=category,
+        claim=Claim(text=text, data=data or {}),
+        origin=Origin.APP,
+        source_app=app,
+        confidence=1.0,
+        tier=Tier.SITUATION,
+        times=Times(first_seen=NOW, last_seen=NOW, last_changed=NOW),
+        evidence=evidence,
+        handles=handles,
+    )
+
+
+def _handle(app: str, item_id: str, changeable: bool | None = None) -> Handle:
+    return Handle(
+        app=app, item_id=item_id, changeable=changeable, event_id=EVENTS[app], seen_at=NOW
+    )
+
+
+def test_a_new_entry_gets_its_apps_handle() -> None:
+    entries: Entries = {"e1": _entry("e1", evidence_from=EVENTS["gcal"])}
+    notes = attach_handles(entries, [_event("gcal", "g-1", writable=False)], (), [], now=NOW)
+    [handle] = entries["e1"].handles
+    assert (handle.app, handle.item_id, handle.changeable) == ("gcal", "g-1", False)
+    assert handle.by == "own"
+    assert handle.container == "Home"
+    assert notes == ["handle: gcal g-1 on e1 (own)"]
+
+
+def test_a_second_app_joins_a_legacy_entry_beside_its_implied_handle() -> None:
+    """Point 7: an entry stored before handles keeps the handle its data implies."""
+    old = _entry("e1", data={"id": "g-1", "changeable": False}, evidence_from=EVENTS["eventkit"])
+    entries: Entries = {"e1": old}
+    attach_handles(entries, [_event("eventkit", "ek-1", writable=True)], {"e1"}, [], now=NOW)
+    handles = entries["e1"].handles
+    assert [(h.app, h.item_id, h.changeable, h.by) for h in handles] == [
+        ("gcal", "g-1", False, "own"),
+        ("eventkit", "ek-1", True, "model"),
+    ]
+    assert can_change(entries["e1"], "eventkit")
+    assert not can_change(entries["e1"], "gcal")
+    assert can_change(entries["e1"], "inbox"), "an ask may offer the change one app can make"
+
+
+def test_handles_of_a_legacy_entry_is_derived_never_stored() -> None:
+    old = _entry("e1", data={"id": "g-1", "changeable": False})
+    assert [(h.app, h.by) for h in handles_of(old)] == [("gcal", "legacy")]
+    assert "handles" not in old.model_dump(mode="json")
+
+
+def test_one_handle_one_entry_a_restated_item_moves_its_handle() -> None:
+    entries: Entries = {
+        "e1": _entry("e1", handles=(_handle("eventkit", "ek-1"),)),
+        "e2": _entry(
+            "e2", app="eventkit", evidence_from=EVENTS["eventkit"], text="Tennis at 23:30"
+        ),
+    }
+    notes = attach_handles(entries, [_event("eventkit", "ek-1")], {"e1"}, [], now=NOW)
+    assert entries["e1"].handles == ()
+    assert [h.app for h in entries["e2"].handles] == ["eventkit"]
+    assert notes == ["handle: eventkit ek-1 moved from e1 to e2"]
+
+
+def test_a_removal_report_drops_the_apps_handle_only() -> None:
+    both = (_handle("gcal", "g-1"), _handle("eventkit", "ek-1"))
+    entries: Entries = {"e1": _entry("e1", handles=both)}
+    removal = _event("eventkit", "ek-1", type_="eventkit.event_removed")
+    notes = attach_handles(entries, [removal], {"e1"}, [], now=NOW)
+    assert [h.app for h in entries["e1"].handles] == ["gcal"]
+    assert entries["e1"].active, "the entry retires only as rule 10 allows"
+    assert notes == ["handle: eventkit ek-1 gone from e1"]
+
+
+def test_an_event_that_shaped_several_entries_attaches_to_none() -> None:
+    entries: Entries = {
+        "e1": _entry("e1", evidence_from=EVENTS["gcal"]),
+        "e2": _entry(
+            "e2", evidence_from=EVENTS["gcal"], category="relation", text="Plays with Ann"
+        ),
+    }
+    notes = attach_handles(entries, [_event("gcal", "g-1")], (), [], now=NOW)
+    assert entries["e1"].handles == entries["e2"].handles == ()
+    assert notes == ["handle: gcal g-1 not attached: it shaped e1, e2"]
+
+
+def test_how_a_handle_joined_comes_from_what_applied() -> None:
+    entries: Entries = {"e1": _entry("e1", evidence_from=EVENTS["eventkit"])}
+    applied = [Applied("reinforce", (), ("e1",), "same commitment as e1 by identity (work)")]
+    attach_handles(entries, [_event("eventkit", "ek-1")], {"e1"}, applied, now=NOW)
+    assert entries["e1"].handles[0].by == "identity"
+
+
+def _actor(app: str) -> Actor:
+    return Actor(event_id=EVENTS[app], at=NOW, source_app=app, user=False)
+
+
+def test_an_observe_of_a_handled_item_reinforces_the_entry_holding_it() -> None:
+    """Point 3: no duplicate when the app restates its item."""
+    entries: Entries = {"e1": _entry("e1", app="eventkit", handles=(_handle("eventkit", "ek-1"),))}
+    records = (ExtractRecord(category="commitment", text="Tennis", asserted=True),)
+    observe = VerbApplication(verb="observe", args={"record": 0, "confidence": 0.9}, reason="new")
+    outcome = apply_all(
+        entries,
+        [Pending(_actor("eventkit"), observe, records)],
+        verbs=VERBS,
+        categories=CATEGORIES,
+        ids=counter_ids(),
+        items={EVENTS["eventkit"]: ("eventkit", "ek-1")},
+    )
+    assert len(entries) == 1
+    [applied] = outcome.applied
+    assert applied.verb == "reinforce"
+    assert "the entry holding eventkit's handle ek-1" in applied.reason
+
+
+def test_a_changed_report_of_a_handled_item_is_a_new_claim() -> None:
+    held = _entry("e1", app="eventkit", data={"owner": "user", "what": "tennis 22:15"})
+    entries: Entries = {"e1": held.model_copy(update={"handles": (_handle("eventkit", "ek-1"),)})}
+    records = (
+        ExtractRecord(
+            category="commitment", text="Tennis", data={"owner": "user", "what": "tennis 23:30"}
+        ),
+    )
+    observe = VerbApplication(verb="observe", args={"record": 0, "confidence": 0.9}, reason="new")
+    apply_all(
+        entries,
+        [Pending(_actor("eventkit"), observe, records)],
+        verbs=VERBS,
+        categories=CATEGORIES,
+        ids=counter_ids(),
+        items={EVENTS["eventkit"]: ("eventkit", "ek-1")},
+    )
+    assert len(entries) == 2
+
+
+def test_rule_20_lands_a_dropped_record_on_another_apps_entry_of_the_same_identity() -> None:
+    """Point 4: rule 20 finds the same thing by identity instead of making a duplicate."""
+    data = {"subject": "tennis", "attribute": "start"}
+    entries: Entries = {"e1": _entry("e1", category="fact", data=data, text="Tennis at 22:15")}
+    records = (ExtractRecord(category="fact", text="Tennis", data=data, asserted=True),)
+    wrong = VerbApplication(
+        verb="reinforce", args={"entry": "01NOSUCHENTRY", "record": 0}, reason="same event"
+    )
+    outcome = apply_all(
+        entries,
+        [Pending(_actor("eventkit"), wrong, records)],
+        verbs=VERBS,
+        categories=CATEGORIES,
+        ids=counter_ids(),
+    )
+    assert len(entries) == 1
+    landed = outcome.applied[-1]
+    assert (landed.verb, landed.changed) == ("reinforce", ("e1",))
+    assert landed.reason.startswith("rule 20:")
+
+
+def test_the_read_only_sentence_leaves_when_another_app_may_change_the_item() -> None:
+    """Point 7: Google's read-only copy stays on its handle; the claim no longer says PPMA
+    cannot change an item EventKit may change, and the Commander's view does not put it back."""
+    entries: Entries = {"e1": _entry("e1", data={"id": "g-1"}, evidence_from=EVENTS["gcal"])}
+    google = _event("gcal", "g-1", writable=False)
+    attach_handles(entries, [google], (), [], now=NOW)
+    mark_unchangeable(entries, [google])
+    assert READ_ONLY in entries["e1"].claim.text
+
+    mac = _event("eventkit", "ek-1", writable=True)
+    entries["e1"] = entries["e1"].model_copy(
+        update={"evidence": (Evidence(event_id=mac.id, at=NOW, summary="seen"),)}
+    )
+    notes = attach_handles(entries, [mac], {"e1"}, [], now=NOW)
+    assert "changeable: e1 may be changed through another app" in notes
+    assert READ_ONLY not in entries["e1"].claim.text
+
+    from ppma.core.changeability import report_of
+
+    reports = [report for report in (report_of(google), report_of(mac)) if report is not None]
+    apply_newest(entries, reports)
+    assert READ_ONLY not in entries["e1"].claim.text
+    by_app = {handle.app: handle.changeable for handle in entries["e1"].handles}
+    assert by_app == {"gcal": False, "eventkit": True}

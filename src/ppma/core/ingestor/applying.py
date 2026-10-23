@@ -40,7 +40,8 @@ from ppma.core.surface.entry import (
     Tier,
     Unplaced,
 )
-from ppma.core.surface.identity import find_held, find_same
+from ppma.core.surface.handles import find_holder
+from ppma.core.surface.identity import differs, find_held, find_same, identity_key
 from ppma.core.surface.primitives import Actor, add_evidence, create_entry, derive_origin
 from ppma.core.surface.verb_types import (
     Applied,
@@ -185,9 +186,15 @@ def apply_all(
     verbs: Mapping[str, Verb],
     categories: Mapping[str, Category],
     ids: Callable[[], str],
+    items: Mapping[str, tuple[str, str]] | None = None,
 ) -> Applications:
-    """Apply every pending application in order; an unknown verb is dropped like a bad one."""
+    """Apply every pending application in order; an unknown verb is dropped like a bad one.
+
+    ``items`` maps an event id to the ``(app, item id)`` its payload names (ADR-0046): an observe
+    of that item goes to the entry holding the app's handle.
+    """
     before = dict(entries)
+    items = items or {}
     results: list[Applied | Dropped] = []
     relied: list[str] = []
     for item in pending:
@@ -200,9 +207,9 @@ def apply_all(
         # Only the model's own ids are repaired (#961): a redirect's target is the Core's.
         application, repairs = repair_application(item.application, verb, before)
         if application.verb == "observe" and "reinforce" in verbs:
-            redirect = _same_identity_redirect(
-                application, item.actor, item.records, entries, categories
-            )
+            redirect = _handle_redirect(
+                application, items.get(item.actor.event_id), item.records, entries, categories
+            ) or _same_identity_redirect(application, item.actor, item.records, entries, categories)
             if redirect is not None:
                 # The redirect keeps only the record, so no repaired id reaches the verb.
                 application, repairs = redirect, ()
@@ -233,7 +240,7 @@ def apply_all(
             result = Dropped(result.verb, f"{result.reason} ({'; '.join(repairs)})")
         results.append(result)
     landed = _land_dropped_records(
-        entries, pending, results, verbs=verbs, categories=categories, ids=ids
+        entries, pending, results, verbs=verbs, categories=categories, ids=ids, items=items
     )
     results.extend(landed)
     return Applications(tuple(results), tuple(relied))
@@ -294,6 +301,7 @@ def _land_dropped_records(
     verbs: Mapping[str, Verb],
     categories: Mapping[str, Category],
     ids: Callable[[], str],
+    items: Mapping[str, tuple[str, str]],
 ) -> list[Applied | Dropped]:
     """Rule 20 (#1318): an app event's record whose every binding application was dropped is
     observed as its own entry, so the app's facts never vanish with a model's bad verb.
@@ -328,6 +336,11 @@ def _land_dropped_records(
         reason = f"rule 20: kept {item.actor.source_app}'s record after dropped {dropped.verb}"
         category = categories.get(record.category)
         held = find_held(entries.values(), category, record.data) if category else None
+        if held is None and category is not None:
+            # ADR-0046 point 4: the entry holding the app's handle, else one of the same
+            # identity, takes the record (its handle joins after the verbs) instead of a duplicate.
+            held = _holder_of(items.get(item.actor.event_id), category, record, entries)
+            held = held or find_same(entries.values(), category, record.data)
         if held is not None and "reinforce" in verbs:
             verb = verbs["reinforce"]
             args: dict[str, JsonValue] = {"entry": held.entry_id, "record": index}
@@ -358,6 +371,53 @@ def _land_dropped_records(
             )
         )
     return landed
+
+
+def _holder_of(
+    item: tuple[str, str] | None,
+    category: Category,
+    record: ExtractRecord,
+    entries: Entries,
+) -> Entry | None:
+    """The active entry holding ``item``'s handle, when the record restates it: the same
+    category and identity, and no field both carry differs (a changed report is a new claim,
+    #1143)."""
+    if item is None:
+        return None
+    holder = find_holder(entries.values(), *item)
+    if holder is None or holder.category != category.name:
+        return None
+    if differs(category, record.data, holder.claim.data):
+        return None
+    mine, held = identity_key(category, record.data), identity_key(category, holder.claim.data)
+    if mine is not None and held is not None and mine != held:
+        return None  # another identity under the same handle: the item changed (#1143)
+    return holder
+
+
+def _handle_redirect(
+    application: VerbApplication,
+    item: tuple[str, str] | None,
+    records: Sequence[ExtractRecord],
+    entries: Entries,
+    categories: Mapping[str, Category],
+) -> VerbApplication | None:
+    """ADR-0046 point 3: an observe of an item whose app's handle an entry holds reinforces it."""
+    index = application.args.get("record")
+    if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(records):
+        return None
+    record = records[index]
+    name = application.args.get("category")
+    category = categories.get(name if isinstance(name, str) else record.category)
+    if category is None or item is None:
+        return None
+    holder = _holder_of(item, category, record, entries)
+    if holder is None:
+        return None
+    reason = f"the entry holding {item[0]}'s handle {item[1]}; {application.reason}"
+    return VerbApplication(
+        verb="reinforce", args={"entry": holder.entry_id, "record": index}, reason=reason
+    )
 
 
 def _user_contradicts_app(

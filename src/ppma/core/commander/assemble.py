@@ -139,7 +139,8 @@ from ppma.core.flow import check as flow_check
 from ppma.core.flow.content import ContentIndex
 from ppma.core.flow.labels import Pair, entry_sources, flow_of
 from ppma.core.records import INBOX_APP
-from ppma.core.surface.entry import Entry, EventSource, Unplaced
+from ppma.core.surface.entry import Entry, EventSource, Handle, Unplaced
+from ppma.core.surface.handles import can_change, handle_for, handles_of
 from ppma.core.surface.holding import INTERNAL_PREFIX
 from ppma.core.workers.bound import dispatch_work
 from ppma.hyper_agent.ports.harness import Budget, ContextItem
@@ -201,6 +202,13 @@ READ_ONLY_REASON = (
 )
 """Why a move/remove on a read-only item is dropped, and what to do instead (#1092)."""
 
+READ_ONLY_ELSEWHERE_REASON = (
+    "withheld: through {app}, {entry_id} is {fact}; change it through {others} instead, with "
+    "that app's id from the entry's handles"
+)
+"""Why a change through a read-only app is dropped when another app's handle may make it
+(ADR-0046 point 6)."""
+
 READ_ONLY_ASK_REASON = (
     "withheld: {entry_id} is {fact}, so do not offer moving or deleting it; add the new event "
     "to PPMA's calendar (`eventkit.add_block`) and ask the user to move or delete the original "
@@ -220,13 +228,22 @@ def _strings(value: object) -> list[str]:
     return []
 
 
-def is_read_only(entry: Entry) -> bool:
-    """Whether the Core marked the entry's item as readable but not changeable (#1092)."""
-    return entry.claim.data.get("changeable") is False
+def is_read_only(entry: Entry, app: str | None = None) -> bool:
+    """Whether PPMA may not change the entry's item through ``app`` (#1092, ADR-0046 point 6):
+    that app's handle says so, or, for an app with no handle, every handle does."""
+    return not can_change(entry, app)
 
 
-def read_only_fact(entry: Entry) -> str:
+def writable_through(entry: Entry) -> list[Handle]:
+    """The handles through which PPMA may change the item: what to use instead (ADR-0046)."""
+    return [handle for handle in handles_of(entry) if handle.changeable is not False]
+
+
+def read_only_fact(entry: Entry, app: str | None = None) -> str:
     """The plain fact a read-only entry carries: where it lives and what PPMA may do."""
+    handle = handle_for(entry, app) if app is not None else None
+    if handle is not None and handle.container is not None and handle.kind is not None:
+        return f"in your {handle.container} {handle.kind}; PPMA can read it but not change it"
     data = entry.claim.data
     calendar = data.get("calendar")
     if isinstance(calendar, str) and calendar.strip():
@@ -243,13 +260,14 @@ def read_only_fact(entry: Entry) -> str:
 
 
 def names_item(entry: Entry, item_id: str) -> bool:
-    """Whether the entry's data names this item (its id, or the work URI an app reports)."""
+    """Whether the entry names this item: its id or the work URI an app reports, in its data or
+    in any app's handle (ADR-0046)."""
     folded = item_id.casefold()
     return any(
         isinstance(value, str) and value.strip().casefold() == folded
         for key, value in entry.claim.data.items()
         if key in ("id", "work")
-    )
+    ) or any(handle.item_id.strip().casefold() == folded for handle in entry.handles)
 
 
 _OFFER = re.compile(
@@ -538,14 +556,15 @@ class _Assembly:
         any string argument, and, for an ask bound to nothing, by what its text mentions."""
         found: list[tuple[str, Entry]] = []
         named = (*answered.about, *answered.premises)
+        app = answered.target
         for entry_id in dict.fromkeys(named):
             entry = self._view.entries.get(entry_id)
-            if entry is not None and entry.active and is_read_only(entry):
+            if entry is not None and entry.active and is_read_only(entry, app):
                 found.append((entry_id, entry))
         values = [v.strip() for v in _strings(answered.args) if v.strip()]
         text = " ".join(values) if answered.type == UI_ASK else ""
         for entry_id, entry in sorted(self._view.entries.items()):
-            if not entry.active or not is_read_only(entry):
+            if not entry.active or not is_read_only(entry, app):
                 continue
             if any(entry_id == seen for seen, _ in found):
                 continue
@@ -569,11 +588,19 @@ class _Assembly:
             if not _ask_offers_change(answered):
                 return None
             entry_id, entry = found[0]
-            return READ_ONLY_ASK_REASON.format(entry_id=entry_id, fact=read_only_fact(entry))
+            return READ_ONLY_ASK_REASON.format(
+                entry_id=entry_id, fact=read_only_fact(entry, answered.target)
+            )
         if not changes_item(answered.target, answered.type, self._view.manifests):
             return None
         entry_id, entry = found[0]
-        return READ_ONLY_REASON.format(entry_id=entry_id, fact=read_only_fact(entry))
+        fact = read_only_fact(entry, answered.target)
+        others = [handle.app for handle in writable_through(entry)]
+        if others:
+            return READ_ONLY_ELSEWHERE_REASON.format(
+                app=answered.target, entry_id=entry_id, fact=fact, others=", ".join(others)
+            )
+        return READ_ONLY_REASON.format(entry_id=entry_id, fact=fact)
 
     def command(
         self, answered: CommandAnswer, *, rationale: str | None = None, fixed_text: bool = False

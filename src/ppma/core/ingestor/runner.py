@@ -3,7 +3,8 @@
 ``Runner`` holds the injected pieces (state reader, ``Asks``, registry, clock, ids, threshold)
 and the one step every path ends with: apply the pending verb applications on the working copy,
 run rule 14 (#691: the user's newer word supersedes, one entry per thing said), the rule 2
-fallback and rule 12's marking (#262), build the proposal. The holder step (ADR-0039,
+fallback and rule 12's marking (#262), build the proposal. Each app's handle (ADR-0046) joins
+the entry its report landed on right after the verbs. The holder step (ADR-0039,
 ``holding``) runs right after the verbs, on the run's events. ``ingestor``,
 ``batch`` and ``trim`` each put their stages in front of it (a trim's leftover is the Core's own
 trim, ``shrink``); ``Ingestor.reapply`` runs it again
@@ -35,6 +36,7 @@ from ppma.core.ingestor.applying import (
 )
 from ppma.core.ingestor.changeability import mark_unchangeable
 from ppma.core.ingestor.corrections import apply_correction
+from ppma.core.ingestor.handles import attach_handles, item_of
 from ppma.core.ingestor.holding import apply_holding
 from ppma.core.ingestor.liveness import apply_stream_liveness
 from ppma.core.ingestor.prevailing import yield_to_app
@@ -240,14 +242,24 @@ class Runner:
         """Run a replay's applications on ``surfaces`` and build its proposal."""
         now = self.clock()
         before = frozenset(surfaces.entries)
+        named = {message.id: item_of(message) for message in replay.events}
         applications = apply_all(
             surfaces.entries,
             replay.pending,
             verbs=registered.verbs,
             categories=registered.categories,
             ids=self.ids,
+            items={
+                event_id: (item.app, item.item_id)
+                for event_id, item in named.items()
+                if item is not None
+            },
         )
         lines = [*replay.notes, *applications.lines()]
+        # ADR-0046: each app's handle joins the entry its report landed on, from typed facts.
+        lines.extend(
+            attach_handles(surfaces.entries, replay.events, before, applications.applied, now=now)
+        )
         # #1092: an item the app can read but not change says so on the entry it shaped.
         lines.extend(
             mark_unchangeable(
