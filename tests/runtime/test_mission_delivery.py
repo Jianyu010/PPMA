@@ -123,6 +123,7 @@ def _route(
     route_id: str = "R1",
     task_id: str = _TASK,
     state: RouteState = RouteState.ACTIVE,
+    expires_at: datetime | None = None,
     at: datetime = _AT,
 ) -> MissionRoute:
     return MissionRoute(
@@ -135,6 +136,7 @@ def _route(
         reason="watch this pull request's CI",
         state=state,
         start_sequence=80,
+        expires_at=expires_at,
         installed_at=at,
         activated_at=at,
         created_at=at,
@@ -913,6 +915,86 @@ async def test_a_send_backed_by_two_routes_needs_one_of_them_still_delivering(
     )
     assert uncommitted.allowed is False, "a ref that names no committed route authorizes nothing"
     assert uncommitted.retryable is True, "a route not committed yet may still be committed later"
+
+
+@pytest.mark.anyio
+async def test_an_expired_route_cannot_send_and_its_expiry_is_terminal(clock: ManualClock) -> None:
+    """A subscription may not outlive the grant that authorized it (§10.1).
+
+    ``delivering`` is INSTALLED/ACTIVE and deliberately ignores time — a committed record cannot
+    know when "now" is — so the one component that owns a clock checks it. Expired and retired are
+    the same answer to the sender: what authorized the send is gone, and no retry brings it back.
+    """
+    harness = Harness(clock=clock)
+    await harness.seed(_task(), _route(route_id="R1", expires_at=_AT + timedelta(hours=1)))
+    egress = CommittedEgress(harness.state, clock=clock.now)
+
+    assert (await egress(_request(kind=OutboxKind.EVENT_INPUT, route_id="R1"))).allowed is True
+
+    await clock.advance_seconds(2 * 3600)
+    expired = await egress(_request(kind=OutboxKind.EVENT_INPUT, route_id="R1"))
+    assert expired.allowed is False, "the grant ran out; the route no longer authorizes a send"
+    assert expired.retryable is False, "time never un-expires a route"
+    assert "expired" in (expired.reason or "")
+
+    await harness.seed(_route(route_id="R1", state=RouteState.RETIRED))
+    retired = await egress(_request(kind=OutboxKind.EVENT_INPUT, route_id="R1"))
+    assert retired.allowed is False
+    assert "retired" in (retired.reason or ""), "a withdrawal is reported as itself"
+
+
+@pytest.mark.anyio
+async def test_a_send_naming_several_routes_is_refused_once_all_of_them_have_expired(
+    clock: ManualClock,
+) -> None:
+    """The multi-route check applies the same two facts the single-route one does (§14.1)."""
+    harness = Harness(clock=clock)
+    await harness.seed(
+        _task(),
+        _route(route_id="R1", expires_at=_AT + timedelta(hours=1)),
+        _route(route_id="R2", expires_at=_AT + timedelta(hours=3)),
+    )
+    egress = CommittedEgress(harness.state, clock=clock.now)
+    request = _request(
+        kind=OutboxKind.EVENT_INPUT,
+        required_refs=(keys.route_key("R1"), keys.route_key("R2")),
+    )
+
+    assert (await egress(request)).allowed is True
+
+    await clock.advance_seconds(2 * 3600)
+    one = await egress(request)
+    assert one.allowed is True, "one unexpired route still authorizes the send"
+
+    await clock.advance_seconds(2 * 3600)
+    none = await egress(request)
+    assert none.allowed is False
+    assert none.retryable is False, "every route that could have authorized it ran out"
+    assert "every route this send names has expired" in (none.reason or "")
+
+
+@pytest.mark.anyio
+async def test_the_sender_gate_reads_the_expiry_with_the_sender_s_own_clock(
+    clock: ManualClock,
+) -> None:
+    """``build_mission_delivery`` wires one clock into due-ness AND expiry (§10.1).
+
+    A default gate with its own idea of "now" would deliver input whose grant already ran out; the
+    test pins the wiring, not just the check, by never constructing the gate itself.
+    """
+    harness = Harness(clock=clock)
+    await clock.advance_seconds(2 * 3600)
+    await harness.seed(_task(), _route(expires_at=_AT + timedelta(hours=1)))
+    intent = _input_intent(route_ids=("R1",))
+    await harness.seed(intent)
+
+    (fact,) = await harness.delivery.drain(_SPACE, task_id=_TASK)
+
+    assert fact.state is OutboxState.BLOCKED
+    assert harness.inbox.sent == [], "nothing left for a route whose grant ran out"
+    row = await harness.outbox(intent.message_id)
+    assert row.state is OutboxState.BLOCKED
+    assert "expired" in (row.blocked_cause or "")
 
 
 @pytest.mark.anyio

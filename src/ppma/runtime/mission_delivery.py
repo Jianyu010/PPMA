@@ -26,7 +26,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
 from ppma.common.mission_protocol import (
@@ -173,8 +173,13 @@ class CommittedEgress:
     starting a task the Core has since withdrawn (§13.2, §15).
     """
 
-    def __init__(self, reader: StateReader) -> None:
+    def __init__(self, reader: StateReader, *, clock: Callable[[], datetime] | None = None) -> None:
         self._reader = reader
+        self._clock = clock
+
+    def _now(self) -> datetime:
+        """The one clock every expiry decision reads, so a test can pin it (§10.1)."""
+        return self._clock() if self._clock is not None else datetime.now(UTC)
 
     async def __call__(self, request: EgressRequest) -> EgressVerdict:
         """Re-validate one operation against the committed records, right now."""
@@ -261,12 +266,18 @@ class CommittedEgress:
         return EgressVerdict(True)
 
     async def _route(self, request: EgressRequest) -> EgressVerdict:
-        """A route-scoped send needs a delivered (installed or active) route revision (§14.1)."""
+        """A route-scoped send needs a delivered, unexpired route revision (§14.1, §10.1)."""
         route = await self._record(request.space, keys.route_key(request.route_id or ""))
         if not isinstance(route, MissionRoute):
             return EgressVerdict(False, f"route {request.route_id} is not committed", True)
         if not route.delivering:
             return EgressVerdict(False, f"route {request.route_id} is {route.state.value}", False)
+        if route.expires_at is not None and route.expires_at <= self._now():
+            # An expired subscription is gone for good: the grant that authorized it ran out, and
+            # nothing later makes it deliver again, so the send is refused terminally (§10.1).
+            return EgressVerdict(
+                False, f"route {request.route_id} expired at {route.expires_at.isoformat()}", False
+            )
         return EgressVerdict(True)
 
     async def _named_route(self, request: EgressRequest) -> EgressVerdict:
@@ -274,24 +285,33 @@ class CommittedEgress:
 
         An input registered by two routes carries no single route id, so the single-route check
         cannot run; refusing to check anything would send input after every route that authorized
-        it was withdrawn, which is the one direction that cannot be undone. A withdrawn route must
-        not authorize a send either, so only ``delivering`` refs count.
+        it was withdrawn, which is the one direction that cannot be undone. A withdrawn or expired
+        route must not authorize a send either, so only ``delivering`` refs that are still in date
+        count — the same two facts :meth:`_route` checks, because one live route is the whole
+        condition either way.
 
         The retryability mirrors :meth:`_route`: a ref that names no committed route may still be
-        committed later, while a route that is committed and no longer delivering is a decision, not
-        a transient failure.
+        committed later, while a route that is committed and no longer delivering (or has expired)
+        is a decision, not a transient failure.
         """
         named = [ref for ref in request.required_refs if ref.startswith(keys.ROUTES_PREFIX)]
         if not named:
             return EgressVerdict(True)
-        committed = False
+        now = self._now()
+        committed = 0
+        expired = 0
         for ref in named:
             route = await self._record(request.space, ref)
             if not isinstance(route, MissionRoute):
                 continue
-            committed = True
+            committed += 1
+            if route.expires_at is not None and route.expires_at <= now:
+                expired += 1
+                continue
             if route.delivering:
                 return EgressVerdict(True)
+        if expired and expired == committed:
+            return EgressVerdict(False, "every route this send names has expired", False)
         return EgressVerdict(False, "no route this send names is still delivering", not committed)
 
     async def _record(self, space: str, key: str) -> MissionRecord | None:
@@ -456,7 +476,9 @@ class MissionDelivery:
         self._committer = committer
         self._inbox = inbox
         self._clock = clock
-        self._egress = egress if egress is not None else CommittedEgress(reader)
+        # The default egress shares this sender's clock, so "expired" means the same instant to
+        # the sender that decides due-ness and to the gate that decides delivery (§10.1).
+        self._egress = egress if egress is not None else CommittedEgress(reader, clock=clock)
         self._batch = max(1, batch)
         self._cap = cap
         self._locks: dict[str, asyncio.Lock] = {}
