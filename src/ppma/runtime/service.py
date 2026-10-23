@@ -125,13 +125,27 @@ half a minute of the cause clearing.
 """
 
 
+MISSION_DRAIN_MAX_STEPS = 6
+"""Doublings the mission drain ladder takes before it is pinned at its ceiling (§15).
+
+``2.0 ** 1024`` raises :exc:`OverflowError`, so a streak long enough to overflow would kill the
+drain from inside the very handler that keeps it alive, and :meth:`Runtime.stop` gathers the
+fire-and-forget task with ``return_exceptions=True``, so the failure would be invisible. Six
+doublings already exceed :data:`MISSION_DRAIN_BACKOFF_MAX_S`, so capping the exponent changes no
+delay the ladder can reach.
+"""
+
+
 def _mission_drain_delay(failures: int) -> float:
     """Wall seconds to wait before the next drain pass after ``failures`` failures in a row (§15).
 
     The first rung is :data:`MISSION_DRAIN_RETRY_S`; each further consecutive failure doubles it,
-    and :data:`MISSION_DRAIN_BACKOFF_MAX_S` caps the ladder.
+    and :data:`MISSION_DRAIN_BACKOFF_MAX_S` caps the ladder. The exponent is capped as well, not
+    just the product: an outage long enough to overflow the power would otherwise raise
+    :exc:`OverflowError` out of this helper and stop the drain for good.
     """
-    return min(MISSION_DRAIN_RETRY_S * 2.0 ** max(0, failures - 1), MISSION_DRAIN_BACKOFF_MAX_S)
+    steps = min(max(0, failures - 1), MISSION_DRAIN_MAX_STEPS)
+    return min(MISSION_DRAIN_RETRY_S * 2.0**steps, MISSION_DRAIN_BACKOFF_MAX_S)
 
 
 def _log_drain_failure(what: str, error: BaseException, failures: int, delay: float) -> None:

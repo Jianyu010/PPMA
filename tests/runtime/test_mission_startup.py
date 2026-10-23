@@ -401,6 +401,19 @@ def test_a_repeated_drain_failure_backs_off_to_a_ceiling() -> None:
     assert service.MISSION_DRAIN_BACKOFF_MAX_S == 30.0
 
 
+def test_a_long_streak_of_failures_stays_at_the_ceiling_instead_of_overflowing() -> None:
+    """``2.0 ** 1024`` raises, and this helper runs in the handler that keeps the drain alive (§15).
+
+    An outage that lasts long enough reaches the exponent's limit, so capping only the product
+    would let the ladder raise :exc:`OverflowError` from the very code that is backing off. The
+    drain is fire-and-forget and ``stop`` gathers it with ``return_exceptions=True``, so that raise
+    would stop mission delivery for the rest of the process's life with no log line at all.
+    """
+    assert service._mission_drain_delay(1025) == service.MISSION_DRAIN_BACKOFF_MAX_S
+    assert service._mission_drain_delay(10**6) == service.MISSION_DRAIN_BACKOFF_MAX_S
+    assert service._mission_drain_delay(10**9) == service.MISSION_DRAIN_BACKOFF_MAX_S
+
+
 def test_only_the_first_failure_of_a_streak_logs_a_traceback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
