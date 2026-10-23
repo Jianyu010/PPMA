@@ -48,15 +48,24 @@ def test_workflow_runs_on_the_trusted_self_hosted_pool() -> None:
     assert parsed["jobs"]["reconcile"]["runs-on"] == ["self-hosted", "ppma-gate"]
 
 
-def test_workflow_serializes_duplicate_events_and_is_bounded() -> None:
+def test_workflow_serializes_supersedable_runs_and_stays_bounded() -> None:
     source = WORKFLOW.read_text(encoding="utf-8")
     assert "group: e2e-closure-coordinator" in source
-    assert "cancel-in-progress: false" in source
-    assert "timeout-minutes: 20" in source
+    # Each run recomputes from current state, so a newer event may supersede a queued sweep
+    # instead of holding the shared runner pool (#1317 F1).
+    assert "cancel-in-progress: true" in source
+    assert "timeout-minutes: 10" in source
     # Stage A's own MAX_PULLS window is 20 pages; a smaller cap would page past the newest
     # pull requests and then trip its safety bound (#1081 F6).
     assert "--max-pages 20" in source
     assert "--max-pages 15" not in source
+
+
+def test_workflow_ignores_routine_bot_issue_events() -> None:
+    source = WORKFLOW.read_text(encoding="utf-8")
+    # Label and triage automation acts as a Bot on every new Issue; those events must not queue
+    # sweeps on the pool the gate uses (#1317 F1).
+    assert "github.event.sender.type != 'Bot'" in source
 
 
 def test_workflow_narrows_a_completed_evidence_run_to_its_issue() -> None:

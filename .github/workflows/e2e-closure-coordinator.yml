@@ -28,20 +28,25 @@ permissions:
 
 concurrency:
   group: e2e-closure-coordinator
-  cancel-in-progress: false
+  # Every run recomputes from current state and writes one idempotent comment per Issue, so the
+  # newest event may supersede an older sweep instead of queueing behind it (#1317 F1).
+  cancel-in-progress: true
 
 jobs:
   reconcile:
-    # Every path runs trusted-main code only: a pull_request_target event takes its workflow
-    # file, workflow_sha and scripts from the base branch, so a merge into any other branch
-    # must not run here (#1081 F10).
+    # Every path runs trusted code only: a pull_request_target event takes its workflow file,
+    # workflow_sha and scripts from the base branch, so a merge into any other branch must not
+    # run here (#1081 F10). Label and triage automation acts as a Bot on routine Issue activity;
+    # those events are skipped so labelling alone cannot queue sweeps ahead of the gate
+    # (#1317 F1).
     if: >-
       ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')
           && (github.event_name != 'pull_request_target'
               || (github.event.pull_request.merged == true
-                  && github.event.pull_request.base.ref == 'main')) }}
+                  && github.event.pull_request.base.ref == 'main'))
+          && (github.event_name != 'issues' || github.event.sender.type != 'Bot') }}
     runs-on: [self-hosted, ppma-gate] # hosted runners are billing-blocked (#342)
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - name: Fetch trusted coordinator scripts at the workflow commit
         env:
