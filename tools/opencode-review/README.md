@@ -40,8 +40,10 @@ PR opened / pushed ──► GitHub Actions ──(runner long-poll, outbound HT
 
 1. Trigger: `pull_request_target` (opened, synchronize, reopened, ready_for_review, or
    the label `opencode-review`), or `workflow_dispatch` with a PR number.
-   Drafts are skipped. Automatic runs happen only for OWNER/MEMBER/COLLABORATOR authors;
-   a maintainer adds the label to review anyone else's PR.
+   Drafts are skipped. Automatic runs happen only for OWNER/MEMBER/COLLABORATOR authors and
+   only for a PR into the default branch: a PR into an integration branch gets tier 1 only
+   (#1298), and the label still reviews any base. A maintainer adds the label to review
+   anyone else's PR.
 2. `review-pr` reads the PR and its head SHA. If a bot review that carries
    `<!-- opencode-review:sha=<head> -->` already exists, it stops (no duplicates on
    re-runs). The label or `force` overrides this.
