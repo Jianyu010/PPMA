@@ -12,5 +12,9 @@
   `DeploymentAttestation` refuses to construct the
   transport or probe the Agent Card unless the owner attests tools disabled/read-only and
   reasoning not exposed; `fetch_agent_card` admits only a same-origin card naming the pinned
-  protocol version. Nothing in `bootstrap` builds it and no test opens a non-loopback socket;
-  live server-side verification, task reconciliation and usage accounting remain open.
+  protocol version, and every request carries that version in the required `A2A-Version`
+  header. An opt-in live check (`tests/live/test_live_jiuwenswarm_a2a.py`, run as
+  `make live`, never in PR CI) admits a real gateway's card and runs one dispatch, and records
+  what that gateway served so its fixtures come from the wire. Nothing in `bootstrap` builds it
+  and no test in the default run opens a non-loopback socket; live server-side verification,
+  task reconciliation and usage accounting remain open.

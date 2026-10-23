@@ -13,7 +13,7 @@ import json
 import threading
 import time
 import urllib.request
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -252,6 +252,26 @@ def test_transport_refuses_a_deployment_that_can_leak_or_act(
         A2AHttpTransport(endpoint, attestation=attestation)
 
 
+@pytest.mark.parametrize("timeout", [0.0, -1.0, float("nan"), float("inf"), float("-inf")])
+def test_transport_refuses_an_unusable_timeout(timeout: float) -> None:
+    with pytest.raises(ValueError, match="finite and positive"):
+        A2AHttpTransport(_remote_endpoint(), attestation=_attested(), timeout=timeout)
+
+
+@pytest.mark.parametrize("timeout", [0.0, -1.0, float("nan"), float("inf"), float("-inf")])
+def test_agent_card_probe_refuses_an_unusable_timeout_before_egress(timeout: float) -> None:
+    called = False
+
+    def get(endpoint: A2AEndpoint, headers: Mapping[str, str], admitted_timeout: float) -> object:
+        nonlocal called
+        called = True
+        return {}
+
+    with pytest.raises(ValueError, match="finite and positive"):
+        fetch_agent_card(_remote_endpoint(), attestation=_attested(), timeout=timeout, get=get)
+    assert called is False
+
+
 def test_request_reaches_the_pinned_address_with_the_configured_host_name() -> None:
     with _gateway([_Reply(body=b'{"ok":true}')]) as server:
         transport = _transport(server, token="OWNER_TOKEN")
@@ -263,6 +283,7 @@ def test_request_reaches_the_pinned_address_with_the_configured_host_name() -> N
     assert request["path"] == "/a2a"
     assert request["headers"]["host"] == f"gateway.test:{port}"
     assert request["headers"]["authorization"] == "Bearer OWNER_TOKEN"
+    assert request["headers"]["a2a-version"] == PROTOCOL_VERSION
     assert json.loads(request["body"]) == {"jsonrpc": "2.0", "id": "r1"}
 
 
