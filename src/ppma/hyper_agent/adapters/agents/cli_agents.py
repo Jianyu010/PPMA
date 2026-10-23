@@ -22,16 +22,20 @@ from typing import Literal
 
 from ppma.common.space import ASK_SPACE
 from ppma.hyper_agent.adapters.agents._codex_session import (
+    MAX_INPUT_CHARS,
     CodexSession,
     SessionPolicy,
     SessionStore,
+    compacted,
     forget,
     max_context_window,
     opened,
+    part_turn,
     resumable,
     resumed_turn,
     sections,
     session_key,
+    split_prompt,
     valid_thread_id,
 )
 from ppma.hyper_agent.adapters.agents._hard_money import refuse_unverified_hard_cost
@@ -62,7 +66,7 @@ from ppma.hyper_agent.ports import (
     TransientInferenceError,
     Usage,
 )
-from ppma.hyper_agent.ports.errors import ProviderUnavailableError
+from ppma.hyper_agent.ports.errors import BudgetExhaustedError, ProviderUnavailableError
 
 CliKind = Literal["codex", "opencode"]
 
@@ -577,7 +581,15 @@ class CliAgent:
     ) -> tuple[RawAnswer, str | None, bool]:
         """One CLI run of ``text``: its answer, the codex session it ran in if named, and whether
         every usage report carried the input count (an unknown count is not a zero, review F2).
-        ``on_thread`` hears the session id as soon as codex names it, before the run ends."""
+        ``on_thread`` hears the session id as soon as codex names it, before the run ends.
+
+        Codex refuses a turn over ``MAX_INPUT_CHARS``; that is the request's size, not an engine
+        outage, so it is refused here, before spawning, naming the limit (#1261)."""
+        if self.kind == "codex" and len(text) > MAX_INPUT_CHARS:
+            raise BudgetExhaustedError(
+                f"codex: the prompt is {len(text):,} characters; codex accepts at most "
+                f"{MAX_INPUT_CHARS:,} in one turn"
+            )
         events = _EventCollector(self.kind, on_thread)
         invocation = Invocation(
             argv=argv,
@@ -630,7 +642,10 @@ class CliAgent:
         if (
             current is not None
             and turn is not None
-            and turn.new_chars >= store.policy.delta_ratio * len(prompt)
+            and (
+                turn.new_chars >= store.policy.delta_ratio * len(prompt)
+                or len(turn.text) > MAX_INPUT_CHARS
+            )
         ):
             forget(current.thread_id)
             current = turn = None
@@ -646,6 +661,9 @@ class CliAgent:
             text = prompt
             if reask is not None:
                 text += f"\n\n### PREVIOUS ANSWER\n{reask.previous}\n\n{reask.text}"
+            parts = split_prompt(text)
+            if len(parts) > 1:
+                return await split(parts)
             argv = self._wrapped(self._argv(request, keep=True, window=window))
             raw, thread_id, counted = await self._once(argv, text, workdir, remaining(), named)
             if thread_id is None:
@@ -665,6 +683,64 @@ class CliAgent:
             current.charge(raw.usage)
             return raw
 
+        async def split(parts: list[str]) -> RawAnswer:
+            """A fresh session from a prompt too long for one turn: one turn per part (#1261).
+
+            The answer is the last part's. The session is kept only when every part reported
+            its input count and none lost history: otherwise its running totals cannot be
+            followed, or codex compacted it between the parts, so it retires (as in ``call``,
+            review F1, F2). The session started with this ask, so the ask's usage is codex's
+            last running totals (F3).
+            """
+            nonlocal current
+            count = len(parts)
+            argv = self._wrapped(self._argv(request, keep=True, window=window))
+            first = part_turn(1, count, parts[0])
+            raw, thread_id, counted = await self._once(argv, first, workdir, remaining(), named)
+            if thread_id is None:
+                # The request's size, not the engine, is what needs a session (review F4).
+                raise BudgetExhaustedError(
+                    f"codex: the prompt is over the {MAX_INPUT_CHARS:,}-character limit of one "
+                    "turn, and codex named no session to send it in parts"
+                )
+            session = CodexSession(
+                thread_id=thread_id,
+                shown=sections(request),
+                base_tokens=raw.usage.input_tokens,
+                last_tokens=raw.usage.input_tokens,
+                used_at=time.monotonic(),
+            )
+            session.charge(raw.usage)
+            kept = counted
+            reported = raw.usage if counted else None
+            calls = raw.calls
+            resume = self._wrapped(self._argv(request, resume=thread_id, window=window))
+            for index, part in enumerate(parts[1:], start=2):
+                before = session.last_tokens
+                text = part_turn(index, count, part)
+                raw, _, counted = await self._once(resume, text, workdir, remaining())
+                calls += raw.calls
+                if not counted:
+                    kept = False
+                    continue
+                reported = raw.usage
+                turn = session.charge(raw.usage)
+                if compacted(turn.input_tokens, before, text):
+                    kept = False
+            last = raw.usage
+            usage = replace(
+                last,
+                input_tokens=reported.input_tokens if reported is not None else 0,
+                cache_read_tokens=last.cache_read_tokens if reported is last else None,
+            )
+            if kept:
+                # The session's size is what the whole prompt came to, not its first part.
+                session.base_tokens = session.last_tokens
+                current = session
+            else:
+                forget(thread_id)
+            return replace(raw, usage=usage, calls=calls)
+
         async def call(reask: ReAsk | None) -> RawAnswer:
             nonlocal current
             if current is None:
@@ -683,7 +759,7 @@ class CliAgent:
                 current = None
                 return replace(raw, usage=replace(raw.usage, output_tokens=output))
             usage = current.charge(raw.usage)
-            if usage.input_tokens < before:
+            if compacted(usage.input_tokens, before, text):
                 # A session's input only grows; less means codex compacted it (#1199).
                 forget(current.thread_id)
                 current = None

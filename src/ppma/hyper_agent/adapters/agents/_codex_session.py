@@ -24,6 +24,12 @@ session keeps them so each ask is charged only its own turn. A retired session's
 (Codex writes the conversation under ``$CODEX_HOME/sessions``) is deleted, and so is every
 session still open when PPMA exits.
 
+Codex accepts at most 1,048,576 characters in one turn, and a full-surface ask can be longer
+(#1261). A fresh session's prompt over that is sent as several turns, cut at line ends; every
+part but the last asks for a bare acknowledgement, and the last carries the question. A resumed
+turn only sends what changed, so it fits unless the change itself is that large; then the
+session starts fresh, split the same way.
+
 Codex compacts a conversation (summarises it in place) once it nears the model's default
 context window: a 390k-token surface was summarised to ~110k before the next turn, so that turn
 missed the cache and, worse, a section named "unchanged" then meant a summary of it. A session
@@ -196,6 +202,69 @@ def _continuation(old: str, new: str) -> tuple[int, str] | None:
     if common == 0 or dropped > MAX_DROPPED_LINES or len(new_lines) <= common:
         return None
     return dropped, "\n".join(new_lines[common:])
+
+
+MAX_INPUT_CHARS = 1_048_576
+"""The most characters codex accepts in one turn (``input_too_large`` above it, #1261)."""
+
+PART_CHARS = 1_000_000
+"""The most characters of a prompt one turn of a split prompt carries, header aside (#1261)."""
+
+
+MAX_CHARS_PER_TOKEN = 8
+"""More characters per token than any prompt text comes to (prose ~4, JSON ~2.5)."""
+
+
+def compacted(input_tokens: int, before: int, text: str) -> bool:
+    """Whether a resumed turn of ``text``, ``input_tokens`` in all, lost history: it should hold
+    the ``before`` tokens of the session so far plus at least ``len(text) / 8`` of its own.
+
+    A plain "less than before" misses a compaction followed by a large turn (a split prompt's
+    next part, #1261 review F2)."""
+    return input_tokens < before + len(text) // MAX_CHARS_PER_TOKEN
+
+
+def split_prompt(text: str, limit: int | None = None) -> list[str]:
+    """``text`` cut at line ends into parts of at most ``limit`` (``PART_CHARS``) characters.
+
+    A single line longer than ``limit`` is cut inside it. Joining the parts with nothing in
+    between gives ``text`` back."""
+    limit = PART_CHARS if limit is None else limit
+    parts: list[str] = []
+    current: list[str] = []
+    size = 0
+    for line in text.splitlines(keepends=True):
+        while len(line) > limit:
+            if current:
+                parts.append("".join(current))
+                current, size = [], 0
+            parts.append(line[:limit])
+            line = line[limit:]
+        if size + len(line) > limit:
+            parts.append("".join(current))
+            current, size = [], 0
+        current.append(line)
+        size += len(line)
+    if current or not parts:
+        parts.append("".join(current))
+    return parts
+
+
+def part_turn(index: int, count: int, part: str) -> str:
+    """The text of part ``index`` (from 1) of ``count``: early parts are acknowledged only."""
+    if index < count:
+        head = (
+            f"### PART {index} OF {count}\n"
+            "This message is one part of a single request that is too long for one message; "
+            "the rest follows. Do not answer yet: reply with exactly OK.\n\n"
+        )
+    else:
+        head = (
+            f"### PART {index} OF {count}\n"
+            "This is the last part of the request: the parts before it and this one are one "
+            "request. Answer it now.\n\n"
+        )
+    return head + part
 
 
 @dataclass(frozen=True, slots=True)

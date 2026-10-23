@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from ppma.common.space import ASK_SPACE
-from ppma.hyper_agent.adapters.agents import _codex_session
+from ppma.hyper_agent.adapters.agents import _codex_session, cli_agents
 from ppma.hyper_agent.adapters.agents._codex_session import (
     NEW_ASK,
     CodexSession,
@@ -27,7 +27,7 @@ from ppma.hyper_agent.ports import (
     TextShape,
     Usage,
 )
-from ppma.hyper_agent.ports.errors import ProviderUnavailableError
+from ppma.hyper_agent.ports.errors import BudgetExhaustedError, ProviderUnavailableError
 
 BASE = "[\n" + ",\n".join(f'{{"id": "e{i}", "text": "entry {i}"}}' for i in range(400)) + "\n]"
 """A surface base: long enough that a few new lines are a small part of the prompt."""
@@ -571,3 +571,124 @@ async def test_a_fresh_turn_without_an_input_count_opens_no_session(
     assert not rollout.exists()
     await agent.ask(_request())
     assert ["resume" in call.argv for call in codex.calls] == [False, False]
+
+
+def test_a_prompt_is_split_at_line_ends_and_joins_back() -> None:
+    text = "".join(f"line {i:03d}\n" for i in range(50)) + "x" * 25
+    parts = _codex_session.split_prompt(text, 30)
+    assert "".join(parts) == text
+    assert all(len(part) <= 30 for part in parts)
+    assert all(part.endswith("\n") for part in parts[:-2])  # whole lines, until the long one
+    assert _codex_session.split_prompt("short") == ["short"]
+
+
+@pytest.mark.anyio
+async def test_a_prompt_over_codexs_limit_is_refused_as_the_requests_fault(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1261: codex refuses a turn over 1,048,576 characters; outside a session the ask fails as
+    a request error naming the limit, before any run, never as an engine outage."""
+    monkeypatch.setattr(cli_agents, "MAX_INPUT_CHARS", 2000)
+    codex = FakeCodex()
+    agent = _agent(codex, tmp_path, session=False)
+    with pytest.raises(BudgetExhaustedError, match="at most 2,000"):
+        await agent.ask(_request())
+    assert codex.calls == []
+
+
+@pytest.mark.anyio
+async def test_a_session_sends_a_prompt_over_the_limit_as_parts_then_resumes_small(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1261: a fresh session's over-long prompt goes as parts under the limit, the last one
+    carrying the question; the next ask resumes with only what changed."""
+    monkeypatch.setattr(cli_agents, "MAX_INPUT_CHARS", 6000)
+    monkeypatch.setattr(_codex_session, "PART_CHARS", 5000)
+    codex = FakeCodex()
+    agent = _agent(codex, tmp_path)
+    answer = await agent.ask(_request())
+    count = len(codex.calls)
+    assert count >= 3
+    assert "resume" not in codex.argv(0)
+    assert all("resume" in codex.argv(i) for i in range(1, count))
+    assert all(len(call.stdin.decode()) <= 6000 for call in codex.calls)
+    assert codex.stdin(0).startswith(f"### PART 1 OF {count}\n")
+    assert "reply with exactly OK" in codex.stdin(0)
+    assert codex.stdin(count - 1).startswith(f"### PART {count} OF {count}\n")
+    assert "### QUESTION\nWhich verb applies?" in codex.stdin(count - 1)
+    assert answer.calls == count
+    assert answer.usage.input_tokens == codex.threads["thread-1"][0]  # every part, once
+
+    await agent.ask(_request(now="2026-10-22T12:05:00+00:00"))
+    assert "resume" in codex.argv(count)
+    assert codex.stdin(count).startswith(_codex_session.NEW_ASK)
+    assert len(codex.calls) == count + 1
+
+
+class _SplitAt(FakeCodex):
+    """A fake that flags the run with index ``at`` (from 0): no input count, or compacted."""
+
+    def __init__(self, at: int, *, compact: bool) -> None:
+        super().__init__()
+        self.at = at
+        self.compact = compact
+
+    async def __call__(self, call: Invocation) -> CompletedRun:
+        if len(self.calls) == self.at:
+            if self.compact:
+                self.compact_next = True
+            else:
+                self.unreported_next = True
+        return await super().__call__(call)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("compact", [False, True])
+async def test_a_split_keeps_its_answer_but_not_a_session_it_cannot_follow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, codex_home: Path, compact: bool
+) -> None:
+    """#1261 review F1, F2: a part with no input count, or one whose input shrank (codex
+    compacted between the parts), keeps the ask's answer; the session is not kept, so the next
+    ask starts fresh instead of resuming from a summary or unknown totals."""
+    monkeypatch.setattr(cli_agents, "MAX_INPUT_CHARS", 6000)
+    monkeypatch.setattr(_codex_session, "PART_CHARS", 5000)
+    codex = _SplitAt(1, compact=compact)
+    agent = _agent(codex, tmp_path)
+    rollout = _rollout(codex_home, "thread-1")
+    answer = await agent.ask(_request())
+    parts = len(codex.calls)
+    assert answer.text == "OK"
+    assert answer.calls == parts
+    assert answer.usage.output_tokens == 3 * parts  # each part's own output, once
+    # Codex's running input total, once, however many parts came after the flagged one (F3).
+    assert answer.usage.input_tokens == codex.threads["thread-1"][0]
+    assert not rollout.exists()
+    assert len(agent._sessions or ()) == 0
+    await agent.ask(_request())
+    assert "resume" not in codex.argv(parts)
+
+
+def test_a_compaction_followed_by_a_large_turn_is_still_caught() -> None:
+    """#1261 review F2: 300k-token session, ~1M-character next part. Kept whole, it holds
+    ~550k; compacted to ~110k first, it holds ~360k: more than before, yet a compaction."""
+    part = "x" * 1_000_000
+    assert _codex_session.compacted(360_000, 300_000, part)
+    assert not _codex_session.compacted(550_000, 300_000, part)
+    assert not _codex_session.compacted(300_400, 300_000, "small change")
+    assert _codex_session.compacted(110_000, 300_000, "small change")
+
+
+@pytest.mark.anyio
+async def test_a_split_without_a_session_is_the_requests_fault(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1261 review F4: with no session to send the parts in, the over-long prompt fails as a
+    request error naming the limit, never as an engine outage."""
+    monkeypatch.setattr(cli_agents, "MAX_INPUT_CHARS", 6000)
+    monkeypatch.setattr(_codex_session, "PART_CHARS", 5000)
+    codex = FakeCodex()
+    codex.thread_ids = ["?"]  # not a usable session id
+    agent = _agent(codex, tmp_path)
+    with pytest.raises(BudgetExhaustedError, match="named no session"):
+        await agent.ask(_request())
+    assert len(codex.calls) == 1
