@@ -660,6 +660,8 @@ async def test_a_split_keeps_its_answer_but_not_a_session_it_cannot_follow(
     assert answer.text == "OK"
     assert answer.calls == parts
     assert answer.usage.output_tokens == 3 * parts  # each part's own output, once
+    # Codex's running input total, once, however many parts came after the flagged one (F3).
+    assert answer.usage.input_tokens == codex.threads["thread-1"][0]
     assert not rollout.exists()
     assert len(agent._sessions or ()) == 0
     await agent.ask(_request())
@@ -674,3 +676,19 @@ def test_a_compaction_followed_by_a_large_turn_is_still_caught() -> None:
     assert not _codex_session.compacted(550_000, 300_000, part)
     assert not _codex_session.compacted(300_400, 300_000, "small change")
     assert _codex_session.compacted(110_000, 300_000, "small change")
+
+
+@pytest.mark.anyio
+async def test_a_split_without_a_session_is_the_requests_fault(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1261 review F4: with no session to send the parts in, the over-long prompt fails as a
+    request error naming the limit, never as an engine outage."""
+    monkeypatch.setattr(cli_agents, "MAX_INPUT_CHARS", 6000)
+    monkeypatch.setattr(_codex_session, "PART_CHARS", 5000)
+    codex = FakeCodex()
+    codex.thread_ids = ["?"]  # not a usable session id
+    agent = _agent(codex, tmp_path)
+    with pytest.raises(BudgetExhaustedError, match="named no session"):
+        await agent.ask(_request())
+    assert len(codex.calls) == 1

@@ -687,17 +687,21 @@ class CliAgent:
             """A fresh session from a prompt too long for one turn: one turn per part (#1261).
 
             The answer is the last part's. The session is kept only when every part reported
-            its input count and none shrank: otherwise its running totals cannot be followed,
-            or codex compacted it between the parts, so it retires (as in ``call``, review F1,
-            F2)."""
+            its input count and none lost history: otherwise its running totals cannot be
+            followed, or codex compacted it between the parts, so it retires (as in ``call``,
+            review F1, F2). The session started with this ask, so the ask's usage is codex's
+            last running totals (F3).
+            """
             nonlocal current
             count = len(parts)
             argv = self._wrapped(self._argv(request, keep=True, window=window))
             first = part_turn(1, count, parts[0])
             raw, thread_id, counted = await self._once(argv, first, workdir, remaining(), named)
             if thread_id is None:
-                raise ProviderUnavailableError(
-                    "codex: a prompt too long for one turn needs a session codex did not report"
+                # The request's size, not the engine, is what needs a session (review F4).
+                raise BudgetExhaustedError(
+                    f"codex: the prompt is over the {MAX_INPUT_CHARS:,}-character limit of one "
+                    "turn, and codex named no session to send it in parts"
                 )
             session = CodexSession(
                 thread_id=thread_id,
@@ -706,29 +710,29 @@ class CliAgent:
                 last_tokens=raw.usage.input_tokens,
                 used_at=time.monotonic(),
             )
+            session.charge(raw.usage)
             kept = counted
-            usage = session.charge(raw.usage)
+            reported = raw.usage if counted else None
             calls = raw.calls
             resume = self._wrapped(self._argv(request, resume=thread_id, window=window))
             for index, part in enumerate(parts[1:], start=2):
                 before = session.last_tokens
                 text = part_turn(index, count, part)
                 raw, _, counted = await self._once(resume, text, workdir, remaining())
-                if counted and kept:
-                    turn = session.charge(raw.usage)
-                    kept = not compacted(turn.input_tokens, before, text)
-                else:
-                    # Output is still a running total: only this part's share is charged.
-                    output = raw.usage.output_tokens
-                    turn = replace(
-                        raw.usage,
-                        output_tokens=max(0, output - session.totals.output),
-                        cache_read_tokens=None,
-                    )
-                    session.totals.output = output
-                    kept = False
-                usage = add_usage(usage, turn)
                 calls += raw.calls
+                if not counted:
+                    kept = False
+                    continue
+                reported = raw.usage
+                turn = session.charge(raw.usage)
+                if compacted(turn.input_tokens, before, text):
+                    kept = False
+            last = raw.usage
+            usage = replace(
+                last,
+                input_tokens=reported.input_tokens if reported is not None else 0,
+                cache_read_tokens=last.cache_read_tokens if reported is last else None,
+            )
             if kept:
                 # The session's size is what the whole prompt came to, not its first part.
                 session.base_tokens = session.last_tokens
