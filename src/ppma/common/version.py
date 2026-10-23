@@ -175,6 +175,21 @@ def _recorded(record: Path) -> str | None:
     return version if isinstance(version, str) and version else None
 
 
+def install_record(record: Path | None = None) -> dict[str, str | None] | None:
+    """What ``scripts/install.sh`` recorded (``channel``, ``ref``, ``version``, ``commit``), or
+    ``None`` for a PPMA it did not install (a dev checkout, a CI run)."""
+    try:
+        data = json.loads((record or RECORD).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    return {
+        key: value if isinstance(value := data.get(key), str) and value else None
+        for key in ("channel", "ref", "version", "commit")
+    }
+
+
 def _checkout() -> Path | None:
     """The checkout this module runs from (``src/ppma/common/`` → the repository), if any."""
     root = Path(__file__).resolve().parents[3]
@@ -194,6 +209,17 @@ def build_version() -> str:
         return from_checkout
     floor = _installed() or (floor_of(root / "pyproject.toml") if root is not None else None)
     return unknown(floor)
+
+
+@cache
+def build_commit() -> str | None:
+    """The running PPMA's full commit: the installer's record, else its checkout's ``HEAD``,
+    else ``None``. Computed once per process."""
+    recorded = install_record()
+    if recorded is not None and recorded["commit"]:
+        return recorded["commit"]
+    root = _checkout()
+    return _git(root, "rev-parse", "HEAD") if root is not None else None
 
 
 def _token() -> str | None:

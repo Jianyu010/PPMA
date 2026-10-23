@@ -49,6 +49,21 @@ export const engines = {
       : [],
 };
 
+// ------------------------------------------------------------------ about (#1314)
+
+export const about = async () =>
+  sample
+    ? {
+        version: "0.2.0",
+        commit: "4f2c9e1a7b3d5e6f8091a2b3c4d5e6f708192a3b",
+        install: { channel: "stable", ref: "ppma-v0.2.0", version: "0.2.0", commit: "4f2c9e1a7b3d5e6f8091a2b3c4d5e6f708192a3b" },
+        contracts: "0.4.0",
+        os: { name: "macOS", version: "15.1" },
+        arch: "arm64",
+        python: "3.12.13",
+      }
+    : null;
+
 // ------------------------------------------------------------------ apps
 
 const CANDIDATES = [
