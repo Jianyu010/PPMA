@@ -1,6 +1,8 @@
 # ADR-0046: One item, several apps: an entry keeps each app's handle
 
-- Status: Proposed
+- Status: Accepted (2026-10-23, owner, #1319)
+
+Accepted by the owner: "Accept ADR-0046 as proposed in #1323. Build it."
 - Date: 2026-10-23
 - Issue: #1319 (follows #1318, spec §14 rule 20)
 - Amends: ADR-0025 decision 1 (the entry's shape) and decision 5 (rule 5, read per handle);
