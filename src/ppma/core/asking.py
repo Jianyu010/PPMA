@@ -497,8 +497,14 @@ class Asks:
         *,
         context: Sequence[ContextBlock] = (),
         budget: AskBudget = DEFAULT_BUDGET,
+        deadline: datetime | None = None,
     ) -> tuple[str, AskAnswer]:
-        """Ask for free text (``converse.reply``); the text and the raw answer."""
+        """Ask for free text (``converse.reply``); the text and the raw answer.
+
+        ``deadline`` is the absolute instant the answer is no longer wanted (#773 §15): an
+        interactive reply passes the bound it inherited from the request's arrival, so a queued
+        turn never gets a fresh one.
+        """
         request = AskRequest(
             task=task,
             instructions=instructions(framing),
@@ -506,6 +512,7 @@ class Asks:
             shape=TextShape(),
             context=_stamp_context(cache_order(context), self._sensitivity),
             budget=budget,
+            deadline=deadline,
             sensitivity=self._sensitivity,
         )
         answer = await self._ask(request)

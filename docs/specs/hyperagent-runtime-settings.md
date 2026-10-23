@@ -138,6 +138,15 @@ whole interactive reply from the moment the server accepts the request: queueing
 attempts, repair and the final answer or explicit failure. It is not 30 s per model, and it does
 not cover model downloads or background work.
 
+The bound is *carried*, not re-earned: the runtime computes one absolute `deadline` when it
+accepts a converse turn (`INTERACTIVE_REPLY_SECONDS`), puts it on `UserMessageTrigger`, and the
+Core hands the same instant to the reply's ask (`Asks.text(deadline=…)`, like `Asks.json` already
+did). The router takes `min(now + interactive_deadline_seconds, request.deadline)`, so a turn that
+waited five seconds in the queue has twenty-five left, never thirty. Splitting the remainder is
+15 s for the first target, at most 12 s for the other and 2 s kept back for the checks and the
+answer; a remainder too small to hold a usable slice starts no target at all and the caller gets
+an explicit failure instead of a late answer.
+
 **The local engine is a separate binding, never a third slot.** It has its own provider, loopback
 endpoint, model and trust, and it joins no dispatch roster and no mission. `PUT
 /_local/routing/local` accepts only a loopback IP literal (`127.0.0.1` or `[::1]`), refuses

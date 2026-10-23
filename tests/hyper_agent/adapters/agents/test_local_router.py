@@ -332,3 +332,32 @@ def test_attaching_a_local_engine_takes_effect_without_a_restart() -> None:
 
 def test_the_router_reports_its_own_name() -> None:
     assert _router(Leg("api"), None, _view()).name == "local-router"
+
+
+# --- one reply, one bound: the queue's time is already spent (B01) ------------------------
+
+
+def test_a_queued_turn_never_regains_the_time_it_already_spent() -> None:
+    """B01: five seconds in the queue leave 25, not a fresh 30 (#773 §15)."""
+    api, local = Leg("api"), Leg("local", error=TransientInferenceError("down"))
+    router = _router(api, local, _view(strictness=0), clock=Clock())
+    bounded = NOW + timedelta(seconds=25)
+    _run(router, _ask(deadline=bounded))
+    seen = local.seen + api.seen
+    assert len(seen) == 2
+    assert all(request.deadline is not None for request in seen)
+    # Neither leg may be given time the turn no longer has, and the first is capped at its
+    # own slice rather than at the whole remaining bound.
+    assert all(request.deadline <= bounded for request in seen)  # type: ignore[operator]
+    assert local.seen[0].deadline is not None
+    assert local.seen[0].deadline <= NOW + timedelta(seconds=FIRST_SLICE_SECONDS)
+
+
+def test_a_turn_with_no_time_left_never_starts_a_leg() -> None:
+    """A bound already spent at the entry is an explicit failure, not a call (#773 §15)."""
+    api, local = Leg("api"), Leg("local")
+    router = _router(api, local, _view(strictness=0), clock=Clock())
+    with pytest.raises(BudgetExhaustedError):
+        _run(router, _ask(deadline=NOW + timedelta(seconds=FINALIZE_RESERVE_SECONDS)))
+    assert not api.seen
+    assert not local.seen

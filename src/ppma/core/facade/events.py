@@ -995,11 +995,14 @@ class Events:
         request: ConverseRequest,
         *,
         on_delta: Callable[[str], Awaitable[None]] | None = None,
+        deadline: datetime | None = None,
     ) -> Handled:
         """A converse turn: one text ask over the external surface; the reply, no state change.
 
         ``on_delta`` (the API's streamed reply) receives the reply text before the commit; the
-        reply is also the decision's ``reply``.
+        reply is also the decision's ``reply``. ``deadline`` is the interactive bound this reply
+        inherited from the request's arrival (#773 §15): the ask is cut at it rather than at a
+        bound of its own, so a turn that waited in the queue does not get a fresh 30 seconds.
         """
         entries = await self._commit.entries(space)
         work = await load_open_work(self._commit.state, space)
@@ -1025,6 +1028,7 @@ class Events:
                     text_block("SURFACE_EXTERNAL", render_surface(external, {})),
                     text_block("TURN", request.text),
                 ],
+                deadline=deadline,
             )
             # What it cost and which agent wrote it, like every decision (#367, #368).
             basis.extend(Cost().plus(answer).refs())

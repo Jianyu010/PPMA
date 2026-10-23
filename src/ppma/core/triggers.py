@@ -29,11 +29,18 @@ class EventTrigger:
 
 @dataclass(frozen=True, slots=True)
 class UserMessageTrigger:
-    """A converse turn. ``turn_id`` is the ledger message id of the recorded user turn."""
+    """A converse turn. ``turn_id`` is the ledger message id of the recorded user turn.
+
+    ``deadline`` is the absolute instant the reply must be answered or explicitly given up by
+    (#773 §15): the interactive bound starts when the server accepts the request, so time spent
+    queued before this trigger ran is already subtracted. Every ask and check of this one reply
+    inherits it instead of taking a fresh bound; ``None`` leaves the reply unbounded.
+    """
 
     space: str
     turn_id: str
     request: ConverseRequest
+    deadline: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)

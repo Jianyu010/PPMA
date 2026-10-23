@@ -613,3 +613,20 @@ async def test_a_retry_that_would_still_carry_the_label_is_never_sent() -> None:
         reduction=Reduction(part=_Part((HEALTH_BLOCK,), frozenset({"health"}), still_private)),
     )
     assert len(refusing.requests) == 1
+
+
+@pytest.mark.anyio
+async def test_a_text_ask_carries_the_deadline_it_was_given() -> None:
+    """#773 §15: an interactive reply's ask is cut at the bound the turn inherited."""
+    agent = FakeAgent({"converse.reply": "hello"}, clock=_clock)
+    deadline = datetime(2026, 10, 23, 12, 0, 30, tzinfo=UTC)
+    await Asks(agent, clock=_clock).text("converse.reply", "Reply.", "hi?", deadline=deadline)
+    assert agent.requests[-1].deadline == deadline
+
+
+@pytest.mark.anyio
+async def test_a_text_ask_with_no_deadline_stays_unbounded() -> None:
+    """A reply that set no bound (not interactive) keeps the engine's own default."""
+    agent = FakeAgent({"converse.reply": "hello"}, clock=_clock)
+    await Asks(agent, clock=_clock).text("converse.reply", "Reply.", "hi?")
+    assert agent.requests[-1].deadline is None

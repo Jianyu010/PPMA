@@ -11,7 +11,7 @@ only — it never decides domain truth and never commits state.
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from ppma.common.trace import TRACE_TOKEN
@@ -89,6 +89,14 @@ REREAD_MAX_WINDOWS = 6
 other work (#1131): past this it counts as parked anyway, so a wave stuck in its handler is handed
 back too. A wave none of whose re-reads a worker has taken yet is starved, not stuck, and has no
 such cap."""
+
+INTERACTIVE_REPLY_SECONDS = 30.0
+"""How long one interactive reply may take from the server accepting it (#773 §15).
+
+The owner's confirmed hard bound. It covers the queue, both engine attempts, repairs and the
+checks, and it is not a per-model bound: a turn that already waited does not get a fresh one.
+Background ingestion, missions and model downloads keep their own deadlines.
+"""
 
 _UNKNOWN_APP_VERSION = "0.0.0"
 
@@ -726,6 +734,10 @@ class Runtime:
     async def _stream_converse(
         self, space: str, request: ConverseRequest
     ) -> AsyncIterator[ConverseFrame]:
+        # The interactive bound starts here, when the server accepts the request (#773 §15):
+        # ingesting the turn, waiting for the lane and the reply itself all spend the same 30 s,
+        # and the trigger carries the absolute instant so a queued turn cannot re-earn it.
+        deadline = self._clock() + timedelta(seconds=INTERACTIVE_REPLY_SECONDS)
         correlation_id = request.correlation_id or new_ulid()
         turn = Message(
             id=new_ulid(),
@@ -750,6 +762,7 @@ class Runtime:
                     space=space,
                     turn_id=turn.id,
                     request=request.model_copy(update={"correlation_id": correlation_id}),
+                    deadline=deadline,
                 ),
                 on_delta=on_delta,
             )
