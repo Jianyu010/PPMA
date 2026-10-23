@@ -185,6 +185,13 @@ class CommittedEgress:
             verdict = await self._route(request)
             if not verdict.allowed:
                 return verdict
+        elif request.required_refs:
+            # A send backed by several routes can carry no single route id, so the route check
+            # runs over the keys it does name: one live route authorizes it, and none leaves it
+            # refused exactly as a withdrawn single-route send is (§14.1).
+            verdict = await self._named_route(request)
+            if not verdict.allowed:
+                return verdict
         if request.dispatch_id is not None:
             binding = task.binding
             pair = None if binding is None else (binding.dispatch_id, binding.attempt_id)
@@ -249,6 +256,31 @@ class CommittedEgress:
         if not route.delivering:
             return EgressVerdict(False, f"route {request.route_id} is {route.state.value}", False)
         return EgressVerdict(True)
+
+    async def _named_route(self, request: EgressRequest) -> EgressVerdict:
+        """A send that names several routes needs at least one of them still delivering (§14.1).
+
+        An input registered by two routes carries no single route id, so the single-route check
+        cannot run; refusing to check anything would send input after every route that authorized
+        it was withdrawn, which is the one direction that cannot be undone. A withdrawn route must
+        not authorize a send either, so only ``delivering`` refs count.
+
+        The retryability mirrors :meth:`_route`: a ref that names no committed route may still be
+        committed later, while a route that is committed and no longer delivering is a decision, not
+        a transient failure.
+        """
+        named = [ref for ref in request.required_refs if ref.startswith(keys.ROUTES_PREFIX)]
+        if not named:
+            return EgressVerdict(True)
+        committed = False
+        for ref in named:
+            route = await self._record(request.space, ref)
+            if not isinstance(route, MissionRoute):
+                continue
+            committed = True
+            if route.delivering:
+                return EgressVerdict(True)
+        return EgressVerdict(False, "no route this send names is still delivering", not committed)
 
     async def _record(self, space: str, key: str) -> MissionRecord | None:
         """Read one committed mission record, or ``None`` when it is absent or unreadable."""
