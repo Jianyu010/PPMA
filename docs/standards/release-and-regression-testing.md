@@ -270,7 +270,7 @@ status: probation                # probation | active | quarantined | retired
 quarantine: null                 # {owner, since: YYYY-MM-DD, until: YYYY-MM-DD, reason}
 retired_reason: null
 differs_by: wording              # wording | state | route
-platforms: [linux, macos, windows]      # elsewhere: BLOCKED, never PASS
+platforms: [linux, macos, windows]      # elsewhere: not applicable, not counted (8.2)
 backends: [<backend-label>]      # or [any]
 repeats: 3                       # same case again, for metric medians
 budget: {calls: 20, minutes: 5}  # model calls and wall minutes for one attempt
@@ -297,7 +297,7 @@ entrypoint: null                 # code escape hatch: path::function returning a
 | `tier`, `status` | lifecycle in 11.1; manual cases use `case.md` |
 | `quarantine` | `owner`, `since`, `until` (at most 14 days after `since`), `reason` |
 | `differs_by` | required: why this is a separate case, not a repeat |
-| `platforms`, `backends` | labels the run is configured with; a mismatch is BLOCKED |
+| `platforms`, `backends` | labels the run is configured with; on a run or row they don't list, the case does not apply and is not counted (8.2). A listed platform with no runner is BLOCKED |
 | `repeats` | default 3; the nightly always runs 1 |
 | `budget` | required; summed for the nightly budget (11.2) |
 | `setup.fakes` | role `sender` (emits only), `receiver` (accepts actions, answers with `outcome`: `succeeded`, `rejected` or `failed`) or `both` |
@@ -405,7 +405,8 @@ A case is selected when all hold:
 
 - its scenario and itself are not retired;
 - its tier is at or below the run's tier (nightly < weekly < biweekly). Manual cases are never
-  executed by the runner; they are listed NOT_RUN (manual) in biweekly results;
+  executed by the runner. At the biweekly they are judged by their sign-offs (10.4), not by a
+  runner verdict;
 - the run's platform is in its `platforms` and the run's backend is in its `backends` (or it lists
   `any`). A case that does not list the row's platform or backend does not apply to that row: it
   is neither selected nor counted there. A case that applies but cannot run (no runner for the
@@ -566,9 +567,14 @@ scenario's verdict is decided in this order:
 1. **FAIL** if any counted case run failed a hard invariant (whatever the vote), if a counted
    manual case has a FAIL sign-off, or if the vote cannot be met even if every case that did not
    complete were to pass.
-2. **BLOCKED** if any counted case did not complete (BLOCKED, NOT_RUN, or no current sign-off), or
-   if the scenario has no counted case at all (for example, all in probation).
+2. **BLOCKED** if any counted automated case did not complete (BLOCKED or NOT_RUN), if a counted
+   manual case has no current PASS sign-off, or if the scenario has cases that apply to the run but
+   none of them counts (for example, all in probation).
 3. **PASS** otherwise, which needs the vote met with every counted case completed.
+
+A scenario with **no case that applies** to the run or row (no case of a selected tier, platform or
+backend; for example a weekly-floor scenario on a nightly) is **omitted** from that run's verdict
+and listed as not applicable. Its floor (11.2) guarantees it is covered at the cadence it names.
 
 Missing evidence can therefore never make a scenario pass. A run passes when every scenario
 passes; any FAIL makes the run FAIL, otherwise any BLOCKED makes it BLOCKED.
