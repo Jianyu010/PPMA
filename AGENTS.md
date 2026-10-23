@@ -260,6 +260,8 @@ bridge/              dist `ppma-bridge` — links apps from the GUI (#290, #391)
 connectors/          one dist per existing app (#391 layout); imports only ppma_contracts
   eventkit/            macOS Calendar + Reminders (#402): senses all, writes only the PPMA calendar/list
 desktop/             Electron shell for PPMA's GUI (ADR-0027); installed by scripts/install.sh
+dashboard/           PPMA's own read-only board (#1299): vendored agent-CI-Infra single-repo
+                     collector and site; local and Actions-artifact only, never published
 tools/opencode-review/  the OpenCode PR reviewer run by the hp-laptop runner (stdlib; README)
 tests/               tests for src/ppma (fake adapters only); test_layout.py guards the component list
   native_app/          a minimal native App on the bridge SDK for linking conformance (#1028)
@@ -347,6 +349,7 @@ uv run ppma export me.zip            # the owner's readable copy of space `me` (
 uv run ppma serve --agent claude-code --inference record  # cassette in <data dir>/cassettes/ (#463)
 make soak [SOAK_ARGS=...]            # live soak (claude-code by hand, openai nightly; spends tokens; --max-calls N caps it); report in .ppma/soak/
 make live                            # live system tests (PPMA_LIVE_AGENT=claude-code|openai; never in PR CI)
+make dashboard                       # PPMA's own read-only board on 127.0.0.1:8790 (docs/dashboard.md)
 ```
 
 Secrets: `.env` (gitignored). Never commit keys. `.env.example` lists variables.

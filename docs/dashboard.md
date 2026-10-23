@@ -1,0 +1,81 @@
+# PPMA's own board
+
+PPMA keeps a read-only board of its development activity, built from
+[`agent-CI-Infra/dashboard`](https://github.com/agent-CI-Infra/dashboard)'s single-repo template
+(#1299). The vendored copy lives in [`dashboard/`](../dashboard/README.md); this page covers why it
+is private, what it reads, and how it fits the repository.
+
+## What it shows
+
+- Issues and pull requests, with daily trends, age buckets and a table/board switch;
+- Actions runs split into PR, main, merge-queue, daily and release lanes;
+- test and coverage reports, and E2E records that source workflows publish as artifacts;
+- recent releases and the default branch's health.
+
+The collector computes all of this from GitHub's API. It does not run tests, read the source tree
+or change anything.
+
+## Why it is local only
+
+`Jianyu010/PPMA` is a private repository on a personal Free account, so GitHub Pages cannot host
+it. Public hosting would also publish issue bodies, PR text and test results, which the multi-repo
+dashboard is not allowed to receive.
+
+Therefore:
+
+- `dashboard/publish.py` is only run with `GSB_ALLOW_PRIVATE=1` and without `--publish-repo`; the
+  upstream publisher refuses a private publishing target, and this integration does not add a
+  bypass;
+- `Dashboard` (`.github/workflows/dashboard.yml`) has read-only permissions and uploads
+  `dashboard/dist` as a run artifact;
+- `dashboard/dist`, `dashboard/.sync` and `dashboard/.cache` are ignored by git.
+
+## Use
+
+```bash
+export GITHUB_TOKEN="$(gh auth token)"
+make dashboard        # collect, then serve http://127.0.0.1:8790/
+make dashboard-collect  # collect only
+make dashboard-test     # the vendored collector's unit tests
+```
+
+From a `Dashboard` run, download the `ppma-dashboard` artifact, unzip it and run
+`python3 dashboard/server.py --directory <unzipped-directory>`.
+
+The first collection uses the template's compatibility mode (one page of runs). With
+`dashboard/.sync/state.json` present, later runs resume incrementally; the workflow restores that
+directory from the Actions cache between runs.
+
+## Configuration
+
+[`dashboard/board-config.ppma.json`](../dashboard/board-config.ppma.json) maps PPMA's workflow
+names to the five lanes:
+
+| Lane | Workflows |
+| --- | --- |
+| `gate` | `CI`, `Gate`, `Gate queue` |
+| `daily` | `Nightly` |
+| `release` | `Release PPMA`, `Release contracts` |
+
+The merge-queue lane is filled by `merge_group` events. Other workflows still appear in run records
+and PR checks; they are not drawn on the lane calendar.
+
+## Quality-gate card
+
+The upstream CI page can show a five-lane gate card from a `ci-gates-reports` artifact containing
+`ci-gates/gate-report@1` documents. PPMA's Gate is built on `merge-gate` commit statuses and does
+not emit that artifact, so the card is empty for now. Mapping PPMA's tiers to
+`build`/`pr-ready`/`pr-merge`/`daily`/`release` reports is a follow-up in #1299.
+
+## Maintaining the vendored copy
+
+The upstream commit, the files copied and the small local patches are recorded in
+[`dashboard/UPSTREAM.md`](../dashboard/UPSTREAM.md). To update:
+
+1. Fetch the wanted upstream commit.
+2. Copy the collector, site, tests and top-level scripts over `dashboard/`.
+3. Re-apply the local patches and keep `board-config.ppma.json`.
+4. Run `make dashboard-test`, then a local collection against `Jianyu010/PPMA`.
+
+The template's public-Pages workflow, OIDC bot and Playwright journey are intentionally not
+vendored.

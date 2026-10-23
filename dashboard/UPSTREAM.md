@@ -1,0 +1,38 @@
+# Upstream pin
+
+Vendored from [`agent-CI-Infra/dashboard`](https://github.com/agent-CI-Infra/dashboard)'s
+`single-repo/` template.
+
+- Commit: `be80e33e4a6b33ead619f45069ed460494a94613` (2026-10-23)
+- License: MIT; see [`LICENSE`](LICENSE).
+
+## What was copied
+
+`gsb/`, `static/`, `tests/`, `publish.py`, `server.py`, `setup.py`, `collection_context.py`,
+`collect_with_oidc.py`, `run_records.py`, `run.sh`, `LICENSE`, `.gitignore`.
+
+Not copied: `.github/` (PPMA uses `.github/workflows/dashboard.yml`), `site/` (generated),
+`test/` (the template's Playwright journey and fixture site), `docs/` (upstream documentation
+describes the public Pages deployment this copy does not use).
+
+## Local patches
+
+These are the only changes from the upstream commit. Re-apply them when updating.
+
+1. `publish.py`: `--repo` defaults to `Jianyu010/PPMA`; `board-config.json` is read as UTF-8.
+2. `gsb/config.py`: `Config.repo` defaults to `Jianyu010/PPMA`.
+3. `collection_context.py`, `gsb/history.py`, `gsb/run_changes.py`: JSON files are read as UTF-8
+   so a Windows checkout with a non-UTF-8 locale can still run a local collection.
+4. `gsb/e2e_records.py`: `bundle.json` is written as UTF-8.
+5. `.gitignore`: `.sync/` and `site/` are ignored in addition to the upstream runtime directories.
+
+## Added, not patched
+
+- `board-config.ppma.json`: PPMA's workflows, branch line and self-deployment mapping. The
+  upstream `board-config.json` is left untouched as the template default, so `dashboard/tests`
+  keeps exercising upstream behaviour; every PPMA command passes `--settings` explicitly.
+- `README.md`: upstream's template README is replaced by PPMA's integration notes (how to run
+  this copy, what stays private). `UPSTREAM.md` (this file) is new.
+
+Everything else is upstream. Prefer fixing a defect upstream and re-vendoring over growing this
+list.

@@ -16,6 +16,7 @@ the south. Details: [`ARCHITECTURE.md`](ARCHITECTURE.md) §2.
 - Architecture: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 - North contract (apps ⇄ PPMA): [`docs/contract.md`](docs/contract.md)
 - Decisions: [`docs/adr/`](docs/adr/README.md)
+- Development board: [`docs/dashboard.md`](docs/dashboard.md)
 - Vision: [`docs/vision/`](docs/vision/)
 
 ## Install the PPMA app

@@ -1,0 +1,63 @@
+# PPMA's own read-only board (#1299), from agent-CI-Infra/dashboard's single-repo template.
+# The repository is private, so this workflow only generates the site and uploads it as a run
+# artifact: no Pages, no commit, no publication anywhere. The collector reads issues, PRs,
+# Actions runs and their artifacts through api.github.com with the job's read-only token.
+name: Dashboard
+
+on:
+  schedule:
+    - cron: "17 3 * * *" # 11:17 Asia/Shanghai; GitHub scheduled jobs can run late
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+  issues: read
+  pull-requests: read
+
+concurrency:
+  group: dashboard-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # The .sync checkpoint is generated data; the repository never commits it. A cache hit
+      # resumes incremental collection, a miss starts with the compatibility snapshot.
+      - uses: actions/cache@v4
+        with:
+          path: dashboard/.sync
+          key: dashboard-sync-${{ github.run_id }}
+          restore-keys: dashboard-sync-
+
+      - name: Collect the board
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GSB_ALLOW_PRIVATE: "1"
+        run: |
+          set -euo pipefail
+          args=(--repo "$GITHUB_REPOSITORY" --output dashboard/dist
+                --settings dashboard/board-config.ppma.json)
+          if [ -f dashboard/.sync/state.json ]; then
+            args+=(--incremental)
+          fi
+          python3 dashboard/publish.py "${args[@]}" | tee "$RUNNER_TEMP/dashboard-result.json"
+          test -s dashboard/dist/index.html
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ppma-dashboard
+          path: dashboard/dist
+          retention-days: 30
+          if-no-files-found: error

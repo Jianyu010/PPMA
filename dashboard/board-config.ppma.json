@@ -1,0 +1,31 @@
+{
+  "review_sla_days": 3,
+  "stale_days": 30,
+  "workflows": {
+    "gate": [
+      "^CI$",
+      "^Gate$",
+      "^Gate queue$"
+    ],
+    "daily": [
+      "^Nightly$"
+    ],
+    "release": [
+      "^Release PPMA$",
+      "^Release contracts$"
+    ]
+  },
+  "branch_lines": [
+    {
+      "key": "main",
+      "ref": "main"
+    }
+  ],
+  "deployments": {
+    "Jianyu010/PPMA": {
+      "environment": "local",
+      "label": "PPMA",
+      "repository": "Jianyu010/PPMA"
+    }
+  }
+}

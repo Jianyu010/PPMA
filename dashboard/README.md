@@ -1,0 +1,128 @@
+# PPMA dashboard
+
+PPMA's own read-only board, vendored from the
+[`agent-CI-Infra/dashboard`](https://github.com/agent-CI-Infra/dashboard) **single-repo** template
+(`single-repo/`, pinned in [`UPSTREAM.md`](UPSTREAM.md)). It shows:
+
+- open and closed issues and pull requests, with daily trends and age buckets;
+- Actions runs split into the PR, main, merge-queue, daily and release lanes;
+- test reports, coverage and E2E records the source workflows upload as artifacts;
+- the repository's recent releases and the health of the default branch.
+
+The collector is Python 3.10+ with no third-party dependencies. The site is static HTML/JS.
+
+## Private by construction
+
+`Jianyu010/PPMA` is private, so this copy is **local only**:
+
+- collection requires `GSB_ALLOW_PRIVATE=1`, which the upstream code accepts only for a
+  loopback/local export;
+- `publish.py` is never called with `--publish-repo`; the upstream publisher refuses a private
+  publishing target, and this integration does not bypass that check;
+- `.github/workflows/dashboard.yml` runs the collector with read-only permissions and uploads
+  `dashboard/dist` as a run artifact. It does not commit, push, deploy Pages or call the multi-repo
+  public dashboard.
+
+The generated snapshot contains issue and PR titles, bodies, authors and links, plus run metadata.
+Keep `dashboard/dist`, `dashboard/.sync` and `dashboard/.cache` out of commits; they are ignored
+here.
+
+## Local use
+
+From the repository root (Linux, macOS, or WSL):
+
+```bash
+export GITHUB_TOKEN="$(gh auth token)"   # or GH_TOKEN
+make dashboard                            # collect into dashboard/dist and serve on 127.0.0.1:8790
+```
+
+`make dashboard` runs:
+
+```bash
+GSB_ALLOW_PRIVATE=1 python3 dashboard/publish.py \
+  --repo Jianyu010/PPMA --output dashboard/dist \
+  --settings dashboard/board-config.ppma.json --incremental
+python3 dashboard/server.py
+```
+
+The first run uses the compatibility mode (one page of runs); later runs with
+`dashboard/.sync/state.json` present resume incrementally and build history. The server binds
+loopback only.
+
+Separate commands, if you prefer:
+
+```bash
+GSB_ALLOW_PRIVATE=1 python3 dashboard/publish.py --repo Jianyu010/PPMA --output dashboard/dist \
+  --settings dashboard/board-config.ppma.json
+python3 dashboard/server.py --port 8790
+```
+
+On native Windows, run the commands from WSL. The vendored `Path.read_text` calls that read
+repository-authored JSON are pinned to UTF-8, but the rest of the toolchain (and the repo's
+`make check`) is validated on Linux.
+
+## From an Actions run
+
+`Dashboard` runs daily at 03:17 UTC and on `workflow_dispatch`. Download the `ppma-dashboard`
+artifact from the run, unzip it, then:
+
+```bash
+python3 dashboard/server.py --directory <unzipped-directory>
+```
+
+The artifact is private to the repository and expires with the run's retention.
+
+## Configuration
+
+[`board-config.ppma.json`](board-config.ppma.json) maps PPMA's workflow names to the board's
+lanes. The upstream [`board-config.json`](board-config.json) stays in place as the template's
+default so the vendored unit tests keep testing upstream behaviour; it is never used for PPMA:
+
+| Lane | Workflows |
+| --- | --- |
+| `gate` | `CI`, `Gate`, `Gate queue` |
+| `daily` | `Nightly` |
+| `release` | `Release PPMA`, `Release contracts` |
+
+Other workflows (`PR hygiene`, `OpenCode Review`, `Perf xdist A/B`, …) still appear in the run
+records and PR checks; they are just not drawn on the five-lane calendar.
+
+`deployments` names this repository as its own source, which is what
+`collection_context.py` expects. The board is not published anywhere.
+
+## What is not collected
+
+- No source file is read, no test is executed, and no workflow is dispatched.
+- No token, environment file, local path or artifact body is written to the snapshot; the
+  upstream collector also refuses to export a credential it finds in its output.
+- No write API is called against the source repository.
+
+## Tests
+
+```bash
+make dashboard-test
+```
+
+This runs the vendored unit tests (`dashboard/tests`, stdlib `unittest`). The tree keeps its own
+style — it is out of ruff, mypy and the repository's pytest paths — and `make check` runs these
+tests through this target, in the same way it runs `tools/opencode-review`'s suite.
+
+## Updating from upstream
+
+1. Fetch the wanted `agent-CI-Infra/dashboard` commit.
+2. Copy `single-repo/gsb`, `single-repo/static` and `single-repo/tests`, plus `publish.py`,
+   `server.py`, `setup.py`, `collection_context.py`, `collect_with_oidc.py`, `run_records.py` and
+   `run.sh`, over this directory.
+3. Re-apply the local patches listed in [`UPSTREAM.md`](UPSTREAM.md) and keep
+   `board-config.ppma.json`.
+4. `make dashboard-test` and a local collection against `Jianyu010/PPMA`.
+
+Do not copy the template's `.github/`, `site/` or `test/` directories: PPMA uses its own workflow,
+serves `dist/`, and does not run the template's Playwright journey.
+
+## Upstream limitations this integration accepts
+
+- The gate card needs a `ci-gates-reports` artifact with `ci-gates/gate-report@1` documents. PPMA's
+  Gate is commit-status based and does not emit one yet; the CI page works without it. See
+  [#1299](https://github.com/Jianyu010/PPMA/issues/1299).
+- The template's public-Pages and OIDC-bot paths are unused here.
