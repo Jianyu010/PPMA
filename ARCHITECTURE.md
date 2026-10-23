@@ -615,10 +615,15 @@ Missions stays its own component and reaches PPMA only over that protocol.
   sent, so a pause buffers input instead of racing a delivery nobody could accept; dedupe is the
   composed key, never a timestamp, so overlapping routes and repeated passes converge on one record,
   and the open-input cap is per task, so two routes over one task share one budget. A route that
-  matches an already-registered event widens that input's `route_refs` (and its pending send's
-  `required_refs`) rather than adding a second one, because egress rechecks the routes a send names.
+  matches an already-registered event widens that input's `route_refs`, its pending send's
+  `required_refs` and that send's own body, rather than adding a second send: the lookup is keyed by
+  task as well as input, because the outbox key omits the task, and egress rechecks the routes a send
+  names — the single id when one route backs it, otherwise any one of the named routes still being
+  delivering — so withdrawing every authorizing route refuses the send. The outbox is indexed once
+  per pass, not once per widened event.
   The pass that commits a send intent also wakes the outbox drain: no doorbell rings for an event
-  recorded before that intent existed. The intent's body is the rendered
+  recorded before that intent existed, and the wake is raised per space so a later space failing
+  cannot swallow it. The intent's body is the rendered
   `CoreToMission` itself — Host validates it with `parse_mission_message` and blocks anything that
   is not a committed Core → Missions message. Flow labels have no source on a ledger event, so a
   matcher that pins them fails closed and is logged when its scan is created: as a subscription that
