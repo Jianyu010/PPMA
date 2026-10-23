@@ -15,8 +15,11 @@ from ppma.core.surface.verb_types import ExtractRecord, VerbApplication
 
 _NEGATIONS = ("not applicable", "nothing", "none", "null", "nil", "n a", "na", "no")
 """How a model says "no" in ``unplaced``, as normalised words (``N/A`` reads ``n a``)."""
-_LEADS = ("there is ", "there are ", "there was ", "there were ", "there s ", "i found ", "found ")
-"""Words a "no" may come after: "There's nothing unplaced", "I found nothing"."""
+_LEADS = (
+    "there is ", "there are ", "there was ", "there were ", "there s ", "it is ", "it s ",
+    "that is ", "that s ", "this is ", "i found ", "i see ", "found ",
+)  # fmt: skip
+"""Words a "no" may come after: "There's nothing unplaced", "I found nothing", "It's nothing"."""
 _FILLER = frozenset(
     {
         "a", "above", "all", "any", "applicable", "applies", "apply", "are", "at", "be", "change",
@@ -30,24 +33,26 @@ _FILLER = frozenset(
 """Words that, after a "no", still say nothing: "None detected", "nothing was found"."""
 _EXCEPT = frozenset({"beyond", "but", "except", "besides", "other", "else"})
 """A "nothing" or "none" these follow points at what is already on record: "nothing beyond the
-recorded status" (#1278)."""
+recorded status" (#1278). "none other than" is the idiom that names someone (#1313 F7)."""
 _REASONED = re.compile(
-    r"\s*(?:(?:there\s*(?:is|are|was|were|'s)|i\s+found|found)\s+)?"
+    r"\s*(?:(?:(?:there|it|that|this)\s*(?:is|are|was|were|'s|\u2019s)|i\s+(?:found|see)|found)\s+)?"
     r"(?:not\s+applicable|nothing|none|null|nil|n/a|n\.a\.?|na|no)"
     r"\s*(?:[\u2014\u2013:;,(]|-\s)",
     re.IGNORECASE,
 )
 """A "no" followed by its reason after a separator: "nothing — the user opened the PR
-himself", "nil: nothing to place" (#1278, #1305 review F3)."""
+himself", "nil: nothing to place" (#1278, #1305 review F3). What follows is not read: no word
+rule tells a reason from a finding such as "no, Alex never received PPMA's invitation" (#1326)."""
 
 
 def presupposes(text: str) -> bool:
     """Whether an ``unplaced`` item names something PPMA has no record of (#1278, #1282).
 
     It names nothing when it has no letter or digit; when a "no" (after an optional "There is",
-    "I found") is followed by its reason after a separator; or when the "no" is followed only by
-    filler words or by "beyond"/"but"/"except". A "no" that goes on to name what PPMA did ("no
-    invitation from PPMA was sent", "nothing PPMA sent reached Alex") is a finding, kept.
+    "I found", "It's") is followed by its reason after a separator; or when the "no" is followed
+    only by filler words or by "beyond"/"but"/"except". A "no" that goes on to name what PPMA did
+    ("no invitation from PPMA was sent", "nothing PPMA sent reached Alex", "none other than Alex
+    accepted PPMA's invitation") is a finding, kept.
     """
     if not any(char.isalnum() for char in text) or _REASONED.match(text):
         return False
@@ -59,6 +64,8 @@ def presupposes(text: str) -> bool:
     for negation in _NEGATIONS:
         if words == negation or words.startswith(f"{negation} "):
             rest = words[len(negation) :].split()
+            if negation == "none" and rest[:2] == ["other", "than"]:
+                return True
             return not (all(word in _FILLER for word in rest) or rest[0] in _EXCEPT)
     return True
 
