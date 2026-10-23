@@ -529,6 +529,41 @@ async def test_a_retryable_refusal_then_the_ladder_then_a_terminal_refusal(
 
 
 @pytest.mark.anyio
+async def test_a_retryable_egress_refusal_climbs_the_ladder(clock: ManualClock) -> None:
+    """A refusal the egress recheck makes backs off like a failed send, not once a second.
+
+    An event input whose route is not committed yet is refused retryably (§14). Keeping
+    ``attempts`` still on that path pinned every retry to the ladder's first rung, so a task
+    parked behind a not-yet-visible route was re-committed every second instead of reaching the
+    documented 30 s interval.
+    """
+    harness = Harness(clock=clock)
+    await harness.seed(_task())
+    intent = _intent(
+        fixtures.event_input(task_id=_TASK, event_id=new_ulid()),
+        kind=OutboxKind.EVENT_INPUT,
+        route_id="R9",
+    )
+    await harness.seed(intent)
+
+    delays: list[float] = []
+    for _ in range(4):
+        due = await harness.delivery.due(_SPACE, task_id=_TASK)
+        assert due, "the refused record must still be due at every rung of the ladder"
+        fact = await harness.delivery.deliver_once(_SPACE, due[0])
+        assert fact.state is OutboxState.PENDING
+        assert fact.retry_at is not None
+        delay = (fact.retry_at - clock.now()).total_seconds()
+        delays.append(delay)
+        await clock.advance_seconds(delay + 0.001)
+
+    assert delays == [1.0, 2.0, 4.0, 8.0]
+    assert harness.inbox.sent == [], "a refusal is decided before anything reaches the peer"
+    stored = await harness.outbox(intent.message_id)
+    assert stored.attempts == 4
+
+
+@pytest.mark.anyio
 async def test_an_unsettled_inbox_call_is_retried_not_lost(clock: ManualClock) -> None:
     """A transport exception is retried with the same id; it is never read as a receipt."""
 

@@ -639,8 +639,14 @@ class MissionDelivery:
     async def _refuse(
         self, space: str, record: MissionOutbox, *, now: datetime, verdict: EgressVerdict
     ) -> DeliveryFact:
-        """A refused egress: a retryable one is rescheduled, a terminal one is kept blocked."""
-        attempts = record.attempts + (0 if verdict.retryable else 1)
+        """A refused egress: a retryable one is rescheduled, a terminal one is kept blocked.
+
+        A retryable refusal advances ``attempts`` like a failed send does. Keeping the counter
+        still (the previous shape) pinned every retry to the ladder's first rung, so a task parked
+        behind a lifecycle refusal was re-committed once a second for as long as it stayed paused
+        instead of backing off to the documented 30 s interval (ADR ladder, §12.3).
+        """
+        attempts = record.attempts + 1
         return await self._settle(
             space,
             record,
@@ -648,9 +654,7 @@ class MissionDelivery:
             acked=False,
             attempts=attempts,
             retry_at=(
-                now + timedelta(seconds=inputs.retry_delay(attempts + 1))
-                if verdict.retryable
-                else None
+                now + timedelta(seconds=inputs.retry_delay(attempts)) if verdict.retryable else None
             ),
             reason=verdict.reason or "egress refused",
             sent_at=None,

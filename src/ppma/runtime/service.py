@@ -386,9 +386,11 @@ class Runtime:
                 if queued:
                     self._start_reread(space, queued)
         self._mission_spaces = tuple(known_spaces)
-        if self.mission_delivery is not None and self._mission_spaces:
+        if self.mission_delivery is not None:
             # Recovery has re-armed whatever a crash left owed, so the sender's first pass
-            # delivers it before it starts waiting for a doorbell wake (§17 step 5).
+            # delivers it before it starts waiting for a doorbell wake (§17 step 5). The drain is
+            # raised even with no space marked yet: a space can be created while the runtime is
+            # serving, and the drain picks it up on its next pass (§15, F4).
             self._mission_drain = asyncio.create_task(self._drain_missions())
         # A dispatch a restart cut off runs again from the envelope its record kept (#171).
         for resumed in resumed_dispatches:
@@ -638,9 +640,29 @@ class Runtime:
         if delivery is None:
             return
         while True:
-            for space in self._mission_spaces:
+            for space in await self._mission_spaces_now():
                 await self._drain_space(delivery, space)
             await self._wait_for_mission_work(delivery)
+
+    async def _mission_spaces_now(self) -> tuple[str, ...]:
+        """Every space the mission drain must cover, refreshed from the committed marks (§15).
+
+        ``start`` only takes a snapshot, but a space can appear while the runtime is serving: the
+        Core marks a space when it commits a mission message there (``commit_mission`` marks it
+        first, like ``record_inbound``), and that mark is the durable signal a snapshot misses. The
+        set only grows — a space is never unmarked — so a drain never forgets one, and a space
+        registered by hand (tests, an embedding caller) is kept too.
+        """
+        marked = set(self._mission_spaces)
+        if self._state is not None:
+            marked.update(
+                record.key.removeprefix(records.SPACES_PREFIX)
+                for record in await self._state.list(
+                    records.SYSTEM_SPACE, prefix=records.SPACES_PREFIX
+                )
+            )
+        self._mission_spaces = tuple(sorted(marked))
+        return self._mission_spaces
 
     async def _wait_for_mission_work(self, delivery: MissionDelivery) -> None:
         """Wait for a doorbell recording, but never past the next scheduled retry (§15).

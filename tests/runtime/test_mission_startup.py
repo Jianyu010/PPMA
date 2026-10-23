@@ -18,6 +18,7 @@ from ppma.common.mission_protocol import (
     ExecutionCondition,
     TaskControlPayload,
     TaskLifecycle,
+    TaskSnapshotPayload,
 )
 from ppma.core import records
 from ppma.core.mission_control import keys
@@ -32,6 +33,7 @@ from ppma.core.mission_control.models import (
 from ppma.core.mission_control.plan import MissionCommit
 from ppma.core.mission_control.survey import MissionResumption
 from ppma_contracts.ids import new_ulid
+from tests.mission_contract import fixtures
 from tests.runtime import helpers
 
 AT = datetime(2026, 10, 22, 12, 0, tzinfo=UTC)
@@ -213,6 +215,75 @@ def test_start_raises_the_sender_and_stop_cancels_it(tmp_path: Path) -> None:
         assert not drain.done()
         await built.runtime.stop()
         assert built.runtime._mission_drain is None
+
+    _run(scenario())
+
+
+def test_a_space_created_after_start_is_drained(tmp_path: Path) -> None:
+    """A space that appears while the runtime serves is delivered without a restart (§15, F4).
+
+    ``start`` can only snapshot the spaces it knows. A mission commit in a fresh space marks it
+    (``commit_mission`` → ``mark_space``), and that durable mark is the signal the startup
+    snapshot cannot have seen, so the drain reads the marks again on every pass. Raising the
+    drain only when the snapshot was non-empty left a runtime that started on an empty store
+    unable to deliver anything ever.
+    """
+    inbox = _Inbox()
+    built = helpers.build_runtime(tmp_path, missions_inbox=inbox)
+    space = "team"
+
+    async def scenario() -> None:
+        assert built.committer is not None
+        await built.runtime.start()
+        try:
+            # Nothing is committed yet: the startup snapshot sees no space at all.
+            assert built.runtime._mission_spaces == ()
+            assert built.runtime._mission_drain is not None, (
+                "a wired sender must run even when no space exists yet"
+            )
+            task = MissionTask(
+                task_id=TASK_ID,
+                space=space,
+                work_key="thesis",
+                worker_key="worker-1",
+                partition="p1",
+                task_revision=0,
+                owner_epoch=0,
+                lifecycle=TaskLifecycle.RUNNING,
+                execution=ExecutionCondition.RUNNING,
+                created_at=AT,
+                updated_at=AT,
+            )
+            view = fixtures.snapshot(task_id=TASK_ID, revision=0, epoch=0)
+            message = fixtures.task_snapshot_message(
+                task_id=TASK_ID, revision=0, epoch=0
+            ).model_copy(
+                update={
+                    "space": space,
+                    "payload": TaskSnapshotPayload(
+                        snapshot=view.model_copy(update={"space": space})
+                    ),
+                }
+            )
+            intent = MissionOutbox(
+                message_id=message.message_id,
+                task_id=TASK_ID,
+                kind=OutboxKind.SNAPSHOT,
+                body=message.model_dump(mode="json"),
+                body_hash="0" * 64,
+                owner_epoch=0,
+                created_at=AT,
+                updated_at=AT,
+            )
+            await built.committer.commit_mission(
+                space, MissionCommit(records=(task,), intents=(intent,)), trigger="test.seed"
+            )
+
+            await asyncio.wait_for(inbox.received.wait(), timeout=5)
+            assert [sent.message_id for sent in inbox.messages] == [intent.message_id]
+            assert space in built.runtime._mission_spaces, "the mark was picked up, not forgotten"
+        finally:
+            await built.runtime.stop()
 
     _run(scenario())
 
