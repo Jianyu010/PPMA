@@ -297,3 +297,20 @@ def test_the_handle_redirect_keeps_an_observe_that_contradicts() -> None:
     created = [entry for entry_id, entry in entries.items() if entry_id not in ("e1", "u1")]
     assert len(created) == 1
     assert [(link.kind.value, link.to) for link in created[0].links] == [("contradicts", "u1")]
+
+
+def test_a_handle_of_unknown_writability_clears_the_sentence_too() -> None:
+    """#1335 review F1: ``changeable=None`` may change the item, as ``can_change`` reads it, so
+    the claim must not keep saying PPMA cannot."""
+    stamped = _entry(
+        "e1",
+        data={"id": "g-1", "changeable": False, "ppma": False},
+        evidence_from=EVENTS["eventkit"],
+        handles=(_handle("gcal", "g-1", changeable=False),),
+        text=f"Play tennis with friends. {READ_ONLY}.",
+    )
+    entries: Entries = {"e1": stamped}
+    attach_handles(entries, [_event("eventkit", "ek-1")], {"e1"}, [], now=NOW)
+    assert entries["e1"].handles[-1].changeable is None
+    assert READ_ONLY not in entries["e1"].claim.text
+    assert can_change(entries["e1"], "eventkit")

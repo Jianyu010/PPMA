@@ -140,8 +140,8 @@ def unstamp_shared(entries: Entries, entry_id: str) -> bool:
     entry = entries[entry_id]
     if entry.claim.data.get("changeable") is not False:
         return False
-    if not any(handle.changeable is True for handle in entry.handles):
-        return False
+    if not any(handle.changeable is not False for handle in entry.handles):
+        return False  # unknown writability may change it, as ``can_change`` reads it
     entries[entry_id] = _cleared(entry)
     return True
 
