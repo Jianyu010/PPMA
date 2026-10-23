@@ -874,7 +874,10 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     10 of the primitives, ADR-0025 Amendment 1): `replace` and `wrong` put the user's entry
     beside it, linked `contradicts`, and `forget` puts a user entry "The user asked PPMA not to
     rely on this: …" beside it, linked the same way; the newer user entry prevails, so the record
-    is marked `challenged` (#1143) while the app itself is unchanged. Rule 5's user half then
+    is marked `challenged` (#1143) while the app itself is unchanged. The user's active entries
+    against the record from earlier events give way to the new one (retired "corrected by the
+    user", `replaced_by` it, their challenges taken over), so one user entry stands beside the
+    record, the newest (#1205). Rule 5's user half then
     keeps every later app event and the Core's own passes from changing the user's entry. A
     correction naming a statement an earlier correction already replaced (retired "corrected by
     the user", `replaced_by` the user entry this rule made, or superseded by the model's

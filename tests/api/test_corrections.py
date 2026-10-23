@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 from ppma.api.local import LOCAL_SPACE
-from ppma.core.ingestor.corrections import CORRECTED_TTL
+from ppma.core.ingestor.corrections import CORRECTED_TTL, NOT_RELIED_ON
 from ppma.core.records import INBOX_APP
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import AskAnswer, AskRequest
@@ -396,21 +396,22 @@ async def test_a_blank_correction_leaves_the_statement_alone(
         )
 
 
-def _app_record_agent(intake: Any = None) -> FakeAgent:
+def _app_record_script(intake: Any = None) -> dict[str, Any]:
     """The app asserts its record (``origin: app``), as a calendar does for its own events."""
 
     def extract(request: AskRequest) -> dict[str, Any]:
         return v0.extract(v0.record(RUNS, asserted=True))
 
-    return FakeAgent(
-        {
-            "ingest.extract": extract,
-            "ingest.jurisdiction": v0.jurisdiction(v0.observe(0)),
-            "ingest.intake": intake if intake is not None else v0.intake(),
-            "command.decide": v0.SILENT_DECIDE,
-        },
-        clock=v0.utcnow,
-    )
+    return {
+        "ingest.extract": extract,
+        "ingest.jurisdiction": v0.jurisdiction(v0.observe(0)),
+        "ingest.intake": intake if intake is not None else v0.intake(),
+        "command.decide": v0.SILENT_DECIDE,
+    }
+
+
+def _app_record_agent(intake: Any = None) -> FakeAgent:
+    return FakeAgent(_app_record_script(intake), clock=v0.utcnow)
 
 
 @pytest.mark.anyio
@@ -538,8 +539,8 @@ async def test_editing_the_correction_of_an_apps_record_keeps_the_record_challen
 class _SlowIntake(FakeAgent):
     """``_agent`` whose ``ingest.intake`` asks wait, once ``hold`` is set, until ``go`` is."""
 
-    def __init__(self) -> None:
-        super().__init__(_script(v0.intake()), clock=v0.utcnow)
+    def __init__(self, script: dict[str, Any] | None = None) -> None:
+        super().__init__(script if script is not None else _script(v0.intake()), clock=v0.utcnow)
         self.hold = False
         self.waiting = asyncio.Event()
         self.go = asyncio.Event()
@@ -618,3 +619,37 @@ async def test_forget_after_an_edit_the_model_superseded_forgets_the_edit(tmp_pa
         await v0.post(app, _correction(statement_id, "forget", "Forget this"))
 
         await v0.wait_for(lambda: _is(app, {}))
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("second", "said"),
+    [("replace", "Runs Mon-Sat at 05:00"), ("forget", f"{NOT_RELIED_ON}: {RUNS}")],
+)
+async def test_a_second_correction_of_an_apps_record_replaces_the_first_beside_it(
+    tmp_path: Path, second: str, said: str
+) -> None:
+    """#1205: an app's record is never retired, so the user's newer word on it (a second Edit,
+    or *Forget this*, sent before the first Edit commits) replaces the first Edit beside it."""
+    agent = _SlowIntake(_app_record_script())
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        record_id = await _learned(app)
+        agent.hold = True
+        await v0.post(app, _correction(record_id, "replace", "Runs Mon-Sat at 06:00"))
+        await agent.waiting.wait()
+        later = _correction(record_id, second, "Runs Mon-Sat at 05:00")
+        await v0.post(app, later)
+        agent.go.set()
+
+        expected = {RUNS: "app", said: "user"}
+        await v0.wait_for(lambda: _is(app, expected))
+        view = await v0.about_me(app)
+        assert view is not None
+        record = next(s for s in view.statements if s.id == record_id)
+        mine = next(s for s in view.statements if s.text == said)
+        assert record.challenged_by == mine.id
+        entries = await v0.records(app, "surface/entries/")
+        first = next(e for e in entries.values() if e["claim"]["text"] == "Runs Mon-Sat at 06:00")
+        assert first["lifecycle"]["state"] == "retired"
+        assert first["lifecycle"]["replaced_by"] == mine.id
