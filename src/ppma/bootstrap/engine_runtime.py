@@ -66,6 +66,7 @@ from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
 from ppma.hyper_agent.adapters.agents.cli_agents import CliAgent
 from ppma.hyper_agent.adapters.agents.jiuwenswarm import MAX_ASK_BYTES, JiuwenSwarmAgent
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient, post_json_direct
+from ppma.hyper_agent.adapters.agents.ollama_runtime import OllamaRuntime
 from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
 from ppma.hyper_agent.adapters.agents.runtime import RuntimeAgent
 from ppma.hyper_agent.adapters.agents.switch_stats import SwitchStats
@@ -83,7 +84,14 @@ from ppma.hyper_agent.adapters.harnesses.roster import Candidate
 from ppma.hyper_agent.adapters.local.catalog import recommend
 from ppma.hyper_agent.adapters.local.hardware import probe as probe_hardware
 from ppma.hyper_agent.ports.ask import Agent, AskBudget, AskRequest, TextShape
-from ppma.hyper_agent.ports.local_install import CandidateList
+from ppma.hyper_agent.ports.local_install import (
+    CandidateList,
+    InstallError,
+    InstallJob,
+    InstallRequest,
+    InstallStart,
+)
+from ppma.hyper_agent.ports.local_runtime import LocalRuntime
 from ppma.hyper_agent.ports.settings import (
     POLICY_VERSION,
     CatalogSelection,
@@ -105,6 +113,8 @@ from ppma.hyper_agent.ports.settings import (
     TrustUpdate,
 )
 from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
+from ppma.runtime.local_install import InstallJobs
+from ppma.runtime.local_install_runner import InstallRunner
 
 logger = logging.getLogger(__name__)
 
@@ -802,6 +812,7 @@ class EngineManager:
         secrets: SecretStore | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         default_trust: EngineTrust | None = None,
+        install_runtime: LocalRuntime | None = None,
     ) -> None:
         self.path = path or DEFAULT_PATH
         self._default_trust = default_trust or EngineTrust.of(TrustLevel.CLOUD)
@@ -833,6 +844,16 @@ class EngineManager:
         self.agent.bind_status(self._record)
         # How routing actually answered, for the owner's diagnostics (#773 §16): counts only.
         self.switch_stats = SwitchStats(clock=clock)
+        # The managed install (#773 §8.4): persisted records plus the walk that steps them. The
+        # runtime is a port the composition root may supply; the default talks to the Ollama daemon
+        # the install flow prepares, on loopback and never through a proxy.
+        self.install_jobs = InstallJobs(self.path.with_name("local-installs.json"), clock=clock)
+        self._install_runtime: LocalRuntime = (
+            install_runtime if install_runtime is not None else OllamaRuntime()
+        )
+        self._install_runner = InstallRunner(self.install_jobs, self._install_runtime)
+        # One walk per job: a second click on resume cannot double-step a running record.
+        self._install_tasks: dict[str, asyncio.Task[InstallJob]] = {}
         self._config: dict[str, dict[str, Any]] = {slot: {"kind": None} for slot in SLOTS}
         # Per slot, per backend kind: its last saved settings, the current one included (#904).
         self._remembered: dict[str, dict[str, dict[str, Any]]] = {slot: {} for slot in SLOTS}
@@ -1429,6 +1450,98 @@ class EngineManager:
                 settings=self._routing.model_copy(),
                 local=self._local_view(),
                 api_ready=self.agent.selected("main") is not None,
+            )
+
+    # ------------------------------------------------------------------ installing
+
+    async def start_install(self, change: InstallStart) -> InstallJob:
+        """Open an install job for a reviewed, pinned candidate and start walking it (§8.4).
+
+        The machine is re-read and the catalog re-filtered exactly as when the owner chose, so a
+        stale window or a candidate that no longer fits is refused instead of downloaded. The
+        request names only the choice: the tag, the digest, the size and the volume come from this
+        build's catalog and this PPMA's own data directory, never from the browser.
+        """
+        offered = recommend(probe_hardware())
+        if change.snapshot_id != offered.snapshot.snapshot_id:
+            raise ValueError(
+                "the machine changed since it was inspected; read the candidates again and choose"
+            )
+        chosen = next(
+            (
+                candidate
+                for candidate in offered.candidates
+                if candidate.catalog_id == change.catalog_id
+            ),
+            None,
+        )
+        if chosen is None:
+            raise ValueError(f"{change.catalog_id} is not a candidate this machine can install")
+        if not chosen.digest:
+            raise ValueError("this candidate has no pinned digest, so it cannot be installed yet")
+        job = self.install_jobs.start(
+            InstallRequest(
+                catalog_id=chosen.catalog_id,
+                model=chosen.model,
+                digest=chosen.digest,
+                snapshot_id=offered.snapshot.snapshot_id,
+                catalog_revision=offered.catalog_revision,
+                install_volume=str(self.path.parent),
+                idempotency_key=change.idempotency_key,
+                total_bytes=chosen.download_bytes,
+            )
+        )
+        self._walk_install(job.job_id)
+        return job
+
+    def install(self, job_id: str) -> InstallJob:
+        """One install job, or ``KeyError`` when this PPMA never had it."""
+        job = self.install_jobs.get(job_id)
+        if job is None:
+            raise KeyError(f"no install job {job_id}")
+        return job
+
+    def installs(self) -> tuple[InstallJob, ...]:
+        """Every install attempt this PPMA remembers, newest first."""
+        return self.install_jobs.jobs()
+
+    def cancel_install(self, job_id: str) -> InstallJob:
+        """Stop an install the owner no longer wants; what landed stays for the next attempt."""
+        return self.install_jobs.cancel(job_id)
+
+    def resume_install(self, job_id: str) -> InstallJob:
+        """Continue a paused install from the phase it stopped in, re-checking what is on disk."""
+        job = self.install_jobs.resume(job_id)
+        self._walk_install(job.job_id)
+        return job
+
+    def _walk_install(self, job_id: str) -> None:
+        """Step one job in the background, once: a second request cannot double-step a record."""
+        if job_id in self._install_tasks:
+            return
+        task = asyncio.create_task(self._install_runner.run(job_id), name=f"install:{job_id}")
+        self._install_tasks[job_id] = task
+        task.add_done_callback(functools.partial(self._install_done, job_id))
+
+    def _install_done(self, job_id: str, task: asyncio.Task[InstallJob]) -> None:
+        """A walk that died of something other than an install failure must not look running.
+
+        ``InstallRunner`` records every runtime failure itself, so anything left here is a defect.
+        The record is ended rather than left mid-walk, because a phase nobody is working on is a
+        claim that work is happening (§8.4).
+        """
+        self._install_tasks.pop(job_id, None)
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is None:
+            return
+        logger.warning("install %s stopped unexpectedly: %r", job_id, error)
+        with contextlib.suppress(ValueError):
+            self.install_jobs.fail(
+                job_id,
+                InstallError.INTERRUPTED,
+                "This install stopped unexpectedly. Nothing is running now; start it again.",
             )
 
     def _dispatch_base(self) -> list[Candidate]:

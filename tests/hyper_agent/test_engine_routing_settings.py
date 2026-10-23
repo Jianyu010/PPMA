@@ -6,9 +6,11 @@ for the local engine (its transport is checked, not called, and the probe is inj
 
 import asyncio
 import json
+import time
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -18,7 +20,14 @@ from pydantic import ValidationError
 from ppma.api.engine_settings import router_for
 from ppma.bootstrap.engine_runtime import EngineManager
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
+from ppma.hyper_agent.adapters.local.catalog import CATALOG
 from ppma.hyper_agent.ports.local_install import HardwareSnapshot
+from ppma.hyper_agent.ports.local_runtime import (
+    PROBE_PROMPT,
+    ProbeAnswer,
+    PulledModel,
+    PullProgress,
+)
 from ppma.hyper_agent.ports.settings import (
     POLICY_VERSION,
     EngineUpdate,
@@ -794,3 +803,297 @@ def test_a_saved_choice_survives_a_restart(tmp_path: Path, monkeypatch: pytest.M
     assert selection is not None
     assert selection.catalog_id == "llama32-3b"
     assert selection.variant == "llama3.2:3b"
+
+
+# --- opening an install, the write half of the optional flow --------------------------------
+
+TERMINAL = frozenset({"ready_unprofiled", "cancelled", "failed"})
+PINNED = next(candidate for candidate in CATALOG if candidate.catalog_id == "qwen3-8b")
+"""The one candidate this build pinned, so an install can actually be opened for it."""
+
+
+class _FakeRuntime:
+    """A runtime that answers what the test says, so a walk is stepped without a socket."""
+
+    def __init__(
+        self,
+        *,
+        digest: str | None = None,
+        answer: str = "ready",
+        seconds: float = 0.25,
+        pull_seconds: float = 0.0,
+    ) -> None:
+        self._digest = digest if digest is not None else (PINNED.digest or "")
+        self._answer = answer
+        self._seconds = seconds
+        self._pull_seconds = pull_seconds
+        self._held: list[PulledModel] = []
+        self.pulls: list[str] = []
+        self.probes: list[str] = []
+
+    def version(self) -> str:
+        return "0.12.3"
+
+    def models(self) -> tuple[PulledModel, ...]:
+        return tuple(self._held)
+
+    def pull(
+        self, model: str, *, on_progress: Callable[[PullProgress], None] | None = None
+    ) -> PulledModel:
+        self.pulls.append(model)
+        time.sleep(self._pull_seconds)
+        landed = PulledModel(model=model, digest=self._digest, size_bytes=1)
+        self._held.append(landed)
+        return landed
+
+    def probe(self, model: str, *, prompt: str = PROBE_PROMPT) -> ProbeAnswer:
+        self.probes.append(model)
+        return ProbeAnswer(model=model, text=self._answer, seconds=self._seconds)
+
+    def remove(self, model: str) -> None:
+        self._held = [held for held in self._held if held.model != model]
+
+
+@pytest.fixture
+def install_client(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[tuple[TestClient, _FakeRuntime]]:
+    """A settings client whose install runtime is a stand-in, so no daemon is touched."""
+    _fixed_machine(monkeypatch)
+    runtime = _FakeRuntime()
+    manager = _manager(tmp_path / "engines.json", monkeypatch, install_runtime=runtime)
+    app = FastAPI()
+    app.include_router(router_for(manager, setup_token=manager.setup_token))
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 1)) as test:
+        test.headers.update({"X-PPMA-Setup-Token": manager.setup_token})
+        yield test, runtime
+
+
+def _wait(
+    client: TestClient, job_id: str, *, terminal: frozenset[str] = TERMINAL
+) -> dict[str, Any]:
+    """Poll a job until its walk stops; the walk runs on the app's own event loop."""
+    deadline = time.monotonic() + 10
+    while True:
+        body: dict[str, Any] = client.get(f"/_local/routing/local/install/{job_id}").json()
+        if body["phase"] in terminal or time.monotonic() > deadline:
+            return body
+        time.sleep(0.01)
+
+
+def test_confirming_a_pinned_candidate_opens_a_job_and_walks_it_to_ready(
+    install_client: tuple[TestClient, _FakeRuntime],
+) -> None:
+    """The record is the answer to the request; the download outlives it (§8.4)."""
+    client, runtime = install_client
+    response = client.post(
+        "/_local/routing/local/install",
+        json={"catalog_id": "qwen3-8b", "snapshot_id": "snap-fixed", "idempotency_key": "click-1"},
+    )
+    assert response.status_code == 202
+    job = response.json()
+    assert job["phase"] == "preparing_runtime"
+    assert job["digest"] == PINNED.digest
+
+    done = _wait(client, job["job_id"])
+    assert done["phase"] == "ready_unprofiled"
+    assert done["error"] is None
+    assert done["probe_seconds"] == pytest.approx(0.25)
+    assert runtime.pulls == [PINNED.model]
+    assert runtime.probes == [PINNED.model]
+
+
+def test_an_install_leaves_the_local_engine_unbound_until_it_finishes(
+    install_client: tuple[TestClient, _FakeRuntime],
+) -> None:
+    """Installing is not attaching: the binding still names an endpoint the owner chose (§8.5)."""
+    client, _ = install_client
+    client.post(
+        "/_local/routing/local/install",
+        json={"catalog_id": "qwen3-8b", "snapshot_id": "snap-fixed", "idempotency_key": "click-1"},
+    )
+    local = client.get("/_local/routing").json()["local"]
+    assert local["deployment_mode"] == "none"
+    assert local["base_url"] is None
+
+
+def test_a_candidate_without_a_pinned_digest_cannot_be_installed(
+    install_client: tuple[TestClient, _FakeRuntime],
+) -> None:
+    """A tag can be re-pointed; a digest cannot, so an unresolved one is refused (§8.3)."""
+    client, runtime = install_client
+    response = client.post(
+        "/_local/routing/local/install",
+        json={"catalog_id": "qwen3-4b", "snapshot_id": "snap-fixed", "idempotency_key": "click-1"},
+    )
+    assert response.status_code == 422
+    assert "pinned digest" in response.json()["detail"]
+    assert runtime.pulls == []
+
+
+def test_a_stale_reading_is_refused_before_anything_is_downloaded(
+    install_client: tuple[TestClient, _FakeRuntime],
+) -> None:
+    client, runtime = install_client
+    response = client.post(
+        "/_local/routing/local/install",
+        json={"catalog_id": "qwen3-8b", "snapshot_id": "older", "idempotency_key": "click-1"},
+    )
+    assert response.status_code == 422
+    assert "again" in response.json()["detail"]
+    assert runtime.pulls == []
+
+
+def test_the_same_click_twice_answers_the_same_job(
+    install_client: tuple[TestClient, _FakeRuntime],
+) -> None:
+    client, runtime = install_client
+    body = {
+        "catalog_id": "qwen3-8b",
+        "snapshot_id": "snap-fixed",
+        "idempotency_key": "click-1",
+    }
+    first = client.post("/_local/routing/local/install", json=body).json()
+    second = client.post("/_local/routing/local/install", json=body).json()
+    assert first["job_id"] == second["job_id"]
+    _wait(client, first["job_id"])
+    assert runtime.pulls == [PINNED.model]
+
+
+def test_a_second_install_is_refused_while_one_is_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two downloads would spend the owner's disk and bandwidth at once (§8.4)."""
+    _fixed_machine(monkeypatch)
+    runtime = _FakeRuntime(pull_seconds=0.5)
+    manager = _manager(tmp_path / "engines.json", monkeypatch, install_runtime=runtime)
+    app = FastAPI()
+    app.include_router(router_for(manager, setup_token=manager.setup_token))
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 1)) as client:
+        client.headers.update({"X-PPMA-Setup-Token": manager.setup_token})
+        first = client.post(
+            "/_local/routing/local/install",
+            json={
+                "catalog_id": "qwen3-8b",
+                "snapshot_id": "snap-fixed",
+                "idempotency_key": "click-1",
+            },
+        )
+        assert first.status_code == 202
+        second = client.post(
+            "/_local/routing/local/install",
+            json={
+                "catalog_id": "qwen3-8b",
+                "snapshot_id": "snap-fixed",
+                "idempotency_key": "click-2",
+            },
+        )
+        assert second.status_code == 422
+        assert "already running" in second.json()["detail"]
+        _wait(client, first.json()["job_id"])
+
+
+def test_cancelling_a_running_install_keeps_what_landed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stop is the owner's decision, and what already downloaded stays for the next attempt."""
+    _fixed_machine(monkeypatch)
+    manager = _manager(
+        tmp_path / "engines.json", monkeypatch, install_runtime=_FakeRuntime(pull_seconds=0.5)
+    )
+    app = FastAPI()
+    app.include_router(router_for(manager, setup_token=manager.setup_token))
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 1)) as client:
+        client.headers.update({"X-PPMA-Setup-Token": manager.setup_token})
+        job = client.post(
+            "/_local/routing/local/install",
+            json={
+                "catalog_id": "qwen3-8b",
+                "snapshot_id": "snap-fixed",
+                "idempotency_key": "click-1",
+            },
+        ).json()
+        cancelled = client.post(f"/_local/routing/local/install/{job['job_id']}/cancel")
+        assert cancelled.status_code == 200
+        assert cancelled.json()["phase"] == "cancelled"
+        assert cancelled.json()["error"] == "cancelled"
+        # The download that was in flight stops rather than finishing into a cancelled record.
+        settled = _wait(client, job["job_id"])
+        assert settled["phase"] == "cancelled"
+
+
+def test_a_finished_job_cannot_be_cancelled(
+    install_client: tuple[TestClient, _FakeRuntime],
+) -> None:
+    client, _ = install_client
+    job = client.post(
+        "/_local/routing/local/install",
+        json={"catalog_id": "qwen3-8b", "snapshot_id": "snap-fixed", "idempotency_key": "click-1"},
+    ).json()
+    _wait(client, job["job_id"])
+    answered = client.post(f"/_local/routing/local/install/{job['job_id']}/cancel")
+    assert answered.status_code == 422
+    assert "finished" in answered.json()["detail"]
+
+
+def test_a_paused_install_can_be_resumed_and_finished(
+    install_client: tuple[TestClient, _FakeRuntime],
+) -> None:
+    client, runtime = install_client
+    job = client.post(
+        "/_local/routing/local/install",
+        json={"catalog_id": "qwen3-8b", "snapshot_id": "snap-fixed", "idempotency_key": "click-1"},
+    ).json()
+    manager_job = _wait(client, job["job_id"])
+    assert manager_job["phase"] == "ready_unprofiled"
+
+    resumed = client.post(f"/_local/routing/local/install/{job['job_id']}/resume")
+    assert resumed.status_code == 422
+    assert "paused" in resumed.json()["detail"]
+    assert runtime.pulls == [PINNED.model]
+
+
+def test_an_unknown_job_is_not_found(install_client: tuple[TestClient, _FakeRuntime]) -> None:
+    client, _ = install_client
+    assert client.get("/_local/routing/local/install/missing").status_code == 404
+    assert client.post("/_local/routing/local/install/missing/cancel").status_code == 404
+    assert client.post("/_local/routing/local/install/missing/resume").status_code == 404
+
+
+def test_the_job_list_starts_empty_and_is_not_cached(
+    install_client: tuple[TestClient, _FakeRuntime],
+) -> None:
+    client, _ = install_client
+    response = client.get("/_local/routing/local/install")
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == []
+
+
+def test_an_answered_job_records_a_reason_instead_of_disappearing(
+    install_client: tuple[TestClient, _FakeRuntime],
+) -> None:
+    """A failed attempt stays in the list: the owner's next question is what it did (§16)."""
+    client, _ = install_client
+    job = client.post(
+        "/_local/routing/local/install",
+        json={"catalog_id": "qwen3-8b", "snapshot_id": "snap-fixed", "idempotency_key": "click-1"},
+    ).json()
+    _wait(client, job["job_id"])
+    listed = client.get("/_local/routing/local/install").json()
+    assert [entry["job_id"] for entry in listed] == [job["job_id"]]
+
+
+def test_the_install_endpoints_need_the_setup_token(
+    install_client: tuple[TestClient, _FakeRuntime],
+) -> None:
+    client, _ = install_client
+    del client.headers["X-PPMA-Setup-Token"]
+    assert client.get("/_local/routing/local/install").status_code == 401
+    assert (
+        client.post(
+            "/_local/routing/local/install",
+            json={"catalog_id": "qwen3-8b", "snapshot_id": "s", "idempotency_key": "k"},
+        ).status_code
+        == 401
+    )

@@ -102,6 +102,11 @@ nothing, so it never marks an engine as failing.
 | POST | `/_local/routing/local/probe` | Non-generating check that the local engine lists its model |
 | GET | `/_local/routing/local/candidates` | What this machine could install; read-only (#773) |
 | PUT | `/_local/routing/local/selection` | Record the candidate the owner chose; installs nothing (#773) |
+| POST | `/_local/routing/local/install` | Open an install for a pinned candidate and start it (202, #773) |
+| GET | `/_local/routing/local/install` | Every install attempt this PPMA remembers, newest first (#773) |
+| GET | `/_local/routing/local/install/{job_id}` | One job's record: phase, bytes, why it ended (#773) |
+| POST | `/_local/routing/local/install/{job_id}/cancel` | Stop an install; what landed stays (#773) |
+| POST | `/_local/routing/local/install/{job_id}/resume` | Continue a paused install (#773) |
 
 All require the install owner token in `X-PPMA-Setup-Token`, loopback peer/Host
 and matching browser Origin. They are outside the versioned North Contract.
@@ -177,9 +182,12 @@ published memory guidance fits inside 80% of physical memory and its download fi
 a machine that will not report its memory is offered nothing rather than a guess. Ordering is by
 what a trial would cost, smallest first, because this build has no latency or quality measurements
 on the owner's hardware: every candidate reports `unprofiled`, and an empty list is a normal
-`api_only` answer with one bounded sentence, not an error or a prompt to install. Candidates carry
-`digest: null` until this build pins a manifest, and an install must refuse an unresolved digest
-rather than pull a tag that can be re-pointed.
+`api_only` answer with one bounded sentence, not an error or a prompt to install. A candidate
+carries a manifest digest only when this build saw that manifest: `qwen3:8b` is pinned from the
+registry manifest a local daemon resolved for the tag, with the size the store reported, while the
+other two carry `digest: null` because no manifest for them was seen here, and an install refuses an
+unresolved digest rather than pull a tag that can be re-pointed. A pinned digest keeps its meaning
+when the tag moves upstream, which is the whole reason to pin one.
 
 **Choosing is not installing.** `PUT /_local/routing/local/selection` records the candidate the
 owner picked, the variant tag it maps to, its digest and the window to start from, and nothing
@@ -189,6 +197,24 @@ refused and the chooser is shown again rather than an install using a size that 
 candidate id this machine was not offered is refused because it was never reviewed for it. The
 saved window starts conservatively at 8k, because the advertised window is not the usable one, and
 the choice persists with the other local settings.
+
+**Confirming opens a job, and the job is the answer.** `POST /_local/routing/local/install` takes
+only the choice — `catalog_id`, the `snapshot_id` it was made against and an `idempotency_key` —
+and answers `202` with the record. It names no tag, digest, size or volume: those come from this
+build's catalog and this PPMA's own data directory, so a request cannot open a download that was
+never reviewed and a browser cannot choose where several gigabytes land. The machine is re-read and
+the catalog re-filtered exactly as when the owner chose, so a stale reading or a candidate that no
+longer fits is refused (`422`) instead of downloading; a candidate with no pinned digest is refused
+with the reason rather than resolved at install time. The walk starts immediately on the event loop
+and is never awaited by the request, because a download outlives it. One job runs at a time, so a
+second confirmation while one is in flight is refused instead of spending the owner's disk and
+bandwidth twice, and repeating the same idempotency key answers the same job rather than opening a
+second. `GET …/install/{job_id}` reads the record, `…/cancel` stops it (a stop is the owner's
+decision, not a failure, and what already landed stays), and `…/resume` continues a paused one. A
+cancelled or failed attempt stays in the list: the record is the explanation of what happened. An
+install does not attach the engine — the local binding still names the endpoint the owner chose —
+so a finished download is a prepared model, not a routed one. The GUI does not offer any of this
+yet; the endpoints are reachable and tested, and the card that would use them is still to come.
 
 **Shadow samples are drawn, not chosen.** When the owner turns shadow learning on, the local
 engine may later be asked the same frozen request the API is answering anyway — after the reply,

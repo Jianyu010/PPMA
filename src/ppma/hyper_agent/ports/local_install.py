@@ -136,6 +136,20 @@ class InstallError(StrEnum):
     INTERRUPTED = "interrupted"
 
 
+class InstallStart(BaseModel):
+    """What the owner's confirmation sends: which reviewed candidate, chosen against which reading.
+
+    It names no tag, digest, size or volume. Those come from this build's catalog and this PPMA's
+    own data directory, so a request cannot open a download that was never reviewed, and the volume
+    a model lands on is not something a browser can choose (§8.3).
+    """
+
+    catalog_id: str = Field(min_length=1)
+    snapshot_id: str = Field(min_length=1)
+    idempotency_key: str = Field(min_length=1)
+    """The GUI's key for this one confirmation, so a double click answers the same job."""
+
+
 class InstallRequest(BaseModel):
     """What the owner's confirmation asks for: one reviewed candidate, pinned, on one volume.
 
