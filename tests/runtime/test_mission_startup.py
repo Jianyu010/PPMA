@@ -11,6 +11,8 @@ import asyncio
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
+
 from ppma.common.mission_protocol import (
     CoreToMission,
     DeliveryReceipt,
@@ -284,6 +286,101 @@ def test_a_space_created_after_start_is_drained(tmp_path: Path) -> None:
             assert space in built.runtime._mission_spaces, "the mark was picked up, not forgotten"
         finally:
             await built.runtime.stop()
+
+    _run(scenario())
+
+
+def test_a_failing_drain_pass_does_not_kill_the_sender(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One transient storage error must not end mission delivery for the process's life.
+
+    ``_drain_missions`` is a fire-and-forget task: nothing inspects it and nothing restarts it, so
+    an exception escaping one pass means the outbox is never drained again. Only the loop body's
+    own guard keeps a later doorbell or timer able to deliver what is still owed (§15).
+    """
+    inbox = _Inbox()
+    built = helpers.build_runtime(tmp_path, missions_inbox=inbox)
+    space = "team"
+    failing = {"armed": False}
+
+    async def flaky() -> tuple[str, ...]:
+        if failing["armed"]:
+            failing["armed"] = False
+            raise RuntimeError("database is locked")
+        return ("team",)
+
+    monkeypatch.setattr(built.runtime, "_mission_spaces_now", flaky)
+
+    async def scenario() -> None:
+        assert built.committer is not None
+        await built.runtime.start()
+        try:
+            failing["armed"] = True
+            task = MissionTask(
+                task_id=TASK_ID,
+                space=space,
+                work_key="thesis",
+                worker_key="worker-1",
+                partition="p1",
+                task_revision=0,
+                owner_epoch=0,
+                lifecycle=TaskLifecycle.RUNNING,
+                execution=ExecutionCondition.RUNNING,
+                created_at=AT,
+                updated_at=AT,
+            )
+            view = fixtures.snapshot(task_id=TASK_ID, revision=0, epoch=0)
+            message = fixtures.task_snapshot_message(
+                task_id=TASK_ID, revision=0, epoch=0
+            ).model_copy(
+                update={
+                    "space": space,
+                    "payload": TaskSnapshotPayload(
+                        snapshot=view.model_copy(update={"space": space})
+                    ),
+                }
+            )
+            intent = MissionOutbox(
+                message_id=message.message_id,
+                task_id=TASK_ID,
+                kind=OutboxKind.SNAPSHOT,
+                body=message.model_dump(mode="json"),
+                body_hash="0" * 64,
+                owner_epoch=0,
+                created_at=AT,
+                updated_at=AT,
+            )
+            await built.committer.commit_mission(
+                space, MissionCommit(records=(task,), intents=(intent,)), trigger="test.seed"
+            )
+            await asyncio.wait_for(inbox.received.wait(), timeout=10)
+            assert [sent.message_id for sent in inbox.messages] == [intent.message_id]
+            assert built.runtime._mission_drain is not None
+            assert not built.runtime._mission_drain.done(), "the sender outlived the failed pass"
+        finally:
+            await built.runtime.stop()
+
+    _run(scenario())
+
+
+def test_a_failed_pass_waits_a_bounded_moment_not_for_a_doorbell(tmp_path: Path) -> None:
+    """A pass that failed while work is still due must not park until some unrelated wake.
+
+    ``next_due_at`` skips a record whose due time has already passed, so a failed pass leaves the
+    drain with owed work and no timer at all. Without a bounded retry the outbox would wait for a
+    doorbell that a quiet space never rings (§15).
+    """
+    inbox = _Inbox()
+    built = helpers.build_runtime(tmp_path, missions_inbox=inbox)
+
+    async def scenario() -> None:
+        delivery = built.runtime.mission_delivery
+        assert delivery is not None
+        started = asyncio.get_running_loop().time()
+        await built.runtime._wait_for_mission_work(delivery, retry_soon=True)
+        waited = asyncio.get_running_loop().time() - started
+        assert waited < 5, f"a failed pass waited {waited:.1f}s for a wake that never comes"
 
     _run(scenario())
 

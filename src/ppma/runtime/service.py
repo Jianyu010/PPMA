@@ -107,6 +107,14 @@ SETTLE_QUIET_CHECKS = 3
 SETTLE_POLL_S = 0.005
 """Wall seconds between ``settle``'s checks."""
 
+MISSION_DRAIN_RETRY_S = 1.0
+"""Wall seconds a failed mission drain pass waits before trying again (§15).
+
+A failed pass leaves the records it never attempted still due, and ``next_due_at`` skips a due
+time that has already passed, so those records contribute no timer at all. The retry is bounded
+and short: it brings owed work back without turning a persistent storage failure into a hot loop.
+"""
+
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
@@ -635,14 +643,26 @@ class Runtime:
         before it settles; the doorbell wake is only a hint that more may now be owed. One
         space's failure never stops another's, and nothing here is retried beyond what the
         durable outbox already schedules.
+
+        This task is fire-and-forget: nothing inspects it and nothing restarts it, so an exception
+        escaping a pass would end mission delivery for the rest of the process's life. The whole
+        pass is guarded, because the space read and the timer computation are as fallible as the
+        sends themselves, and it is retried after a bounded pause rather than abandoned.
         """
         delivery = self.mission_delivery
         if delivery is None:
             return
         while True:
-            for space in await self._mission_spaces_now():
-                await self._drain_space(delivery, space)
-            await self._wait_for_mission_work(delivery)
+            try:
+                failed = False
+                for space in await self._mission_spaces_now():
+                    failed = await self._drain_space(delivery, space) or failed
+                await self._wait_for_mission_work(delivery, retry_soon=failed)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("a mission drain pass failed", exc_info=True)
+                await asyncio.sleep(MISSION_DRAIN_RETRY_S)
 
     async def _mission_spaces_now(self) -> tuple[str, ...]:
         """Every space the mission drain must cover, refreshed from the committed marks (§15).
@@ -664,13 +684,19 @@ class Runtime:
         self._mission_spaces = tuple(sorted(marked))
         return self._mission_spaces
 
-    async def _wait_for_mission_work(self, delivery: MissionDelivery) -> None:
+    async def _wait_for_mission_work(
+        self, delivery: MissionDelivery, *, retry_soon: bool = False
+    ) -> None:
         """Wait for a doorbell recording, but never past the next scheduled retry (§15).
 
         ``wait_for_wake`` alone is not enough: a send parked on ``next_due_at`` has nothing coming
         to wake it, so in a quiet space its retry would wait for a signal that is never sent. The
         sleep is capped at the soonest of those moments and then the drain runs again. When nothing
         is parked there is no deadline and the wait is unbounded, which is what a doorbell is for.
+
+        ``retry_soon`` says the pass before this one failed. The records it never attempted are
+        still due, and a due moment already in the past contributes no deadline at all, so without
+        a bounded wait those records would sit owed until an unrelated doorbell rang.
         """
         soonest: datetime | None = None
         for space in self._mission_spaces:
@@ -680,13 +706,16 @@ class Runtime:
         timeout = None
         if soonest is not None:
             timeout = max(0.0, (soonest - delivery.now()).total_seconds())
+        if retry_soon:
+            soonest_wait = MISSION_DRAIN_RETRY_S
+            timeout = soonest_wait if timeout is None else min(timeout, soonest_wait)
         try:
             await asyncio.wait_for(delivery.wait_for_wake(), timeout)
         except TimeoutError:
             # The deadline is what woke us: the next pass retries what the ladder parked.
             return
 
-    async def _drain_space(self, delivery: MissionDelivery, space: str) -> None:
+    async def _drain_space(self, delivery: MissionDelivery, space: str) -> bool:
         """Drain one space until nothing more is due now, so a backlog past ``batch`` continues.
 
         ``MissionDelivery.drain`` stops at its ``batch`` (32), while a restart can owe one control
@@ -701,19 +730,23 @@ class Runtime:
         record not due commits nothing), so that case stops after this one pass instead of
         spinning; the records stay owed and the next wake retries them. A failed pass ends this
         space's turn too, and the other spaces still get theirs.
+
+        Returns whether the pass failed, which tells the drain to come back on its own: a failed
+        pass leaves due records that no ``next_due_at`` deadline covers.
         """
         try:
             while True:
                 before = {record.message_id for record in await delivery.due(space)}
                 if not before:
-                    return
+                    return False
                 await delivery.drain(space)
                 if {record.message_id for record in await delivery.due(space)} == before:
-                    return
+                    return False
         except asyncio.CancelledError:
             raise
         except Exception:
             logger.warning("a mission delivery pass failed in %s", space, exc_info=True)
+            return True
 
     async def _handle(
         self,
