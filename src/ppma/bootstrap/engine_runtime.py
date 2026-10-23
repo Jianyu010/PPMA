@@ -148,11 +148,6 @@ DISPATCH_PROBE_TTL = 300.0
 # Health probes never invoke a billable inference prompt.
 
 
-def _gib(size: int) -> str:
-    """Bytes as gigabytes with one decimal, for a sentence an owner reads."""
-    return f"{size / 1024**3:.1f}"
-
-
 LOCAL_PROVIDER = "ollama"
 """The one reviewed local runtime of this version (#773 §8.3): an OpenAI-shaped API."""
 LOCAL_DEFAULT_URL = "http://127.0.0.1:11434/v1"
@@ -613,6 +608,11 @@ def _local_settings(
         str(entry.get("provider") or LOCAL_PROVIDER),
     )
     return cast(DeploymentMode, mode), binding, trust, selection
+
+
+def _gib(size: int) -> str:
+    """Bytes as gigabytes with one decimal, for a sentence an owner reads."""
+    return f"{size / 1024**3:.1f}"
 
 
 def _local_probe(base_url: str, model: str) -> tuple[bool, str | None]:
