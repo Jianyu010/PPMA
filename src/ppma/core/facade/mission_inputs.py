@@ -42,6 +42,9 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
+from typing import Any
+
+from pydantic import ValidationError
 
 from ppma.common.mission_protocol import (
     CoreToMission,
@@ -112,6 +115,48 @@ class _Match:
     routes: list[MissionRoute]
 
 
+class _PendingSends:
+    """One pass's pending ``event.input`` sends, keyed by task and input, listed at most once.
+
+    The outbox is the one mission family that grows with every delivery, so a pass does not read it
+    with the other families; it is read here, lazily, and only when a route matched an event that
+    was already registered — the one case where an existing send has to change. A route replaying N
+    registered events must not pay N full scans, so the first lookup lists the prefix once and the
+    rest are dict hits (§15).
+
+    The key is ``(task_id, input_key)`` rather than the input key alone: ``input_key`` names the
+    event and the input kind, and deliberately omits the task (the task-scoped identity is the
+    ``MissionInput``'s own record key). Two tasks whose routes match one event therefore have two
+    pending rows with the same ``input_key``, and a lookup that ignored the task could rewrite the
+    wrong task's send.
+    """
+
+    def __init__(self, state: StateReader, space: str) -> None:
+        self._state = state
+        self._space = space
+        self._by_key: dict[tuple[str, str], MissionOutbox] | None = None
+
+    async def find(self, task_id: str, input_key: str) -> MissionOutbox | None:
+        """The pending send for one task's input, or ``None`` when there is nothing to widen."""
+        if self._by_key is None:
+            self._by_key = {}
+            for stored in await self._state.list(self._space, prefix=keys.OUTBOX_PREFIX):
+                try:
+                    record = parse_mission_record(stored.key, stored.value)
+                except ValueError:
+                    continue
+                if (
+                    isinstance(record, MissionOutbox)
+                    and record.state is OutboxState.PENDING
+                    and record.kind is OutboxKind.EVENT_INPUT
+                    and record.input_key is not None
+                ):
+                    # The first one wins: one task registers one input per event and kind, so a
+                    # second pending row for the same pair could only be a leftover.
+                    self._by_key.setdefault((record.task_id, record.input_key), record)
+        return self._by_key.get((task_id, input_key))
+
+
 def _boundary_of(route: MissionRoute, scans: Mapping[str, MissionScan]) -> int:
     """The committed sequence a route's scan starts from, never a freshly read ledger head."""
     scan = scans.get(route.route_id)
@@ -137,6 +182,43 @@ def _delivering(records: _Records, *, now: datetime) -> tuple[MissionRoute, ...]
 def _pending(inputs_by_key: Mapping[str, MissionInput], task_id: str) -> int:
     """How many inputs of one task are still open, for the per-task materialization cap (§15)."""
     return sum(1 for item in inputs_by_key.values() if item.task_id == task_id and item.open)
+
+
+def _rewidened_body(send: MissionOutbox, routes: Sequence[MissionRoute]) -> dict[str, Any]:
+    """The column updates that re-render ``send``'s body to name ``routes`` as well.
+
+    The body is the message the Host actually delivers, and the provenance a Mission reads to see
+    which subscription brought the work in, so the row's ``required_refs`` and the body's own
+    ``routes`` have to name the same set: widening only the row would deliver a message that
+    contradicts it. Rendering from the committed body, rather than from scratch, keeps every other
+    field — the message id, the delivery key, the event facts — exactly as the first pass wrote it.
+
+    A body that does not parse is delivered nowhere, because the sender BLOCKS anything that is not
+    a committed Core → Missions message, so there is nothing worth rewriting and the row is left
+    alone rather than rewritten into a shape nothing else understands.
+    """
+    try:
+        wire = CoreToMission.model_validate(send.body)
+    except ValidationError:
+        logger.warning(
+            "outbox %s holds a body that is not a Core to Missions message; not widening it",
+            send.message_id,
+        )
+        return {}
+    if not isinstance(wire.payload, EventInputPayload):
+        return {}
+    named = {ref.route_id: ref for ref in wire.payload.routes}
+    named.update(
+        {
+            route.route_id: RouteRef(route_id=route.route_id, route_revision=route.route_revision)
+            for route in routes
+        }
+    )
+    payload = wire.payload.model_copy(
+        update={"routes": tuple(named[route_id] for route_id in sorted(named))}
+    )
+    rendered = wire.model_copy(update={"payload": payload})
+    return {"body": rendered.model_dump(mode="json"), "body_hash": body_digest(rendered)}
 
 
 def _live_attempt(
@@ -231,6 +313,9 @@ class MissionInputRegistration:
         # Inputs this pass already planned per task: the open-input cap is per task, so two
         # delivering routes must share one budget instead of each taking a full room (§15).
         planned: dict[str, int] = {}
+        # The outbox, listed at most once and only if a route widens an existing input: a route
+        # replaying N registered events must not pay N scans of a family that grows forever.
+        sends = _PendingSends(self._state, space)
         blocked = 0
         for route in _delivering(records, now=now):
             task = records.tasks.get(route.task_id)
@@ -333,7 +418,7 @@ class MissionInputRegistration:
             # matched later still authorizes it (§6.3), and only the scan would remember that.
             held = records.inputs.get(key)
             if held is not None:
-                widened, send = await self._widened(space, held, match, now=now)
+                widened, send = await self._widened(held, match, sends=sends, now=now)
                 if widened is not None:
                     written_inputs.append(widened)
                     input_keys.append(key)
@@ -506,15 +591,25 @@ class MissionInputRegistration:
         )
 
     async def _widened(
-        self, space: str, held: MissionInput, match: _Match, *, now: datetime
+        self,
+        held: MissionInput,
+        match: _Match,
+        *,
+        sends: _PendingSends,
+        now: datetime,
     ) -> tuple[MissionInput | None, MissionOutbox | None]:
         """The held input — and its pending send — rewritten to name a route that matched later.
 
         A route installed after an input was registered still authorizes that input: the same
         committed event matches it now. Recording that only in the scan would leave the input's
-        own ``route_refs``, and the send's ``required_refs``, naming routes that may since have
-        been retired or expired; egress rechecks the routes a send names, so the deduped input
-        could then never be delivered even though a live route covers it (§6.3, §10.1).
+        own ``route_refs``, the send's ``required_refs`` and the delivered body's own ``routes``
+        naming routes that may since have been retired or expired; egress rechecks the routes a
+        send names, so the deduped input could then never be delivered even though a live route
+        covers it (§6.3, §10.1).
+
+        The body is re-rendered, not just the row: the Host delivers the body, and a Mission reads
+        the authorizing routes out of it, so leaving it naming only the routes that matched first
+        would deliver a message that contradicts its own row.
 
         One input and one send stay one input and one send: nothing is written when every matched
         route is already recorded, which is what makes a repeated pass a no-op.
@@ -524,39 +619,20 @@ class MissionInputRegistration:
             return None, None
         route_refs = tuple(sorted({*held.route_refs, *added}))
         widened = held.model_copy(update={"route_refs": route_refs, "updated_at": now})
-        send = await self._pending_send(space, held)
+        send = await sends.find(held.task_id, keys.input_key(held.event_id, held.input_kind))
         if send is None:
             return widened, None
         required = tuple(sorted({*send.required_refs, *(keys.route_key(one) for one in added)}))
-        return widened, send.model_copy(
+        rewidened = send.model_copy(
             update={
                 # The one id a send may carry is honest only while exactly one route backs it.
                 "route_id": send.route_id if len(route_refs) == 1 else None,
                 "required_refs": required,
                 "updated_at": now,
+                **_rewidened_body(send, match.routes),
             }
         )
-
-    async def _pending_send(self, space: str, held: MissionInput) -> MissionOutbox | None:
-        """The pending send intent for ``held``, if this pass widened one — read on demand only.
-
-        Outbox rows are the one mission family that grows with every delivery, so they are not
-        part of a pass's ordinary read; they are listed here, and only when a route matched later,
-        which is the one case where an existing send has to change.
-        """
-        wanted = keys.input_key(held.event_id, held.input_kind)
-        for stored in await self._state.list(space, prefix=keys.OUTBOX_PREFIX):
-            try:
-                record = parse_mission_record(stored.key, stored.value)
-            except ValueError:
-                continue
-            if (
-                isinstance(record, MissionOutbox)
-                and record.input_key == wanted
-                and record.state is OutboxState.PENDING
-            ):
-                return record
-        return None
+        return widened, rewidened
 
     # ---------------------------------------------------------------- reads
 
