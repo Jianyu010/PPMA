@@ -22,7 +22,7 @@ from ppma.core.asking import Asks, Cost, now_block, text_block
 from ppma.core.commander.tools import awaits_answer, holding_tool, load_manifests
 from ppma.core.commander.wakes import APP_REF_PREFIX
 from ppma.core.commander.work import WorkRecord
-from ppma.core.commit import CONVERSE_TURN
+from ppma.core.commit import CONVERSE_TURN, refusal_delta
 from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, BasisRef, DecisionKind, Delta
 from ppma.core.dispatch_diagnostics import failure_fields
@@ -30,6 +30,8 @@ from ppma.core.facade.bursts import TAKEN, Bursts, Member
 from ppma.core.facade.commits import Commit, decision, decision_kind, label_delta
 from ppma.core.facade.filtering import gate_tally
 from ppma.core.facade.locks import UrgentFirstLock
+from ppma.core.facade.policy_learning import enrich as learn_policy
+from ppma.core.facade.policy_learning import is_signal as policy_signal
 from ppma.core.facade.reads import IntakeReads, complete, held_key, repointed
 from ppma.core.facade.streams import newer_stream_deltas
 from ppma.core.facade.workers import review_worker
@@ -69,6 +71,7 @@ from ppma_contracts.standard import (
     COMMAND_OUTCOME,
     IMPORT_FINISHED,
     IMPORT_STARTED,
+    POLICY_CHANGED,
     UI_ASK,
     UI_DELIVER_BRIEF,
     UI_NOTIFY,
@@ -309,13 +312,13 @@ class Events:
                 return replace(handled, owed=(ContinuationTrigger(space, message.id),))
             return handled
         status = stream_status(message)
-        if message.type == APP_HOLDER:
+        if message.type in (APP_HOLDER, POLICY_CHANGED):
             # ADR-0039: who holds a piece of the app's work is a typed fact; no model reads it.
             proposal = await self._ingestor.record(
                 space,
                 message,
                 decision_id=self._ids(),
-                summary=f"{APP_HOLDER} from {message.source.app}",
+                summary=f"{message.type} from {message.source.app}",
             )
         elif status is not None and status.initial and status.state == "ok":
             # Establishing transport alone says nothing new about the user's world.
@@ -362,6 +365,7 @@ class Events:
         return (
             not self._fast
             and message.type != APP_HOLDER
+            and not policy_signal(message)
             and message.type != COMMAND_OUTCOME
             and message.type not in (IMPORT_STARTED, IMPORT_FINISHED)
             and not message.type.startswith(USER_NAMESPACE)
@@ -1272,6 +1276,83 @@ class Events:
             tally = await gate_tally(
                 self._commit.state, space, (progress,), now=self._commit.clock(), ids=self._ids
             )
+            tally_keys = {delta.key for delta in tally}
+            # A model failure cannot discard deterministic safety feedback (ADR-0045).
+            # Preserve its failure record/event, but issue any learned commands through
+            # the same optimistic commit as the label and event checkpoint.
+            failed = decision(
+                failed_id,
+                rationale=f"could not decide on {trigger_ref} because {proposal.skipped}",
+                basis=(*proposal.basis, BasisRef("failure", trigger_ref, proposal.skipped)),
+                deltas=(*kept, progress, *refusal_deltas, *tally),
+            )
+            if await learn_policy(self._commit, space, message, failed) != failed:
+
+                async def build_failed(version: int) -> ActivationDecision:
+                    fresh_refusal = await self._commit.state.get(space, refusal_key)
+                    rebuilt_refusal: tuple[Delta, ...] = ()
+                    if proposal.refusal is not None:
+                        rebuilt_refusal = (
+                            refusal_delta(
+                                failed_id,
+                                at=self._commit.clock(),
+                                trigger=trigger_ref,
+                                refusal=proposal.refusal,
+                            ),
+                        )
+                    elif (
+                        fresh_refusal is not None and fresh_refusal.value.get("status") == "queued"
+                    ):
+                        rebuilt_refusal = (
+                            Delta(
+                                refusal_key,
+                                {
+                                    **fresh_refusal.value,
+                                    "status": "done",
+                                    "decision_id": failed_id,
+                                },
+                            ),
+                        )
+                    base_deltas = tuple(
+                        delta
+                        for delta in failed.deltas
+                        if delta.key != refusal_key and delta.key not in tally_keys
+                    )
+                    tally = await gate_tally(
+                        self._commit.state,
+                        space,
+                        (*base_deltas, *rebuilt_refusal),
+                        now=self._commit.clock(),
+                        ids=self._ids,
+                    )
+                    base = replace(
+                        failed,
+                        deltas=(*base_deltas, *rebuilt_refusal, *tally),
+                        expected_version=version,
+                    )
+                    return await learn_policy(self._commit, space, message, base)
+
+                handled = await self._commit.apply(
+                    space,
+                    build_failed,
+                    trigger=trigger_ref,
+                    causation_id=message.id,
+                    correlation_id=message.correlation_id,
+                )
+                event = await self._commit.committer.failure_event(
+                    space,
+                    trigger=trigger_ref,
+                    reason=proposal.skipped,
+                    decision_id=failed_id,
+                    causation_id=message.id,
+                    correlation_id=message.correlation_id,
+                )
+                if event is not None:
+                    handled = replace(
+                        handled,
+                        applied=replace(handled.applied, events=(*handled.applied.events, event)),
+                    )
+                return replace(handled, owed=owed)
             applied = await self._commit.committer.record_failure(
                 space,
                 decision_id=failed_id,
@@ -1350,13 +1431,14 @@ class Events:
                 now=self._commit.clock(),
                 ids=self._ids,
             )
-            return decision(
+            built = decision(
                 chosen,
                 rationale=current.rationale,
                 basis=current.basis,
                 deltas=(*current.deltas, *tally),
                 expected_version=version,
             )
+            return await learn_policy(self._commit, space, message, built)
 
         handled = await self._commit.apply(
             space,
