@@ -279,6 +279,8 @@ class RoutingCounts(BaseModel):
     """No target answered: every switchable attempt failed, or the bound left no slice."""
     reasons: dict[str, int] = Field(default_factory=dict)
     """Switch reasons by name; a reason is counted once per switch attempt."""
+    last_reason: SwitchReason | None = None
+    """Why the most recent failed attempt ended; ``None`` until one has failed."""
     last_at: datetime | None = None
 
 

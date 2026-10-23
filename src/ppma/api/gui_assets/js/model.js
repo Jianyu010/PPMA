@@ -73,7 +73,7 @@ const DISPATCH_KIND_LABELS = {
 export function renderModel(root) {
   const state = {
     loaded: false, main: null, system1: null, s1Enabled: false, busy: null,
-    message: null, dispatch: [], routing: null,
+    message: null, dispatch: [], routing: null, diagnostics: null,
   };
   let loading = false;
   let modelLookup = { kind: null, models: [], detail: null, loading: false };
@@ -116,6 +116,11 @@ export function renderModel(root) {
   const loadRouting = async () => {
     try {
       state.routing = await preference.read();
+      // What routing actually did since this PPMA started (#773 §16): counts only, read beside the
+      // view so the card can say a switch happened instead of only predicting that it might. A
+      // PPMA that answers no counts leaves the card without a line rather than with zeroes it
+      // cannot vouch for.
+      state.diagnostics = await preference.diagnostics();
     } catch (error) {
       // Never replace another card's message: this read runs beside them.
       if (state.message === null) {
@@ -286,6 +291,7 @@ export function renderModel(root) {
       }, t("Refresh saved settings")),
       slotCard("main", t("Main agent"), t("Answers every question PPMA asks today."), main),
       localCard(state.routing, {
+        diagnostics: state.diagnostics,
         busy: state.busy !== null,
         onChange: saveRouting,
         message: state.message?.slot === "routing"

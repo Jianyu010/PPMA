@@ -7,7 +7,7 @@
 
 import { fill, h } from "./dom.js";
 import { t } from "./i18n.js";
-import { DIAL_MAX, DIAL_MIN, dialPosition, preferredEngine } from "./preference.js";
+import { DIAL_MAX, DIAL_MIN, activityItems, dialPosition, preferredEngine } from "./preference.js";
 
 /** The two named ends of the dial; the thumb may sit anywhere between them. */
 const ENDS = [
@@ -41,7 +41,10 @@ const DEPLOYMENT = {
  * The preference card. `view` is the RoutingView PPMA answered, or null when PPMA is not connected
  * and nothing may be saved; `onChange` receives a RoutingUpdate to save.
  */
-export function localCard(view, { busy = false, onChange = () => {}, message = null } = {}) {
+export function localCard(
+  view,
+  { busy = false, diagnostics = null, onChange = () => {}, message = null } = {},
+) {
   const card = h("section", { class: "slot", "data-local-model": "" });
   const body = [
     h(
@@ -86,6 +89,10 @@ export function localCard(view, { busy = false, onChange = () => {}, message = n
     ),
   );
   body.push(localStateRow(view.local));
+  // What routing actually did, not what it is set to do (#773 §16). Absent when no routed reply has
+  // happened yet or the counts were not readable: an empty line is better than a row of zeroes.
+  const activity = activityItems(diagnostics);
+  if (activity.length > 0) body.push(activityRow(activity));
   if (view.api_ready === false) {
     body.push(h("p", { class: "hint", "data-api-missing": "" },
       t("No API engine is configured, so PPMA cannot answer until you save one above.")));
@@ -213,5 +220,15 @@ function localStateRow(local) {
     h("span", { class: "field-label" }, t("Local model")),
     h("p", { class: "hint" }, sentence),
     local.detail ? h("p", { class: "hint", "data-local-detail": "" }, local.detail) : null,
+  );
+}
+
+/** Counts of what routing did since PPMA started: how many answered, switched or failed, and why. */
+function activityRow(items) {
+  return h(
+    "div",
+    { class: "field", "data-routing-activity": "" },
+    h("span", { class: "field-label" }, t("What PPMA did")),
+    items.map((item) => h("p", { class: "hint" }, t(item.key, item.vars))),
   );
 }

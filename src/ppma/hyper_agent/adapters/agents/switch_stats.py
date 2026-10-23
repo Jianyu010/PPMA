@@ -53,6 +53,7 @@ class SwitchStats:
         self._switched = 0
         self._failed = 0
         self._reasons: Counter[str] = Counter()
+        self._last_reason: SwitchReason | None = None
         self._last_at: datetime | None = None
 
     def record(
@@ -78,6 +79,7 @@ class SwitchStats:
                     self._switched += 1
             if reason is not None:
                 self._reasons[reason] += 1
+                self._last_reason = reason
             self._last_at = self._clock()
 
     def snapshot(self) -> RoutingCounts:
@@ -92,5 +94,6 @@ class SwitchStats:
                 switched=self._switched,
                 failed=self._failed,
                 reasons=dict(self._reasons),
+                last_reason=self._last_reason,
                 last_at=self._last_at,
             )

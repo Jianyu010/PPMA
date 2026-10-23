@@ -577,6 +577,7 @@ def test_routing_diagnostics_starts_empty_and_is_not_cached(client: TestClient) 
     assert body["switched"] == 0
     assert body["failed"] == 0
     assert body["reasons"] == {}
+    assert body["last_reason"] is None
     assert body["last_at"] is None
 
 
@@ -597,6 +598,7 @@ def test_the_manager_reports_the_counts_the_router_recorded(
     assert counts.answered_api == 1
     assert counts.switched == 1
     assert counts.reasons == {"timeout": 1}
+    assert counts.last_reason == "timeout"
 
 
 def test_put_routing_saves_the_dial(client: TestClient) -> None:

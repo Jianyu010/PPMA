@@ -711,5 +711,15 @@ export default {
   "No API engine is configured, so PPMA cannot answer until you save one above.": "还没有配置 API 模型；先在上面保存一个，PPMA 才能回答。",
   "Saved by an older PPMA. ": "由旧版 PPMA 保存。",
   "The preference is shown in today's meaning. Save it to keep this setting.": "这项偏好已按当前含义显示；保存后保留该设置。",
-  "Save this preference": "保存这项偏好"
+  "Save this preference": "保存这项偏好",
+  "What PPMA did": "PPMA 实际做了什么",
+  "Since PPMA started: {n} replies answered.": "自本次启动以来，已回答 {n} 条。",
+  "The local model answered {n} of them.": "其中 {n} 条由本地模型回答。",
+  "{n} switched to the other engine.": "有 {n} 条在失败后改用了另一个模型。",
+  "{n} got no answer from either engine.": "有 {n} 条两个模型都没能回答。",
+  "Last failure: no answer in time.": "最近一次失败：没有及时回答。",
+  "Last failure: could not be reached.": "最近一次失败：无法连接。",
+  "Last failure: was not cleared to answer.": "最近一次失败：未被授权回答。",
+  "Last failure: ran out of time.": "最近一次失败：时间用尽。",
+  "Last failure: returned an error.": "最近一次失败：返回了错误。"
 };

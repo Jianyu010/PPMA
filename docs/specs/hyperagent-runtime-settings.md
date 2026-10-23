@@ -216,6 +216,17 @@ numbers, so a restart starting at zero cannot change how a reply is answered. A 
 against the answering leg and a request that both engines refused is counted as failed with the last
 reason, so the buckets add up to the asks seen rather than double-counting a switch.
 
+**The card says what routing did, not only what it is set to do.** Under the dial, *What PPMA
+did* turns the diagnostics counters into sentences: how many replies were answered since this PPMA
+started, how many of them the local model answered, how many switched after the first engine
+failed, how many got no answer at all, and why the last failure happened (no answer in time, could
+not be reached, was not cleared to answer, ran out of time, returned an error). It reads as a
+record of the process, so it says "since PPMA started" rather than implying a lifetime total, and
+it appears only once a routed reply has happened: before that, or when the counts cannot be read,
+the card shows no line at all instead of a row of zeroes it cannot vouch for. A reason this build
+does not recognize is named rather than hidden. The line never says which reply, what was asked or
+what was answered, because the counters carry none of that.
+
 **The settings page carries the dial.** *Configure your model* shows one «Model preference» card
 under the Main agent: a single thumb with «Local first» at 0 and «API first» at 100, the fixed
 sentence *if one engine fails or its answer isn't good enough, PPMA may switch to the other one;

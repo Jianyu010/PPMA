@@ -294,6 +294,21 @@ export const preference = {
     }
     return call("PUT", "/_local/routing", change);
   },
+  // RoutingCounts { asks, first_api, first_local, answered_api, answered_local, switched, failed,
+  //                 reasons: {reason: n}, last_reason, last_at }
+  //
+  // Counts of what routing did since this PPMA started: integers and one timestamp, no request id,
+  // label, prompt or answer. They describe and never decide, so a failed read is answered with
+  // null — the card then shows no numbers rather than numbers it does not have. Never cached:
+  // a count that only updates on reload would be a stale claim about what just happened.
+  diagnostics: async (signal) => {
+    if (sources.engines.mode !== "live") return null;
+    try {
+      return await call("GET", "/_local/routing/diagnostics", undefined, { signal });
+    } catch {
+      return null;
+    }
+  },
 };
 
 // ------------------------------------------------------------------ inference usage (read-only status, #677)

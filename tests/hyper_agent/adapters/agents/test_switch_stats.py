@@ -100,3 +100,23 @@ def test_a_clearance_refusal_and_a_spent_bound_keep_their_own_names() -> None:
 
 def test_any_other_switchable_failure_is_a_plain_error() -> None:
     assert reason_for(TransientInferenceError("rate limited")) == "error"
+
+
+def test_the_last_failure_reason_is_the_most_recent_one_that_failed() -> None:
+    """A count per reason says how often; only the last one says what happened just now."""
+    stats = _stats()
+    stats.record(first="api", answered="api")
+    assert stats.snapshot().last_reason is None
+    stats.record(first="api", answered="local", reason="timeout")
+    stats.record(first="local", answered="api", reason="unreachable")
+    counts = stats.snapshot()
+    assert counts.last_reason == "unreachable"
+    assert counts.reasons == {"timeout": 1, "unreachable": 1}
+
+
+def test_an_answer_from_the_first_target_does_not_clear_the_last_failure() -> None:
+    """The reason describes the last failure, not the last ask: success does not erase evidence."""
+    stats = _stats()
+    stats.record(first="local", answered="api", reason="timeout")
+    stats.record(first="api", answered="api")
+    assert stats.snapshot().last_reason == "timeout"

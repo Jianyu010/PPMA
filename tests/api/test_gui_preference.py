@@ -243,3 +243,114 @@ def test_nothing_is_offered_while_ppma_is_not_connected() -> None:
         "Model preference Which engine PPMA tries first. The other one stays available. "
         "Connect PPMA to set which engine answers first."
     )
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to check the counts' lines")
+def test_the_counts_become_sentences_in_order() -> None:
+    """#773 §16: what routing did, as counts — no ids, no labels, and nothing invented."""
+    module = (ASSET / "preference.js").as_uri()
+    script = f"""
+      const dial = await import({json.dumps(module)});
+      const full = dial.activityItems({{
+        asks: 4, first_api: 3, first_local: 1, answered_api: 2, answered_local: 2,
+        switched: 2, failed: 0, reasons: {{ timeout: 2 }}, last_reason: "timeout",
+      }});
+      console.log(JSON.stringify({{
+        full: full.map((item) => [item.key, item.vars]),
+        quiet: dial.activityItems({{ asks: 0, switched: 0, failed: 0 }}),
+        missing: dial.activityItems(null),
+        unanswered: dial.activityItems({{ asks: 1, failed: 1, last_reason: "error" }})
+          .map((item) => [item.key, item.vars]),
+        unknown: dial.activityItems({{ asks: 1, last_reason: "something-new" }})
+          .map((item) => [item.key, item.vars]),
+      }}));
+    """
+    answer = _run_node(script)
+    assert answer["full"] == [
+        ["Since PPMA started: {n} replies answered.", {"n": 4}],
+        ["The local model answered {n} of them.", {"n": 2}],
+        ["{n} switched to the other engine.", {"n": 2}],
+        ["Last failure: no answer in time.", {}],
+    ]
+    # No routed reply yet, or no readable counts: no line at all, rather than a row of zeroes.
+    assert answer["quiet"] == []
+    assert answer["missing"] == []
+    assert answer["unanswered"] == [
+        ["Since PPMA started: {n} replies answered.", {"n": 1}],
+        ["{n} got no answer from either engine.", {"n": 1}],
+        ["Last failure: returned an error.", {}],
+    ]
+    # A reason this build does not know is named, never hidden.
+    assert answer["unknown"] == [
+        ["Since PPMA started: {n} replies answered.", {"n": 1}],
+        ["Last failure: something-new.", {}],
+    ]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to render the card")
+def test_the_card_shows_what_routing_did_beside_the_dial() -> None:
+    """The card says both what it is set to do and what it actually did since PPMA started."""
+    module = (ASSET / "local.js").as_uri()
+    script = f"""
+      {STUB}
+      const {{ localCard }} = await import({json.dumps(module)});
+      const view = {{
+        settings: {{ enabled: true, strictness: 30 }},
+        local: {{ deployment_mode: "managed", status: "works", model: "qwen3:4b" }},
+        api_ready: true,
+      }};
+      const counting = localCard(view, {{ diagnostics: {{
+        asks: 3, answered_api: 1, answered_local: 2, switched: 2, failed: 0,
+        reasons: {{ "not-cleared": 2 }}, last_reason: "not-cleared",
+      }} }});
+      const quiet = localCard(view, {{ diagnostics: {{ asks: 0 }} }});
+      const unread = localCard(view, {{}});
+      const block = (card) => {{
+        const node = walk(card).find((item) => "data-routing-activity" in item.attrs);
+        return node ? text(node) : null;
+      }};
+      console.log(JSON.stringify({{
+        shown: block(counting), quiet: block(quiet), unread: block(unread),
+      }}));
+    """
+    answer = _run_node(script)
+    assert answer["shown"] == (
+        "What PPMA did Since PPMA started: 3 replies answered. "
+        "The local model answered 2 of them. "
+        "2 switched to the other engine. "
+        "Last failure: was not cleared to answer."
+    )
+    assert answer["quiet"] is None
+    assert answer["unread"] is None
+
+
+def test_the_page_reads_the_counts_and_never_caches_them() -> None:
+    """A count that only moved on reload would be a stale claim about what just happened."""
+    client = (ASSET / "client.js").read_text(encoding="utf-8")
+    assert '"/_local/routing/diagnostics"' in client
+    # Not through `live()`: the shared cache answers the value it read first, not the current one.
+    block = client[client.index("diagnostics: async (signal)") :]
+    assert 'call("GET", "/_local/routing/diagnostics"' in block.split("},", 1)[0]
+    assert not block.split("},", 1)[0].count("live(")
+    model = (ASSET / "model.js").read_text(encoding="utf-8")
+    assert "preference.diagnostics()" in model
+    assert "diagnostics: state.diagnostics," in model
+    local = (ASSET / "local.js").read_text(encoding="utf-8")
+    assert '"data-routing-activity"' in local
+    assert "activityItems(" in local
+
+
+def test_the_counts_line_speaks_the_owners_language() -> None:
+    """#946: every new sentence of the activity line is in the 简体中文 catalog."""
+    zh = (ASSET / "i18n" / "zh.js").read_text(encoding="utf-8")
+    for text in (
+        '"What PPMA did"',
+        '"自本次启动以来，已回答 {n} 条。"',  # noqa: RUF001
+        '"其中 {n} 条由本地模型回答。"',
+        '"有 {n} 条在失败后改用了另一个模型。"',
+        '"有 {n} 条两个模型都没能回答。"',
+        # The fullwidth punctuation is the wording, not a typo.
+        "最近一次失败：没有及时回答。",  # noqa: RUF001
+        "最近一次失败：时间用尽。",  # noqa: RUF001
+    ):
+        assert text in zh, text
