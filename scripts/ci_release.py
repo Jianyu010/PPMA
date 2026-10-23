@@ -1,14 +1,19 @@
-"""Stable PPMA releases: ``ppma-vX.Y.Z`` tags every other Friday (ADR-0021 Amendment 4, #527).
+"""Stable PPMA releases: ``ppma-vX.Y.0`` tags every other Friday (ADR-0021 Amendment 4, #527).
+
+Stable means ``X.Y.0`` and only that: a ``ppma-vX.Y.Z`` tag with ``Z > 0`` is a nightly build,
+tagged by the nightly (``scripts.ci_nightly_tag``, ADR-0021 Amendment 14, #1303), never a stable
+release. The newest tag, the next version, the upgrade test's previous version and the release
+notes' range all read stable tags; a release names the nightlies it covers.
 
 Runs as ``.github/workflows/release-ppma.yml`` (main's code, a ``ppma-gate`` runner) from the
 fetched scripts' root, through the REST API only (git to github.com stalls on hp-laptop, #518):
 
 - ``python3 -m scripts.ci_release publish`` tags a merged release. When ``main``'s
-  ``pyproject.toml`` names a version that has no ``ppma-v*`` tag, is newer than the newest one and
-  has a dated ``CHANGELOG.md`` section, it creates the tag and the GitHub Release. The tag goes on
-  the head of the merged release PR (the proved candidate plus the version bump, not whatever
-  else reached ``main`` meanwhile), or on ``main``'s head when no release PR made the version. An
-  already released version does nothing.
+  ``pyproject.toml`` names an ``X.Y.0`` version that has no tag, is newer than every ``ppma-v*``
+  tag and has a dated ``CHANGELOG.md`` section, it creates the tag and the GitHub Release. The
+  tag goes on the head of the merged release PR (the proved candidate plus the version bump, not
+  whatever else reached ``main`` meanwhile), or on ``main``'s head when no release PR made the
+  version. An already released version does nothing.
 - ``python3 -m scripts.ci_release prepare [--force]`` opens the release PR. A release is owed from
   each release Friday (``ANCHOR`` and every ``PERIOD`` days after, in Asia/Shanghai) until
   ``main``'s CHANGELOG has a section dated on or after it; ``--force`` (a dispatch) owes one today.
@@ -18,7 +23,7 @@ fetched scripts' root, through the REST API only (git to github.com stalls on hp
   ``pyproject.toml`` and ``uv.lock``) and adds the dated section listing the PRs merged since the
   last tag. If a release PR is already open, it is
   moved to a newer candidate unless it carries ``ready`` (a person may pin it so). Before it
-  opens or moves the PR, the candidate must pass the upgrade test from the newest ``ppma-v*`` tag
+  opens or moves the PR, the candidate must pass the upgrade test from the newest stable tag
   (``scripts.ci_upgrade``, Amendment 4 point 3; skipped when there is no tag yet), whose result
   goes into the PR's evidence. With no candidate, or one that fails the upgrade test, it opens or
   updates an issue (an open release PR stays as it is), and the next daily run tries again. The
@@ -57,8 +62,8 @@ OWED_MARK = "<!-- ci-release:owed -->"
 ISSUE = "#527"
 HEADER = (
     "# Changelog — PPMA\n\n"
-    "Stable releases: `ppma-vX.Y.Z` tags, every other Friday (ADR-0021 Amendment 4).\n"
-    "Between releases `main` is the rolling version. The release job writes this file\n"
+    "Stable releases: `ppma-vX.Y.0` tags, every other Friday (ADR-0021 Amendment 4).\n"
+    "Between them a green nightly tags `X.Y.Z` (Amendment 14). The release job writes this file\n"
     "(`scripts/ci_release.py`).\n"
 )
 SECTION = re.compile(r"^## (\d+\.\d+\.\d+) — (\d{4}-\d{2}-\d{2})\s*$", re.MULTILINE)
@@ -94,9 +99,14 @@ def released(tags: list[str]) -> list[tuple[int, int, int]]:
     return sorted(found)
 
 
+def stable(tags: list[str]) -> list[tuple[int, int, int]]:
+    """The stable versions among the ``ppma-v*`` tags: ``X.Y.0`` only (``Z > 0`` is a nightly)."""
+    return [v for v in released(tags) if v[2] == 0]
+
+
 def next_version(tags: list[str], current: str) -> str:
-    """The next stable version: a minor bump (0.x) of the newest tag, or of ``current``."""
-    versions = released(tags)
+    """The next stable version: a minor bump (0.x) of the newest stable tag, or of ``current``."""
+    versions = stable(tags)
     major, minor, _ = versions[-1] if versions else parse_version(current)
     return _text((major, minor + 1, 0))
 
@@ -162,13 +172,45 @@ def pull_titles(commits: list[dict[str, Any]]) -> list[tuple[int, str]]:
     return sorted(found.items())
 
 
-def build_range(newest: tuple[int, int, int] | None, count: int) -> str:
-    """The ``main`` builds a release covers (ADR-0021 Amendment 13): the dev builds of this
-    release since the previous stable tag ``X.Y.0``, up to the candidate, its ``count``-th."""
+def build_range(
+    newest: tuple[int, int, int] | None,
+    count: int,
+    nightlies: list[tuple[int, int, int]] | None = None,
+    *,
+    tagged: bool = True,
+) -> str:
+    """The ``main`` builds a release covers (ADR-0021 Amendment 14): the nightlies tagged since
+    the previous stable tag ``X.Y.0`` (``nightlies``), then, when the candidate is no nightly
+    itself (``tagged`` false), the dev builds after the last; with no nightly, the dev builds
+    ``X.Y.1.dev1`` up to the candidate, its ``count``-th."""
     if newest is None:
-        return "Covers the builds `0.1.0.dev*` up to this commit."
-    major, minor, _ = newest
-    return f"Covers the builds `{major}.{minor + 1}.0.dev1` → `{major}.{minor + 1}.0.dev{count}`."
+        return "Covers the builds `0.0.1.dev*` up to this commit."
+    if not nightlies:
+        major, minor, _ = newest
+        return (
+            f"Covers the builds `{major}.{minor}.1.dev1` → `{major}.{minor}.1.dev{count}` "
+            f"(no nightly was tagged since `{_text(newest)}`)."
+        )
+    first, last = min(nightlies), max(nightlies)
+    covered = (
+        f"the nightly build `{_text(last)}`"
+        if first == last
+        else f"the nightly builds `{_text(first)}` → `{_text(last)}`"
+    )
+    after = "" if tagged else f", then dev builds of `{_text((last[0], last[1], last[2] + 1))}`"
+    return f"Covers {covered}{after}."
+
+
+def nightlies_in(
+    tags: dict[str, str], newest: tuple[int, int, int] | None, shas: set[str]
+) -> list[tuple[int, int, int]]:
+    """The nightly versions above the stable ``newest`` whose tagged commit is in ``shas``."""
+    found = []
+    for tag, sha in tags.items():
+        version = released([tag])
+        if sha in shas and version and newest and version[0][2] != 0 and version[0] > newest:
+            found.append(version[0])
+    return sorted(found)
 
 
 def section_body(pulls: list[tuple[int, str]], first: bool, builds: str | None = None) -> str:
@@ -390,7 +432,7 @@ def prepare(rel: Release, today: date, *, force: bool, dry_run: bool, upgrade: U
         if [p["sha"] for p in head.get("parents") or []] == [found.sha]:
             return f"prepare: #{open_pull['number']} is already on {found.sha[:7]}"
     tags = rel.tags()
-    newest = max(released(list(tags)), default=None)
+    newest = max(stable(list(tags)), default=None)
     newest_sha = tags.get(TAG_PREFIX + _text(newest)) if newest else None
     commits = rel.commits_since(newest_sha, found.sha)
     if commits is None:
@@ -407,7 +449,9 @@ def prepare(rel: Release, today: date, *, force: bool, dry_run: bool, upgrade: U
     if pyproject is None:
         raise ValueError(f"no pyproject.toml at {found.sha}")
     version = next_version(list(tags), project_version(pyproject))
-    builds = build_range(newest, len(commits))
+    nightlies = nightlies_in(tags, newest, {str(c.get("sha")) for c in commits} | {found.sha})
+    tagged = bool(nightlies_in(tags, newest, {found.sha}))
+    builds = build_range(newest, len(commits), nightlies, tagged=tagged)
     body = section_body(pull_titles(commits), first=newest is None, builds=builds)
     files = {
         "pyproject.toml": set_version(pyproject, version),
@@ -458,6 +502,8 @@ def publish(rel: Release, *, dry_run: bool) -> str:
     tags = rel.tags()
     if tag in tags or parse_version(version) == (0, 0, 0):
         return f"publish: {tag} has nothing to release"
+    if parse_version(version)[2] != 0:
+        raise ValueError(f"{version} is no stable version: stable means X.Y.0 (Amendment 14)")
     versions = released(list(tags))
     if versions and parse_version(version) <= versions[-1]:
         raise ValueError(f"{version} is not newer than {TAG_PREFIX}{_text(versions[-1])}")

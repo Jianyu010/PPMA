@@ -248,7 +248,7 @@ case: core-confidence/semester-long-trace
 case_hash: <hash of case.md and its fixtures>
 candidate_sha: <full SHA>
 tester: "@handle"
-platform: {os: macos, version: "16.1", build: "ppma 0.2.0.dev137"}
+platform: {os: macos, version: "16.1", build: "ppma 0.1.2.dev37"}
 verdict: PASS | FAIL
 checked: [1, 2, 3]            # the "Pass when" boxes ticked
 notes: "…"

@@ -8,4 +8,4 @@
   report it (`+dirty` for a checkout with local edits, `<floor>+unknown` without history);
   restore orders dev builds by PEP 440. Release notes name the dev builds they cover. ADR-0021
   Amendment 13 (Proposed) retires Amendment 4's backport patch for 0.x. Windows' installer still
-  records the floor.
+  records the floor. Its format was superseded the same day by #1303 (Amendment 14).
