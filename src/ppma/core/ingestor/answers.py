@@ -42,8 +42,22 @@ _REASONED = re.compile(
 )
 """A "no" followed by its reason after a separator: "nothing — the user opened the PR
 himself", "nil: nothing to place" (#1278, #1305 review F3). After a dash the tail is always the
-reason; after a comma, colon, semicolon or bracket it is a finding when it names PPMA: "no, Alex
-never received the invitation PPMA sent" (#1313 F6)."""
+reason; after a comma, colon, semicolon or bracket it is a finding when it names something PPMA
+did: "no, Alex never received the invitation PPMA sent" (#1313 F6)."""
+
+
+_DENIALS = frozenset({"never", "no", "none", "nor", "not", "nothing", "t", "without"})
+"""Words that, next to "PPMA", say PPMA did nothing: "no earlier PPMA action", "PPMA didn't"."""
+
+
+def _names_ppma_acting(tail: str) -> bool:
+    """Whether a reason names something PPMA did: a "PPMA" with no denial in the two words on
+    either side ("the invitation PPMA sent"), not "no earlier PPMA action" (#1322 review F1)."""
+    words = re.sub(r"[^a-z0-9]+", " ", tail.lower()).split()
+    return any(
+        word == "ppma" and not _DENIALS.intersection(words[max(at - 2, 0) : at + 3])
+        for at, word in enumerate(words)
+    )
 
 
 def presupposes(text: str) -> bool:
@@ -51,7 +65,7 @@ def presupposes(text: str) -> bool:
 
     It names nothing when it has no letter or digit; when a "no" (after an optional "There is",
     "I found", "It's") is followed by its reason after a dash, or after a comma, colon,
-    semicolon or bracket by a reason that does not name PPMA; or when the "no" is followed only
+    semicolon or bracket by a reason that names nothing PPMA did; or when the "no" is followed only
     by filler words or by "beyond"/"but"/"except". A "no" that goes on to name what PPMA did ("no
     invitation from PPMA was sent", "nothing PPMA sent reached Alex", "none other than Alex
     accepted PPMA's invitation") is a finding, kept.
@@ -59,7 +73,7 @@ def presupposes(text: str) -> bool:
     if not any(char.isalnum() for char in text):
         return False
     if reasoned := _REASONED.match(text):
-        return not reasoned["dash"] and "ppma" in reasoned["tail"].lower()
+        return not reasoned["dash"] and _names_ppma_acting(reasoned["tail"])
     words = " ".join(re.sub(r"[^a-z0-9]+", " ", text.lower()).split())
     for lead in _LEADS:
         if words.startswith(lead):

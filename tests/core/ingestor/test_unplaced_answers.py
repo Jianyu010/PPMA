@@ -55,6 +55,10 @@ from ppma_contracts.envelope import Message
         "none, the user opened the PR himself",
         "no (a status change)",
         "nothing; the user's own push",
+        # #1322 review F1: a tail that says PPMA did nothing is still a reason
+        "none: a connector status change presupposes no earlier PPMA action",
+        "nil: nothing to place, PPMA has no record",
+        "no, PPMA didn't send anything",
         # #1313 F7: "other" still points at what is on record
         "nothing other than the recorded status",
         # #1313 F8: more leads before a "no"
