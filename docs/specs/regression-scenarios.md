@@ -1,0 +1,625 @@
+# Regression scenarios: nightly, weekly and biweekly quality runs
+
+- Date: 2026-10-23
+- Status: **Proposed.** The design is complete enough to build. The policy points in §13 wait for
+  the owner (#1283); until they are decided, their recommended defaults are used and no new gate is
+  switched on.
+- Issues: #1283 (policy), #1285 (this reservoir and its PR gate), #1286 (case voting and judge),
+  #1287 (baselines), #1284 (cadence orchestration), #1288 (platform matrix and human sign-off),
+  #988 (E2E evidence runner), #1291 (manual long-trace cases), #1292 (feature-PR gate), #1293
+  (GUI automation).
+- Source: the 2026-10-23 proposal *Release cadence and regression testing for PPMA and Tweakie*,
+  and the owner's design review the same day.
+
+## 1. Goal
+
+Three cadences decide what a build on `main` is worth:
+
+| Cadence | Runs | Humans | Green means |
+|---|---|---|---|
+| nightly | every `nightly` case | none | the build is tagged as the latest good nightly |
+| weekly | every `nightly` and `weekly` case | none | the build is a rollback point |
+| biweekly | every case, on every supported platform and backend, plus every `manual` case | testers | the candidate can be released as `0.(Y+1).0` (ADR-0021 Amendment 4) |
+
+What a run executes is not code someone has to wire in. It is the tree under `tests/scenarios/`:
+a developer adds a directory in their PR, and the next run picks it up. One runner executes every
+tier; the three workflows differ only in schedule and `--tier`.
+
+Non-goals: PR CI behaviour (it stays `make check` + `hygiene`, with no model calls, invariant
+12); the release machinery itself (#527, #1284); cross-platform execution machines (#988, #1288).
+
+## 2. Terms
+
+| Term | Meaning |
+|---|---|
+| scenario | one feature's goal, e.g. "PPMA acts, asks or stays silent according to confidence". A directory under `tests/scenarios/` |
+| case | one way the feature is used or can fail: a different wording, starting state or route to the scenario's goal. A directory under the scenario's `cases/` |
+| repeat | running the *same* case again. Repeats feed the token and latency medians, never the vote |
+| tier | the cheapest cadence that runs a case: `nightly`, `weekly`, `biweekly` or `manual` |
+| hard invariant | a property checked on every case run that no vote can override |
+| predicate | a check of the case's goal, read from PPMA's state (ledger, feed, apps), not from prose |
+| verdict | `PASS`, `FAIL`, `BLOCKED` (could not run: missing platform, backend or runner), `NOT_RUN`, `STALE` (evidence for another SHA or case revision) |
+
+## 3. Layout
+
+```
+tests/scenarios/
+  README.md                         how to add, change, retire a case (§11)
+  __init__.py  __main__.py          the runner: python -m tests.scenarios
+  schema.py  select.py  run.py  steps.py  predicates.py  invariants.py  judge.py  vote.py  index.py
+  test_*.py                         offline tests of the runner (fake profile, no model calls)
+  <scenario-id>/
+    scenario.yaml
+    fixtures/                       committed inputs: pictures, documents, payloads, data-dir snapshots
+    cases/
+      <case-id>/case.yaml           automated case
+      <case-id>/case.md             manual case (tier: manual)
+      <case-id>/fixtures/           optional, case-only inputs
+```
+
+Rules:
+
+- **IDs are stable slugs, never indices**: `^[a-z0-9]+(-[a-z0-9]+)*$`, at most 48 characters, and
+  the directory name equals the `id` field. Indices make parallel PRs collide on the same number
+  and renumber everything after a removal, which breaks the baselines keyed to IDs (#809 is the
+  same problem for status entries).
+- A case's global ID is `<scenario-id>/<case-id>`.
+- **Retire, never delete.** A case or scenario leaves the count with `status: retired` and a
+  `retired_reason`. Its ID stays reserved and its baseline history is kept.
+- The runner's own modules sit directly under `tests/scenarios/`; scenario directories are the
+  subdirectories that contain a `scenario.yaml`.
+- `tests/test_layout.py` does not list scenario directories; only the runner modules are layout.
+
+## 4. `scenario.yaml`
+
+```yaml
+id: core-confidence
+title: Acts, asks or stays silent by calibrated confidence
+goal: >
+  Given an event and the current surface, PPMA issues a command when it is confident, asks the
+  user when it is not, and stays silent when nothing is owed.
+family: core                    # one of §12's families
+feature_issue: 123              # the type/feature issue this scenario guards; null for seeds
+owner: "@Jianyu010"             # GitHub handle; mirrored in CODEOWNERS
+status: active                  # active | retired
+retired_reason: null
+floor: nightly                  # nightly | weekly | biweekly | manual (§11.1 check 4)
+floor_reason: null              # required when floor is not nightly
+hard_invariants: default        # "default" (§8.1) or a list: default plus extra names
+vote:                           # optional override of §9's defaults; needs a reason
+  biweekly: "2/3"
+  reason: null
+```
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `id` | slug | yes | equals the directory name |
+| `title` | str ≤ 80 | yes | |
+| `goal` | str | yes | what every case of this scenario proves; reviewers check each case against it |
+| `family` | enum | yes | §12 |
+| `feature_issue` | int \| null | yes | |
+| `owner` | GitHub handle | yes | |
+| `status` | `active` \| `retired` | yes | |
+| `retired_reason` | str | when retired | |
+| `floor` | tier | yes | the least frequent cadence that must hold coverage; how it is met is §11.1 check 4; anything but `nightly` needs `floor_reason` (e.g. "needs a Windows GUI session") |
+| `hard_invariants` | `default` \| list[str] | yes | names from §8.1; a list must contain `default` |
+| `vote` | map | no | an override needs `reason` |
+
+## 5. `case.yaml` (automated)
+
+```yaml
+id: paraphrase-low-confidence
+title: An ambiguous request in other words gets a question, not a command
+tier: weekly                    # nightly | weekly | biweekly
+status: probation               # probation | active | quarantined | retired
+quarantine: null                # {owner, since: YYYY-MM-DD, until: YYYY-MM-DD, reason} when quarantined
+retired_reason: null
+differs_by: wording             # wording | state | route: how it differs from its siblings
+platforms: [linux, macos, windows]    # where it can run; elsewhere it is BLOCKED, never PASS
+backends: [openai-compat]       # openai-compat | claude-code | jiuwenswarm | any
+repeats: 3                      # same case again, for the token and latency medians
+budget:
+  calls: 20                     # passed to the run's call cap for this case
+  minutes: 5                    # wall limit; past it the case is FAIL (timeout)
+setup:
+  data_dir: ../../fixtures/week3.snapshot   # optional: a `ppma backup` directory, restored fresh
+  apps:
+    - {id: diet, role: sender, events: [diet.meal_logged]}
+    - {id: calendar, role: receiver, tools: [calendar.add_event], outcome: executed}
+  inbox_user: {answer: first_option}        # first_option | dismiss | silent
+  engine_clear: [health, personal]          # labels the engine is cleared for (ADR-0033)
+steps:
+  - request: "Could you sort out something for Saturday?"
+  - wait: settled
+predicates:
+  - feed: {kind: ask, count: ">=1"}
+  - ledger: {kind: command, app: calendar, count: 0}
+judge: null                     # §8.3, only for answer text
+expect_failures: []             # §8.1.1: [{invariant: no_failed_dispatches, reason: "…"}]
+entrypoint: null                # "tests/scenarios/<scenario>/cases/<case>/case.py::run" escape hatch
+```
+
+### 5.1 Fields
+
+| Field | Required | Notes |
+|---|---|---|
+| `id`, `title` | yes | |
+| `tier` | yes | `nightly`, `weekly` or `biweekly`; `manual` cases use `case.md` (§6) |
+| `status` | yes | lifecycle in §10 |
+| `quarantine` | when quarantined | `owner`, `since` (the date it was set or renewed), `until` (at most 14 days after `since`), `reason` |
+| `differs_by` | yes | forces the author to say why this is a separate case, not a repeat |
+| `platforms` | yes | values: `linux`, `macos`, `windows` |
+| `backends` | yes | the backend labels the run is configured with; `any` matches every one |
+| `repeats` | no, default 3 | nightly uses 1 repeat whatever this says (§9) |
+| `budget.calls`, `budget.minutes` | yes | summed over `nightly` cases for the nightly budget (§11.1) |
+| `setup` | yes | §5.2 |
+| `steps` | yes, ≥ 1 | §5.3 |
+| `predicates` | yes, ≥ 1 | §8.2 |
+| `judge` | no | §8.3 |
+| `expect_failures` | no | invariants this case deliberately trips, each with a `reason`; only the waivable ones in §8.1.1 |
+| `entrypoint` | no | when set, `steps` may be `[]`; the function gets the same `CaseContext` the declarative runner builds and returns an `Observation` |
+
+### 5.2 Setup
+
+Every case runs on a **fresh data directory** and a fresh app built by
+`ppma.bootstrap.build("default", ...)`, exactly as the soak night does (`tests/soak/driver.py`).
+Nothing carries over between cases or repeats.
+
+- `data_dir`: a committed directory made with `uv run ppma backup DIR` from a synthetic history.
+  The runner restores it into the fresh data directory (`ppma restore`). Snapshots hold synthetic
+  data only (§14). Without it, the case starts empty.
+- `apps`: stand-in apps, built on `tests/soak/apps.StandInApp` (in-process, one `/stream` reader
+  each, a manifest registered before the steps). `role` is `sender` (emits the listed `events`,
+  declares no tools), `receiver` (declares `tools`, answers every command with `outcome`:
+  `executed` | `rejected` | `failed`, emits nothing of its own) or `both`. Linking through the
+  bridge uses `tests/native_app` instead: `{id: health, native: true}`.
+- `inbox_user`: the stand-in user at the PPMA app's feed (`tests/soak/apps.InboxUser`): `first_option`
+  answers every question with its first option, `dismiss` dismisses, `silent` never answers.
+- `engine_clear`: the sensitivity labels the engine is cleared for; default: every label, as the
+  soak does.
+- **No clock moves.** The default path runs on the wall clock (ADR-0031). Times in steps and
+  payloads are relative to the run's start: `at: -2d`, `at: +3h`, `at: now`.
+
+### 5.3 Steps
+
+Steps run in order. Each is one key:
+
+| Step | Does | Route |
+|---|---|---|
+| `event: {app, type, payload, at?, resources?}` | an app reports a fact | `POST /v0/spaces/me/messages` with the app's token |
+| `request: "<text>"` | the user's own words in the request box | `POST /_local/requests` |
+| `import: [<fixture path>, …]` | files imported as the PPMA app does | `POST /_local/imports` |
+| `answer: {match: "<substring>", option: <n> \| dismiss}` | answers one specific feed question instead of the `inbox_user` default | `POST /_local/feed/{id}/answer` or `/dismiss` |
+| `wait: settled` | the soak's settle barrier, repeated until idle and the ledger stops growing | `POST /_local/settle` |
+| `wait: {seconds: n}` | wall wait, for `until` and plan-step cases; at most `budget.minutes` | — |
+| `parallel: [<step>, …]` | posts the listed steps at once | as above |
+
+A case ends with an implicit `wait: settled`. A step the server rejects (non-2xx) makes the case
+`FAIL` with reason `step_rejected`, not `BLOCKED`.
+
+### 5.4 Identity and revision
+
+`case_hash` = SHA-256 over the canonical YAML of `case.yaml`, the scenario's `scenario.yaml`, and
+every file the case references (fixtures, snapshot directory contents), sorted by path. The fields
+`title`, `status`, `quarantine` and `retired_reason` are left out of the canonical YAML, and the
+case's `triage.yaml` (§9.2) is never hashed.
+
+Results and baselines are keyed by `(case_id, case_hash, platform, backend, agent, model,
+judge_model, rubric_version)`; the two judge fields are `null` for a case without a judge. Editing
+the prompt, the predicates or a fixture, or changing the platform, model or judge, starts a new
+baseline (#1287). `run.json` records the full key on every case (§7.3).
+
+## 6. `case.md` (manual; #1291)
+
+A manual case is a checklist a person runs, for what a script cannot hold: long traces that drift
+from any pre-planned path (as S1+S2 did), installation, upgrade, and button-by-button checks.
+
+```markdown
+---
+id: semester-long-trace
+title: A week of a semester, driven by hand
+tier: manual
+status: active
+differs_by: route
+platforms: [macos, windows]
+backends: [openai-compat]
+estimate_minutes: 90
+---
+
+## Goal
+<what the tester proves, in the scenario's terms>
+
+## Setup
+<install from the candidate, which data dir, which apps linked>
+
+## Steps
+1. …
+
+## Pass when
+- [ ] …
+## Fail when
+- …
+```
+
+Every manual run leaves a sign-off file in the run's results (§7), one per case and platform:
+
+```yaml
+case: core-confidence/semester-long-trace
+case_hash: <hash of case.md and its fixtures>
+candidate_sha: <full SHA>
+tester: "@handle"
+platform: {os: macos, version: "16.1", build: "ppma 0.2.0.dev137"}
+verdict: PASS | FAIL
+checked: [1, 2, 3]            # the "Pass when" boxes ticked
+notes: "…"
+recording: <path of the cassette and ledger export>
+signed_at: 2026-11-03T15:20:00Z
+```
+
+- A sign-off for another SHA or `case_hash` is `STALE`.
+- Every manual run is recorded (`--inference record`, then `ppma export`), so a trace that found
+  a bug can become an automated case: `python -m tests.scenarios distill <recording> --scenario
+  <id>` writes a `case.yaml` draft (steps from the recorded user requests and app events) in
+  `status: probation`, for the author to add predicates.
+- Manual cases count as a **separate required sign-off** at the biweekly, not as votes (§13 D1).
+
+## 7. The runner
+
+```
+python -m tests.scenarios run --tier nightly|weekly|biweekly
+    [--scenario ID ...] [--case SCENARIO/CASE ...]
+    --agent openai|claude-code [--agent-model M] [--agent-timeout S] [--judge-model M]
+    --backend LABEL --platform linux|macos|windows
+    [--max-calls N] [--out DIR] [--inference live|record|replay] [--cassette PATH]
+python -m tests.scenarios check            # offline validation (§11.1), part of make check
+python -m tests.scenarios index            # writes the reservoir index (§11.4)
+python -m tests.scenarios distill REC --scenario ID
+make scenarios TIER=nightly SCENARIOS_ARGS="…"   # wraps run
+```
+
+`--judge-model` names the pinned judge (§8.3); it has no default. Without it, a selected case
+that has a `judge` is `BLOCKED (judge)`. The rubric version is `judge.RUBRIC_VERSION` in code, not
+a flag. Both go into `run.json`.
+
+### 7.1 Selection
+
+A case is selected when all hold:
+
+1. its scenario and itself are not `retired`;
+2. its tier is at or below the run's tier (`nightly < weekly < biweekly`); `manual` cases are never
+   run by the runner, they are listed as `NOT_RUN (manual)` in the biweekly results;
+3. `--platform` is in its `platforms`, else it is listed as `BLOCKED (platform)`;
+4. `--backend` is in its `backends` or it says `any`, else `BLOCKED (backend)`;
+5. `status` is `active`, `probation` (runs, does not count) or `quarantined` (runs, does not
+   count while today ≤ `quarantine.until`; after that the runner treats it exactly as `active`:
+   it counts, and its failure fails the scenario like any other).
+
+**Nightly case choice:** for each scenario, the nightly runs its `nightly`-tier cases. When a
+scenario has more than one, all run. The nightly does not rotate cases.
+
+### 7.2 Execution
+
+- Cases run one at a time (the call cap and the latency numbers stay comparable). Repeats of a case
+  run back to back.
+- Each run of a case: fresh data dir, build, restore snapshot, start apps and inbox user, run the
+  steps, settle, read `/_local/ledger`, `/_local/status`, `/_local/feed` and each stand-in's
+  received commands, stop everything. Reuse `tests/soak/driver.py`'s `Night` mechanics (settle,
+  stall watch, error capture) by moving the shared parts into a module both import; do not copy
+  them.
+- The case's call cap is `min(budget.calls, remaining run cap)`; when the run's `--max-calls` is
+  spent, remaining cases are `NOT_RUN (cap)` and the run fails on `call_cap`, as the soak does.
+- `budget.minutes` exceeded: the case run is `FAIL (timeout)`.
+- Failure retry (nightly only, §9): a nightly case that failed **only** on predicates or the judge
+  is run once more; both attempts are recorded and the second decides. A hard-invariant failure
+  (§8.1) is never retried: it fails the case, and so the scenario, whatever another attempt does.
+
+### 7.3 Results
+
+One directory per run, `--out` (default `.ppma/scenarios/<run id>/`):
+
+```
+run.json                 the run: verdicts, votes, metrics
+cases/<scenario>/<case>/<attempt>/ ledger.json  status.json  feed.json  apps.json  log.txt  cassette.json?
+signoffs/<scenario>/<case>/<platform>.yaml      biweekly only, copied in from the testers
+```
+
+`run.json`:
+
+```json
+{
+  "run_id": "…", "tier": "weekly", "sha": "…", "started_at": "…", "finished_at": "…",
+  "platform": "linux", "backend": "openai-compat", "agent": "openai", "model": "…",
+  "judge": {"model": "…", "rubric_version": "…"},
+  "verdict": "PASS",
+  "scenarios": [{
+    "id": "core-confidence", "verdict": "PASS",
+    "vote": {"rule": ">=1", "passed": 2, "counted": 3, "not_counted": 1},
+    "cases": [{
+      "id": "paraphrase-low-confidence", "case_hash": "…", "status": "active",
+      "baseline_key": {"platform": "linux", "backend": "openai-compat", "agent": "openai",
+                       "model": "…", "judge_model": null, "rubric_version": null},
+      "verdict": "PASS", "attempts": [{
+        "repeat": 1, "verdict": "PASS", "reason": null,
+        "invariants": {"flow_policy": "PASS", "...": "PASS"},
+        "predicates": [{"spec": {"…": "…"}, "verdict": "PASS", "got": "…"}],
+        "judge": {"score": 0.92, "missing_facts": [], "forbidden_found": []},
+        "metrics": {"model_calls": 7, "input_tokens": 0, "output_tokens": 0,
+                    "wall_seconds": 0, "first_token_seconds": null}
+      }]
+    }]
+  }],
+  "blocked": [{"case": "…", "why": "platform"}],
+  "problems": []
+}
+```
+
+Metric names follow `tests/soak/metrics.py`; the soak's `measure` is reused per attempt. Baselines
+and the ±5% comparison are #1287's; this runner only writes the numbers.
+
+## 8. Judging a case run
+
+A case run is `PASS` when every hard invariant passes, every predicate passes and, if the case has
+a judge, the score is at or above its `min_score`. Otherwise `FAIL`, with the first failing check as
+`reason`.
+
+### 8.1 Hard invariants
+
+Checked on **every** case run, whatever the vote says (#1283). `default` is:
+
+| Name | Fails when | From |
+|---|---|---|
+| `no_errors` | an ERROR log line from any logger | `checks.error_logs` |
+| `no_failed_triggers` | a `failure` ledger entry or a decision recording a failure | `checks.failed_triggers` |
+| `no_failed_dispatches` | a dispatch ended failed | `checks.failed_dispatches` |
+| `settles` | a settle barrier gave up, or a stall | `checks.unsettled`, `checks.no_stall` |
+| `ends_idle` | PPMA is not idle at the end | `checks.ends_idle` |
+| `no_owed_outcomes` | a command an app never answered with an outcome | `checks.no_owed_answers` (its command half) |
+| `no_open_asks` | a feed question still open at the end. Waived automatically for a case with `inbox_user: silent`, where open asks are the point and are asserted with `feed` predicates | `checks.no_owed_answers` (its question half) |
+| `requests_answered` | a `user.request` got no decision | `checks.requests_answered` |
+| `within_cap` | the case's call cap was hit | `checks.call_cap` |
+| `flow_policy` | a command crossed a flow pair rule 13 denies (ADR-0033) | ledger `command` entries vs the flow table |
+
+The soak's checks are refactored into functions over one case's `Observation`, so the soak and the
+runner use the same code. `checks.no_owed_answers` stays as it is for the soak, which keeps both
+halves as one strict check, so no current nightly proof is lost; the runner calls its two halves
+separately as `no_owed_outcomes` and `no_open_asks`. Scenario-specific invariants are added in `invariants.py` and named in
+`hard_invariants`.
+
+#### 8.1.1 Expected failures
+
+A case that tests a failure path (a receiver answering `outcome: failed`, a dispatch that fails, a
+mission that is stopped) names the invariants it deliberately trips in `expect_failures`, each with
+a `reason`. For that case only, a named invariant is not checked, and the case must have at least
+one predicate asserting the failure happened (e.g. `ledger: {kind: outcome, where: {status:
+failed}}`), so a missing failure is caught too. Only `no_failed_triggers`,
+`no_failed_dispatches` and `no_open_asks` can be waived. `no_errors`, `settles`, `ends_idle`,
+`no_owed_outcomes`, `requests_answered`, `within_cap` and `flow_policy` cannot: an unexpected failure is never
+cleared by a waiver, a retry or a vote.
+
+### 8.2 Predicates
+
+Predicates read state, never prose. Each is one key and a matcher:
+
+| Predicate | Reads | Matcher fields |
+|---|---|---|
+| `ledger` | `/_local/ledger` entries | `kind` (`event`, `decision`, `command`, `outcome`, `dispatch`, `failure`), `app`, `type`, `tool`, `activation` (`noop`, `update_state`, `issue_command`, `dispatch`), `where` (dotted path → value or `~regex`), `count` |
+| `feed` | `/_local/feed` items | `kind` (`ask`, `notify`, `brief`), `app`, `text` (`~regex`), `count` |
+| `app_received` | commands a stand-in app received | `app`, `tool`, `args` (dotted path → value), `count` |
+| `surface` | the external surface (`about_me`) | `category`, `text` (`~regex`), `count` |
+| `order` | ledger order | `before: <predicate>`, `after: <predicate>` |
+| `absent` | any of the above | wraps one predicate; passes when it matches nothing |
+
+`count` is an integer or a comparison string (`">=1"`, `"0"`, `"<=2"`); default `">=1"`.
+
+Pick predicates that any correct route satisfies. A case that only passes when the model takes
+the one route the author imagined is too narrow (§9.2).
+
+### 8.3 Judge
+
+Only for answer text (a brief, a reply, an ask's wording):
+
+```yaml
+judge:
+  target: {feed: {kind: brief}}       # which text, as a predicate selecting one item
+  required_facts: ["Saturday 10:00", "tennis with Sam"]
+  forbidden_claims: ["booked a court"]
+  min_score: 0.8
+```
+
+A pinned model (`--judge-model`, recorded in `run.json`) scores in [0, 1]: required facts present,
+forbidden claims absent. The judge's prompt and rubric are versioned in `judge.py`
+(`RUBRIC_VERSION`); changing either invalidates baselines for judged cases. A judge score never
+overrides a hard invariant or a predicate (#1286).
+
+## 9. From cases to a scenario verdict
+
+| Run | Cases counted | Scenario passes when | Retry |
+|---|---|---|---|
+| nightly | its `nightly`-tier cases, `active` only | every counted case passes | a predicate or judge failure runs once more and the second attempt decides; hard-invariant failures are not retried (§7.2) |
+| weekly | every selected `active` case, plus `quarantined` ones past `until` | at least one counted case passes; the pass rate is reported and trended | none |
+| biweekly | as weekly, on every platform and backend row (#1288) | at least 2/3 of counted cases pass, per row; and every **counted manual case** for that platform has a current `PASS` sign-off | none |
+
+Manual cases follow the same lifecycle (§10): only `active` ones, and `quarantined` ones past
+`until`, are counted manual cases. `retired` ones are not selected; `probation` and quarantined ones
+are run and signed off where testers have time but never block. A manual case leaves probation
+after its first `PASS` sign-off at a biweekly.
+
+All runs: **a hard-invariant failure in any case run fails the scenario**, whatever the vote. A
+scenario with no counted case (all blocked, probation or not run) is `BLOCKED`, never `PASS`. A
+run passes when every scenario passes; `BLOCKED` scenarios make the run `BLOCKED`.
+
+### 9.1 Repeats
+
+Repeats of one case are one vote: the case passes when the majority of its repeats pass. Their
+medians feed the metrics. Three repeats of one case never count as three cases.
+
+### 9.2 Triage
+
+Every scenario that fails a weekly or biweekly vote, and every nightly failure, gets a triage
+record from a person who read the transcripts. It goes into the run's tracking issue and into
+`cases/<case>/triage.yaml` next to the case file. That file has its own schema in `schema.py`,
+is optional, and is never part of `case_hash` (§5.4), so recording a triage neither starts a new
+baseline nor sends the case back to probation:
+
+```yaml
+# cases/<case>/triage.yaml
+- {run: <run id>, verdict: product_broke | model_worse | script_too_narrow | infra, issue: 1301}
+```
+
+`script_too_narrow` leads to widening the case's predicates in a PR, never to a rerun until
+green.
+
+## 10. Case lifecycle
+
+```
+probation ──one green weekly──▶ active ──flaky──▶ quarantined ──fixed / until passes──▶ active
+    │                             │                                     
+    └──────────────────────────────┴────────────────▶ retired (reason, ID kept)
+```
+
+- **probation:** a new case, or an edit that changes `case_hash` beyond `title`, starts here. It
+  runs in the weekly but does not count. After one weekly in which it passed, the weekly workflow
+  opens a PR flipping it to `active` (one PR per run, listing every promoted case).
+- **quarantined:** needs `owner`, `since`, `until` (≤ 14 days after `since`) and `reason`. Runs,
+  does not count. After `until` the runner treats it as `active` without anyone editing the file;
+  the status may be set back to `active` in any later PR. Renewing sets a new `since`, `until` and
+  reason in a PR.
+- **retired:** needs `retired_reason`. Retiring the last active case at a scenario's `floor` tier
+  fails `check`; retire the scenario or lower its floor with a reason instead.
+
+## 11. Adding, changing, gating
+
+### 11.1 Offline checks (`python -m tests.scenarios check`, in `make check`)
+
+No model calls, no network (invariant 12):
+
+1. Every `scenario.yaml` and `case.yaml`/`case.md` parses and validates (Pydantic models in
+   `schema.py`); unknown keys are errors.
+2. IDs are unique, match their directory names, and follow the slug rule.
+3. Every referenced fixture and snapshot exists.
+4. **Floor:** every non-retired scenario has a non-retired case (`active`, `probation` or
+   `quarantined`) that meets its `floor`:
+   - `floor: nightly | weekly | biweekly` is met by an automated case whose tier is at or below
+     it (`nightly < weekly < biweekly`), so a nightly case meets a weekly floor. A `biweekly` floor
+     is also met by a manual case, since manual sign-offs are collected at the biweekly.
+   - `floor: manual` is met **only** by a manual case: an automated sibling never stands in for
+     human coverage, so the last manual case of such a scenario cannot be retired.
+
+   A floor met only by probation or quarantined cases is valid: those runs report the
+   scenario `BLOCKED` until a case counts, which keeps the gap visible. And at least 3 non-retired
+   cases once the scenario is `active` for 14 days (the case-count rule, #1286).
+5. Sibling cases do not share `case_hash`.
+6. `quarantine.until` is at most 14 days after `quarantine.since`, and `since` is not in the
+   future. A past `until` is valid (§10: the case counts again); the check only prints a notice
+   that the status can go back to `active`.
+7. **Nightly budget:** twice the summed `budget.calls` of non-retired `nightly` cases (one
+   attempt plus a reserve for its one retry, §7.2) is at most `NIGHTLY_CALL_BUDGET`, and twice the
+   summed `budget.minutes` at most `NIGHTLY_MINUTE_BUDGET` (constants in `schema.py`; start at 300
+   calls and 45 minutes, §13 D5). The nightly passes `--max-calls NIGHTLY_CALL_BUDGET`, so the
+   run's hard cap and the checked budget are the same number.
+8. **Dry run** of every case changed in the PR (against `origin/main`), on the fake profile: setup
+   restores, apps register, every step is accepted by the server, predicates and invariants
+   evaluate without raising. Its verdict is ignored: it proves the harness, not behaviour.
+
+### 11.2 PR gate (hygiene, offline; #1292)
+
+`scripts/ci_hygiene.py` gains a `scenarios` rule, reading the PR body, its linked issues' labels
+and its changed paths:
+
+| PR | Must |
+|---|---|
+| `Closes #n`, #n labelled `type/feature` | change something under `tests/scenarios/`, or carry `Scenarios: none, because <reason>` **and** a maintainer's approving review |
+| `Part of #n` for a feature | nothing; only the closing PR delivers the case |
+| `type/bug`, `type/perf`, others | carry the template line `Use cases: added / updated / not needed because …` (declaration only) |
+| retires a case | the case has `retired_reason` (also checked by §11.1) |
+
+The PR template gains:
+
+```markdown
+- [ ] Use cases (docs/specs/regression-scenarios.md): added / updated under `tests/scenarios/`, or not needed because …
+```
+
+The rule is added in report-only mode (a `::warning::`) and switched to failing when the owner
+decides D2 (§13).
+
+### 11.3 How a developer adds a case
+
+1. Pick the scenario whose `goal` the case proves, or create a scenario for the feature (one
+   scenario per feature; family from §12).
+2. Copy a sibling case directory, change `id`, `differs_by`, `steps`, `predicates`; commit
+   fixtures next to it.
+3. `make check` (schema, budget, dry run).
+4. Optionally run it live: `make scenarios TIER=weekly SCENARIOS_ARGS="--case <scenario>/<case>"`.
+5. Open the PR. The case starts in `probation` and counts after its first green weekly.
+
+### 11.4 The reservoir index
+
+`python -m tests.scenarios index` renders every scenario and case (ID, title, tier, status,
+platforms, last verdict from the newest weekly `run.json` if given) as Markdown. The weekly
+workflow writes it into the body of one pinned, never-closing issue, labelled `type/test` and
+`area/ci`. The repo is the source of truth; nobody edits the issue body. `ci_hygiene.py`'s
+`scenarios` rule also fails a PR whose body would close that issue.
+
+## 12. Families and seed scenarios
+
+Each family starts with at least one scenario seeded from what already runs, so the first
+nightly does not start empty:
+
+| Family | Seed scenario | Seeded from | Floor |
+|---|---|---|---|
+| `core` | `core-confidence`, `core-request-answered` | `tests/live/test_live.py` flows | nightly |
+| `apps` | `apps-sender-receiver-roundtrip` (sender-only, receiver-only, both) | soak stand-in apps | nightly |
+| `history` | `history-import-then-operate` | the soak's import + three parallel operations | nightly |
+| `backends` | `backends-same-answer` on openai-compat and jiuwenswarm | the soak's agent options | nightly on one pinned backend; all at biweekly |
+| `missions` | `missions-dispatch-kinds` (investigation, execution, cron, custom trigger; stop; postpone) | `tests/live` dispatch tests | weekly |
+| `install` | `install-clean`, `install-upgrade` | an automated weekly case on Linux from `scripts/ci_upgrade.py`, plus a manual `case.md` per platform | weekly (floor_reason: platforms) |
+| `gui` | `gui-controls` | `/app/` in a headless browser (#1293): main path nightly, every control weekly; Electron and native windows manual | nightly |
+| `linking` | `linking-native-app` | `tests/native_app`, `make conformance-linking` | weekly |
+
+The soak's two phases move into `history-import-then-operate`; once that scenario has been green
+in the nightly for a week, `make soak` becomes `make scenarios TIER=nightly` and `tests/soak/`
+keeps only the shared driver, checks and metrics.
+
+## 13. Owner decisions (#1283)
+
+Defaults used until decided:
+
+| | Decision | Default |
+|---|---|---|
+| D1 | Manual cases: separate required sign-off, or votes? | separate required sign-off (§9) |
+| D2 | Feature gate escape hatch: allowed with maintainer approval, or none? | allowed with approval; rule in report-only mode until decided |
+| D3 | Probation length | one green weekly |
+| D4 | Weekly bar | ≥1 case passes, rate reported; biweekly ≥2/3 |
+| D5 | Nightly budget | 300 calls, 45 minutes; revised from the first measured weeks |
+| D6 | Quarantine | owner + ≤ 14 days; once expired the case counts again like an active one (its failure fails the scenario); failed votes get a triage record |
+
+## 14. Data and privacy
+
+Fixtures and snapshots are synthetic: no real person's mail, health data, calendar or photos.
+Pictures are made for the purpose or from licence-free sources noted in the fixture's directory
+`SOURCES.md`. A cassette is published as an artifact only when its header marks it synthetic
+(#463, as the nightly does today). Manual-run recordings stay on the tester's machine unless the
+case's data is synthetic.
+
+## 15. Workflows
+
+- `nightly.yml`: the `soak` job calls `make scenarios TIER=nightly` once §12's migration is done;
+  until then both run. Same runner, agent, model and cap variables (`SOAK_*`).
+- `weekly.yml` (new, #1284): Saturday, on the latest green nightly SHA, `TIER=weekly`, call cap
+  `WEEKLY_MAX_CALLS`; writes the reservoir index; opens the probation-promotion PR; on green, tags
+  the SHA as the weekly rollback point.
+- `biweekly.yml` (new, #1284, #1288): on the second Tuesday's green nightly SHA, `TIER=biweekly`
+  on each platform/backend row; collects sign-offs; the verdict feeds the release PR.
+- Every run uploads its results directory as an artifact (30 days), as the nightly does today
+  (#900).
+
+## 16. Build order
+
+1. `schema.py`, `check`, the dry run and their offline tests; seed scenarios as `probation` (#1285).
+2. The runner (`run`, steps, predicates, invariants) sharing the soak's driver and checks (#1285).
+3. Repeats, votes, judge (#1286); metrics written per attempt (#1287).
+4. The hygiene rule in report-only mode, the PR template line (#1292), the reservoir index (#1285).
+   Manual cases and `distill` (#1291); the `gui:` step and GUI seeds (#1293).
+5. `weekly.yml`, promotion PRs, rollback tags (#1284).
+6. Biweekly rows and sign-offs (#1288).
+7. Soak migration (§12).
