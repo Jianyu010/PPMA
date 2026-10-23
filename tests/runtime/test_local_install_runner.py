@@ -13,6 +13,16 @@ from pathlib import Path
 
 import pytest
 
+from ppma.hyper_agent.ports.local_benchmark import (
+    BenchmarkProfile,
+    BenchmarkVerdict,
+    CheckOutcome,
+    CheckResult,
+    Measurement,
+    MemoryPressure,
+    SyntheticAsk,
+    SyntheticCheck,
+)
 from ppma.hyper_agent.ports.local_install import (
     InstallError,
     InstallJob,
@@ -22,14 +32,37 @@ from ppma.hyper_agent.ports.local_install import (
 from ppma.hyper_agent.ports.local_runtime import (
     PROBE_PROMPT,
     LocalRuntimeError,
-    ProbeAnswer,
     PulledModel,
     PullProgress,
 )
+from ppma.runtime.local_benchmark import WARM_TARGET_SECONDS, plan
 from ppma.runtime.local_install import WALK, InstallJobs
 from ppma.runtime.local_install_runner import InstallRunner
 
+
+def _found(
+    profile: BenchmarkProfile, which: SyntheticCheck, *, cold: bool | None = None
+) -> CheckResult:
+    """One check's result, asserted present: a test that names a check means it ran."""
+    result = profile.check(which, cold=cold)
+    assert result is not None
+    return result
+
+
 DIGEST = "sha256:" + "a" * 64
+
+
+ANSWERS: dict[SyntheticCheck, Measurement] = {
+    SyntheticCheck.TEXT: Measurement(text="ready", seconds=0.4, output_tokens=2),
+    SyntheticCheck.JSON: Measurement(
+        text='{"status": "ok", "count": 2}', seconds=0.3, output_tokens=13
+    ),
+    SyntheticCheck.TRUNCATION: Measurement(
+        text="1\n2\n3\n", seconds=0.2, output_tokens=16, stopped_at_token_cap=True
+    ),
+    SyntheticCheck.WINDOW: Measurement(text="70", seconds=1.5, prompt_tokens=1141, output_tokens=2),
+}
+"""What a healthy runtime answers each check with; the tests override one entry at a time."""
 
 
 class FakeRuntime:
@@ -43,8 +76,10 @@ class FakeRuntime:
         pulled: PulledModel | None = None,
         pull_failure: LocalRuntimeError | None = None,
         events: tuple[PullProgress, ...] = (),
-        answer: ProbeAnswer | None = None,
-        probe_failure: LocalRuntimeError | None = None,
+        answers: dict[SyntheticCheck, Measurement] | None = None,
+        failure: LocalRuntimeError | None = None,
+        failed_check: SyntheticCheck | None = None,
+        clock_seconds: float | None = None,
         store: bool = True,
         base_url: str = "http://127.0.0.1:11434",
     ) -> None:
@@ -53,16 +88,14 @@ class FakeRuntime:
         self._pulled = pulled
         self._pull_failure = pull_failure
         self._events = events
-        self._answer = (
-            answer
-            if answer is not None
-            else ProbeAnswer(model="qwen3:4b", text="ready", seconds=0.75)
-        )
-        self._probe_failure = probe_failure
+        self._answers = dict(ANSWERS if answers is None else answers)
+        self._failure = failure
+        self._failed_check = failed_check
+        self._clock_seconds = clock_seconds
         self._store = store
         self._base_url = base_url
         self.pulls: list[str] = []
-        self.probes: list[tuple[str, str]] = []
+        self.asks: list[tuple[str, SyntheticAsk]] = []
         self.removed: list[str] = []
         self.versions = 0
 
@@ -97,11 +130,16 @@ class FakeRuntime:
     def remove(self, model: str) -> None:
         self.removed.append(model)
 
-    def probe(self, model: str, *, prompt: str = PROBE_PROMPT) -> ProbeAnswer:
-        self.probes.append((model, prompt))
-        if self._probe_failure is not None:
-            raise self._probe_failure
-        return self._answer
+    def measure(self, model: str, ask: SyntheticAsk) -> Measurement:
+        self.asks.append((model, ask))
+        if self._failure is not None and (
+            self._failed_check is None or self._failed_check is ask.check
+        ):
+            raise self._failure
+        answer = self._answers[ask.check]
+        if self._clock_seconds is None:
+            return answer
+        return answer.model_copy(update={"seconds": self._clock_seconds})
 
 
 def _jobs(path: Path | None = None) -> InstallJobs:
@@ -145,9 +183,13 @@ async def test_a_working_runtime_walks_the_whole_job_to_ready() -> None:
     assert done.phase is InstallPhase.READY_UNPROFILED
     assert done.error is None
     assert done.completed_bytes == 400
-    assert done.probe_seconds == pytest.approx(0.75)
+    assert done.probe_seconds == pytest.approx(0.4)
     assert runtime.pulls == ["qwen3:4b"]
-    assert runtime.probes == [("qwen3:4b", PROBE_PROMPT)]
+    # Every synthetic check was asked, in the order the plan sets, so the profile has all of them.
+    assert [ask.check for _model, ask in runtime.asks] == [ask.check for ask in plan()]
+    assert runtime.asks[0][1].prompt == PROBE_PROMPT
+    assert done.profile is not None
+    assert done.profile.verdict is BenchmarkVerdict.READY
 
 
 class _Recording(InstallJobs):
@@ -183,7 +225,7 @@ async def test_a_finished_job_is_not_walked_again() -> None:
     again = await InstallRunner(jobs, runtime).run(job.job_id)
     assert again.phase is InstallPhase.READY_UNPROFILED
     assert runtime.pulls == []
-    assert runtime.probes == []
+    assert runtime.asks == []
 
 
 @pytest.mark.anyio
@@ -242,21 +284,27 @@ async def test_a_runtime_that_disappears_at_the_benchmark_is_a_benchmark_failure
     """Which bounded reason is recorded depends on the phase, not on the error's wording."""
     jobs = _jobs()
     job = jobs.start(_request())
-    runtime = FakeRuntime(pulled=_landed(), probe_failure=LocalRuntimeError("gone", transient=True))
+    runtime = FakeRuntime(
+        pulled=_landed(),
+        failure=LocalRuntimeError("gone", transient=True, unreachable=True),
+        failed_check=SyntheticCheck.JSON,
+    )
     done = await InstallRunner(jobs, runtime).run(job.job_id)
     assert done.error is InstallError.BENCHMARK_FAILED
+    assert "JSON" in (done.error_detail or "")
 
 
 @pytest.mark.anyio
 async def test_a_model_that_answers_nothing_does_not_become_ready() -> None:
     jobs = _jobs()
     job = jobs.start(_request())
-    runtime = FakeRuntime(
-        pulled=_landed(), answer=ProbeAnswer(model="qwen3:4b", text="  ", seconds=0.5)
-    )
+    blank = dict(ANSWERS)
+    blank[SyntheticCheck.TEXT] = Measurement(text="  ", seconds=0.5)
+    runtime = FakeRuntime(pulled=_landed(), answers=blank)
     done = await InstallRunner(jobs, runtime).run(job.job_id)
     assert done.phase is InstallPhase.FAILED
     assert done.error is InstallError.BENCHMARK_FAILED
+    assert "short-answer" in (done.error_detail or "")
 
 
 @pytest.mark.anyio
@@ -399,3 +447,126 @@ async def test_a_job_that_never_benchmarked_reports_no_latency() -> None:
     job = jobs.start(_request())
     assert job.probe_seconds is None
     assert job.completed_bytes == 0
+
+
+# ------------------------------------------------ the install test the job records (§8.4, D13)
+
+
+@pytest.mark.anyio
+async def test_a_ready_job_records_what_each_check_showed() -> None:
+    """The record answers "how fast" and "did it hold up" separately, from one run (§8.4)."""
+    jobs = _jobs()
+    job = jobs.start(_request())
+    done = await InstallRunner(jobs, FakeRuntime(pulled=_landed())).run(job.job_id)
+    profile = done.profile
+    assert profile is not None
+    assert profile.cold_seconds == pytest.approx(0.4)
+    assert profile.warm_seconds == pytest.approx(0.4)
+    assert profile.memory is MemoryPressure.NONE_OBSERVED
+    assert profile.advice is None
+    assert {result.check for result in profile.checks} == set(SyntheticCheck)
+    assert all(result.outcome is CheckOutcome.ANSWERED for result in profile.checks)
+    # The long input is what proves a window at all, and it is reported as the bounded input it was.
+    assert _found(profile, SyntheticCheck.WINDOW).prompt_tokens == 1141
+
+
+@pytest.mark.anyio
+async def test_a_slow_warm_answer_is_reported_rather_than_quietly_accepted() -> None:
+    """D13: an install that works but is slow says so instead of looking plainly ready."""
+    jobs = _jobs()
+    job = jobs.start(_request())
+    slow = dict(ANSWERS)
+    slow[SyntheticCheck.TEXT] = Measurement(text="ready", seconds=WARM_TARGET_SECONDS + 4.0)
+    runtime = FakeRuntime(pulled=_landed(), answers=slow)
+    done = await InstallRunner(jobs, runtime).run(job.job_id)
+    assert done.phase is InstallPhase.READY_UNPROFILED
+    assert done.profile is not None
+    assert done.profile.verdict is BenchmarkVerdict.SLOW
+    assert "lighter model" in (done.profile.advice or "")
+
+
+@pytest.mark.anyio
+async def test_an_answer_that_is_not_a_json_object_limits_the_install() -> None:
+    """Text alone is not enough for typed questions, and the record says which half failed."""
+    jobs = _jobs()
+    job = jobs.start(_request())
+    prose = dict(ANSWERS)
+    prose[SyntheticCheck.JSON] = Measurement(text="I would rather not", seconds=0.3)
+    done = await InstallRunner(jobs, FakeRuntime(pulled=_landed(), answers=prose)).run(job.job_id)
+    assert done.phase is InstallPhase.READY_UNPROFILED
+    assert done.profile is not None
+    assert done.profile.verdict is BenchmarkVerdict.LIMITED
+    assert "JSON" in (done.profile.advice or "")
+
+
+@pytest.mark.anyio
+async def test_a_runtime_that_does_not_report_the_cut_is_unproven_not_passed() -> None:
+    """A missing token report is missing evidence, never evidence the cap was obeyed."""
+    jobs = _jobs()
+    job = jobs.start(_request())
+    silent = dict(ANSWERS)
+    silent[SyntheticCheck.TRUNCATION] = Measurement(text="1\n2\n", seconds=0.2)
+    done = await InstallRunner(jobs, FakeRuntime(pulled=_landed(), answers=silent)).run(job.job_id)
+    assert done.profile is not None
+    assert done.profile.verdict is BenchmarkVerdict.LIMITED
+    assert _found(done.profile, SyntheticCheck.TRUNCATION).outcome is CheckOutcome.UNPROVEN
+
+
+@pytest.mark.anyio
+async def test_a_check_that_never_completes_keeps_the_ones_that_did() -> None:
+    """A failure at the long input still tells the owner the short answers worked (§8.4)."""
+    jobs = _jobs()
+    job = jobs.start(_request())
+    runtime = FakeRuntime(
+        pulled=_landed(),
+        failure=LocalRuntimeError(
+            "the local runtime is not reachable: ConnectionResetError",
+            transient=True,
+            unreachable=True,
+        ),
+        failed_check=SyntheticCheck.WINDOW,
+    )
+    done = await InstallRunner(jobs, runtime).run(job.job_id)
+    assert done.phase is InstallPhase.FAILED
+    assert done.error is InstallError.BENCHMARK_FAILED
+    assert done.profile is not None
+    assert done.profile.verdict is BenchmarkVerdict.UNSUITABLE
+    assert done.profile.memory is MemoryPressure.SERVICE_LOST
+    assert _found(done.profile, SyntheticCheck.WINDOW).outcome is CheckOutcome.FAILED
+    # The one number the routing card quotes is still the cold answer that did arrive.
+    assert done.probe_seconds == pytest.approx(0.4)
+
+
+@pytest.mark.anyio
+async def test_a_runtime_that_names_memory_is_quoted_rather_than_guessed() -> None:
+    """The only memory reading an install can have is the runtime's own words (§D13, D05)."""
+    jobs = _jobs()
+    job = jobs.start(_request())
+    runtime = FakeRuntime(
+        pulled=_landed(),
+        failure=LocalRuntimeError("the local runtime answered HTTP 500: out of memory"),
+        failed_check=SyntheticCheck.WINDOW,
+    )
+    done = await InstallRunner(jobs, runtime).run(job.job_id)
+    assert done.profile is not None
+    assert done.profile.memory is MemoryPressure.NAMED_BY_RUNTIME
+    assert "out of memory" in (done.error_detail or "")
+
+
+@pytest.mark.anyio
+async def test_a_cancel_between_two_checks_stops_the_run_and_claims_no_profile() -> None:
+    """Each check is its own call, so a stop lands between them rather than after the whole run."""
+    jobs = _jobs()
+    job = jobs.start(_request())
+
+    class _Stopping(FakeRuntime):
+        def measure(self, model: str, ask: SyntheticAsk) -> Measurement:
+            answer = super().measure(model, ask)
+            if ask.check is SyntheticCheck.JSON:
+                jobs.cancel(job.job_id)
+            return answer
+
+    done = await InstallRunner(jobs, _Stopping(pulled=_landed())).run(job.job_id)
+    assert done.phase is InstallPhase.CANCELLED
+    assert done.profile is None
+    assert done.probe_seconds is None

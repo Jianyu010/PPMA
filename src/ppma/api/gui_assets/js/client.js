@@ -321,7 +321,19 @@ export const preference = {
 // InstallStart { catalog_id, snapshot_id, idempotency_key }
 // InstallJob   { schema_version, job_id, idempotency_key, catalog_id, model, digest, snapshot_id,
 //                catalog_revision, install_volume, phase, resume_phase, completed_bytes,
-//                total_bytes, probe_seconds, error, error_detail, created_at, updated_at }
+//                total_bytes, advertised_context_tokens, probe_seconds, profile, error,
+//                error_detail, created_at, updated_at }
+// BenchmarkProfile { checks: [CheckResult], verdict: "ready"|"slow"|"limited"|"unsuitable",
+//                memory: "unknown"|"none_observed"|"named_by_runtime"|"service_lost",
+//                cold_seconds, warm_seconds, advice }
+// CheckResult  { check: "text"|"json"|"truncation"|"window", cold, outcome:
+//                "answered"|"unproven"|"refused"|"failed", seconds, prompt_tokens, output_tokens,
+//                stopped_at_token_cap, detail }
+//
+// probe_seconds is the first, cold answer of the same run that filled `profile`, so the two can
+// never disagree. `profile` is absent until the checks have been judged, and its `advice` is a
+// sentence for a log or an API caller: the card renders the verdict and the check notes instead,
+// which are enums and can be translated.
 //
 // Installing is skippable and never a precondition: reading candidates inspects the machine and
 // filters the reviewed catalog, and nothing is downloaded, started or probed until the owner opens

@@ -11,6 +11,10 @@ advertised context window. Advertised context is not the usable window, and a mo
 fits in free disk says nothing about whether it fits in memory. Until a candidate has been tried
 on hardware like this one its evidence is ``unprofiled``, so the GUI offers a trial run instead of
 a quality claim (§8.2, §13).
+
+The same distinction carries into the job record: an install finishes on a measured
+:class:`~ppma.hyper_agent.ports.local_benchmark.BenchmarkProfile`, not on the download's percentage
+or on the publisher's numbers, and the profile says which question each synthetic check answered.
 """
 
 from __future__ import annotations
@@ -20,6 +24,8 @@ from enum import StrEnum
 from typing import Literal
 
 from pydantic import BaseModel, Field
+
+from ppma.hyper_agent.ports.local_benchmark import BenchmarkProfile
 
 Tier = Literal["lightweight", "balanced", "stronger"]
 """The three sizes a chooser may offer; more than three options is not a choice (§8.2)."""
@@ -170,6 +176,10 @@ class InstallRequest(BaseModel):
     total_bytes: int | None = Field(default=None, ge=0)
     """What the publisher's manifest says the download is; ``None`` when it is unknown, which the
     GUI must show as indeterminate progress rather than as 0%."""
+    advertised_context_tokens: int | None = Field(default=None, ge=0)
+    """The window the candidate advertises, kept on the record so the long-input check can be
+    reported against it. Advertised is not usable: PPMA checks a bounded input of its own, and the
+    profile says how many tokens that was (§8.3)."""
 
 
 class InstallJob(BaseModel):
@@ -194,11 +204,20 @@ class InstallJob(BaseModel):
     """Where a paused job goes back to; ``None`` unless ``phase`` is ``paused``."""
     completed_bytes: int = Field(default=0, ge=0)
     total_bytes: int | None = Field(default=None, ge=0)
+    advertised_context_tokens: int | None = Field(default=None, ge=0)
+    """What the publisher claims the model can read; copied from the choice, never measured here."""
     probe_seconds: float | None = Field(default=None, ge=0.0)
     """How long the first synthetic answer took, once one has been asked; ``None`` before that.
 
     It is a latency observation, not a grade: a profile may later weigh it, and nothing reads it as
-    "fast therefore good" (§8.4).
+    "fast therefore good" (§8.4). It is the cold text check's own number, written by the same call
+    that writes ``profile``, so the two can never disagree.
+    """
+    profile: BenchmarkProfile | None = None
+    """The whole install test once it has run: every check, both timings and the memory reading.
+
+    ``None`` until ``benchmarking`` has asked anything, which is also what a job cancelled earlier
+    reports: no profile is better than a profile that describes checks nobody ran (§8.4, D13).
     """
     error: InstallError | None = None
     error_detail: str | None = None

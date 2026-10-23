@@ -27,10 +27,9 @@ import time
 from collections.abc import Callable
 from urllib.parse import urlsplit
 
+from ppma.hyper_agent.ports.local_benchmark import Measurement, SyntheticAsk
 from ppma.hyper_agent.ports.local_runtime import (
-    PROBE_PROMPT,
     LocalRuntimeError,
-    ProbeAnswer,
     PulledModel,
     PullProgress,
 )
@@ -47,8 +46,8 @@ MAX_EVENTS = 100_000
 MAX_BODY_BYTES = 4 * 1024 * 1024
 """A management answer is a small JSON object; four megabytes is already generous."""
 
-PROBE_TOKENS = 16
-"""The synthetic check asks for one word; a cap keeps a runaway generation from stalling it."""
+REFUSAL_CHARS = 200
+"""How much of a refused request's own words is quoted back; enough to act on, never a body dump."""
 
 _LOOPBACK = frozenset({"127.0.0.1", "::1", "localhost"})
 
@@ -144,33 +143,34 @@ class OllamaRuntime:
             connection.close()
         return self._landed(model)
 
-    def probe(self, model: str, *, prompt: str = PROBE_PROMPT) -> ProbeAnswer:
-        """Ask one synthetic question and time it here, not by the daemon's own report.
+    def measure(self, model: str, ask: SyntheticAsk) -> Measurement:
+        """Run one synthetic check and report what the daemon says it did, plus PPMA's own clock.
 
-        The timing is a wall clock around the call, so the first probe of a session includes
-        loading the weights off disk — the number the owner actually waits for. It is recorded as a
-        latency observation, never converted into a pass: a slow answer still proves the model can
-        answer, and a blank one proves it cannot.
+        The timing is a wall clock around the whole call, so a first call includes loading the
+        weights off disk — the number the owner actually waits for. It is recorded as a latency
+        observation, never converted into a pass: a slow answer still proves the model can answer,
+        and a blank one proves it cannot. Whether the answer satisfies the check is not decided
+        here, which is why a blank answer comes back as empty text rather than an exception.
         """
         if not model.strip():
             raise ValueError("a model tag cannot be blank")
+        body: dict[str, object] = {
+            "model": model,
+            "prompt": ask.prompt,
+            "stream": False,
+            # A reasoning model left to deliberate spends the whole budget thinking and returns
+            # nothing usable with done_reason "length". Measured on qwen3:8b — the one candidate
+            # this build pins — where the same 16-token request answered "" without this flag and
+            # "ready" with it. The question is whether the model can answer, so it is asked to.
+            "think": False,
+            "options": {"num_predict": ask.max_tokens},
+        }
+        if ask.json_object:
+            # The typed questions the Core sends are JSON, so the check asks for JSON the way the
+            # runtime can actually enforce it rather than by hoping the prompt is obeyed.
+            body["format"] = "json"
         started = self._clock()
-        answer = self._json(
-            "POST",
-            "/api/generate",
-            {
-                "model": model,
-                "prompt": prompt,
-                "stream": False,
-                # A reasoning model left to deliberate spends the whole budget thinking and
-                # returns an empty answer with done_reason "length". Measured on qwen3:8b — the one
-                # candidate this build pins — where the probe with 16 tokens answered "" and the
-                # same request with this flag answered "ready". The question is whether the model
-                # can answer, so it is asked to answer.
-                "think": False,
-                "options": {"num_predict": PROBE_TOKENS},
-            },
-        )
+        answer = self._json("POST", "/api/generate", body)
         elapsed = self._clock() - started
         failure = answer.get("error")
         if isinstance(failure, str) and failure.strip():
@@ -182,10 +182,13 @@ class OllamaRuntime:
                 "the model reasoned instead of answering: this runtime ignored the request not to "
                 "think, so the probe timed a deliberation and not an answer"
             )
-        return ProbeAnswer(
-            model=model,
+        return Measurement(
             text=text if isinstance(text, str) else "",
             seconds=max(elapsed, 0.0),
+            prompt_tokens=_count(answer.get("prompt_eval_count")),
+            output_tokens=_count(answer.get("eval_count")),
+            load_seconds=_seconds(answer.get("load_duration")),
+            stopped_at_token_cap=_cut_short(answer.get("done_reason")),
         )
 
     def remove(self, model: str) -> None:
@@ -251,14 +254,17 @@ class OllamaRuntime:
     ) -> dict[str, object]:
         connection, response = self._open(method, path, None if body is None else _dump(body))
         try:
-            if response.status != 200:
-                raise LocalRuntimeError(
-                    f"the local runtime answered HTTP {response.status}", transient=True
-                )
+            # The body is read even on a refusal: a daemon that answers 500 says why in the body,
+            # and "answered HTTP 500" alone would send the owner looking at the wrong thing. It is
+            # bounded and quoted, never forwarded whole.
             raw = response.read(MAX_BODY_BYTES)
         finally:
             response.close()
             connection.close()
+        if response.status != 200:
+            raise LocalRuntimeError(
+                f"the local runtime answered HTTP {response.status}{_because(raw)}", transient=True
+            )
         try:
             decoded = json.loads(raw.decode("utf-8"))
         except (ValueError, RecursionError):
@@ -279,10 +285,14 @@ class OllamaRuntime:
             return connection, connection.getresponse()
         except OSError as exc:
             # A daemon that is not listening is the ordinary "not installed / not running" case,
-            # and it is worth another try: nothing about the request was wrong.
+            # and it is worth another try: nothing about the request was wrong. It is also the one
+            # failure that is about the *connection*, which is how a killed model process looks to
+            # a caller mid-benchmark — kept apart from a daemon that answered and said no.
             connection.close()
             raise LocalRuntimeError(
-                f"the local runtime is not reachable: {exc.__class__.__name__}", transient=True
+                f"the local runtime is not reachable: {exc.__class__.__name__}",
+                transient=True,
+                unreachable=True,
             ) from None
 
 
@@ -291,5 +301,30 @@ def _dump(body: dict[str, object]) -> bytes:
 
 
 def _count(value: object) -> int | None:
-    """A byte count the daemon reported, or ``None`` when it did not give a usable one."""
+    """A count the daemon reported, or ``None`` when it did not give a usable one."""
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _seconds(value: object) -> float | None:
+    """A duration the daemon reported in nanoseconds, as seconds; ``None`` when it did not."""
+    nanos = _count(value)
+    return None if nanos is None else nanos / 1_000_000_000
+
+
+def _cut_short(reason: object) -> bool | None:
+    """Whether the daemon says the answer stopped at the cap; ``None`` when it is silent."""
+    if not isinstance(reason, str) or not reason.strip():
+        return None
+    return reason.strip() == "length"
+
+
+def _because(raw: bytes) -> str:
+    """A refusal's own explanation, quoted in one bounded line, or nothing when there is none."""
+    try:
+        decoded = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return ""
+    reason = decoded.get("error") if isinstance(decoded, dict) else None
+    if not isinstance(reason, str) or not reason.strip():
+        return ""
+    return f": {' '.join(reason.split())[:REFUSAL_CHARS]}"

@@ -20,11 +20,13 @@ from ppma.hyper_agent.adapters.agents.ollama_runtime import (
     MAX_LINE_BYTES,
     OllamaRuntime,
 )
+from ppma.hyper_agent.ports.local_benchmark import SyntheticAsk, SyntheticCheck
 from ppma.hyper_agent.ports.local_runtime import (
     PROBE_PROMPT,
     LocalRuntimeError,
     PullProgress,
 )
+from ppma.runtime.local_benchmark import TEXT_TOKENS
 
 
 class FakeResponse:
@@ -275,12 +277,14 @@ def test_removing_a_model_asks_the_daemon_to_delete_that_one() -> None:
     ]
 
 
+TEXT_ASK = SyntheticAsk(check=SyntheticCheck.TEXT, prompt=PROBE_PROMPT, max_tokens=16)
+
+
 def test_the_check_asks_one_capped_synthetic_question() -> None:
-    """What the install asks is fixed here, so no owner text can reach a probe (§8.4)."""
+    """What the install asks is fixed by the flow, so no owner text can reach a probe (§8.4)."""
     runtime, opened = _runtime(_json_response({"response": "ready"}), clock=_clock(10.0, 12.5))
-    answer = runtime.probe("qwen3:4b")
+    answer = runtime.measure("qwen3:4b", TEXT_ASK)
     assert answer.text == "ready"
-    assert answer.model == "qwen3:4b"
     assert opened[0].calls == [
         (
             "POST",
@@ -305,23 +309,85 @@ def test_the_check_reports_the_time_it_measured_not_the_daemons() -> None:
         _json_response({"response": "ready", "total_duration": 7_000_000}),
         clock=_clock(100.0, 102.5),
     )
-    assert runtime.probe("qwen3:4b").seconds == pytest.approx(2.5)
+    assert runtime.measure("qwen3:4b", TEXT_ASK).seconds == pytest.approx(2.5)
 
 
 def test_a_clock_that_went_backwards_cannot_report_negative_time() -> None:
     runtime, _ = _runtime(_json_response({"response": "ready"}), clock=_clock(5.0, 4.0))
-    assert runtime.probe("qwen3:4b").seconds == 0.0
+    assert runtime.measure("qwen3:4b", TEXT_ASK).seconds == 0.0
 
 
 def test_a_blank_answer_is_answered_rather_than_judged_here() -> None:
     """Whether a blank answer fails the install is the flow's call, not the client's (§8.4)."""
     runtime, _ = _runtime(_json_response({"response": ""}), clock=_clock(0.0, 1.0))
-    assert runtime.probe("qwen3:4b").text == ""
+    assert runtime.measure("qwen3:4b", TEXT_ASK).text == ""
 
 
 def test_a_missing_answer_field_is_an_empty_answer_not_a_crash() -> None:
     runtime, _ = _runtime(_json_response({"done": True}), clock=_clock(0.0, 1.0))
-    assert runtime.probe("qwen3:4b").text == ""
+    assert runtime.measure("qwen3:4b", TEXT_ASK).text == ""
+
+
+def test_the_counts_the_daemon_reports_are_kept_as_its_own_account() -> None:
+    """Measured on llama3.2:3b: 32 prompt tokens, 2 answer tokens, 1.0 s loading the weights.
+
+    They are the runtime's numbers, so a check can compare an answer with its cap — and a daemon
+    that reports none of them leaves the field ``None`` rather than a zero this build made up.
+    """
+    runtime, _ = _runtime(
+        _json_response(
+            {
+                "response": "ready",
+                "prompt_eval_count": 32,
+                "eval_count": 2,
+                "load_duration": 1_009_649_167,
+                "done_reason": "stop",
+            }
+        ),
+        clock=_clock(0.0, 1.1),
+    )
+    answer = runtime.measure("qwen3:4b", TEXT_ASK)
+    assert answer.prompt_tokens == 32
+    assert answer.output_tokens == 2
+    assert answer.load_seconds == pytest.approx(1.0096, abs=1e-4)
+    assert answer.stopped_at_token_cap is False
+
+
+def test_a_daemon_that_says_the_answer_was_cut_is_believed_about_the_cut() -> None:
+    """Measured on qwen3:4b: 16 of 16 tokens and done_reason "length" on a one-word question."""
+    runtime, _ = _runtime(
+        _json_response({"response": "Hmm, the user", "eval_count": 16, "done_reason": "length"}),
+        clock=_clock(0.0, 4.7),
+    )
+    answer = runtime.measure("qwen3:4b", TEXT_ASK)
+    assert answer.stopped_at_token_cap is True
+    assert answer.output_tokens == 16
+
+
+def test_a_json_check_is_asked_for_in_the_way_the_daemon_can_enforce() -> None:
+    """A typed question needs a JSON object, so the request carries the format, not a wish."""
+    runtime, opened = _runtime(
+        _json_response({"response": '{"status": "ok"}', "done_reason": "stop"}),
+        clock=_clock(0.0, 0.4),
+    )
+    ask = SyntheticAsk(
+        check=SyntheticCheck.JSON, prompt="Output only: {}", max_tokens=64, json_object=True
+    )
+    assert runtime.measure("qwen3:4b", ask).text == '{"status": "ok"}'
+    _method, _path, sent = opened[0].calls[0]
+    assert sent is not None
+    body = json.loads(sent)
+    assert body["format"] == "json"
+    assert body["options"]["num_predict"] == 64
+
+
+def test_a_prose_check_does_not_ask_the_daemon_for_a_json_format() -> None:
+    """The format switch is per check: a long-input answer may be prose and is still an answer."""
+    runtime, opened = _runtime(_json_response({"response": "70"}), clock=_clock(0.0, 1.0))
+    runtime.measure("qwen3:4b", TEXT_ASK)
+    _method, _path, sent = opened[0].calls[0]
+    assert sent is not None
+    assert "format" not in json.loads(sent)
 
 
 def test_the_check_asks_a_reasoning_model_to_answer_rather_than_deliberate() -> None:
@@ -331,12 +397,12 @@ def test_the_check_asks_a_reasoning_model_to_answer_rather_than_deliberate() -> 
     "benchmark-failed" and the answer was empty. Asking for the answer returns "ready".
     """
     runtime, opened = _runtime(_json_response({"response": "ready"}), clock=_clock(0.0, 1.0))
-    runtime.probe("qwen3:8b")
+    runtime.measure("qwen3:8b", TEXT_ASK)
     _method, _path, sent = opened[0].calls[0]
     assert sent is not None
     body = json.loads(sent)
     assert body["think"] is False
-    assert body["options"]["num_predict"] == 16
+    assert body["options"]["num_predict"] == TEXT_TOKENS
 
 
 def test_a_runtime_that_ignored_that_request_is_named_rather_than_counted_as_silence() -> None:
@@ -350,19 +416,48 @@ def test_a_runtime_that_ignored_that_request_is_named_rather_than_counted_as_sil
         clock=_clock(0.0, 1.0),
     )
     with pytest.raises(LocalRuntimeError, match="reasoned instead of answering"):
-        runtime.probe("qwen3:8b")
+        runtime.measure("qwen3:8b", TEXT_ASK)
 
 
 def test_a_daemon_that_reports_an_error_in_the_body_fails_the_check() -> None:
     runtime, _ = _runtime(_json_response({"error": "model not found"}), clock=_clock(0.0, 1.0))
     with pytest.raises(LocalRuntimeError, match="model not found"):
-        runtime.probe("qwen3:4b")
+        runtime.measure("qwen3:4b", TEXT_ASK)
+
+
+def test_a_refusal_quotes_the_daemons_own_reason_rather_than_a_bare_status() -> None:
+    """A 500 that names memory is how a shortage shows up; "HTTP 500" alone hides that."""
+    runtime, _ = _runtime(
+        FakeResponse(500, body=json.dumps({"error": "out of memory"}).encode()),
+        clock=_clock(0.0, 1.0),
+    )
+    with pytest.raises(LocalRuntimeError, match="HTTP 500: out of memory"):
+        runtime.measure("qwen3:4b", TEXT_ASK)
+
+
+def test_a_refusal_without_a_reason_says_only_the_status() -> None:
+    runtime, _ = _runtime(FakeResponse(500, body=b"<html>boom</html>"), clock=_clock(0.0, 1.0))
+    with pytest.raises(LocalRuntimeError, match=r"answered HTTP 500$"):
+        runtime.measure("qwen3:4b", TEXT_ASK)
+
+
+def test_a_service_that_stopped_answering_is_marked_as_unreachable() -> None:
+    """The one failure about the connection itself, which is how a killed model looks outside."""
+
+    class _Gone(http.client.HTTPConnection):
+        def request(self, *args: object, **kwargs: object) -> None:
+            raise ConnectionResetError(54, "Connection reset by peer")
+
+    runtime = OllamaRuntime(connect=lambda host, port, timeout: _Gone(host, port))
+    with pytest.raises(LocalRuntimeError, match="not reachable") as refusal:
+        runtime.measure("qwen3:4b", TEXT_ASK)
+    assert refusal.value.unreachable is True
 
 
 def test_a_blank_tag_is_refused_before_the_check() -> None:
     runtime, opened = _runtime()
     with pytest.raises(ValueError, match="blank"):
-        runtime.probe("  ")
+        runtime.measure("  ", TEXT_ASK)
     assert opened == []
 
 

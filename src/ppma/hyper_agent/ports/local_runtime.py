@@ -13,7 +13,10 @@ Two rules follow from what a local runtime *is*, and both are the adapter's job 
   pinned, so "the pull said success" is never mistaken for "the bytes are the reviewed ones".
 
 The numbers in a pull are the runtime's own account of its progress, not a promise that a 100%
-figure means the model can answer: only a synthetic call afterwards proves that (§8.4).
+figure means the model can answer: only a synthetic call afterwards proves that (§8.4). Those calls
+are ``measure``, which runs one :class:`~ppma.hyper_agent.ports.local_benchmark.SyntheticAsk` and
+reports what it took; the questions, the caps and what each answer has to show are the install
+flow's, so a runtime adapter moves bytes and times calls without deciding anything.
 """
 
 from __future__ import annotations
@@ -22,6 +25,8 @@ from collections.abc import Callable
 from typing import Protocol
 
 from pydantic import BaseModel, Field
+
+from ppma.hyper_agent.ports.local_benchmark import Measurement, SyntheticAsk
 
 PROBE_PROMPT = "Reply with the single word: ready"
 """The synthetic question an install asks. It carries nothing the owner wrote (§8.4)."""
@@ -43,29 +48,20 @@ class PullProgress(BaseModel):
     total_bytes: int | None = Field(default=None, ge=0)
 
 
-class ProbeAnswer(BaseModel):
-    """One synthetic answer, with the time PPMA measured for it rather than the runtime's account.
-
-    ``seconds`` is wall time around the call, so it is comparable across runtimes and includes
-    loading the model into memory the first time. It is a latency observation, never a quality
-    verdict: a fast wrong answer and a slow right one both read as "seconds".
-    """
-
-    model: str = Field(min_length=1)
-    text: str = ""
-    seconds: float = Field(ge=0.0)
-
-
 class LocalRuntimeError(RuntimeError):
     """The runtime could not do what was asked: gone, refused, or answered something unusable.
 
     ``transient`` says whether trying again could help — a dropped connection can, a malformed
     answer cannot — so the install record can tell a retryable download failure from a broken one.
+    ``unreachable`` separates the one case the *connection* failed from every case the runtime
+    answered and said no: a service that stops answering mid-benchmark is how a model process killed
+    for memory looks from outside, while an HTTP 500 is the runtime reporting its own trouble.
     """
 
-    def __init__(self, message: str, *, transient: bool = False) -> None:
+    def __init__(self, message: str, *, transient: bool = False, unreachable: bool = False) -> None:
         super().__init__(message)
         self.transient = transient
+        self.unreachable = unreachable
 
 
 class LocalRuntime(Protocol):
@@ -112,12 +108,17 @@ class LocalRuntime(Protocol):
         """
         ...
 
-    def probe(self, model: str, *, prompt: str = PROBE_PROMPT) -> ProbeAnswer:
-        """Ask one synthetic question, so "the bytes are here" becomes "it can answer" (§8.4).
+    def measure(self, model: str, ask: SyntheticAsk) -> Measurement:
+        """Run one synthetic check and report what it took, on PPMA's clock (§8.4, D13).
 
-        This is the technical check the record's ``benchmarking`` phase claims: the model loads and
-        returns text at all. It is deliberately shallow — it says nothing about answer quality, and
-        a model that fails only under a long real request shows up here or not at all.
+        This is the technical check the record's ``benchmarking`` phase claims: the model loads,
+        returns text, and — when the ask names one — respects the answer-length cap, with the
+        runtime's own token counts recorded beside PPMA's wall time.
+
+        It is deliberately shallow: it says nothing about answer quality, and a model that fails
+        only under a long real request shows up here or not at all. The measurement is data, not a
+        verdict: whether the answer satisfies the check is the install flow's judgement, so a
+        blank answer comes back as an empty ``text`` rather than an exception.
         """
         ...
 

@@ -412,7 +412,9 @@ def _job(**changes: Any) -> dict[str, Any]:
         "phase": "downloading",
         "completed_bytes": 2_000_000_000,
         "total_bytes": 5_225_388_164,
+        "advertised_context_tokens": None,
         "probe_seconds": None,
+        "profile": None,
         "error": None,
         "error_detail": None,
         "created_at": "2026-10-24T00:00:00Z",
@@ -621,6 +623,135 @@ def test_a_finished_install_does_not_claim_to_be_in_use() -> None:
     assert answer["stopped"]["text"] == "qwen3:8b · Stopped You stopped it."
 
 
+def _check(kind: str, outcome: str = "answered", **changes: Any) -> dict[str, Any]:
+    """One check of the install test as the job record carries it."""
+    check: dict[str, Any] = {
+        "check": kind,
+        "cold": False,
+        "outcome": outcome,
+        "seconds": 0.4,
+        "prompt_tokens": None,
+        "output_tokens": None,
+        "stopped_at_token_cap": None,
+        "detail": None,
+    }
+    return {**check, **changes}
+
+
+HEALTHY_CHECKS = (
+    _check("text", cold=True, prompt_tokens=32, output_tokens=2),
+    _check("text", prompt_tokens=32, output_tokens=2),
+    _check("json", prompt_tokens=48, output_tokens=12),
+    _check("truncation", prompt_tokens=40, output_tokens=16, stopped_at_token_cap=True),
+    _check("window", prompt_tokens=1141, output_tokens=1),
+)
+
+
+def _profile(*checks: dict[str, Any], **changes: Any) -> dict[str, Any]:
+    """A benchmark profile as the job record carries it, healthy unless a check says otherwise."""
+    profile: dict[str, Any] = {
+        "checks": list(checks or HEALTHY_CHECKS),
+        "verdict": "ready",
+        "memory": "none_observed",
+        "cold_seconds": 1.13,
+        "warm_seconds": 0.21,
+        "advice": None,
+    }
+    return {**profile, **changes}
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to render the card")
+def test_the_card_says_what_the_install_test_found() -> None:
+    """§8.4, D13: the profile is shown as measurements and a verdict, never as a quality score."""
+    module = (ASSET / "local.js").as_uri()
+    jobs = {
+        "ready": _job(phase="ready_unprofiled", probe_seconds=1.13, profile=_profile()),
+        "advertised": _job(
+            phase="ready_unprofiled",
+            probe_seconds=1.13,
+            advertised_context_tokens=8192,
+            profile=_profile(),
+        ),
+        "slow": _job(
+            phase="ready_unprofiled",
+            probe_seconds=1.13,
+            profile=_profile(warm_seconds=15.5, verdict="slow"),
+        ),
+        "limited": _job(
+            phase="ready_unprofiled",
+            probe_seconds=1.13,
+            profile=_profile(
+                _check("text", cold=True, prompt_tokens=32, output_tokens=2),
+                _check("text", prompt_tokens=32, output_tokens=2),
+                _check("json", "refused", prompt_tokens=48, output_tokens=12),
+                _check("truncation", "unproven", prompt_tokens=40, output_tokens=16),
+                _check("window", prompt_tokens=1141, output_tokens=1),
+                verdict="limited",
+            ),
+        ),
+        "stoppedAfterFailing": _job(
+            phase="failed",
+            error="benchmark-failed",
+            error_detail="The JSON check did not pass.",
+            profile=_profile(_check("text", "failed"), verdict="unsuitable", advice="Too slow."),
+        ),
+    }
+    script = f"""
+      {STUB}
+      const {{ localCard }} = await import({json.dumps(module)});
+      {VIEW}
+      const jobs = {json.dumps(jobs)};
+      const shown = (job) => {{
+        const card = localCard(view, {{ candidates: {json.dumps(TWO_CANDIDATES)}, job }});
+        return text(walk(card).find((node) => "data-install-job" in node.attrs));
+      }};
+      console.log(JSON.stringify(Object.fromEntries(
+        Object.entries(jobs).map(([key, job]) => [key, shown(job)]),
+      )));
+    """
+    answer = _run_node(script)
+    # The warm number is the one a reply can afford; the cold one is shown as the probe line.
+    assert answer["ready"] == (
+        "qwen3:8b · Downloaded and checked It answered the test question in 1.1 s. "
+        "A second answer, with the model already loaded, took 0.2 s. "
+        "The long-input test read about 1141 tokens. It works on this machine. "
+        "It is not attached to routing yet, so answers still come from your saved preference. "
+        "Install and enable"
+    )
+    # What the publisher advertises is shown next to what the check actually read.
+    assert "read about 1141 tokens; the publisher advertises 8192." in answer["advertised"]
+    # Slow is a recommendation, and the sentence that recommends also refuses to download for you.
+    assert answer["slow"] == (
+        "qwen3:8b · Downloaded and checked It answered the test question in 1.1 s. "
+        "A second answer, with the model already loaded, took 15.5 s. "
+        "The long-input test read about 1141 tokens. "
+        "It works, but a warm answer is slow here. "
+        "A lighter model would answer sooner. PPMA downloads another one only if you choose it. "
+        "It is not attached to routing yet, so answers still come from your saved preference. "
+        "Install and enable"
+    )
+    # A check that did not pass says which one and why; "unproven" is never shown as a pass.
+    assert answer["limited"] == (
+        "qwen3:8b · Downloaded and checked It answered the test question in 1.1 s. "
+        "A second answer, with the model already loaded, took 0.2 s. "
+        "The long-input test read about 1141 tokens. It did not return a JSON object. "
+        "This service does not say whether an answer was cut off. "
+        "It works, but not for every question. "
+        "Another model may suit this machine better. "
+        "PPMA downloads one only if you choose it. "
+        "It is not attached to routing yet, so answers still come from your saved preference. "
+        "Install and enable"
+    )
+    # A job that failed says why once: the checks that did complete still show, and the run gets no
+    # verdict on top of the reason it stopped.
+    assert answer["stoppedAfterFailing"] == (
+        "qwen3:8b · Did not finish "
+        "A second answer, with the model already loaded, took 0.2 s. "
+        "The test on this machine failed. The JSON check did not pass."
+    )
+    assert "Too slow." not in answer["stoppedAfterFailing"]
+
+
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node to read a job's numbers")
 def test_the_install_arithmetic_reads_only_what_a_job_has() -> None:
     """Sizes, percentages and phases: pure, so a job's numbers are checked without a page."""
@@ -681,5 +812,11 @@ def test_the_install_block_speaks_the_owners_language() -> None:
         # The fullwidth punctuation is the wording, not a typo.
         "此版本还没有固定该下载的校验值，因此暂时无法安装。",  # noqa: RUF001
         "它还没有接入路由，回答仍按你保存的偏好进行。",  # noqa: RUF001
+        # The test's own lines: the verdict is a recommendation, and it says PPMA will not fetch.
+        '"问它几个测试问题"',
+        '"它能在这台机器上运行。"',
+        '"它能运行，但这里的正常回答较慢。"',  # noqa: RUF001
+        "更轻的模型会回答得更快。除非你选择，PPMA 不会自动下载另一个模型。",  # noqa: RUF001
+        "这个服务不会说明回答是否被截断。",
     ):
         assert text in zh, text

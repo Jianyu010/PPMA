@@ -1558,6 +1558,9 @@ class EngineManager:
                 install_volume=str(Path.home()),
                 idempotency_key=change.idempotency_key,
                 total_bytes=chosen.download_bytes,
+                # The publisher's window, kept so the long-input check can be reported against it:
+                # the profile says how many tokens were actually read, and advertised is not usable.
+                advertised_context_tokens=chosen.context_tokens,
             )
         )
         self._walk_install(job.job_id)

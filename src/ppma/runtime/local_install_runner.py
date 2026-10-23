@@ -9,7 +9,9 @@ Three rules shape the walk:
 
 * A phase is entered only when the previous one is *proved*. The download is followed by a check
   that the store holds the pinned digest, the start is followed by a check that the service answers,
-  and the benchmark asks the model one question. "The daemon said success" is never the proof.
+  and the benchmark asks the model its synthetic questions — short answers twice, a JSON object, a
+  capped runaway and a long input — before the record says the model works here. "The daemon said
+  success" is never the proof.
 * Every failure is a recorded reason, not an exception: the owner waits on this job and needs a
   sentence, so a broken download ends ``failed``/``download-failed`` rather than a stack trace.
 * A stop is not a failure. A pause or a cancel is the owner's decision, so the transfer aborts
@@ -27,6 +29,7 @@ from __future__ import annotations
 import asyncio
 import re
 
+from ppma.hyper_agent.ports.local_benchmark import BenchmarkVerdict
 from ppma.hyper_agent.ports.local_install import InstallError, InstallJob, InstallPhase
 from ppma.hyper_agent.ports.local_runtime import (
     LocalRuntime,
@@ -34,6 +37,7 @@ from ppma.hyper_agent.ports.local_runtime import (
     PulledModel,
     PullProgress,
 )
+from ppma.runtime.local_benchmark import BenchmarkRun
 from ppma.runtime.local_install import FINISHED, InstallJobs
 
 FAILURE_SENTENCE_CHARS = 200
@@ -157,17 +161,33 @@ class InstallRunner:
         return self._advance(job)
 
     async def _benchmark(self, job: InstallJob) -> InstallJob:
-        answer = await asyncio.to_thread(self._runtime.probe, job.model)
-        moved = self._unless_moved(job)
-        if moved is not None:
-            return moved
-        if not answer.text.strip():
-            return self._fail(
-                job,
-                InstallError.BENCHMARK_FAILED,
-                "The model answered nothing to a synthetic question.",
-            )
-        self._jobs.record_probe(job.job_id, answer.seconds)
+        """Run the install's synthetic checks and record what each one showed (§8.4, D13).
+
+        One check at a time, each in a worker thread, so a stop the owner asked for takes effect
+        between checks rather than after the whole run: a single synthetic call is bounded by the
+        adapter's timeout, and pretending it was interrupted mid-call would be a claim this build
+        cannot keep. The profile is written before a failure is recorded, so a job that failed at
+        the long input still says the short answers worked.
+        """
+        run = BenchmarkRun()
+        for ask in run.asks():
+            try:
+                measured = await asyncio.to_thread(self._runtime.measure, job.model, ask)
+            except LocalRuntimeError as exc:
+                run.record_failure(ask, exc)
+                moved = self._unless_moved(job)
+                if moved is not None:
+                    return moved
+                self._jobs.record_benchmark(job.job_id, run.profile())
+                return self._fail(job, InstallError.BENCHMARK_FAILED, run.sentence())
+            moved = self._unless_moved(job)
+            if moved is not None:
+                return moved
+            run.record(ask, measured)
+        profile = run.profile()
+        self._jobs.record_benchmark(job.job_id, profile)
+        if profile.verdict is BenchmarkVerdict.UNSUITABLE:
+            return self._fail(job, InstallError.BENCHMARK_FAILED, run.sentence())
         return self._advance(job)
 
     # ------------------------------------------------------------------ internals

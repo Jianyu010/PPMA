@@ -34,6 +34,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
+from ppma.hyper_agent.ports.local_benchmark import BenchmarkProfile
 from ppma.hyper_agent.ports.local_install import (
     InstallError,
     InstallJob,
@@ -128,6 +129,7 @@ class InstallJobs:
                 install_volume=request.install_volume,
                 phase=WALK[0],
                 total_bytes=request.total_bytes,
+                advertised_context_tokens=request.advertised_context_tokens,
                 created_at=now,
                 updated_at=now,
             )
@@ -162,19 +164,19 @@ class InstallJobs:
                 raise ValueError("downloaded bytes cannot exceed the size this job was opened for")
             return self._store(job.model_copy(update={"completed_bytes": completed_bytes}))
 
-    def record_probe(self, job_id: str, seconds: float) -> InstallJob:
-        """Keep how long the synthetic answer took, so the install can report a latency at all.
+    def record_benchmark(self, job_id: str, profile: BenchmarkProfile) -> InstallJob:
+        """Keep what the install test measured, and the one number the attach flow reports from it.
 
-        Recorded separately from the phase so a probe that succeeded is not lost when the next step
-        fails: the owner's question is "how long did it take", and that answer does not depend on
-        what happened afterwards.
+        Written as one record update so the profile and ``probe_seconds`` cannot disagree: the
+        single latency the routing card quotes is the cold text check's own timing, and a job that
+        cancelled mid-run records the checks that did run rather than a finished-looking profile.
         """
-        if seconds < 0:
-            raise ValueError("a measured interval cannot be negative")
         with self._lock:
             job = self._require(job_id)
             self._require_walking(job)
-            return self._store(job.model_copy(update={"probe_seconds": seconds}))
+            return self._store(
+                job.model_copy(update={"profile": profile, "probe_seconds": profile.cold_seconds})
+            )
 
     def pause(self, job_id: str) -> InstallJob:
         """Stop reading without claiming anything was deleted: the phase is kept to resume to."""

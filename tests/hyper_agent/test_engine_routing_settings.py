@@ -28,13 +28,9 @@ from ppma.bootstrap.engine_runtime import EngineManager
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.local.catalog import CATALOG
+from ppma.hyper_agent.ports.local_benchmark import Measurement, SyntheticAsk, SyntheticCheck
 from ppma.hyper_agent.ports.local_install import CandidateList, HardwareSnapshot
-from ppma.hyper_agent.ports.local_runtime import (
-    PROBE_PROMPT,
-    ProbeAnswer,
-    PulledModel,
-    PullProgress,
-)
+from ppma.hyper_agent.ports.local_runtime import PulledModel, PullProgress
 from ppma.hyper_agent.ports.settings import (
     POLICY_VERSION,
     EngineUpdate,
@@ -44,6 +40,7 @@ from ppma.hyper_agent.ports.settings import (
     RoutingUpdate,
     ShadowUpdate,
 )
+from ppma.runtime.local_benchmark import plan
 from tests.hyper_agent.test_engine_runtime import MemorySecrets, ReplyAgent
 
 API_URL = EngineUpdate(kind="openai", base_url="https://api.example.test/v1", model="api-model")
@@ -1056,9 +1053,20 @@ class _FakeRuntime:
         self._held.append(landed)
         return landed
 
-    def probe(self, model: str, *, prompt: str = PROBE_PROMPT) -> ProbeAnswer:
-        self.probes.append(model)
-        return ProbeAnswer(model=model, text=self._answer, seconds=self._seconds)
+    def measure(self, model: str, ask: SyntheticAsk) -> Measurement:
+        """Every synthetic check answers as its own shape asks, so the walk reaches the end."""
+        self.probes.append(f"{model}:{ask.check.value}")
+        answer = {
+            SyntheticCheck.JSON: '{"status": "ok"}',
+            SyntheticCheck.TRUNCATION: "1",
+            SyntheticCheck.WINDOW: "70",
+        }.get(ask.check, self._answer)
+        return Measurement(
+            text=answer,
+            seconds=self._seconds,
+            output_tokens=1,
+            stopped_at_token_cap=ask.check is SyntheticCheck.TRUNCATION,
+        )
 
     def remove(self, model: str) -> None:
         self._held = [held for held in self._held if held.model != model]
@@ -1110,7 +1118,10 @@ def test_confirming_a_pinned_candidate_opens_a_job_and_walks_it_to_ready(
     assert done["error"] is None
     assert done["probe_seconds"] == pytest.approx(0.25)
     assert runtime.pulls == [PINNED.model]
-    assert runtime.probes == [PINNED.model]
+    # One call per synthetic check, and the record keeps what they showed.
+    assert runtime.probes == [f"{PINNED.model}:{ask.check.value}" for ask in plan()]
+    assert done["profile"]["verdict"] == "ready"
+    assert done["profile"]["cold_seconds"] == pytest.approx(0.25)
 
 
 def test_an_install_leaves_the_local_engine_unbound_until_it_finishes(

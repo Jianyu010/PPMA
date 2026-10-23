@@ -104,7 +104,7 @@ nothing, so it never marks an engine as failing.
 | PUT | `/_local/routing/local/selection` | Record the candidate the owner chose; installs nothing (#773) |
 | POST | `/_local/routing/local/install` | Open an install for a pinned candidate and start it (202, #773) |
 | GET | `/_local/routing/local/install` | Every install attempt this PPMA remembers, newest first (#773) |
-| GET | `/_local/routing/local/install/{job_id}` | One job's record: phase, bytes, why it ended (#773) |
+| GET | `/_local/routing/local/install/{job_id}` | One job's record: phase, bytes, what the checks measured, why it ended (#773) |
 | POST | `/_local/routing/local/install/{job_id}/cancel` | Stop an install; what landed stays (#773) |
 | POST | `/_local/routing/local/install/{job_id}/resume` | Continue a paused install (#773) |
 | POST | `/_local/routing/local/install/{job_id}/attach` | Make a finished install the local engine and switch routing on, in one save (#773 §8.5) |
@@ -305,8 +305,9 @@ what was answered, because the counters carry none of that.
 the persisted job: `preparing_runtime → downloading → verifying → starting → benchmarking →
 ready_unprofiled`, one step at a time, with `paused`, `cancelled` and `failed` branching off. A
 step may not be skipped because each phase is a claim about work already done — "verifying" says
-the bytes are on disk, "ready_unprofiled" says the service answered a synthetic request, and "100%
-downloaded" is not that claim (§8.4). One job at a time, one idempotency key per job: a second
+the bytes are on disk, "ready_unprofiled" says the service answered the install's own synthetic
+checks, and "100% downloaded" is not that claim (§8.4). One job at a time, one idempotency key per
+job: a second
 click answers the existing job instead of starting a second download. A record found mid-walk when
 PPMA starts comes back `paused` with `interrupted` — the old phase is a memory of where the work
 stopped, never evidence that it is still running, so the next step re-checks the disk and the
@@ -332,24 +333,62 @@ because that digest is what a pinned catalog choice is compared against: the str
 the daemon's claim, and the store is what a caller can check.
 
 **A model that downloaded is not a model that answers.** After the bytes and the digest, the flow
-asks one synthetic question — a fixed prompt, a sixteen-token cap, a non-streaming call, thinking
-turned off — and times it with PPMA's own wall clock rather than the daemon's `total_duration`
-report. That is the whole claim of the `benchmarking` phase: the weights load and the model returns
-text at all, and the first answer took *n* seconds. The thinking flag is not a nicety: `qwen3:8b`,
-the one candidate this build pins, spent all sixteen tokens deliberating and returned an empty
-answer (`done_reason: length`), so the install failed with `benchmark-failed` on hardware that
-answers in two seconds, and the same request with the flag answers "ready". A runtime that ignores
-it is named for that — "reasoned instead of answering" — rather than reported as a model that said
-nothing, because the two send an owner looking in different places. It is still a shallow technical
-check, not a quality judgement: a fast wrong answer and a slow right one both read as a number, and
-a model that fails only under a long real request shows up here or not at all. The prompt carries
-nothing the owner wrote.
+runs five synthetic checks in one pass: the short question twice, then a JSON object, an
+answer-length cap and a long input. They settle four claims that one latency number cannot — that
+the model answers at all, that it answers twice so the cold call which loads the weights is told
+apart from the warm one, that it returns the JSON object every typed question from the Core arrives
+in, that it stops at a cap *and* that the runtime says so, and that a long input still gets an
+answer. Every cap is small (16 to 64 tokens) so a runaway generation cannot cost more than the check
+it is proving, and the long input is bounded at 4,950 characters of repeated filler — about 1,141
+tokens, which is evidence that a real prompt is read, not a measurement of the advertised window.
+Timing is PPMA's own wall clock around the whole call, never the daemon's `total_duration` report.
+Nothing the owner wrote is ever sent (D14).
+
+The thinking flag is not a nicety: `qwen3:8b`, the one candidate this build pins, spent all sixteen
+tokens of the short question deliberating and returned an empty answer (`done_reason: length`), so
+the install failed with `benchmark-failed` on hardware that answers in two seconds, and the same
+request with the flag answers "ready". A runtime that ignores the flag is named for that — "reasoned
+instead of answering" — rather than reported as a model that said nothing, because the two send an
+owner looking in different places. A model that answers *prose* with its whole budget is a third
+case: `qwen3:4b` returns its deliberation as text, so every check technically passes while every
+reply would spend its budget thinking, and the profile says so instead of pretending the install is
+plainly good.
+
+**A profile is measurements and one verdict, never a quality score.** `BenchmarkProfile` keeps each
+check with its outcome (`answered`, `unproven`, `refused`, `failed`), its timing and the runtime's
+own token counts, plus `cold_seconds`, `warm_seconds` and at most one sentence of advice. A count
+the runtime does not report is missing, not zero, so the answer-length check reads `unproven` rather
+than passed: "not assessed" is never "it held". The verdict is the only judgement:
+`ready`, `slow` (a warm answer past ten seconds — the handoff's target, which is a reporting
+threshold and not a rejection), `limited` (it works, but not for the shape or the cap this app
+needs) and `unsuitable` (it did not answer what an install must prove). Only `unsuitable` ends the
+install, with `benchmark-failed`; `slow` and `limited` finish it, because §8.4 counts a passed
+technical verification as a successful install and D13 asks only that such a model not be presented
+as normally admitted. The advice names a lighter model for the resource-shaped failures — it did not
+answer, it was slow, the service went away — and only another model for a wrong answer shape such as
+prose where a JSON object was asked for; either way it says in the same sentence that PPMA downloads
+one only if the owner chooses it, because the install never fetches a replacement by itself.
+
+Memory is the one thing this flow does not measure. A loopback runtime reports no such number, so
+the profile records only what it observed: `named_by_runtime` when the runtime's own words name a
+shortage (`out of memory`, `cannot allocate`, `killed`, …), `service_lost` when the connection died
+mid-run — how a killed model process looks from outside — `unknown` for a failure this build cannot
+attribute, and `none_observed`, which claims only that these five short calls did not run out.
+Nothing in the record may be read as "this machine has room for a real request" (D05, D13).
+
+The GUI renders the profile as enums and numbers rather than the advice sentence: the verdict and
+the per-check notes are translated into the owner's language, the warm timing is shown next to the
+cold probe, and the tokens the long-input check actually read are shown next to what the publisher
+advertises for that model. A check that answered adds no line — the phase already says the model
+worked — and a job that failed shows its one reason without a verdict on top of a run that never
+finished.
 
 **One runner steps the record, and a stop is not a failure.** `InstallRunner` walks a job one phase
 at a time over the runtime port, and every phase is entered only after the one before it was
 *proved*: the download is followed by a check that the store holds the pinned digest, `starting` is
-followed by a check that the service answers and still holds the model, and `benchmarking` asks the
-synthetic question. A runtime error becomes a recorded reason chosen by the phase it happened in —
+followed by a check that the service answers and still holds the model, and `benchmarking` walks the
+five synthetic checks, recording each one as it comes so a check that fails keeps the ones before it
+on the record. A runtime error becomes a recorded reason chosen by the phase it happened in —
 `runtime-missing`, `download-failed`, `verify-failed`, `start-failed`, `benchmark-failed` — with one
 bounded sentence for the owner, never a stack trace. A pause or a cancel raised from the GUI aborts
 the transfer through the progress callback instead of being reported as a failure, and the bytes

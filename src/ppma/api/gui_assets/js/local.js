@@ -63,7 +63,7 @@ const INSTALL_PHASE = {
   downloading: t("Downloading the model"),
   verifying: t("Checking what was downloaded"),
   starting: t("Starting the local service"),
-  benchmarking: t("Asking it one test question"),
+  benchmarking: t("Asking it a few test questions"),
   ready_unprofiled: t("Downloaded and checked"),
   paused: t("Paused"),
   cancelled: t("Stopped"),
@@ -79,10 +79,57 @@ const INSTALL_ERROR = {
   "verify-failed": t("What was downloaded does not match the manifest."),
   "runtime-missing": t("The local runtime is missing or too old."),
   "start-failed": t("The local service did not answer."),
-  "benchmark-failed": t("The test question failed."),
+  "benchmark-failed": t("The test on this machine failed."),
   "unsupported-platform": t("This platform is not supported yet."),
   cancelled: t("You stopped it."),
   interrupted: t("PPMA stopped while this was running."),
+};
+
+/**
+ * What the install's own test concluded (§8.4, D13), in the owner's words.
+ *
+ * A verdict is not a quality score: it says whether this machine can serve a reply from the model,
+ * and it is only ever a recommendation. Buying or downloading another model is the owner's
+ * decision, so every sentence that suggests a lighter one also says PPMA will not fetch it alone.
+ */
+const BENCHMARK_VERDICT = {
+  ready: t("It works on this machine."),
+  slow: t("It works, but a warm answer is slow here."),
+  limited: t("It works, but not for every question."),
+  unsuitable: t("It cannot do what an install has to prove."),
+};
+
+const BENCHMARK_HINT = {
+  slow: t("A lighter model would answer sooner. PPMA downloads another one only if you choose it."),
+  limited: t("Another model may suit this machine better. PPMA downloads one only if you choose it."),
+  unsuitable: t(
+    "Try a lighter or different model. PPMA downloads another one only if you choose it.",
+  ),
+};
+
+/**
+ * Why a check did not pass, said about that check rather than in general.
+ *
+ * "Unproven" is its own answer: a service that never says whether an answer was cut off has not
+ * been seen to obey the cap, and this card may not report that as a pass (§8.4).
+ */
+const CHECK_NOTE = {
+  text: {
+    refused: t("It did not answer a one-word question."),
+    unproven: t("This service does not say whether it answered."),
+  },
+  json: {
+    refused: t("It did not return a JSON object."),
+    unproven: t("This service does not say whether it returned a JSON object."),
+  },
+  truncation: {
+    refused: t("It did not stop at the answer-length cap."),
+    unproven: t("This service does not say whether an answer was cut off."),
+  },
+  window: {
+    refused: t("It did not answer a long input."),
+    unproven: t("This service does not say whether it read the long input."),
+  },
 };
 
 /**
@@ -393,9 +440,10 @@ function installJobRow(job, { attached, busy, onAttach, onCancel, onResume }) {
   }
   if (typeof job.probe_seconds === "number") {
     lines.push(t("It answered the test question in {seconds} s.", {
-      seconds: Math.round(job.probe_seconds * 10) / 10,
+      seconds: tenths(job.probe_seconds),
     }));
   }
+  for (const line of profileLines(job)) lines.push(line);
   if (job.error) {
     lines.push(INSTALL_ERROR[job.error] ?? t("It did not finish."));
   }
@@ -449,6 +497,76 @@ function installJobRow(job, { attached, busy, onAttach, onCancel, onResume }) {
     job.error_detail ? h("span", { class: "slot-sub block", "data-install-detail": "" }, job.error_detail) : null,
     actions.length > 0 ? h("div", { class: "install-actions" }, actions) : null,
   );
+}
+
+/**
+ * What the install's test measured, as lines under the job (§8.4).
+ *
+ * Three things only: the warm timing, which is the number that decides whether a reply can afford
+ * this model; how much the long-input check actually read, which is the only evidence of the usable
+ * window this build has; and, for a check that did not pass, why. A check that answered adds no
+ * line — the row's phase already says the model worked.
+ */
+function profileLines(job) {
+  const profile = job.profile;
+  if (!profile) return [];
+  const lines = [];
+  if (typeof profile.warm_seconds === "number") {
+    lines.push(t("A second answer, with the model already loaded, took {seconds} s.", {
+      seconds: tenths(profile.warm_seconds),
+    }));
+  }
+  const read = windowTokens(profile);
+  if (read !== null) {
+    const advertised = job.advertised_context_tokens;
+    lines.push(
+      typeof advertised === "number" && advertised > 0
+        ? t("The long-input test read about {tokens} tokens; the publisher advertises {window}.", {
+          tokens: read,
+          window: advertised,
+        })
+        : t("The long-input test read about {tokens} tokens.", { tokens: read }),
+    );
+  }
+  for (const check of ["text", "json", "truncation", "window"]) {
+    const outcome = worstOutcome(profile, check);
+    const note = CHECK_NOTE[check];
+    if (outcome && outcome !== "answered" && note && note[outcome]) lines.push(note[outcome]);
+  }
+  // A job that failed says why in INSTALL_ERROR; a verdict on top of that would be a second opinion
+  // about a run that never finished, so the two never appear together.
+  if (!job.error && profile.verdict) {
+    lines.push(BENCHMARK_VERDICT[profile.verdict] ?? t("It was tested on this machine."));
+    const hint = BENCHMARK_HINT[profile.verdict];
+    if (hint) lines.push(hint);
+  }
+  return lines;
+}
+
+/** The worst outcome among the checks of one kind: the two short answers can disagree. */
+function worstOutcome(profile, check) {
+  const rank = { answered: 0, unproven: 1, refused: 2, failed: 3 };
+  let worst = null;
+  for (const result of profile.checks ?? []) {
+    if (result.check !== check) continue;
+    const value = rank[result.outcome] ?? 0;
+    if (worst === null || value > rank[worst]) worst = result.outcome;
+  }
+  return worst;
+}
+
+/** How many tokens the long-input check actually read, or null when the service did not say. */
+function windowTokens(profile) {
+  for (const result of profile.checks ?? []) {
+    if (result.check === "window" && typeof result.prompt_tokens === "number") {
+      return result.prompt_tokens;
+    }
+  }
+  return null;
+}
+
+function tenths(seconds) {
+  return Math.round(seconds * 10) / 10;
 }
 
 /** A read-only bar for the download's own progress: the dial's look, without a thumb to move. */
