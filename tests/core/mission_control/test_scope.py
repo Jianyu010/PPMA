@@ -12,6 +12,7 @@ from ppma.common.mission_protocol import (
     RouteOperation,
     RouteRequestPayload,
 )
+from ppma.core.mission_control import scope as scope_module
 from ppma.core.mission_control.scope import (
     GrantLimits,
     ScopeVerdict,
@@ -157,7 +158,9 @@ def test_unprovable_expression_is_unsupported_not_out_of_scope() -> None:
     assert "cap" in decision.reason
 
 
-def test_a_capped_matcher_is_refused_before_its_points_are_built() -> None:
+def test_a_capped_matcher_is_refused_before_its_points_are_built(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The cap is compared against an arithmetic size, never after materialising the points.
 
     A ``route.request`` is model-free, so a clause that pins nothing but sits beside a wide domain
@@ -166,6 +169,16 @@ def test_a_capped_matcher_is_refused_before_its_points_are_built() -> None:
     post-allocation observation on the Runtime's event loop; the previous shape built all 200k+
     points and only then compared the total.
     """
+
+    def refuses_to_build(*args: object, **kwargs: object) -> object:
+        raise AssertionError("an over-cap matcher must be refused before a point is built")
+
+    # Whichever helper builds points is patched out, so a refusal that still calls it fails here:
+    # the guard is behavioural, not a check on the wording of the reason.
+    for name in ("_cube", "_points"):
+        if hasattr(scope_module, name):
+            monkeypatch.setattr(scope_module, name, refuses_to_build)
+
     grant = _matcher(*(MatchClause(app=f"app-{n}", event_type=f"event-{n}") for n in range(120)))
     requested = _matcher(MatchClause())
 
