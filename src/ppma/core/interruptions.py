@@ -90,7 +90,8 @@ def proposal(text: str, hours: Mapping[str, str]) -> dict[str, Any] | None:
 
     Deliberately accepts only complete, simple requests, so quoted text and unrelated requests
     cannot change a setting. Other wording remains an ordinary user request, as does a request
-    whose proposed interval would be empty (equal endpoints mean quiet hours off).
+    whose proposed interval would be empty (equal endpoints mean quiet hours off) or would
+    silence most of the day.
     """
     found = re.fullmatch(
         r"(?:don't|do not) bother me before (\d{1,2})(?::(\d{2}))?[.!]?",
@@ -110,6 +111,9 @@ def proposal(text: str, hours: Mapping[str, str]) -> dict[str, Any] | None:
     # until the next morning; fall back to the ordinary evening start instead.
     start = hours["start"] if hours["start"] > hours["end"] else QuietHours().start
     end = f"{hour:02d}:{minute:02d}"
-    # Equal endpoints switch quiet hours off: a proposal must never do that silently. The
-    # request stays an ordinary one when the asked-for end is exactly the proposed start.
-    return None if start == end else {"start": start, "end": end}
+    # Equal endpoints switch quiet hours off: a proposal must never do that silently. Reusing an
+    # evening start for a noon-or-later end would quiet 20-23 hours a day (22:00-20:00), not just
+    # the morning the request names, so both stay ordinary requests instead of a harmful pin.
+    if start == end or end >= "12:00":
+        return None
+    return {"start": start, "end": end}

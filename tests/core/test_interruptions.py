@@ -117,3 +117,16 @@ def test_a_before_time_at_the_quiet_start_proposes_nothing() -> None:
         "start": "22:00",
         "end": "08:00",
     }
+
+
+def test_a_before_time_after_noon_never_proposes_an_all_day_window() -> None:
+    # OpenCode F11: reusing the evening start for a noon-or-later end would quiet 20-23 hours a
+    # day (22:00-20:00), so the text stays an ordinary request.
+    assert proposal("Don't bother me before 20:00", QuietHours().model_dump()) is None
+    assert proposal("Don't bother me before 21:00", {"start": "22:00", "end": "07:00"}) is None
+    assert proposal("Don't bother me before 12:00", {"start": "22:00", "end": "07:00"}) is None
+    # A morning end still extends the overnight interval.
+    assert proposal("Don't bother me before 11:30", QuietHours().model_dump()) == {
+        "start": "22:00",
+        "end": "11:30",
+    }
