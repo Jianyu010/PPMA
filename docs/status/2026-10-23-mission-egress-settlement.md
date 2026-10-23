@@ -12,3 +12,7 @@
   terminally instead of delivered under an authorization that has lapsed, while a send naming
   several routes still goes as long as one of them is alive. The clock the gate reads is injected,
   so the check is made against the same clock the delivery ladder uses and can be driven in a test.
+  When every attempt to commit the outcome loses that race, the sender still stamps the row with
+  ``sent_at``, because a row that may have left must never be re-widenable; that stamp now carries
+  the data-quota charge the attempt computed on its way to the inbox, so a delivery whose receipt
+  was lost is not also a delivery the budget never saw.

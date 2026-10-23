@@ -859,7 +859,7 @@ class MissionDelivery:
         # But a transport outcome is not the only thing worth keeping: this attempt may have put
         # bytes on the wire, and an unstamped row stays re-widenable, so a later route could
         # re-render a message the Mission already holds (§12.1). Stamp that fact on its own.
-        stamped = await self._stamp(space, record, sent_at=sent_at, attempts=attempts)
+        stamped = await self._stamp(space, record, sent_at=sent_at, attempts=attempts, quota=quota)
         if stamped is None:
             logger.warning(
                 "mission send %s may have left but its outcome could not be recorded",
@@ -890,6 +890,7 @@ class MissionDelivery:
         *,
         sent_at: datetime,
         attempts: int,
+        quota: MissionQuota | None = None,
     ) -> MissionOutbox | None:
         """Record the one outcome that cannot wait: the bytes may have left (§12.1, §12.2).
 
@@ -897,7 +898,20 @@ class MissionDelivery:
         later registration pass from re-rendering a message the Mission may already hold, so it is
         worth its own bounded retry; the attempt it cost is stamped with it so the ladder stays
         honest. Returns the row that was left behind, or ``None`` when nothing could be written.
+
+        ``quota`` is the refill and charge this attempt computed before it handed the message over.
+        A stamp that dropped it would leave the delivered budget one short of the bytes that did go
+        out, and the sender would spend past its own ceiling until an unrelated commit caught the
+        charge up (§15). It rides in the same transaction as the stamp, so the row can never say
+        "this left" while the budget says nothing was spent.
         """
+        extra: tuple[MissionWrite, ...] = ()
+        if quota is not None:
+            extra = (
+                MissionWrite(
+                    key=keys.quota_key(quota.task_id), value=quota.model_dump(mode="json")
+                ),
+            )
         for _ in range(_SETTLE_ATTEMPTS):
             version = await self._reader.version(space)
             current = await self._fresh(space, record.message_id) or record
@@ -909,7 +923,7 @@ class MissionDelivery:
             try:
                 await self._committer.commit_mission(
                     space,
-                    MissionCommit(records=(updated,)),
+                    MissionCommit(records=(updated,), extra=extra),
                     trigger="mission.delivery",
                     expected_version=version,
                 )

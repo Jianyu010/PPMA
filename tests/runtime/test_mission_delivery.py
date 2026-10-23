@@ -1640,6 +1640,46 @@ async def test_a_settle_that_loses_every_race_still_stamps_that_the_bytes_may_ha
 
 
 @pytest.mark.anyio
+async def test_a_lost_race_that_stamps_the_send_still_charges_the_bytes_it_spent(
+    clock: ManualClock,
+) -> None:
+    """The budget must follow the bytes, even when the outcome that would have recorded it lost.
+
+    A send that reached the inbox spent data quota before it was handed over, and the outcome
+    carrying that charge is exactly what the versioned settle may fail to commit. Stamping only
+    ``sent_at`` would leave the committed balance untouched while the bytes did go out, so the task
+    would send past its own ceiling until an unrelated commit caught the charge up (§15).
+    """
+    harness = Harness(clock=clock)
+    await harness.seed(_task(), _route(route_id="R1"))
+    intent = _input_intent(route_ids=("R1",))
+    await harness.seed(intent)
+    real = harness.committer
+    losses = {"left": 3}
+
+    class _LosingCommitter:
+        """Every full settle loses the version race; the stamp that follows still lands."""
+
+        async def commit_mission(self, space: str, plan: MissionCommit, **kwargs: Any) -> Any:
+            if losses["left"]:
+                losses["left"] -= 1
+                raise StaleDecision
+            return await real.commit_mission(space, plan, **kwargs)
+
+    harness.delivery._committer = _LosingCommitter()
+
+    await harness.delivery.drain(_SPACE, task_id=_TASK)
+
+    assert losses["left"] == 0, "the full outcome really did lose every attempt it makes"
+    assert len(harness.inbox.sent) == 1, "the message did go out, so its data quota is spent"
+    stored = await harness.state.get(_SPACE, keys.quota_key(_TASK))
+    assert stored is not None, "the stamp committed the charge, not just the row"
+    quota = MissionQuota.model_validate(stored.value)
+    assert quota.delivered == 1, "the delivery the bytes represent is counted, not lost"
+    assert quota.burst_tokens < float(DATA_QUOTA_BURST), "the balance reflects the charge"
+
+
+@pytest.mark.anyio
 async def test_a_settle_that_cannot_record_anything_leaves_the_row_as_it_was(
     clock: ManualClock,
 ) -> None:
