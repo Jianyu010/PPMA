@@ -64,10 +64,14 @@ jobs:
           TRUSTED_SHA: ${{ github.workflow_sha }}
           TARGET_ISSUE: ${{ inputs.issue || github.event.issue.number || 0 }}
           TARGET_PR: ${{ github.event.pull_request.number || 0 }}
+          TARGET_TITLE: ${{ github.event.workflow_run.display_title || '' }}
         run: |
           cd "$RUNNER_TEMP/source"
           # 20 pages x 100 rows is Stage A's own MAX_PULLS/MAX_PAGES window; a smaller cap
           # would page past the newest pull requests and then fail its safety bound (#1081 F6).
+          # The completed evidence run's title names its Issue, so that event scans only it
+          # (#1081 F9).
           python3 -m scripts.ci_e2e_reconcile \
             --repo "$GITHUB_REPOSITORY" --trusted-sha "$TRUSTED_SHA" \
-            --target-issue "$TARGET_ISSUE" --target-pr "$TARGET_PR" --max-pages 20
+            --target-issue "$TARGET_ISSUE" --target-pr "$TARGET_PR" \
+            --target-title "$TARGET_TITLE" --max-pages 20

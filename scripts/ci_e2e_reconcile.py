@@ -169,19 +169,27 @@ def _keyed_page(
     return rows
 
 
-def _comment_page(api: Api, number: int, *, pages: int = 3) -> list[dict[str, Any]]:
+def _is_summary(row: dict[str, Any]) -> bool:
+    user = row.get("user")
+    login = user.get("login") if isinstance(user, dict) else None
+    return login == BOT_LOGIN and str(row.get("body") or "").startswith(MARKER)
+
+
+def _comment_page(api: Api, number: int, *, pages: int = 10) -> list[dict[str, Any]]:
+    """Read an Issue's comments, stopping at the coordinator summary or a hard page bound.
+
+    The bound is on the scan, not on the Issue: a long-lived tracker keeps working as long as the
+    single bot summary is inside the window, and the scan normally stops on the page it finds it
+    (#1081 F12).
+    """
     rows: list[dict[str, Any]] = []
-    for page in range(1, pages + 2):
+    for page in range(1, pages + 1):
         value = api.json(f"/issues/{number}/comments?per_page={PER_PAGE}&page={page}")
         batch = _objects(value, "comments")
-        if page > pages:
-            if batch:
-                raise ValueError(f"Issue #{number} has more than {pages * PER_PAGE} comments")
-            return rows
         rows.extend(batch)
-        if len(batch) < PER_PAGE:
+        if any(_is_summary(row) for row in batch) or len(batch) < PER_PAGE:
             return rows
-    raise AssertionError("unreachable")
+    raise ValueError(f"Issue #{number} comments exceed the {pages * PER_PAGE}-comment scan bound")
 
 
 def _unpack(raw: bytes) -> dict[str, bytes]:
@@ -204,11 +212,13 @@ def _unpack(raw: bytes) -> dict[str, bytes]:
             raise ValueError("artifact has an unknown or duplicate file")
         if (info.external_attr >> 16) & 0o170000 == 0o120000:
             raise ValueError("artifact contains a symbolic link")
-        total += info.file_size
-        if total > MAX_UNPACKED_BYTES:
+        # The declared size is only a cheap pre-check: a forged central directory can understate
+        # it, so the bytes actually produced are bounded too (#1081 F13).
+        if info.file_size > MAX_UNPACKED_BYTES - total:
             raise ValueError("artifact exceeds the unpacked size bound")
         try:
-            files[info.filename] = archive.read(info)
+            with archive.open(info) as handle:
+                body = handle.read(MAX_UNPACKED_BYTES - total + 1)
         except (
             EOFError,
             NotImplementedError,
@@ -221,6 +231,10 @@ def _unpack(raw: bytes) -> dict[str, bytes]:
             # A truncated, unsupported or corrupt compression stream is a bad artifact, not a
             # crash (#1081 F3).
             raise ValueError("artifact entry cannot be decompressed") from exc
+        total += len(body)
+        if total > MAX_UNPACKED_BYTES:
+            raise ValueError("artifact exceeds the unpacked size bound")
+        files[info.filename] = body
     if "receipt.json" not in files:
         raise ValueError("artifact has no receipt")
     return files
@@ -567,12 +581,7 @@ def render_summary(
 
 def upsert_comment(api: Api, writer: Writer, number: int, body: str) -> str:
     comments = _comment_page(api, number)
-    mine = [
-        row
-        for row in comments
-        if (row.get("user") or {}).get("login") == BOT_LOGIN
-        and str(row.get("body") or "").startswith(MARKER)
-    ]
+    mine = [row for row in comments if _is_summary(row)]
     if len(mine) > 1:
         raise ValueError(f"Issue #{number} has duplicate coordinator comments")
     if mine:
@@ -724,6 +733,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--trusted-sha", required=True)
     parser.add_argument("--target-issue", type=int, default=0)
     parser.add_argument("--target-pr", type=int, default=0)
+    parser.add_argument(
+        "--target-title",
+        default="",
+        help="an E2E evidence run title; its Issue becomes the target",
+    )
     parser.add_argument("--max-pages", type=int, default=MAX_PAGES)
     args = parser.parse_args(argv)
     try:
@@ -735,6 +749,16 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("targets cannot be negative")
         if args.target_issue and args.target_pr:
             raise ValueError("select at most one target")
+        target_issue = args.target_issue
+        if not args.target_pr:
+            # A completed evidence run names its Issue in its title; narrowing to it keeps that
+            # event from scanning every open Issue (#1081 F9).
+            title = RUN_TITLE.fullmatch(args.target_title.strip())
+            if title is not None:
+                from_title = int(title.group("issue"))
+                if target_issue and target_issue != from_title:
+                    raise ValueError("--target-title names a different Issue")
+                target_issue = from_title
         if not 1 <= args.max_pages <= MAX_PAGES:
             raise ValueError(f"--max-pages must be between 1 and {MAX_PAGES}")
         token = os.environ.get("GITHUB_TOKEN", "")
@@ -749,7 +773,7 @@ def main(argv: list[str] | None = None) -> int:
             writer,
             args.repo,
             trusted_sha=args.trusted_sha,
-            target_issue=args.target_issue,
+            target_issue=target_issue,
             target_pr=args.target_pr,
             max_pages=args.max_pages,
         )

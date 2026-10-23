@@ -174,6 +174,48 @@ def test_archive_rejects_paths_unknown_files_and_zip_bombs() -> None:
         reconcile._unpack(b"x" * (reconcile.MAX_ARTIFACT_BYTES + 1))
 
 
+class _UnderstatedEntry:
+    """A forged central directory: the entry claims one byte and yields far more."""
+
+    filename = "receipt.json"
+    external_attr = 0
+    file_size = 1
+
+    def is_dir(self) -> bool:
+        return False
+
+
+class _UnboundedHandle:
+    def __enter__(self) -> _UnboundedHandle:
+        return self
+
+    def __exit__(self, *_args: Any) -> None:
+        return None
+
+    def read(self, limit: int) -> bytes:
+        return b"x" * limit
+
+
+class _UnderstatedArchive:
+    def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+        pass
+
+    def infolist(self) -> list[Any]:
+        return [_UnderstatedEntry()]
+
+    def open(self, _info: Any) -> _UnboundedHandle:
+        return _UnboundedHandle()
+
+
+def test_an_understated_entry_size_is_bounded_by_the_real_bytes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(reconcile, "MAX_UNPACKED_BYTES", 64)
+    monkeypatch.setattr(zipfile, "ZipFile", _UnderstatedArchive)
+    with pytest.raises(ValueError, match="unpacked size bound"):
+        reconcile._unpack(b"zip")
+
+
 def test_artifact_redirect_does_not_forward_the_github_token() -> None:
     headers = Message()
     headers["Location"] = "https://objects.example.test/signed.zip?signature=one-time"
@@ -243,18 +285,31 @@ class FakeApi:
         return self.comments
 
 
-class BoundaryCommentApi:
-    def __init__(self, extra: bool) -> None:
-        self.extra = extra
+class LongCommentApi:
+    """An Issue with many full comment pages, and optionally the bot summary on one of them."""
+
+    def __init__(self, full_pages: int, *, marker_page: int | None = None) -> None:
+        self.full_pages = full_pages
+        self.marker_page = marker_page
+        self.calls = 0
 
     def json(self, path: str) -> Any:
+        self.calls += 1
         page = int(path.rsplit("page=", 1)[1])
-        if page <= 3:
+        if page == self.marker_page:
+            return [
+                {
+                    "id": page * 100,
+                    "body": reconcile.MARKER + "\nsummary",
+                    "user": {"login": reconcile.BOT_LOGIN},
+                }
+            ]
+        if page <= self.full_pages:
             return [
                 {"id": page * 100 + index, "body": "other", "user": {"login": "someone"}}
                 for index in range(100)
             ]
-        return [{"id": 999, "body": "extra", "user": {"login": "someone"}}] if self.extra else []
+        return []
 
 
 class MissingArtifactApi:
@@ -297,10 +352,15 @@ def test_existing_summary_is_updated_and_duplicate_markers_fail_closed() -> None
         reconcile.upsert_comment(FakeApi([old, old]), writer, 7, "x")  # type: ignore[arg-type]
 
 
-def test_exact_comment_bound_is_allowed_but_overflow_fails_closed() -> None:
-    assert len(reconcile._comment_page(BoundaryCommentApi(False), 7)) == 300  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="more than 300"):
-        reconcile._comment_page(BoundaryCommentApi(True), 7)  # type: ignore[arg-type]
+def test_a_long_comment_list_is_scanned_until_the_summary_or_the_bound() -> None:
+    assert len(reconcile._comment_page(LongCommentApi(3), 7)) == 300  # type: ignore[arg-type]
+    # The bot summary is found on page 2 even though the Issue has 3000 comments; the scan
+    # stops there instead of failing on the total (#1081 F12).
+    api = LongCommentApi(30, marker_page=2)
+    assert len(reconcile._comment_page(api, 7)) == 101  # type: ignore[arg-type]
+    assert api.calls == 2
+    with pytest.raises(ValueError, match="1000-comment scan bound"):
+        reconcile._comment_page(LongCommentApi(30), 7)  # type: ignore[arg-type]
 
 
 def test_latest_targeted_run_without_an_artifact_blocks_old_evidence() -> None:
@@ -599,6 +659,43 @@ def test_the_default_page_bound_matches_stage_a(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv("GITHUB_TOKEN", "token")
     assert reconcile.main(["--repo", REPO, "--trusted-sha", TESTED_SHA]) == 0
     assert captured["max_pages"] == closure.MAX_PAGES
+
+
+def test_an_evidence_run_title_narrows_the_target_issue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+    monkeypatch.setattr(reconcile, "run", lambda *_args, **kwargs: captured.update(kwargs) or {})
+    monkeypatch.setenv("GITHUB_TOKEN", "token")
+    argv = ["--repo", REPO, "--trusted-sha", TESTED_SHA]
+    assert reconcile.main([*argv, "--target-title", "E2E #8 offline-check"]) == 0
+    assert captured["target_issue"] == 8
+    assert captured["target_pr"] == 0
+    # An unrelated run title (or none at all) leaves the sweep unrestricted.
+    captured.clear()
+    assert reconcile.main([*argv, "--target-title", "E2E evidence"]) == 0
+    assert captured["target_issue"] == 0
+
+
+def test_a_title_that_contradicts_the_explicit_target_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "token")
+    assert (
+        reconcile.main(
+            [
+                "--repo",
+                REPO,
+                "--trusted-sha",
+                TESTED_SHA,
+                "--target-issue",
+                "9",
+                "--target-title",
+                "E2E #8 offline-check",
+            ]
+        )
+        == 1
+    )
 
 
 def test_write_client_refuses_close_labels_and_issue_body_mutations() -> None:

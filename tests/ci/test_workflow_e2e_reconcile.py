@@ -50,3 +50,11 @@ def test_workflow_serializes_duplicate_events_and_is_bounded() -> None:
     # pull requests and then trip its safety bound (#1081 F6).
     assert "--max-pages 20" in source
     assert "--max-pages 15" not in source
+
+
+def test_workflow_narrows_a_completed_evidence_run_to_its_issue() -> None:
+    source = WORKFLOW.read_text(encoding="utf-8")
+    # A workflow_run event has no Issue or pull request payload, so the run's own title is the
+    # only thing that scopes the sweep (#1081 F9).
+    assert "TARGET_TITLE: ${{ github.event.workflow_run.display_title || '' }}" in source
+    assert '--target-title "$TARGET_TITLE"' in source
