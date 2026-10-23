@@ -10,7 +10,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from ppma_code import credentials, main as code_main
+from ppma_code import credentials
+from ppma_code import main as code_main
 from ppma_code.github import GitHub
 
 
