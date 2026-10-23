@@ -42,6 +42,38 @@ def _refuse(message: str) -> PermanentInferenceError:
     return error
 
 
+def build_message(text: str, request_id: str, context_id: str) -> dict[str, Any]:
+    """One ``SendMessage`` request with a single text part.
+
+    The text is the whole prompt (a mission's JSON body, or an ask rendered for the gateway):
+    the adapter never sends a file, a tool trace or a second part.
+    """
+    return {
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "method": "SendMessage",
+        "params": {
+            "message": {
+                "messageId": f"ppma-message-{request_id}",
+                "contextId": context_id,
+                "role": "ROLE_USER",
+                "parts": [{"text": text}],
+            }
+        },
+    }
+
+
+def encode_request(payload: Mapping[str, Any], *, limit: int = MAX_REQUEST_BYTES) -> bytes:
+    """UTF-8 JSON bytes of one A2A request, held to ``limit``."""
+    try:
+        body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError, OverflowError, UnicodeError, RecursionError):
+        raise _refuse("A2A request contains invalid UTF-8 or data") from None
+    if len(body) > limit:
+        raise _refuse("A2A request exceeds allowed byte size")
+    return body
+
+
 def _budget_refuse(message: str) -> BudgetExhaustedError:
     """A hard budget refusal happened before any request left PPMA."""
     error = BudgetExhaustedError(message)
@@ -49,14 +81,31 @@ def _budget_refuse(message: str) -> BudgetExhaustedError:
     return error
 
 
-def _parse_final(response: object, request_id: str, context_id: str) -> str:
+def _restates_its_parts(parts: list[str]) -> bool:
+    """True when the last part is the earlier parts written out again, in order.
+
+    JiuwenSwarm's gateway answers with one part per streamed token and then the assembled
+    text. Only an exact reproduction is dropped, so an answer that genuinely arrives in
+    several parts is still reported whole.
+    """
+    if len(parts) < 2:
+        return False
+    final, earlier = parts[-1], parts[:-1]
+    return any(final == joiner.join(earlier) for joiner in ("", " ", "\n"))
+
+
+_ECHOED_FIELDS = frozenset({"history", "status"})
+"""Task fields the gateway fills from what PPMA sent, not from what it answered.
+
+The pinned gateway echoes the submitted message under ``history``, so measuring the whole task
+would refuse a normal ask — a Core prompt is far larger than a reply — while the answer is
+short. ``status`` may carry working-state reasoning, which is never read. The reply allowance
+therefore applies to the artifacts, and the transport's own byte cap bounds the whole body.
+"""
+
+
+def parse_final_response(response: object, request_id: str, context_id: str) -> str:
     """Read only a terminal task's 'response' text artifact; never expose thought/status."""
-    try:
-        size = len(json.dumps(response, allow_nan=False, ensure_ascii=False).encode("utf-8"))
-    except (TypeError, ValueError, OverflowError, UnicodeError, RecursionError) as exc:
-        raise PermanentInferenceError("A2A returned an invalid JSON result") from exc
-    if size > MAX_RESPONSE_BYTES:
-        raise PermanentInferenceError("A2A response exceeds allowed byte size")
     if not isinstance(response, Mapping):
         raise PermanentInferenceError("A2A response is not an object")
     if response.get("jsonrpc") != "2.0" or response.get("id") != request_id:
@@ -71,6 +120,18 @@ def _parse_final(response: object, request_id: str, context_id: str) -> str:
         raise PermanentInferenceError("A2A result is not a task")
     if task.get("contextId") != context_id or not (isinstance(task.get("id"), str) and task["id"]):
         raise PermanentInferenceError("A2A task identity mismatch")
+    try:
+        size = len(
+            json.dumps(
+                {key: value for key, value in task.items() if key not in _ECHOED_FIELDS},
+                allow_nan=False,
+                ensure_ascii=False,
+            ).encode("utf-8")
+        )
+    except (TypeError, ValueError, OverflowError, UnicodeError, RecursionError) as exc:
+        raise PermanentInferenceError("A2A returned an invalid JSON result") from exc
+    if size > MAX_RESPONSE_BYTES:
+        raise PermanentInferenceError("A2A response exceeds allowed byte size")
     status = task.get("status")
     if not isinstance(status, Mapping) or status.get("state") != "TASK_STATE_COMPLETED":
         raise PermanentInferenceError("A2A task not completed; do not resubmit")
@@ -114,6 +175,11 @@ def _parse_final(response: object, request_id: str, context_id: str) -> str:
             texts.append(value)
     if not seen_response or not texts:
         raise PermanentInferenceError("A2A missing final text response")
+    if _restates_its_parts(texts):
+        # The pinned gateway streams one text part per token and appends the assembled answer
+        # as a last part: keeping both would report the answer twice, and reporting only the
+        # stream would lose its separators. The last part is the answer.
+        texts = texts[-1:]
     report = "\n".join(texts)
     if len(report.encode("utf-8")) > MAX_REPORT_BYTES:
         raise PermanentInferenceError("A2A final report exceeds allowed byte size")
@@ -207,13 +273,22 @@ class JiuwenSwarmA2AHarness:
             raise _budget_refuse("A2A dispatch time expired before transport")
         try:
             response = await asyncio.wait_for(self._transport(payload), timeout=remaining)
+        except PermanentInferenceError as exc:
+            # An admission refusal proven to happen before the request left PPMA is not
+            # ambiguous; every other failure, even one whose reply was lost, may have been
+            # accepted already, so it is never classified as retry-safe.
+            if exc.calls == 0:
+                raise
+            raise PermanentInferenceError(
+                "A2A submission outcome ambiguous; reconcile remotely, never auto-resubmit"
+            ) from None
         except Exception:
             # A dropped reply may mean the remote task was already accepted. Never
             # classify this as safe-to-retry or expose transport exception details.
             raise PermanentInferenceError(
                 "A2A submission outcome ambiguous; reconcile remotely, never auto-resubmit"
             ) from None
-        report = _parse_final(response, request_id, context_id)
+        report = parse_final_response(response, request_id, context_id)
         return DispatchResult(
             dispatch_id=envelope.dispatch_id,
             outcome=DispatchOutcome.COMPLETED,

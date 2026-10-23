@@ -1,10 +1,10 @@
 """Pinned, bounded HTTP egress for the JiuwenSwarm A2A gateway (Issue #807).
 
-This is the concrete transport behind ``JiuwenSwarmA2AHarness``. It is still **unwired**:
-nothing in ``bootstrap`` builds it, no engine slot offers it, and no test opens a non-loopback
-socket. What it fixes in code, rather than in prose, is the set of admission rules the plan
-(``docs/plans/2026-10-19-jiuwenswarm-a2a-integration.md``) requires before any dispatch may
-leave PPMA:
+This is the concrete transport behind ``JiuwenSwarmA2AHarness`` and ``JiuwenSwarmAgent``: the
+``jiuwenswarm-a2a`` engine slot in ``bootstrap`` builds it lazily, and no test opens a
+non-loopback socket. What it fixes in code, rather than in prose, is the set of admission rules
+the plan (``docs/plans/2026-10-19-jiuwenswarm-a2a-integration.md``) requires before any request
+may leave PPMA:
 
 - **Endpoint policy.** Only ``https`` for a remote gateway; plain ``http`` is accepted only when
   every resolved address is loopback, which is how a local gateway listens by default. Embedded
@@ -60,6 +60,13 @@ PROTOCOL_VERSION = "1.0.0"
 AGENT_CARD_PATH = "/.well-known/agent-card.json"
 MAX_REQUEST_BYTES = 16_384
 MAX_RESPONSE_BYTES = 32_768
+MAX_JSON_ESCAPE_FACTOR = 6
+"""How much a byte can grow when it is re-encoded as JSON text: ``\\u001f`` is six characters.
+
+The pinned gateway echoes the submitted message inside its reply's task history, so a reply's
+body is at least as large as the request it answers. The read bound is therefore the request
+size times this factor plus the fixed reply allowance, never the fixed allowance alone.
+"""
 MAX_ENDPOINT_CHARS = 2_048
 MAX_ADDRESSES = 8
 MAX_IN_FLIGHT_DISPATCHES = 8
@@ -362,8 +369,9 @@ def _read_json(
     opener: urllib.request.OpenerDirector,
     request: urllib.request.Request,
     timeout: float,
+    limit: int = MAX_RESPONSE_BYTES,
 ) -> object:
-    """One bounded read: a wall-clock deadline and a fixed byte cap, over a single loop."""
+    """One bounded read: a wall-clock deadline and a byte cap, over a single loop."""
     deadline = time.monotonic() + timeout
     try:
         response = opener.open(request, timeout=timeout)
@@ -386,7 +394,7 @@ def _read_json(
     # One byte over the cap is requested on purpose: that byte is the overflow probe, and
     # keeping it in this loop means the deadline is checked before it like before every other
     # receive. A separate probe read would block on a stalled chunked body after the budget.
-    remaining = MAX_RESPONSE_BYTES + 1
+    remaining = limit + 1
     try:
         with response:
             while remaining:
@@ -405,7 +413,7 @@ def _read_json(
     except (OSError, http.client.HTTPException, ValueError) as exc:
         raise A2AEgressError("A2A gateway could not be reached", transient=True) from exc
     body = b"".join(chunks)
-    if len(body) > MAX_RESPONSE_BYTES:
+    if len(body) > limit:
         raise A2AEgressError("A2A gateway response exceeds the allowed byte size")
     try:
         return json.loads(body.decode("utf-8"))
@@ -418,6 +426,7 @@ def post_json(
     headers: Mapping[str, str],
     body: bytes,
     timeout: float,
+    max_response_bytes: int,
 ) -> object:
     """Default POST: one request to the pinned address, no redirect, bounded response."""
     request = urllib.request.Request(
@@ -426,7 +435,7 @@ def post_json(
         headers={"Content-Type": "application/json", **headers},
         method="POST",
     )
-    return _read_json(_opener(endpoint.address), request, timeout)
+    return _read_json(_opener(endpoint.address), request, timeout, max_response_bytes)
 
 
 def get_card_json(endpoint: A2AEndpoint, headers: Mapping[str, str], timeout: float) -> object:
@@ -437,7 +446,8 @@ def get_card_json(endpoint: A2AEndpoint, headers: Mapping[str, str], timeout: fl
     return _read_json(_opener(endpoint.address), request, timeout)
 
 
-Post = Callable[[A2AEndpoint, Mapping[str, str], bytes, float], object]
+Post = Callable[[A2AEndpoint, Mapping[str, str], bytes, float, int], object]
+"""``(endpoint, headers, body, timeout, max_response_bytes) -> parsed reply``."""
 Get = Callable[[A2AEndpoint, Mapping[str, str], float], object]
 
 
@@ -465,6 +475,106 @@ def _headers(token: str | None) -> dict[str, str]:
     return headers
 
 
+class InFlightCeiling:
+    """How many egress workers one gateway may have on the wire at once (#807 review F7).
+
+    A transport built per send would count nothing: every send would see an empty counter and
+    the ceiling would never apply. The counter therefore lives here and is handed to whichever
+    transport is built for the endpoint, so abandoned workers across sends are still bounded.
+    """
+
+    def __init__(self, limit: int = MAX_IN_FLIGHT_DISPATCHES) -> None:
+        if limit <= 0:
+            raise ValueError("A2A in-flight ceiling must be positive")
+        self._limit = limit
+        self._in_flight = 0
+        self._gate = threading.Lock()
+
+    def reserve(self) -> None:
+        """Take one slot, refusing rather than piling up an unbounded worker."""
+        with self._gate:
+            if self._in_flight >= self._limit:
+                raise _refuse("A2A egress already has the maximum number of requests in flight")
+            self._in_flight += 1
+
+    def release(self) -> None:
+        """Return one slot; only a reserved one may be released."""
+        with self._gate:
+            self._in_flight -= 1
+
+
+class LazyA2AHttpTransport:
+    """Build one ``A2AHttpTransport`` on first use, so saving settings never resolves a host.
+
+    Endpoint admission runs DNS, and a settings save must not do network work (a save can be a
+    draft or a probe). The first dispatch resolves and pins the endpoint; every dispatch gets a
+    fresh transport, so a later DNS answer is admitted again rather than inherited. The in-flight
+    ceiling outlives those transports, so it counts every worker the endpoint has on the wire.
+
+    ``token`` may be a callable: it is read in the worker thread right before a request, so a
+    dispatch holds no credential between sends and an owner whose keychain is locked sends none.
+    """
+
+    def __init__(
+        self,
+        url: str,
+        *,
+        attestation: DeploymentAttestation,
+        token: str | Callable[[], str | None] | None = None,
+        allow_plain_http: bool = False,
+        timeout: float = 30.0,
+        max_request_bytes: int = MAX_REQUEST_BYTES,
+        max_response_bytes: int = MAX_RESPONSE_BYTES,
+    ) -> None:
+        attestation.admit()
+        _admit_timeout(timeout, label="A2A transport timeout")
+        if max_request_bytes <= 0:
+            raise ValueError("A2A transport request bound must be positive")
+        if max_response_bytes <= 0:
+            raise ValueError("A2A transport response bound must be positive")
+        if token is not None and not callable(token):
+            _admit_token(token)
+        self._url = url
+        self._attestation = attestation
+        self._token = token
+        self._allow_plain_http = allow_plain_http
+        self._timeout = timeout
+        self._max_request_bytes = max_request_bytes
+        self._max_response_bytes = max_response_bytes
+        self._ceiling = InFlightCeiling()
+
+    def _build(self) -> A2AHttpTransport:
+        endpoint = A2AEndpoint.parse(self._url, allow_plain_http=self._allow_plain_http)
+        token = self._token
+        if callable(token):
+            try:
+                token = token()
+            except Exception as exc:
+                # An unreadable credential means nothing was sent; never send it unauthenticated.
+                raise _refuse("A2A bearer token could not be read") from exc
+            _admit_token(token)
+        return A2AHttpTransport(
+            endpoint,
+            attestation=self._attestation,
+            token=token,
+            timeout=self._timeout,
+            max_request_bytes=self._max_request_bytes,
+            max_response_bytes=self._max_response_bytes,
+            ceiling=self._ceiling,
+        )
+
+    async def __call__(self, payload: Mapping[str, Any]) -> object:
+        """Resolve (off the loop) and send one request through the admitted endpoint."""
+        try:
+            transport = await asyncio.to_thread(self._build)
+        except A2AEgressError:
+            raise
+        except Exception:
+            # Admission failed before any request existed: a proven zero-egress refusal.
+            raise _refuse("A2A endpoint could not be admitted") from None
+        return await transport(payload)
+
+
 class A2AHttpTransport:
     """One POST per dispatch to an admitted JiuwenSwarm gateway; never retries or redirects.
 
@@ -474,9 +584,10 @@ class A2AHttpTransport:
     or delay, a later dispatch. It runs until its socket times out and then ends; a dispatch
     cancelled before its worker reaches its first statement sends nothing at all.
 
-    ``MAX_IN_FLIGHT_DISPATCHES`` bounds the workers that can exist at once. The harness
-    dispatches one at a time, so the ceiling is only reached by abandoned requests piling up;
-    a dispatch beyond it is refused unsent rather than starting an unbounded thread.
+    ``InFlightCeiling`` bounds the workers that can exist at once; a transport built for every
+    send shares the ceiling of the transport that built it (``LazyA2AHttpTransport``), so
+    abandoned requests piling up across sends are refused unsent rather than starting an
+    unbounded number of threads.
     """
 
     def __init__(
@@ -487,16 +598,24 @@ class A2AHttpTransport:
         token: str | None = None,
         timeout: float = 30.0,
         post: Post = post_json,
+        max_request_bytes: int = MAX_REQUEST_BYTES,
+        max_response_bytes: int = MAX_RESPONSE_BYTES,
+        ceiling: InFlightCeiling | None = None,
     ) -> None:
         attestation.admit()
         _admit_timeout(timeout, label="A2A transport timeout")
+        if max_request_bytes <= 0:
+            raise ValueError("A2A transport request bound must be positive")
+        if max_response_bytes <= 0:
+            raise ValueError("A2A transport response bound must be positive")
         _admit_token(token)
         self._endpoint = endpoint
         self._token = token
         self._timeout = timeout
         self._post = post
-        self._in_flight = 0
-        self._gate = threading.Lock()
+        self._max_request_bytes = max_request_bytes
+        self._max_response_bytes = max_response_bytes
+        self._ceiling = ceiling if ceiling is not None else InFlightCeiling()
 
     @property
     def endpoint(self) -> A2AEndpoint:
@@ -509,8 +628,8 @@ class A2AHttpTransport:
             body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
         except (TypeError, ValueError, OverflowError, RecursionError):
             raise _refuse("A2A request cannot be encoded") from None
-        if len(body) > MAX_REQUEST_BYTES:
-            # A direct caller of this transport is still held to the dispatch byte budget.
+        if len(body) > self._max_request_bytes:
+            # A direct caller of this transport is still held to its stated byte budget.
             raise _refuse("A2A request exceeds allowed byte size")
         self._reserve()
         abandoned = threading.Event()
@@ -539,14 +658,10 @@ class A2AHttpTransport:
 
     def _reserve(self) -> None:
         """Take one in-flight slot, refusing rather than piling up an unbounded worker."""
-        with self._gate:
-            if self._in_flight >= MAX_IN_FLIGHT_DISPATCHES:
-                raise _refuse("A2A egress already has the maximum number of requests in flight")
-            self._in_flight += 1
+        self._ceiling.reserve()
 
     def _release(self) -> None:
-        with self._gate:
-            self._in_flight -= 1
+        self._ceiling.release()
 
     @staticmethod
     def _consume(outcome: asyncio.Future[object]) -> None:
@@ -577,7 +692,13 @@ class A2AHttpTransport:
             # The await was cancelled before this worker reached its first statement: send
             # nothing, so a dispatch PPMA has stopped waiting for does not still leave.
             return None
-        return self._post(self._endpoint, _headers(self._token), body, self._timeout)
+        return self._post(
+            self._endpoint,
+            _headers(self._token),
+            body,
+            self._timeout,
+            MAX_JSON_ESCAPE_FACTOR * len(body) + self._max_response_bytes,
+        )
 
     @staticmethod
     def _settle(

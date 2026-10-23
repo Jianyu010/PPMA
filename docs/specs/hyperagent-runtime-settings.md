@@ -499,3 +499,50 @@ needed to activate the model. For HTTPS URLs, the insecure-remote-HTTP opt-in
 is disabled and sent as `false`; switching back to a remote HTTP URL requires
 an explicit fresh opt-in. The backend independently enforces the HTTP policy.
 
+## JiuwenSwarm A2A backend (#807)
+
+The main slot accepts a fifth kind, `jiuwenswarm-a2a`, for a running JiuwenSwarm Gateway's A2A
+JSON-RPC entry (upstream default `http://127.0.0.1:19100/a2a`). It is a *delegated agent*, shown
+in Settings as **JiuwenSwarm (A2A)**, not a model vendor: every ask is one `SendMessage` carrying
+the rendered prompt as text, and only the final `response` artifact is read back. Working-state,
+reasoning and tool-trace events are never surfaced, stored or logged. System-1 does not accept the
+kind (closed-option asks keep an OpenAI-compatible engine), and the A2A endpoint is not the
+JiuwenSwarm web UI or a model `api_base`.
+
+The form takes the endpoint, an optional bearer token, an optional model label and a required
+attestation checkbox. Saving without the attestation fails with 422; the attestation says the
+gateway runs the pinned release with tools disabled or read-only and reasoning exposure off.
+`engines.json` keeps the endpoint, the attested flag and the insecure-HTTP opt-in — never the
+token. The token goes to the native OS keychain bound to the endpoint URL, like an API key
+(#936): moving the slot to another gateway drops it, and a draft probe uses only a key supplied
+in the form.
+
+Plain `http` is admitted only for an all-loopback endpoint, and only after the explicit switch;
+a remote gateway must be `https` and resolve to a public address. Save applies that rule to the
+literal host without resolving it, so it refuses a slot the transport would always refuse; a name
+that only resolves to loopback is saved by its address or over `https`. The transport resolves
+once and pins the address, follows no redirects, ignores environment proxies, caps the response
+and never puts the token in an error. The read bound follows the request (the pinned gateway
+echoes the submitted message in its reply's history) plus a fixed reply allowance, and the reply
+allowance itself is measured over the task's artifacts, not the echo. Remote usage is unknown, so
+answers report it as unknown, a hard `max_cost_usd` ceiling is refused before egress, and an
+unanswered send is reported as ambiguous rather than retried.
+
+**Attachments.** The ask sends one text part: an inline text attachment is rendered into that
+part, while a picture, a binary file or a URI the remote would have to fetch is refused before
+the prompt is built, rather than answered without it.
+
+**Health and Test connection.** `GET /_local/engines/health` reads the gateway's Agent Card
+(same-origin, pinned protocol, token attached) instead of spending an inference call; its detail
+names the endpoint as reachable or the refusal reason. **Test connection** still performs one
+bounded synthetic ask, so it can spend the gateway's own model budget.
+
+**Dispatch roster.** With the slot checked in, `jiuwenswarm-a2a@main` is a text-only candidate
+after every workspace CLI and before other URL engines: the roster runs it through the slot's own
+`JiuwenSwarmA2AHarness`, records `jiuwenswarm-a2a@main` as the engine and describes the mission as
+research-and-draft only. A dispatch with a tool scope, a stop condition or a hard token/cost
+budget never routes there — each is a refusal at send time, so the roster drops the candidate
+before `choose` rather than failing a mission another engine could answer. The gateway is never
+given a workspace.
+
+

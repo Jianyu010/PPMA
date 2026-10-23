@@ -1,0 +1,54 @@
+{
+  "result": {
+    "task": {
+      "id": "e442b34e-6e73-436f-8279-aeda6be6f64f",
+      "contextId": "ppma-45652c78b95c43c7a179f0a7c252e951",
+      "status": {
+        "state": "TASK_STATE_COMPLETED"
+      },
+      "artifacts": [
+        {
+          "artifactId": "e442b34e-6e73-436f-8279-aeda6be6f64f_response",
+          "name": "response",
+          "parts": [
+            {
+              "text": "pong"
+            },
+            {
+              "text": "pong"
+            }
+          ],
+          "metadata": {
+            "external_session_id": "ppma-45652c78b95c43c7a179f0a7c252e951"
+          }
+        }
+      ],
+      "history": [
+        {
+          "messageId": "ppma-message-45652c78b95c43c7a179f0a7c252e951",
+          "contextId": "ppma-45652c78b95c43c7a179f0a7c252e951",
+          "taskId": "e442b34e-6e73-436f-8279-aeda6be6f64f",
+          "role": "ROLE_USER",
+          "parts": [
+            {
+              "text": "{\"goal\": \"Reply with the single word: pong\", \"completion\": [\"one word\"], \"context\": []}"
+            }
+          ]
+        },
+        {
+          "messageId": "c283b013-cfa5-4536-8100-bac5a4a14969",
+          "contextId": "ppma-45652c78b95c43c7a179f0a7c252e951",
+          "taskId": "e442b34e-6e73-436f-8279-aeda6be6f64f",
+          "role": "ROLE_AGENT",
+          "parts": [
+            {
+              "text": "Processing..."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "id": "45652c78b95c43c7a179f0a7c252e951",
+  "jsonrpc": "2.0"
+}

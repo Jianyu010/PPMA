@@ -47,8 +47,8 @@ hints at the component or port closest to them.
 |---|---|---|---|---|
 | **North** | Apps: native apps (App SDK), or existing third-party apps through `ppma-bridge` connectors | The user's world: facts in, commands out | **North contract v0** (`docs/contract.md`), public and versioned | Built; bridge planned (#137) |
 | **West** | Agents that *consult* PPMA (a chat agent, the user's assistant) | Read-only use of memory; what they do comes back as ordinary events from the north (ADR-0020) | Memory views, `explain`, `recall` (planned), exposed over MCP | Views and `explain` built; `recall` and MCP planned (#94) |
-| **East** | Third-party agents (Claude Code, Codex, opencode, …) | Work PPMA *delegates*: autonomous, bounded, results are proposals | HyperAgent's `Harness` port, called by Missions | One bounded call per dispatch (ADR-0022); with live Claude Code, a confined process per mission (#164); containers planned |
-| **South** | Model vendors (LLM, VLM, JEV); storage backends (SQLite; Mem0-like systems only as a derived index) | What PPMA *runs on*: no autonomy, called and answered | HyperAgent's `ask` port; Storage ports | Built (fake, record/replay, headless Claude Code, OpenAI-compatible; SQLite) |
+| **East** | Third-party agents (Claude Code, Codex, opencode, JiuwenSwarm, …) | Work PPMA *delegates*: autonomous, bounded, results are proposals | HyperAgent's `Harness` port, called by Missions | One bounded call per dispatch (ADR-0022); with live Claude Code, a confined process per mission (#164); a JiuwenSwarm gateway over A2A, text-only (#807); containers planned |
+| **South** | Model vendors (LLM, VLM, JEV); storage backends (SQLite; Mem0-like systems only as a derived index) | What PPMA *runs on*: no autonomy, called and answered | HyperAgent's `ask` port; Storage ports | Built (fake, record/replay, headless Claude Code, OpenAI-compatible, a JiuwenSwarm gateway over A2A as one bounded ask; SQLite) |
 
 **How other software plugs in.** As an app (north: the contract, or a bridge connector), as a
 consulting agent (west: read-only memory), or as an engine (south/east: an adapter behind a
@@ -658,6 +658,26 @@ base). The fake agent is used by
 all tests and by `ppma serve --profile fake`, the mock backend app repos develop against. The
 ports are internal and unversioned until they need to be published.
 
+**JiuwenSwarm over A2A (#807).** JiuwenSwarm is an agent system, not a model vendor: its opt-in
+A2A gateway is one more engine behind the same ports, never a chat-completions endpoint. Selecting
+`jiuwenswarm-a2a` as the main backend asks it once per request (one `SendMessage` carrying one text
+part, a fresh message and context identity per attempt) and reads only the final `response`
+artifact; working-state, reasoning and tool traces never enter PPMA's answers, evidence or logs.
+The same slot is offered to the dispatch roster as a text-only candidate with its own
+`JiuwenSwarmA2AHarness`; a dispatch with a tool scope, a stop condition or a hard token/cost budget
+never routes there, and the gateway never gets a workspace. Only an inline text attachment travels
+with an ask: a picture, a binary file or a URI the remote would fetch is refused rather than
+answered without it. The endpoint is owner-configured, its bearer token lives in the OS keychain
+bound to that URL, and the backend is saved only after the owner attests the deployment profile this
+client was written against (pinned release, tools disabled or read-only, reasoning not exposed). Save
+admits only what the transport admits (plain `http` to a literal loopback host with the explicit
+switch, `https` otherwise) without resolving DNS, and the bounded transport then resolves the
+endpoint once and pins the address, follows no redirects, caps the response — sized to the request
+the gateway echoes — permits plain `http` only for an all-loopback gateway behind the switch and
+requires `https` for a remote one. Remote usage is unknown: answers report it as unknown and a hard
+cost ceiling is refused before egress, and a submission whose outcome cannot be proven is never
+retried.
+
 **In HyperAgent** (planned, #162): routing and fallback chains (#156), vendor translation, strict
 answer validation and honest provenance (#155), timeouts, retries and budgets (#157; no rate limits, ADR-0028 Amendment 1),
 record/replay per service class (#158), shadow runs (#160), and a
@@ -751,7 +771,7 @@ import only `common` and the component's own `_common`). Until then, CI enforces
 | Epistemic Core | `core.core` (the `Core` seam), `triggers`, `decisions`, `records`, `observations`, `calibration`, `expiry`, `commit`, `credentials` (app tokens as committed records, ADR-0030), `flow` (labels, clearances, rule 13; ADR-0033), `dispatch_diagnostics`, `asking`, `views`; `core.facade` (facade: `commits`, `events`, `wake`, `timers`, `imports`, `flow`); `core.surface.*` (entry, primitives, verbs, categories, render, chunking, size); `core.plugins.*`; `core.skeleton.*` (nodes, links, explain); `core.ingestor.*`; `core.commander.*` (plans, plan_check, tools, wakes, work) | bridge re-check of flow policy (#137); media routing live; Codex/opencode agents |
 | Missions | `missions.sandbox`, `worker`, `staging` | scope (#169); long-lived missions (#170); durability (#171); isolation (#164) |
 | Storage | `storage.ports.read`, `write`, `backup`; `storage.adapters.memory`, `sqlite`, `files`, `backup` | other backends; a derived index builder |
-| HyperAgent | `hyper_agent.ports.{types, harness, errors, ask, tasks}`; `hyper_agent.adapters.agents.{fake, claude_code, _sandbox, openai_compat, llm_client, replay, routing}`, `adapters.harnesses.ask`, `adapters.replay.cassette` | #154–#161, #165; JEV (#91), Qwen-VL (#90) |
+| HyperAgent | `hyper_agent.ports.{types, harness, errors, ask, tasks}`; `hyper_agent.adapters.agents.{fake, claude_code, _sandbox, openai_compat, llm_client, replay, routing, jiuwenswarm}`, `adapters.harnesses.{ask, roster, jiuwenswarm_a2a, jiuwenswarm_http}`, `adapters.replay.cassette` | #154–#161, #165; JEV (#91), Qwen-VL (#90) |
 | Common | `common.version` (the build version, #1262) | boundary types and Protocols (#152) |
 | Composition | `bootstrap.build(profile)`, `bootstrap.wiring` (agents, the object graph, plug-in dirs), `bootstrap.data_dir`, `bootstrap.backups`, `bootstrap.suite_guide`, `cli` (`serve`, `backup`, `restore`) | the agent routing table as configuration |
 
