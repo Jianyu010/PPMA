@@ -77,6 +77,7 @@ from ppma.core.observations import Observation
 from ppma.core.views import Views
 from ppma.hyper_agent.adapters.agents.call_policy import CallPolicy, CallPolicyAgent
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
+from ppma.hyper_agent.adapters.agents.local_router import LocalRouterAgent
 from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
 from ppma.hyper_agent.adapters.agents.tally import CallCap, CappedAgent, TallyAgent
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
@@ -717,6 +718,16 @@ def build(
     else:
         # Outermost but the tally, so every other live agent goes through it.
         inner = per_call(inner)
+    if manager is not None:
+        # The preference dial and the one optional local engine sit between the tally and the
+        # engines, so a switched ask is still one counted reply (#773 §11). With routing off, or
+        # with no local model, the router delegates straight to the runtime agent.
+        inner = LocalRouterAgent(
+            inner,
+            lambda: manager.local_agent,
+            state=manager.routing,
+            clock=_utcnow,
+        )
     built_agent = TallyAgent(inner, mode=inference, cassette=store, cap=cap)
     missions: Harness | None = None
     if inference == "live":
@@ -799,7 +810,7 @@ def build(
         harness=missions,
         backups=backups,
         default_zone=default_zone,
-        engine_ready=(lambda: manager.agent.selected("main") is not None) if manager else None,
+        engine_ready=(lambda: _engine_ready(manager)) if manager else None,
     )
     return _app(
         wired,
@@ -826,6 +837,16 @@ def _with_cassette(agent: Agent, store: CassetteStore | None, inference: str) ->
 def _tally(agent: Agent) -> Callable[[], Any] | None:
     """The agent's call tally for ``/_local/status`` (PPMA#324)."""
     return agent.snapshot if isinstance(agent, TallyAgent) else None
+
+
+def _engine_ready(manager: EngineManager) -> bool:
+    """Whether at least one engine could answer now (#773 §9).
+
+    A local model is optional, so readiness is "either target is usable": an install with only
+    the API configured is ready, and so is one with only a working local model. Emptiness is the
+    only not-ready answer, which keeps the connection light honest when the owner drops the API.
+    """
+    return manager.routing().api_ready or manager.local_agent is not None
 
 
 def _fallback_engine_from(manager: EngineManager) -> FallbackEngine:
