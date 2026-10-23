@@ -533,12 +533,14 @@ class MissionInputRegistration:
         task: MissionTask,
         now: datetime,
     ) -> MissionScan:
-        """The scan record after this batch: cursor by what was scanned, replay by what is left.
+        """The scan record after this batch: cursor by what it took, replay by what is left.
 
-        The cursor advances by exactly the entries read (the batch is bounded, so a backlog is
-        drained over several passes); ``backfill_until`` stays at the install boundary until the
-        replay is caught up, ``live_joined`` says whether the task may receive live input now, and
-        ``unregistered`` counts what this batch did not reach.
+        The cursor advances by exactly the entries the batch examined, which is a prefix of what it
+        read: a batch that stops for want of room ends on the last entry it took, so the event it
+        could not admit is retried by the next pass instead of being stepped over (§15).
+        The batch is bounded, so a backlog is drained over several passes; ``backfill_until`` stays
+        at the install boundary until the replay is caught up, ``live_joined`` says whether the task
+        may receive live input now, and ``unregistered`` counts what this batch did not reach.
         """
         cursor = entries[-1].seq if entries else scan.cursor
         caught_up = cursor >= scan.boundary
