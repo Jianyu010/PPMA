@@ -87,7 +87,14 @@ def _now() -> datetime:
 
 
 def _matcher() -> MissionMatcher:
-    """The §21.10 story-1 grant: this repo, this pull/issue id, this event type."""
+    """A grant over the fixture event: this repo, this pull/issue id, this event type.
+
+    The identity is a payload fact here on purpose: this file exercises the *payload* half of the
+    fact mapping (``PAYLOAD_FIELDS``), which is the path an app takes when its own schema declares
+    the identity. The story (``tests/runtime/test_mission_story_ci.py``) is what models an event as
+    ``code`` really emits it, and pins its revision through the envelope's ``resources``;
+    ``tests/core/mission_control/test_routes.py`` covers both sources and which one wins.
+    """
     return MissionMatcher(
         clauses=(
             MatchClause(
