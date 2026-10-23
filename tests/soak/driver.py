@@ -46,6 +46,9 @@ CLIENT_MARGIN_S = 60.0
 SENSITIVE_LABELS = ("health", "financial", "personal")
 """The labels that need a clearance (ADR-0033)."""
 
+REQUIRED_PHASES = ("history", "operations")
+"""The complete synthetic scenario. Evidence is incomplete when either phase is absent."""
+
 
 @dataclass
 class Observation:
@@ -321,13 +324,13 @@ class Night:
             if response.status != 200:
                 self.seen.problems.append(f"manifest {manifest.app}: {response.status}")
         await self._clear_all()
-        await self._phase("history", self._import_history("history"))
+        await self._phase(REQUIRED_PHASES[0], self._import_history(REQUIRED_PHASES[0]))
         if await self._capped():
             self.seen.problems.append("operations skipped: the night's call cap was hit")
             return
         operations = scenario.operations(datetime.now(UTC))
         await self._phase(
-            "operations",
+            REQUIRED_PHASES[1],
             asyncio.gather(*(self._post("operations", message) for message in operations)),
         )
 
