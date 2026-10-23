@@ -2,7 +2,8 @@
 # Job-started hook of a `ppma-gate` runner (ACTIONS_RUNNER_HOOK_JOB_STARTED; PPMA#342).
 # A runner label only routes jobs: any workflow file, a PR's included, can ask for
 # `[self-hosted, ppma-gate]`. This hook is the boundary. It admits only the workflows that
-# run main's own code (the gate, the nightly report, PR/issue labelling and triage, and the stable release, from main) and contracts releases
+# run main's own code (the gate, the nightly report, PR/issue labelling and triage, the E2E
+# evidence and closure workflows, and the stable release, from main) and contracts releases
 # (release-contracts.yml, from main since #443), and it starts every job with an empty
 # workspace, so nothing carries over between jobs.
 set -euo pipefail
@@ -12,6 +13,7 @@ case $ref in
   "$repo/.github/workflows/gate.yml@refs/heads/main" | \
   "$repo/.github/workflows/gate-queue.yml@refs/heads/main" | \
   "$repo/.github/workflows/e2e-evidence.yml@refs/heads/main" | \
+  "$repo/.github/workflows/e2e-closure-coordinator.yml@refs/heads/main" | \
   "$repo/.github/workflows/nightly.yml@refs/heads/main" | \
   "$repo/.github/workflows/pr-status.yml@refs/heads/main" | \
   "$repo/.github/workflows/label-lint.yml@refs/heads/main" | \
@@ -20,7 +22,7 @@ case $ref in
   "$repo/.github/workflows/release-ppma.yml@refs/heads/main" | \
   "$repo/.github/workflows/release-contracts.yml@refs/heads/main") ;;
   *)
-    echo "::error::ppma-gate runners run only main's gate, gate queue, nightly, labelling, triage and release workflows and contracts release workflows; refused '${ref:-<none>}'"
+    echo "::error::ppma-gate runners run only main's gate, gate queue, nightly, labelling, triage, E2E evidence/closure and release workflows and contracts release workflows; refused '${ref:-<none>}'"
     exit 1 ;;
 esac
 ws=${GITHUB_WORKSPACE:-}
