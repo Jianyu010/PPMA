@@ -21,6 +21,7 @@ REQUIRED = (
     ("arch", "Architecture boundaries (make arch)"),
     ("test", "Tests (make test)"),
     ("review-tool-test", "Reviewer tool tests (make review-tool-test)"),
+    ("dashboard-test", "Dashboard tests (make dashboard-test)"),
     ("conformance-profiles", "Conformance profiles (make conformance-profiles)"),
     ("conformance-linking", "Connector linking (make conformance-linking)"),
     ("conformance-connectors", "Connector upstreams (make conformance-connectors)"),
@@ -60,7 +61,12 @@ def _assert_required_parity(workflow: str, makefile: str) -> None:
         run_lines = [line.strip() for line in step.splitlines() if line.lstrip().startswith("run:")]
         assert run_lines == [f"run: {command}"], f"{name}: gate omitted, changed or masked"
         assert "continue-on-error" not in step, f"{name}: fail-open gate"
-        if target in {"review-tool-test", "conformance-linking", "conformance-connectors"}:
+        if target in {
+            "review-tool-test",
+            "dashboard-test",
+            "conformance-linking",
+            "conformance-connectors",
+        }:
             timeout_lines = [
                 line.strip()
                 for line in step.splitlines()
@@ -141,9 +147,9 @@ def test_makefile_prerequisite_reorder_fails_parity() -> None:
     """The CI step order must track Makefile ordering, not only its target set."""
     makefile = MAKEFILE.read_text(encoding="utf-8")
     check_line = next(line for line in makefile.splitlines() if line.startswith("check:"))
-    original = "review-tool-test conformance-profiles"
+    original = "dashboard-test conformance-profiles"
     assert original in check_line
-    swapped = check_line.replace(original, "conformance-profiles review-tool-test", 1)
+    swapped = check_line.replace(original, "conformance-profiles dashboard-test", 1)
     reordered = makefile.replace(check_line, swapped, 1)
     with pytest.raises(AssertionError):
         _assert_required_parity(WORKFLOW.read_text(encoding="utf-8"), reordered)

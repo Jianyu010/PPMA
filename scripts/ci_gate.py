@@ -63,6 +63,7 @@ import argparse
 import base64
 import binascii
 import calendar
+import http.client
 import json
 import os
 import re
@@ -435,6 +436,34 @@ def tier1_problems(runs: list[dict[str, Any]], required: list[str]) -> list[str]
         elif found.get("conclusion") != "success":
             problems.append(f"`{name}` concluded {found.get('conclusion')}")
     return problems
+
+
+# The merger (``scripts/ci_merge.py``) lists only PRs into this branch. The gate uses the same
+# literal, so the two sides of the contract cannot drift apart when the repository's default
+# branch is renamed (#1298, review F7).
+TARGET_BRANCH = "main"
+
+
+def targets_main(pull: dict[str, Any]) -> bool:
+    """Whether the PR merges into ``main``, the one branch the merger merges (#1298).
+
+    ``merge-gate`` and the OpenCode review qualify a merge into ``main``. A PR into an
+    integration branch gets tier 1 only, and the merger never lists it. A missing base ref reads
+    as ``main``, so an unreadable base never skips the gate.
+    """
+    ref = str((pull.get("base") or {}).get("ref") or "")
+    return not ref or ref == TARGET_BRANCH
+
+
+def note_non_default(gh: GitHub, sha: str, run_url: str) -> None:
+    """Replace the verdict a PR's old base earned with a pending note (#1298).
+
+    A head that never carried a ``merge-gate`` keeps none: only a verdict that exists can go
+    stale, and a PR that is born into an integration branch was never reviewed or judged.
+    """
+    description = gh.gate_description(sha)
+    if description and description != NON_DEFAULT:
+        gh.status(sha, "pending", NON_DEFAULT, run_url)
 
 
 def ready_problems(
@@ -898,6 +927,11 @@ def _judge(
 ) -> bool:
     """One judgement of ``auto``; True when only GitHub recomputing ``mergeable`` stopped it."""
     pull = gh.pull(number, wait=wait)
+    if not targets_main(pull):
+        base = (pull.get("base") or {}).get("ref")
+        note_non_default(gh, pull["head"]["sha"], run_url)  # a stale verdict cannot stand
+        print(f"auto: #{number} targets `{base}`, not the default branch; tier 1 only")
+        return False
     if LABEL in {label["name"] for label in pull.get("labels", [])}:
         print(f"auto: #{number} has `{LABEL}`; the human route posts the gate")
         return False
@@ -1059,11 +1093,15 @@ REJUDGE_DELAY_S = 30.0
 AUTO_SUCCESS = "tier 1 passed and the AI review is clean (automatic)"
 AUTO_PENDING = "automatic route: "
 BASE_CHANGED = "the PR's base changed; push to run tier 1 again"
+# A PR retargeted away from the default branch keeps a pending note instead of the gate its old
+# base earned (#1298). The sweep still evaluates it, so a base moved back is judged again.
+NON_DEFAULT = "targets a non-default branch; tier 1 only"
 # The sweep's job has 5 minutes and its script fetch may take 2: no PR is started after
 # SWEEP_BUDGET_S, and no API call is made after SWEEP_BUDGET_S + SWEEP_GRACE_S (150 s < 180 s).
 SWEEP_BUDGET_S = 120.0
 SWEEP_GRACE_S = 30.0
 WRITE_TIMEOUT_S = 10.0
+REVOKE_LOOKUP_S = 60.0  # the revoke job's lookup for the head's PRs, before the reset must land
 SWEEP_SLOT_S = 900  # the schedule's interval; the starting PR moves on by one each slot
 
 
@@ -1097,7 +1135,7 @@ def sweep(gh: GitHub, required: list[str], run_url: str, budget_s: float = SWEEP
             if LABEL in {label["name"] for label in pull.get("labels", [])}:
                 continue
             description = gh.gate_description(pull["head"]["sha"])
-            if description == AUTO_SUCCESS or description.startswith(AUTO_PENDING):
+            if description in (AUTO_SUCCESS, NON_DEFAULT) or description.startswith(AUTO_PENDING):
                 auto(gh, int(pull["number"]), required, run_url, wait=False, history=history)
     except BudgetSpent as spent:
         print(f"auto: sweep time is up before {spent}; #{pull['number']} and later left over")
@@ -1127,6 +1165,24 @@ def guard(gh: GitHub, event: dict[str, Any], required: list[str], run_url: str) 
     pr = event["pull_request"]
     number, sha = int(pr["number"]), pr["head"]["sha"]
     labels = {label["name"] for label in pr.get("labels", [])}
+    if not targets_main(pr):
+        base = (pr.get("base") or {}).get("ref")
+        if action == "edited" and "base" in (event.get("changes") or {}):
+            # A PR retargeted away from `main` would keep the verdict its old base earned:
+            # replace it, so a hand-merge into the integration branch never reads a `main`
+            # verdict. The sweep evaluates the head again if the base moves back (#1298).
+            note_non_default(gh, sha, run_url)
+            note = ""
+            if LABEL in labels:  # it approved a merge into `main`, which this PR no longer is
+                gh.remove_label(number)
+                note = f" `{LABEL}` was removed."
+            gh.comment(
+                number,
+                f"This PR targets `{base}`, not `main`, so it has no `merge-gate`: tier 1 is "
+                f"its requirement and its maintainer merges it.{note}",
+            )
+        print(f"guard: #{number} targets `{base}`, not the default branch; tier 1 only")
+        return False
     if action == "opened":
         gh.status(sha, "pending", WAITING)
         return False
@@ -1134,13 +1190,20 @@ def guard(gh: GitHub, event: dict[str, Any], required: list[str], run_url: str) 
         # Without `ready` only the automatic route can have made the gate green, and only a base
         # change makes its evidence stale (CI and the review do not re-run on `edited`). Any
         # other state (a failure from revoke, a pending gate) already blocks the merge and stays.
-        if "base" in (event.get("changes") or {}) and gh.gate_description(sha) == AUTO_SUCCESS:
-            gh.status(sha, "pending", f"{AUTO_PENDING}{BASE_CHANGED}", run_url)
-            # revoke may have failed the gate between the read and this write; a failed tier-1
-            # check is complete before revoke runs, so reading it now puts the failure back on top.
-            failed = [p for p in tier1_problems(gh.check_runs(sha), required) if "concluded" in p]
-            if failed:
-                gh.status(sha, "failure", f"{failed[0]}; fix it and push", run_url)
+        if "base" in (event.get("changes") or {}):
+            description = gh.gate_description(sha)
+            if description in ("", NON_DEFAULT):
+                auto(gh, number, required, run_url)  # back on `main`: judge the head
+            elif description == AUTO_SUCCESS:
+                gh.status(sha, "pending", f"{AUTO_PENDING}{BASE_CHANGED}", run_url)
+                # revoke may have failed the gate between the read and this write; a failed
+                # tier-1 check is complete before revoke runs, so reading it now puts the
+                # failure back on top.
+                failed = [
+                    p for p in tier1_problems(gh.check_runs(sha), required) if "concluded" in p
+                ]
+                if failed:
+                    gh.status(sha, "failure", f"{failed[0]}; fix it and push", run_url)
         return False
     if action in ("synchronize", "reopened", "edited"):
         gh.status(sha, "pending", WAITING)
@@ -1205,6 +1268,10 @@ def finish(
 ) -> None:
     """Post ``merge-gate`` for the commit the scenario gate ran on."""
     pr = gh.pull(number, wait=False)
+    if not targets_main(pr):
+        base = (pr.get("base") or {}).get("ref")
+        print(f"finish: #{number} targets `{base}`, not the default branch; no merge-gate")
+        return
     still_ready = LABEL in {label["name"] for label in pr.get("labels", [])}
     if pr["head"]["sha"] != sha:
         print(f"finish: the head moved past {sha[:7]}; no status posted")
@@ -1234,6 +1301,24 @@ def finish(
 def revoke(gh: GitHub, sha: str, workflow: str, conclusion: str, run_url: str) -> None:
     """Reset ``merge-gate`` on ``sha`` while a tier-1 run there runs or after it failed."""
     if conclusion == "success":
+        return
+    try:
+        # The revoke job has 5 minutes, two of them for the script fetch: bound the lookup so a
+        # slow GitHub cannot use up the time the failure reset needs. ``call`` never holds a
+        # non-success status write back by the deadline, so the reset still lands.
+        gh.deadline = time.monotonic() + REVOKE_LOOKUP_S
+        pulls = [gh.pull(number, wait=False) for number in gh.open_pulls_with_head(sha)]
+    except (OSError, ValueError, http.client.HTTPException, BudgetSpent):
+        # An unreadable base is not a reason to skip: today's reset must land, or a green gate
+        # would outlive the tier-1 run that failed on its head. OSError covers URLError and a
+        # timeout; the rest covers what ``call`` also raises (a truncated body, #1270, a reset
+        # during the read, a non-JSON 200) and the bound above.
+        pulls = []
+    finally:
+        gh.deadline = None
+    if pulls and not any(targets_main(pull) for pull in pulls):
+        base = (pulls[0].get("base") or {}).get("ref")
+        print(f"revoke: {sha[:7]} targets `{base}`, not the default branch; tier 1 only")
         return
     if conclusion == "in_progress":
         gh.status(sha, "pending", f"{workflow} is running again")

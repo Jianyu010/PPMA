@@ -85,7 +85,7 @@ async def test_status_ledger_and_settle_follow_a_request(
     monkeypatch.delenv("PPMA_WORKERS", raising=False)  # the default: on (#990 F3)
     async with running(tmp_path, profile) as app:
         status = await _get(app, f"/_local/status?space={SPACE}")
-        assert status["version"] == build_version()  # ADR-0021 Amendment 13
+        assert status["version"] == build_version()  # ADR-0021 Amendment 14
         assert status["state"] == "idle"
         assert status["head"] == 0
         assert status["inference"]["mode"] == "live"

@@ -7,7 +7,7 @@ routes read only; the explicitly requested event re-read below commits recovery 
 
 - ``GET /_local/ledger`` — the ledger tap: what this server committed since it started, as
   rendered entries with per-space ascending cursors (``after``/``limit`` page it).
-- ``GET /_local/status`` — the build ``version`` (ADR-0021 Amendment 13), idle / working /
+- ``GET /_local/status`` — the build ``version`` (ADR-0021 Amendment 14), idle / working /
   waiting, the running and recent activities, owed
   commands and dispatches, failed dispatches, when the agent keeps one its call tally, and the
   automatic backup's last run and last good copy (``null`` when backups are off; #461);

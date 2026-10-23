@@ -1,0 +1,23 @@
+PPMA's development board
+Copyright 2026 Jianyu Long
+
+This directory contains code derived from the "dashboard" project
+(https://github.com/agent-CI-Infra/dashboard), directory single-repo/, at
+commit be80e33e4a6b33ead619f45069ed460494a94613, licensed under the Apache
+License, Version 2.0 (see LICENSE in this directory).
+
+Files PPMA changed, and how. Every change is ours; the rest of each file is
+upstream and unchanged:
+
+  publish.py             --repo defaults to Jianyu010/PPMA; board-config.json
+                         is read as UTF-8
+  gsb/config.py          Config.repo defaults to Jianyu010/PPMA
+  collection_context.py  board-config.json is read as UTF-8
+  gsb/history.py         history JSON is read as UTF-8
+  gsb/run_changes.py     the run-changes file is read as UTF-8
+  gsb/e2e_records.py     bundle.json is written as UTF-8
+  .gitignore             .sync/ and site/ are ignored as well
+
+README.md replaces the template's own README with PPMA's integration notes.
+board-config.ppma.json, UPSTREAM.md and this NOTICE are new files.
+UPSTREAM.md records the pin, the copied files and the patches for re-vendoring.

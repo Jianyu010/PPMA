@@ -617,3 +617,44 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit 1
+
+  # ADR-0021 Amendment 14 (#1303): a green full night tags its commit `ppma-vX.Y.(Z+1)`, the next
+  # patch after the newest `ppma-v*` tag, through the REST API (no git, #518). The script tags
+  # nothing for a red or partial night (the soak and the live tests must have run and passed), a
+  # commit already tagged, or a stale run (the newest tag is not its ancestor), and never moves a
+  # tag. `continue-on-error`: a failed tag call must not turn the night red, or the release job
+  # (which needs a successful run) would lose a proved candidate; the job's error still shows.
+  tag:
+    needs: [check, soak, live]
+    if: ${{ always() && github.ref == 'refs/heads/main' }}
+    runs-on: [self-hosted, ppma-gate] # main's code only (#342)
+    timeout-minutes: 6
+    continue-on-error: true
+    concurrency:
+      group: nightly-tag
+      cancel-in-progress: false
+    permissions:
+      actions: read # the run's jobs: did the soak and the live tests run
+      contents: write # the tag
+    steps:
+      - name: Fetch main's tag scripts (contents API, not git)
+        timeout-minutes: 4 # four files of at most 55 s each
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.sha }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/tag/scripts"
+          for f in ci_gate.py ci_release.py ci_upgrade.py ci_nightly_tag.py; do
+            curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
+              -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
+              -o "$RUNNER_TEMP/tag/scripts/$f" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/$f?ref=$REF"
+          done
+
+      - name: Tag a green full night
+        timeout-minutes: 2
+        working-directory: ${{ runner.temp }}/tag
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 -m scripts.ci_nightly_tag --needs "$NEEDS"
