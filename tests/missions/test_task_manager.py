@@ -904,7 +904,8 @@ def test_proxy_rejects_same_id_control_with_different_body_while_in_flight(
         assert duplicate.status == "received"
         assert duplicate.duplicate
         assert conflicting.status == "rejected"
-        assert conflicting.reason == "control ID conflicts with an in-flight request"
+        assert conflicting.reason is not None
+        assert conflicting.reason.startswith("idempotency_conflict:")
         assert len(execution.starts) == 1
 
         execution.allow_start.set()

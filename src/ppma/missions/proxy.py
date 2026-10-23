@@ -59,7 +59,7 @@ class MissionProxy:
                 return InboxReceipt(
                     control.control_id,
                     "rejected",
-                    reason="control ID conflicts with an in-flight request",
+                    reason="idempotency_conflict: control ID conflicts with an in-flight request",
                 )
             return InboxReceipt(control.control_id, "received", duplicate=True)
         task = asyncio.create_task(self._manager.handle(control))
