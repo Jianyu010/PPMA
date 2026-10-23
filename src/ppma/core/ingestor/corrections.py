@@ -20,7 +20,9 @@ the model answered (no model call):
 An app's own record (``origin: app``) is never retired here: it states what its app holds and
 stays until that app changes it (primitives rule 10, ADR-0025 Amendment 1). ``replace`` and
 ``wrong`` then put the user's entry beside it, linked ``contradicts``, for the Commander to bring
-the app in line by a command; ``forget`` leaves it to its app.
+the app in line by a command; ``forget`` leaves it to its app. The user's earlier entries against
+the record (an earlier Edit, *That's wrong* or *Forget this* of it) give way to the newer one, as
+a corrected statement does (#1205): one user entry stands beside the record, the newest.
 
 A correction naming a statement an earlier correction already replaced (the user corrected it
 again before the first one committed, or acts on what the view showed before) applies to that
@@ -33,7 +35,7 @@ statement that is not an entry, is already gone, or is held work (rule 9), or a 
 ``wrong`` with a blank text, is left alone, with the reason on the decision's rationale.
 """
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timedelta
 
 from pydantic import ValidationError
@@ -86,12 +88,15 @@ def _beside(
     *,
     ids: Callable[[], str],
     contradicts: bool = True,
+    earlier: Sequence[Entry] = (),
 ) -> Entry:
     """The user's entry for a correction of ``target``, in its category and tier.
 
     A correction of the user's own correction of an app's record keeps challenging that record
-    (#1143 review F1): it takes over ``target``'s ``contradicts`` links to app records."""
+    (#1143 review F1): it takes over ``target``'s ``contradicts`` links to app records, and those
+    of the ``earlier`` user entries it replaces beside one (#1205)."""
     own = (Link(kind=LinkKind.CONTRADICTS, to=target.entry_id),) if contradicts else ()
+    taken = (link for old in (target, *earlier) for link in challenge_links(entries, old))
     new = create_entry(
         entries,
         actor,
@@ -103,7 +108,7 @@ def _beside(
         until=_until(target, actor.at),
         origin=Origin.USER,
         source_app=None,
-        links=tuple(dict.fromkeys((*own, *challenge_links(entries, target)))),
+        links=tuple(dict.fromkeys((*own, *taken))),
     )
     return add_evidence(entries, actor, new.entry_id, text)
 
@@ -141,6 +146,29 @@ def _current(entries: Entries, statement_id: str) -> str:
     return statement_id if entry is None else entry.entry_id
 
 
+def _earlier_words(entries: Entries, record_id: str, made: Sequence[Entry]) -> list[Entry]:
+    """The user's active entries against the app's record ``record_id`` from earlier events.
+
+    The record itself is never retired (rule 10), so these stand for the statement the user
+    corrected before; a newer correction of the record replaces them (#1205)."""
+    fresh = {entry.entry_id for entry in made}
+    return [
+        entry
+        for entry_id, entry in sorted(entries.items())
+        if entry.active
+        and entry.origin is Origin.USER
+        and entry_id not in fresh
+        and entry.has_link(LinkKind.CONTRADICTS, record_id)
+    ]
+
+
+def _give_way(entries: Entries, actor: Actor, earlier: Sequence[Entry], new: Entry) -> list[str]:
+    """Retire the user's ``earlier`` entries into ``new``, as a corrected statement (#1205)."""
+    for entry in earlier:
+        retire(entries, actor, entry.entry_id, CORRECTED, replaced_by=new.entry_id)
+    return [f"rule 18: {entry.entry_id} gave way to {new.entry_id}" for entry in earlier]
+
+
 def apply_correction(
     entries: Entries,
     before: Mapping[str, Entry],
@@ -171,16 +199,17 @@ def apply_correction(
     made = made_by(entries, before, actor.event_id)
     # Rule 10 (ADR-0025 Amendment 1): an app's own record stays until its app changes it.
     app_record = target.origin is Origin.APP
+    earlier = _earlier_words(entries, statement_id, made) if app_record else []
     if payload.action is CorrectionAction.FORGET:
         if app_record:
             # #1143: the record stays (rule 10); the user's word against it challenges it, so
             # PPMA stops relying on it while the app itself is unchanged.
-            mine = _beside(
-                entries, actor, target, f"{NOT_RELIED_ON}: {target.claim.text}", {}, ids=ids
-            )
+            said = f"{NOT_RELIED_ON}: {target.claim.text}"
+            mine = _beside(entries, actor, target, said, {}, ids=ids, earlier=earlier)
             lines = [
                 f"rule 18: {statement_id} is {target.source_app}'s record; it stays until "
-                f"{target.source_app} changes it, challenged by {mine.entry_id}"
+                f"{target.source_app} changes it, challenged by {mine.entry_id}",
+                *_give_way(entries, actor, earlier, mine),
             ]
         else:
             if target.active:
@@ -201,12 +230,15 @@ def apply_correction(
     data = dict(payload.structured or {})
     # Beside an app's record the user's word contradicts it, whatever the action: the record stays.
     contradicts = app_record or payload.action is CorrectionAction.WRONG
-    new = _beside(entries, actor, target, text, data, ids=ids, contradicts=contradicts)
+    new = _beside(
+        entries, actor, target, text, data, ids=ids, contradicts=contradicts, earlier=earlier
+    )
     lines = [f"rule 18: {new.entry_id} is the user's correction of {statement_id}"]
     if target.active and not app_record:
         retire(entries, actor, statement_id, CORRECTED, replaced_by=new.entry_id)
     elif app_record:
         lines.append(f"rule 18: {statement_id} is {target.source_app}'s record; it stays beside it")
+        lines.extend(_give_way(entries, actor, earlier, new))
     # What the model put in the statement's place, or said again in the user's words, gives way
     # to the rule's own entry: one entry holds the correction, on the rule's terms.
     stand_in = target.lifecycle.replaced_by
