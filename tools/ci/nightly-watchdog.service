@@ -1,0 +1,17 @@
+# Raises the missing-nightly alarm from hp-laptop (#1304), started by nightly-watchdog.timer. It
+# runs on the host, not on a runner, so a stopped runner or a dropped schedule still reaches an
+# issue. Opens, comments on (once per missed night) or closes `Nightly missing (…)`. Install with
+# tools/ci/install-nightly-timers; the token as for nightly-start.service.
+[Unit]
+Description=Check for a missing PPMA nightly (#1304)
+Documentation=https://github.com/Jianyu010/PPMA/issues/1304
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/snap/bin:/usr/bin:/bin
+EnvironmentFile=-%h/.config/ppma-ci/gate-sweep.env
+ExecStart=%h/ppma-ci/nightly-watchdog check
+TimeoutStartSec=5min
+
+[Install]
+WantedBy=default.target

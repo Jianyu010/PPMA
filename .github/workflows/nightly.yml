@@ -52,13 +52,28 @@
 # summaries sit together on the run page); an upload or summary failure never turns a green night
 # red (#900, ADR-0035 Amendment 1).
 # The fixture scenario takes were removed with the fixture backend (#278).
+#
+# Started once a night (#1304): GitHub ran this workflow's `schedule` about three hours late and on
+# 2026-10-22 not at all, so hp-laptop's `nightly-start.timer` dispatches it from main with
+# `night: true` at 18:00 UTC (02:00 Asia/Shanghai). The `schedule` stays as the fallback starter: a
+# scheduled run's first job, `night`, cancels the run when tonight's night run already exists
+# (scripts/ci_nightly_watchdog.py guard), so whichever starter comes first runs the night, once.
+# Every other job waits for it; on a dispatch it is skipped and the run goes ahead. A night run is
+# titled `Nightly`; a hand run without `night` is `Nightly (by hand)` and follows only its `soak`
+# input. hp-laptop's `nightly-watchdog.timer` (fallback: nightly-watch.yml) opens
+# `Nightly missing (date)` when no night completed in 26 hours (ADR-0021 Amendment 8).
 name: Nightly
+run-name: ${{ (github.event_name == 'schedule' || inputs.night) && 'Nightly' || 'Nightly (by hand)' }}
 
 on:
   schedule:
-    - cron: "0 18 * * *" # every night, 02:00 Asia/Shanghai
+    - cron: "0 18 * * *" # fallback starter, 02:00 Asia/Shanghai; the `night` job keeps it to one run
   workflow_dispatch:
     inputs:
+      night:
+        description: Tonight's nightly, as hp-laptop's timer starts it (soak and live follow SOAK_NIGHTLY)
+        type: boolean
+        default: false
       soak:
         description: Also run the live-model soak and the live tests (spends model calls)
         type: boolean
@@ -71,13 +86,59 @@ concurrency:
 permissions: {}
 
 jobs:
+  # A scheduled run is the fallback starter (#1304): it runs only when no other night run exists
+  # for tonight, and otherwise cancels itself, so a cancelled run is no completed night for the
+  # watchdog. It fails open: an error leaves `run` unset and the night goes ahead. A dispatch skips
+  # this job. The jobs below start on `run != 'false'` and not after a cancel; `live` and `report`
+  # follow `soak` and `check`, which a cancelled duplicate skips.
+  night:
+    if: ${{ github.event_name == 'schedule' }}
+    runs-on: [self-hosted, ppma-gate] # main's code only (#342)
+    timeout-minutes: 5
+    permissions:
+      actions: write # cancel this run
+      contents: read
+    outputs:
+      run: ${{ steps.guard.outputs.run }}
+    steps:
+      - name: Fetch main's watchdog script (contents API, not git)
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.sha }}
+        run: |
+          script="$RUNNER_TEMP/night/ci_nightly_watchdog.py"
+          mkdir -p "$RUNNER_TEMP/night" && rm -f "$script"
+          curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
+            -o "$script" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/ci_nightly_watchdog.py?ref=$REF" \
+            || rm -f "$script"
+
+      - name: Run only if no other night run exists tonight
+        id: guard
+        timeout-minutes: 2
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          script="$RUNNER_TEMP/night/ci_nightly_watchdog.py"
+          if [ -f "$script" ]; then
+            python3 "$script" guard
+          else
+            echo "::warning::could not fetch scripts/ci_nightly_watchdog.py; running the night"
+          fi
+
   check:
+    needs: [night]
+    if: ${{ !cancelled() && needs.night.outputs.run != 'false' }}
     uses: ./.github/workflows/ci.yml
     permissions:
       contents: read
 
   soak:
-    if: ${{ github.ref == 'refs/heads/main' }}
+    needs: [night]
+    if: ${{ !cancelled() && needs.night.outputs.run != 'false' && github.ref == 'refs/heads/main' }}
     runs-on: ${{ fromJSON(vars.SOAK_RUNNER || '["self-hosted","ppma-gate"]') }}
     # The job must outlast both of the night's phases (history and operations), each with its own
     # phase and drain guard, or the driver's own guard can never fire before GitHub cancels it: 60
@@ -91,7 +152,7 @@ jobs:
       summary: ${{ steps.soak.outputs.summary }}
     env:
       SOAK_ON: >-
-        ${{ (github.event_name == 'schedule' && vars.SOAK_NIGHTLY == 'true')
+        ${{ ((github.event_name == 'schedule' || inputs.night) && vars.SOAK_NIGHTLY == 'true')
         || (github.event_name == 'workflow_dispatch' && inputs.soak) }}
     steps:
       - name: The soak is off
@@ -264,7 +325,7 @@ jobs:
 
   live:
     needs: [soak]
-    if: ${{ always() && github.ref == 'refs/heads/main' }}
+    if: ${{ always() && github.ref == 'refs/heads/main' && needs.soak.result != 'skipped' }}
     runs-on: ${{ fromJSON(vars.SOAK_RUNNER || '["self-hosted","ppma-gate"]') }}
     # The job runs every live test in order, so it must outlast the sum of their own outer waits:
     # meal 3 x WAIT, request WAIT, language 3 x WAIT + SETTLE, moved reminder 6 x SETTLE, health
@@ -278,7 +339,7 @@ jobs:
       summary: ${{ steps.live.outputs.summary }}
     env:
       LIVE_ON: >-
-        ${{ (github.event_name == 'schedule' && vars.SOAK_NIGHTLY == 'true')
+        ${{ ((github.event_name == 'schedule' || inputs.night) && vars.SOAK_NIGHTLY == 'true')
         || (github.event_name == 'workflow_dispatch' && inputs.soak) }}
     steps:
       - name: The live tests are off
@@ -393,7 +454,8 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   status-summary:
-    if: ${{ github.ref == 'refs/heads/main' }}
+    needs: [night]
+    if: ${{ !cancelled() && needs.night.outputs.run != 'false' && github.ref == 'refs/heads/main' }}
     runs-on: [self-hosted, ppma-gate] # main's code only (#342); the gateway is on this box
     timeout-minutes: 10
     continue-on-error: true
@@ -429,7 +491,7 @@ jobs:
 
   report:
     needs: [check, soak, live]
-    if: ${{ always() && github.ref == 'refs/heads/main' }}
+    if: ${{ always() && github.ref == 'refs/heads/main' && needs.check.result != 'skipped' }}
     runs-on: [self-hosted, ppma-gate] # hp-laptop bridge (#342): runners that never run PR code
     timeout-minutes: 21
     permissions:
