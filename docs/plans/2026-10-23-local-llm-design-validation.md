@@ -3,16 +3,20 @@
 Date: 2026-10-23 (Asia/Shanghai). Part of #773.
 
 This change adds design documentation and an editable Mermaid flow. It does not implement
-local/API inference, the slider, or semantic-quality escalation. The 72 acceptance cases in
-the handoff are planned cases, not 72 newly implemented tests.
+local/API inference, the slider, or semantic-quality escalation. The 82 acceptance cases in
+the handoff are planned cases, not 82 newly implemented tests.
 
 The current revision corrects the original Core-heavy design: engine routing, the slider and
 technical fallback belong to HyperAgent behind the existing Agent port. Core retains task
-framing, semantic review, calibration and commit. No Core routing coordinator, TargetedAsks
+framing, task checks where defined, calibration and commit. No Core routing coordinator, TargetedAsks
 port or local-specific converse candidate shape is required. The owner slider is 0=local-only,
 100=API-only, with deterministic monotonic selection between the endpoints; failed endpoint
 calls cannot silently use the other target. Semantic-quality escalation remains a separate
-Core-defined task-contract concern and is not claimed as solved by shape checks.
+Core-defined task-contract concern and is not claimed as solved by shape checks. In particular,
+the current converse TextShape path has no universal factual-quality checker. The October 23
+quality review replaces the placeholder difficulty score with an exact evaluated-bucket match
+and a reproducible threshold, separates historical evidence from per-answer quality, and keeps
+#773's online semantic-quality step explicitly incomplete.
 
 ## Source and scope
 
@@ -25,11 +29,11 @@ Core-defined task-contract concern and is not claimed as solved by shape checks.
 
 ## Document validation
 
-- All 25 numbered sections and 72 unique acceptance IDs checked.
+- All 25 numbered sections and 82 unique acceptance IDs checked.
 - Twenty repository source paths pinned to the revision baseline
   `0a7a5b5ef582e70225cae6a90a0b0f2a5fd31bfd` and the existing regression paths checked.
 - Desktop handoff and branch copy match; inline Mermaid and standalone source match.
-- Current Mermaid rendered successfully: 14 nodes, 11 edge labels; no node/label overlaps.
+- Current Mermaid rendered successfully: 15 nodes, 14 edge labels; no node/label overlaps.
 - The rendered flow was inspected visually.
 - The original Core-owned routing implementation was too broad. This revision explicitly
   locates the router inside HyperAgent and leaves Core's semantic responsibilities in place,
@@ -140,6 +144,46 @@ product code, dependencies, contracts, workflows and test inputs are identical t
 source above. Document validation and diff checks were repeated; the passing full gate was
 reused for this unchanged product tree rather than claimed as a new run. Source citations
 remain pinned to the inspected code baseline `0a7a5b5e`.
+
+## Quality-routing design review, 2026-10-23
+
+The issue was re-read and main/feature refs were refreshed: main remains
+`1a5a12c6801122f257b323243ca736cbc086a2eb`, with the already tested product source unchanged.
+ADR-0028, the ask port, answer parsing and the Core converse path were inspected. Findings and
+corrections are:
+
+- The old task-floor/input-pressure score did not define a reproducible derivation. The
+  document now specifies exact model/contract/configuration identities, technical buckets,
+  missing/stale-profile behavior, and a conservative evidence threshold for the slider.
+- Offline evaluation, online technical validity, and semantic validity are different signals.
+  A technically valid response records semantic quality as not assessed by HyperAgent.
+  Converse does not currently supply a general semantic verifier on its way to reply/commit.
+- Both local and API outputs undergo the same generic technical validation; an API response
+  is not a truth label or an unconditional successful branch in the diagram.
+- Per-bucket corpus/rubric requirements, failure accounting, challenge cases, version
+  invalidation and cold-start behavior are now explicit. Numerical gates are proposed v1
+  engineering defaults, not accepted-ADR requirements or measured PPMA model performance.
+- D0–D5 do not complete all of #773. D6 requires task-level semantic validation and a reviewed
+  further-reasoning contract before it can claim quality-triggered escalation. No new shared
+  model-target or quality field is pre-authorized by the document.
+
+The Wilson lower-bound example was checked against an independent numerical inversion of
+the binomial score statistic. The 198/200 example yields 0.9642782383 (964278 ppm); at slider
+25 the threshold is 962500, while at 75 it is 987500. These are synthetic arithmetic examples,
+not local model measurements. Monotonicity was checked for 301 score points across all 99
+intermediate positions, including each integer threshold and adjacent points. Results are in
+`routing-policy-arithmetic-review.json`.
+
+Document validation, desktop/repository equality, source-link checks, Mermaid rendering and
+visual inspection, and `git diff --check` passed. Ten additional planned acceptance cases
+cover bucket matching, score calculation/boundaries, profile invalidation, evaluation leakage,
+technical-versus-semantic validity, API validation and honest completion scope. No production
+tests, model weights, runtime API calls or model-quality evaluations were added or run.
+
+The product/dependency/contract/workflow/test tree still matches the full passing gate at
+`3dc91386e642789f12bca494c6f85290bed34920`; the diff outside `docs/` is empty. The earlier
+6,123-pass full gate is reused for this unchanged product tree, not represented as a new run.
+Only the documentation and Mermaid design are revised in this review.
 
 ## Branch delivery contract
 

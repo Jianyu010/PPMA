@@ -20,19 +20,20 @@ flowchart TB
   request["Core Stage\nExisting Labelled AskRequest"]
   slider["Owner Slider\n0 = Local Only / 100 = API Only"]
   subgraph ha["HyperAgent"]
-    policy["Engine Router\nSlider / Task Profile / Size / Capability"]
+    policy["Engine Router\nEvaluated Bucket / Slider / Capability"]
     target{"Selected Target?"}
     localguard["Local Guard\nCapacity / Clearance / Remaining Bounds"]
     local["Local LLM Server\nOriginal Task and Answer Shape"]
-    valid{"Technical Result Valid?\nShape / Completeness"}
+    valid{"Local Technical Checks Pass?\nShape / Nonempty / Not Truncated"}
     fallback{"0 < Slider < 100\nand API Send Permitted?"}
     apiguard["API Guard\nFresh Mode / Clearance / Budget"]
     api["Configured API Engine\nOriginal Request"]
+    apivalid{"API Technical Checks Pass?\nSame Validation Rules"}
     blocked["Explicit Block / Failure\nNo Endpoint Rule Bypass"]
-    accepted["One Returned Answer\nActual Winner / Attempt Trace"]
+    accepted["One Returned Answer\nSemantic Quality Not Assessed by HA"]
     legacy["Feature Off\nExisting Main / S1 / Media Routing"]
   end
-  review["Core\nExisting Semantic Review / Commit"]
+  review["Core Task Checks Where Defined\nReply / Commit via Existing Path"]
 
   request --> policy
   slider -. Saved Policy .-> policy
@@ -44,7 +45,10 @@ flowchart TB
   local -. Typed Failure .-> fallback
   valid -- Yes --> accepted
   valid -- No --> fallback
-  fallback -- Yes --> apiguard --> api --> accepted
+  fallback -- Yes --> apiguard --> api --> apivalid
+  apivalid -- Yes --> accepted
+  apivalid -- No --> blocked
+  api -. Typed Failure .-> blocked
   fallback -- No --> blocked
   apiguard -. Denied .-> blocked
   legacy --> accepted

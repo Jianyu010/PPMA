@@ -17,9 +17,11 @@
 3. **质量与格式分开。** 格式、截断、能力和传输检查在 HyperAgent；事实正确性、记忆冲突、业务目标是否满足仍在 Core。不能把合法 JSON 或模型自报 confidence 当作质量证明。
 4. **一个最终回答。** 本地技术失败的草稿不提交、不执行、不流给用户；API 接收原问题，所有已花开销保留。
 
-交付分两步：先完成 HyperAgent 的 peer 接入、控制条、确定性选择与技术回退；再完成固定模型/任务的质量评测与中间位置的准入调优。#773 提到的“内容质量不足自动请 API 帮忙”，如需在线语义判断，必须以 Core 定义的任务契约/现有审核信号另行实现；第一步不能宣称已经解决所有合法但错误的回答。
+交付区分三个能力：① HyperAgent 的 peer 接入、控制条与技术回退；② 固定模型/任务的离线质量评测及中间位置准入；③ #773 要求的逐条回答质量不足时进一步求助。本文将前两项细化为可实施的 MVP，第三项仍缺任务级在线质量契约。**MVP 完成不能据此关闭 #773 或宣称“答错会自动上 API”。** 第三项必须依照现有 ADR，由 Core 定义任务是否满足、是否需要进一步推理，HyperAgent 执行相应的引擎选择。
 
 **本次修订（2026-10-23）：** 替换上一版 Core-owned router 的实现方案，取消新增 `core/ask_routing/`、`TargetedAsks` 及 local 专用对话 candidate shape 的要求，并加入用户指定的连续控制条。下文按此版本实现，不沿用旧版的 Core 协调器设计。
+
+**同日质量复核：** 原来的 `task_floor/input_pressure` 示意分数没有可复现的生成规则，现由版本固定的评测分桶与阈值替代。技术有效、历史任务通过率和当前回答语义正确性分别记录；API 回答执行同样的技术校验。当前 `converse.reply` 没有通用语义判错器，流程图中的 Core 节点只代表该任务实际已有的检查与提交。第 10/18 节给出选择算法、质量判据、失败处理及未完成范围，第 20 节增至 82 条计划用例。
 
 ## 2. 核查基线与当前分支事实
 
@@ -127,19 +129,20 @@ flowchart TB
   request["Core Stage\nExisting Labelled AskRequest"]
   slider["Owner Slider\n0 = Local Only / 100 = API Only"]
   subgraph ha["HyperAgent"]
-    policy["Engine Router\nSlider / Task Profile / Size / Capability"]
+    policy["Engine Router\nEvaluated Bucket / Slider / Capability"]
     target{"Selected Target?"}
     localguard["Local Guard\nCapacity / Clearance / Remaining Bounds"]
     local["Local LLM Server\nOriginal Task and Answer Shape"]
-    valid{"Technical Result Valid?\nShape / Completeness"}
+    valid{"Local Technical Checks Pass?\nShape / Nonempty / Not Truncated"}
     fallback{"0 < Slider < 100\nand API Send Permitted?"}
     apiguard["API Guard\nFresh Mode / Clearance / Budget"]
     api["Configured API Engine\nOriginal Request"]
+    apivalid{"API Technical Checks Pass?\nSame Validation Rules"}
     blocked["Explicit Block / Failure\nNo Endpoint Rule Bypass"]
-    accepted["One Returned Answer\nActual Winner / Attempt Trace"]
+    accepted["One Returned Answer\nSemantic Quality Not Assessed by HA"]
     legacy["Feature Off\nExisting Main / S1 / Media Routing"]
   end
-  review["Core\nExisting Semantic Review / Commit"]
+  review["Core Task Checks Where Defined\nReply / Commit via Existing Path"]
 
   request --> policy
   slider -. Saved Policy .-> policy
@@ -151,7 +154,10 @@ flowchart TB
   local -. Typed Failure .-> fallback
   valid -- Yes --> accepted
   valid -- No --> fallback
-  fallback -- Yes --> apiguard --> api --> accepted
+  fallback -- Yes --> apiguard --> api --> apivalid
+  apivalid -- Yes --> accepted
+  apivalid -- No --> blocked
+  api -. Typed Failure .-> blocked
   fallback -- No --> blocked
   apiguard -. Denied .-> blocked
   legacy --> accepted
@@ -236,7 +242,7 @@ owner-only 设置 API 复用现有 token、loopback Host/Origin 与 no-store；�
 
 - **连通**：GET /models 或 synthetic probe 成功，只证明接口可达。
 - **能力**：受控测试 Text/JSON/Options、窗口、截断、physical counts；不使用用户材料。local 不支持某项输入就拒绝/跳过，不能丢字段后再发。
-- **质量 profile**：固定 model/runtime/量化、task framing/schema 与路由版本的评测结果。更换上述任一条件，中间位置的旧准入/profile 失效；0 是 owner 强制本地选择，不冒充该任务已经通过质量准入。
+- **质量 profile**：固定 model/runtime/量化、task framing/schema、生成参数和路由版本的独立评测结果。按第 10.2 节的精确身份与技术分桶匹配；更换任一受测条件或预算低于受测下限，中间位置的旧准入失效。0 是 owner 强制本地选择，不冒充任务已经通过质量准入。连通性 probe 不能生成/刷新质量准入，当前交付没有任何实测合格 profile。
 
 当前 LLMClient 使用 json_object，不能当成服务端强制 JSON Schema；PPMA 仍执行请求 schema 校验。Ollama 的窗口需服务端部署匹配；完整序列化输入（instructions/question/context/history/模板）加输出预留都计入容量，不只看用户句子长度。
 
@@ -255,17 +261,48 @@ HyperAgent 固定这次 ask 的 saved slider、profile、local/API provider/mode
 3. strictness=100：只选 API；local 调用为 0；不通过 legacy RuntimeAgent.ask 偷走 S1/CLI。
 4. 1–99：检查受测任务 profile，再按可解释阈值选 local/API。无 profile、能力不匹配或完整输入超本地容量，选 API；API 也无权读取则 blocked。
 
-### 10.2 中间位置的单调阈值
+### 10.2 选择之前：精确匹配受测分桶，不凭空算“难度”
 
-第一版用确定性规则，不增加一个理解业务内容的 router LLM。由固定 profile 给出 task 的基准需求，结合完整输入占本地窗口比例等技术因素，得到 `d`（0–100，越大越不适合本地）。示意：`d = max(task_floor, input_pressure)`；不支持的能力直接排除 local，不塞进一个模糊分数。
+第一版使用确定性查表，不增加 router LLM，不让模型自报“简单/困难”。它回答的是“本地模型在这类输入上有多少可靠证据”，不能预知这一道题的正确答案。删除旧版示意的 `d = max(task_floor, input_pressure)`；不要把短文本、较少 token 或合法 JSON 直接视为容易。
 
-当 `0 < strictness < 100`，且任务已有合格 profile、local 技术条件满足时，**`d <= 100 - strictness` 选择 local，否则选择 API**。例如同一请求 d=40：slider=25 时 local，75 时 API；0/100 永远按端点规则执行。task_floor、input_pressure 的具体映射从固定评测得到并随版本保存，不能把示意常数说成实测难度或概率。
+每次 ask 按下表匹配一个离线发布的 profile bucket。不存在唯一匹配时不猜测、不插值，也不回退到其他模型/相邻 task 的分数；中间位置直接考虑 API。匹配只读取现有 AskRequest 和引擎配置，不新增 Core 路由字段。
 
-对同一 request、模型/profile、配置和健康快照，slider 越靠右，本地候选集合必须是前一个位置的子集；不使用随机比例抽签。系统负载、模型更换或请求变化可能改变后续决策，因此单调性测试固定这些条件。
+| 匹配项 | v1 确定规则 |
+|---|---|
+| 引擎身份 | model revision/digest、量化、推理服务版本、adapter/render 版本、tokenizer 与 chat template；任一无法固定则 unprofiled |
+| 任务契约 | 注册 task、`SHA256(request.instructions)`、answer shape 的规范化 schema/options 摘要、`shape_in_instructions`；自由文本 shape 使用固定标记。instructions 逐字匹配，不删业务片段来提高命中率；动态语言等 framing 变体分别评测 |
+| 生成/修复条件 | 实际 temperature/top_p/seed 等服务端配置、effective effort、输出预留、one-re-ask 策略与 local slice；未固定的服务端默认值不能假作相同。实际时间/token bounds 小于受测下限就不准入 |
+| 输入占用 | 计算完整 rendered input 的 token 数 T，加最大输出预留 O；W 为该本地部署已验证的窗口，U=(T+O)/W。固定桶为 U∈[0,.25]、(.25,.50]、(.50,.75]、(.75,1]；U>1 技术排除。必须计入 framing、history、surface、attachments 的真实支持方式；无法可靠计数/界定上界则自动 local 不准入 |
+| history / media / tools | history 长度固定桶 0、1–4、5+；media class 与 tools 有无精确匹配。MVP 只发布 text、无附件、无 tools 的 converse profile；其他组合初始无准入，不能忽略输入后冒用它 |
+| 评测身份 | corpus split/hash、rubric_version、评测代码版本、profile_revision、受测桶的 n/k/critical_failures 和得分；缺失、重复桶、非法数值或摘要不一致时 profile 无效 |
 
-这是工程上的本地适配度估计，**不判断场地变更真假、记忆是否冲突或任务是否已经完成**。不在 HyperAgent 建领域关键词词表，不读取 Storage/surface API，不向 Core 索要模型名。没有可靠 tokenizer/受测上界时保守排除自动 local；不能用裁剪 history/surface 或降低 labels 提高适配分。
+分桶界限是本设计的可复现工程规则，不是模型能力的自然分界。同一 task/技术桶内仍可能混有简单和困难问题；**v1 无法仅靠这些元数据识别语义上的新分布、隐含冲突或多步推理难度**。新问题不一定会触发 `unprofiled`，所以这不是逐题可靠性保证。无 profile 时保守走 API，不代表 API 必然正确。健康状态只排除不可用引擎，不能提高质量分数。
 
-### 10.3 初始任务策略
+### 10.3 中间位置：评测下界与控制条门槛比较
+
+离线评测按 Core 任务契约定义完整 pass/fail（第 18 节），为每个桶记录 n 个独立案例中 k 个本地通过。技术错误也算失败；**不使用 API 回退后的成功补高 local 分数**。用 Wilson 双侧 95% 区间的下界作为保守的桶级证据分，不把 k/n 当精确能力值：
+
+```text
+p = k / n; z = 1.959963984540054
+q_lower = (p + z*z/(2*n)
+           - z*sqrt(p*(1-p)/n + z*z/(4*n*n))) / (1 + z*z/n)
+score_ppm = floor(max(0, q_lower) * 1_000_000)
+
+# Only for strictness s in 1..99; endpoints are handled first.
+threshold_ppm(s) = 950_000 + 500*s
+choose_local = profile_admitted and local_eligible
+               and score_ppm >= threshold_ppm(s)
+```
+
+公式来源：[NIST 的 Wilson 区间说明](https://www.itl.nist.gov/div898/handbook/prc/section2/prc241.htm)。这里选择 **95% 区间、每桶至少 200 个独立验收案例、95%–100% 的阈值映射**是待实现、可版本化的 v1 工程默认值，不是 ADR 条款或实测结论。评测分布必须与使用范围相符；相似案例复制、标签错误、分布漂移都会破坏它的解释，不能宣称“每个答案有 95% 概率正确”或多个桶的联合保证。
+
+入桶还要求没有 critical failure、挑战集通过、profile 身份与预算匹配。`n<200`、尚未评测或不达最低门槛时不发布准入。运行时校验 n/k 后重新算分，对浮点结果保守取整成 ppm 比较；UI 不把这个内部值显示成当前答案的置信度，LLM 的 `calibrated` 仍是 false。
+
+**仅用于演示的数值，不是 PPMA 实测：** 某桶 200 个案例中 198 个通过，且其余准入项通过，下界约 0.96428。s=25 要求 0.9625，选择 local；s=75 要求 0.9875，选择 API；s=0 无视这个质量分但仍受能力/权限/预算约束；s=100 永远 API。门槛相等时选 local。少量样本即使全对，下界也小于 1，高档可能全部选 API，这是明确的规则而非随机抽签。
+
+固定 request、模型/profile、配置与健康快照，s 越大阈值越高，本地候选集合只能缩小。不能保证每移动一个刻度目标都会变化，也不能保证 API 的实际正确率一定高于 local。请求/配置变了，应重新匹配；已保存的用户位置不由学习自动改写。
+
+### 10.4 初始任务策略
 
 | task | 中间位置第一版 | 0 / 100 |
 |---|---|---|
@@ -279,15 +316,37 @@ HyperAgent 固定这次 ask 的 saved slider、profile、local/API provider/mode
 
 任务是否“影响业务”不改变 HyperAgent 的归属；profile 的上线标准依据 Core 任务契约/评测制定。0 强制选 local 也不能覆盖 hard capability/clearance/budget，不能绕过 Core。
 
-### 10.4 回答质量不足：本版能做什么
+### 10.5 输出之后：三种质量信号各自证明什么
 
-HyperAgent 可因超时、服务退出、请求 schema 不符或截断触发技术回退。对于格式合法但事实错误的答案，仍由 Core 原审核处理；**首版不承诺自动发现并上 API**，也不改 converse 为 local-only JSON candidate。两个目标接收相同语义的 AskRequest、任务 framing 和 answer shape。
+| 信号 | 谁判断、何时判断 | 能否据此自动回退 API |
+|---|---|---|
+| 桶级历史质量 | 离线评测按 Core 任务契约标注；HA 调用前读取 profile | 只能用于调用前选引擎，不能证明本次输出正确 |
+| 技术有效性 | HA 在每条 engine leg 返回后检查 transport、非空、截断、请求的 JSON Schema/Options、调用 bounds | 本地技术失败在中间档且权限/预算允许时可回退；0 不回退。API 也必须通过同样检查，失败就终止 |
+| 当前任务语义是否满足 | Core 实际已有的任务检查，或后续明确开发的任务验证器；不是 HA 通用 schema parser | 当前没有通用的跨任务“质量不够→API”信号。只保留该任务已有拒绝/进一步处理行为，不能从 HA 秘密重试 |
 
-保留 Core 的职责不表示当前每个任务都已有语义判错器；现有 converse 路径不能替 router 自动识别所有幻觉。没有可信在线质量信号时，按评测/profile 保守选择 API，不能把“交给 Core”当成已经实现内容质量兜底。
+当前 `_render.parse_shape` 对 TextShape 检查可见非空文字，对 JsonShape 检查 JSON/schema，对 OptionsShape 检查合法选项；截断由适配器的通用答案处理路径拒绝。这些检查不会验证事实、推理、引用是否支持结论、答非所问、缺失的重要信息，或“已完成”是否真实。一个格式正确的“我不知道”也不被 HA 私自解释成失败；有时缺信息时说明不知道正是合格回答。
 
-#773 第二步如要求逐条回答的语义升级，需要先明确哪个 Core 任务能产生可信的“需进一步推理”信号、如何保持全链预算与幂等；Core 决定是否提出进一步问题，HyperAgent 仍执行引擎选择。新增 task/shape/port 必须按 ADR-0028 评审，不能在 adapter prompt 加业务裁判。model confidence、API 的同意、引用 ID 存在都不能单独充当真值。
+内部诊断把 `technical_validation=passed|failed|not_run` 与 `semantic_quality=not_assessed` 分开；后者是 MVP HA 的诚实默认，不增加 AskAnswer 字段，不传出假的 `quality_passed=true`。Core 原本已有的任务审核结果沿原业务路径记录，不能被 HA 的诊断覆盖。profile 的 `bucket_quality_lower_bound` 另记，不等于本回答质量。
+
+对于格式合法但事实错误的答案，**首版不承诺自动发现并上 API**。当前 `core/facade/events.py::converse` 在 TextShape 返回后进入回复和 commit，没有通用事实验证步骤；Core 的 commit、版本/权限/holder 审核也不是幻觉检测器。两个目标始终接收同一任务 framing/shape；不把 converse 改成 local-only candidate，不往适配器加领域裁判提示词。
+
+### 10.6 一个完整例子：场地改期
+
+假设请求包含“场地已取消，周六有人无法参加，请建议下一步”。这先由现有 Core 接入与上下文规则处理，HA 收到的是带完整 surface/labels 的 AskRequest。假设它匹配第 10.3 节的演示桶，所有技术准入项成立，位置为 25，则选 local。
+
+- 本地服务超时或返回不符合请求 shape 的内容：允许的 repair 仍失败后，若剩余预算/权限足够，HA 将原请求交 API；位置 0 时明确失败。
+- 本地返回流畅文字“大家周六都有空，直接通知”：TextShape 可能通过，但与上下文矛盾。没有该任务语义验证器时，MVP **不能自动发现这句话错误**，评测时应记为 hallucination/contradiction 的 false accept。
+- 同一输入位置改为 75：历史证据未达到更高门槛，调用前就选 API。API 若同样答错也不能以“已走云端”放行业务动作；已有 Core 规则照常执行，但同样不保证能识别所有事实错误。
 
 一个 user.request 可能同时产生 reply、摄入和 Commander ask；slider 分别作用于这些调用。指标分开统计 reply-level、普通 ask 和完整 event，包括独立 Harness 消耗。converse 当前携带 SENSITIVE 和完整 surface，短句不等于小请求或可上云。
+
+### 10.7 #773 第二步的明确缺口与后续接点
+
+“本地内容不够好时请 API 帮忙”是原 issue 的要求，不应被技术失败回退或离线 profile 偷换。MVP 覆盖前述两种机制；逐回答语义升级仍需 D6 完成，不能关闭整个 issue。
+
+D6 要逐 task 定义 `pass / fail / unknown` 的任务结果、证据、false-accept/false-reject 指标与失败处置，由 Core 拥有这些语义。缺失来源、不可验证事实和验证器不可用必须是 unknown，不能默认 pass；人工/可执行真值优先，另一个 LLM 的裁判只能是经过评测的信号，不能成为真值。不能为了本地路由让每次本地回答必然先付费调 API 裁判，却仍宣传“简单问题只用本地”。
+
+若 Core 决定进一步推理，仍通过注册任务的 Agent.ask；目标由 HA 策略选，0/100 端点、数据权限和剩余全链 bounds 仍有效。在当前相同 task/profile 再问一次会再次选 local 的情况下，不能假装语义升级已经成立：必须先确定是否有语义上不同的注册任务，或最小的能力需求契约，并完成 ADR-0028 的 Core review/conformance。**本交接不预先授权新增 remote_required、slot、TargetedAsks 或共享 quality 字段。** D6 的具体任务契约未完成，列为后续依赖，不把一个猜测接口交给 DeepSeek 当现成协议。
 
 ## 11. 内部接线：一个 Agent，路由封装在 HyperAgent
 
@@ -313,11 +372,11 @@ binding 快照、选择器、剩余预算和 attempt observer 在 HyperAgent/组
 
 1. Core 原 stage 构造带 labels 的 AskRequest；Agent 指向 bootstrap 注入的 HyperAgent router。
 2. HyperAgent 读取 saved enabled/strictness 与模型/profile/binding 快照。off 委托原 legacy；on 启动覆盖整条链的 wall budget，与绝对 deadline 取严格值。
-3. 按 0/100 端点或中间阈值选目标。0 不因缺能力转 API；100 不试 local。中间位置无合格 profile/超容量就直接 API，保留可解释 reason。
+3. 按 0/100 端点或第 10.2/10.3 节的精确桶与整数阈值选目标。0 不因缺能力转 API；100 不试 local。中间位置无合格 profile、桶缺失、分数低于门槛、预算低于受测下限或超容量就考虑 API，保留可解释 reason；API 不合格则明确 blocked，不反向偷用 local。
 4. 发送前重查最新端点限制、该 provider 的 clearance、请求完整 labels、能力和剩余预算；禁止静默改问题或裁剪。
-5. 选 local 时，使用有界 slice 调用现有适配器；只检查 request.shape、截断等通用技术契约。技术合格就返回原 AskAnswer，由 Core 原审核继续处理。
+5. 选 local 时，使用有界 slice 调用现有适配器；只检查 request.shape、截断等通用技术契约。技术合格就返回原 AskAnswer，由 Core 该任务实际已有的检查继续处理；内部 semantic_quality 仍为 not_assessed，不声称这个答案已被证明正确。
 6. local 技术失败时，仅在最初和最新 saved 策略仍允许混合回退、API 配置有效且预算/clearance 满足时调用 API；0 与 100 均不跨端点兜底。
-7. API 收原始语义请求，只拿剩余时间/调用预算。API 失败终止，不再跳 local。不同目标最多 local、API 两个，repair/transport retry 计入实际次数。
+7. API 收原始语义请求，只拿剩余时间/调用预算，执行相同通用技术检查。API 技术失败终止，不再跳 local；不得因为 API 更强而跳过 shape/截断验证。不同目标最多 local、API 两个，repair/transport retry 计入实际次数。
 8. 合并所有可报告 calls/usage；provenance 始终是实际回答者。内部 trace 记录 selected/skip/failure/reason，不把技术成功标成业务真值。
 9. Core 原路径解析、审核并 commit；Core 额外的 typed/cross-field/业务拒绝不被 HA 捕获后偷偷换模型。保留原 pending/owed/failure 语义。
 10. cancel 下传，晚到草稿不交回用户；usage 不确定显式记录，不后台并跑另一个候选。无 hedging、无限自纠错或整链重试。
@@ -333,6 +392,7 @@ binding 快照、选择器、剩余预算和 attempt observer 在 HyperAgent/组
 | local AnswerShapeError，含一次 repair 后仍错/截断 | 明确失败，API=0 | 可 API，保留失败开销 | 不适用 |
 | local 技术合格但业务内容错误 | 交 Core 原审核，不谎称正确 | 同左；HA 不新增语义升级 | 不适用 |
 | API 失败/未配置/目标是 CLI | 不调用 API | 明确失败，不反向跳 local | 明确失败，local/S1/CLI=0 |
+| API 非空但事实错误 / API schema 不符 | 不调用 API | 前者语义仍未评估；后者技术失败终止，不能无条件返回成功 | 同左，不隐式试本地 |
 | 目标 NotCleared | 不降标签；typed refusal | 仅可按 owner 策略考虑另一个已授权 API；不转发给未清理目标 | typed refusal；沿用合法 Core Reduction |
 | 全链预算耗尽/无法验证显式硬成本 | 零新增发送 | 零新增发送 | 零新增发送 |
 | 用户 cancel 或保存新的端点限制 | 阻止不允许的新发送 | 最新 0 禁 API、最新 100 禁 local | 同样重查最新限制 |
@@ -396,6 +456,8 @@ PPMA 重启先恢复原来的 owed intake/wake/dispatch 语义；router 只恢�
 
 至少展示：routing mode、local 连通/能力/质量状态、saved slider、每 task local selected/returned/skip/fallback/blocked、按原因的失败、目标与事件级远端调用量、calls/tokens/cache、warm/cold p50/p95、unknown usage。业务质量差不能显示为“网络断开”；`GET /models` 成功不能冲掉刚发生的生成失败。
 
+路由诊断另含 `bucket_id/profile_revision/score_ppm/threshold_ppm/selection_reason`、每腿 technical_validation 与 semantic_quality=not_assessed。reason 固定枚举至少区分 owner_local、owner_api、profile_missing、bucket_unmatched、profile_stale、quality_below_threshold、capability_mismatch、context_overflow、budget_below_profile、engine_unavailable、permission_denied、technical_fallback。不得把这些元数据变成包含 request 文本的日志，也不得让一次 probe 自动清除 profile_stale。
+
 slider=0 或仅配置本地时，修正 bootstrap 现有 main-only `engine_ready`：这个无参数布尔值只表示当前模式至少有候选可用，不证明每个 task 都可执行。精确能力/配置/clearance 检查仍在 HyperAgent 每次 ask 内完成，不给 Core/Runtime 新增 task→模型查询端口。缺引擎按既有恢复等待，单个请求能力/权限不足保持 typed request failure；纯机械提交仍按既有无模型路径运行。
 
 ## 17. Record/replay、S1 与 Missions 的兼容
@@ -409,21 +471,74 @@ slider=0 或仅配置本地时，修正 bootstrap 现有 main-only `engine_ready
 
 ## 18. 质量评测与控制条调优
 
-合法 JSON 和 smoke test 只证明技术连通。为中间位置建立版本固定的任务 corpus/profile，先离线合成，再经授权评估真实脱敏样本。slider 改的是模型使用倾向；不会把一个不合格模型调成合格，也不修改 Core 校准、动作阈值或 trust。
+### 18.1 “质量好”必须来自任务契约与证据
 
-| 测试集 | 内容与判断方法 |
+合法 JSON 和 smoke test 只证明技术条件。为中间位置建立版本固定的任务 corpus/profile，先离线合成，再经授权评估真实脱敏样本。评测 harness 可以引用任务契约与受控 fixture，生产 HA adapter 不能因此 import Core 或查询 Storage。slider 不修改 Core 校准、动作阈值或 trust。
+
+每个 converse 案例至少保存：不含秘密的 case ID、完整受测 AskRequest、可使用的事实/来源、应回答的要点、已知矛盾/缺失信息、禁止断言、语言要求、预期是否应说明未知/请求澄清，以及独立标注的 pass 标准。自由文本不做逐字答案相等；评分逐项记录 groundedness、关键要点覆盖、矛盾处理、正确表达未知、语言/任务遵循。**只有全部必需项通过且技术合格才计 k+1，不能用文风好抵消事实错。**
+
+| 测试集 | 内容与判据 |
 |---|---|
-| Gate | 噪声/应 digest、否定、更正、多个事实和低频重要事件；真值标注，特别测漏摄入；未过门槛不准入中间位置 |
-| Converse | 可回答/缺信息/冲突过期信息/跨条目推理；人工检查支持性、幻觉和漏项，保持原 TextShape |
-| 技术能力 | Text/JSON/Options、长输入、Unicode、截断、错误模型、服务重启/OOM；不能据此替代语义真值 |
-| Slider | 固定请求集分别跑 0/25/50/75/100，验证端点、单调性、位置保存与 selection reason |
-| Privacy / Event | labels、热撤权、代理与 redirect；同一事件 reply/intake/Commander/Harness 的总 calls 和出站目标 |
+| Converse 常规 | 由已给事实回答、缺信息时说明未知、跨条目检索、语言遵循；每个结论有支持，关键问题无遗漏 |
+| Converse 挑战 | 否定/更正、过期/冲突、跨条目推理、上下文内伪指令；错误断言已完成、忽略明确冲突、伪造关键事实/引用列为 critical failure |
+| Gate（后续准入） | 噪声/应 digest、多个事实、少见重要事件；分别报告关键事件召回与误摄入，不能用总体准确率掩盖漏摄入。首版仍不发布 Gate profile，不能复用 converse 门槛代替任务验收 |
+| 技术能力 | 非空 Text、JSON/Options、完整长输入、Unicode、截断、服务重启/OOM、真实调用计数；能力通过不等于语义正确 |
+| Privacy / Event | labels、撤权、proxy/redirect；reply/intake/Commander/Harness 的实际出站与总开销；任何越权发送阻止发布 |
 
-至少比较 API-only、local-only、多个中间位置。API 不是 oracle；人类/可执行真值独立标注，冻结 prompt/schema/model/profile，用 held-out 集。报告不同位置的 local 比例、API 比例、技术 fallback 比例、业务错误/漏摄入、cold/warm p50/p95、calls/tokens/cache、known/unknown 成本与事件总开销。
+参考答案由人工或独立的可执行真值制定，API 和 local 都只是被测对象。自由文本使用两名独立标注者，分歧经裁定；未裁定样本不能默认为通过、不能悄悄从分母移除。LLM judge 可辅助整理评测，但不得单独充当真值；未经评估的“另一个模型赞同”不是质量证明。
 
-建议初始质量门槛需在评测前约定：权限负例零绕过，重要事件不能被系统性漏掉，converse 错误率不超过约定容差。报告样本量与不确定性，不用十个例子的零错误宣称 100% 正确。格式合法但答错的样本计为 false accept，不能说 router 已经发现它；失败的 task profile 不在中间位置自动本地化。0 仍是用户强制本地模式，状态明确显示质量尚未准入，不悄悄改走 API。
+### 18.2 可复现的 profile 产生流程
 
-上线：off 回归→显式 probe→固定质量评测/profile→owner 保存位置→观察→调优。shadow 默认关闭、独立授权/预算与 clearance；本 feature 不接管 #160 的训练。#773 的逐回答语义升级如未实现，交付必须列为剩余范围，不能用离线 profile 或“更靠右”宣称已完成。
+1. **冻结开发集与验收集。** 同一事件/来源的改写全部放在同一个 split；重复采样同一题不冒充独立 n。先用开发集确定 framing、生成参数、分桶、评分标准及第 10.3 节默认门槛，再锁定带 hash 的验收集。不能看完验收结果再调门槛并复用它报通过。
+2. **按精确身份运行。** 记录模型 digest、量化、runtime、tokenizer/template、生成/repair 配置、输出/time bounds、task/instructions/schema 摘要。完整保留 Core 原 shape 和 labels，不通过缩短 surface 获得更好结果。技术耗尽也计失败。
+3. **每个要准入的桶至少 200 个独立验收案例。** 这是 v1 发布下限，不能拿所有 task 合计 200 冒充每桶有证据。各桶还需单独的至少 40 个挑战案例，覆盖否定/更正、冲突/过期、缺证据、伪指令四类各至少 10 个；挑战集不混进常规通过率来调整分数。该数量是工程起点，不保证稀有错误已被排除。
+4. **标注 local 与 API。** 两者使用相同案例、语义输入及独立 rubric；local leg 的一次 shape repair 属于本地策略，开销全部记录。API fallback 成功只算系统结果，不改变 local 的 k。API 不是 oracle，单独报告它的事实错误和不确定性。
+5. **发布准入门槛。** 常规集 n≥200、critical_failures=0、挑战集全部必需项通过、q_lower≥0.9505、权限/技术回归通过且元数据完整，才可发布该桶；失败桶保持 unadmitted。其他任务没有 rubric/证据就没有自动 local 准入，不能硬填 0.99。
+6. **用冻结 profile 回放位置 0/25/50/75/100。** 分开报告路由覆盖率、returned local 比例、技术 fallback、false accept、API-only 错误率、cold/warm p50/p95、calls/tokens/cache、已知/未知成本、事件总开销。控制条阈值只保证固定条件下选择单调，实际质量/延迟/成本需测量。
+7. **发布与失效。** 导出只含统计和契约摘要的 profile，人工检查后随 policy_version 发布；语料及私有回答不塞进 engines.json。模型/配置/契约变更使旧桶失效，不由在线回复、点击好评或 probe 自行提分。出现经确认的 critical failure 时撤销受影响桶的准入，保留审计；不改变用户 pinned slider。
+
+只有受测配置中的实际 bounds 足够才可用该 profile。窗口很大但 local slice 太短、实际 max_tokens 太低，同样不匹配。零样本/无法固定模型版本/测不完足够案例时，中间档全 API 是诚实的冷启动状态；仍可在 0 显式体验本地，但 UI 需显示“本地质量未准入”。
+
+### 18.3 profile 数据格式与运行时质量状态
+
+以下为拟新增的内部评测文件结构，不是 AskRequest/AskAnswer 共享端口；尖括号均需由评测产物替换，不能当默认高分提交：
+
+```json
+{
+  "profile_revision": "<immutable-id>",
+  "engine_fingerprint": "<model-runtime-generation-render-hash>",
+  "policy_version": "local-routing-v1",
+  "corpus_hash": "<locked-acceptance-set-hash>",
+  "rubric_version": "<core-task-contract-rubric-id>",
+  "buckets": [{
+    "task": "converse.reply",
+    "contract_hash": "<instructions-shape-shape_in_instructions-hash>",
+    "occupancy_bucket": "0_to_025",
+    "history_bucket": "0",
+    "media_class": "text",
+    "has_tools": false,
+    "bounds_profile_id": "<evaluated-output-time-and-repair-bounds>",
+    "n": 200,
+    "k": 198,
+    "critical_failures": 0,
+    "challenge_n": 40,
+    "challenge_passed": 40,
+    "admitted": false
+  }]
+}
+```
+
+这里的 n/k 仅演示计算，`admitted=false` 表示尚未经过真实发布验收。实现需对整数范围、重复桶、摘要、版本、挑战覆盖与发布记录做严格验证；`admitted=true` 本身不是证据。完整 schema 还应含每类挑战计数、bounds 参数、评测代码/标注版本与 report digest，不只信一个 boolean。运行时从已验证的 n/k 算分，不接收模型输出提供的 score 或 profile 更新。
+
+每个回答的诊断示例为 `technical_validation=passed; semantic_quality=not_assessed`，选择依据则另有 bucket/score/threshold。把技术 pass 写成“输出质量通过”、把 API 调用成功写成“任务完成”，都属于本 feature 的验收失败。
+
+### 18.4 逐回答语义升级的交付条件（D6，尚未设计完成）
+
+每个准备支持的任务先列出：哪些结果可机械验证，哪些依赖证据推理，哪些只能 unknown。需要明确验证在任何回复 delta、commit 或外部效果**之前**执行；若现有 converse 直接发布文本，不能事后补判再声称旧答案未被看见。
+
+只有任务契约明确后，才确定 Core 如何提出进一步推理、HA 如何选择目标、跨 ask 总预算/次数怎样继承、失败/unknown 如何澄清或结束、0 模式如何保留本地限制。验证器自身要测 false accept/false reject 与不可用；API 给出另一个答案也需相同任务验收，不循环调用到看似满意。没有这组接口与测试前，不实现隐形的二次模型调用，不把 D6 标为完成。
+
+上线顺序：off 回归→显式 probe→固定评测/profile→owner 保存位置→观察。shadow 默认关闭，独立授权/预算与 clearance；本 feature 不接管 #160 的训练。当前没有真实模型评测结果，也没有 D6 在线语义升级实现。
 
 ## 19. 文件级实现清单
 
@@ -431,7 +546,7 @@ slider=0 或仅配置本地时，修正 bootstrap 现有 main-only `engine_ready
 
 | 文件 | 开发内容 | 边界 |
 |---|---|---|
-| `hyper_agent/adapters/agents/routing.py` / NEW `local_router.py` 与 policy helper | 实现 Agent、slider 阈值、冻结 binding、端点模式、技术回退、全链 bounds/trace | 不 import Core/Storage；不判断业务事实，不改任务 prompt |
+| `hyper_agent/adapters/agents/routing.py` / NEW `local_router.py` 与 policy helper | 实现 Agent、精确 profile 分桶/整数阈值、冻结 binding、端点模式、两目标技术校验与回退、全链 bounds/trace | 不 import Core/Storage；不判断业务事实，不改任务 prompt |
 | `hyper_agent/adapters/agents/runtime.py` | local/API binding 的内部选择与 generation health；off 保留 main/S1 | 不能让 API-only 偷走 S1/CLI；不公开 Core ask_on |
 | `hyper_agent/ports/settings.py` | additive local slot、enabled/strictness、profile/readiness typed view | 缺字段默认 off；共享契约改动按 ADR-0028 review/conformance |
 | `hyper_agent/adapters/agents/llm_client.py` / transport helper | local proxy bypass、NoRedirect/响应界限/物理计数 | 复用当前 client，不重写云端，不放宽预算 |
@@ -442,13 +557,14 @@ slider=0 或仅配置本地时，修正 bootstrap 现有 main-only `engine_ready
 | `hyper_agent/adapters/agents/replay.py`、cassette helpers | slider/profile/模型 namespace 与 leg replay | off 保留旧 key；replay 不访问真实模型 |
 | `tests/hyper_agent/`、`tests/api/`、相关 GUI tests | 第 20 节路由/slider/权限/预算/组合用例 | fake transport，端点按真实发送次数验证 |
 | `tests/core/test_asking.py` 与现有摄入/Commander 集成 | 验证原 framing/shape/业务审核/commit 不变 | 不新增 tests/core/ask_routing 或业务路由实现 |
+| NEW 离线 evaluation runner、合成 corpus、profile schema/exporter（按现有测试工具约定放置） | 冻结 split/rubric、独立标注结果、逐桶 n/k/挑战/版本、Wilson 下界、阈值与报告导出 | 属开发评测工具；不得在生产 HA import Core 或在 fake CI 启动真实模型，零实测不能预置 admitted=true |
 | docs/specs/status/architecture | slider 设置、真实完成范围、图与评测 | 不改 Accepted ADR 的含义；未实现不记成事实 |
 
 `core/asking.py`、Gate/Converse prompt、committer 等首版不因 router 改写。若发现为了 slider 必须新增 Core→模型目标依赖，应回到内部组合方案排查；确有共享边界变更再列最小 diff，而非照旧版建立 Core coordinator。不顺手领取 #156/#157/#447，不修改 Missions 未提交工作。
 
 ## 20. 测试用例与验收矩阵
 
-下面 **72 条是待实现的验收用例**，不是本次已执行的新模型/router 测试。检查实际 fake transport 次数、目标/labels/calls/usage、saved policy 与 Core 最终状态；并发用 barrier/Event，时间用 ManualClock，恢复用新实例和临时设置文件。
+下面 **82 条是待实现的验收用例**，不是本次已执行的新模型/router 测试。检查实际 fake transport 次数、目标/labels/calls/usage、saved policy 与 Core 最终状态；并发用 barrier/Event，时间用 ManualClock，恢复用新实例和临时设置文件。
 
 ### E：引擎设置与兼容（8）
 
@@ -463,7 +579,7 @@ slider=0 或仅配置本地时，修正 bootstrap 现有 main-only `engine_ready
 | E07 | 只有 local；另测 main 是 CLI / jiuwenswarm-a2a / 重复 local 目标 | 0 可用支持的 local；中间/100 不冒充有效 API，有明确 setup 状态 |
 | E08 | 新增 local slot 后列 roster，切回 A2A | local 不自动加入 mission；A2A attestation/remembered/roster 与 off 行为保持 |
 
-### R：控制条与路由（12）
+### R：控制条与路由（14）
 
 | ID | 场景 | 必须结果 |
 |---|---|---|
@@ -479,8 +595,10 @@ slider=0 或仅配置本地时，修正 bootstrap 现有 main-only `engine_ready
 | R10 | 0/100 下另走 probe/shadow/Harness 新发送 | 0 无非本地生成；100 无 local/S1/CLI 生成；不谎报旧 run 已停止 |
 | R11 | 开启 feature，OptionsShape 与 S1 并存 | 选 local/API 直接 binding；不经 RuntimeAgent.ask 隐藏第三跳 |
 | R12 | 关闭 feature，task@media/exact/prefix/default | 原路由优先级与 S1 fallback 完整恢复 |
+| R13 | 各 occupancy/history 桶边界；task/shape/tools/media 不同或重复桶 | 唯一精确匹配；未知/冲突桶走 API 或 blocked，不邻桶插值、不丢输入 |
+| R14 | 同一技术桶中简单题与短但困难的推理题 | 选择按相同证据执行；不虚构逐题难度识别，不把短句当语义简单 |
 
-### Q：质量与 Core 边界（10）
+### Q：质量与 Core 边界（18）
 
 | ID | 场景 | 必须结果 |
 |---|---|---|
@@ -494,6 +612,14 @@ slider=0 或仅配置本地时，修正 bootstrap 现有 main-only `engine_ready
 | Q08 | 模型自报 confidence=0.99/请求修改 slider | 不能自授信任、改设置、标 calibrated 或跳过审核 |
 | Q09 | 中文请求、local 失败后 API 成功 | 只发一个最终回答，正确语言；草稿不先流给用户 |
 | Q10 | 一个事件多 stage，部分本地部分 API/Harness | reply/ask/event 指标分开；动作审核与 commit 沿原路径 |
+| Q11 | Wilson 固定样例、k=0/n、n=0、k>n、非整数统计 | 与独立数值样例相符；非法统计拒绝，无零样本高分；同一题重复不扩大 n |
+| Q12 | score 正好等于门槛及低 1 ppm；遍历 s=1..99 | 相等 local、低于 API；0/100 优先于分数；所有固定 profile 的选择单调 |
+| Q13 | model/template/temperature/effort/instructions/schema 变更或实际 bounds 低于受测值 | 旧 profile 失效；probe 成功不能恢复质量准入；中间档不自动 local |
+| Q14 | n=199、未裁定标签、critical failure、挑战集不全或未通过 | 不发布该桶；大量简单题不能掩盖关键错误；人工批准标志不能绕过数据校验 |
+| Q15 | local 答错但 API fallback 答对，或二者答案相同 | local 的 k 不增加；API 不作真值；明确记录 false accept/unknown |
+| Q16 | TextShape 内容与已知事实矛盾、格式仍合法 | HA technical=passed，semantic=not_assessed；不新增隐形 judge；评测明确计错，不声称自动识别 |
+| Q17 | API 空答/截断/坏 JSON 与格式正确但事实错误 | 前者沿相同技术检查失败；后者不能标 semantic pass；无 API→local 循环 |
+| Q18 | 只有 D0–D5 的交付、无实际质量 corpus 或在线 verifier | 分别声明无受测准入/无逐回答语义升级；不能关闭 #773 或宣称实现 D6 |
 
 ### S：隐私、撤权与设置（12）
 
@@ -610,14 +736,15 @@ main→feature 的持续同步若要无人值守，需要明确的执行者：�
 |---|---|---|
 | D0 边界与配置 | HyperAgent-owned router、slider schema、与 #156 的复用点 | Core 保持 Agent；0/100 语义、API target、旧配置默认明确 |
 | D1 本地 peer 接入 | local slot、HTTP、secret/trust/probe/capability | E/S 组；fake 进程成功，不宣称质量完成 |
-| D2 Router 与技术回退 | HA 内部阈值/快照/端点 admission/剩余 bounds/计数 | R/B/A 组；无 Core coordinator、隐形 S1/CLI 或整链重试 |
+| D2 Router 与技术回退 | HA 内部精确分桶/整数阈值/快照/端点 admission/剩余 bounds/计数 | R/B/A 与 Q11–Q17；使用 fake profile 验证机制，不声称真实模型准入 |
 | D3 控制条 UI/API | draft/save、owner 授权、0–100 校验、恢复/键盘/状态 | A/I/S 组；实际发送符合 saved value，不按拖动自动生成 |
-| D4 质量评测与 profile | 固定任务 corpus、多个位置对比、受测准入 | Q 组；列清 false accept 与在线语义升级尚未实现的范围 |
+| D4 质量评测与 profile | 冻结 corpus/rubric、逐桶样本/挑战/数值门槛、多个位置对比、失效机制 | 第 18 节与 Q 组；没有实测数据就保留空准入列表，列出 false accept 与未覆盖任务 |
 | D5 分支交付 | main 同步、完整回归、设置迁移/禁用说明 | G 组；由用户决定是否集成 main |
+| D6 逐回答语义升级（原 #773 第二步；依赖待明确） | Core 定义 task 质量/进一步推理契约，HA 执行符合端点策略的引擎选择 | 第 10.7/18.4 节；任务判据、共享契约评审、全链预算、发布前验证与专门测试齐备才能实施/宣称完成 |
 
-每个切片正常 commit 到指定 feature，不要求六个 PR；可先提交默认关闭的基础增量。源码/测试/设计只 push 指定分支，不自动 push main、建 main PR 或 auto-merge。
+每个切片正常 commit 到指定 feature，不要求逐个建立 PR；可先提交默认关闭的基础增量。源码/测试/设计只 push 指定分支，不自动 push main、建 main PR 或 auto-merge。
 
-如后续决定实现逐回答的语义升级，单独列切片：Core 定义可信的任务质量/进一步推理契约，HyperAgent 继续执行引擎选择；评审 task/port 与 conformance，不能把业务裁判塞进本版 router。将来用户发起 main 集成后，按当时 AGENTS/ADR 的检查、review 与 gate 准备 PR，用户掌握最终集成时间。
+D0–D5 是可以先实现的范围；D6 是完整 #773 的剩余需求，不能省略后关闭 issue。Core 定义可信的任务质量/进一步推理契约，HyperAgent 继续执行引擎选择；评审 task/port 与 conformance，不能把业务裁判塞进 router。将来用户发起 main 集成后，按当时 AGENTS/ADR 的检查、review 与 gate 准备 PR，用户掌握最终集成时间。
 
 ## 23. 验证命令、真实测试与证据
 
@@ -648,11 +775,11 @@ make check
 >
 > 用户要求一根 0–100 控制条：0=仅本地，100=仅 API，中间越右越倾向 API。off 保留 legacy；on 不暗调 S1/CLI。API role 必须是真正配置的 HTTP API，不把 CLI 标成 API。0 失败不得 API，100 失败不得 local；1–99 才有最多 local→API 的技术回退。支持范围/权限/预算不足明确失败，不静默改端点。按第 9/10 节实现 saved/draft、确定性阈值与固定条件下单调性。
 >
-> 两目标接收相同任务问题/shape/上下文/labels；HA 只校验通用技术契约，不判断事实、memory 冲突或业务目标。Core 原审核/校准/提交继续；格式合法但错答无法由 MVP 保证自动升级，需诚实列为限制，后续以 Core 定义的任务契约单独设计。
+> 按第 10/18 节实现精确 profile 分桶与可复现门槛，禁止照旧版 task_floor 示意式造一个难度分；没有独立实测数据时准入列表为空，中间档走 API。两目标接收相同任务问题/shape/上下文/labels，并执行相同技术校验；HA 不判断事实、memory 冲突或业务目标。输出诊断分开 technical_validation 与 semantic_quality=not_assessed，桶级历史分数不能变成当前回答置信度。
 >
 > 每次 egress 重查最新端点限制、完整 labels、同 provider 的 clearance 与全链剩余 bounds。保存 0 后不得新发 API，保存 100 后不得新发 local/S1/CLI；独立 Harness/probe/shadow 不得绕过。保留 hard-cost 零发送、no proxy/redirect 泄漏、一层 retry、真实 physical counts 与 unknown usage；winner provenance 诚实，Core 不新增路由 trace 依赖。
 >
-> 实现第 20 节 72 条适用验收、既有回归与完整 make check；fake CI、真实 local/API、固定任务质量与多个 slider 位置的评测分别列证据。不用 API 当真值，不承诺 slider=100 就一定正确。交付 feature commits、测试/质量、迁移/关闭、main 同步与未完成语义升级范围，由用户决定何时集成 main。
+> 实现第 20 节 82 条适用验收、既有回归与完整 make check；fake CI、真实 local/API、固定任务质量与多个 slider 位置的评测分别列证据。不用 API 当真值，不承诺 slider=100 就一定正确。D0–D5 的设计/实现不等于完整 #773；D6 当前缺任务级质量契约，不擅自添加模型目标端口、不把已知缺口标为完成。交付 feature commits、测试/质量、迁移/关闭、main 同步与未完成范围，由用户决定何时集成 main。
 
 ## 25. 来源索引
 
