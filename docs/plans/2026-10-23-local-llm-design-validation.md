@@ -134,6 +134,13 @@ The feature adds documentation/Mermaid only relative to this main. These checks 
 implement or certify the 72 proposed router/slider cases, local model quality, a live A2A
 service, or real API calls. No product-source edit was made to obtain a green result.
 
+After that full gate, main advanced to `1a5a12c6801122f257b323243ca736cbc086a2eb` (#1327).
+This changes only the JiuwenSwarm plan and status Markdown. It was merged into the feature;
+product code, dependencies, contracts, workflows and test inputs are identical to the tested
+source above. Document validation and diff checks were repeated; the passing full gate was
+reused for this unchanged product tree rather than claimed as a new run. Source citations
+remain pinned to the inspected code baseline `0a7a5b5e`.
+
 ## Branch delivery contract
 
 Only `independent_feature/local_llm` receives this documentation. The final remote-ref and

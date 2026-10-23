@@ -30,6 +30,7 @@
 | 首次交付同步 | **`a6f7211b68dc4958e47d68e3630aae6e073f66c2`**，合并 #1075；原交付时已合入 feature |
 | 本次修订初次同步 | **`a1d4a9ba207d1aabd28eb201586c01bd0e6a830d`**，合并 #1306；新增 dashboard、CI/版本/设置和摄入修复，已合入 feature |
 | 本次修订分析与同步 | **`0a7a5b5ef582e70225cae6a90a0b0f2a5fd31bfd`**，合并 #1297；交付检查期间 main 新增 JiuwenSwarm A2A 引擎、设置与 UI，已合入并重新核查。ADR-0028/0033 职责边界不变；本地/API router 不接管 A2A。源码索引固定到本行 SHA；最终远端状态见验证记录 |
+| 最后交付同步 | **`1a5a12c6801122f257b323243ca736cbc086a2eb`**，合并 #1327；仅更新 JiuwenSwarm 的计划/状态文档，产品代码与上述已测试基线相同。已合入 feature；保留源码索引固定到 0a7a5b5e |
 | 指定分支 | [independent_feature/local_llm](https://github.com/Jianyu010/PPMA/tree/independent_feature/local_llm) |
 | 初次检查 | 约 17:55，feature 与远端 main 同 SHA；`main...feature` 为 **0 / 0**；不存在历史落后 |
 | 原 checkout | `/Users/edge/Desktop/PPMA/PPMA`；当时在 `fix/1030-input-settles-and-drain-survives`，有 Missions 未提交修改；本 feature 不切换、不 reset、不提交这些内容 |
