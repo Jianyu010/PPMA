@@ -628,10 +628,14 @@ class MissionDelivery:
         # from whatever the drain listed: a registration pass may have widened its body or refs
         # in between, and the message that leaves must be the one the row now authorizes (§12.2).
         record = await self._fresh(space, record.message_id) or record
-        if record.state in (OutboxState.DONE, OutboxState.BLOCKED):
+        if record.state in _SETTLED_STATES:
+            # ``ACKED`` belongs here with ``DONE``: another attempt already handed this message
+            # over and the inbox answered, so re-sending it would deliver the same id twice (the
+            # Mission must dedupe it) and charge the data budget again. Reporting it as not
+            # acknowledged would also deny a receipt the row records (§15).
             return self._fact(
                 record,
-                acked=record.state is OutboxState.DONE,
+                acked=record.state is not OutboxState.BLOCKED,
                 reason=f"terminal transport state {record.state.value}",
             )
         if record.next_due_at is not None and now < record.next_due_at:
@@ -781,7 +785,7 @@ class MissionDelivery:
             if current.state is not record.state and current.state in _SETTLED_STATES:
                 return self._fact(
                     current,
-                    acked=current.state is OutboxState.DONE,
+                    acked=current.state is not OutboxState.BLOCKED,
                     reason="another attempt already settled this send",
                 )
             if sent_at is None and (
@@ -843,14 +847,80 @@ class MissionDelivery:
                 retry_at=retry_at,
                 reason=reason,
             )
-        # Every retry lost the race. Nothing was written and the send is untouched, so report it
-        # as due now: the next drain decides again from the state that actually won (§12.2).
+        # Every retry lost the race. Nothing was written, so the next drain decides again from the
+        # state that actually won; when nothing left the house that is all there is to say (§12.2).
+        if sent_at is None:
+            return self._fact(
+                record,
+                acked=False,
+                retry_at=self._clock(),
+                reason="the transport outcome lost every race with a concurrent write",
+            )
+        # But a transport outcome is not the only thing worth keeping: this attempt may have put
+        # bytes on the wire, and an unstamped row stays re-widenable, so a later route could
+        # re-render a message the Mission already holds (§12.1). Stamp that fact on its own.
+        stamped = await self._stamp(space, record, sent_at=sent_at, attempts=attempts)
+        if stamped is None:
+            logger.warning(
+                "mission send %s may have left but its outcome could not be recorded",
+                record.message_id,
+            )
+            return self._fact(
+                record,
+                acked=False,
+                retry_at=self._clock(),
+                reason="the transport outcome lost every race with a concurrent write",
+            )
+        settled = stamped.state in _SETTLED_STATES
         return self._fact(
-            record,
-            acked=False,
-            retry_at=self._clock(),
-            reason="the transport outcome lost every race with a concurrent write",
+            stamped,
+            acked=settled and stamped.state is not OutboxState.BLOCKED,
+            retry_at=None if settled else self._clock(),
+            reason=(
+                "another attempt already settled this send"
+                if settled
+                else "the transport outcome lost every race with a concurrent write"
+            ),
         )
+
+    async def _stamp(
+        self,
+        space: str,
+        record: MissionOutbox,
+        *,
+        sent_at: datetime,
+        attempts: int,
+    ) -> MissionOutbox | None:
+        """Record the one outcome that cannot wait: the bytes may have left (§12.1, §12.2).
+
+        Called only after the full outcome lost every versioned race. ``sent_at`` is what keeps a
+        later registration pass from re-rendering a message the Mission may already hold, so it is
+        worth its own bounded retry; the attempt it cost is stamped with it so the ladder stays
+        honest. Returns the row that was left behind, or ``None`` when nothing could be written.
+        """
+        for _ in range(_SETTLE_ATTEMPTS):
+            version = await self._reader.version(space)
+            current = await self._fresh(space, record.message_id) or record
+            if current.state in _SETTLED_STATES:
+                return current
+            updated = current.model_copy(
+                update={"attempts": max(attempts, current.attempts), "sent_at": sent_at}
+            )
+            try:
+                await self._committer.commit_mission(
+                    space,
+                    MissionCommit(records=(updated,)),
+                    trigger="mission.delivery",
+                    expected_version=version,
+                )
+            except StaleDecision:
+                logger.debug(
+                    "mission send %s changed while its sent stamp was being committed",
+                    record.message_id,
+                )
+                continue
+            return updated
+        return None
 
     @staticmethod
     def _fact(

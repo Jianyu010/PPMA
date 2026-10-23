@@ -32,6 +32,7 @@ from ppma.common.mission_protocol import (
     parse_mission_message,
 )
 from ppma.core.commit import Committer
+from ppma.core.decisions import StaleDecision
 from ppma.core.mission_control import inputs, keys
 from ppma.core.mission_control.models import (
     ControlState,
@@ -1570,3 +1571,101 @@ async def test_a_settle_that_loses_the_version_race_re_reads_instead_of_overwrit
         "the concurrent write survived: nothing was overwritten by the retry"
     )
     assert len(harness.inbox.sent) == 1, "the message itself was delivered exactly once"
+
+
+@pytest.mark.anyio
+async def test_a_send_another_attempt_already_acknowledged_is_not_delivered_again(
+    clock: ManualClock,
+) -> None:
+    """A row the inbox already answered must not go out a second time under its own id (§15).
+
+    The guard after the re-read covers ``DONE`` and ``BLOCKED``; ``ACKED`` is the state that says
+    "the Mission returned a receipt for this message id", which is the one a second attempt would
+    duplicate. Reporting it as unacknowledged would also deny a receipt the row records.
+    """
+    harness = Harness(clock=clock)
+    await harness.seed(_task(), _route(route_id="R1"))
+    intent = _input_intent(route_ids=("R1",))
+    await harness.seed(intent)
+    stale = await harness.outbox(intent.message_id)
+
+    first = await harness.delivery.deliver_once(_SPACE, stale)
+    second = await harness.delivery.deliver_once(_SPACE, stale)
+
+    assert first.state is OutboxState.ACKED
+    assert len(harness.inbox.sent) == 1, "one message id is handed over once, whatever lists it"
+    assert second.state is OutboxState.ACKED
+    assert second.acked is True, "the row holds a receipt; the answer must not contradict it"
+    assert second.attempts == first.attempts, "no second send means no second spend of the ladder"
+
+
+@pytest.mark.anyio
+async def test_a_settle_that_loses_every_race_still_stamps_that_the_bytes_may_have_left(
+    clock: ManualClock,
+) -> None:
+    """Losing the outcome must not lose the one fact that keeps the row from being re-rendered.
+
+    The full settle is versioned, so three concurrent commits can make every attempt fail. That is
+    survivable for the state transition (the next drain decides again), but not for ``sent_at``:
+    an unstamped row that already left is exactly what a later registration pass would re-render,
+    which is how one message id comes to carry two bodies (§12.1).
+    """
+    harness = Harness(clock=clock)
+    await harness.seed(_task(), _route(route_id="R1"))
+    intent = _input_intent(route_ids=("R1",))
+    await harness.seed(intent)
+    real = harness.committer
+    losses = {"left": 3}
+
+    class _LosingCommitter:
+        """Every full settle loses the version race; the stamp that follows still lands."""
+
+        async def commit_mission(self, space: str, plan: MissionCommit, **kwargs: Any) -> Any:
+            if losses["left"]:
+                losses["left"] -= 1
+                raise StaleDecision
+            return await real.commit_mission(space, plan, **kwargs)
+
+    harness.delivery._committer = _LosingCommitter()
+
+    (fact,) = await harness.delivery.drain(_SPACE, task_id=_TASK)
+
+    assert losses["left"] == 0, "the full outcome really did lose every attempt it makes"
+    assert len(harness.inbox.sent) == 1, "the message did go out; it is the receipt that was lost"
+    row = await harness.outbox(intent.message_id)
+    assert row.sent_at is not None, "a row that may have left must never stay re-widenable"
+    assert row.state is OutboxState.PENDING, "the lost transition is not faked into the row"
+    assert fact.acked is False, "nothing acknowledged this send durably"
+    assert fact.retry_at is not None, "the send is still owed, so it is reported due now"
+
+
+@pytest.mark.anyio
+async def test_a_settle_that_cannot_record_anything_leaves_the_row_as_it_was(
+    clock: ManualClock,
+) -> None:
+    """The tail case is reported, not papered over: nothing written, the row still owed (§12.2).
+
+    With every commit refused there is no honest write left. The sender says so, keeps the row
+    untouched rather than inventing progress, and leaves the next pass to decide again.
+    """
+    harness = Harness(clock=clock)
+    await harness.seed(_task(), _route(route_id="R1"))
+    intent = _input_intent(route_ids=("R1",))
+    await harness.seed(intent)
+
+    class _RefusingCommitter:
+        """A committer that never accepts anything: every versioned write is stale."""
+
+        async def commit_mission(self, space: str, plan: MissionCommit, **kwargs: Any) -> Any:
+            raise StaleDecision
+
+    harness.delivery._committer = _RefusingCommitter()
+
+    (fact,) = await harness.delivery.drain(_SPACE, task_id=_TASK)
+
+    row = await harness.outbox(intent.message_id)
+    assert row.sent_at is None, "nothing was written, so nothing is claimed"
+    assert row.state is OutboxState.PENDING
+    assert row.attempts == 0, "no outcome landed, so the ladder did not advance"
+    assert fact.acked is False
+    assert fact.retry_at is not None, "the send stays owed and is reported for a retry"
