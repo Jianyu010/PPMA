@@ -902,8 +902,10 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     application that binds an app event's record is dropped (an entry id that does not exist, a
     failed precondition, a bad argument), the Core observes the record as its own entry, as that
     app: its origin, `data` and confidence follow rule 4, and the rationale names it
-    ("rule 20: kept <app>'s record after dropped <verb>"). Held work (rule 15) keeps its one
-    entry: the record reinforces it. A record no application bound was left out by the model's
+    ("rule 20: kept <app>'s record after dropped <verb>"). A verb nobody registers binds by its
+    `record` argument. A situation keeps the dropped application's tier and `until` when they
+    are usable, else it gets an `until` three days on, so it reaches the exit check like any
+    other. Held work (rule 15) keeps its one entry: the record reinforces it. A record no application bound was left out by the model's
     judgment and stays out. A model's mistake may cost a merge or a link, never the app's facts;
     the same item from two apps then shows as two entries until #1319 keeps each app's handle on
     one.

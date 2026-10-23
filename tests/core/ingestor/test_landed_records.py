@@ -5,9 +5,11 @@ edges: a record another application placed is not landed twice, and a record nob
 out (the model's judgment).
 """
 
-from ppma.core.ingestor.applying import Pending, apply_all
+from datetime import timedelta
+
+from ppma.core.ingestor.applying import LANDED_TTL, Pending, apply_all
 from ppma.core.surface.categories import BUILTIN_CATEGORIES, by_name
-from ppma.core.surface.entry import Entries, Origin
+from ppma.core.surface.entry import Entries, Origin, Tier
 from ppma.core.surface.primitives import Actor
 from ppma.core.surface.verb_types import ExtractRecord, VerbApplication
 from ppma.core.surface.verbs import BUILTIN_VERBS
@@ -84,3 +86,75 @@ def test_a_record_no_application_bound_stays_out() -> None:
     )
     assert entries == {}
     assert not outcome.applied
+
+
+def test_a_record_an_unknown_verb_bound_lands() -> None:
+    """#1321 review F1: a misspelt verb still names its record by ``record``."""
+    entries: Entries = {}
+    typo = VerbApplication(verb="reinforces", args={"entry": UNKNOWN, "record": 0}, reason="x")
+    outcome = apply_all(
+        entries,
+        [Pending(app_actor("eventkit"), typo, RECORDS)],
+        verbs=VERBS,
+        categories=CATEGORIES,
+        ids=counter_ids(),
+    )
+    assert [result.reason for result in outcome.dropped] == ["not a registered verb"]
+    [created] = entries.values()
+    assert created.claim.data == {"id": "7A0F6AF9", "writable": True}
+
+
+def test_a_landed_situation_gets_an_until() -> None:
+    """#1321 review F2: a situation always leaves the surfaces; with no usable ``until`` from
+    the dropped application it gets ``LANDED_TTL``."""
+    entries: Entries = {}
+    actor = app_actor("eventkit")
+    apply_all(
+        entries, [_reinforce_unknown(actor)], verbs=VERBS, categories=CATEGORIES, ids=counter_ids()
+    )
+    [created] = entries.values()
+    assert created.tier is Tier.SITUATION
+    assert created.until == actor.at + LANDED_TTL
+
+
+def test_a_landed_record_keeps_the_dropped_tier_and_until() -> None:
+    """An out-of-range confidence drops the observe; the record still lands (at 1.0, rule 4)
+    with the tier and ``until`` the model gave."""
+    entries: Entries = {}
+    actor = app_actor("eventkit")
+    until = actor.at + timedelta(hours=5)
+    situation = VerbApplication(
+        verb="observe",
+        args={
+            "record": 0,
+            "confidence": 2.0,
+            "tier": "situation",
+            "until": until.isoformat(),
+        },
+        reason="out of range",
+    )
+    profile = VerbApplication(
+        verb="observe",
+        args={
+            "record": 1,
+            "confidence": 2.0,
+            "tier": "profile",
+            "tier_reason": "lasting",
+        },
+        reason="out of range",
+    )
+    records = (*RECORDS, ExtractRecord(category="fact", text="Plays tennis", asserted=True))
+    outcome = apply_all(
+        entries,
+        [Pending(actor, situation, records), Pending(actor, profile, records)],
+        verbs=VERBS,
+        categories=CATEGORIES,
+        ids=counter_ids(),
+    )
+    assert len(outcome.dropped) == 2
+    by_text = {entry.claim.text: entry for entry in entries.values()}
+    assert by_text["Tennis with friends"].until == until
+    assert by_text["Plays tennis"].tier is Tier.PROFILE
+    assert by_text["Plays tennis"].until is None
+    assert by_text["Plays tennis"].tier_reason == "lasting"
+    assert all("rule 20" in result.reason for result in outcome.applied)

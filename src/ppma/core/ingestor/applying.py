@@ -242,6 +242,48 @@ def apply_all(
 LANDED_CONFIDENCE = 0.9
 """The confidence of a rule 20 entry when the dropped application named none (an app's asserted
 record still gets 1.0, rule 4)."""
+LANDED_TTL = timedelta(days=3)
+"""How long a rule 20 situation stays when the dropped application gave no usable ``until``: it
+reaches the exit check like every situation, as rule 12's episode does (#1321 review F2)."""
+RECORD_ARG = "record"
+"""The record argument's name when the dropped verb is unknown or declares none (#1321 F1)."""
+
+
+def _bound_index(verb: Verb | None, application: VerbApplication) -> object:
+    """The record index an application names: by its verb's record argument, else ``record``."""
+    name = verb.record_arg.name if verb is not None and verb.record_arg is not None else RECORD_ARG
+    return application.args.get(name)
+
+
+def _landed_placement(
+    application: VerbApplication, category: Category | None, at: datetime
+) -> dict[str, JsonValue]:
+    """The tier and ``until`` a rule 20 observe carries: the dropped application's when usable,
+    and a situation always gets an ``until`` so it leaves the surfaces in time (#1321 F2)."""
+    placement: dict[str, JsonValue] = {}
+    tier = application.args.get("tier")
+    if tier not in (Tier.PROFILE.value, Tier.SITUATION.value):
+        tier = None
+    default = category.default_tier if category is not None else None
+    effective = Tier(tier) if isinstance(tier, str) else default or Tier.SITUATION
+    if isinstance(tier, str):
+        placement["tier"] = tier
+        reason = application.args.get("tier_reason")
+        if isinstance(reason, str) and reason.strip():
+            placement["tier_reason"] = reason
+    if effective is not Tier.SITUATION:
+        return placement
+    until = None
+    raw = application.args.get("until")
+    if isinstance(raw, str):
+        try:
+            parsed = datetime.fromisoformat(raw)
+        except ValueError:
+            parsed = None
+        if parsed is not None and parsed.tzinfo is not None and parsed > at:
+            until = parsed
+    placement["until"] = (until or at + LANDED_TTL).isoformat()
+    return placement
 
 
 def _land_dropped_records(
@@ -256,8 +298,10 @@ def _land_dropped_records(
     """Rule 20 (#1318): an app event's record whose every binding application was dropped is
     observed as its own entry, so the app's facts never vanish with a model's bad verb.
 
-    Held work (ADR-0039) keeps its one entry: the record reinforces it. A record no application
-    bound at all was left out by the model's judgment, and stays out.
+    An unknown verb binds by its ``record`` argument. Held work (ADR-0039) keeps its one entry:
+    the record reinforces it. A situation keeps the dropped application's tier and ``until``,
+    else gets ``LANDED_TTL``. A record no application bound was left out by the model's
+    judgment, and stays out.
     """
     observe = verbs.get("observe")
     if observe is None:
@@ -265,10 +309,7 @@ def _land_dropped_records(
     placed: set[tuple[str, int]] = set()
     orphans: dict[tuple[str, int], tuple[Pending, Dropped]] = {}
     for item, result in zip(pending, results, strict=False):
-        verb = verbs.get(item.application.verb)
-        if verb is None or verb.record_arg is None:
-            continue
-        index = item.application.args.get(verb.record_arg.name)
+        index = _bound_index(verbs.get(item.application.verb), item.application)
         if isinstance(index, bool) or not isinstance(index, int):
             continue
         if not 0 <= index < len(item.records):
@@ -293,9 +334,17 @@ def _land_dropped_records(
         else:
             verb = observe
             confidence = item.application.args.get("confidence")
-            if isinstance(confidence, bool) or not isinstance(confidence, int | float):
-                confidence = LANDED_CONFIDENCE
-            args = {"record": index, "confidence": confidence}
+            if (
+                isinstance(confidence, bool)
+                or not isinstance(confidence, int | float)
+                or not 0.0 <= confidence <= 1.0
+            ):
+                confidence = LANDED_CONFIDENCE  # a confidence that broke the verb breaks this too
+            args = {
+                "record": index,
+                "confidence": confidence,
+                **_landed_placement(item.application, category, item.actor.at),
+            }
         application = VerbApplication(verb=verb.name, args=args, reason=reason)
         landed.append(
             apply_verb(
