@@ -15,6 +15,7 @@ from collections.abc import Collection, Mapping, Sequence
 
 from ppma.core.changeability import Report, item_key, newer, report_of
 from ppma.core.surface.entry import Claim, Entries, Entry, JsonValue
+from ppma.core.surface.handles import others_can_change, with_handle
 from ppma_contracts.envelope import Message
 
 
@@ -94,18 +95,53 @@ def _cleared(entry: Entry) -> Entry:
     return entry.model_copy(update={"claim": Claim(text=text, data=data)})
 
 
-def _clear(entries: Entries, entry_id: str, entry: Entry, notes: list[str]) -> None:
+def _handle_says(entry: Entry, report: Report) -> Entry:
+    """The entry with the report's app's stored handle saying what the report says (ADR-0046)."""
+    for handle in entry.handles:
+        if handle.app == report.app and item_key(handle.item_id) == item_key(report.item_id):
+            container = report.container or handle.container
+            kind = report.kind or handle.kind
+            said = handle.model_copy(
+                update={"changeable": report.writable, "container": container, "kind": kind}
+            )
+            return with_handle(entry, said) if said != handle else entry
+    return entry
+
+
+def _clear(entries: Entries, entry_id: str, entry: Entry, report: Report, notes: list[str]) -> None:
+    entry = _handle_says(entry, report)
+    entries[entry_id] = entry
     if entry.claim.data.get("changeable") is False:
         entries[entry_id] = _cleared(entry)
         notes.append(f"changeable: {entry_id} may now be changed")
 
 
 def _stamp(entries: Entries, entry_id: str, entry: Entry, report: Report, notes: list[str]) -> None:
+    entry = _handle_says(entry, report)
+    entries[entry_id] = entry
     fact = _fact(report)
+    if others_can_change(entry, report.app):
+        # ADR-0046 point 7: another app may change the item, so the claim must not say PPMA
+        # cannot; the read-only copy is on its own handle.
+        if entry.claim.data.get("changeable") is False:
+            entries[entry_id] = _cleared(entry)
+        notes.append(f"read-only: {report.app}'s copy of {entry_id} is {fact}")
+        return
     updated = _annotated(entry, report.item_id, report.container, report.kind, fact)
     if updated is not None:
         entries[entry_id] = updated
         notes.append(f"read-only: {entry_id} is {fact}")
+
+
+def unstamp_shared(entries: Entries, entry_id: str) -> bool:
+    """Take #1092's sentence off an entry another app's handle may change (ADR-0046 point 7)."""
+    entry = entries[entry_id]
+    if entry.claim.data.get("changeable") is not False or entry.source_app is None:
+        return False
+    if not others_can_change(entry, entry.source_app):
+        return False
+    entries[entry_id] = _cleared(entry)
+    return True
 
 
 def mark_unchangeable(
@@ -146,7 +182,7 @@ def mark_unchangeable(
             )
             if report.writable:
                 if known:
-                    _clear(entries, entry_id, entry, notes)
+                    _clear(entries, entry_id, entry, report, notes)
                 elif shaped and entry.claim.data.get("id") is None:
                     # The event's own new entry still names its item, so a move can (review F9).
                     data: dict[str, JsonValue] = {**entry.claim.data, "id": report.item_id}
@@ -164,32 +200,38 @@ def apply_newest(entries: Entries, reports: Sequence[Report]) -> tuple[str, ...]
     """Make each active entry naming a reported item read as its newest report says (#1123).
 
     One pass indexes the entries by the item they name; only those are touched. An entry an app
-    shaped matches only that app's reports, and of several matching reports (an ``id`` and a
+    shaped matches only that app's reports, and those of the apps whose handles it holds
+    (ADR-0046); of several matching reports of one app (an ``id`` and a
     ``work`` both reported) the newest wins.
     """
     by_item: dict[str, list[str]] = {}
+    by_handle: dict[tuple[str, str], list[str]] = {}
     for entry_id, entry in sorted(entries.items()):
         if not entry.active:
             continue
+        for handle in entry.handles:
+            by_handle.setdefault((handle.app, item_key(handle.item_id)), []).append(entry_id)
         for key in ("id", "work"):
             value = entry.claim.data.get(key)
             if isinstance(value, str) and value.strip():
                 named = by_item.setdefault(item_key(value), [])
                 if entry_id not in named:
                     named.append(entry_id)
-    chosen: dict[str, Report] = {}
+    chosen: dict[tuple[str, str], Report] = {}
     for report in reports:
-        for entry_id in by_item.get(item_key(report.item_id), ()):
+        key = item_key(report.item_id)
+        handled = by_handle.get((report.app, key), [])
+        for entry_id in dict.fromkeys((*by_item.get(key, ()), *handled)):
             source = entries[entry_id].source_app
-            if source is not None and source != report.app:
+            if source is not None and source != report.app and entry_id not in handled:
                 continue
-            if newer(report, chosen.get(entry_id)):
-                chosen[entry_id] = report
+            if newer(report, chosen.get((entry_id, report.app))):
+                chosen[(entry_id, report.app)] = report
     notes: list[str] = []
-    for entry_id, report in sorted(chosen.items()):
+    for (entry_id, _), report in sorted(chosen.items()):
         entry = entries[entry_id]
         if report.writable:
-            _clear(entries, entry_id, entry, notes)
+            _clear(entries, entry_id, entry, report, notes)
         else:
             _stamp(entries, entry_id, entry, report, notes)
     return tuple(notes)
