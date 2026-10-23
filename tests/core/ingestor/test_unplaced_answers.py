@@ -51,11 +51,10 @@ from ppma_contracts.envelope import Message
         "None of the above",
         "No pending items",
         "No issues found",
-        # #1313 F6: a reason after a comma, colon or bracket that names no PPMA action
+        # #1313: a reason after any separator, PPMA named or not (reading it is #1326)
         "none, the user opened the PR himself",
         "no (a status change)",
         "nothing; the user's own push",
-        # #1322 review F1: a tail that says PPMA did nothing is still a reason
         "none: a connector status change presupposes no earlier PPMA action",
         "nil: nothing to place, PPMA has no record",
         "no, PPMA didn't send anything",
@@ -89,9 +88,6 @@ def test_a_nothing_names_no_presupposition(text: str) -> None:
         "nothing PPMA sent reached Alex",
         "nothing in PPMA's record explains why Alex accepted",
         "nothing was sent to Alex yet he replied",
-        # #1313 F6: the tail after a comma, colon or bracket is read
-        "no, Alex never received the invitation PPMA sent",
-        "none: the booking PPMA confirmed is not on record",
         # #1313 F7: "none other than" names someone
         "none other than Alex accepted PPMA's invitation",
     ],
