@@ -142,8 +142,10 @@ one of them — is assigned the owner `.github/CODEOWNERS` names for a catch-all
 assigned yet, and gets one marker comment that @-mentions that owner. Re-running is idempotent
 (same labels, same assignee, the comment edited in place), so a maintainer who deliberately
 removes one label is not overridden; dispatching the workflow again is what repairs it. A
-bot-authored issue (dependency bump, nightly/CI failure, review follow-up) is left alone. This is
-the one place automation sets `agent/human-only`; agents still never do so themselves.
+bot-authored issue (dependency bump, nightly/CI failure, review follow-up) is left alone, and so
+is an issue that already carries `agent/ok`: that is a maintainer's grant, which this automation
+neither contradicts with the veto beside it nor revokes. This is the one place automation sets
+`agent/human-only`; agents still never do so themselves.
 
 ## PR labels
 

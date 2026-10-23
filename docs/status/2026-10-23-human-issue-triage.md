@@ -5,8 +5,12 @@
   rule when nobody is assigned, and posts one marker comment that @-mentions them. A re-run is
   idempotent — the labels and assignee are kept and the comment is edited in place — so a
   maintainer who deliberately removes one label is not overridden; dispatching the workflow again
-  is what repairs the pair. Bot-authored issues (dependency bumps, nightly/CI failures, review
-  follow-ups) are left alone. This is the one automation allowed to set `agent/human-only`, which
+  is what repairs the pair, and the search for the reminder comment pages through an issue's
+  comments, so a busy issue does not grow a second one. Bot-authored issues (dependency bumps,
+  nightly/CI failures, review follow-ups) are left alone, as is an issue already carrying
+  `agent/ok`: a maintainer's grant outranks the automation, which neither contradicts nor revokes
+  it, and a login GitHub refuses to assign does not swallow the reminder. This is the one
+  automation allowed to set `agent/human-only`, which
   `scripts/ci_issue_autonomy.py` already treats as a veto, and `scripts/ci_autolabel.py` no longer
   reads that label as "a human labelled this", so a person's issue still gets its type, source and
   priority from the labeller.

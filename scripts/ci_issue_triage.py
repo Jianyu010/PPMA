@@ -10,7 +10,10 @@ is left exactly as it is.
 The pair is applied once, when the issue opens: a maintainer who later removes one label is not
 overridden by a re-run, which only repairs an issue that still carries half the pair once the
 workflow is dispatched by hand. Re-running is idempotent — the labels are already there, the
-assignee is kept and the comment is edited in place, never stacked.
+assignee is kept and the comment is edited in place, never stacked (the search for that comment
+pages until it is found, so a busy issue does not grow a second reminder). An issue that already
+carries `agent/ok` is left alone: a maintainer's opt-in outranks this automation, which neither
+contradicts it nor revokes it.
 
 Issue text never reaches a shell or a comment: the comment is a fixed template and the only
 variable in it is a login that came from ``CODEOWNERS`` and matched the login pattern.
@@ -36,7 +39,9 @@ MARKER = "<!-- issue-triage -->"
 BOT_LOGIN = "github-actions[bot]"
 NO_BOT = "agent/human-only"
 REVIEW = "status/review-needed"
+OPT_IN = "agent/ok"
 PAIR = (NO_BOT, REVIEW)
+COMMENT_PAGES = 10  # 1000 comments; a short page ends the search earlier
 CATCH_ALL = frozenset({"*", "/*", "/**"})  # a pattern that also matches an issue, which has no path
 LOGIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}$")
 
@@ -86,19 +91,36 @@ def bot_comment(comments: list[dict[str, Any]]) -> dict[str, Any] | None:
     return None
 
 
-class GitHub:
-    """The REST calls the triage needs."""
+def bot_comment_of(gh: GitHub, number: int) -> dict[str, Any] | None:
+    """The marker comment, paging until it is found or the comments end (bounded at 1000).
 
-    def __init__(self, repo: str, token: str) -> None:
+    An issue with more than a hundred comments keeps its reminder out of the first page, and a
+    re-run that missed it would stack a second ping (#1260 F1).
+    """
+    for page in range(1, COMMENT_PAGES + 1):
+        batch = gh.call("GET", f"/issues/{number}/comments?per_page=100&page={page}") or []
+        mine = bot_comment(batch)
+        if mine is not None or len(batch) < 100:
+            return mine
+    return None
+
+
+class GitHub:
+    """The REST calls the triage needs; the host follows the workflow's ``GITHUB_API_URL``."""
+
+    def __init__(self, repo: str, token: str, api: str = "") -> None:
         self.repo = repo
         self.token = token
+        self.api = (api or os.environ.get("GITHUB_API_URL") or API).rstrip("/")
 
     def call(self, method: str, path: str, body: Any = None) -> Any:
         """One REST call; returns parsed JSON (None for an empty body)."""
         data = json.dumps(body).encode() if body is not None else None
         tries = 3 if method in ("GET", "DELETE") else 1  # a write is never repeated blindly
         for attempt in range(tries):
-            request = urllib.request.Request(f"{API}/repos/{self.repo}{path}", data, method=method)
+            request = urllib.request.Request(
+                f"{self.api}/repos/{self.repo}{path}", data, method=method
+            )
             request.add_header("Authorization", f"Bearer {self.token}")
             request.add_header("Accept", "application/vnd.github+json")
             request.add_header("X-GitHub-Api-Version", "2022-11-28")
@@ -124,6 +146,10 @@ def run(gh: GitHub, number: int, codeowners_text: str) -> str:
     if is_bot(issue.get("user") or {}):
         return "skipped: a bot authored it"
     names = [label["name"] for label in issue.get("labels", [])]
+    if OPT_IN in names:
+        # A maintainer's `agent/ok` outranks this automation: adding the veto beside it would
+        # contradict it, and revoking a maintainer's grant is not the bot's call (#1260 F3).
+        return f"skipped: a maintainer opted in with {OPT_IN}"
     missing = [name for name in PAIR if name not in names]
     if missing:
         # One call, so the pair can never be half applied (#1260).
@@ -134,10 +160,14 @@ def run(gh: GitHub, number: int, codeowners_text: str) -> str:
             "CODEOWNERS names no owner for an issue: give it a catch-all rule (`* @login`)"
         )
     if not issue.get("assignees"):
-        gh.call("POST", f"/issues/{number}/assignees", {"assignees": owners[:1]})
+        try:
+            gh.call("POST", f"/issues/{number}/assignees", {"assignees": owners[:1]})
+        except urllib.error.HTTPError as exc:
+            # The reminder is the point of this workflow; an owner GitHub will not assign to
+            # must not swallow it (#1260 F2).
+            print(f"could not assign {owners[0]}: HTTP {exc.code}", file=sys.stderr)
     body = comment_body(owners)
-    comments = gh.call("GET", f"/issues/{number}/comments?per_page=100") or []
-    mine = bot_comment(comments)
+    mine = bot_comment_of(gh, number)
     if mine is None:
         gh.call("POST", f"/issues/{number}/comments", {"body": body})
     elif mine.get("body") != body:

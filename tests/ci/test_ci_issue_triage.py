@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import urllib.error
+from email.message import Message
 from typing import Any
 
 import pytest
@@ -30,6 +32,7 @@ class FakeGitHub(tri.GitHub):
         self.author_type = author_type
         self.calls: list[tuple[str, str, Any]] = []
         self.pull_request = False
+        self.assign_status = 201
 
     def call(self, method: str, path: str, body: Any = None) -> Any:
         self.calls.append((method, path, body))
@@ -45,8 +48,11 @@ class FakeGitHub(tri.GitHub):
             if self.pull_request:
                 issue["pull_request"] = {"url": "u"}
             return issue
-        if method == "GET" and path.endswith("/comments?per_page=100"):
-            return self.comments
+        if method == "GET" and path.startswith("/issues/7/comments?"):
+            page = int(path.rsplit("&page=", 1)[1]) if "&page=" in path else 1
+            return self.comments[(page - 1) * 100 : page * 100]
+        if method == "POST" and path.endswith("/assignees") and self.assign_status >= 400:
+            raise urllib.error.HTTPError(path, self.assign_status, "bad", Message(), None)
         if method == "POST" and path.endswith("/labels"):
             self.labels += body["labels"]
         if method == "POST" and path.endswith("/assignees"):
@@ -54,7 +60,10 @@ class FakeGitHub(tri.GitHub):
         if method == "POST" and path.endswith("/comments"):
             self.comments.append({"id": 99, "body": body["body"], "user": {"login": tri.BOT_LOGIN}})
         if method == "PATCH" and path.startswith("/issues/comments/"):
-            self.comments[0]["body"] = body["body"]
+            wanted = int(path.rsplit("/", 1)[1])
+            for comment in self.comments:
+                if comment["id"] == wanted:
+                    comment["body"] = body["body"]
         return None
 
     def writes(self) -> list[tuple[str, str, Any]]:
@@ -159,3 +168,40 @@ def test_no_catch_all_owner_fails_loudly_after_the_pair_is_applied() -> None:
         tri.run(gh, 7, "/docs/ @docs-owner\n")
     assert gh.labels == [tri.NO_BOT, tri.REVIEW]
     assert not gh.comments
+
+
+def test_a_reminder_past_the_first_page_is_edited_not_stacked() -> None:
+    """A busy issue keeps its marker past comment #100; the search pages for it (#1260 F1)."""
+    filler = [{"id": n, "body": f"chatter {n}", "user": {"login": "someone"}} for n in range(100)]
+    gh = FakeGitHub(labels=[tri.NO_BOT, tri.REVIEW], assignees=["Jianyu010"])
+    gh.comments = [*filler, _reminder("Jianyu010")]
+    tri.run(gh, 7, CODEOWNERS)
+    # Found on page two, so the unchanged reminder is left as it is and no second one is posted.
+    assert not gh.writes()
+    assert len([c for c in gh.comments if c["body"].startswith(tri.MARKER)]) == 1
+
+
+def test_the_reminder_still_lands_when_the_owner_cannot_be_assigned() -> None:
+    """A login GitHub refuses to assign must not swallow the ping (#1260 F2)."""
+    gh = FakeGitHub()
+    gh.assign_status = 422
+    assert tri.run(gh, 7, CODEOWNERS).startswith("triaged")
+    assert gh.assignees == []
+    assert len(gh.comments) == 1
+    assert "@Jianyu010" in gh.comments[0]["body"]
+
+
+def test_a_maintainer_opt_in_is_left_alone() -> None:
+    """`agent/ok` is a maintainer's grant; the automation neither contradicts nor revokes it."""
+    gh = FakeGitHub(labels=[tri.OPT_IN])
+    out = tri.run(gh, 7, CODEOWNERS)
+    assert out.startswith("skipped")
+    assert not gh.writes()
+    assert gh.comments == []
+
+
+def test_the_api_host_follows_the_workflow_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The workflow fetches through `GITHUB_API_URL`; the helper matches it (#1260 F4)."""
+    monkeypatch.setenv("GITHUB_API_URL", "https://ghe.example/api/v3/")
+    assert tri.GitHub("o/r", "t").api == "https://ghe.example/api/v3"
+    assert tri.GitHub("o/r", "t", api="https://proxy.example/").api == "https://proxy.example"
