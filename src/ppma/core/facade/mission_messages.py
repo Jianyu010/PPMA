@@ -820,7 +820,9 @@ class MissionMessages:
         # Resolve every reported key before anything is written: a report is committed whole or not
         # at all, and whether a logical input's evidence has a home depends on what else the same
         # message names (§322). One report may settle both records of one input, in which case the
-        # assignment is where the proof belongs.
+        # assignment is where the proof belongs. A settlement is collected apart from the report's
+        # own writes and applied after them: the same message may name a logical input and the
+        # assignment that already accepted it, and the accepted claim is the further verdict.
         resolved: list[tuple[str, MissionInput | MissionInputAttempt, PhaseStep]] = []
         covered: set[str] = set()
         for raw in payload.delivery_keys:
@@ -857,8 +859,18 @@ class MissionMessages:
                 covered.add(keys.input_record_key_of(record.task_id, record.input_key))
             resolved.append((raw, record, step))
         records: dict[str, MissionRecord] = {}
+        settlements: dict[str, MissionRecord] = {}
         for raw, record, step in resolved:
             if not step.changed:
+                # §321: an assignment that is already processed settles its logical input even
+                # though the report moves nothing. The claim may have landed before the logical
+                # record existed, or before this settlement existed, and a processed assignment is
+                # terminal, so no later report would ever reach the settlement below. Without this
+                # a finished input stays in the owed phases for the task's life (§247, §487).
+                if isinstance(record, MissionInputAttempt):
+                    settled = await self._settled_input(space, record, payload, now=now)
+                    if settled is not None:
+                        settlements[key_of(settled)] = settled
                 continue
             if (
                 isinstance(record, MissionInput)
@@ -883,7 +895,11 @@ class MissionMessages:
             if isinstance(advanced, MissionInputAttempt):
                 settled = await self._settled_input(space, advanced, payload, now=now)
                 if settled is not None:
-                    records[key_of(settled)] = settled
+                    settlements[key_of(settled)] = settled
+        # §321: a settlement is the further verdict on a logical input, so it replaces whatever the
+        # report itself wrote for that key. A sender may name the input and the assignment that
+        # already accepted it in one message, and the report's own phase must not win by position.
+        records.update(settlements)
         if not resolved:
             return _refused(
                 message,

@@ -437,6 +437,26 @@ def test_parse_input_key_refuses_a_value_that_is_not_the_composed_form(value: st
         keys.parse_input_key(value)
 
 
+@pytest.mark.parametrize("value", ["a b:event", "input%2D4:event", "a/b:event", "a+b:event"])
+def test_parse_input_key_refuses_a_key_the_composer_would_not_produce(value: str) -> None:
+    """Having two parts is not enough: an unencoded part composes a different logical key.
+
+    A raw space or a stray ``+`` still splits into two non-empty parts, but
+    :func:`keys.input_key` would encode it, so the value addresses a record that never exists and a
+    settlement would silently no-op. A raw ``/`` additionally adds a path segment to a state key.
+    """
+    with pytest.raises(ValueError, match="is not a composed input key"):
+        keys.parse_input_key(value)
+
+
+def test_an_attempt_refuses_an_input_key_the_composer_would_not_produce() -> None:
+    """The canonical check reaches the model boundary, where the invariant has to hold."""
+    value = mission_input_attempt().model_dump()
+    value["input_key"] = "a b:event"
+    with pytest.raises(ValidationError, match="is not a composed input key"):
+        MissionInputAttempt.model_validate(value)
+
+
 def test_an_attempt_refuses_an_input_key_that_is_not_the_composed_form() -> None:
     """An attempt derives the logical key from its own, so a bare id would address nothing."""
     value = mission_input_attempt().model_dump()

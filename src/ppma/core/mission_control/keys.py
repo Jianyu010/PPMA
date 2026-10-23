@@ -151,6 +151,11 @@ def parse_input_key(input_key_value: str) -> tuple[str, str]:
     that shape is not an input identity: a bare event id, or a whole value re-quoted as one piece,
     composes a logical record key that never exists, and a settlement would then silently no-op
     (§321). Refusing at the model boundary keeps that a loud error instead.
+
+    The shape alone is not enough: a part that is not itself encoded (``"a b"``, ``"input%2D4"``)
+    has the shape and still composes a different logical key, and a raw ``/`` would add a path
+    segment to a state key. The value is therefore decoded and re-composed, and only what
+    :func:`input_key` would produce is accepted.
     """
     parts = input_key_value.split(":")
     if len(parts) != 2 or not all(parts):
@@ -158,7 +163,13 @@ def parse_input_key(input_key_value: str) -> tuple[str, str]:
             f"an input key is '<event>:<kind>', not {input_key_value!r}; "
             "compose it with input_key()"
         )
-    return unquote(parts[0]), unquote(parts[1])
+    event_id, input_kind = unquote(parts[0]), unquote(parts[1])
+    if input_key(event_id, input_kind) != input_key_value:
+        raise ValueError(
+            f"{input_key_value!r} is not a composed input key; "
+            f"input_key({event_id!r}, {input_kind!r}) is"
+        )
+    return event_id, input_kind
 
 
 def input_record_key_of(task_id: str, input_key_value: str) -> str:

@@ -630,6 +630,107 @@ def test_a_failed_attempt_leaves_the_logical_input_still_owed() -> None:
     _run(scenario())
 
 
+def test_an_already_processed_assignment_still_settles_its_logical_input() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task(), await harness.attempt())
+        logical = keys.input_record_key(TASK_ID, "input-15", "event")
+        assigned = keys.input_attempt_key(keys.input_key("input-15", "event"), "binding-1")
+        await harness.seed(
+            MissionInput(
+                task_id=TASK_ID,
+                event_id="input-15",
+                ledger_seq=1,
+                phase=InputPhase.RECEIVED,
+                registered_at=AT,
+                updated_at=AT,
+            )
+        )
+        await harness.seed(
+            MissionInputAttempt(
+                input_key=keys.input_key("input-15", "event"),
+                task_id=TASK_ID,
+                binding="binding-1",
+                owner_epoch=0,
+                dispatch_id=DISPATCH_ID,
+                attempt_id=ATTEMPT_ID,
+                send_message_id=new_ulid(),
+                phase=InputPhase.PROCESSED,
+                processed_at=AT,
+                created_at=AT,
+            )
+        )
+        message = _message(
+            InputProgressPayload(delivery_keys=(assigned,), phase=InputPhase.PROCESSED)
+        )
+        await harness.handle(message)
+        # A processed assignment is terminal, so the resent claim changes no phase of its own: the
+        # claim may have landed before the logical record existed, or before settlement existed. If
+        # settlement only ran on a transition, no message could ever clear that input, and the
+        # snapshot would report a finished input as owed for the task's life (§247, §487).
+        recorded = await harness.stored(logical)
+        assert recorded["phase"] == InputPhase.PROCESSED.value
+        read = await harness.messages.get_snapshot(SPACE, TASK_ID)
+        assert read.snapshot is not None
+        assert read.snapshot.pending_count == 0
+        assert read.snapshot.backlog is False
+
+    _run(scenario())
+
+
+def test_a_resettled_input_wins_over_the_reports_own_stale_phase() -> None:
+    """One message may name the logical input and the assignment that already accepted it.
+
+    The report's own phase is the older word: the assignment is processed, so the settlement is the
+    further verdict and must not lose to the report's `processing` by the order of delivery keys.
+    """
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task(), await harness.attempt())
+        logical = keys.input_record_key(TASK_ID, "input-16", "event")
+        assigned = keys.input_attempt_key(keys.input_key("input-16", "event"), "binding-1")
+        await harness.seed(
+            MissionInput(
+                task_id=TASK_ID,
+                event_id="input-16",
+                ledger_seq=1,
+                phase=InputPhase.RECEIVED,
+                registered_at=AT,
+                updated_at=AT,
+            )
+        )
+        await harness.seed(
+            MissionInputAttempt(
+                input_key=keys.input_key("input-16", "event"),
+                task_id=TASK_ID,
+                binding="binding-1",
+                owner_epoch=0,
+                dispatch_id=DISPATCH_ID,
+                attempt_id=ATTEMPT_ID,
+                send_message_id=new_ulid(),
+                phase=InputPhase.PROCESSED,
+                processed_at=AT,
+                created_at=AT,
+            )
+        )
+        message = _message(
+            InputProgressPayload(
+                delivery_keys=(assigned, logical),
+                phase=InputPhase.PROCESSING,
+            )
+        )
+        await harness.handle(message)
+        recorded = await harness.stored(logical)
+        assert recorded["phase"] == InputPhase.PROCESSED.value
+        read = await harness.messages.get_snapshot(SPACE, TASK_ID)
+        assert read.snapshot is not None
+        assert read.snapshot.pending_count == 0
+
+    _run(scenario())
+
+
 def test_one_report_settling_two_assignments_of_one_input_commits_once() -> None:
     harness = Harness()
 
