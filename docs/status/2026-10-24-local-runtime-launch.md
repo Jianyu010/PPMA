@@ -20,4 +20,9 @@
   detaching stops a service and deletes no model files. What is still missing is a way back: the
   card can start a runtime only while an install walks `starting`, so after a detach the model is on
   disk and nothing offers to start that runtime again — the next slice adds "start it again" from
-  the install record, and until then re-attaching expects a service the owner started.
+  the install record, and until then re-attaching expects a service the owner started. Checked on
+  this machine on a spare port, so the daemon the owner runs was never touched: the launch answered
+  in 0.22 s, `SIGTERM` ended it in 0.01 s, the port was dead afterwards, `11434` answered before and
+  after, and the daemon's own log named `OLLAMA_HOST:127.0.0.1:11500` and the owner's
+  `OLLAMA_MODELS` store. A handle whose pid belonged to another program answered `running: false`,
+  so `stop` refused it.
