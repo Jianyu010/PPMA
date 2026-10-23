@@ -121,7 +121,7 @@ jobs:
       contents: read
       checks: read
       issues: write # base_ref_changed events; the relevance re-check's request comment (#1255)
-      pull-requests: read
+      pull-requests: write # a comment on a PR needs it too: issues: write alone still 403s (#1255)
       statuses: write
     steps:
       - name: Fetch main's gate scripts (contents API, not git)

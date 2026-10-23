@@ -524,6 +524,17 @@ def rerun_review(gh: GitHub, sha: str, now: float | None = None) -> str:
     return f"review re-run ({attempt + 1}/{REVIEW_RERUNS})"
 
 
+def _http_detail(exc: BaseException) -> str:
+    """GitHub's ``message`` for an HTTP error (`` (…)``), or nothing."""
+    if not isinstance(exc, urllib.error.HTTPError):
+        return ""
+    try:
+        message = json.loads(exc.read() or b"{}").get("message")
+    except (ValueError, OSError, AttributeError):
+        return ""
+    return f" ({message})" if message else ""
+
+
 def request_relevance(
     gh: GitHub, pull: dict[str, Any], problems: list[str], now: float | None = None
 ) -> str:
@@ -537,6 +548,7 @@ def request_relevance(
     sha = str((pull.get("head") or {}).get("sha") or "")
     if not problems or not re.fullmatch(r"[0-9a-f]{40}", sha):
         return ""
+    step = "checkpoint"
     try:
         from scripts.ci_pr_relevance import checkpoint
 
@@ -574,6 +586,7 @@ def request_relevance(
         if not runs:
             return ""
         run = max(runs, key=lambda r: str(r.get("run_started_at") or r.get("created_at") or ""))
+        step = "request comment"
         # The comment goes first, since the re-run reads it when it starts; a failed re-run
         # deletes it again, so it neither blocks the next sweep's retry nor spends the budget.
         posted = gh.call(
@@ -585,6 +598,7 @@ def request_relevance(
                 f"linked Issues: {problems[0]}."
             },
         )
+        step = f"re-run of review run {run['id']}"
         try:
             gh.call("POST", f"/actions/runs/{run['id']}/rerun")
         except BaseException:
@@ -595,7 +609,8 @@ def request_relevance(
                     print(f"auto: request comment {posted['id']} not deleted: {exc}")
             raise
     except (urllib.error.URLError, TimeoutError, ValueError, KeyError, TypeError) as exc:
-        print(f"auto: relevance re-check for {sha[:7]} failed: {exc}")
+        # Which call failed and GitHub's own words: a bare 403 hid a missing permission (#1255).
+        print(f"auto: relevance re-check for {sha[:7]} failed at {step}: {exc}{_http_detail(exc)}")
         return ""
     print(f"auto: {sha[:7]} asked for a relevance re-check")
     return "relevance re-check requested"

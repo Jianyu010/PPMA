@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import io
 import urllib.error
 from datetime import UTC, datetime
+from email.message import Message
 from typing import Any, cast
 
 import pytest
@@ -223,3 +225,26 @@ def test_a_failed_delete_does_not_hide_the_re_run_error() -> None:
     gh.runs = [run(7)]
     gh.rerun_fails = True
     assert request_relevance(cast(GitHub, gh), PULL, [PROBLEM], now=NOW) == ""
+
+
+def test_a_forbidden_call_is_named_with_github_s_message(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # #1255: "HTTP Error 403: Forbidden" alone did not say which call or which permission.
+    class Forbidden(Fake):
+        def call(self, method: str, path: str, body: Any = None) -> Any:
+            if path.endswith("/comments") and method == "POST":
+                raise urllib.error.HTTPError(
+                    path,
+                    403,
+                    "Forbidden",
+                    Message(),
+                    io.BytesIO(b'{"message": "Resource not accessible"}'),
+                )
+            return super().call(method, path, body)
+
+    gh = Forbidden()
+    gh.runs = [run(7)]
+    assert request_relevance(cast(GitHub, gh), PULL, [PROBLEM], now=NOW) == ""
+    out = capsys.readouterr().out
+    assert "failed at request comment: HTTP Error 403: Forbidden (Resource not accessible)" in out
