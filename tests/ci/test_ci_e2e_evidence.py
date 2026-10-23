@@ -447,6 +447,14 @@ def test_an_unterminated_private_key_block_is_redacted_to_the_end() -> None:
     assert begin not in clean
 
 
+def test_a_sensitive_key_with_no_value_does_not_swallow_the_next_line() -> None:
+    """The prefix's trailing whitespace may already be on the next line (#988 F36)."""
+    clean = redact("token:\nINFO ledger opened\nkept=line\n")
+    assert "INFO ledger opened" in clean
+    assert "kept=line" in clean
+    assert clean.count("\n") == 3
+
+
 def test_run_together_and_environment_credential_names_are_redacted() -> None:
     clean = redact(
         "DB_PASS=dbsecret PGPASSWORD=pgsecret PASSWD=passwdsecret MYSQL_PWD=mysqlsecret "

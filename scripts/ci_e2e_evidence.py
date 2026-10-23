@@ -267,7 +267,10 @@ def _redact_sensitive_rest(text: str) -> str:
     for match in _PAIR_START.finditer(text):
         if match.start() < last or not _sensitive_key(match.group("key")):
             continue
-        newline = text.find("\n", match.end())
+        # Bound at the separator, not at the match end: the pair prefix's trailing ``\s*`` may
+        # already be on the next line, and searching from there would drop that whole line too
+        # (#988 F36).
+        newline = text.find("\n", match.end("sep"))
         stop = len(text) if newline < 0 else newline
         parts.append(text[last : match.start()])
         quote = match.group("quote")
