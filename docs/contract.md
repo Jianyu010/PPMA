@@ -617,3 +617,17 @@ Paraphrases and inferred facts remain outside this safeguard. No wire schema cha
 owner's inbox is exempt. The waking event's app exemption (ADR-0033 Amendment 1) covers the
 declared binding only: the app the event came in has that event's own data, never another
 app's, so copied facts are still matched for a `ui.*` addressed to it.
+
+
+### Local Missions supervision (#1030, #1152)
+
+The default server exposes owner-only loopback endpoints (these are not app contract commands):
+`GET /_local/missions?space=me`,
+`POST /_local/missions/{task_id}/control/{operation}?space=me`, and
+`POST /_local/missions/{task_id}/route-request?space=me`.
+Controls accept `task_revision` and `owner_epoch`; stale or illegal operations return HTTP 409.
+Operations are `pause`, `resume`, `revoke`, `grant` and `update`. Grants require an explicit matcher
+and future `expires_at`; route requests still undergo the Core's subset proof. Updates require a
+confirmed paused attempt; tool scope may only narrow. Engine/model overrides are explicitly
+unsupported by this backend. See [local testing](plans/missions-integration-testing.md).
+The public `/v0` app contract and generated schemas are unchanged.

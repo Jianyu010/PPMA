@@ -124,6 +124,12 @@ async def settle(
         compact_factor=compact_factor,
         compact_floor=compact_floor,
     )
+    dispatch = await state.get(space, records.dispatch_key(dispatch_id))
+    task_id = dispatch.value.get("mission_task_id") if dispatch else None
+    task = await state.get(space, "mission_tasks/" + str(task_id)) if task_id else None
+    if task and task.value.get("lifecycle") in ("pausing", "paused", "revoked"):
+        # Keep the reviewed checkpoint and pending work without undoing an owner stop.
+        return Settled(key=key, deltas=(worker_delta(worker),))
     # What the roster actually ran is written back to the partition (ADR-0041 point 7): a
     # different engine, model or trust generation than the stored one resets the Worker. The
     # partition's first real engine is filled in, never a reset.

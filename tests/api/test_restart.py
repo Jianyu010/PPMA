@@ -70,8 +70,13 @@ class StuckOnChunkTwo(FakeAgent):
 
 
 @asynccontextmanager
-async def serving(data: Path, agent: Any, plugins: Path | None = None) -> AsyncIterator[FastAPI]:
+async def serving(
+    data: Path, agent: Any, plugins: Path | None = None, *, legacy_missions: bool = False
+) -> AsyncIterator[FastAPI]:
     app = build("default", data_dir=data, agent_instance=agent, plugins=plugins)
+    if legacy_missions:
+        # Keep upgrade coverage for pre-ADR-0044 dispatches. Managed recovery is tested separately.
+        app.state.runtime.mission_host = None
     async with app.router.lifespan_context(app):
         yield app
 
@@ -367,7 +372,7 @@ async def _cut_off_dispatch(data: Path) -> str:
         {"ingest.extract": v0.extract_title, "command.decide": [_dispatch_once]},
         clock=v0.utcnow,
     )
-    async with serving(data, first) as app:
+    async with serving(data, first, legacy_missions=True) as app:
         await v0.register(app, v0.manifest())
         await v0.post(app, v0.event("notes.page_saved", payload={"title": "Plan"}))
         await asyncio.wait_for(first.running.wait(), 10.0)
@@ -394,7 +399,7 @@ async def test_a_dispatch_cut_off_by_a_restart_runs_again_and_reports_once(
     second = FakeAgent(
         {"mission.run": MISSION, "command.decide": v0.SILENT_DECIDE}, clock=v0.utcnow
     )
-    async with serving(data, second) as app:
+    async with serving(data, second, legacy_missions=True) as app:
 
         async def reported() -> bool:
             return bool(await v0.ledger_of_type(app, "ppma.mission_reported"))
@@ -416,7 +421,7 @@ async def test_a_dispatch_cut_off_by_a_restart_runs_again_and_reports_once(
         assert len(await v0.ledger_of_type(app, "ppma.mission_reported")) == 1
 
     quiet = NoModel()
-    async with serving(data, quiet) as app:
+    async with serving(data, quiet, legacy_missions=True) as app:
         await _settled(app)
         assert quiet.requests == [], "a finished dispatch never runs again"
 
@@ -427,12 +432,12 @@ async def test_a_dispatch_cut_off_on_every_attempt_fails(tmp_path: Path) -> None
     dispatch_id = await _cut_off_dispatch(data)
     for attempt in (2, 3):
         hangs = MissionHangs(clock=v0.utcnow)
-        async with serving(data, hangs) as app:
+        async with serving(data, hangs, legacy_missions=True) as app:
             await asyncio.wait_for(hangs.running.wait(), 10.0)
             record = (await v0.records(app, "dispatches/"))[f"dispatches/{dispatch_id}"]
             assert record["attempt"] == attempt
     quiet = NoModel()
-    async with serving(data, quiet) as app:
+    async with serving(data, quiet, legacy_missions=True) as app:
         await _settled(app)
         record = (await v0.records(app, "dispatches/"))[f"dispatches/{dispatch_id}"]
         assert record["status"] == "failed"
@@ -461,7 +466,7 @@ async def test_a_start_that_never_runs_the_dispatch_uses_no_attempt(
                 assert record["status"] == "queued"
                 assert record["attempt"] == 1
     hangs = MissionHangs(clock=v0.utcnow)
-    async with serving(data, hangs) as app:
+    async with serving(data, hangs, legacy_missions=True) as app:
         await asyncio.wait_for(hangs.running.wait(), 10.0)
         record = (await v0.records(app, "dispatches/"))[f"dispatches/{dispatch_id}"]
         assert record["attempt"] == 2

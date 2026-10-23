@@ -365,6 +365,21 @@ def _wire(
         mission_committer=committer,
         mission_inbox=missions_inbox,
     )
+    if missions_inbox is None:
+        from ppma.runtime.mission_host import MissionHost
+
+        runtime.install_missions(
+            MissionHost(
+                wired.core,
+                state,
+                runtime.missions,
+                wired.harness,
+                Sandbox(sandbox_root),
+                runtime.submit_mission_operation,
+                clock=clock,
+            ),
+            committer,
+        )
     exporter = Exporter(state, ledger, file_store, wired.views, clock=clock)
     return Wired(
         runtime,

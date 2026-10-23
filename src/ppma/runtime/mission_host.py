@@ -1,0 +1,505 @@
+"""Compose the real Missions peer and resolve committed authority at every handoff."""
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import asdict, dataclass
+from datetime import datetime
+from typing import Any
+
+from ppma.common import mission_protocol as wire
+from ppma.core import records
+from ppma.core.core import Core, Handled
+from ppma.core.mission_control import keys
+from ppma.core.mission_control.models import MissionAttempt, MissionControl, MissionOutbox
+from ppma.core.mission_control.operations import RESULT_ADAPTER, STAGED_PREFIX
+from ppma.core.triggers import TimerTrigger
+from ppma.core.workers.keys import parse_worker, worker_record_key
+from ppma.core.workers.replay import history
+from ppma.hyper_agent.ports.ask import HistoryMessage
+from ppma.hyper_agent.ports.harness import ContextItem, DispatchEnvelope, DispatchResult, Harness
+from ppma.missions.execution import StopRequest
+from ppma.missions.executor import MissionExecutor
+from ppma.missions.inbox import MissionProtocolInbox
+from ppma.missions.protocol import control_result_message, project_snapshot
+from ppma.missions.proxy import MissionProxy
+from ppma.missions.sandbox import Sandbox
+from ppma.missions.task_manager import (
+    AttemptReference,
+    ExecutionBinding,
+    TaskControlResult,
+    TaskManager,
+    TaskSnapshot,
+)
+from ppma.storage.ports.read import StateReader
+from ppma_contracts.ids import new_ulid
+
+logger = logging.getLogger(__name__)
+Submit = Callable[[TimerTrigger], Awaitable[Handled]]
+
+
+@dataclass
+class MissionPeer:
+    """A space owns its own manager/report namespace, even if identifiers collide."""
+
+    manager: TaskManager
+    proxy: MissionProxy
+    inbox: MissionProtocolInbox
+
+
+class MissionHost:
+    """A real MissionInbox, execution supervisor and gateway client; no state writes."""
+
+    def __init__(
+        self,
+        core: Core,
+        state: StateReader,
+        gateway: wire.MissionGateway,
+        harness: Harness,
+        sandbox: Sandbox,
+        submit: Submit,
+        *,
+        clock: Callable[[], datetime],
+    ) -> None:
+        self.core, self.state, self.gateway = core, state, gateway
+        self.sandbox, self.submit, self.clock = sandbox, submit, clock
+        self.on_change: Callable[[], None] = lambda: None
+        self.executor = MissionExecutor(
+            harness, self._result, clock=clock, on_finished=lambda: self.on_change()
+        )
+        self.peers: dict[str, MissionPeer] = {}
+        self.controls: dict[tuple[str, str, str], wire.CoreToMission] = {}
+        self.bindings: dict[tuple[str, str], tuple[str, wire.CoreToMission, DispatchEnvelope]] = {}
+        self.reports: dict[tuple[str, str, str, str], wire.MissionToCore] = {}
+        self._closing = False
+        self._surveyed: set[tuple[str, str]] = set()
+        self._waiting: set[tuple[str, str]] = set()
+
+    async def operation(self, space: str, kind: str, task_id: str, **values: Any) -> Handled:
+        """All authoritative work enters Core.handle through the mechanical mission lane."""
+        return await self.submit(
+            TimerTrigger(
+                space,
+                new_ulid(),
+                self.clock(),
+                {"kind": "mission." + kind, "task_id": task_id, **values},
+            )
+        )
+
+    async def start_dispatch(self, space: str, dispatch_id: str) -> None:
+        """Commission the existing Core-approved dispatch, never a Host-created goal."""
+        await self.operation(space, "prepare", dispatch_id, dispatch_id=dispatch_id)
+        if await self.state.get(space, keys.task_key(dispatch_id)) is None:
+            self._waiting.add((space, dispatch_id))
+        else:
+            self._waiting.discard((space, dispatch_id))
+
+    def peer(self, space: str) -> MissionPeer:
+        """Inject authorized Host projections and the gateway-backed result callback."""
+        if space not in self.peers:
+
+            async def report(result: TaskControlResult) -> None:
+                await self._control_result(space, result)
+
+            manager = TaskManager(self.executor, report=report)
+            proxy = MissionProxy(manager)
+            self.peers[space] = MissionPeer(
+                manager,
+                proxy,
+                MissionProtocolInbox(
+                    proxy,
+                    snapshot=self._snapshot,
+                    envelope=self._envelope,
+                    content=self._content,
+                    route_result=self._route_result,
+                ),
+            )
+        return self.peers[space]
+
+    async def deliver(self, message: wire.CoreToMission) -> wire.DeliveryReceipt:
+        """Accept only the exact immutable message committed in this space's outbox."""
+        record = await self.state.get(message.space, keys.outbox_key(message.message_id))
+        if record is None:
+            raise wire.MissionProtocolError(
+                wire.MissionErrorCode.AUTHORIZATION_REQUIRED, "no committed mission send intent"
+            )
+        intent = MissionOutbox.model_validate(record.value)
+        if intent.body_hash != wire.body_digest(message) or intent.task_id != message.task_id:
+            raise wire.MissionProtocolError(
+                wire.MissionErrorCode.IDEMPOTENCY_CONFLICT,
+                "message differs from its committed send intent",
+            )
+        if isinstance(message.payload, wire.TaskControlPayload):
+            control_record = await self.state.get(
+                message.space, keys.control_key(message.payload.control_id)
+            )
+            if control_record is None:
+                raise ValueError("missing committed control")
+            control = MissionControl.model_validate(control_record.value)
+            if (control.task_id, control.message_id, control.commit_ref, control.target_epoch) != (
+                message.task_id,
+                message.message_id,
+                message.payload.commit_ref,
+                message.owner_epoch,
+            ):
+                raise ValueError("control does not match committed authorization")
+            self.controls[(message.space, message.task_id, control.control_id)] = message
+        return await self.peer(message.space).inbox.deliver(message)
+
+    async def _snapshot(self, message: wire.CoreToMission) -> TaskSnapshot:
+        read = await self.core.get_mission_snapshot(
+            message.space, message.task_id, min_revision=message.task_revision
+        )
+        if read.status is not wire.SnapshotReadStatus.READY or read.snapshot is None:
+            raise wire.MissionProtocolError(
+                wire.MissionErrorCode.NOT_READY, "committed snapshot is unavailable"
+            )
+        snapshot = read.snapshot
+        pending = None
+        if isinstance(message.payload, wire.TaskControlPayload) and message.payload.operation in (
+            wire.ControlOperation.START,
+            wire.ControlOperation.RESUME,
+        ):
+            if (snapshot.owner_epoch, snapshot.task_revision) != (
+                message.owner_epoch,
+                message.task_revision,
+            ):
+                raise wire.MissionProtocolError(
+                    wire.MissionErrorCode.STALE_OWNER, "launch intent has been superseded"
+                )
+            if snapshot.execution is wire.ExecutionCondition.STARTING:
+                pending = message.payload.control_id
+        return project_snapshot(
+            snapshot,
+            retained_attempts=tuple(
+                AttemptReference(item.owner_epoch, item.dispatch_id, item.attempt_id)
+                for item in snapshot.retained_attempts
+            ),
+            binding_owner_epoch=snapshot.binding_owner_epoch,
+            pending_start_control_id=pending,
+        )
+
+    async def _envelope(self, message: wire.CoreToMission) -> DispatchEnvelope:
+        if message.dispatch_id is None or message.attempt_id is None:
+            raise ValueError("missing execution identity")
+        key = (message.dispatch_id, message.attempt_id)
+        prior = self.bindings.get(key)
+        if prior is not None:
+            if prior[0] != message.space or prior[1].task_id != message.task_id:
+                raise ValueError("attempt is owned by another task")
+            return prior[2]
+        record = await self.state.get(message.space, records.dispatch_key(message.dispatch_id))
+        request = records.dispatch_request(record.value) if record else None
+        if request is None:
+            raise ValueError("approved dispatch envelope unavailable")
+        # Claim before creating any external execution. After restart, a claimed attempt with
+        # no inspectable handle stays unknown; it must never be silently launched a second time.
+        await self.operation(
+            message.space,
+            "claim",
+            message.task_id,
+            dispatch_id=message.dispatch_id,
+            attempt_id=message.attempt_id,
+            expected_revision=message.task_revision,
+            expected_epoch=message.owner_epoch,
+        )
+        task_record = await self.state.get(message.space, keys.task_key(message.task_id))
+        workspace_id = (
+            str(task_record.value.get("source_dispatch_id") or message.dispatch_id)
+            if task_record
+            else message.dispatch_id
+        )
+        if self.sandbox.path(workspace_id).is_symlink():
+            raise ValueError("task workspace cannot be a symbolic link")
+        workspace = await asyncio.to_thread(self.sandbox.reopen, workspace_id)
+        context = request.context
+        claimed = await self.state.get(message.space, records.dispatch_key(message.dispatch_id))
+        for assignment_key in claimed.value.get("mission_context", []) if claimed else []:
+            assignment = await self.state.get(message.space, str(assignment_key))
+            item = (
+                await self.state.get(
+                    message.space,
+                    keys.input_record_key_of(message.task_id, str(assignment.value["input_key"])),
+                )
+                if assignment
+                else None
+            )
+            if item is not None and item.value.get("content"):
+                content = wire.ContentRef.model_validate(item.value["content"])
+                context += (
+                    ContextItem(
+                        ref=str(assignment_key),
+                        content=content.text or content.ref or "",
+                        sensitivity=frozenset(label.value for label in content.labels),
+                    ),
+                )
+        transcript: tuple[HistoryMessage, ...] = ()
+        if request.work is not None:
+            worker_record = await self.state.get(message.space, worker_record_key(request.work))
+            if worker_record is not None:
+                worker = parse_worker(worker_record.value)
+                if worker.running == message.dispatch_id:
+                    transcript = tuple(history(item) for item in worker.transcript)
+        envelope = DispatchEnvelope(
+            dispatch_id=message.dispatch_id,
+            goal=request.goal,
+            completion_criteria=request.completion_criteria,
+            context=context,
+            tool_scope=request.tool_scope,
+            budget=request.budget,
+            deadline=request.deadline,
+            stop_conditions=request.stop_conditions,
+            workspace=workspace,
+            sensitivity=request.sensitivity,
+            difficulty=request.difficulty,
+            transcript=transcript,
+            preferred_engine=request.preferred_engine,
+            preferred_trust_generation=request.preferred_trust_generation,
+        )
+        self.bindings[key] = (message.space, message, envelope)
+        return envelope
+
+    async def _content(self, message: wire.CoreToMission) -> str:
+        payload = message.payload
+        if not isinstance(payload, wire.EventInputPayload):
+            raise ValueError("expected event.input")
+        record = await self.state.get(message.space, payload.delivery_key)
+        if record is None or record.value.get("task_id") != message.task_id:
+            raise ValueError("input assignment is unavailable")
+        return payload.delivery_key
+
+    async def _route_result(self, message: wire.CoreToMission) -> None:
+        await self._snapshot(message)
+
+    async def _submit(self, message: wire.MissionToCore) -> None:
+        receipt = await self.gateway.submit(message)
+        if receipt.message_id != message.message_id or receipt.status is wire.SubmitStatus.REJECTED:
+            raise wire.MissionTransportError("Core did not accept the result proposal")
+
+    async def _control_result(self, space: str, result: TaskControlResult) -> None:
+        request = self.controls[(space, result.task_id, result.control_id)]
+        signature = repr(result)
+        key = (space, result.task_id, result.control_id, signature)
+        report = self.reports.get(key)
+        if report is not None and result.kind.value == "unknown":
+            receipt = await self.core.mission_receipt(
+                space,
+                report.message_id,
+                sender_key="task:" + result.task_id,
+                body_hash=wire.body_digest(report),
+            )
+            if receipt is not None and receipt.status is wire.SubmitStatus.COMMITTED:
+                # This is another real reconciliation after a recorded unknown, not a
+                # transport retry of an unacknowledged proposal. Give the new observation an ID.
+                report = None
+        if report is None:
+            report = control_result_message(
+                request, result, message_id=new_ulid(), occurred_at=self.clock()
+            )
+            self.reports[key] = report
+        await self._submit(report)
+        if (
+            result.kind.value == "applied"
+            and request.dispatch_id
+            and request.attempt_id
+            and (
+                isinstance(request.payload, wire.TaskControlPayload)
+                and request.payload.operation
+                in (wire.ControlOperation.START, wire.ControlOperation.RESUME)
+            )
+        ):
+            read = await self.core.get_mission_snapshot(space, request.task_id)
+            if read.snapshot is None or read.snapshot.lifecycle not in (
+                wire.TaskLifecycle.RUNNING,
+                wire.TaskLifecycle.WAITING,
+            ):
+                return
+            status = wire.MissionToCore(
+                message_id=new_ulid(),
+                space=space,
+                task_id=request.task_id,
+                owner_epoch=request.owner_epoch,
+                task_revision=request.task_revision,
+                dispatch_id=request.dispatch_id,
+                attempt_id=request.attempt_id,
+                occurred_at=self.clock(),
+                type="execution.status",
+                payload=wire.ExecutionStatusPayload(
+                    status=wire.ExecutionCondition.RUNNING, status_sequence=1
+                ),
+            )
+            receipt = await self.gateway.submit(status)
+            if receipt.status is wire.SubmitStatus.REJECTED and (
+                receipt.error is None
+                or receipt.error.code is not wire.MissionErrorCode.STALE_ATTEMPT
+            ):
+                raise wire.MissionTransportError("execution telemetry was not accepted")
+            record = await self.state.get(space, records.dispatch_key(request.dispatch_id))
+            assigned = tuple(record.value.get("mission_context", ())) if record else ()
+            if assigned:
+                progress_key = (space, result.task_id, result.control_id, "input.progress")
+                progress = self.reports.get(progress_key)
+                if progress is None:
+                    progress = wire.MissionToCore(
+                        message_id=new_ulid(),
+                        space=space,
+                        task_id=request.task_id,
+                        owner_epoch=request.owner_epoch,
+                        task_revision=request.task_revision,
+                        dispatch_id=request.dispatch_id,
+                        attempt_id=request.attempt_id,
+                        occurred_at=self.clock(),
+                        type="input.progress",
+                        payload=wire.InputProgressPayload(
+                            delivery_keys=assigned,
+                            phase=wire.InputPhase.PROCESSING,
+                            assignment=keys.binding_key(
+                                request.owner_epoch, request.dispatch_id, request.attempt_id
+                            ),
+                        ),
+                    )
+                    self.reports[progress_key] = progress
+                await self._submit(progress)
+
+    async def _result(self, binding: ExecutionBinding, result: DispatchResult) -> None:
+        space, request, envelope = self.bindings[(binding.dispatch_id, binding.attempt_id)]
+        artifacts = []
+        for artifact in result.artifacts:
+            path = (envelope.workspace / artifact.path).resolve(strict=True)
+            if (
+                not path.is_relative_to(envelope.workspace.resolve())
+                or path.stat().st_size > 16 * 1024 * 1024
+            ):
+                raise ValueError("artifact escapes its workspace or exceeds storage bound")
+            stored = await self.core.store_file(
+                space,
+                await asyncio.to_thread(path.read_bytes),
+                mime_type=artifact.mime_type or "application/octet-stream",
+                origin_uri=str(artifact.path),
+            )
+            artifacts.append(
+                {**asdict(stored), "name": str(artifact.path), "description": artifact.description}
+            )
+        rendered = RESULT_ADAPTER.dump_python(result, mode="json")
+        await self.operation(
+            space,
+            "stage",
+            request.task_id,
+            dispatch_id=binding.dispatch_id,
+            attempt_id=binding.attempt_id,
+            result=rendered,
+            artifacts=tuple(
+                {**item, "created_at": item["created_at"].isoformat()} for item in artifacts
+            ),
+        )
+        await self._send_staged(space, binding.attempt_id)
+
+    async def _send_staged(self, space: str, attempt_id: str) -> None:
+        staged = await self.state.get(space, STAGED_PREFIX + attempt_id)
+        if staged is None or staged.value.get("reviewed"):
+            return
+        read = await self.core.get_mission_snapshot(space, str(staged.value["task_id"]))
+        if read.snapshot is None:
+            raise ValueError("staged result lost its task")
+        key = (space, str(staged.value["task_id"]), attempt_id, "mission.report")
+        message = self.reports.get(key)
+        if message is None:
+            message = wire.MissionToCore(
+                message_id=new_ulid(),
+                space=space,
+                task_id=str(staged.value["task_id"]),
+                owner_epoch=int(staged.value["owner_epoch"]),
+                task_revision=read.snapshot.task_revision,
+                dispatch_id=str(staged.value["dispatch_id"]),
+                attempt_id=attempt_id,
+                occurred_at=self.clock(),
+                type="mission.report",
+                payload=wire.MissionReportPayload(
+                    report_ref=staged.key, dispatch_result_ref=staged.key
+                ),
+            )
+            self.reports[key] = message
+        await self._submit(message)
+
+    async def recover(self, space: str) -> None:
+        """Replay staged results; never infer stop from an absent process handle."""
+        for record in await self.state.list(space, prefix=keys.ATTEMPTS_PREFIX):
+            attempt = MissionAttempt.model_validate(record.value)
+            identity = (space, attempt.attempt_id)
+            if (
+                not attempt.live
+                or not attempt.launch_claimed
+                or identity in self._surveyed
+                or (attempt.dispatch_id, attempt.attempt_id) in self.bindings
+            ):
+                continue
+            read = await self.core.get_mission_snapshot(space, attempt.task_id)
+            if read.snapshot is None:
+                continue
+            observed = await self.executor.inspect(
+                StopRequest("restart-inspection", attempt.dispatch_id, attempt.attempt_id)
+            )
+            status = wire.ExecutionCondition(observed.value)
+            receipt = await self.gateway.submit(
+                wire.MissionToCore(
+                    message_id=new_ulid(),
+                    space=space,
+                    task_id=attempt.task_id,
+                    owner_epoch=attempt.owner_epoch,
+                    task_revision=read.snapshot.task_revision,
+                    dispatch_id=attempt.dispatch_id,
+                    attempt_id=attempt.attempt_id,
+                    occurred_at=self.clock(),
+                    type="execution.status",
+                    payload=wire.ExecutionStatusPayload(
+                        status=status, status_sequence=attempt.status_sequence + 1
+                    ),
+                )
+            )
+            if receipt.status is not wire.SubmitStatus.REJECTED:
+                self._surveyed.add(identity)
+        for record in await self.state.list(space, prefix=STAGED_PREFIX):
+            if not record.value.get("reviewed"):
+                await self._send_staged(space, record.key.removeprefix(STAGED_PREFIX))
+            elif not self.executor.owns_attempt(
+                str(record.value["dispatch_id"]), str(record.value["attempt_id"])
+            ):
+                task_record = await self.state.get(
+                    space, keys.task_key(str(record.value["task_id"]))
+                )
+                if (
+                    task_record is None
+                    or task_record.value.get("lifecycle") not in ("completed", "failed", "revoked")
+                    or task_record.value.get("execution") != "stopped"
+                ):
+                    continue
+                workspace_id = str(
+                    task_record.value.get("source_dispatch_id") or record.value["dispatch_id"]
+                )
+                path = self.sandbox.path(workspace_id)
+                if path.exists():
+                    await asyncio.to_thread(self.sandbox.remove, workspace_id)
+
+    async def poll(self, space: str) -> None:
+        """Perform bounded Core work before draining sends; results remain durable on failure."""
+        if not self._waiting and not await self.state.list(space, prefix=keys.TASKS_PREFIX):
+            return
+        for pending_space, dispatch_id in sorted(self._waiting)[:64]:
+            if pending_space == space:
+                await self.start_dispatch(space, dispatch_id)
+        await self.operation(space, "scan", "all")
+        await self.operation(space, "decisions", "all")
+        await self.operation(space, "transport", "all")
+        await self.executor.retry_pending_results()
+        await self.recover(space)
+
+    def busy(self) -> bool:
+        """Live Missions work participates in Runtime.settle."""
+        return self.executor.busy()
+
+    async def close(self) -> None:
+        """Stop execution while Core lanes are still open to accept final proposals."""
+        self._closing = True
+        await self.executor.close()
+        for peer in self.peers.values():
+            await peer.proxy.drain()

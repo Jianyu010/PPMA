@@ -1,0 +1,597 @@
+"""Produce committed mission controls from approved dispatches and owner operations."""
+
+import asyncio
+from collections.abc import Callable
+from datetime import datetime
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+
+from ppma.common import mission_protocol as wire
+from ppma.core import records
+from ppma.core.commit import Applied, Committer
+from ppma.core.core import Handled
+from ppma.core.decisions import ActivationDecision, DecisionKind, Delta, StaleDecision
+from ppma.core.mission_control import keys
+from ppma.core.mission_control.assignment import assign_context
+from ppma.core.mission_control.backlog import return_backlog
+from ppma.core.mission_control.decision_requests import refresh_decisions
+from ppma.core.mission_control.evidence import MissionEvidence
+from ppma.core.mission_control.models import (
+    ControlState,
+    MissionAttempt,
+    MissionControl,
+    MissionOutbox,
+    MissionResourceLock,
+    MissionScope,
+    MissionTask,
+    OutboxKind,
+    parse_mission_record,
+)
+from ppma.core.mission_control.plan import MissionCommit, MissionWrite
+from ppma.core.mission_control.scanning import MissionScanner
+from ppma.core.mission_control.transport import transport_plan
+from ppma.hyper_agent.ports.harness import DispatchResult
+from ppma.storage.ports.read import EventLedgerReader, StateReader
+from ppma_contracts.dispatches import DispatchStatus
+
+RESULT_ADAPTER = TypeAdapter(DispatchResult)
+STAGED_PREFIX = "staged_mission_results/"
+
+
+class MissionBlocked(ValueError):
+    """A queued authorization must wait for another execution's confirmed release."""
+
+
+class MissionOperation(BaseModel):
+    """Internal owner/Host operation; never an app command or a model's state delta."""
+
+    model_config = ConfigDict(extra="forbid")
+    kind: str
+    task_id: str = Field(min_length=1)
+    dispatch_id: str | None = None
+    attempt_id: str | None = None
+    control_id: str | None = None
+    expected_revision: int | None = Field(default=None, ge=0)
+    expected_epoch: int | None = Field(default=None, ge=0)
+    matcher: wire.MissionMatcher | None = None
+    expires_at: datetime | None = None
+    result: dict[str, Any] | None = None
+    artifacts: tuple[dict[str, Any], ...] = ()
+    message_id: str | None = None
+    spec: wire.TaskSpecUpdate | None = None
+
+
+def control_intent(control: MissionControl, task: MissionTask, now: datetime) -> MissionOutbox:
+    """One immutable publication intent in the same commit as the control."""
+    message = wire.CoreToMission(
+        message_id=control.message_id,
+        space=task.space,
+        task_id=task.task_id,
+        owner_epoch=control.target_epoch,
+        task_revision=task.task_revision,
+        dispatch_id=control.dispatch_id,
+        attempt_id=control.attempt_id,
+        occurred_at=now,
+        type="task.control",
+        payload=wire.TaskControlPayload(
+            operation=control.operation,
+            control_id=control.control_id,
+            commit_ref=control.commit_ref,
+            spec=control.spec,
+        ),
+    )
+    return MissionOutbox(
+        message_id=message.message_id,
+        task_id=task.task_id,
+        kind=OutboxKind.CONTROL,
+        body=message.model_dump(mode="json"),
+        body_hash=wire.body_digest(message),
+        owner_epoch=message.owner_epoch,
+        dispatch_id=message.dispatch_id,
+        attempt_id=message.attempt_id,
+        control_id=control.control_id,
+        created_at=now,
+        updated_at=now,
+    )
+
+
+class MissionOperations:
+    """Core-only producer; every mutation uses the existing commit seam with CAS."""
+
+    def __init__(
+        self,
+        committer: Committer,
+        state: StateReader,
+        ledger: EventLedgerReader,
+        *,
+        ids: Callable[[], str],
+        clock: Callable[[], datetime],
+    ) -> None:
+        self.committer, self.state = committer, state
+        self.ids, self.clock = ids, clock
+        self.scanner = MissionScanner(state, ledger, ids=ids, clock=clock)
+        self.evidence = MissionEvidence(state, ledger)
+        self._locks: dict[str, asyncio.Lock] = {}
+
+    async def handle(self, space: str, operation: MissionOperation) -> Handled:
+        """Authorize afresh after a competing commit; no Host storage write path."""
+        async with self._locks.setdefault(space, asyncio.Lock()):
+            for retry in range(3):
+                version = await self.state.version(space)
+                plan = await self._plan(space, operation)
+                if plan is not None:
+                    try:
+                        committed = await self.committer.commit_mission(
+                            space,
+                            plan,
+                            trigger=operation.kind,
+                            basis=(operation.task_id,),
+                            expected_version=version,
+                        )
+                    except StaleDecision:
+                        if retry == 2:
+                            raise
+                        continue
+                    version = committed.version
+                return Handled(
+                    ActivationDecision(
+                        decision_id=self.ids() if plan is not None else "mission:no-op",
+                        kind=DecisionKind.UPDATE_STATE
+                        if plan and plan.extra
+                        else DecisionKind.NOOP,
+                        rationale=operation.kind,
+                        deltas=tuple(Delta(w.key, w.value) for w in plan.extra) if plan else (),
+                    ),
+                    Applied(version, (), ()),
+                    mission_work=bool(plan and plan.intents),
+                )
+        raise AssertionError("unreachable")
+
+    async def _plan(self, space: str, op: MissionOperation) -> MissionCommit | None:
+        now = self.clock()
+        if op.kind == "mission.transport":
+            return await transport_plan(self.state, space, now)
+        if op.kind == "mission.scan":
+            return await self.scanner.plan(space)
+        if op.kind == "mission.decisions":
+            return await refresh_decisions(
+                self.state, self.evidence, space, clock=self.clock, ids=self.ids
+            )
+        stored = await self.state.get(space, keys.task_key(op.task_id))
+        task = MissionTask.model_validate(stored.value) if stored else None
+        if op.kind == "mission.prepare":
+            if task is not None:
+                return None
+            dispatch = await self.state.get(space, records.dispatch_key(op.dispatch_id or ""))
+            if dispatch is None or dispatch.value.get("status") != DispatchStatus.QUEUED.value:
+                raise ValueError("mission requires a Core-approved queued dispatch")
+            request = records.dispatch_request(dispatch.value)
+            if request is None or op.dispatch_id != op.task_id:
+                raise ValueError("approved dispatch identity/envelope is missing")
+            task = MissionTask(
+                task_id=op.task_id,
+                space=space,
+                work_key=request.work or op.task_id,
+                worker_key=request.work or op.task_id,
+                partition=request.work or op.task_id,
+                task_revision=1,
+                owner_epoch=1,
+                lifecycle=wire.TaskLifecycle.READY,
+                execution=wire.ExecutionCondition.STOPPED,
+                capabilities=wire.ExecutionCapabilities(inspect=True, stop=True),
+                managed=True,
+                source_dispatch_id=op.dispatch_id,
+                deadline_at=request.deadline,
+                budget_usd=request.budget.max_cost_usd,
+                created_at=now,
+                updated_at=now,
+            )
+            try:
+                return await self._start(
+                    space,
+                    task,
+                    wire.ControlOperation.START,
+                    op.dispatch_id,
+                    (
+                        MissionWrite(
+                            dispatch.key, {**dispatch.value, "mission_task_id": task.task_id}
+                        ),
+                    ),
+                )
+            except MissionBlocked as exc:
+                if dispatch.value.get("mission_waiting") and dispatch.value.get("summary") == str(
+                    exc
+                ):
+                    return None
+                return MissionCommit(
+                    extra=(
+                        MissionWrite(
+                            dispatch.key,
+                            {**dispatch.value, "mission_waiting": True, "summary": str(exc)},
+                        ),
+                    )
+                )
+        if task is None:
+            raise ValueError("mission task does not exist")
+        if op.expected_revision is not None and op.expected_revision != task.task_revision:
+            raise ValueError("task revision changed")
+        if op.expected_epoch is not None and op.expected_epoch != task.owner_epoch:
+            raise ValueError("task owner changed")
+        if op.kind == "mission.claim":
+            if (
+                task.lifecycle is not wire.TaskLifecycle.RUNNING
+                or task.binding is None
+                or (task.binding.dispatch_id, task.binding.attempt_id)
+                != (op.dispatch_id, op.attempt_id)
+            ):
+                raise ValueError("launch no longer owns the task")
+            found = await self.state.get(space, keys.attempt_key(op.attempt_id or ""))
+            if found is None:
+                raise ValueError("attempt is missing")
+            attempt = MissionAttempt.model_validate(found.value)
+            if attempt.launch_claimed or attempt.condition is not wire.ExecutionCondition.STARTING:
+                raise ValueError("attempt has already been launched or needs reconciliation")
+            for scope_id in task.scope_ids:
+                scope_record = await self.state.get(space, keys.scope_key(scope_id))
+                grant = MissionScope.model_validate(scope_record.value) if scope_record else None
+                if (
+                    grant is None
+                    or not grant.live
+                    or (grant.expires_at is not None and grant.expires_at <= now)
+                ):
+                    raise ValueError("launch authorization expired or was revoked")
+            assigned, context_keys = await assign_context(self.state, space, task, now=now)
+            dispatch = await self.state.get(space, records.dispatch_key(attempt.dispatch_id))
+            if dispatch is None:
+                raise ValueError("launch lost its approved dispatch")
+            return MissionCommit(
+                records=(attempt.model_copy(update={"launch_claimed": True}), *assigned),
+                extra=(
+                    MissionWrite(
+                        dispatch.key,
+                        {
+                            **dispatch.value,
+                            "status": DispatchStatus.RUNNING.value,
+                            "mission_context": list(context_keys),
+                        },
+                    ),
+                ),
+            )
+        if op.kind == "mission.stage":
+            return await self._stage(space, task, op)
+        if op.kind == "mission.update":
+            from ppma.core.mission_control.specification import update_specification
+
+            return await update_specification(
+                self.state, space, task, op.spec, now=now, ids=self.ids
+            )
+        if op.kind == "mission.reviewed":
+            from ppma.core.mission_control.settlement import settle_result
+
+            return await settle_result(
+                self.state, space, task, op.attempt_id or "", op.message_id, now=now
+            )
+        if op.kind == "mission.grant":
+            if task.execution is wire.ExecutionCondition.STARTING:
+                raise ValueError("wait for the pending start before changing authorization")
+            if op.matcher is None or op.expires_at is None or op.expires_at <= now:
+                raise ValueError("grant requires an explicit matcher and future expiry")
+            if task.lifecycle in (
+                wire.TaskLifecycle.REVOKED,
+                wire.TaskLifecycle.COMPLETED,
+                wire.TaskLifecycle.FAILED,
+            ):
+                raise ValueError("terminal task cannot gain a new grant")
+            scope_id = self.ids()
+            scope = MissionScope(
+                scope_id=scope_id,
+                task_id=task.task_id,
+                owner_epoch=task.owner_epoch,
+                matcher=op.matcher,
+                expires_at=op.expires_at,
+                granted_decision_id="owner:" + scope_id,
+                created_at=now,
+            )
+            return MissionCommit(
+                records=(
+                    scope,
+                    task.model_copy(
+                        update={
+                            "scope_ids": (*task.scope_ids, scope_id),
+                            "task_revision": task.task_revision + 1,
+                            "updated_at": now,
+                        }
+                    ),
+                )
+            )
+        if op.kind == "mission.resume":
+            if task.lifecycle is not wire.TaskLifecycle.PAUSED:
+                raise ValueError("resume requires confirmed pause")
+            if task.binding is not None:
+                staged = await self.state.get(space, STAGED_PREFIX + task.binding.attempt_id)
+                if staged is not None and not staged.value.get("reviewed"):
+                    raise ValueError("stopped attempt is still awaiting Core result review")
+            dispatch = await self.state.get(
+                space,
+                records.dispatch_key(
+                    task.binding.dispatch_id if task.binding else task.source_dispatch_id or ""
+                ),
+            )
+            if dispatch is None:
+                raise ValueError("resume envelope is unavailable")
+            request = records.dispatch_request(dispatch.value)
+            if (
+                request is None
+                or request.budget.max_cost_usd is not None
+                or (request.budget.max_tokens is not None)
+            ):
+                raise ValueError("cannot resume an envelope with unknown remaining spend")
+            deadline = (
+                task.next_spec.deadline_at
+                if task.next_spec and task.next_spec.deadline_at is not None
+                else request.deadline
+            )
+            if deadline is not None and deadline <= now:
+                raise ValueError("mission deadline expired")
+            dispatch_id = self.ids()
+            clone = {
+                **dispatch.value,
+                "status": DispatchStatus.QUEUED.value,
+                "attempt": 0,
+                "mission_task_id": task.task_id,
+            }
+            if task.next_spec:
+                spec = task.next_spec
+                if spec.deadline_at is not None:
+                    clone["deadline"] = spec.deadline_at.isoformat()
+                if spec.tool_scope is not None:
+                    clone["tool_scope"] = list(spec.tool_scope)
+                if spec.budget_usd is not None:
+                    clone["budget"] = {**dict(clone["budget"]), "max_cost_usd": spec.budget_usd}
+            return await self._start(
+                space,
+                task,
+                wire.ControlOperation.RESUME,
+                dispatch_id,
+                (MissionWrite(records.dispatch_key(dispatch_id), clone),),
+            )
+        operation = wire.ControlOperation(op.kind.removeprefix("mission."))
+        if operation not in (wire.ControlOperation.PAUSE, wire.ControlOperation.REVOKE):
+            raise ValueError("unsupported owner operation")
+        if task.lifecycle in (
+            wire.TaskLifecycle.COMPLETED,
+            wire.TaskLifecycle.FAILED,
+            wire.TaskLifecycle.REVOKED,
+        ):
+            return None
+        if operation is wire.ControlOperation.PAUSE and task.lifecycle is wire.TaskLifecycle.PAUSED:
+            return None
+        epoch = task.owner_epoch
+        bound = task.binding
+        if bound is None:
+            raise ValueError("task has no execution to control")
+        changed = task.model_copy(
+            update={
+                "task_revision": task.task_revision + 1,
+                "owner_epoch": epoch + (operation is wire.ControlOperation.REVOKE),
+                "lifecycle": wire.TaskLifecycle.REVOKED
+                if operation is wire.ControlOperation.REVOKE
+                else wire.TaskLifecycle.PAUSING,
+                "updated_at": now,
+            }
+        )
+        control = MissionControl(
+            control_id=self.ids(),
+            message_id=self.ids(),
+            task_id=task.task_id,
+            operation=operation,
+            request_revision=changed.task_revision,
+            current_epoch=changed.owner_epoch,
+            target_epoch=epoch,
+            dispatch_id=bound.dispatch_id if operation is wire.ControlOperation.PAUSE else None,
+            attempt_id=bound.attempt_id if operation is wire.ControlOperation.PAUSE else None,
+            target_attempts=tuple(
+                record.value["attempt_id"]
+                for record in await self.state.list(space, prefix=keys.ATTEMPTS_PREFIX)
+                if record.value.get("task_id") == task.task_id
+                and record.value.get("owner_epoch") == epoch
+            ),
+            commit_ref="mission.control:" + self.ids(),
+            created_at=now,
+            updated_at=now,
+        )
+        changed = changed.model_copy(update={"last_control_id": control.control_id})
+        withdrawn = []
+        wakes: tuple[MissionWrite, ...] = ()
+        if operation is wire.ControlOperation.REVOKE:
+            for record in await self.state.list(space, prefix=keys.ROUTES_PREFIX):
+                route = parse_mission_record(record.key, record.value)
+                if route is not None and getattr(route, "task_id", None) == task.task_id:
+                    withdrawn.append(
+                        route.model_copy(
+                            update={
+                                "state": wire.RouteState.RETIRED,
+                                "retired_at": now,
+                                "retired_cause": "owner revoke",
+                            }
+                        )
+                    )
+            for record in await self.state.list(space, prefix=keys.SCOPES_PREFIX):
+                grant = MissionScope.model_validate(record.value)
+                if grant.task_id == task.task_id:
+                    withdrawn.append(grant.model_copy(update={"revoked_at": now}))
+            pending, wakes = await return_backlog(
+                self.state, space, task.task_id, now=now, wake_id=self.ids()
+            )
+            withdrawn.extend(pending)
+        attempts = tuple(
+            MissionAttempt.model_validate(record.value)
+            for record in await self.state.list(space, prefix=keys.ATTEMPTS_PREFIX)
+            if record.value.get("task_id") == task.task_id
+        )
+        if (
+            task.managed
+            and attempts
+            and not any(item.launch_claimed and item.live for item in attempts)
+        ):
+            # Every launch first commits a claim in this CAS order. No claim is affirmative
+            # evidence that this authorization never created an external execution.
+            stopped = tuple(
+                item.model_copy(
+                    update={"condition": wire.ExecutionCondition.STOPPED, "stop_confirmed_at": now}
+                )
+                for item in attempts
+                if item.live
+            )
+            changed = changed.model_copy(
+                update={
+                    "lifecycle": wire.TaskLifecycle.PAUSED
+                    if operation is wire.ControlOperation.PAUSE
+                    else wire.TaskLifecycle.REVOKED,
+                    "execution": wire.ExecutionCondition.STOPPED,
+                    "binding": bound.model_copy(update={"status": wire.ExecutionCondition.STOPPED}),
+                }
+            )
+            control = control.model_copy(update={"state": ControlState.STOPPED})
+            return MissionCommit(
+                records=(changed, control, *withdrawn, *stopped),
+                extra=wakes,
+                deletes=tuple(
+                    record.key
+                    for record in await self.state.list(space, prefix=keys.LOCKS_PREFIX)
+                    if record.value.get("task_id") == task.task_id
+                ),
+            )
+        return MissionCommit(
+            records=(changed, control, *withdrawn),
+            intents=(control_intent(control, changed, now),),
+            extra=wakes,
+        )
+
+    async def _start(
+        self,
+        space: str,
+        task: MissionTask,
+        operation: wire.ControlOperation,
+        dispatch_id: str,
+        extra: tuple[MissionWrite, ...],
+    ) -> MissionCommit:
+        now = self.clock()
+        for scope_id in task.scope_ids:
+            found = await self.state.get(space, keys.scope_key(scope_id))
+            grant = MissionScope.model_validate(found.value) if found else None
+            if (
+                grant is None
+                or not grant.live
+                or (grant.expires_at is not None and grant.expires_at <= now)
+            ):
+                raise ValueError("mission grant expired or was revoked")
+        for record in await self.state.list(space, prefix=keys.ATTEMPTS_PREFIX):
+            attempt = MissionAttempt.model_validate(record.value)
+            if attempt.task_id == task.task_id and attempt.live:
+                raise MissionBlocked("previous execution has not been reconciled")
+        for record in await self.state.list(space, prefix=keys.LOCKS_PREFIX):
+            held = MissionResourceLock.model_validate(record.value)
+            if held.task_id != task.task_id and keys.locks_conflict(
+                held.canonical_key, keys.UNKNOWN_RESOURCE
+            ):
+                raise MissionBlocked("mission resources are still held by another task")
+        attempt_id, control_id = self.ids(), self.ids()
+        revision = task.task_revision + (operation is wire.ControlOperation.RESUME)
+        binding = wire.ExecutionBinding(
+            dispatch_id=dispatch_id,
+            attempt_id=attempt_id,
+            status=wire.ExecutionCondition.STARTING,
+            status_sequence=0,
+            start_revision=revision,
+            capabilities=task.capabilities,
+        )
+        task = task.model_copy(
+            update={
+                "binding": binding,
+                "execution": binding.status,
+                "lifecycle": wire.TaskLifecycle.RUNNING,
+                "task_revision": revision,
+                "last_control_id": control_id,
+                "updated_at": now,
+                "resource_locks": (keys.UNKNOWN_RESOURCE,),
+            }
+        )
+        attempt = MissionAttempt(
+            attempt_id=attempt_id,
+            task_id=task.task_id,
+            dispatch_id=dispatch_id,
+            owner_epoch=task.owner_epoch,
+            condition=binding.status,
+            start_revision=revision,
+            capabilities=task.capabilities,
+            created_at=now,
+        )
+        control = MissionControl(
+            control_id=control_id,
+            message_id=self.ids(),
+            task_id=task.task_id,
+            operation=operation,
+            request_revision=revision,
+            current_epoch=task.owner_epoch,
+            target_epoch=task.owner_epoch,
+            dispatch_id=dispatch_id,
+            attempt_id=attempt_id,
+            target_attempts=(attempt_id,),
+            commit_ref="mission.start:" + control_id,
+            created_at=now,
+            updated_at=now,
+        )
+        lock = MissionResourceLock(
+            canonical_key=keys.UNKNOWN_RESOURCE,
+            task_id=task.task_id,
+            owner_epoch=task.owner_epoch,
+            acquired_at=now,
+        )
+        if operation is wire.ControlOperation.RESUME:
+            from ppma.core.mission_control.worker_checkpoint import resume_worker
+
+            extra += await resume_worker(self.state, space, dispatch_id, extra, now=now)
+        return MissionCommit(
+            records=(task, attempt, control, lock),
+            extra=extra,
+            intents=(control_intent(control, task, now),),
+        )
+
+    async def _stage(
+        self, space: str, task: MissionTask, op: MissionOperation
+    ) -> MissionCommit | None:
+        if op.result is None or op.attempt_id is None or op.dispatch_id is None:
+            raise ValueError("staging requires a complete result and execution identity")
+        found = await self.state.get(space, keys.attempt_key(op.attempt_id))
+        if found is None:
+            raise ValueError("unrecognized result attempt")
+        attempt = MissionAttempt.model_validate(found.value)
+        if (attempt.task_id, attempt.dispatch_id) != (task.task_id, op.dispatch_id):
+            raise ValueError("result names another execution")
+        result = RESULT_ADAPTER.validate_python(op.result)
+        if result.dispatch_id != op.dispatch_id:
+            raise ValueError("result dispatch mismatch")
+        key = STAGED_PREFIX + op.attempt_id
+        previous = await self.state.get(space, key)
+        if previous is not None:
+            if previous.value.get("result") != op.result:
+                raise ValueError("attempt already staged a different result")
+            return None
+        return MissionCommit(
+            extra=(
+                MissionWrite(
+                    key,
+                    {
+                        "task_id": task.task_id,
+                        "dispatch_id": op.dispatch_id,
+                        "attempt_id": op.attempt_id,
+                        "owner_epoch": attempt.owner_epoch,
+                        "result": op.result,
+                        "artifacts": list(op.artifacts),
+                        "reviewed": False,
+                    },
+                ),
+            )
+        )

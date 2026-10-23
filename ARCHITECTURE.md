@@ -603,8 +603,18 @@ Missions stays its own component and reaches PPMA only over that protocol.
   commits with no engine goes on the `missions` lane, while one that may have to wait for a model
   (`mission.report`, `decision.request`) goes on `background`, so a parked item never holds a stop
   confirmation behind it.
-- **Planned:** the route-scan worker that copies ledger events to Missions as `event.input`
-  intents, and the fenced-epoch confirmation of #1152.
+- **Default execution loop** (`runtime/mission_host.py`, `core/mission_control/operations.py`):
+  bootstrap composes the protocol inbox, task manager, proxy and executor. Core-approved dispatches
+  become atomic task/attempt/control/lock/outbox commits. A durable launch claim precedes process
+  creation. Ledger scans register bounded, clearance-checked inputs and assignments; pauses buffer
+  them for explicit resume with a fresh execution pair. Owner controls use revision/epoch checks.
+  Host stages results and persists artifacts before the existing Core ingestion/Worker review;
+  accepted terminal results retire routes, return unconsumed inputs and release resources. Receipt
+  is never processing evidence. Dependency readiness creates a correlated Commander wake.
+- **Recovery:** managed attempts with missing local handles are inspected and remain unknown;
+  neither a restart nor a timeout proves stop or authorizes replay. The prior legacy dispatch
+  recovery remains for records without a managed task. Paused tasks require explicit owner resume.
+  See `docs/plans/missions-integration-testing.md` for local endpoints and backend limitations.
 - **Not here:** the Missions process itself, review verdicts and model questions (the Core's
   Commander), lanes and timers (the Runtime).
 

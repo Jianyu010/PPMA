@@ -403,6 +403,15 @@ class RouteSummary(BaseModel):
     installed: bool = False
 
 
+class RetainedAttempt(BaseModel):
+    """A retained execution identity, including its original ownership epoch."""
+
+    model_config = _FROZEN
+    owner_epoch: int = Field(ge=0)
+    dispatch_id: Ulid
+    attempt_id: Ulid
+
+
 class TaskSnapshot(BaseModel):
     """The authorized committed view of one task (§5); ``min_revision`` gates ``not_ready``."""
 
@@ -431,6 +440,10 @@ class TaskSnapshot(BaseModel):
     deadline_at: AwareUtc | None = None
     budget_usd: float | None = Field(default=None, ge=0)
     blocked_reason: str | None = None
+    binding_owner_epoch: int | None = Field(default=None, ge=0)
+    retained_attempts: tuple[RetainedAttempt, ...] = Field(default=(), max_length=128)
+    stopped_attempts: tuple[RetainedAttempt, ...] = Field(default=(), max_length=128)
+    task_spec: TaskSpecUpdate | None = None
 
 
 # ---------------------------------------------------------------- payloads: Missions -> Core
@@ -495,6 +508,7 @@ class ControlResultPayload(MessagePayload):
     handle_ref: str | None = None
     diagnostics_ref: str | None = None
     attempts: tuple[AttemptDisposition, ...] = ()
+    task_scoped: bool = False
 
 
 class InputProgressPayload(MessagePayload):
@@ -699,10 +713,16 @@ class MissionToCore(MissionEnvelope):
         if isinstance(self.payload, RouteRequestPayload) and pair:
             raise ValueError("route.request is task-scoped and carries no execution pair")
         if isinstance(self.payload, ControlResultPayload):
-            if self.payload.attempts and pair:
+            if (self.payload.attempts or self.payload.task_scoped) and pair:
                 raise ValueError("a task-scoped revoke result carries no execution pair")
-            if not self.payload.attempts and not pair:
+            if not self.payload.attempts and not self.payload.task_scoped and not pair:
                 raise ValueError("an execution-specific control result requires the pair")
+            if (
+                self.payload.task_scoped
+                and not self.payload.attempts
+                and (self.payload.result is ControlResultValue.STOPPED)
+            ):
+                raise ValueError("an empty task-scoped result cannot prove a stop")
         if (
             isinstance(self.payload, InputProgressPayload)
             and self.dispatch_id is None

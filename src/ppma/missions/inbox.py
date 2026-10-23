@@ -118,14 +118,6 @@ class MissionProtocolInbox:
                 )
             await self._route_result(message)
             return self._received(message)
-        if isinstance(payload, wire.TaskControlPayload) and (
-            payload.operation is wire.ControlOperation.UPDATE
-        ):
-            return self._refuse(
-                message,
-                wire.MissionErrorCode.CAPABILITY_UNSUPPORTED,
-                "running execution specification updates are not supported",
-            )
         snapshot = await self._snapshot(message)
         if (snapshot.space, snapshot.task_id) != (message.space, message.task_id):
             raise ValueError("snapshot names another task")

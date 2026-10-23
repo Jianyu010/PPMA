@@ -1002,7 +1002,7 @@ def test_i05_a_forged_reference_fails_its_dependency() -> None:
     _run(scenario())
 
 
-def test_a_duplicate_request_is_updated_in_place_never_multiplied() -> None:
+def test_a_request_id_cannot_be_rebound_to_a_different_question() -> None:
     harness = Harness()
 
     async def scenario() -> None:
@@ -1014,9 +1014,14 @@ def test_a_duplicate_request_is_updated_in_place_never_multiplied() -> None:
         await harness.handle(first)
         created_at = (await harness.stored(keys.decision_request_key("request-3")))["created_at"]
         await harness.handle(second)
-        # One logical request: the first wording is replaced, and its identity is kept.
+        rejected = await harness.messages.receipt(
+            SPACE, second.message_id, sender_key="task:" + second.task_id
+        )
+        assert rejected is not None
+        assert rejected.status is SubmitStatus.REJECTED
+        # The original question is immutable under its correlated request identity.
         request = await harness.stored(keys.decision_request_key("request-3"))
-        assert request["question"] == "second wording?"
+        assert request["question"] == "first wording?"
         assert request["created_at"] == created_at
 
     _run(scenario())

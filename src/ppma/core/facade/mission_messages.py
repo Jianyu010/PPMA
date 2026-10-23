@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Protocol
 
@@ -42,6 +42,7 @@ from ppma.common.mission_protocol import (
     MissionErrorCode,
     MissionReportPayload,
     MissionToCore,
+    RetainedAttempt,
     RouteOperation,
     RouteRequestPayload,
     RouteState,
@@ -57,9 +58,11 @@ from ppma.common.mission_protocol import (
     error_of,
     rejected_submit,
 )
+from ppma.core.commander.wakes import wake_key
 from ppma.core.commit import Applied, MissionCommitted
 from ppma.core.core import Handled
-from ppma.core.decisions import ActivationDecision, DecisionKind, StaleDecision
+from ppma.core.decisions import ActivationDecision, DecisionKind, Delta, StaleDecision
+from ppma.core.ingestor.proposal import WakeNote
 from ppma.core.mission_control import dependencies, inputs, keys, lifecycle, scope
 from ppma.core.mission_control.inputs import PhaseStep
 from ppma.core.mission_control.lifecycle import LifecycleAction
@@ -72,12 +75,14 @@ from ppma.core.mission_control.models import (
     MissionDependency,
     MissionInput,
     MissionInputAttempt,
+    MissionOutbox,
     MissionReceipt,
     MissionRecord,
     MissionResourceLock,
     MissionRoute,
     MissionScope,
     MissionTask,
+    OutboxKind,
     key_of,
     parse_mission_record,
 )
@@ -220,6 +225,7 @@ class _Outcome:
 
     receipt: SubmitReceipt
     records: tuple[MissionRecord, ...] = ()
+    intents: tuple[MissionOutbox, ...] = ()
     extra: tuple[MissionWrite, ...] = ()
     deletes: tuple[str, ...] = ()
     boundary_routes: tuple[str, ...] = ()
@@ -231,6 +237,7 @@ def _outcome(
     status: SubmitStatus,
     *,
     records: Sequence[MissionRecord] = (),
+    intents: Sequence[MissionOutbox] = (),
     extra: Sequence[MissionWrite] = (),
     deletes: Sequence[str] = (),
     boundary_routes: Sequence[str] = (),
@@ -245,6 +252,7 @@ def _outcome(
             owner_epoch=task.owner_epoch if task is not None else None,
         ),
         records=tuple(records),
+        intents=tuple(intents),
         extra=tuple(extra),
         deletes=tuple(deletes),
         boundary_routes=tuple(boundary_routes),
@@ -308,6 +316,7 @@ class MissionMessages:
         ``min_revision`` is a floor, never a filter: a task older than the floor is reported
         ``not_ready`` rather than answered with the older view it happens to have.
         """
+        version = await self._state.version(space)
         task = await self._task(space, task_id)
         if task is None:
             return SnapshotRead(
@@ -324,10 +333,22 @@ class MissionMessages:
                     f"task {task_id} is at revision {task.task_revision}, below {min_revision}",
                 ),
             )
-        return SnapshotRead(
-            status=SnapshotReadStatus.READY,
-            snapshot=self._snapshot(space, task, await self._records(space)),
-        )
+        records = await self._records(space)
+        if await self._state.version(space) != version:
+            return SnapshotRead(
+                status=SnapshotReadStatus.NOT_READY,
+                error=error_of(MissionErrorCode.NOT_READY, "task changed while reading snapshot"),
+            )
+        try:
+            snapshot = self._snapshot(space, task, records)
+        except ValueError:
+            return SnapshotRead(
+                status=SnapshotReadStatus.NOT_READY,
+                error=error_of(
+                    MissionErrorCode.NOT_READY, "snapshot exceeds reconciliation bounds"
+                ),
+            )
+        return SnapshotRead(status=SnapshotReadStatus.READY, snapshot=snapshot)
 
     async def receipt(
         self, space: str, message_id: str, *, sender_key: str, body_hash: str | None = None
@@ -418,6 +439,7 @@ class MissionMessages:
             space,
             MissionCommit(
                 records=outcome.records,
+                intents=outcome.intents,
                 receipt=receipt,
                 extra=outcome.extra,
                 deletes=outcome.deletes,
@@ -428,10 +450,18 @@ class MissionMessages:
             decision_id=decision_id,
             expected_version=version,
         )
-        return _handled(
+        handled = _handled(
             committed.version,
             decision_id,
             f"mission {message.type} handled: {outcome.receipt.status.value}",
+        )
+        return replace(
+            handled,
+            decision=replace(
+                handled.decision,
+                deltas=tuple(Delta(item.key, item.value) for item in outcome.extra),
+                kind=DecisionKind.UPDATE_STATE if outcome.extra else DecisionKind.NOOP,
+            ),
         )
 
     async def _repeat(self, space: str, message: MissionToCore) -> Handled:
@@ -568,12 +598,18 @@ class MissionMessages:
         now = self._clock()
         records: list[MissionRecord] = []
         targets = _targets(control)
+        if payload.task_scoped and control.operation is not ControlOperation.REVOKE:
+            return _refused(
+                message,
+                MissionErrorCode.INVALID_MESSAGE,
+                "task-scoped results only answer revocation",
+            )
         answered: dict[str, ControlResultValue] = {}
         if not _unique([disposition.attempt_id for disposition in payload.attempts]):
             return _refused(
                 message, MissionErrorCode.INVALID_MESSAGE, "two results for one attempt"
             )
-        if not payload.attempts:
+        if not payload.attempts and not payload.task_scoped:
             # The wire format lets an execution-scoped result name its attempt once, in the
             # envelope pair, with no dispositions. It is then a result about that attempt and must
             # be recorded on it: marking the control stopped while its attempt still reads
@@ -651,11 +687,17 @@ class MissionMessages:
                         else f"control {control.control_id} ended {payload.result.value}"
                     ),
                     "updated_at": now,
+                    "inspects": control.inspects + (payload.result is ControlResultValue.UNKNOWN),
                 }
             )
         )
         releases: tuple[str, ...] = ()
-        if control.operation is ControlOperation.REVOKE and terminal:
+        if (
+            control.operation is ControlOperation.REVOKE
+            and terminal
+            and confirmed
+            and all(value is ControlResultValue.STOPPED for value in answered.values())
+        ):
             # A revoke is decided by the lifecycle module, never here: it is the one place that
             # knows a revoke retires the task's routes, releases the dead execution's locks and
             # must not overwrite a lifecycle that is already terminal (§13.2 L12). Committing
@@ -680,7 +722,14 @@ class MissionMessages:
             # has to leave no lock held and no route delivering, or the task would go on receiving
             # input nothing is left to act on (§13.2 L12). A step that did not move echoes the
             # task's own pair back, so ``step.lifecycle`` answers for both cases.
-            if step.lifecycle is TaskLifecycle.REVOKED:
+            unreconciled = any(
+                isinstance(item, MissionAttempt)
+                and item.task_id == task.task_id
+                and item.live
+                and answered.get(item.attempt_id) is not ControlResultValue.STOPPED
+                for item in await self._records(space)
+            )
+            if step.lifecycle is TaskLifecycle.REVOKED and not unreconciled:
                 releases = await self._held_locks(space, task)
                 records.extend(await self._retired_routes(space, task, now=now, cause="revoked"))
         elif (
@@ -836,6 +885,20 @@ class MissionMessages:
                     message,
                     MissionErrorCode.REFERENCE_UNAVAILABLE,
                     f"no committed input {raw} for task {task.task_id}",
+                )
+            if (
+                isinstance(record, MissionInputAttempt)
+                and payload.phase is not InputPhase.RECEIVED
+                and (
+                    (record.owner_epoch, record.dispatch_id, record.attempt_id)
+                    != (message.owner_epoch, message.dispatch_id, message.attempt_id)
+                    or (payload.assignment is not None and payload.assignment != record.binding)
+                )
+            ):
+                return _refused(
+                    message,
+                    MissionErrorCode.STALE_ATTEMPT,
+                    "input progress names a different execution assignment",
                 )
             if verified and isinstance(record, MissionInput):
                 # §15 (doc §14 row for `input.progress`): a processed claim is accepted only with
@@ -1042,6 +1105,8 @@ class MissionMessages:
             # The real boundary is pinned inside the commit by the storage capability (§12.3);
             # a value read here could not be the one the route starts at.
             start_sequence=0,
+            backfill_start_sequence=payload.backfill_start_sequence,
+            backfill_end_sequence=payload.backfill_end_sequence,
             # A route never outlives the grant that authorized it: an install that omits
             # `requested_expiry` inherits the grant's bound rather than becoming perpetual, so
             # nothing keeps delivering after the authorization lapsed (§10.1).
@@ -1049,10 +1114,40 @@ class MissionMessages:
             installed_at=now,
             created_at=now,
         )
+        from ppma.common.mission_protocol import CoreToMission, RouteResultPayload
+
+        notification = CoreToMission(
+            message_id=self._ids(),
+            space=space,
+            task_id=task.task_id,
+            owner_epoch=task.owner_epoch,
+            task_revision=task.task_revision,
+            occurred_at=now,
+            type="route.result",
+            payload=RouteResultPayload(
+                request_message_id=message.message_id,
+                scope_id=granted.scope_id,
+                state=RouteState.INSTALLED,
+                route_id=route_id,
+                route_revision=route.route_revision,
+                start_sequence=0,
+            ),
+        )
+        intent = MissionOutbox(
+            message_id=notification.message_id,
+            task_id=task.task_id,
+            kind=OutboxKind.ROUTE_RESULT,
+            body=notification.model_dump(mode="json"),
+            body_hash=body_digest(notification),
+            owner_epoch=task.owner_epoch,
+            created_at=now,
+            updated_at=now,
+        )
         return _outcome(
             message,
             SubmitStatus.COMMITTED,
             records=(route,),
+            intents=(intent,),
             boundary_routes=(route_id,),
             task=task,
         )
@@ -1117,6 +1212,27 @@ class MissionMessages:
         it: the phase moves only on evidence Core can verify (handoff 2026-10-22 §15).
         """
         records: list[MissionRecord] = []
+        if payload.dispatch_result_ref is not None:
+            from ppma.core.mission_control.operations import STAGED_PREFIX
+
+            ref = payload.dispatch_result_ref
+            staged = await self._state.get(space, ref) if ref.startswith(STAGED_PREFIX) else None
+            if staged is None or (
+                staged.value.get("task_id"),
+                staged.value.get("dispatch_id"),
+                staged.value.get("attempt_id"),
+                staged.value.get("owner_epoch"),
+            ) != (task.task_id, message.dispatch_id, message.attempt_id, message.owner_epoch):
+                return _refused(
+                    message,
+                    MissionErrorCode.REFERENCE_UNAVAILABLE,
+                    "report has no matching Core-staged result",
+                )
+            return _outcome(
+                message,
+                SubmitStatus.COMMITTED if staged.value.get("reviewed") else SubmitStatus.RECORDED,
+                task=task,
+            )
         recognized = 0
         if not _unique(payload.claimed_processed_input_keys):
             return _refused(
@@ -1156,10 +1272,48 @@ class MissionMessages:
         payload: DecisionRequestPayload,
     ) -> _Outcome:
         """Record one decision request and gate it on what Core can actually verify (I05/I06)."""
+        if (message.owner_epoch, message.task_revision) != (
+            task.owner_epoch,
+            task.task_revision,
+        ) or (
+            task.lifecycle in (TaskLifecycle.REVOKED, TaskLifecycle.COMPLETED, TaskLifecycle.FAILED)
+        ):
+            return _refused(
+                message,
+                MissionErrorCode.STALE_OWNER,
+                "decision request no longer has the task's current authority",
+            )
         now = self._clock()
         resolved = await self._dependencies(space, payload)
         found = await self._record(space, keys.decision_request_key(payload.request_id))
         existing = found if isinstance(found, MissionDecisionRequest) else None
+        if (
+            existing is not None
+            and existing.owner_epoch is not None
+            and (existing.owner_epoch, existing.task_revision)
+            != (task.owner_epoch, task.task_revision)
+        ):
+            return _refused(
+                message,
+                MissionErrorCode.STALE_OWNER,
+                "request ID belongs to an earlier task authority",
+            )
+        if existing is not None and (
+            existing.question,
+            existing.permission_request,
+            existing.observation_event_ids,
+            existing.requires_commits,
+        ) != (
+            payload.question,
+            payload.permission_request,
+            payload.observation_event_ids,
+            payload.requires_commits,
+        ):
+            return _refused(
+                message,
+                MissionErrorCode.IDEMPOTENCY_CONFLICT,
+                "request ID already identifies a different decision question",
+            )
         if existing is not None and existing.task_id != task.task_id:
             return _refused(
                 message,
@@ -1171,6 +1325,8 @@ class MissionMessages:
         fresh = MissionDecisionRequest(
             request_id=payload.request_id,
             task_id=task.task_id,
+            owner_epoch=task.owner_epoch,
+            task_revision=task.task_revision,
             question=payload.question,
             reason=payload.reason,
             permission_request=payload.permission_request,
@@ -1188,10 +1344,24 @@ class MissionMessages:
         )
         # A request still waiting on something is recorded, not committed work: no decision was
         # made, so the obligation to ask must survive a restart (I06).
+        extra: tuple[MissionWrite, ...] = ()
+        if readiness.ready and (existing is None or existing.wake_ref is None):
+            ref = wake_key(self._ids())
+            fresh = fresh.model_copy(update={"wake_ref": ref})
+            extra = (
+                MissionWrite(
+                    ref,
+                    WakeNote(
+                        kinds=("mission_decision",), refs=(payload.request_id,), at=now
+                    ).model_dump(mode="json")
+                    | {"text": payload.question, "mission_request_id": payload.request_id},
+                ),
+            )
         return _outcome(
             message,
             SubmitStatus.RECORDED if outstanding else SubmitStatus.COMMITTED,
             records=(fresh,),
+            extra=extra,
             task=task,
         )
 
@@ -1317,6 +1487,7 @@ class MissionMessages:
             for item in records
             if isinstance(item, MissionInput)
             and item.task_id == task.task_id
+            and item.open
             and item.phase in {InputPhase.RECEIVED, InputPhase.PROCESSING}
         ]
         return TaskSnapshot(
@@ -1342,7 +1513,54 @@ class MissionMessages:
             workspace_ref=task.workspace_ref,
             deadline_at=task.deadline_at,
             budget_usd=task.budget_usd,
+            task_spec=task.next_spec,
             blocked_reason=task.blocked_reason,
+            binding_owner_epoch=next(
+                (
+                    attempt.owner_epoch
+                    for attempt in records
+                    if isinstance(attempt, MissionAttempt)
+                    and task.binding is not None
+                    and attempt.attempt_id == task.binding.attempt_id
+                ),
+                None,
+            ),
+            stopped_attempts=tuple(
+                RetainedAttempt(
+                    owner_epoch=item.owner_epoch,
+                    dispatch_id=item.dispatch_id,
+                    attempt_id=item.attempt_id,
+                )
+                for item in records
+                if isinstance(item, MissionAttempt)
+                and item.task_id == task.task_id
+                and item.condition is ExecutionCondition.STOPPED
+                and item.stop_confirmed_at is not None
+                and (
+                    (task.binding is not None and item.attempt_id == task.binding.attempt_id)
+                    or any(
+                        isinstance(control, MissionControl)
+                        and control.task_id == task.task_id
+                        and control.state not in (ControlState.APPLIED, ControlState.STOPPED)
+                        and item.attempt_id in _targets(control)
+                        for control in records
+                    )
+                )
+            ),
+            retained_attempts=tuple(
+                RetainedAttempt(
+                    owner_epoch=attempt.owner_epoch,
+                    dispatch_id=attempt.dispatch_id,
+                    attempt_id=attempt.attempt_id,
+                )
+                for attempt in records
+                if isinstance(attempt, MissionAttempt)
+                and attempt.task_id == task.task_id
+                and (
+                    attempt.live
+                    or (attempt.stop_requested_at is not None and attempt.stop_confirmed_at is None)
+                )
+            ),
         )
 
     # ---------------------------------------------------------------- plumbing

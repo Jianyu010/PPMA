@@ -450,6 +450,10 @@ class MissionDelivery:
         await self._wake.wait()
         self._wake.clear()
 
+    def wake(self) -> None:
+        """A committed Core change may have made a send or dependency newly actionable."""
+        self._wake.set()
+
     async def pending(self, space: str, *, task_id: str | None = None) -> tuple[MissionOutbox, ...]:
         """Each task's durable send intents still owed, oldest first, capped per task (§18).
 

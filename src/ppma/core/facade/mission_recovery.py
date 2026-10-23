@@ -554,6 +554,7 @@ def _resumes(
         and _start_lawful(task)
         and task.checkpoint_ref is not None
         and task.task_id not in held
+        and not task.managed
         and not _start_in_flight(task, records)
     ]
     candidates.sort(key=lambda task: (task.created_at, task.task_id))

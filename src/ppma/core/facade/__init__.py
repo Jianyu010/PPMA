@@ -16,7 +16,13 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from ppma.common.mission_protocol import SnapshotRead, SubmitReceipt
+from ppma.common.mission_protocol import (
+    MissionReportPayload,
+    SnapshotRead,
+    SubmitReceipt,
+    SubmitStatus,
+    body_digest,
+)
 from ppma.common.space import ASK_SPACE
 from ppma.core.calibration import Calibrator
 from ppma.core.commander.commander import Commander
@@ -60,6 +66,8 @@ from ppma.core.filters import HoldResult, IntakeFilter
 from ppma.core.history import legacy_deltas
 from ppma.core.ingestor.ingestor import Ingestor
 from ppma.core.ingestor.surfaces import load_entries
+from ppma.core.mission_control.evidence import MissionEvidence
+from ppma.core.mission_control.operations import MissionOperation, MissionOperations
 from ppma.core.mission_control.survey import MissionResumption
 from ppma.core.plugins.records import PluginKind, plugin_key
 from ppma.core.plugins.registry import PluginRegistry
@@ -169,7 +177,11 @@ class EpistemicCore:
             horizon=horizon or clock,
         )
         self._commit = commit
-        self._mission_messages = MissionMessages(committer, state, ids=ids, clock=clock)
+        self._mission_messages = MissionMessages(
+            committer, state, ids=ids, clock=clock, evidence=MissionEvidence(state, ledger)
+        )
+        self._mission_operations = MissionOperations(committer, state, ledger, ids=ids, clock=clock)
+        self._mission_review_locks: dict[tuple[str, str], asyncio.Lock] = {}
         reads = IntakeReads(commit, ingestor)
         self._bursts = Bursts()
         self._events = Events(
@@ -750,6 +762,10 @@ class EpistemicCore:
                     space, turn_id, request, on_delta=on_delta if profile.stream else None
                 )
             case TimerTrigger():
+                if str(trigger.payload.get("kind", "")).startswith("mission."):
+                    return await self._mission_operations.handle(
+                        space, MissionOperation.model_validate(dict(trigger.payload))
+                    )
                 return await self._timer(trigger)
             case SurfaceChangedTrigger():
                 return await self._surface_changed(trigger)
@@ -779,8 +795,76 @@ class EpistemicCore:
             case MissionMessageTrigger() as mission:
                 # One inbound mission message is one handle: authorize it, apply only what it is
                 # entitled to, and record the durable receipt in the same commit (§16, §12.2).
-                return await self._mission_messages.handle(mission)
+                handled = await self._mission_messages.handle(mission)
+                if isinstance(mission.message.payload, MissionReportPayload) and (
+                    mission.message.payload.dispatch_result_ref is not None
+                ):
+                    receipt = await self._mission_messages.receipt(
+                        space,
+                        mission.message.message_id,
+                        sender_key="task:" + mission.message.task_id,
+                        body_hash=body_digest(mission.message),
+                    )
+                    if receipt is not None and receipt.status is not SubmitStatus.REJECTED:
+                        return await self._review_mission(mission, handled, profile)
+                return handled
         raise TypeError(f"unhandled trigger type: {type(trigger).__name__}")
+
+    async def _review_mission(
+        self, trigger: MissionMessageTrigger, prior: Handled, profile: Profile
+    ) -> Handled:
+        """Replay durable staged results through the existing Ingestor/Worker review path."""
+        key = (trigger.space, trigger.message.attempt_id or "")
+        async with self._mission_review_locks.setdefault(key, asyncio.Lock()):
+            return await self._review_mission_locked(trigger, prior, profile)
+
+    async def _review_mission_locked(
+        self, trigger: MissionMessageTrigger, prior: Handled, profile: Profile
+    ) -> Handled:
+        """A crash or concurrent duplicate cannot ingest the same terminal result twice."""
+        from ppma.core.mission_control.operations import RESULT_ADAPTER
+
+        payload = trigger.message.payload
+        assert isinstance(payload, MissionReportPayload)
+        staged = await self._state.get(trigger.space, payload.dispatch_result_ref or "")
+        if staged is None or staged.value.get("reviewed"):
+            return prior
+        result = RESULT_ADAPTER.validate_python(staged.value["result"])
+        dispatch = await self._state.get(trigger.space, "dispatches/" + result.dispatch_id)
+        if dispatch is None:
+            raise ValueError("staged result has no committed dispatch")
+        reviewed = prior
+        if dispatch.value.get("status") not in ("completed", "failed", "cancelled"):
+            reviewed = await self._route(
+                DispatchResultTrigger(
+                    trigger.space,
+                    result.dispatch_id,
+                    str(dispatch.value.get("decision_id", "")),
+                    result,
+                ),
+                profile,
+                on_delta=None,
+            )
+        settled = await self._mission_operations.handle(
+            trigger.space,
+            MissionOperation(
+                kind="mission.reviewed",
+                task_id=trigger.message.task_id,
+                attempt_id=trigger.message.attempt_id,
+                message_id=trigger.message.message_id,
+            ),
+        )
+        deltas = (*reviewed.decision.deltas, *settled.decision.deltas)
+        kind = reviewed.decision.kind
+        if kind.value == "noop" and deltas:
+            from ppma.core.decisions import DecisionKind
+
+            kind = DecisionKind.UPDATE_STATE
+        return replace(
+            reviewed,
+            decision=replace(reviewed.decision, kind=kind, deltas=deltas),
+            applied=replace(reviewed.applied, version=settled.applied.version),
+        )
 
     async def _event(
         self, space: str, message: Message, seq: int, *, urgent: bool, reread: bool = False

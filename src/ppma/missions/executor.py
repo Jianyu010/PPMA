@@ -49,6 +49,7 @@ class MissionExecutor:
         input_sink: InputSink | None = None,
         stop_timeout: float = 30.0,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        on_finished: Callable[[], None] = lambda: None,
     ) -> None:
         if stop_timeout <= 0:
             raise ValueError("stop_timeout must be positive")
@@ -57,6 +58,7 @@ class MissionExecutor:
         self._input_sink = input_sink
         self._stop_timeout = stop_timeout
         self._clock = clock
+        self._on_finished = on_finished
         self._runs: dict[AttemptKey, asyncio.Task[None]] = {}
         self._states: OrderedDict[AttemptKey, ExecutionState] = OrderedDict()
         self._bindings: dict[AttemptKey, ExecutionBinding] = {}
@@ -145,10 +147,20 @@ class MissionExecutor:
     async def inspect(self, request: StopRequest) -> ExecutionState:
         """Inspect a process-local attempt; absent handles stay unknown after restart."""
         key = self._key(request.dispatch_id, request.attempt_id)
+        if self._states.get(key) is ExecutionState.STOPPED:
+            return ExecutionState.STOPPED
         task = self._runs.get(key)
         if task is not None and not task.done():
             return ExecutionState.RUNNING
         return self._states.get(key, ExecutionState.UNKNOWN)
+
+    def busy(self) -> bool:
+        """Whether an execution or its final proposal is still being handled."""
+        return bool(self._runs or self._pending_results)
+
+    def owns_attempt(self, dispatch_id: str, attempt_id: str) -> bool:
+        """Whether a live execution/result handle still owns this workspace."""
+        return self._key(dispatch_id, attempt_id) in self._runs
 
     async def inject(self, dispatch_id: str, attempt_id: str, message: TaskInput) -> bool:
         """Pass live input to an injected channel only when the adapter supports it."""
@@ -198,6 +210,7 @@ class MissionExecutor:
                 logger.exception("mission result proposal exceeded the bounded retry queue")
         finally:
             self._forget_live_handles(key)
+            self._on_finished()
 
     async def _report_stopped(self, key: AttemptKey, binding: ExecutionBinding | None) -> None:
         if binding is None:

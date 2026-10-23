@@ -1,0 +1,138 @@
+"""Settle a reviewed execution without treating a transport receipt as task completion."""
+
+from datetime import datetime
+
+from ppma.common import mission_protocol as wire
+from ppma.core.mission_control import keys
+from ppma.core.mission_control.backlog import return_backlog
+from ppma.core.mission_control.models import (
+    MissionAttempt,
+    MissionReceipt,
+    MissionRecord,
+    MissionRoute,
+    MissionScope,
+    MissionTask,
+)
+from ppma.core.mission_control.plan import MissionCommit, MissionWrite
+from ppma.storage.ports.read import StateReader
+from ppma_contracts.ids import new_ulid
+
+
+async def settle_result(
+    state: StateReader,
+    space: str,
+    task: MissionTask,
+    attempt_id: str,
+    message_id: str | None,
+    *,
+    now: datetime,
+) -> MissionCommit | None:
+    """Called only after the existing dispatch review has committed its terminal record."""
+    key = "staged_mission_results/" + attempt_id
+    staged = await state.get(space, key)
+    if staged is None or staged.value.get("reviewed"):
+        return None
+    from ppma.core.mission_control.operations import RESULT_ADAPTER
+
+    result = RESULT_ADAPTER.validate_python(staged.value["result"])
+    dispatch = await state.get(space, "dispatches/" + result.dispatch_id)
+    if dispatch is None or dispatch.value.get("status") not in ("completed", "failed", "cancelled"):
+        raise ValueError("mission result has not completed Core review")
+    found = await state.get(space, keys.attempt_key(attempt_id))
+    if found is None:
+        raise ValueError("reviewed attempt is missing")
+    attempt = MissionAttempt.model_validate(found.value)
+    if attempt.task_id != task.task_id or attempt.dispatch_id != result.dispatch_id:
+        raise ValueError("reviewed result belongs to another execution")
+    changed: list[MissionRecord] = [
+        attempt.model_copy(
+            update={
+                "condition": wire.ExecutionCondition.STOPPED,
+                "stop_confirmed_at": now,
+                "ended_at": now,
+            }
+        )
+    ]
+    deletes: tuple[str, ...] = ()
+    terminalized = False
+    if (
+        task.binding is not None
+        and task.binding.attempt_id == attempt_id
+        and (
+            task.owner_epoch == attempt.owner_epoch
+            and task.lifecycle in (wire.TaskLifecycle.RUNNING, wire.TaskLifecycle.WAITING)
+        )
+    ):
+        lifecycle = (
+            wire.TaskLifecycle.COMPLETED
+            if result.outcome.value == "completed"
+            else wire.TaskLifecycle.FAILED
+        )
+        terminalized = True
+        changed.append(
+            task.model_copy(
+                update={
+                    "lifecycle": lifecycle,
+                    "execution": wire.ExecutionCondition.STOPPED,
+                    "task_revision": task.task_revision + 1,
+                    "binding": task.binding.model_copy(
+                        update={"status": wire.ExecutionCondition.STOPPED}
+                    ),
+                    "checkpoint_ref": key,
+                    "updated_at": now,
+                }
+            )
+        )
+        deletes = tuple(
+            record.key
+            for record in await state.list(space, prefix=keys.LOCKS_PREFIX)
+            if record.value.get("task_id") == task.task_id
+        )
+    extra = [
+        MissionWrite(key, {**staged.value, "reviewed": True}),
+        MissionWrite(
+            dispatch.key, {**dispatch.value, "artifacts": staged.value.get("artifacts", [])}
+        ),
+    ]
+    if terminalized:
+        pending, wakes = await return_backlog(
+            state, space, task.task_id, now=now, wake_id=new_ulid()
+        )
+        changed.extend(pending)
+        extra.extend(wakes)
+        for record in await state.list(space, prefix=keys.ROUTES_PREFIX):
+            route = MissionRoute.model_validate(record.value)
+            if route.task_id == task.task_id and route.delivering:
+                changed.append(
+                    route.model_copy(
+                        update={
+                            "state": wire.RouteState.RETIRED,
+                            "retired_at": now,
+                            "retired_cause": "task accepted as terminal",
+                        }
+                    )
+                )
+        for record in await state.list(space, prefix=keys.SCOPES_PREFIX):
+            grant = MissionScope.model_validate(record.value)
+            if grant.task_id == task.task_id and grant.live:
+                changed.append(grant.model_copy(update={"revoked_at": now}))
+    if message_id:
+        receipt_record = await state.get(
+            space, keys.receipt_key("task:" + task.task_id, message_id)
+        )
+        if receipt_record:
+            receipt = MissionReceipt.model_validate(receipt_record.value)
+            changed.append(
+                receipt.model_copy(
+                    update={
+                        "receipt": receipt.receipt.model_copy(
+                            update={
+                                "status": wire.SubmitStatus.COMMITTED,
+                                "task_revision": task.task_revision + int(terminalized),
+                                "owner_epoch": task.owner_epoch,
+                            }
+                        )
+                    }
+                )
+            )
+    return MissionCommit(records=tuple(changed), extra=tuple(extra), deletes=deletes)

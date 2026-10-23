@@ -91,7 +91,7 @@ async def test_a_resumed_dispatch_keeps_its_workspace_until_its_last_attempt_end
 
     # Attempt 2 is cut off too: the workspace survives that restart.
     hangs = MissionHangs(clock=v0.utcnow)
-    async with serving(data, hangs) as app:
+    async with serving(data, hangs, legacy_missions=True) as app:
         await asyncio.wait_for(hangs.running.wait(), 10.0)
     assert (workspace / "notes.txt").read_text(encoding="utf-8") == "half done"
 
@@ -99,7 +99,7 @@ async def test_a_resumed_dispatch_keeps_its_workspace_until_its_last_attempt_end
     last = SeesWorkspace(
         workspace, {"mission.run": MISSION, "command.decide": v0.SILENT_DECIDE}, clock=v0.utcnow
     )
-    async with serving(data, last) as app:
+    async with serving(data, last, legacy_missions=True) as app:
 
         async def reported() -> bool:
             return bool(await v0.ledger_of_type(app, "ppma.mission_reported"))
@@ -119,10 +119,10 @@ async def test_a_dispatch_failed_by_a_restart_loses_its_workspace(tmp_path: Path
     dispatch_id = await _cut_off_dispatch(data)
     for _ in (2, 3):
         hangs = MissionHangs(clock=v0.utcnow)
-        async with serving(data, hangs) as app:
+        async with serving(data, hangs, legacy_missions=True) as app:
             await asyncio.wait_for(hangs.running.wait(), 10.0)
     assert (data / "sandbox" / dispatch_id).is_dir()
-    async with serving(data, NoModel()) as app:
+    async with serving(data, NoModel(), legacy_missions=True) as app:
         await _settled(app)
         record = (await v0.records(app, "dispatches/"))[f"dispatches/{dispatch_id}"]
         assert record["status"] == "failed"
@@ -144,7 +144,7 @@ async def test_a_start_clears_leftover_workspaces_and_keeps_in_flight_ones(
     stray.mkdir()
 
     hangs = MissionHangs(clock=v0.utcnow)
-    async with serving(data, hangs) as app:
+    async with serving(data, hangs, legacy_missions=True) as app:
         await asyncio.wait_for(hangs.running.wait(), 10.0)
         assert (sandbox / cut_off).is_dir(), "an in-flight dispatch keeps its workspace"
         assert not unknown.exists(), "a workspace no dispatch names is removed"
@@ -152,7 +152,7 @@ async def test_a_start_clears_leftover_workspaces_and_keeps_in_flight_ones(
     finish = FakeAgent(
         {"mission.run": MISSION, "command.decide": v0.SILENT_DECIDE}, clock=v0.utcnow
     )
-    async with serving(data, finish) as app:
+    async with serving(data, finish, legacy_missions=True) as app:
 
         async def reported() -> bool:
             return bool(await v0.ledger_of_type(app, "ppma.mission_reported"))
@@ -163,7 +163,7 @@ async def test_a_start_clears_leftover_workspaces_and_keeps_in_flight_ones(
 
     # A finished dispatch's workspace left over from before the fix goes on the next start.
     (sandbox / cut_off).mkdir(mode=0o700)
-    async with serving(data, NoModel()) as app:
+    async with serving(data, NoModel(), legacy_missions=True) as app:
         await _settled(app)
     assert not (sandbox / cut_off).exists()
     assert stray.is_dir(), "only dispatch workspaces are touched"

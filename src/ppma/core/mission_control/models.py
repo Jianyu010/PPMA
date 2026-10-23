@@ -185,6 +185,9 @@ class MissionTask(_Record):
     reasons: tuple[str, ...] = ()
     created_at: AwareUtc
     updated_at: AwareUtc
+    managed: bool = False
+    source_dispatch_id: str | None = None
+    next_spec: TaskSpecUpdate | None = None
 
     @property
     def alive(self) -> bool:
@@ -252,6 +255,8 @@ class MissionRoute(_Record):
     about: tuple[str, ...] = ()
     state: RouteState
     start_sequence: int = Field(ge=0)
+    backfill_start_sequence: int | None = Field(default=None, ge=0)
+    backfill_end_sequence: int | None = Field(default=None, ge=0)
     expires_at: AwareUtc | None = None
     installed_at: AwareUtc | None = None
     activated_at: AwareUtc | None = None
@@ -287,6 +292,7 @@ class MissionAttempt(_Record):
     fenced: bool = False
     created_at: AwareUtc
     ended_at: AwareUtc | None = None
+    launch_claimed: bool = False
 
     @property
     def live(self) -> bool:
@@ -320,7 +326,10 @@ class MissionInput(_Record):
     @property
     def open(self) -> bool:
         """Whether the input still needs delivery or an accepted processing claim."""
-        return self.disposition not in {InputDisposition.DISPOSED, InputDisposition.REJECTED}
+        return self.phase is not InputPhase.PROCESSED and self.disposition not in {
+            InputDisposition.DISPOSED,
+            InputDisposition.REJECTED,
+        }
 
 
 class MissionInputAttempt(_Record):
@@ -442,6 +451,8 @@ class MissionDecisionRequest(_Record):
     """A durable question: new facts ingest first, then Commander wakes (§16)."""
 
     request_id: str = Field(min_length=1)
+    owner_epoch: int | None = None
+    task_revision: int | None = None
     task_id: str = Field(min_length=1)
     question: str = Field(min_length=1)
     reason: str | None = None
