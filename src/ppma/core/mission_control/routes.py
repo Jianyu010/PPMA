@@ -1,0 +1,146 @@
+"""Which committed ledger events one installed route registers as mission input (ADR-0044 §6.3).
+
+A route is a committed subscription: a :class:`MissionMatcher` over the facts of an event, whose
+matched events become durable task input. This module is the pure half of that decision — the
+facts one ledger message exposes and the predicate that answers "does this matcher match this
+event" — so a registration pass needs no clock, no storage and no model to decide it, and the same
+event over the same matcher always gives the same answer.
+
+The matcher language is the one :class:`~ppma.common.mission_protocol.MissionMatcher` and
+:class:`~ppma.common.mission_protocol.MatchClause` define, and nothing beyond it: a clause is an AND
+of the fields it pins, ``clauses`` OR together, and ``except_`` is subtracted. A clause that names
+no field is the universal clause; a matcher always names at least one clause (the model refuses an
+empty ``clauses`` tuple outright, so there is no "match everything by accident" shape).
+
+**Where the facts come from.** A committed ledger ``Message`` is an envelope plus an arbitrary,
+per-app payload, so exactly one mapping is defined here and the registration pass never derives
+its own:
+
+* ``app`` is the producing app, ``source.app``.
+* ``event_type`` is the message's ``type``.
+* ``groups`` is how the event's own grouping fields render, in the ``name=value`` form a pattern
+  uses (``repo=A``, ``sender_domain=shop.example``). :class:`MatchClause` pins "the existing
+  grouping field", and the existing definition of that is
+  :func:`ppma.core.filters.grouping_fields` — the same reading an intake filter groups an event by
+  — so a route and a filter can never disagree about how one event is grouped. The field is plural
+  on the fact side because one event carries several of them (its sender, list, labels, repo,
+  kind); a clause matches when the one field it pins is among them.
+* ``work_uri``, ``resource_id`` and ``resource_version`` are the top-level entries of that name in
+  ``payload`` when they hold a string. :class:`MatchClause` calls these "the event schema's" facts,
+  so the event's own schema is where they are read; a non-string value is not a matchable identity
+  and is treated as absent rather than stringified.
+* ``labels`` has no source on the envelope: flow sensitivity is Core policy, not an app fact, so
+  ``facts_of`` reports no labels and a clause that requires any can never match a raw ledger
+  message. The mapping **fails closed** in every such case — a field the envelope does not carry
+  matches no clause that names it. Ignoring the field instead would make a matcher broader than it
+  was authorized to be, and over-delivery is the one direction that cannot be undone.
+
+``kind`` is carried as a fact too because only a fact (``Kind.EVENT``) is registerable input: a
+command is an intent addressed to an app, and handing one to a Mission as an observed event would
+invent a fact. The predicate still answers purely from the clause fields, so ``kind`` is the
+caller's gate, not a hidden clause field.
+
+There is deliberately no I/O here: the batch bounds live in
+:mod:`ppma.core.mission_control.inputs` and the reading/writing in
+:mod:`ppma.core.facade.mission_inputs`.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from ppma.common.mission_protocol import MatchClause, MissionMatcher
+from ppma.core.filters import grouping_fields
+from ppma_contracts.envelope import Kind, Message
+from ppma_contracts.flow import Sensitivity
+
+__all__ = [
+    "PAYLOAD_FIELDS",
+    "EventFacts",
+    "clause_matches",
+    "facts_of",
+    "matcher_matches",
+]
+
+PAYLOAD_FIELDS: tuple[str, ...] = ("work_uri", "resource_id", "resource_version")
+"""The matchable facts an event's own payload may carry, in the order they are read."""
+
+
+@dataclass(frozen=True, slots=True)
+class EventFacts:
+    """What one committed ledger message can be matched on.
+
+    The field names are :class:`MatchClause`'s own, so the predicate is a field-by-field
+    comparison and no clause field is invented or silently dropped. ``groups`` is a set because
+    one event groups many ways (see the module docstring); ``labels`` is empty for a raw ledger
+    message and exists so a clause that requires labels is answered honestly — it matches nothing.
+    ``kind`` is not a clause field: the caller gates on it, because only ``Kind.EVENT`` is a fact.
+    """
+
+    app: str
+    event_type: str
+    kind: Kind
+    groups: frozenset[str] = frozenset()
+    work_uri: str | None = None
+    resource_id: str | None = None
+    resource_version: str | None = None
+    labels: frozenset[Sensitivity] = frozenset()
+
+
+def _payload_str(payload: Mapping[str, Any], name: str) -> str | None:
+    """The top-level ``name`` entry of an event payload, when it is a non-empty string."""
+    value = payload.get(name)
+    if isinstance(value, str) and value:
+        return value
+    return None
+
+
+def facts_of(message: Message) -> EventFacts:
+    """The facts one committed ledger ``Message`` exposes to a route matcher.
+
+    This is the single mapping the registration pass uses (§6.3); a field the message does not
+    carry stays absent so a clause that names it matches nothing.
+    """
+    return EventFacts(
+        app=message.source.app,
+        event_type=message.type,
+        kind=message.kind,
+        groups=frozenset(f"{name}={value}" for name, value in grouping_fields(message.payload)),
+        work_uri=_payload_str(message.payload, "work_uri"),
+        resource_id=_payload_str(message.payload, "resource_id"),
+        resource_version=_payload_str(message.payload, "resource_version"),
+    )
+
+
+def clause_matches(clause: MatchClause, facts: EventFacts) -> bool:
+    """Whether ``facts`` is inside one clause: every pinned field equal, all labels present.
+
+    A field the clause does not pin constrains nothing; a field the clause pins but the event does
+    not carry is a mismatch, never a pass.
+    """
+    if clause.app is not None and clause.app != facts.app:
+        return False
+    if clause.event_type is not None and clause.event_type != facts.event_type:
+        return False
+    if clause.group is not None and clause.group not in facts.groups:
+        return False
+    if clause.work_uri is not None and clause.work_uri != facts.work_uri:
+        return False
+    if clause.resource_id is not None and clause.resource_id != facts.resource_id:
+        return False
+    if clause.resource_version is not None and clause.resource_version != facts.resource_version:
+        return False
+    return set(clause.labels) <= facts.labels
+
+
+def matcher_matches(matcher: MissionMatcher, facts: EventFacts) -> bool:
+    """Whether a committed route's matcher matches one event (clauses OR, ``except_`` subtracted).
+
+    The subtraction happens after the OR, exactly as ADR-0044 §6.3 states: an event matched by a
+    clause and also matched by an exception is not registered.
+    """
+    if not any(clause_matches(clause, facts) for clause in matcher.clauses):
+        return False
+    return not any(clause_matches(clause, facts) for clause in matcher.except_)

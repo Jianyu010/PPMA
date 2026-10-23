@@ -90,7 +90,7 @@ def _address(value: str) -> str | None:
     return text if "@" in text and " " not in text else None
 
 
-def _fields(payload: Mapping[str, Any]) -> list[tuple[str, str]]:
+def grouping_fields(payload: Mapping[str, Any]) -> list[tuple[str, str]]:
     """The grouping fields of a payload: who sent it, which list, its labels, its repo, its
     kind. Read generically, so any app that carries one of them is grouped by it."""
     found: list[tuple[str, str]] = []
@@ -183,7 +183,7 @@ def patterns_of(message: Message) -> tuple[str, ...]:
     if not filterable(message):
         return ()
     base = f"{message.source.app}:{message.type}"
-    return (base, *(f"{base}|{name}={value}" for name, value in _fields(message.payload)))
+    return (base, *(f"{base}|{name}={value}" for name, value in grouping_fields(message.payload)))
 
 
 def filterable(message: Message) -> bool:
