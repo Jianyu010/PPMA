@@ -11,6 +11,7 @@ ref=${GITHUB_WORKFLOW_REF:-}
 case $ref in
   "$repo/.github/workflows/gate.yml@refs/heads/main" | \
   "$repo/.github/workflows/gate-queue.yml@refs/heads/main" | \
+  "$repo/.github/workflows/e2e-evidence.yml@refs/heads/main" | \
   "$repo/.github/workflows/nightly.yml@refs/heads/main" | \
   "$repo/.github/workflows/pr-status.yml@refs/heads/main" | \
   "$repo/.github/workflows/label-lint.yml@refs/heads/main" | \
