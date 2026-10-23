@@ -12,4 +12,4 @@
   attachment is refused before rendering; the roster also drops A2A for a stop condition or a
   hard token/cost budget; save refuses what the transport would refuse, without DNS; a draft
   probe matches the URL across every remembered keyed backend; and the in-flight ceiling is
-  shared by the transport built for each send.
+  shared by the transport built for each send. Merged the same day as #1297.

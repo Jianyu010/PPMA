@@ -1,7 +1,8 @@
 # Issue #807 — JiuwenSwarm backend integration plan
 
 - Date: 2026-10-19
-- Status: **Implemented and live-accepted on 2026-10-23 (not yet merged)**; see §7
+- Status: **Merged on 2026-10-23 in [#1297](https://github.com/Jianyu010/PPMA/pull/1297)**, after
+  being implemented and live-accepted the same day; see §7
 - Tracker: [#807](https://github.com/Jianyu010/PPMA/issues/807)
 - Existing architecture: [ADR-0028](../adr/0028-hyperagent-scope-ports-and-failures.md), [ARCHITECTURE.md](../../ARCHITECTURE.md) §2.1, [engine runtime settings](../specs/hyperagent-runtime-settings.md)
 
@@ -155,8 +156,10 @@ adapter PR.
 - [x] Add reusable `adapters/harnesses/trust.py:ClearedHarness` to enforce the existing
       `EngineTrust` labels across `Harness.run`. Add deterministic regression tests under
       `tests/hyper_agent/adapters/test_harness_trust.py` for unknown/context labels,
-      no-egress refusal, allowed clearance and worker failure staging. **Not yet wired into
-      live PPMA, and test execution/CI is still pending while #831 is Draft.**
+      no-egress refusal, allowed clearance and worker failure staging. **Shipped in #831
+      (`f7f7570`), and the suite runs in PR CI.** The live path enforces the same labels through
+      `ClearedAgent` and the roster's per-candidate `EngineTrust` check; `ClearedHarness` stays the
+      guard for a direct `Harness.run`.
 - [x] Add `src/ppma/hyper_agent/adapters/harnesses/jiuwenswarm_a2a.py` implementing
       **offline text-only JSON-RPC request/final-result parsing** behind an injected async
       transport, with no bundled HTTP transport or bootstrap wiring.
@@ -164,7 +167,8 @@ adapter PR.
       `tests/hyper_agent/adapters/test_jiuwenswarm_a2a.py` for completed/pending/failed
       tasks, JSON-RPC/task identity mismatch, filtered thinking events, unsupported parts,
       input/response byte bounds, hard budget refusal, disconnected ambiguous POST,
-      concurrent contexts and worker failure staging. Tests are **committed, not run**.
+      concurrent contexts and worker failure staging. Tests run offline in PR CI with fake A2A
+      responses.
 - [ ] Implement a real, bounded HTTP transport only after the target version, server-side
       effect-disablement, auth, DNS/redirect policy and task reconciliation are verified.
       **Built and wired; reconciliation still open:** `adapters/harnesses/jiuwenswarm_http.py`
@@ -313,5 +317,6 @@ repeats would report the real answer twice.
 
 **Still open.** Server-side effect-disablement is attested, not proven; usage is unknown; there
 is no task reconciliation, cancellation proof or recovery across restart, so ambiguous sends stay
-permanent failures. The offline gate is green (`ruff`, `mypy --strict`, `lint-imports`, full
-`pytest`), and the branch is not merged yet.
+permanent failures. The offline gate was green (`ruff`, `mypy --strict`, `lint-imports`, full
+`pytest`) and the work merged as [#1297](https://github.com/Jianyu010/PPMA/pull/1297)
+(commit `0a7a5b5e`).
