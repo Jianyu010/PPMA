@@ -143,6 +143,16 @@ def input_record_key(task_id: str, event_id: str, input_kind: str) -> str:
     return f"{inputs_prefix(task_id)}{input_key(event_id, input_kind)}"
 
 
+def input_record_key_of(task_id: str, input_key_value: str) -> str:
+    """The logical input an assignment names, from its composed ``input_key`` value.
+
+    ``MissionInputAttempt.input_key`` already holds what :func:`input_key` returns — each part
+    encoded, joined by a literal colon — so it is appended as it stands. Encoding it again would
+    double-escape it and address a record that never exists (§11 ``mission_inputs``, §321).
+    """
+    return f"{inputs_prefix(task_id)}{input_key_value}"
+
+
 def input_key_of(record_key: str) -> str:
     """The ``event_id:input_kind`` part of an input record key."""
     return record_key.rsplit("/", 1)[1]

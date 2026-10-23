@@ -532,6 +532,153 @@ def test_a_processed_claim_on_the_logical_input_is_refused_not_silently_dropped(
     _run(scenario())
 
 
+def test_an_accepted_attempt_settles_the_logical_input_it_was_assigned() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task(), await harness.attempt())
+        logical = keys.input_record_key(TASK_ID, "input-4", "event")
+        assigned = keys.input_attempt_key(keys.input_key("input-4", "event"), "binding-1")
+        await harness.seed(
+            MissionInput(
+                task_id=TASK_ID,
+                event_id="input-4",
+                ledger_seq=1,
+                phase=InputPhase.PROCESSING,
+                registered_at=AT,
+                updated_at=AT,
+            )
+        )
+        await harness.seed(
+            MissionInputAttempt(
+                input_key=keys.input_key("input-4", "event"),
+                task_id=TASK_ID,
+                binding="binding-1",
+                owner_epoch=0,
+                dispatch_id=DISPATCH_ID,
+                attempt_id=ATTEMPT_ID,
+                send_message_id=new_ulid(),
+                created_at=AT,
+            )
+        )
+        message = _message(
+            InputProgressPayload(
+                delivery_keys=(assigned,),
+                phase=InputPhase.PROCESSED,
+                evidence_refs=(ContentRef(kind=ContentKind.URI, ref="file:///out/report.md"),),
+            )
+        )
+        await harness.handle(message)
+        # §11 gives the claim and its evidence to the assignment's record, and §321 gives the
+        # logical input its queue and processing status. The assignment is the only record a
+        # processed claim may name, so if settling stopped there the logical input could never
+        # leave the pending set: it would be counted as backlog forever (§247).
+        recorded = await harness.stored(logical)
+        assert recorded["phase"] == InputPhase.PROCESSED.value
+        assert recorded["updated_at"] is not None
+        attempt = await harness.stored(assigned)
+        assert attempt["evidence_refs"][0]["ref"] == "file:///out/report.md"
+        read = await harness.messages.get_snapshot(SPACE, TASK_ID)
+        assert read.status is SnapshotReadStatus.READY, "the task is committed, so it is readable"
+        assert read.snapshot is not None
+        assert read.snapshot.pending_count == 0
+        assert read.snapshot.pending_oldest_at is None
+        assert read.snapshot.backlog is False
+
+    _run(scenario())
+
+
+def test_a_failed_attempt_leaves_the_logical_input_still_owed() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task(), await harness.attempt())
+        logical = keys.input_record_key(TASK_ID, "input-5", "event")
+        assigned = keys.input_attempt_key(keys.input_key("input-5", "event"), "binding-1")
+        await harness.seed(
+            MissionInput(
+                task_id=TASK_ID,
+                event_id="input-5",
+                ledger_seq=1,
+                phase=InputPhase.PROCESSING,
+                registered_at=AT,
+                updated_at=AT,
+            )
+        )
+        await harness.seed(
+            MissionInputAttempt(
+                input_key=keys.input_key("input-5", "event"),
+                task_id=TASK_ID,
+                binding="binding-1",
+                owner_epoch=0,
+                dispatch_id=DISPATCH_ID,
+                attempt_id=ATTEMPT_ID,
+                send_message_id=new_ulid(),
+                created_at=AT,
+            )
+        )
+        message = _message(InputProgressPayload(delivery_keys=(assigned,), phase=InputPhase.FAILED))
+        await harness.handle(message)
+        # A failed assignment is not a verdict on the input: the work is still owed and a retry
+        # re-opens it, so settling it here would hide real backlog (§247, §487).
+        recorded = await harness.stored(logical)
+        assert recorded["phase"] == InputPhase.PROCESSING.value
+        read = await harness.messages.get_snapshot(SPACE, TASK_ID)
+        assert read.snapshot is not None
+        assert read.snapshot.pending_count == 1, "the input is still owed, so it is still pending"
+
+    _run(scenario())
+
+
+def test_one_report_settling_two_assignments_of_one_input_commits_once() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task(), await harness.attempt())
+        logical = keys.input_record_key(TASK_ID, "input-6", "event")
+        first = keys.input_attempt_key(keys.input_key("input-6", "event"), "binding-1")
+        second = keys.input_attempt_key(keys.input_key("input-6", "event"), "binding-2")
+        await harness.seed(
+            MissionInput(
+                task_id=TASK_ID,
+                event_id="input-6",
+                ledger_seq=1,
+                phase=InputPhase.PROCESSING,
+                registered_at=AT,
+                updated_at=AT,
+            )
+        )
+        for binding in ("binding-1", "binding-2"):
+            await harness.seed(
+                MissionInputAttempt(
+                    input_key=keys.input_key("input-6", "event"),
+                    task_id=TASK_ID,
+                    binding=binding,
+                    owner_epoch=0,
+                    dispatch_id=DISPATCH_ID,
+                    attempt_id=ATTEMPT_ID,
+                    send_message_id=new_ulid(),
+                    created_at=AT,
+                )
+            )
+        message = _message(
+            InputProgressPayload(delivery_keys=(first, second), phase=InputPhase.PROCESSED)
+        )
+        await harness.handle(message)
+        # A retried input has more than one binding (§322), and settling each one writes the same
+        # logical record. A plan that wrote that key twice would be refused outright ("its order
+        # would matter"), so the settlement has to collapse into one write.
+        recorded = await harness.stored(keys.receipt_key(sender_key(TASK_ID), message.message_id))
+        assert not recorded.get("error"), recorded.get("error")
+        settled = await harness.stored(logical)
+        assert settled["phase"] == InputPhase.PROCESSED.value
+        read = await harness.messages.get_snapshot(SPACE, TASK_ID)
+        assert read.snapshot is not None
+        assert read.snapshot.pending_count == 0
+
+    _run(scenario())
+
+
 def test_a_progress_report_for_no_known_input_is_refused() -> None:
     harness = Harness()
 
