@@ -4,9 +4,10 @@
 // dispatch roster (#855) lists the agents PPMA can hand larger tasks to; the owner only checks
 // them in, and PPMA picks the model and reasoning effort per task.
 
-import { engines, PpmaError, sources } from "./client.js";
+import { engines, PpmaError, preference, sources } from "./client.js";
 import { fill, h } from "./dom.js";
 import { t } from "./i18n.js";
+import { localCard } from "./local.js";
 import { busyLabel, spinner, track } from "./pending.js";
 import {
   usageThreshold, setUsageThreshold, normalizeThreshold, WARNING_LEVELS,
@@ -72,7 +73,7 @@ const DISPATCH_KIND_LABELS = {
 export function renderModel(root) {
   const state = {
     loaded: false, main: null, system1: null, s1Enabled: false, busy: null,
-    message: null, dispatch: [],
+    message: null, dispatch: [], routing: null,
   };
   let loading = false;
   let modelLookup = { kind: null, models: [], detail: null, loading: false };
@@ -110,6 +111,19 @@ export function renderModel(root) {
     }
   };
 
+  // The engine preference (#773) is a plain read of what the next reply will try first: no probe,
+  // no model call. A PPMA that is not connected answers null, and the card then offers no control.
+  const loadRouting = async () => {
+    try {
+      state.routing = await preference.read();
+    } catch (error) {
+      // Never replace another card's message: this read runs beside them.
+      if (state.message === null) {
+        state.message = { slot: "routing", tone: "error", text: describe(error) };
+      }
+    }
+  };
+
   const load = async () => {
     if (loading) return false;
     loading = true;
@@ -131,6 +145,7 @@ export function renderModel(root) {
     }
     // The dispatch roster (#855) is a plain read: no probe, no model call.
     await loadDispatch();
+    await loadRouting();
     // Re-authentication must not discard unsaved URL, model, key or kind.
     if (!kindTouched && live) {
       form.main.kind = state.main?.kind ?? "claude-code";
@@ -270,6 +285,13 @@ export function renderModel(root) {
         "data-engine-refresh": "", onclick: () => load(),
       }, t("Refresh saved settings")),
       slotCard("main", t("Main agent"), t("Answers every question PPMA asks today."), main),
+      localCard(state.routing, {
+        busy: state.busy !== null,
+        onChange: saveRouting,
+        message: state.message?.slot === "routing"
+          ? { tone: state.message.tone, text: state.message.text }
+          : null,
+      }),
       dispatchCard(),
       s1Card(),
       usageSettings(),
@@ -357,6 +379,22 @@ export function renderModel(root) {
             : t("That engine can no longer run tasks; the list was refreshed."),
         };
       }
+    }
+    state.busy = null;
+    draw();
+  };
+
+  // Save the engine preference (#773). The PUT answers the view PPMA kept, so the thumb and the
+  // switch always show what routing will actually do; a refused change leaves them where they were.
+  const saveRouting = async (change) => {
+    if (state.busy !== null) return;
+    state.busy = "routing";
+    state.message = null;
+    draw();
+    try {
+      state.routing = await preference.save(change);
+    } catch (error) {
+      state.message = { slot: "routing", tone: "error", text: describe(error) };
     }
     state.busy = null;
     draw();

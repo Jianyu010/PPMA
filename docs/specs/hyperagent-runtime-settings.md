@@ -185,6 +185,20 @@ candidate id this machine was not offered is refused because it was never review
 saved window starts conservatively at 8k, because the advertised window is not the usable one, and
 the choice persists with the other local settings.
 
+**The settings page carries the dial.** *Configure your model* shows one «Model preference» card
+under the Main agent: a single thumb with «Local first» at 0 and «API first» at 100, the fixed
+sentence *if one engine fails or its answer isn't good enough, PPMA may switch to the other one;
+what each engine may see is set separately*, a switch that says whether the local model is used at
+all, and the local engine's technical state in plain words (not installed, not checked, connected,
+disconnected, stopped). The control is a native range input, so it is reachable from the keyboard,
+moves by arrow keys, Home and End, and can only hold a whole number in 0–100; the card sends the
+integer it holds and never a rounded or clamped value of its own. The PUT answers the view PPMA
+kept, so the thumb and the switch always show what routing will actually do, and a refused save
+leaves the control where it was with the reason beside it. A PPMA that is not connected answers no
+routing view at all: the card then offers nothing to save and says so, instead of showing an
+invented position. An older saved config shows its `migration_required` note with one explicit
+«Save this preference» button, because the older dial's ends meant something else.
+
 ## Verification
 
 Offline tests exercise configuration → Core import, owner-token alignment,

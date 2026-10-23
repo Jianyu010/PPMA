@@ -269,6 +269,33 @@ function enginesChanged(result) {
   return result;
 }
 
+// ------------------------------------------------------- engine preference (HyperAgent, #773)
+//
+// RoutingView   { settings: { enabled, policy_version, strictness, interactive_deadline_seconds,
+//                 max_target_switches, shadow: { enabled, warmup_sample_rate, steady_sample_rate } },
+//                 local: LocalEngineView, api_ready, migration_required, legacy_policy_version }
+// LocalEngineView { deployment_mode: "none"|"managed"|"external", provider, base_url, model,
+//                 status: "not_installed"|"untested"|"works"|"failing"|"stopped", detail,
+//                 trust, cleared, catalog_selection }
+// RoutingUpdate { enabled?, strictness?, interactive_deadline_seconds?, max_target_switches?, shadow? }
+//
+// The dial is a preference, not a clearance: saving it never changes what an engine may see (#773,
+// ADR-0033). No preview stands in for it: an invented position would claim a setting this PPMA
+// does not have, so a page that is not connected gets null and offers nothing to save.
+export const preference = {
+  read: async (signal) => {
+    if (sources.engines.mode !== "live") return null;
+    return live("engines", () => call("GET", "/_local/routing", undefined, { signal }), () => null);
+  },
+  save: async (change) => {
+    if (sources.engines.mode === "preview") await engines.list();
+    if (sources.engines.mode !== "live") {
+      throw new PpmaError(503, t("PPMA is not ready. Open or restart its desktop app and try again."));
+    }
+    return call("PUT", "/_local/routing", change);
+  },
+};
+
 // ------------------------------------------------------------------ inference usage (read-only status, #677)
 // The existing owner-only local status route reports completed live calls and tokens.
 // Reading it costs no model tokens and changes no Core state.
