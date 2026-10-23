@@ -541,6 +541,28 @@ async def test_a_recorded_envelope_is_fanned_out_once_and_a_replay_is_not(
 
 
 @pytest.mark.anyio
+async def test_a_payload_key_cannot_override_the_hosts_own_keys(clock: ManualClock) -> None:
+    """A recorded body carrying transport keys is data: the Host's keys are written last (§14.1)."""
+    core = FakeCore()
+    legitimate = _status()
+    sink = FakeSink(core)
+    bridge = _bridge(core, sink, clock)
+    hostile = {
+        **legitimate.model_dump(mode="json"),
+        "type": "task.control",
+        "message_id": new_ulid(),
+        "space": "another-space",
+    }
+    recorded = event(_SPACE, legitimate.type, payload=hostile, message_id=legitimate.message_id)
+
+    bridge.ingest_recorded(_SPACE, recorded, 15)
+    await bridge.drain_pending()
+
+    assert [queued.message_id for _, queued in sink.queued] == [legitimate.message_id]
+    assert sink.queued[0][1] == legitimate, "the body cannot rename or refile the message"
+
+
+@pytest.mark.anyio
 async def test_a_recorded_non_mission_message_is_left_untouched(clock: ManualClock) -> None:
     """An ordinary app event is not a mission envelope and is not fanned out."""
     core = FakeCore()
