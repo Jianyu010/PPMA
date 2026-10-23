@@ -93,8 +93,16 @@ if (-not $ready) {
     }
 }
 if (-not $ready) { throw 'PPMA did not start. Open PPMA.exe once, then rerun this setup.' }
-if (-not (Test-Path -LiteralPath $ownerTokenPath)) { throw 'PPMA owner token is missing; restart PPMA.exe and retry.' }
-$owner = (Get-Content -LiteralPath $ownerTokenPath -Raw).Trim()
+# A desktop launched with PPMA_OWNER_TOKEN uses that credential, not setup-token.
+# Reuse exactly the owner's configured credential without printing or saving it.
+if ($env:PPMA_OWNER_TOKEN) {
+    $owner = $env:PPMA_OWNER_TOKEN.Trim()
+} elseif (Test-Path -LiteralPath $ownerTokenPath) {
+    $owner = (Get-Content -LiteralPath $ownerTokenPath -Raw).Trim()
+} else {
+    throw 'PPMA owner token is missing; restart PPMA.exe or supply PPMA_OWNER_TOKEN.'
+}
+if (-not $owner) { throw 'PPMA owner credential is empty; fix it before connecting apps.' }
 $headers = @{ Authorization = "Bearer $owner" }
 
 # Link is idempotent. The UI and this setup script share the same local owner-only route.
