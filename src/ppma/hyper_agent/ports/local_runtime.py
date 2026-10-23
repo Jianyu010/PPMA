@@ -23,6 +23,9 @@ from typing import Protocol
 
 from pydantic import BaseModel, Field
 
+PROBE_PROMPT = "Reply with the single word: ready"
+"""The synthetic question an install asks. It carries nothing the owner wrote (§8.4)."""
+
 
 class PulledModel(BaseModel):
     """A model the runtime holds, with the manifest digest it actually resolved the tag to."""
@@ -38,6 +41,19 @@ class PullProgress(BaseModel):
     status: str = ""
     completed_bytes: int | None = Field(default=None, ge=0)
     total_bytes: int | None = Field(default=None, ge=0)
+
+
+class ProbeAnswer(BaseModel):
+    """One synthetic answer, with the time PPMA measured for it rather than the runtime's account.
+
+    ``seconds`` is wall time around the call, so it is comparable across runtimes and includes
+    loading the model into memory the first time. It is a latency observation, never a quality
+    verdict: a fast wrong answer and a slow right one both read as "seconds".
+    """
+
+    model: str = Field(min_length=1)
+    text: str = ""
+    seconds: float = Field(ge=0.0)
 
 
 class LocalRuntimeError(RuntimeError):
@@ -71,6 +87,19 @@ class LocalRuntime(Protocol):
         The answer's ``digest`` is the manifest digest, which the caller compares with the pinned
         one: a pull that reported success but resolved a different manifest is a verification
         failure, not an install.
+
+        An ``on_progress`` that raises aborts the transfer: the exception travels out of ``pull``
+        and the stream is closed, which is how a cancel stops a multi-gigabyte download. Nothing
+        is left half-open, and what already landed stays on disk for the next attempt.
+        """
+        ...
+
+    def probe(self, model: str, *, prompt: str = PROBE_PROMPT) -> ProbeAnswer:
+        """Ask one synthetic question, so "the bytes are here" becomes "it can answer" (§8.4).
+
+        This is the technical check the record's ``benchmarking`` phase claims: the model loads and
+        returns text at all. It is deliberately shallow — it says nothing about answer quality, and
+        a model that fails only under a long real request shows up here or not at all.
         """
         ...
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 import http.client
 import importlib
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
@@ -19,7 +20,11 @@ from ppma.hyper_agent.adapters.agents.ollama_runtime import (
     MAX_LINE_BYTES,
     OllamaRuntime,
 )
-from ppma.hyper_agent.ports.local_runtime import LocalRuntimeError, PullProgress
+from ppma.hyper_agent.ports.local_runtime import (
+    PROBE_PROMPT,
+    LocalRuntimeError,
+    PullProgress,
+)
 
 
 class FakeResponse:
@@ -68,7 +73,9 @@ class FakeConnection:
 
 
 def _runtime(
-    *responses: FakeResponse, base_url: str = "http://127.0.0.1:11434"
+    *responses: FakeResponse,
+    base_url: str = "http://127.0.0.1:11434",
+    clock: Callable[[], float] | None = None,
 ) -> tuple[OllamaRuntime, list[FakeConnection]]:
     """A client whose connections are handed out in order; every one is recorded."""
     pending = list(responses)
@@ -79,7 +86,13 @@ def _runtime(
         opened.append(connection)
         return cast("http.client.HTTPConnection", connection)
 
-    return OllamaRuntime(base_url, connect=connect), opened
+    return OllamaRuntime(base_url, connect=connect, clock=clock or (lambda: 0.0)), opened
+
+
+def _clock(*readings: float) -> Callable[[], float]:
+    """A clock that answers each reading in turn, so a measured interval is exact."""
+    pending = list(readings)
+    return lambda: pending.pop(0)
 
 
 def _json_response(payload: dict[str, object]) -> FakeResponse:
@@ -252,6 +265,67 @@ def test_removing_a_model_asks_the_daemon_to_delete_that_one() -> None:
     assert opened[0].calls == [
         ("DELETE", "/api/delete", json.dumps({"model": "qwen3:4b"}).encode())
     ]
+
+
+def test_the_check_asks_one_capped_synthetic_question() -> None:
+    """What the install asks is fixed here, so no owner text can reach a probe (§8.4)."""
+    runtime, opened = _runtime(_json_response({"response": "ready"}), clock=_clock(10.0, 12.5))
+    answer = runtime.probe("qwen3:4b")
+    assert answer.text == "ready"
+    assert answer.model == "qwen3:4b"
+    assert opened[0].calls == [
+        (
+            "POST",
+            "/api/generate",
+            json.dumps(
+                {
+                    "model": "qwen3:4b",
+                    "prompt": PROBE_PROMPT,
+                    "stream": False,
+                    "options": {"num_predict": 16},
+                }
+            ).encode(),
+        )
+    ]
+    assert opened[0].closed
+
+
+def test_the_check_reports_the_time_it_measured_not_the_daemons() -> None:
+    """The owner waits for the first answer, so the number is PPMA's own wall clock (§8.4)."""
+    runtime, _ = _runtime(
+        _json_response({"response": "ready", "total_duration": 7_000_000}),
+        clock=_clock(100.0, 102.5),
+    )
+    assert runtime.probe("qwen3:4b").seconds == pytest.approx(2.5)
+
+
+def test_a_clock_that_went_backwards_cannot_report_negative_time() -> None:
+    runtime, _ = _runtime(_json_response({"response": "ready"}), clock=_clock(5.0, 4.0))
+    assert runtime.probe("qwen3:4b").seconds == 0.0
+
+
+def test_a_blank_answer_is_answered_rather_than_judged_here() -> None:
+    """Whether a blank answer fails the install is the flow's call, not the client's (§8.4)."""
+    runtime, _ = _runtime(_json_response({"response": ""}), clock=_clock(0.0, 1.0))
+    assert runtime.probe("qwen3:4b").text == ""
+
+
+def test_a_missing_answer_field_is_an_empty_answer_not_a_crash() -> None:
+    runtime, _ = _runtime(_json_response({"done": True}), clock=_clock(0.0, 1.0))
+    assert runtime.probe("qwen3:4b").text == ""
+
+
+def test_a_daemon_that_reports_an_error_in_the_body_fails_the_check() -> None:
+    runtime, _ = _runtime(_json_response({"error": "model not found"}), clock=_clock(0.0, 1.0))
+    with pytest.raises(LocalRuntimeError, match="model not found"):
+        runtime.probe("qwen3:4b")
+
+
+def test_a_blank_tag_is_refused_before_the_check() -> None:
+    runtime, opened = _runtime()
+    with pytest.raises(ValueError, match="blank"):
+        runtime.probe("  ")
+    assert opened == []
 
 
 def test_the_client_never_consults_an_environment_proxy() -> None:

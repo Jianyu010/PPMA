@@ -23,11 +23,14 @@ from __future__ import annotations
 
 import http.client
 import json
+import time
 from collections.abc import Callable
 from urllib.parse import urlsplit
 
 from ppma.hyper_agent.ports.local_runtime import (
+    PROBE_PROMPT,
     LocalRuntimeError,
+    ProbeAnswer,
     PulledModel,
     PullProgress,
 )
@@ -43,6 +46,9 @@ MAX_EVENTS = 100_000
 
 MAX_BODY_BYTES = 4 * 1024 * 1024
 """A management answer is a small JSON object; four megabytes is already generous."""
+
+PROBE_TOKENS = 16
+"""The synthetic check asks for one word; a cap keeps a runaway generation from stalling it."""
 
 _LOOPBACK = frozenset({"127.0.0.1", "::1", "localhost"})
 
@@ -64,6 +70,7 @@ class OllamaRuntime:
         *,
         timeout: float = 120.0,
         connect: Connect = _connect,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         parts = urlsplit(base_url)
         if parts.scheme != "http" or parts.hostname not in _LOOPBACK:
@@ -73,6 +80,7 @@ class OllamaRuntime:
         self._prefix = parts.path.rstrip("/")
         self._timeout = timeout
         self._connect = connect
+        self._clock = clock
 
     # ------------------------------------------------------------------ reading
 
@@ -120,6 +128,38 @@ class OllamaRuntime:
             response.close()
             connection.close()
         return self._landed(model)
+
+    def probe(self, model: str, *, prompt: str = PROBE_PROMPT) -> ProbeAnswer:
+        """Ask one synthetic question and time it here, not by the daemon's own report.
+
+        The timing is a wall clock around the call, so the first probe of a session includes
+        loading the weights off disk — the number the owner actually waits for. It is recorded as a
+        latency observation, never converted into a pass: a slow answer still proves the model can
+        answer, and a blank one proves it cannot.
+        """
+        if not model.strip():
+            raise ValueError("a model tag cannot be blank")
+        started = self._clock()
+        answer = self._json(
+            "POST",
+            "/api/generate",
+            {
+                "model": model,
+                "prompt": prompt,
+                "stream": False,
+                "options": {"num_predict": PROBE_TOKENS},
+            },
+        )
+        elapsed = self._clock() - started
+        failure = answer.get("error")
+        if isinstance(failure, str) and failure.strip():
+            raise LocalRuntimeError(f"the local runtime failed the check: {failure.strip()}")
+        text = answer.get("response")
+        return ProbeAnswer(
+            model=model,
+            text=text if isinstance(text, str) else "",
+            seconds=max(elapsed, 0.0),
+        )
 
     def remove(self, model: str) -> None:
         """Delete one model from the daemon's store; the caller has already checked ownership."""

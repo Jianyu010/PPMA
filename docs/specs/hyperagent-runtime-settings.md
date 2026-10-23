@@ -254,6 +254,14 @@ daemon gives none. What a pull answers is the model as the store now holds it, d
 because that digest is what a pinned catalog choice is compared against: the stream's "success" is
 the daemon's claim, and the store is what a caller can check.
 
+**A model that downloaded is not a model that answers.** After the bytes and the digest, the flow
+asks one synthetic question — a fixed prompt, a sixteen-token cap, a non-streaming call — and times
+it with PPMA's own wall clock rather than the daemon's `total_duration` report. That is the whole
+claim of the `benchmarking` phase: the weights load and the model returns text at all, and the first
+answer took *n* seconds. It is a shallow technical check, not a quality judgement: a fast wrong
+answer and a slow right one both read as a number, and a model that fails only under a long real
+request shows up here or not at all. The prompt carries nothing the owner wrote.
+
 **The settings page carries the dial.** *Configure your model* shows one «Model preference» card
 under the Main agent: a single thumb with «Local first» at 0 and «API first» at 100, the fixed
 sentence *if one engine fails or its answer isn't good enough, PPMA may switch to the other one;
