@@ -501,6 +501,59 @@ def test_a_pass_that_leaves_owed_work_comes_back_on_its_own(
     _run(scenario())
 
 
+def test_a_wait_failure_still_climbs_the_ladder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The streak a failed wait grows is not the one the clean pass just cleared (§15).
+
+    Every space can drain cleanly and the wait itself still fail: a record `due()` filters out that
+    `next_due_at()` cannot parse, or a state read only that path takes. The wait runs after the pass
+    cleared the streak, so reading the cleared value restarted the ladder at one second and printed
+    a full traceback on every pass — the hammering the ladder exists to stop.
+    """
+    inbox = _Inbox()
+    built = helpers.build_runtime(tmp_path, missions_inbox=inbox)
+    delivery = built.runtime.mission_delivery
+    assert delivery is not None
+    delays: list[float] = []
+    ladder = service._mission_drain_delay
+
+    async def always_this_space() -> tuple[str, ...]:
+        return ("team",)
+
+    async def nothing_due(space: str) -> tuple[MissionOutbox, ...]:
+        return ()
+
+    async def broken_wait(awaitable: MissionDelivery, *, cap: float | None = None) -> None:
+        raise RuntimeError("the timer could not be read")
+
+    def record_delay(failures: int) -> float:
+        delay = ladder(failures)
+        delays.append(delay)
+        if len(delays) == 3:
+            raise asyncio.CancelledError
+        return delay
+
+    monkeypatch.setattr(built.runtime, "_mission_spaces_now", always_this_space)
+    monkeypatch.setattr(built.runtime, "_wait_for_mission_work", broken_wait)
+    monkeypatch.setattr(delivery, "due", nothing_due)
+    monkeypatch.setattr(service, "_mission_drain_delay", record_delay)
+
+    async def scenario() -> None:
+        with (
+            caplog.at_level(logging.WARNING, logger="ppma.runtime.service"),
+            suppress(asyncio.CancelledError),
+        ):
+            await built.runtime._drain_missions()
+        assert delays == [1.0, 2.0, 4.0]
+        logged = [record for record in caplog.records if record.name == "ppma.runtime.service"]
+        # The recorder stops the loop as it asks for the third delay, so two passes reported.
+        assert [record.exc_info is not None for record in logged] == [True, False]
+        assert "2 in a row" in logged[1].getMessage()
+
+    _run(scenario())
+
+
 def test_a_recovered_drain_drops_the_backoff_it_had_climbed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

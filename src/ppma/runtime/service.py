@@ -727,6 +727,9 @@ class Runtime:
         failures = 0
         parked = 0
         while True:
+            # The streak this pass began with: the clean pass below clears `failures` before the
+            # wait runs, so a wait that fails must grow from here, not from the cleared value.
+            prior = failures
             failed = False
             left_owed = False
             try:
@@ -745,10 +748,12 @@ class Runtime:
             except asyncio.CancelledError:
                 raise
             except Exception as error:
-                # A space that failed already advanced the streak and reported it, so this counts
-                # one failed pass once however many layers reported it.
-                failures = failures if failed else failures + 1
-                delay = _mission_drain_delay(failures)
+                # One failed pass counts once, however many layers reported it: a space that
+                # failed already advanced the streak by one, and a wait that failed after a clean
+                # pass has to grow the streak the pass began with — reading the cleared value
+                # would restart the ladder at one second and reprint the traceback every pass.
+                failures = prior + 1
+                delay = _mission_drain_delay(max(failures, parked))
                 _log_drain_failure("a mission drain pass failed", error, failures, delay)
                 await asyncio.sleep(delay)
 
