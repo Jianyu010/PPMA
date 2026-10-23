@@ -94,14 +94,18 @@ def _restates_its_parts(parts: list[str]) -> bool:
     return any(final == joiner.join(earlier) for joiner in ("", " ", "\n"))
 
 
+_ECHOED_FIELDS = frozenset({"history", "status"})
+"""Task fields the gateway fills from what PPMA sent, not from what it answered.
+
+The pinned gateway echoes the submitted message under ``history``, so measuring the whole task
+would refuse a normal ask — a Core prompt is far larger than a reply — while the answer is
+short. ``status`` may carry working-state reasoning, which is never read. The reply allowance
+therefore applies to the artifacts, and the transport's own byte cap bounds the whole body.
+"""
+
+
 def parse_final_response(response: object, request_id: str, context_id: str) -> str:
     """Read only a terminal task's 'response' text artifact; never expose thought/status."""
-    try:
-        size = len(json.dumps(response, allow_nan=False, ensure_ascii=False).encode("utf-8"))
-    except (TypeError, ValueError, OverflowError, UnicodeError, RecursionError) as exc:
-        raise PermanentInferenceError("A2A returned an invalid JSON result") from exc
-    if size > MAX_RESPONSE_BYTES:
-        raise PermanentInferenceError("A2A response exceeds allowed byte size")
     if not isinstance(response, Mapping):
         raise PermanentInferenceError("A2A response is not an object")
     if response.get("jsonrpc") != "2.0" or response.get("id") != request_id:
@@ -116,6 +120,18 @@ def parse_final_response(response: object, request_id: str, context_id: str) -> 
         raise PermanentInferenceError("A2A result is not a task")
     if task.get("contextId") != context_id or not (isinstance(task.get("id"), str) and task["id"]):
         raise PermanentInferenceError("A2A task identity mismatch")
+    try:
+        size = len(
+            json.dumps(
+                {key: value for key, value in task.items() if key not in _ECHOED_FIELDS},
+                allow_nan=False,
+                ensure_ascii=False,
+            ).encode("utf-8")
+        )
+    except (TypeError, ValueError, OverflowError, UnicodeError, RecursionError) as exc:
+        raise PermanentInferenceError("A2A returned an invalid JSON result") from exc
+    if size > MAX_RESPONSE_BYTES:
+        raise PermanentInferenceError("A2A response exceeds allowed byte size")
     status = task.get("status")
     if not isinstance(status, Mapping) or status.get("state") != "TASK_STATE_COMPLETED":
         raise PermanentInferenceError("A2A task not completed; do not resubmit")

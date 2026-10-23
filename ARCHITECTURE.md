@@ -664,12 +664,16 @@ A2A gateway is one more engine behind the same ports, never a chat-completions e
 part, a fresh message and context identity per attempt) and reads only the final `response`
 artifact; working-state, reasoning and tool traces never enter PPMA's answers, evidence or logs.
 The same slot is offered to the dispatch roster as a text-only candidate with its own
-`JiuwenSwarmA2AHarness`; a dispatch with a tool scope never routes there, and the gateway never gets
-a workspace. The endpoint is owner-configured, its bearer token lives in the OS keychain bound to
-that URL, and the backend is saved only after the owner attests the deployment profile this client
-was written against (pinned release, tools disabled or read-only, reasoning not exposed). The
-bounded transport resolves the endpoint once and pins the address, follows no redirects, caps the
-response, permits plain `http` only for an all-loopback gateway behind an explicit switch and
+`JiuwenSwarmA2AHarness`; a dispatch with a tool scope, a stop condition or a hard token/cost budget
+never routes there, and the gateway never gets a workspace. Only an inline text attachment travels
+with an ask: a picture, a binary file or a URI the remote would fetch is refused rather than
+answered without it. The endpoint is owner-configured, its bearer token lives in the OS keychain
+bound to that URL, and the backend is saved only after the owner attests the deployment profile this
+client was written against (pinned release, tools disabled or read-only, reasoning not exposed). Save
+admits only what the transport admits (plain `http` to a literal loopback host with the explicit
+switch, `https` otherwise) without resolving DNS, and the bounded transport then resolves the
+endpoint once and pins the address, follows no redirects, caps the response — sized to the request
+the gateway echoes — permits plain `http` only for an all-loopback gateway behind the switch and
 requires `https` for a remote one. Remote usage is unknown: answers report it as unknown and a hard
 cost ceiling is refused before egress, and a submission whose outcome cannot be proven is never
 retried.

@@ -23,7 +23,6 @@ from typing import Any, cast
 
 import pytest
 
-from ppma.hyper_agent.adapters.harnesses import jiuwenswarm_http
 from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_a2a import JiuwenSwarmA2AHarness
 from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_http import (
     AGENT_CARD_PATH,
@@ -34,6 +33,7 @@ from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_http import (
     A2AEndpoint,
     A2AHttpTransport,
     DeploymentAttestation,
+    InFlightCeiling,
     LazyA2AHttpTransport,
     _read_json,
     fetch_agent_card,
@@ -484,7 +484,9 @@ def test_a_cancelled_call_leaves_the_shared_thread_pool_free() -> None:
     release = threading.Event()
     names: list[str] = []
 
-    def post(endpoint: A2AEndpoint, headers: Any, body: bytes, timeout: float) -> object:
+    def post(
+        endpoint: A2AEndpoint, headers: Any, body: bytes, timeout: float, limit: int
+    ) -> object:
         names.append(threading.current_thread().name)
         started.set()
         release.wait(5)
@@ -519,7 +521,9 @@ def test_a_cancelled_dispatch_never_delays_the_next_one() -> None:
     release = threading.Event()
     sent: list[str] = []
 
-    def post(endpoint: A2AEndpoint, headers: Any, body: bytes, timeout: float) -> object:
+    def post(
+        endpoint: A2AEndpoint, headers: Any, body: bytes, timeout: float, limit: int
+    ) -> object:
         call_id = json.loads(body)["id"]
         sent.append(call_id)
         if call_id == "r1":
@@ -584,19 +588,23 @@ def test_a_settled_failure_nobody_awaits_is_not_reported_unretrieved() -> None:
     assert asyncio.run(scenario()) == []
 
 
-def test_a_dispatch_beyond_the_in_flight_ceiling_is_refused(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(jiuwenswarm_http, "MAX_IN_FLIGHT_DISPATCHES", 1)
+def test_a_dispatch_beyond_the_in_flight_ceiling_is_refused() -> None:
     started = threading.Event()
     release = threading.Event()
 
-    def post(endpoint: A2AEndpoint, headers: Any, body: bytes, timeout: float) -> object:
+    def post(
+        endpoint: A2AEndpoint, headers: Any, body: bytes, timeout: float, limit: int
+    ) -> object:
         started.set()
         release.wait(10)
         return {}
 
-    transport = A2AHttpTransport(_remote_endpoint(), attestation=_attested(), post=post)
+    transport = A2AHttpTransport(
+        _remote_endpoint(),
+        attestation=_attested(),
+        post=post,
+        ceiling=InFlightCeiling(1),
+    )
 
     async def scenario() -> None:
         first = asyncio.create_task(transport({"jsonrpc": "2.0", "id": "r1"}))
@@ -616,6 +624,38 @@ def test_a_dispatch_beyond_the_in_flight_ceiling_is_refused(
         asyncio.run(asyncio.wait_for(scenario(), 10))
     finally:
         release.set()
+
+
+def test_a_lazy_transport_shares_one_in_flight_ceiling_across_sends() -> None:
+    """A transport built per send must not reset the count that bounds abandoned workers."""
+    lazy = LazyA2AHttpTransport(
+        "http://127.0.0.1:9/a2a", attestation=_attested(), allow_plain_http=True
+    )
+    built = [lazy._build() for _ in range(3)]
+    assert built[0]._ceiling is built[1]._ceiling is built[2]._ceiling
+
+
+def test_the_reply_bound_grows_with_the_echoed_request() -> None:
+    """The pinned gateway echoes the prompt, so the read cap follows the request it answers."""
+    seen: list[int] = []
+
+    def post(
+        endpoint: A2AEndpoint, headers: Any, body: bytes, timeout: float, limit: int
+    ) -> object:
+        seen.append(limit)
+        return {"jsonrpc": "2.0", "id": "r1"}
+
+    transport = A2AHttpTransport(
+        _remote_endpoint(),
+        attestation=_attested(),
+        post=post,
+        max_request_bytes=4 * MAX_RESPONSE_BYTES,
+    )
+    prompt = "x" * (MAX_RESPONSE_BYTES + 1)
+    asyncio.run(transport({"jsonrpc": "2.0", "id": "r1", "params": {"prompt": prompt}}))
+    assert seen, "the request left the transport"
+    assert seen[0] > len(prompt), "an echoed prompt of this size still fits the read bound"
+    assert seen[0] > MAX_RESPONSE_BYTES
 
 
 def test_a_worker_that_cannot_start_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:

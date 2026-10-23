@@ -16,6 +16,7 @@ import pytest
 
 from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_a2a import (
     MAX_REPORT_BYTES,
+    MAX_RESPONSE_BYTES,
     JiuwenSwarmA2AHarness,
     parse_final_response,
 )
@@ -385,6 +386,20 @@ def test_the_recorded_wire_reply_is_read_as_one_answer() -> None:
     response = json.loads(path.read_text(encoding="utf-8"))
     task = response["result"]["task"]
     assert parse_final_response(response, response["id"], task["contextId"]) == "pong"
+
+
+def test_a_reply_that_echoes_a_large_prompt_is_still_read(tmp_path: Path) -> None:
+    """The gateway echoes the submitted message under task.history, not the answer (#807 F1)."""
+
+    def response(payload: dict[str, Any]) -> dict[str, Any]:
+        result = _result(payload)
+        result["result"]["task"]["history"] = [
+            {"role": "ROLE_USER", "parts": [{"text": "P" * (2 * MAX_RESPONSE_BYTES)}]}
+        ]
+        return result
+
+    result = asyncio.run(_harness(FakeTransport(response)).run(_envelope(tmp_path)))
+    assert result.report == "final answer"
 
 
 def test_oversized_nonfinal_artifact_is_rejected_before_output(tmp_path: Path) -> None:

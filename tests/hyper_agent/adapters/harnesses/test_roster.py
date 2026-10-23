@@ -3,7 +3,7 @@
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 
 import pytest
 
@@ -895,5 +895,26 @@ async def test_a_mission_with_a_tool_scope_never_routes_to_a2a(tmp_path: Path) -
     harness, fallback = _harness(FixedSource([_a2a(harness=own)]))
     result = await harness.run(replace(_envelope(workspace=tmp_path), tool_scope=("mail.send",)))
     assert own.ran == [], "a text-only engine is not offered a tool scope"
+    assert len(fallback.ran) == 1
+    assert result.report == "fallback ran"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"stop_conditions": ("stop after the first tool call",)},
+        {"budget": Budget(max_wall_seconds=60, max_tokens=100)},
+        {"budget": Budget(max_wall_seconds=60, max_cost_usd=0.5)},
+    ],
+)
+async def test_a_mission_a2a_always_refuses_never_routes_to_a2a(
+    tmp_path: Path, changes: dict[str, Any]
+) -> None:
+    """A stop condition or a hard budget is refused at send time, so it is filtered first."""
+    own = StubHarness()
+    harness, fallback = _harness(FixedSource([_a2a(harness=own)]))
+    result = await harness.run(replace(_envelope(workspace=tmp_path), **changes))
+    assert own.ran == [], "a candidate that always refuses is not offered the dispatch"
     assert len(fallback.ran) == 1
     assert result.report == "fallback ran"

@@ -289,6 +289,28 @@ part is their exact restatement, and the recorded wire reply is an offline regre
 - Engine runtime: save, health (`works`), draft probe, one `ask` (`5`) and a full `RosterHarness`
   dispatch (`completed`, engine `jiuwenswarm-a2a@main`, report `pong`).
 
+**Review round (2026-10-23).** The OpenCode review's actionable findings were fixed on the same
+branch:
+
+- The reply's byte allowance now follows the request (the gateway echoes the prompt under
+  `task.history`), and the allowance is measured over the task's artifacts, not the echo, so a
+  normal Core ask is not refused for its own prompt.
+- A picture, a binary file or a URI attachment is refused before rendering instead of being
+  described to a gateway that cannot read it.
+- The roster drops the A2A candidate for a stop condition or a hard token/cost budget as well as
+  a tool scope, instead of choosing an engine that always refuses.
+- Save refuses an endpoint the transport would refuse (plain HTTP to a non-literal-loopback host,
+  or loopback plain HTTP without the switch) without resolving DNS.
+- A draft probe matches the requested URL against every remembered keyed backend, not only the
+  first kind, so a remembered JiuwenSwarm token is found when an openai backend is also
+  remembered.
+- The in-flight ceiling is shared by the transport built for every send, so the wired path
+  bounds abandoned workers instead of resetting the count each time.
+
+The restatement collapse is kept as it is: it fires only on an exact restatement, so no text is
+dropped, and the recorded one-token reply (`["pong", "pong"]`) shows why a rule that kept short
+repeats would report the real answer twice.
+
 **Still open.** Server-side effect-disablement is attested, not proven; usage is unknown; there
 is no task reconciliation, cancellation proof or recovery across restart, so ambiguous sends stay
 permanent failures. The offline gate is green (`ruff`, `mypy --strict`, `lint-imports`, full

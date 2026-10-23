@@ -51,6 +51,9 @@ def _a2a(**updates: Any) -> EngineUpdate:
         "kind": "jiuwenswarm-a2a",
         "base_url": ENDPOINT,
         "a2a_attested": True,
+        # The gateway listens on loopback over plain HTTP, which the transport admits only when
+        # the owner enables it; save applies the same rule (#807 review F4).
+        "allow_insecure_http": True,
     }
     fields.update(updates)
     return EngineUpdate(**fields)
@@ -184,3 +187,39 @@ def test_the_endpoint_is_the_trust_pin_identity(tmp_path: Path) -> None:
     backed = manager.update("main", _a2a())
     assert backed.trust == "local"
     assert backed.trust_kept_from is None
+
+
+def test_a_loopback_plain_http_endpoint_needs_the_switch(tmp_path: Path) -> None:
+    """Save applies the transport's rule, so a slot it would always refuse is never saved."""
+    manager = _manager(tmp_path / "engines.json")
+    with pytest.raises(ValueError, match="loopback"):
+        manager.update("main", _a2a(allow_insecure_http=False))
+    assert not (tmp_path / "engines.json").exists()
+
+
+def test_a_remote_plain_http_endpoint_is_refused_at_save(tmp_path: Path) -> None:
+    """The insecure switch is for a loopback gateway; a remote one is HTTPS or nothing."""
+    manager = _manager(tmp_path / "engines.json")
+    with pytest.raises(ValueError, match="HTTPS"):
+        manager.update("main", _a2a(base_url="http://gateway.example.com/a2a"))
+    assert not (tmp_path / "engines.json").exists()
+
+
+def test_a_remembered_jiuwenswarm_token_is_found_behind_a_remembered_openai_backend(
+    tmp_path: Path,
+) -> None:
+    """The draft probe matches the URL across every remembered keyed backend, not the first."""
+    secrets = MemorySecrets()
+    manager = _manager(tmp_path / "engines.json", secrets)
+    openai_url = "https://api.example.com/v1"
+    manager.update(
+        "main",
+        EngineUpdate(kind="openai", base_url=openai_url, model="model", api_key="openai-key"),
+    )
+    manager.update("main", _a2a(api_key="a2a-token"))
+    # A CLI slot holds no key of its own; both keyed backends stay remembered (#904).
+    manager.update("main", EngineUpdate(kind="claude-code"))
+
+    assert manager._saved_probe_key("main", ENDPOINT) == "a2a-token"
+    # The one vault entry is bound to the URL it was saved for, never offered to the other.
+    assert manager._saved_probe_key("main", openai_url) is None

@@ -7,4 +7,9 @@
   Agent Card; Test connection makes one bounded synthetic ask. The pinned gateway's streamed
   reply (one part per token plus the assembled text) is reported once, and its recorded wire
   reply is an offline regression fixture. Live acceptance against a loopback gateway passed;
-  task reconciliation and cancellation proof remain open.
+  task reconciliation and cancellation proof remain open. Review fixes the same day: the reply
+  allowance follows the echoed request and measures only the artifacts; a picture, binary or URI
+  attachment is refused before rendering; the roster also drops A2A for a stop condition or a
+  hard token/cost budget; save refuses what the transport would refuse, without DNS; a draft
+  probe matches the URL across every remembered keyed backend; and the in-flight ceiling is
+  shared by the transport built for each send.

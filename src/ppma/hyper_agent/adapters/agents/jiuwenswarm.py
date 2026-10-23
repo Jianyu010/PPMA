@@ -7,6 +7,9 @@ agent: each ask is one ``SendMessage`` carrying the rendered prompt as text, and
 message and context identity is used for every physical attempt, so no dispatch inherits another
 one's conversation.
 
+Only an inline text attachment can travel with that part; a picture, a binary file or a URI the
+remote would have to fetch is refused before rendering rather than answered without it.
+
 The transport applies its own admission policy (``jiuwenswarm_http``): a pinned address, no
 redirects, a bounded response and an explicit deployment attestation (tools disabled/read-only,
 reasoning not exposed). Remote usage is unknown, so the answer reports ``Usage()`` rather than
@@ -23,7 +26,12 @@ from typing import Any
 from uuid import uuid4
 
 from ppma.hyper_agent.adapters.agents._hard_money import refuse_unverified_hard_cost
-from ppma.hyper_agent.adapters.agents._render import RawAnswer, answer_with_reask, render_prompt
+from ppma.hyper_agent.adapters.agents._render import (
+    RawAnswer,
+    answer_with_reask,
+    is_text_attachment,
+    render_prompt,
+)
 from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_a2a import (
     build_message,
     encode_request,
@@ -37,6 +45,7 @@ from ppma.hyper_agent.ports import (
     DEFAULT_ASK_SECONDS,
     AskAnswer,
     AskRequest,
+    AttachmentError,
     PermanentInferenceError,
 )
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
@@ -74,6 +83,16 @@ class JiuwenSwarmAgent:
     async def ask(self, request: AskRequest) -> AskAnswer:
         """Render the ask once, send it once per attempt, and parse the requested shape."""
         refuse_unverified_hard_cost(request.budget.max_cost_usd)
+        # This adapter sends one text part: an inlined text attachment is part of the prompt, but
+        # a picture or a binary file would only be described, never seen, and a URI would ask the
+        # remote to fetch. Refuse those before rendering rather than answer uninformed (#807 F2).
+        if any(item.data is None or not is_text_attachment(item) for item in request.attachments):
+            refusal = AttachmentError(
+                "jiuwenswarm-a2a cannot send a picture, a binary file or a fetched attachment; "
+                "configure an engine that can read it"
+            )
+            refusal.calls = 0
+            raise refusal
         prompt = render_prompt(request)
         timeout = (
             request.budget.max_seconds

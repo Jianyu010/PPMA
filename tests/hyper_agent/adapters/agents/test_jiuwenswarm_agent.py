@@ -18,6 +18,8 @@ from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_http import A2AEgressError
 from ppma.hyper_agent.ports import (
     AskBudget,
     AskRequest,
+    Attachment,
+    AttachmentError,
     OptionsShape,
     PermanentInferenceError,
     TextShape,
@@ -145,6 +147,35 @@ def test_an_oversized_prompt_is_refused_before_egress() -> None:
         asyncio.run(_agent(fake).ask(_request(question="x" * (MAX_ASK_BYTES + 1))))
     assert raised.value.calls == 0
     assert fake.calls == []
+
+
+@pytest.mark.parametrize(
+    "attachment",
+    [
+        Attachment(name="photo.png", mime_type="image/png", data=b"\x89PNG"),
+        Attachment(name="report.pdf", mime_type="application/pdf", data=b"%PDF-1.7"),
+        Attachment(name="notes.txt", mime_type="text/plain", uri="resource://notes"),
+    ],
+)
+def test_an_attachment_the_gateway_would_not_read_is_refused_before_egress(
+    attachment: Attachment,
+) -> None:
+    """One text part only: a picture is not described away and a URI is not fetched (#807 F2)."""
+    fake = FakeTransport()
+    with pytest.raises(AttachmentError) as raised:
+        asyncio.run(_agent(fake).ask(_request(attachments=(attachment,))))
+    assert raised.value.calls == 0
+    assert fake.calls == []
+
+
+def test_an_inline_text_attachment_is_part_of_the_prompt() -> None:
+    fake = FakeTransport()
+    request = _request(
+        attachments=(Attachment(name="notes.txt", mime_type="text/plain", data=b"hello"),)
+    )
+    answer = asyncio.run(_agent(fake).ask(request))
+    assert answer.text == "final answer"
+    assert "hello" in fake.calls[0]["params"]["message"]["parts"][0]["text"]
 
 
 def test_a_pre_send_refusal_is_preserved_as_unsent() -> None:

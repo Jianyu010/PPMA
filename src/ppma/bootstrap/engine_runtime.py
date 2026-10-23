@@ -52,6 +52,7 @@ import urllib.request
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
+from ipaddress import ip_address
 from pathlib import Path
 from typing import Any, Literal, Protocol, cast
 from urllib.parse import urlsplit
@@ -445,6 +446,50 @@ def _url(value: str, *, allow_insecure_http: bool) -> str:
     return url
 
 
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _loopback_host(host: str) -> bool:
+    """Whether a host names this machine without resolving anything."""
+    if host in _LOOPBACK_HOSTS:
+        return True
+    try:
+        return ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _a2a_url(value: str, *, allow_insecure_http: bool) -> str:
+    """Admit the endpoint the A2A transport itself would admit, without resolving the host.
+
+    A settings save must not do network work, so the transport's own rule — plain HTTP only to
+    a loopback gateway, never to a remote one — is applied to the literal host. A name that only
+    resolves to loopback is served by its address or by HTTPS, and a save never leaves a slot
+    that every ask, test and health check would then refuse (#807 review F4).
+    """
+    url = value.strip().rstrip("/")
+    parsed = urlsplit(url)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError("Enter an HTTP(S) endpoint without embedded credentials or query")
+    if not url.isascii() or any(char.isspace() for char in url):
+        raise ValueError("Enter an ASCII endpoint without whitespace")
+    if parsed.scheme == "http":
+        if not _loopback_host(parsed.hostname):
+            raise ValueError("A remote A2A endpoint must use HTTPS")
+        if not allow_insecure_http:
+            raise ValueError(
+                "Plain HTTP is only for a loopback gateway; enable insecure HTTP to use it"
+            )
+    return url
+
+
 def _pinned(value: TrustUpdate) -> dict[str, Any]:
     """The persisted form of the owner's trust pin: none, or the level and its labels."""
     if value.trust is None:
@@ -576,7 +621,7 @@ def _normalize(slot: Slot, value: EngineUpdate) -> dict[str, Any]:
             )
         return {
             "kind": JIUWENSWARM_KIND,
-            "base_url": _url(value.base_url, allow_insecure_http=value.allow_insecure_http),
+            "base_url": _a2a_url(value.base_url, allow_insecure_http=value.allow_insecure_http),
             "model": value.model.strip() if value.model and value.model.strip() else None,
             "allow_insecure_http": value.allow_insecure_http,
             "a2a_attested": True,
@@ -1403,20 +1448,18 @@ class EngineManager:
         with self._update_lock:
             with self._guard:
                 current = self._config[slot]
-                keyed = (
-                    current
-                    if current["kind"] in KEYED_KINDS
-                    else next(
-                        (
-                            self._remembered[slot][kind]
-                            for kind in KEYED_KINDS
-                            if kind in self._remembered[slot]
-                        ),
-                        None,
+                # The key of the slot's current or remembered keyed backend (#904), matched on
+                # the URL, not on KEYED_KINDS order: openai and jiuwenswarm remember separate
+                # endpoints, and a token bound to one must never be offered to the other
+                # (#807 review F5).
+                if current["kind"] in KEYED_KINDS:
+                    matches = current.get("base_url") == base_url
+                else:
+                    matches = any(
+                        self._remembered[slot][kind].get("base_url") == base_url
+                        for kind in KEYED_KINDS
+                        if kind in self._remembered[slot]
                     )
-                )
-                # The key of the slot's current or remembered keyed backend (#904) ...
-                matches = keyed is not None and keyed.get("base_url") == base_url
             if not matches:
                 return None
             # ... and only when the keychain entry itself is bound to that URL (#936): read

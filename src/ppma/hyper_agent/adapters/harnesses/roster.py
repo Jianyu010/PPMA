@@ -48,6 +48,23 @@ gateway's bounded transport and the slot's current trust; the roster never build
 _URL_KINDS = ("openai", JIUWENSWARM_KIND)
 """The URL-addressed kinds the roster may run after every workspace CLI; text-only in effect."""
 
+
+def _a2a_can_serve(envelope: DispatchEnvelope) -> bool:
+    """Whether a JiuwenSwarm gateway may be offered this dispatch (#807).
+
+    The A2A harness refuses a tool scope (the remote cannot run PPMA tools), a stop condition
+    (nothing on the remote can observe one) and a hard token or cost budget (remote usage is
+    unknown). Offering a candidate that always refuses would fail a mission another checked-in
+    engine could have answered, so the roster drops it before the choice instead.
+    """
+    return not (
+        envelope.tool_scope
+        or envelope.stop_conditions
+        or envelope.budget.max_tokens is not None
+        or envelope.budget.max_cost_usd is not None
+    )
+
+
 _EFFORT: dict[str, Effort] = {"easy": "low", "medium": "medium", "hard": "high"}
 """The reasoning effort each difficulty asks of the chosen engine (#688)."""
 
@@ -447,9 +464,10 @@ class RosterHarness:
         restart; the chosen engine and effort are recorded on the result.
         """
         candidates = await self._source.dispatch_candidates()
-        if envelope.tool_scope:
-            # A text-only A2A engine cannot be granted a tool scope: it would be a refusal at
-            # send time, so it is not a candidate for this dispatch in the first place (#807).
+        if not _a2a_can_serve(envelope):
+            # A text-only A2A engine cannot be granted a tool scope, obey a stop condition or
+            # enforce a hard token/cost budget: each is a refusal at send time, so it is not a
+            # candidate for this dispatch in the first place (#807, #807 review F3).
             candidates = [item for item in candidates if item.kind != JIUWENSWARM_KIND]
         choice = choose(
             candidates,
