@@ -7,6 +7,8 @@ own words. Every case is a measurement the build can actually receive.
 
 from __future__ import annotations
 
+import inspect
+
 import pytest
 
 from ppma.hyper_agent.ports.local_benchmark import (
@@ -107,6 +109,17 @@ def _found(
 
 
 # ------------------------------------------------------------------ what gets asked (§8.4, D14)
+
+
+def test_the_plan_cannot_be_handed_anything_of_the_owners() -> None:
+    """D14: the install test is synthetic because nothing can be passed in, not because it is not.
+
+    The planner takes no argument at all, so there is no place for an entry, an event or a
+    question of the owner's to enter it; a later change that added one has to delete this test
+    rather than quietly widen what a probe sends.
+    """
+    assert inspect.signature(plan).parameters == {}
+    assert plan() == plan()
 
 
 def test_the_plan_asks_four_kinds_of_question_and_the_short_one_twice() -> None:

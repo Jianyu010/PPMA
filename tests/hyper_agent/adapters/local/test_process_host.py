@@ -79,6 +79,7 @@ def _handle(command: str = "ollama") -> ProcessHandle:
 
 
 def test_the_command_is_argv_never_a_shell(tmp_path: Path) -> None:
+    """D16: the launch is an argv list, so a model name or path is never a shell word."""
     host, popen = _host(tmp_path)
     handle = host.start("http://127.0.0.1:11434")
     assert popen.argv == ["/opt/bin/ollama", "serve"]
