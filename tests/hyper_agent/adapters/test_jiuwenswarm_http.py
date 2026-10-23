@@ -11,6 +11,7 @@ import asyncio
 import json
 import threading
 import time
+import urllib.request
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -31,6 +32,7 @@ from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_http import (
     A2AEndpoint,
     A2AHttpTransport,
     DeploymentAttestation,
+    _read_json,
     fetch_agent_card,
     read_agent_card,
 )
@@ -280,6 +282,8 @@ def test_a_rate_limited_reply_is_reported_as_transient_but_stays_permanent() -> 
     error = caught.value
     assert (error.status, error.transient) == (429, True)
     assert isinstance(error, PermanentInferenceError)
+    # The request reached the gateway, so the failure reports one egress, not zero.
+    assert error.calls == 1
 
 
 def test_an_unreachable_gateway_is_reported_as_transient() -> None:
@@ -290,6 +294,8 @@ def test_an_unreachable_gateway_is_reported_as_transient() -> None:
     with pytest.raises(A2AEgressError) as caught:
         asyncio.run(transport({"jsonrpc": "2.0", "id": "r2"}))
     assert (caught.value.status, caught.value.transient) == (None, True)
+    # A send that may have started before the socket failed is never reported as no egress.
+    assert caught.value.calls == 1
 
 
 def test_a_dripped_response_cannot_hold_the_call_past_the_timeout() -> None:
@@ -305,6 +311,64 @@ def test_a_dripped_response_cannot_hold_the_call_past_the_timeout() -> None:
     assert elapsed < 1.5
 
 
+class _Clock:
+    """A monotonic clock the fake response advances, so a deadline expires mid-body."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+class _CappedResponse:
+    """A body of exactly the cap that costs time per receive and never ends."""
+
+    def __init__(self, clock: _Clock, body: bytes, cost: float) -> None:
+        self._clock = clock
+        self._body = body
+        self._cost = cost
+        self.receives = 0
+
+    def read1(self, size: int) -> bytes:
+        if not self._body:
+            raise TimeoutError("the fake gateway stalled")
+        self.receives += 1
+        chunk, self._body = self._body[:size], self._body[size:]
+        self._clock.now += self._cost
+        return chunk
+
+    def __enter__(self) -> _CappedResponse:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+
+class _FakeOpener:
+    """An opener that hands back one prepared response."""
+
+    def __init__(self, response: _CappedResponse) -> None:
+        self._response = response
+
+    def open(self, request: urllib.request.Request, timeout: float | None = None) -> Any:
+        return self._response
+
+
+def test_the_overflow_probe_is_behind_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cap-length body that uses up the budget is refused, not probed with a second wait."""
+    clock = _Clock()
+    monkeypatch.setattr(time, "monotonic", clock.monotonic)
+    response = _CappedResponse(clock, b"x" * MAX_RESPONSE_BYTES, cost=0.05)
+    request = urllib.request.Request("https://gateway.example/a2a")
+    opener = cast(urllib.request.OpenerDirector, _FakeOpener(response))
+    with pytest.raises(A2AEgressError) as caught:
+        _read_json(opener, request, 0.05)
+    assert str(caught.value) == "A2A gateway response exceeded the time budget"
+    # One receive delivered the whole cap; the probe never got its own blocking read.
+    assert response.receives == 1
+
+
 def test_a_token_never_appears_in_a_transport_error() -> None:
     with _gateway([_Reply(status=500)]) as server:
         transport = _transport(server, token="OWNER_TOKEN")
@@ -317,17 +381,102 @@ def test_an_oversized_response_is_refused() -> None:
     oversized = b"x" * (MAX_RESPONSE_BYTES + 1)
     with _gateway([_Reply(body=oversized)]) as server:
         transport = _transport(server)
-        with pytest.raises(A2AEgressError):
+        with pytest.raises(A2AEgressError) as caught:
             asyncio.run(transport({"jsonrpc": "2.0", "id": "r1"}))
+    assert caught.value.calls == 1
+
+
+def test_a_body_that_is_not_json_reports_the_call_it_made() -> None:
+    with _gateway([_Reply(body=b"not json")]) as server:
+        transport = _transport(server)
+        with pytest.raises(A2AEgressError) as caught:
+            asyncio.run(transport({"jsonrpc": "2.0", "id": "r1"}))
+    assert caught.value.calls == 1
 
 
 def test_an_oversized_request_is_refused_before_it_is_sent() -> None:
     oversized = {"jsonrpc": "2.0", "id": "r1", "params": {"text": "x" * MAX_REQUEST_BYTES}}
     with _gateway() as server:
         transport = _transport(server)
-        with pytest.raises(A2AEgressError):
+        with pytest.raises(A2AEgressError) as caught:
             asyncio.run(transport(oversized))
         assert server.requests == []
+    # Nothing was sent, so this refusal is the one case that reports zero egress.
+    assert caught.value.calls == 0
+
+
+def test_a_cancelled_call_leaves_the_shared_thread_pool_free() -> None:
+    started = threading.Event()
+    release = threading.Event()
+    names: list[str] = []
+
+    def post(endpoint: A2AEndpoint, headers: Any, body: bytes, timeout: float) -> object:
+        names.append(threading.current_thread().name)
+        started.set()
+        release.wait(5)
+        return {}
+
+    transport = A2AHttpTransport(_remote_endpoint(), attestation=_attested(), post=post)
+
+    async def scenario() -> None:
+        task = asyncio.create_task(transport({"jsonrpc": "2.0", "id": "r1"}))
+        for _ in range(200):
+            if started.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert started.is_set()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        # The abandoned POST still runs, but on the transport's own worker: work routed to the
+        # loop's shared executor is not stuck behind it.
+        assert await asyncio.wait_for(asyncio.to_thread(lambda: "free"), 5) == "free"
+
+    try:
+        asyncio.run(asyncio.wait_for(scenario(), 10))
+    finally:
+        release.set()
+    assert names
+    assert names[0].startswith("ppma-a2a-egress")
+
+
+def test_a_call_cancelled_before_its_worker_starts_is_never_sent() -> None:
+    first_started = threading.Event()
+    release = threading.Event()
+    sent: list[str] = []
+
+    def post(endpoint: A2AEndpoint, headers: Any, body: bytes, timeout: float) -> object:
+        call_id = json.loads(body)["id"]
+        sent.append(call_id)
+        if call_id == "r1":
+            first_started.set()
+            release.wait(5)
+        return {}
+
+    transport = A2AHttpTransport(_remote_endpoint(), attestation=_attested(), post=post)
+
+    async def scenario() -> object:
+        first = asyncio.create_task(transport({"jsonrpc": "2.0", "id": "r1"}))
+        for _ in range(200):
+            if first_started.is_set():
+                break
+            await asyncio.sleep(0.01)
+        second = asyncio.create_task(transport({"jsonrpc": "2.0", "id": "r2"}))
+        await asyncio.sleep(0.05)
+        second.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await second
+        release.set()
+        return await asyncio.wait_for(first, 10)
+
+    try:
+        asyncio.run(asyncio.wait_for(scenario(), 15))
+    finally:
+        release.set()
+    # Give the freed worker time to reach the queued item it must skip, then check it sent
+    # nothing: the queued call was cancelled before it left PPMA.
+    time.sleep(0.3)
+    assert sent == ["r1"]
 
 
 def _card(**updates: Any) -> dict[str, Any]:

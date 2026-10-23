@@ -37,10 +37,12 @@ import http.client
 import json
 import socket
 import ssl
+import threading
 import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import partial
 from http.client import HTTPConnection, HTTPSConnection
@@ -79,17 +81,26 @@ class A2AEgressError(PermanentInferenceError):
     status: int | None = None
     transient: bool = False
 
-    def __init__(self, message: str, *, status: int | None = None, transient: bool = False) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        status: int | None = None,
+        transient: bool = False,
+        calls: int = 1,
+    ) -> None:
         super().__init__(message)
         self.status = status
         self.transient = transient
+        # One by default, and stated here rather than inherited: everything this class is raised
+        # for happens after the request left PPMA or at a point where it may have. Only a refusal
+        # proven pre-send reports 0, and `_refuse` is the only place that proves it.
+        self.calls = calls
 
 
 def _refuse(message: str) -> A2AEgressError:
     """A refusal proven to happen before any request left PPMA, so it reports no egress."""
-    error = A2AEgressError(message)
-    error.calls = 0
-    return error
+    return A2AEgressError(message, calls=0)
 
 
 def _default_resolve(host: str, port: int) -> tuple[str, ...]:
@@ -112,9 +123,14 @@ def _default_resolve(host: str, port: int) -> tuple[str, ...]:
 
 def _is_loopback_address(address: str) -> bool:
     try:
-        return ip_address(address).is_loopback
+        parsed = ip_address(address)
     except ValueError:
         return False
+    # Mirror the public classifier: `IPv6Address.is_loopback` only consults the embedded IPv4
+    # address on newer interpreters, so unwrap it explicitly and not by version.
+    if isinstance(parsed, IPv6Address) and parsed.ipv4_mapped is not None:
+        parsed = parsed.ipv4_mapped
+    return parsed.is_loopback
 
 
 _TRANSITION_NETWORKS = tuple(
@@ -344,7 +360,7 @@ def _read_json(
     request: urllib.request.Request,
     timeout: float,
 ) -> object:
-    """One bounded read: a wall-clock deadline, a fixed byte cap and a one-byte overflow probe."""
+    """One bounded read: a wall-clock deadline and a fixed byte cap, over a single loop."""
     deadline = time.monotonic() + timeout
     try:
         response = opener.open(request, timeout=timeout)
@@ -364,7 +380,10 @@ def _read_json(
     # would hold it for hours. `read1` returns after a single receive, and the deadline is
     # checked before every one, so the whole body is bounded by the budget plus one receive.
     chunks: list[bytes] = []
-    remaining = MAX_RESPONSE_BYTES
+    # One byte over the cap is requested on purpose: that byte is the overflow probe, and
+    # keeping it in this loop means the deadline is checked before it like before every other
+    # receive. A separate probe read would block on a stalled chunked body after the budget.
+    remaining = MAX_RESPONSE_BYTES + 1
     try:
         with response:
             while remaining:
@@ -378,14 +397,15 @@ def _read_json(
                     break
                 chunks.append(chunk)
                 remaining -= len(chunk)
-            if remaining == 0 and response.read1(1):
-                raise A2AEgressError("A2A gateway response exceeds the allowed byte size")
     except A2AEgressError:
         raise
     except (OSError, http.client.HTTPException, ValueError) as exc:
         raise A2AEgressError("A2A gateway could not be reached", transient=True) from exc
+    body = b"".join(chunks)
+    if len(body) > MAX_RESPONSE_BYTES:
+        raise A2AEgressError("A2A gateway response exceeds the allowed byte size")
     try:
-        return json.loads(b"".join(chunks).decode("utf-8"))
+        return json.loads(body.decode("utf-8"))
     except (ValueError, RecursionError):
         raise A2AEgressError("A2A gateway response is not valid JSON") from None
 
@@ -433,7 +453,14 @@ def _headers(token: str | None) -> dict[str, str]:
 
 
 class A2AHttpTransport:
-    """One POST per dispatch to an admitted JiuwenSwarm gateway; never retries or redirects."""
+    """One POST per dispatch to an admitted JiuwenSwarm gateway; never retries or redirects.
+
+    The blocking POST runs on this transport's own single worker, not on the event loop's
+    shared default executor. Cancelling the awaiting coroutine (for example a harness wall-time
+    kill) cannot stop a request that is already on the wire: the worker stays busy until the
+    socket timeout, so a dispatch that is no longer wanted must not be able to hold a worker the
+    rest of the process shares. A call cancelled before its worker starts sends nothing at all.
+    """
 
     def __init__(
         self,
@@ -452,6 +479,9 @@ class A2AHttpTransport:
         self._token = token
         self._timeout = timeout
         self._post = post
+        # One worker, so at most one request of this transport is in flight at a time and a
+        # stuck socket is contained here instead of in the loop's shared pool.
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ppma-a2a-egress")
 
     @property
     def endpoint(self) -> A2AEndpoint:
@@ -467,9 +497,24 @@ class A2AHttpTransport:
         if len(body) > MAX_REQUEST_BYTES:
             # A direct caller of this transport is still held to the dispatch byte budget.
             raise _refuse("A2A request exceeds allowed byte size")
-        return await asyncio.to_thread(
-            self._post, self._endpoint, _headers(self._token), body, self._timeout
+        abandoned = threading.Event()
+        pending = asyncio.get_running_loop().run_in_executor(
+            self._executor, self._send, body, abandoned
         )
+        try:
+            return await pending
+        except asyncio.CancelledError:
+            # The worker may already be sending; this only stops one that has not started.
+            abandoned.set()
+            raise
+
+    def _send(self, body: bytes, abandoned: threading.Event) -> object:
+        """The blocking half of ``__call__``, run on the transport's own worker."""
+        if abandoned.is_set():
+            # The await was cancelled before this worker reached the queue head: send nothing,
+            # so a dispatch PPMA has stopped waiting for does not still leave the process.
+            return None
+        return self._post(self._endpoint, _headers(self._token), body, self._timeout)
 
 
 @dataclass(frozen=True, slots=True)
