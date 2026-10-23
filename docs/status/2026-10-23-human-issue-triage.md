@@ -1,0 +1,12 @@
+- 2026-10-23 — **A human-filed issue is marked "no bot" and handed to the maintainer (#1260)**:
+  `.github/workflows/issue-triage.yml` runs on `issues: opened` and, when the author is not a bot,
+  applies `agent/human-only` and `status/review-needed` together in one call (repairing an issue
+  that carries only one of them), assigns the owner `.github/CODEOWNERS` names for a catch-all
+  rule when nobody is assigned, and posts one marker comment that @-mentions them. A re-run is
+  idempotent — the labels and assignee are kept and the comment is edited in place — so a
+  maintainer who deliberately removes one label is not overridden; dispatching the workflow again
+  is what repairs the pair. Bot-authored issues (dependency bumps, nightly/CI failures, review
+  follow-ups) are left alone. This is the one automation allowed to set `agent/human-only`, which
+  `scripts/ci_issue_autonomy.py` already treats as a veto, and `scripts/ci_autolabel.py` no longer
+  reads that label as "a human labelled this", so a person's issue still gets its type, source and
+  priority from the labeller.

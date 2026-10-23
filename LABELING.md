@@ -82,6 +82,8 @@ blocker is *whether we can ship without it*.
 
 **Classification is not authorization.** A classifier may suggest existing type/source/priority/area/size
 labels, but only a maintainer grants or revokes `agent/ok`; `agent/human-only` is an overriding veto.
+The one automation that sets `agent/human-only` is the human-filed issue triage below (#1260),
+which pairs it with `status/review-needed` on every issue a person opens.
 Reusing the current taxonomy: a "debug" issue is `type/bug`, "performance" is `type/perf`;
 "core" is `area/core`, not `type/core`. `type/ci` and `type/test` are currently **human-only by
 default** for autonomous pickup; they can be considered for a later, separately reviewed policy.
@@ -129,8 +131,19 @@ python3 scripts/ci_issue_autonomy.py --repo OWNER/REPO --issue-file issue.json -
 | `status/claimed` | The agent starting work | Prevents two agents taking the same issue |
 | `status/blocked` | Agent or human | Waiting on another issue/PR (link it in a comment) |
 | `status/needs-info` | Agent or human | Cannot proceed without clarification |
+| `status/review-needed` | Automation | A human-filed issue awaits a maintainer's review; always set with `agent/human-only` |
 
 Duplicate / won't-fix use GitHub close reasons, not labels.
+
+**Human-filed issues (#1260).** `.github/workflows/issue-triage.yml` runs on `issues: opened`: an
+issue whose author is not a bot always carries **both** `agent/human-only` ("no bot") and
+`status/review-needed` — one call applies the pair, and the run repairs an issue that carries only
+one of them — is assigned the owner `.github/CODEOWNERS` names for a catch-all rule when nobody is
+assigned yet, and gets one marker comment that @-mentions that owner. Re-running is idempotent
+(same labels, same assignee, the comment edited in place), so a maintainer who deliberately
+removes one label is not overridden; dispatching the workflow again is what repairs it. A
+bot-authored issue (dependency bump, nightly/CI failure, review follow-up) is left alone. This is
+the one place automation sets `agent/human-only`; agents still never do so themselves.
 
 ## PR labels
 
@@ -153,7 +166,7 @@ labels describe state.
 2. Issues you discover while working on something else are `source/incidental`; file them, do not fold them into the current PR. Search open issues first: if the issue already exists, do not file a duplicate. Add your `source/*` label (if new) and the matching `type/*` (if new), and comment with where you hit it and why it matters to that work. If that raises the impact, propose a priority change in the comment; raise it yourself only up to `priority/high`.
 3. For unattended pickup, require the current issue to pass `scripts/ci_issue_autonomy.py` (LABELING.md, #689), not merely `agent/ok`. Only small/medium `type/bug` or `type/perf` issues with evidence, a maintainer opt-in, and a safe area qualify. Never auto-pick up `blocker`, `priority/critical`, features, or sensitive core/contract/bridge/storage work. Recheck immediately before claiming. Supervised human delegation is a separate path.
 4. Before you start work on an issue, refetch it: if it is assigned to someone else, do not start; comment and leave it to them. Otherwise assign it to the developer you work for (the person whose account or session you act for) and add `status/claimed`, then refetch and confirm you are the only assignee. Remove both if you abandon the work. This keeps two developers from building the same issue and clashing at PRs (#712).
-5. Never add or remove `pr/hold`, `agent/human-only`, or `blocker` on your own judgment. File `priority/critical` only with concrete evidence and flag a human.
+5. Never add or remove `pr/hold`, `agent/human-only`, or `blocker` on your own judgment (the issue-triage workflow of #1260 does, as automation following this standard). File `priority/critical` only with concrete evidence and flag a human.
 6. Never set `pr/*` or `gate/*` labels by hand; they belong to automation.
 7. Do not create labels outside this standard. If a new `area/*` or `gate/*` value is needed, add it to the manifest below in the same PR.
 
@@ -250,6 +263,7 @@ table (`gh label create --force`).
 | status/claimed | EDEDED | Someone is working on it |
 | status/blocked | EDEDED | Waiting on another issue/PR |
 | status/needs-info | EDEDED | Needs clarification |
+| status/review-needed | EDEDED | Human-filed issue awaiting a maintainer's review |
 | pr/ready | 0E8A16 | Checks green, mergeable, issue linked |
 | pr/needs-human | D93F0B | Auto-fix gave up |
 | pr/hold | B60205 | Do not merge |

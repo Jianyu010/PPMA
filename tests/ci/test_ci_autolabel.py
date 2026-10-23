@@ -164,6 +164,14 @@ def test_an_issue_a_human_labeled_is_skipped(existing: str) -> None:
     assert not gh.writes()
 
 
+def test_the_triage_labels_alone_do_not_make_an_issue_human_labeled() -> None:
+    """Issue triage marks every human-filed issue, so the model still labels it (#1260)."""
+    gh = FakeGitHub([al.TRIAGE_LABEL, "status/review-needed", "status/triage"])
+    out = al.run(gh, 7, MANIFEST, lambda _m: _answer(), settle=lambda: None)
+    assert out.startswith("applied")
+    assert {"type/bug", "source/user", "priority/high"} <= set(gh.labels)
+
+
 def test_no_usable_type_leaves_the_issue_alone() -> None:
     gh = FakeGitHub(["status/triage"])
     out = al.run(gh, 7, MANIFEST, lambda _m: _answer(type=["nope"]), settle=lambda: None)
