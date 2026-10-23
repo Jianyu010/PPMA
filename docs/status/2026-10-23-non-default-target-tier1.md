@@ -3,4 +3,8 @@
   `hygiene`, but OpenCode review, its relevance judgement and the Gate are skipped and no
   `merge-gate` is posted; the merger never merges it (it lists PRs into `main`), so its
   maintainer merges it by hand. The `opencode-review` label still reviews any base, and an
-  unreadable base reads as `main` so the gate never skips on a guess.
+  unreadable base reads as `main` so the gate never skips on a guess. A PR retargeted away from
+  `main` loses the verdict its old base earned: the guard replaces it with a pending
+  `targets a non-default branch; tier 1 only` note, which the sweep still evaluates, so a base
+  moved back to `main` is judged again. `revoke` reads the head's open PRs only to know whether
+  to skip, and an unreadable read resets the gate as it always did.

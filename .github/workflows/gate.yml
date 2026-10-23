@@ -33,11 +33,13 @@ jobs:
     # A draft's pushes and edits take no gate runner (#510): its gate is not green, and the events
     # that matter on a draft (converted_to_draft, ready_for_review, a label) still run. A draft
     # lists this check as skipped until it is ready for review. A PR into anything but the default
-    # branch takes no gate at all: tier 1 is its requirement (#1298).
+    # branch takes no gate: tier 1 is its requirement (#1298). A base change still runs it, so a
+    # PR retargeted away from the default branch loses the verdict its old base earned.
     if: >-
-      ${{ github.event.pull_request.base.ref == github.event.repository.default_branch
+      ${{ (github.event.pull_request.base.ref == github.event.repository.default_branch
       && (!github.event.pull_request.draft
-      || !contains(fromJSON('["opened","reopened","synchronize","edited"]'), github.event.action)) }}
+      || !contains(fromJSON('["opened","reopened","synchronize","edited"]'), github.event.action)))
+      || github.event.changes.base.ref != null }}
     runs-on: [self-hosted, ppma-gate] # hp-laptop bridge (#342): runners that never run PR code
     timeout-minutes: 5
     permissions:

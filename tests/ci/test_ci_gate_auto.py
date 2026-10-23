@@ -20,6 +20,7 @@ from scripts.ci_gate import (
     CHANGED,
     HOLD,
     LABEL,
+    NON_DEFAULT,
     REVIEW_AUTHOR,
     REVIEW_CLEAN,
     SWEEP_SLOT_S,
@@ -493,6 +494,17 @@ def test_revoke_leaves_a_pr_into_another_branch_alone() -> None:
     assert gh.posted[-1][1] == "failure"
 
 
+def test_revoke_resets_the_gate_when_the_base_cannot_be_read() -> None:
+    # Fail closed: an unreadable base must not leave a green gate on a head whose tier 1 failed.
+    class Unreadable(FakeGitHub):
+        def open_pulls_with_head(self, sha: str, fresh: bool = False) -> list[int]:
+            raise urllib.error.URLError("405")
+
+    gh = Unreadable()
+    ci_gate.revoke(gh, SHA, "CI", "failure", "run")
+    assert gh.posted == [(SHA, "failure", "CI concluded failure; fix it and push")]
+
+
 def test_guard_leaves_a_pr_into_another_branch_alone() -> None:
     gh = FakeGitHub()
     event = {
@@ -507,6 +519,34 @@ def test_guard_leaves_a_pr_into_another_branch_alone() -> None:
     }
     assert guard(gh, event, REQUIRED, "run") is False
     assert gh.posted == []
+
+
+def _edited(base: str) -> dict[str, Any]:
+    return {
+        "action": "edited",
+        "sender": {"login": "owner"},
+        "changes": {"base": {"ref": {"from": "main", "to": base}}},
+        "pull_request": {
+            "number": 7,
+            "head": {"sha": SHA},
+            "labels": [],
+            "base": {"ref": base, "repo": {"default_branch": "main"}},
+        },
+    }
+
+
+def test_a_pr_retargeted_away_loses_the_verdict_its_old_base_earned() -> None:
+    gh = FakeGitHub()
+    gh.gates[SHA] = AUTO_SUCCESS
+    assert guard(gh, _edited("integration/missions"), REQUIRED, "run") is False
+    assert gh.posted == [(SHA, "pending", NON_DEFAULT)]
+
+
+def test_a_pr_retargeted_back_is_judged_again() -> None:
+    gh = FakeGitHub()
+    gh.gates[SHA] = NON_DEFAULT
+    assert guard(gh, _edited("main"), REQUIRED, "run") is False
+    assert gh.posted[-1][1] == "success"
 
 
 def test_auto_for_a_sha_needs_exactly_one_open_pr() -> None:
@@ -595,6 +635,18 @@ def test_the_sweep_re_checks_only_what_the_automatic_route_posted() -> None:
     gh = FakeGitHub()
     gh.gates[SHA] = "automatic route: 1 unresolved Codex P0/P1 thread(s)"
     sweep(gh, REQUIRED, "run")  # the thread was resolved since
+    assert gh.posted[-1][1] == "success"
+
+
+def test_the_sweep_judges_again_a_pr_whose_base_came_back() -> None:
+    gh = FakeGitHub()
+    gh.gates[SHA] = NON_DEFAULT
+    gh.pr["base"] = INTEGRATION
+    sweep(gh, REQUIRED, "run")  # still away: the note stands
+    assert gh.posted == []
+    gh = FakeGitHub()
+    gh.gates[SHA] = NON_DEFAULT
+    sweep(gh, REQUIRED, "run")
     assert gh.posted[-1][1] == "success"
 
 

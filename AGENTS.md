@@ -364,8 +364,10 @@ failure locally with the same target.
    A PR whose base is not `main` (an integration branch such as `integration/missions`) takes
    tier 1 only (#1298): `check` and `hygiene` run, while OpenCode review, its relevance
    judgement and the Gate are skipped and no `merge-gate` is posted. The merger never merges
-   such a PR (tier 4 lists PRs into `main`), so its maintainer merges it by hand. The
-   `opencode-review` label still asks for a review of any base.
+   such a PR (tier 4 lists PRs into `main`), so its maintainer merges it by hand. A PR
+   retargeted away from `main` has the verdict its old base earned replaced by a pending
+   `targets a non-default branch; tier 1 only` note. The `opencode-review` label still asks for
+   a review of any base.
 2. **Tier 2**, two routes to a green `merge-gate` (ADR-0021 Amendment 3):
    - **automatic** (no label, #440): tier 1 passed on the head, main's OpenCode review of that
      head says "no blocking findings", **every open finding in that review's ledger has an
