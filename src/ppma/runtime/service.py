@@ -640,7 +640,29 @@ class Runtime:
         while True:
             for space in self._mission_spaces:
                 await self._drain_space(delivery, space)
-            await delivery.wait_for_wake()
+            await self._wait_for_mission_work(delivery)
+
+    async def _wait_for_mission_work(self, delivery: MissionDelivery) -> None:
+        """Wait for a doorbell recording, but never past the next scheduled retry (§15).
+
+        ``wait_for_wake`` alone is not enough: a send parked on ``next_due_at`` has nothing coming
+        to wake it, so in a quiet space its retry would wait for a signal that is never sent. The
+        sleep is capped at the soonest of those moments and then the drain runs again. When nothing
+        is parked there is no deadline and the wait is unbounded, which is what a doorbell is for.
+        """
+        soonest: datetime | None = None
+        for space in self._mission_spaces:
+            moment = await delivery.next_due_at(space)
+            if moment is not None and (soonest is None or moment < soonest):
+                soonest = moment
+        timeout = None
+        if soonest is not None:
+            timeout = max(0.0, (soonest - delivery.now()).total_seconds())
+        try:
+            await asyncio.wait_for(delivery.wait_for_wake(), timeout)
+        except TimeoutError:
+            # The deadline is what woke us: the next pass retries what the ladder parked.
+            return
 
     async def _drain_space(self, delivery: MissionDelivery, space: str) -> None:
         """Drain one space until nothing more is due now, so a backlog past ``batch`` continues.

@@ -7,9 +7,10 @@ model and no network anywhere: the Missions peer is a ``FakeInbox`` that answers
 
 import asyncio
 from collections.abc import Sequence
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -142,13 +143,18 @@ def _control(
     task_id: str = _TASK,
     control_id: str = "C1",
     target_epoch: int = 1,
+    operation: ControlOperation = ControlOperation.REVOKE,
+    dispatch_id: str | None = None,
+    attempt_id: str | None = None,
     at: datetime = _AT,
 ) -> MissionControl:
     return MissionControl(
         control_id=control_id,
         message_id=message_id,
         task_id=task_id,
-        operation=ControlOperation.REVOKE,
+        operation=operation,
+        dispatch_id=dispatch_id,
+        attempt_id=attempt_id,
         request_revision=5,
         current_epoch=1,
         target_epoch=target_epoch,
@@ -263,6 +269,27 @@ class _WatchedInbox(FakeInbox):
         """Record the delivery as the peer does, then signal when nothing watched is missing."""
         receipt = await super().deliver(message)
         if self._wanted <= {sent.message_id for sent in self.sent}:
+            self.reached.set()
+        return receipt
+
+
+class _FlakyOnceInbox(FakeInbox):
+    """A peer that refuses ``wanted`` once with a retryable code, then receives it (§15)."""
+
+    def __init__(self, wanted: str) -> None:
+        super().__init__()
+        self._wanted = wanted
+        self.reached = asyncio.Event()
+
+    async def deliver(self, message: CoreToMission) -> DeliveryReceipt:
+        """Refuse the watched message's first attempt, signal when a receipt answers it."""
+        first = message.message_id == self._wanted and all(
+            sent.message_id != self._wanted for sent in self.sent
+        )
+        if first:
+            self.refuse(MissionErrorCode.TEMPORARILY_UNAVAILABLE)
+        receipt = await super().deliver(message)
+        if receipt.status is DeliveryStatus.RECEIVED and message.message_id == self._wanted:
             self.reached.set()
         return receipt
 
@@ -778,6 +805,102 @@ async def test_a_committed_stop_still_reaches_its_own_old_attempt(clock: ManualC
 
 
 @pytest.mark.anyio
+async def test_a_start_control_is_refused_once_the_task_is_withdrawn(clock: ManualClock) -> None:
+    """A control that adds work cannot outlive the pause or the revoke that withdrew it (F13).
+
+    A pause or a revoke committed after a start supersedes it. Delivering the start anyway would
+    run work the Core has withdrawn, so the egress recheck answers for the task's live lifecycle
+    here — the one direction where the control's own target is not enough.
+    """
+    harness = Harness(clock=clock)
+    message = _control_message()
+    await harness.seed(
+        _task(),
+        _control(message_id=message.message_id, operation=ControlOperation.START, target_epoch=1),
+    )
+    egress = CommittedEgress(harness.state)
+
+    def start() -> EgressRequest:
+        return _request(
+            kind=OutboxKind.CONTROL,
+            control_id="C1",
+            owner_epoch=1,
+            message_id=message.message_id,
+        )
+
+    assert (await egress(start())).allowed is True, "a running task may still be started"
+
+    await harness.seed(_task(lifecycle=TaskLifecycle.PAUSING, epoch=1, at=clock.now()))
+    pausing = await egress(start())
+    assert pausing.allowed is False
+    assert pausing.retryable is False, "a withdrawal is terminal for this control"
+    assert "pausing" in (pausing.reason or "")
+
+    await harness.seed(_task(lifecycle=TaskLifecycle.REVOKED, epoch=1, at=clock.now()))
+    revoked = await egress(start())
+    assert revoked.allowed is False
+    assert "revoked" in (revoked.reason or "")
+
+
+@pytest.mark.anyio
+async def test_a_start_control_is_refused_once_the_task_runs_another_pair(
+    clock: ManualClock,
+) -> None:
+    """A resume whose pair the task no longer runs must not start the pair it names (F13)."""
+    harness = Harness(clock=clock)
+    first_dispatch, first_attempt = new_ulid(), new_ulid()
+    second_dispatch, second_attempt = new_ulid(), new_ulid()
+    message = _control_message()
+    await harness.seed(
+        _task(dispatch_id=second_dispatch, attempt_id=second_attempt),
+        _control(
+            message_id=message.message_id,
+            operation=ControlOperation.RESUME,
+            dispatch_id=first_dispatch,
+            attempt_id=first_attempt,
+            target_epoch=1,
+        ),
+    )
+    egress = CommittedEgress(harness.state)
+
+    def resume() -> EgressRequest:
+        return _request(
+            kind=OutboxKind.CONTROL,
+            control_id="C1",
+            owner_epoch=1,
+            message_id=message.message_id,
+            dispatch_id=first_dispatch,
+            attempt_id=first_attempt,
+        )
+
+    superseded = await egress(resume())
+    assert superseded.allowed is False, "an older resume is superseded by the newer binding"
+    assert "no longer runs" in (superseded.reason or "")
+
+    await harness.seed(
+        _control(
+            message_id=message.message_id,
+            operation=ControlOperation.RESUME,
+            dispatch_id=second_dispatch,
+            attempt_id=second_attempt,
+            target_epoch=1,
+            at=clock.now(),
+        )
+    )
+    current = await egress(
+        _request(
+            kind=OutboxKind.CONTROL,
+            control_id="C1",
+            owner_epoch=1,
+            message_id=message.message_id,
+            dispatch_id=second_dispatch,
+            attempt_id=second_attempt,
+        )
+    )
+    assert current.allowed is True
+
+
+@pytest.mark.anyio
 async def test_an_uncommitted_task_or_unreadable_record_is_never_sent(
     clock: ManualClock,
 ) -> None:
@@ -845,6 +968,46 @@ async def test_an_unrenderable_body_is_blocked_not_looped(clock: ManualClock) ->
 
 
 @pytest.mark.anyio
+async def test_next_due_at_reports_the_soonest_parked_retry(clock: ManualClock) -> None:
+    """The drain needs to know when the ladder brings a send back, not only which are due (F15).
+
+    ``due`` answers for now; a send parked on ``next_due_at`` is invisible to it and nothing else
+    wakes the drain, so the moment it returns is the only thing a timer can be set from.
+    """
+    harness = Harness(clock=clock)
+    assert await harness.delivery.next_due_at(_SPACE) is None, "nothing owed, no deadline"
+
+    sooner = clock.now() + timedelta(seconds=1)
+    later = clock.now() + timedelta(seconds=5)
+    await harness.seed(
+        _intent(
+            fixtures.task_snapshot_message(task_id=_TASK),
+            kind=OutboxKind.SNAPSHOT,
+            next_due_at=later,
+        ),
+        _intent(
+            fixtures.task_snapshot_message(task_id=_TASK),
+            kind=OutboxKind.SNAPSHOT,
+            next_due_at=sooner,
+        ),
+        at=clock.now(),
+    )
+    assert await harness.delivery.next_due_at(_SPACE) == sooner
+
+    # A record that is due now needs no deadline: the drain sends it, it does not park it.
+    await harness.seed(
+        _intent(fixtures.task_snapshot_message(task_id=_TASK), kind=OutboxKind.SNAPSHOT),
+        at=clock.now(),
+    )
+    assert await harness.delivery.next_due_at(_SPACE) == sooner
+
+    await harness.delivery.drain(_SPACE)
+    parked = await harness.delivery.next_due_at(_SPACE)
+    assert parked is not None, "the parked sends are still owed"
+    assert parked > clock.now()
+
+
+@pytest.mark.anyio
 async def test_a_finished_send_is_never_re_sent(clock: ManualClock) -> None:
     """A terminal transport state is inert: a second call reports it and sends nothing."""
     harness = Harness(clock=clock)
@@ -902,6 +1065,107 @@ async def test_a_wake_before_the_first_wait_is_remembered(clock: ManualClock) ->
 
 
 # ---------------------------------------------------------------- the runtime's wake loop (§15)
+
+
+class _SilentSender:
+    """A sender in a quiet space: its wake signal never fires, only a deadline can return (§15)."""
+
+    def __init__(self) -> None:
+        self.scans = 0
+        self.twice = asyncio.Event()
+
+    async def drain(
+        self, space: str, *, task_id: str | None = None, limit: int | None = None
+    ) -> tuple[Any, ...]:
+        """Send nothing: the only send this stub owes is parked past the moment of the scan."""
+        return ()
+
+    async def due(
+        self,
+        space: str,
+        *,
+        task_id: str | None = None,
+        now: datetime | None = None,
+        limit: int | None = None,
+    ) -> tuple[Any, ...]:
+        """Count one scan and signal the second, which only a deadline can reach."""
+        self.scans += 1
+        if self.scans >= 2:
+            self.twice.set()
+        return ()
+
+    async def next_due_at(self, space: str) -> datetime | None:
+        """The ladder's next rung, always a moment from now, as a live park would be."""
+        return datetime.now(UTC) + timedelta(milliseconds=50)
+
+    def now(self) -> datetime:
+        """The instant a due decision would be made against."""
+        return datetime.now(UTC)
+
+    async def wait_for_wake(self) -> None:
+        """Never answer: whether the loop moves again is exactly what this test asks."""
+        await asyncio.Event().wait()
+
+
+@pytest.mark.anyio
+async def test_the_drain_wakes_itself_at_the_next_scheduled_retry(tmp_path: Path) -> None:
+    """A quiet space's drain comes back at the retry's own deadline, with no doorbell (F15).
+
+    ``wait_for_wake`` alone waits for a recording that never comes: a send parked on
+    ``next_due_at`` has no new message behind it, so the ladder stops at its first rung and the
+    message stays owed until something unrelated wakes the scan. The sender here reports no
+    recording ever, so its second scan can only come from the deadline the drain computes.
+    """
+    built = helpers.build_runtime(tmp_path)
+    sender = _SilentSender()
+    built.runtime.mission_delivery = cast("MissionDelivery", sender)
+    built.runtime._mission_spaces = (_SPACE,)
+
+    loop = asyncio.get_running_loop().create_task(built.runtime._drain_missions())
+    try:
+        await asyncio.wait_for(sender.twice.wait(), timeout=2.0)
+    finally:
+        loop.cancel()
+        with suppress(asyncio.CancelledError):
+            await loop
+
+    assert sender.scans == 2, "one scan per deadline, not a spin"
+
+
+@pytest.mark.anyio
+async def test_a_retry_parked_on_the_ladder_is_attempted_without_a_doorbell(tmp_path: Path) -> None:
+    """A retry in a quiet space runs when it becomes due, not when a doorbell happens to ring (F15).
+
+    The doorbell only reports newly recorded messages, and the retry ladder records no new message:
+    a send parked on ``next_due_at`` therefore has nothing coming, so without a deadline in the
+    drain's wait its ladder stops at the first rung and the send stays owed until something
+    unrelated wakes the scan.
+
+    The park must be made by a live attempt. A record seeded with a future ``next_due_at`` proves
+    nothing here, because recovery re-arms every owed intent to ``now`` when the Runtime starts
+    (§17 step 5): the drain then finds it due at once and the timer is never consulted, so such a
+    test passes with or without the deadline.
+    """
+    intent = _intent(fixtures.task_snapshot_message(task_id=_TASK), kind=OutboxKind.SNAPSHOT)
+    inbox = _FlakyOnceInbox(intent.message_id)
+    built = helpers.build_runtime(tmp_path, missions_inbox=inbox)
+
+    async def scenario() -> None:
+        assert built.committer is not None
+        await built.committer.commit_mission(
+            _SPACE, MissionCommit(records=(_task(),), intents=(intent,)), trigger="test.seed"
+        )
+        await built.runtime.start()
+        try:
+            # The first attempt is refused retryably, so only the deadline brings the second one.
+            await asyncio.wait_for(inbox.reached.wait(), timeout=5.0)
+        finally:
+            await built.runtime.stop()
+
+    await scenario()
+
+    attempts = [sent for sent in inbox.sent if sent.message_id == intent.message_id]
+    assert len(attempts) == 2, "one refusal, then the rung the ladder scheduled"
 
 
 @pytest.mark.anyio

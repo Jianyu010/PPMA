@@ -30,6 +30,7 @@ from datetime import datetime, timedelta
 from typing import Any, Protocol
 
 from ppma.common.mission_protocol import (
+    ControlOperation,
     CoreToMission,
     DeliveryStatus,
     ExecutionCondition,
@@ -131,6 +132,16 @@ class EgressVerdict:
     retryable: bool = False
 
 
+SENDING_LIFECYCLES: frozenset[TaskLifecycle] = frozenset(
+    {TaskLifecycle.READY, TaskLifecycle.RUNNING, TaskLifecycle.WAITING}
+)
+"""Lifecycles that may send new work; the same set every outbound operation is held to (§15)."""
+
+STARTING_CONTROLS: frozenset[ControlOperation] = frozenset(
+    {ControlOperation.START, ControlOperation.RESUME}
+)
+"""Controls that add work, as opposed to the ones that withdraw it (§13.2)."""
+
 EgressGate = Callable[[EgressRequest], Awaitable[EgressVerdict]]
 """The per-operation egress check; called for every send, never once at install time (§14.3)."""
 
@@ -140,9 +151,14 @@ class CommittedEgress:
 
     Nothing is cached between sends. Each call re-reads the task and, when the send is route- or
     control-scoped, the route or control it names, so a withdrawal committed between two sends is
-    seen by the second one. A committed pause/revoke/inspect control is judged against its OWN
-    target (control id, pair, fenced epoch) and is allowed even when the task is already revoked or
-    the live epoch has advanced: withdrawing data must never suppress the stop that withdraws it.
+    seen by the second one. A committed pause/revoke control is judged against its OWN target
+    (control id, pair, fenced epoch) and is allowed even when the task is already revoked or the
+    live epoch has advanced: withdrawing data must never suppress the stop that withdraws it.
+
+    A control that *adds* work (``start``/``resume``) is the one exception, because it is the one
+    direction that can undo a withdrawal: it is additionally held to the task's live lifecycle and
+    to the binding it names, so a resume committed before a pause or a revoke is refused instead of
+    starting a task the Core has since withdrawn (§13.2, §15).
     """
 
     def __init__(self, reader: StateReader) -> None:
@@ -154,15 +170,14 @@ class CommittedEgress:
         if not isinstance(task, MissionTask):
             return EgressVerdict(False, f"task {request.task_id} is not committed", False)
         if request.kind is OutboxKind.CONTROL and request.control_id is not None:
-            return await self._control(request)
+            return await self._control(request, task)
         if request.owner_epoch != task.owner_epoch:
             return EgressVerdict(
                 False,
                 f"owner_epoch {request.owner_epoch} is not the current {task.owner_epoch}",
                 False,
             )
-        sending = (TaskLifecycle.READY, TaskLifecycle.RUNNING, TaskLifecycle.WAITING)
-        if task.lifecycle not in sending:
+        if task.lifecycle not in SENDING_LIFECYCLES:
             return EgressVerdict(
                 False, f"lifecycle {task.lifecycle.value} does not send new work", True
             )
@@ -179,7 +194,7 @@ class CommittedEgress:
                 )
         return EgressVerdict(True)
 
-    async def _control(self, request: EgressRequest) -> EgressVerdict:
+    async def _control(self, request: EgressRequest, task: MissionTask) -> EgressVerdict:
         """A committed control is checked against its own target, never the live epoch (§14.3)."""
         control = await self._record(request.space, keys.control_key(request.control_id or ""))
         if not isinstance(control, MissionControl):
@@ -193,6 +208,37 @@ class CommittedEgress:
             control.attempt_id,
         ) != (request.dispatch_id, request.attempt_id):
             return EgressVerdict(False, "the control targets another execution pair", False)
+        if control.operation in STARTING_CONTROLS:
+            return self._start_still_lawful(control, task)
+        return EgressVerdict(True)
+
+    @staticmethod
+    def _start_still_lawful(control: MissionControl, task: MissionTask) -> EgressVerdict:
+        """A control that adds work must still describe a task that may receive it (§13.2, §15).
+
+        A pause or a revoke committed after the start supersedes it: sending the start anyway would
+        run work the Core has withdrawn, and the Host would be the one resurrecting the task. The
+        control's own pair is checked too, because a later resume binds a new execution and the
+        older control then names one the task no longer runs.
+        """
+        if task.lifecycle not in SENDING_LIFECYCLES:
+            return EgressVerdict(
+                False,
+                f"lifecycle {task.lifecycle.value} does not accept a {control.operation.value}",
+                False,
+            )
+        binding = task.binding
+        if (
+            control.dispatch_id is not None
+            and binding is not None
+            and (binding.dispatch_id, binding.attempt_id)
+            != (control.dispatch_id, control.attempt_id)
+        ):
+            return EgressVerdict(
+                False,
+                f"the {control.operation.value} targets an execution the task no longer runs",
+                False,
+            )
         return EgressVerdict(True)
 
     async def _route(self, request: EgressRequest) -> EgressVerdict:
@@ -457,6 +503,28 @@ class MissionDelivery:
             and (record.next_due_at is None or record.next_due_at <= at)
         ]
         return tuple(ready[: (self._batch if limit is None else limit)])
+
+    def now(self) -> datetime:
+        """The clock every due decision is made against; the drain needs it to sleep wisely."""
+        return self._clock()
+
+    async def next_due_at(self, space: str) -> datetime | None:
+        """When the earliest owed send in ``space`` becomes due again, or ``None`` if none waits.
+
+        A send that failed for a retryable reason is parked on ``next_due_at``, and only a timer
+        brings it back: the doorbell wakes the scan for newly recorded messages, not for the retry
+        ladder. Without this the drain would wait for a signal that may never come and a retry in a
+        quiet space would never be attempted (§15).
+        """
+        at = self._clock()
+        soonest: datetime | None = None
+        for record in await self.pending(space):
+            moment = record.next_due_at
+            if moment is None or moment <= at:
+                continue
+            if soonest is None or moment < soonest:
+                soonest = moment
+        return soonest
 
     async def drain(
         self, space: str, *, task_id: str | None = None, limit: int | None = None
