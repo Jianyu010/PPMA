@@ -8,6 +8,7 @@ gateway, credentials or model calls.
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 import threading
 import time
@@ -22,6 +23,7 @@ from typing import Any, cast
 
 import pytest
 
+from ppma.hyper_agent.adapters.harnesses import jiuwenswarm_http
 from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_a2a import JiuwenSwarmA2AHarness
 from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_http import (
     AGENT_CARD_PATH,
@@ -474,6 +476,85 @@ def test_a_cancelled_dispatch_never_delays_the_next_one() -> None:
         release.set()
     assert answer == {"id": "r2"}
     assert sent == ["r1", "r2"]
+
+
+def test_a_settled_failure_nobody_awaits_is_not_reported_unretrieved() -> None:
+    """A dispatch whose outcome is dropped must not leave an asyncio traceback behind."""
+    error = A2AEgressError("A2A gateway refused the request (HTTP 429)", status=429, transient=True)
+
+    async def scenario() -> list[str]:
+        loop = asyncio.get_running_loop()
+        reports: list[str] = []
+
+        def record(_loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
+            reports.append(str(context.get("message", "")))
+
+        previous = loop.get_exception_handler()
+        loop.set_exception_handler(record)
+        try:
+            # A box, not a bare local: the future must be collectable, because an unretrieved
+            # failure is only reported from the future's destructor.
+            box: dict[str, asyncio.Future[object]] = {"outcome": loop.create_future()}
+            box["outcome"].add_done_callback(A2AHttpTransport._consume)
+            A2AHttpTransport._settle(loop, box["outcome"], error=error)
+            for _ in range(10):
+                await asyncio.sleep(0)
+                if box["outcome"].done():
+                    break
+            assert box["outcome"].done()
+            box.clear()
+            gc.collect()
+            await asyncio.sleep(0)
+        finally:
+            loop.set_exception_handler(previous)
+        return reports
+
+    assert asyncio.run(scenario()) == []
+
+
+def test_a_dispatch_beyond_the_in_flight_ceiling_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(jiuwenswarm_http, "MAX_IN_FLIGHT_DISPATCHES", 1)
+    started = threading.Event()
+    release = threading.Event()
+
+    def post(endpoint: A2AEndpoint, headers: Any, body: bytes, timeout: float) -> object:
+        started.set()
+        release.wait(10)
+        return {}
+
+    transport = A2AHttpTransport(_remote_endpoint(), attestation=_attested(), post=post)
+
+    async def scenario() -> None:
+        first = asyncio.create_task(transport({"jsonrpc": "2.0", "id": "r1"}))
+        for _ in range(200):
+            if started.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert started.is_set()
+        with pytest.raises(A2AEgressError) as caught:
+            await transport({"jsonrpc": "2.0", "id": "r2"})
+        assert caught.value.calls == 0
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+
+    try:
+        asyncio.run(asyncio.wait_for(scenario(), 10))
+    finally:
+        release.set()
+
+
+def test_a_worker_that_cannot_start_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse_start(self: threading.Thread) -> None:
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", refuse_start)
+    transport = A2AHttpTransport(_remote_endpoint(), attestation=_attested())
+    with pytest.raises(A2AEgressError) as caught:
+        asyncio.run(transport({"jsonrpc": "2.0", "id": "r1"}))
+    assert caught.value.calls == 0
 
 
 def _card(**updates: Any) -> dict[str, Any]:

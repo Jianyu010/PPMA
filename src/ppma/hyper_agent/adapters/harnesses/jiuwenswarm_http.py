@@ -61,6 +61,8 @@ MAX_REQUEST_BYTES = 16_384
 MAX_RESPONSE_BYTES = 32_768
 MAX_ENDPOINT_CHARS = 2_048
 MAX_ADDRESSES = 8
+MAX_IN_FLIGHT_DISPATCHES = 8
+"""Ceiling on dispatches whose worker has not finished; one that cannot start is refused."""
 
 Resolver = Callable[[str, int], Iterable[str]]
 """``(host, port) -> addresses``; injectable so tests never touch a real resolver."""
@@ -460,6 +462,10 @@ class A2AHttpTransport:
     cannot recall a request already on the wire, and an abandoned request cannot queue behind,
     or delay, a later dispatch. It runs until its socket times out and then ends; a dispatch
     cancelled before its worker reaches its first statement sends nothing at all.
+
+    ``MAX_IN_FLIGHT_DISPATCHES`` bounds the workers that can exist at once. The harness
+    dispatches one at a time, so the ceiling is only reached by abandoned requests piling up;
+    a dispatch beyond it is refused unsent rather than starting an unbounded thread.
     """
 
     def __init__(
@@ -479,6 +485,8 @@ class A2AHttpTransport:
         self._token = token
         self._timeout = timeout
         self._post = post
+        self._in_flight = 0
+        self._gate = threading.Lock()
 
     @property
     def endpoint(self) -> A2AEndpoint:
@@ -494,21 +502,47 @@ class A2AHttpTransport:
         if len(body) > MAX_REQUEST_BYTES:
             # A direct caller of this transport is still held to the dispatch byte budget.
             raise _refuse("A2A request exceeds allowed byte size")
+        self._reserve()
         abandoned = threading.Event()
         loop = asyncio.get_running_loop()
         outcome: asyncio.Future[object] = loop.create_future()
-        threading.Thread(
-            target=self._deliver,
-            args=(body, abandoned, loop, outcome),
-            name="ppma-a2a-egress",
-            daemon=True,
-        ).start()
+        # A cancel that lands after the worker settled but before the await resumed would leave
+        # a failure nobody raises; `_consume` marks it retrieved so asyncio logs no traceback
+        # for a dispatch whose outcome was simply dropped.
+        outcome.add_done_callback(self._consume)
+        try:
+            threading.Thread(
+                target=self._deliver,
+                args=(body, abandoned, loop, outcome),
+                name="ppma-a2a-egress",
+                daemon=True,
+            ).start()
+        except RuntimeError as exc:
+            self._release()
+            raise _refuse("A2A egress worker could not start") from exc
         try:
             return await outcome
         except asyncio.CancelledError:
             # The worker may already be on the wire; this only stops one that has not started.
             abandoned.set()
             raise
+
+    def _reserve(self) -> None:
+        """Take one in-flight slot, refusing rather than piling up an unbounded worker."""
+        with self._gate:
+            if self._in_flight >= MAX_IN_FLIGHT_DISPATCHES:
+                raise _refuse("A2A egress already has the maximum number of requests in flight")
+            self._in_flight += 1
+
+    def _release(self) -> None:
+        with self._gate:
+            self._in_flight -= 1
+
+    @staticmethod
+    def _consume(outcome: asyncio.Future[object]) -> None:
+        """Mark a settled failure as retrieved, whether or not anyone awaited it."""
+        if not outcome.cancelled():
+            outcome.exception()
 
     def _deliver(
         self,
@@ -519,11 +553,14 @@ class A2AHttpTransport:
     ) -> None:
         """The blocking half of ``__call__``, on this dispatch's own worker."""
         try:
-            result = self._send(body, abandoned)
-        except BaseException as exc:  # handed back to the awaiting coroutine, never swallowed
-            self._settle(loop, outcome, error=exc)
-        else:
-            self._settle(loop, outcome, value=result)
+            try:
+                result = self._send(body, abandoned)
+            except BaseException as exc:  # handed to the awaiting coroutine, never swallowed
+                self._settle(loop, outcome, error=exc)
+            else:
+                self._settle(loop, outcome, value=result)
+        finally:
+            self._release()
 
     def _send(self, body: bytes, abandoned: threading.Event) -> object:
         if abandoned.is_set():

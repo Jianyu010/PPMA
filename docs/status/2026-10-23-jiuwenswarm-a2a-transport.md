@@ -7,7 +7,8 @@
   to a `Location` host, environment proxies are ignored, responses are read to a fixed cap under
   a monotonic deadline that also guards the overflow probe, and the bearer token never enters an
   error. Each dispatch owns its worker thread for the blocking POST, so a cancelled dispatch can
-  neither hold the loop's shared pool nor delay the next dispatch.
+  neither hold the loop's shared pool nor delay the next dispatch; the number of workers is
+  capped and a dispatch beyond the cap is refused unsent.
   `DeploymentAttestation` refuses to construct the
   transport or probe the Agent Card unless the owner attests tools disabled/read-only and
   reasoning not exposed; `fetch_agent_card` admits only a same-origin card naming the pinned
