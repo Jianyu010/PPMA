@@ -144,6 +144,11 @@ API that is not cleared for it. At most one switch per foreground request (`max_
 0 or 1); two would be a loop. Local is the API's *availability* fallback, the API is the local
 model's *quality* fallback: a rejected answer is never resurrected by switching back.
 
+**Only an availability failure pays for a second target.** A timeout, a transport error and a
+clearance refusal are worth the one switch, because the other engine could genuinely answer. A
+budget refusal is not: money, tokens and the ask's own time are the owner's policy, so
+`BudgetExhaustedError` ends the ask with its reason instead of spending a second budget (§20 R09).
+
 **One reply, one bound.** `interactive_deadline_seconds` (default and maximum 30 s) bounds a
 whole interactive reply from the moment the server accepts the request: queueing, both target
 attempts, repair and the final answer or explicit failure. It is not 30 s per model, and it does

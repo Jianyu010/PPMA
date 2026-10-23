@@ -1,5 +1,12 @@
 """#773 D2: one interactive ask, two targets, at most one switch, one reply bound.
 
+The §20 cases this file carries by name: R06 (the local-first set never grows as the dial rises,
+and a tie at the midpoint is the API's), R07/R08 (a second failure ends the ask rather than looping
+back to the first target), R09 (a budget refusal is the owner's policy: never a network fault and
+never a reason to swap targets), R12 (off restores the old answer for every task spelling), R17 (no
+fallback exists and the router says so instead of inventing one), S01 (no send for a label the
+target may not see), plus the H cases the shadow offers are counted under.
+
 Offline: both legs are recording stand-ins; no socket and no provider is involved.
 """
 
@@ -222,11 +229,19 @@ def test_a_clearance_refusal_still_tries_the_other_target() -> None:
     assert answer.provenance.adapter == "local"
 
 
-def test_both_targets_failing_raises_the_last_failure_and_never_loops() -> None:
+@pytest.mark.parametrize(
+    ("strictness", "last_failure"),
+    [(0, "api is down"), (100, "local is down")],
+    ids=["local-then-api", "api-then-local"],
+)
+def test_both_targets_failing_raises_the_last_failure_and_never_loops(
+    strictness: int, last_failure: str
+) -> None:
+    """§20 R07/R08: the second failure ends the ask; neither target is asked again."""
     api = Leg("api", error=TransientInferenceError("api is down"))
     local = Leg("local", error=TransientInferenceError("local is down"))
-    router = _router(api, local, _view(strictness=0))
-    with pytest.raises(TransientInferenceError, match="api is down"):
+    router = _router(api, local, _view(strictness=strictness))
+    with pytest.raises(TransientInferenceError, match=last_failure):
         _run(router)
     assert (len(local.seen), len(api.seen)) == (1, 1), "two attempts, never a third"
 
@@ -248,6 +263,21 @@ def test_a_permanent_failure_propagates_without_a_second_target() -> None:
     with pytest.raises(ValueError, match="malformed"):
         _run(router)
     assert not local.seen
+
+
+def test_an_exhausted_budget_is_the_owners_policy_not_an_outage() -> None:
+    """§20 R09: a leg refusing for want of budget is not swapped for the other target.
+
+    Money, tokens and the ask's own time are the owner's decision (ADR-0028 §5), not the engine's
+    availability. Trying the second target would spend a second budget or pass a refusal off as an
+    outage, so the reason travels to the Core unchanged.
+    """
+    api = Leg("api", error=BudgetExhaustedError("the ask budget is spent"))
+    local = Leg("local")
+    router = _router(api, local, _view(strictness=100))
+    with pytest.raises(BudgetExhaustedError, match="budget is spent"):
+        _run(router)
+    assert not local.seen, "a refusal for money is not an availability failure"
 
 
 # --- the owner's bound ----------------------------------------------------------------------
@@ -589,7 +619,7 @@ class Sink:
 
 def test_the_api_answer_is_also_offered_to_the_local_engine() -> None:
     # H01: the pair carries the frozen request itself, so the local leg is asked the same thing
-    # rather than a question rebuilt from it, and H03: the rate it was drawn at travels with it.
+    # rather than a question rebuilt from it. H03: the rate it was drawn at travels with it.
     api, local, sink = ApiLeg("api"), Leg("local"), Sink()
     router = _router(api, local, _view(shadow=True), shadow=sink)
     request = _ask()
@@ -650,7 +680,7 @@ def test_the_switch_off_draws_nothing_even_at_a_permissive_dial() -> None:
 
 
 def test_a_draw_that_says_no_is_counted_as_not_drawn() -> None:
-    # H05: most requests are not drawn once the steady rate applies; that is a decision, and it
+    # H03/H05: most requests are not drawn once the steady rate applies; that is a decision, and it
     # has to be visible as one rather than reading as a shadow that silently failed.
     api, local, sink = ApiLeg("api"), Leg("local"), Sink()
     router = _router(api, local, _view(shadow=True, shadow_rate=0.0), shadow=sink)
@@ -666,6 +696,52 @@ def test_with_no_local_engine_there_is_nothing_to_shadow() -> None:
     _run(router)
     assert sink.offers == []
     assert sink.skips == ["no-local"]
+
+
+def test_the_local_first_set_never_grows_as_the_dial_rises() -> None:
+    # R06: with the input, the health and the price held fixed, the requests that start local can
+    # only shrink as the dial rises, and a tie at the midpoint belongs to the API. The torture is
+    # the whole 1-99 range, not the two ends: a future graded dial must not reintroduce a slot
+    # where a higher preference still starts local.
+    first = {}
+    for dial in range(1, 100):
+        api, local = Leg("api"), Leg("local")
+        router = _router(api, local, _view(strictness=dial))
+        first[dial] = _run(router).provenance.adapter
+    seen_api = False
+    for dial, who in first.items():
+        if who == "api":
+            seen_api = True
+        else:
+            assert not seen_api, f"dial {dial} starts local after the dial had moved to the API"
+    assert first[1] == "local", "the low end still prefers the local model"
+    assert first[99] == "api", "the high end prefers the API"
+    assert first[50] == "api", "a tie at the midpoint goes to the API (R06, §10.3)"
+
+
+def test_routing_off_restores_the_old_answer_for_a_tasked_request() -> None:
+    # R12: off is the routing this app had before #773 for every task spelling, including the
+    # "task@media" form the runtime uses to pick an engine. The router adds nothing and the
+    # request reaches the API leg exactly as it was handed in.
+    api, local = Leg("api"), Leg("local")
+    router = _router(api, local, _view(enabled=False, strictness=0))
+    request = replace(_ask(), task="converse.reply@media")
+    answer = _run(router, request)
+    assert answer.provenance.adapter == "api"
+    assert api.seen == [request]
+    assert api.seen[0] is request, "unchanged, not a copy the router rebuilt"
+    assert local.seen == [], "off never reaches the local engine, whatever the task"
+
+
+def test_with_no_local_a_failure_is_the_apis_own_and_not_a_fake_answer() -> None:
+    # R17: with nothing to fall back to, the router says so by raising what the API raised. It
+    # does not invent an answer, does not turn a transport failure into a budget error, and
+    # starts no install to manufacture a fallback.
+    api = Leg("api", error=TransientInferenceError("connection refused"))
+    router = _router(api, None, _view(local=False, strictness=0))
+    with pytest.raises(TransientInferenceError):
+        _run(router)
+    assert len(api.seen) == 1, "one attempt, no retry loop of the router's own"
 
 
 def test_the_shadow_follows_its_own_switch_not_the_dial() -> None:

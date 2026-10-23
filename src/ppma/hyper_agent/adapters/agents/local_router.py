@@ -84,7 +84,6 @@ DEFAULT_COHORT_SEED = "ppma-local-shadow"
 _SWITCHABLE: tuple[type[BaseException], ...] = (
     TransientInferenceError,
     NotClearedError,
-    BudgetExhaustedError,
     TimeoutError,
     OSError,
 )
@@ -93,6 +92,11 @@ _SWITCHABLE: tuple[type[BaseException], ...] = (
 Anything else is a defect or a permanent configuration error and propagates at once: switching
 would only pay twice for the same failure. Nothing here is ever retried by this adapter — each
 leg's own call policy owns retries (ADR-0028 §6), so one switch means at most one second target.
+
+An exhausted budget is deliberately not here (§20 R09). Money, tokens and the ask's own time are
+the owner's policy, not the engine's availability: a leg that refuses for want of budget has not
+failed to answer, and asking the other target would either spend a second budget or dress a
+refusal up as an outage. The reason travels to the Core, which decides what to tell the owner.
 """
 
 

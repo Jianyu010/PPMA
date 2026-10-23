@@ -1,5 +1,9 @@
 """The shadow store: what it keeps, what it refuses, and what it never writes down (#773 §18).
 
+The §20 cases this file carries: H01 (the frozen request, by identity), H02 (never waited for, never
+queued), H03 (counts, including why nothing was drawn), H05 (a failure is not an empty answer), H08
+(bounded, expired, cancelled, and no words in a log), H10 (one request id, one pair).
+
 The store is the only place a shadow run exists. Its tests are therefore about the three ways a
 shadow could hurt the reply it shadows — waiting for it, queueing behind it, keeping it for ever —
 and about the one thing it must never do with the owner's words, which is log them.
@@ -140,7 +144,7 @@ def test_the_foreground_is_not_made_to_wait_for_the_local_leg() -> None:
 
 def test_a_second_offer_while_one_runs_is_skipped_rather_than_queued() -> None:
     # H02: a queue of pending shadows would only grow into work nobody asked for, so the second
-    # offer is dropped and counted instead.
+    # offer is dropped and counted instead (busy_skips).
     async def scenario() -> None:
         first, second = SlowAgent(), SlowAgent()
         store = ShadowPairs()
