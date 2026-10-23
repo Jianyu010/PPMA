@@ -791,13 +791,15 @@ class Runtime:
             prior = failures
             try:
                 left = False
-                delivered = False
                 for space in await self._mission_spaces_now():
                     outcome = await self._register_space(space)
                     left = outcome.left or left
-                    delivered = outcome.delivered or delivered
-                if delivered and self.mission_delivery is not None:
-                    self.mission_delivery.notify("a registration pass committed a send intent")
+                    if outcome.delivered and self.mission_delivery is not None:
+                        # Notified per space, not once after the loop: a later space that raises
+                        # would otherwise swallow the wake for an intent already committed, and the
+                        # retry pass reports nothing new (the input is registered), so nothing
+                        # would ring for that row until an unrelated recording did.
+                        self.mission_delivery.notify("a registration pass committed a send intent")
                 failures = 0
                 if not left:
                     streak = 0
