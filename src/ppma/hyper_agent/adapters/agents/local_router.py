@@ -17,6 +17,7 @@ behaves exactly as it did before this module existed.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable
 from dataclasses import replace
@@ -57,6 +58,47 @@ Anything else is a defect or a permanent configuration error and propagates at o
 would only pay twice for the same failure. Nothing here is ever retried by this adapter — each
 leg's own call policy owns retries (ADR-0028 §6), so one switch means at most one second target.
 """
+
+
+class LocalSends:
+    """How many local sends are in flight, so an uninstall can wait for them (§8.2, D15).
+
+    Deleting a model while a reply is being written turns that reply into a failure the owner did
+    not cause, so the delete reads this first and gives the sends already running a bounded chance
+    to finish. The count lives here because this adapter is the one place a local send is
+    dispatched; the binding is forgotten before the wait, so no *new* send can join it.
+    """
+
+    def __init__(self) -> None:
+        self._count = 0
+        self._idle = asyncio.Event()
+        self._idle.set()
+
+    @property
+    def count(self) -> int:
+        """How many local sends are being written right now."""
+        return self._count
+
+    def begin(self) -> None:
+        """Count one send as started."""
+        self._count += 1
+        self._idle.clear()
+
+    def end(self) -> None:
+        """Count one send as finished, waking a waiting uninstall when the last one does."""
+        self._count = max(self._count - 1, 0)
+        if self._count == 0:
+            self._idle.set()
+
+    async def wait_idle(self, seconds: float) -> bool:
+        """Wait up to ``seconds`` for every send to finish; ``False`` when one is still running."""
+        if self._count == 0:
+            return True
+        try:
+            await asyncio.wait_for(self._idle.wait(), timeout=max(seconds, 0.0))
+        except TimeoutError:
+            return False
+        return True
 
 
 def slices(remaining: float) -> tuple[float, float]:
@@ -112,6 +154,7 @@ class LocalRouterAgent:
         state: Callable[[], RoutingView],
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         stats: SwitchStats | None = None,
+        sends: LocalSends | None = None,
     ) -> None:
         # Named ``_inner`` like every other decorator here, so the chain walks through to the
         # runtime agent it wraps (the API leg) without knowing about this adapter.
@@ -121,6 +164,8 @@ class LocalRouterAgent:
         self._clock = clock
         # Counts of what routing actually did (#773 §16); None keeps a bare router testable.
         self._stats = stats
+        # Counts the local sends in flight, which an uninstall waits for before deleting (§8.2).
+        self._sends = sends
 
     @property
     def name(self) -> str:
@@ -145,6 +190,16 @@ class LocalRouterAgent:
         if self._stats is not None:
             self._stats.record(first=first, answered=answered, reason=reason)
 
+    async def _send(self, target: Target, agent: Agent, request: AskRequest) -> AskAnswer:
+        """Ask one target, counting a local send so an uninstall can wait for it (§8.2, D15)."""
+        if target != "local" or self._sends is None:
+            return await agent.ask(request)
+        self._sends.begin()
+        try:
+            return await agent.ask(request)
+        finally:
+            self._sends.end()
+
     async def ask(self, request: AskRequest) -> AskAnswer:
         view = self._state()
         if not view.settings.enabled or self._local() is None:
@@ -165,7 +220,7 @@ class LocalRouterAgent:
             if seconds < MIN_SLICE_SECONDS:
                 break
             try:
-                answer = await agent.ask(_bounded(request, self._clock(), seconds))
+                answer = await self._send(target, agent, _bounded(request, self._clock(), seconds))
             except _SWITCHABLE as exc:
                 logger.info(
                     "routing: %s did not answer %s (%s); trying the other target",

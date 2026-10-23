@@ -378,8 +378,14 @@ the destructive step from being a surprise: an install still walking is refused 
 since that download is the owner's work and killing it to make room would destroy more than it frees;
 nothing installed is an answer, not a crash; and a foreign or unknown-origin model is named as not
 PPMA's to delete. The order of the write itself is what makes a failure safe: the binding is released
-under the routing lock *before* the daemon is asked, so no send is in flight while the bytes go, and a
-delete the runtime refuses leaves routing untouched with a message saying nothing was removed. Shared
+under the routing lock *before* the daemon is asked, so no *new* send can reach the model, and a delete
+the runtime refuses leaves routing untouched with a message saying nothing was removed. A send that
+started before the release froze the binding it is using, so it keeps streaming, and cutting it off
+would fail a reply the owner is waiting for: the delete counts the local sends in flight at the router
+— the one place a send starts — and waits for them, bounded by the same thirty seconds an interactive
+reply has in total. A send still writing after that has already broken its own bound, so it is
+reported — "a local reply is still being written, so the model was not deleted" — rather than deleted
+out from under (D15). Shared
 blobs survive by the daemon's own accounting — `/api/delete` drops the manifest and only the blobs no
 other manifest still references — so a model PPMA fetched from the same base layer as one the owner
 keeps costs the owner nothing. The record then moves to `removed`, a finished phase, and the engine

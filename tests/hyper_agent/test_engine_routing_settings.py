@@ -1943,3 +1943,52 @@ def test_a_running_install_is_refused_rather_than_cancelled(
         assert "cancel it first" in refused.json()["detail"]
         # The download kept going: refusing changed nothing about it.
         assert _wait(client, job_id)["phase"] == "ready_unprofiled"
+
+
+def test_a_reply_being_written_is_not_deleted_out_from_under_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D15: the delete waits for the local sends already running, then removes the model."""
+    _fixed_machine(monkeypatch)
+    runtime = _FakeRuntime()
+    manager = _manager(tmp_path / "engines.json", monkeypatch, install_runtime=runtime)
+    app = FastAPI()
+    app.include_router(router_for(manager, setup_token=manager.setup_token))
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 1)) as client:
+        client.headers.update({"X-PPMA-Setup-Token": manager.setup_token})
+        _installed(client, runtime)
+
+        async def scenario() -> bool:
+            """Hold one send open while the delete runs, and report whether it waited."""
+            manager.local_sends.begin()
+            deleting = asyncio.create_task(manager.delete_local_model())
+            await asyncio.sleep(0.05)
+            waited = not deleting.done()
+            manager.local_sends.end()
+            await deleting
+            return waited
+
+        assert asyncio.run(scenario()) is True
+    assert all(held.model != PINNED.model for held in runtime.models())
+
+
+def test_a_reply_that_outlives_its_own_bound_is_reported_rather_than_cut(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A send still running after the reply bound has broken it: name that and delete nothing."""
+    _fixed_machine(monkeypatch)
+    runtime = _FakeRuntime()
+    manager = _manager(tmp_path / "engines.json", monkeypatch, install_runtime=runtime)
+    app = FastAPI()
+    app.include_router(router_for(manager, setup_token=manager.setup_token))
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 1)) as client:
+        client.headers.update({"X-PPMA-Setup-Token": manager.setup_token})
+        _installed(client, runtime)
+        manager.local_sends.begin()
+        monkeypatch.setattr("ppma.bootstrap.engine_runtime.REPLY_DRAIN_SECONDS", 0.0)
+        refused = client.delete("/_local/routing/local/model")
+        assert refused.status_code == 409
+        assert "still being written" in refused.json()["detail"]
+        # Nothing was removed, and the record still names the model as installed.
+        assert any(held.model == PINNED.model for held in runtime.models())
+        assert client.get("/_local/routing").json()["local"]["installed_model"] == PINNED.model

@@ -67,6 +67,7 @@ from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
 from ppma.hyper_agent.adapters.agents.cli_agents import CliAgent
 from ppma.hyper_agent.adapters.agents.jiuwenswarm import MAX_ASK_BYTES, JiuwenSwarmAgent
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient, post_json_direct
+from ppma.hyper_agent.adapters.agents.local_router import LocalSends
 from ppma.hyper_agent.adapters.agents.ollama_runtime import OllamaRuntime
 from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
 from ppma.hyper_agent.adapters.agents.runtime import RuntimeAgent
@@ -157,6 +158,11 @@ LOCAL_DEFAULT_URL = "http://127.0.0.1:11434/v1"
 """Ollama's loopback OpenAI-compatible endpoint; a managed install binds there by default."""
 LOCAL_LOOPBACK = frozenset({"127.0.0.1", "::1"})
 """Only an IP literal is accepted for a local endpoint: no name can resolve away from loopback."""
+REPLY_DRAIN_SECONDS = 30.0
+"""How long a delete waits for the replies already writing a local answer (§8.2, D15).
+
+The same 30 seconds an interactive reply is allowed in total, so a send that outlives it has
+already broken its own bound and is reported rather than deleted out from under."""
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -955,6 +961,9 @@ class EngineManager:
         self._local_trust = EngineTrust.of(TrustLevel.LOCAL)
         self._local_selection: CatalogSelection | None = None
         self._local_agent: Agent | None = None
+        # The local sends in flight, which an uninstall waits for before deleting the model
+        # (§8.2, D15): the router counts them, because it is the one place a local send starts.
+        self.local_sends = LocalSends()
         self._local_status: Literal["not_installed", "untested", "works", "failing", "stopped"] = (
             "not_installed"
         )
@@ -1531,6 +1540,15 @@ class EngineManager:
                 "PPMA's to delete; remove it with the local runtime the owner uses"
             )
         _, endpoint = self._release()
+        # The binding is gone, so no new send can start; the ones already writing hold the binding
+        # they froze, and cutting them off would fail a reply the owner is waiting for. They get the
+        # same bound a reply has, and a send that outlives its own deadline is reported rather than
+        # deleted out from under (§8.2, D15).
+        if not await self.local_sends.wait_idle(REPLY_DRAIN_SECONDS):
+            raise ValueError(
+                "a local reply is still being written, so the model was not deleted; try again "
+                "when it finishes"
+            )
         try:
             await asyncio.to_thread(self._install_runtime.remove, job.model)
         except LocalRuntimeError as exc:

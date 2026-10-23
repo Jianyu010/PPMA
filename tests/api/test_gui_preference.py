@@ -887,6 +887,7 @@ def test_the_delete_button_reaches_the_delete_route() -> None:
     assert '"Keep it": "保留"' in zh
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to render the card")
 def test_deleting_the_model_takes_two_clicks_and_says_what_it_costs() -> None:
     """§8.2: deleting is permanent, so the first click only asks and the second one does it."""
     module = (ASSET / "local.js").as_uri()

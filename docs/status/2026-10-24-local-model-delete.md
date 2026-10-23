@@ -11,9 +11,11 @@
   the destructive step from surprising anyone: an install still walking is refused rather than
   cancelled, because that download is the owner's work; nothing installed is an answer, not a
   crash; and a foreign model is named as not PPMA's to delete. The write order is what makes a
-  failure safe — the binding is released under the routing lock before the daemon is asked, so no
-  send is in flight while the bytes go, and a refusal leaves routing untouched with a message
-  saying nothing was removed. Shared blobs survive by the daemon's own accounting (`/api/delete`
+  failure safe — the binding is released under the routing lock before the daemon is asked, and a
+  refusal leaves routing untouched with a message saying nothing was removed. A reply that started
+  before the release keeps streaming: the router counts the local sends in flight, and the delete
+  waits for them, bounded by the same 30 seconds a reply has in total, then reports a send that
+  outlived its own bound rather than deleting the model out from under it (D15). Shared blobs survive by the daemon's own accounting (`/api/delete`
   drops the manifest and only the blobs no other manifest references). The record then moves to
   `removed` and the engine stops only after the bytes are gone, so an uninstall that failed can
   never leave the card claiming freed space; the API engine, its key and its model are untouched,

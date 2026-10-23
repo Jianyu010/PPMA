@@ -739,6 +739,7 @@ def build(
             state=manager.routing,
             clock=_utcnow,
             stats=manager.switch_stats,
+            sends=manager.local_sends,
         )
     built_agent = TallyAgent(inner, mode=inference, cassette=store, cap=cap)
     missions: Harness | None = None

@@ -15,6 +15,7 @@ from ppma.hyper_agent.adapters.agents.local_router import (
     FINALIZE_RESERVE_SECONDS,
     FIRST_SLICE_SECONDS,
     LocalRouterAgent,
+    LocalSends,
     attempt_seconds,
 )
 from ppma.hyper_agent.adapters.agents.switch_stats import SwitchStats
@@ -121,6 +122,7 @@ def _router(
     *,
     clock: Clock | None = None,
     stats: SwitchStats | None = None,
+    sends: LocalSends | None = None,
 ) -> LocalRouterAgent:
     return LocalRouterAgent(
         api,
@@ -128,6 +130,7 @@ def _router(
         state=lambda: view,
         clock=clock or Clock(),
         stats=stats,
+        sends=sends,
     )
 
 
@@ -424,3 +427,66 @@ def test_an_ask_with_routing_off_is_not_counted_at_all() -> None:
 def test_the_counters_are_optional_so_a_bare_router_still_runs() -> None:
     answer = _run(_router(Leg("api"), Leg("local"), _view(strictness=100)))
     assert answer.provenance.adapter == "api"
+
+
+# --- the sends an uninstall has to wait for (D15) -----------------------------------------
+
+
+def test_a_local_send_is_counted_while_it_is_being_written() -> None:
+    """Deleting the model must not cut a reply the owner is waiting for (§8.2, D15)."""
+    sends = LocalSends()
+    seen: list[int] = []
+
+    class Watcher(Leg):
+        """Notes the count the router publishes while the local leg is answering."""
+
+        async def ask(self, request: AskRequest) -> AskAnswer:
+            seen.append(sends.count)
+            return await super().ask(request)
+
+    _run(_router(Leg("api"), Watcher("local"), _view(strictness=0), sends=sends))
+    assert seen == [1], "the send is counted for the whole time it runs"
+    assert sends.count == 0, "and released when it finishes"
+
+
+def test_an_api_send_is_not_counted_as_a_local_one() -> None:
+    """The count answers one question — what is still reading the local model — and only that."""
+    sends = LocalSends()
+    _run(_router(Leg("api"), Leg("local"), _view(strictness=100), sends=sends))
+    assert sends.count == 0
+
+
+def test_a_failed_local_send_still_releases_the_count() -> None:
+    """Otherwise one failure would keep the model undeletable until a restart."""
+    sends = LocalSends()
+    local = Leg("local", error=TransientInferenceError("the model went away"))
+    with pytest.raises(TransientInferenceError):
+        _run(_router(Leg("api"), local, _view(strictness=0, switches=0), sends=sends))
+    assert sends.count == 0
+
+
+def test_waiting_for_idle_answers_at_once_when_nothing_is_running() -> None:
+    new_sends = LocalSends()
+    assert asyncio.run(new_sends.wait_idle(0.0)) is True
+
+
+def test_waiting_for_idle_gives_up_when_a_send_outlives_the_bound() -> None:
+    """A reply that never finishes is reported, so the owner is told instead of losing the model."""
+    new_sends = LocalSends()
+    new_sends.begin()
+    assert asyncio.run(new_sends.wait_idle(0.01)) is False
+    assert new_sends.count == 1
+
+
+def test_a_send_that_finishes_while_the_uninstall_waits_wakes_it() -> None:
+    """The wait is on the event, not a poll, so the delete starts the moment the reply ends."""
+    new_sends = LocalSends()
+    new_sends.begin()
+
+    async def run() -> bool:
+        waiting = asyncio.create_task(new_sends.wait_idle(5.0))
+        await asyncio.sleep(0)
+        new_sends.end()
+        return await waiting
+
+    assert asyncio.run(run()) is True
