@@ -241,6 +241,27 @@ class LocalEngineView(BaseModel):
     trust: Trust = "local"
     cleared: list[Label] = Field(default_factory=list)
     catalog_selection: CatalogSelection | None = None
+    installed_model: str | None = None
+    """The model the newest finished install left on disk, whether or not it is still bound.
+
+    An install record outlives the binding: detaching the engine stops routing and forgets the
+    endpoint, and the weights stay where they were (§8.1), so the reminder that these bytes are
+    PPMA's has to come from the record rather than from the current binding.
+    """
+    removable: bool = False
+    """Whether PPMA put ``installed_model``'s bytes on disk and may therefore delete them (§8.2).
+
+    False unless a record proves it: a model the owner already held, and one whose origin could
+    not be established, is theirs and is never deleted (D12). False is the default for the same
+    reason — an unknown state may not lead to a deletion.
+    """
+    reclaimable_bytes: int | None = None
+    """What deleting ``installed_model`` would free, per the publisher's manifest.
+
+    The download size, not a measurement of the volume: it is what the chooser's manifest claimed
+    and what the record was opened for. ``None`` when that is unknown, which the GUI shows as
+    unstated rather than as zero.
+    """
 
 
 RouteTarget = Literal["local", "api"]
@@ -357,6 +378,8 @@ class EngineSettings(Protocol):
     def attach_local(self, change: LocalAttach) -> RoutingView: ...
 
     async def detach_local(self) -> RoutingView: ...
+
+    async def delete_local_model(self) -> LocalEngineView: ...
 
     async def probe_local(self) -> LocalEngineView: ...
 

@@ -192,8 +192,23 @@ class OllamaRuntime:
         )
 
     def remove(self, model: str) -> None:
-        """Delete one model from the daemon's store; the caller has already checked ownership."""
-        self._json("DELETE", "/api/delete", {"model": model})
+        """Delete one model from the daemon's store; the caller has already checked ownership.
+
+        This is the one route that answers with no body at all, so success is the status alone:
+        requiring JSON here would report every successful deletion as a failure. A refusal still
+        carries its reason (``model 'x' not found``), and a delete that did not happen must never
+        look like one that did, because the record then says the space was freed (§8.2, D15).
+        """
+        connection, response = self._open("DELETE", "/api/delete", _dump({"model": model}))
+        try:
+            raw = response.read(MAX_BODY_BYTES)
+        finally:
+            response.close()
+            connection.close()
+        if response.status != 200:
+            raise LocalRuntimeError(
+                f"the local runtime answered HTTP {response.status}{_because(raw)}", transient=True
+            )
 
     # ------------------------------------------------------------------ internals
 

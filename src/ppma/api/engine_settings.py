@@ -149,6 +149,21 @@ def router_for(manager: EngineSettings, *, setup_token: str) -> APIRouter:
         except OSError:
             raise HTTPException(status_code=503, detail="Unable to save engine settings") from None
 
+    @router.delete("/_local/routing/local/model", response_model=LocalEngineView)
+    async def delete_local_model(response: Response) -> LocalEngineView:
+        """Delete the model PPMA installed, then leave the owner on the API alone (#773 §8.2).
+
+        Refusals are answers, not best efforts: a model the owner already had, and one whose origin
+        this PPMA never recorded, come back as 409 with the reason and nothing is deleted.
+        """
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            return await manager.delete_local_model()
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        except OSError:
+            raise HTTPException(status_code=503, detail="Unable to save engine settings") from None
+
     @router.post("/_local/routing/local/start", response_model=LocalEngineView)
     async def start_local(response: Response) -> LocalEngineView:
         """Start again the runtime PPMA owns for the bound engine; never one the owner runs."""

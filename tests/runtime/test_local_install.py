@@ -323,9 +323,11 @@ def test_jobs_are_listed_newest_first() -> None:
     assert [job.job_id for job in jobs.jobs()] == [second.job_id, first.job_id]
 
 
-def test_finished_names_exactly_the_three_phases_that_end_a_job() -> None:
+def test_finished_names_exactly_the_phases_that_end_a_job() -> None:
+    """``removed`` is here too: a deleted model is an ended install, not one still walking."""
     assert {
         InstallPhase.READY_UNPROFILED,
+        InstallPhase.REMOVED,
         InstallPhase.CANCELLED,
         InstallPhase.FAILED,
     } == FINISHED
@@ -397,3 +399,77 @@ def test_a_finished_job_still_accepts_the_process_it_started() -> None:
     jobs.cancel(job.job_id)
     assert jobs.record_managed(job.job_id, _handle()).managed is not None
     assert jobs.forget_managed(job.job_id).managed is None
+
+
+# ------------------------------------------------------- removing the model (D15)
+
+
+def _ready(jobs: InstallJobs) -> InstallJob:
+    """A job walked to the end, which is the only state a model can be deleted from."""
+    job = jobs.start(_request())
+    while jobs.get(job.job_id).phase is not InstallPhase.READY_UNPROFILED:  # type: ignore[union-attr]
+        job = jobs.advance(job.job_id)
+    return job
+
+
+def test_a_removed_model_leaves_a_record_that_says_so() -> None:
+    """The install is not forgotten: where the space went stays explainable (§8.2)."""
+    jobs = _jobs()
+    job = _ready(jobs)
+    gone = jobs.mark_removed(job.job_id)
+    assert gone.phase is InstallPhase.REMOVED
+    assert gone.phase in FINISHED
+    assert jobs.active() is None
+
+
+def test_only_an_install_that_finished_ready_can_be_removed() -> None:
+    """A cancelled job may hold bytes nobody verified; a delete is not where that gets decided."""
+    jobs = _jobs()
+    job = jobs.start(_request())
+    jobs.cancel(job.job_id)
+    with pytest.raises(ValueError, match="finished ready"):
+        jobs.mark_removed(job.job_id)
+
+
+def test_a_removed_job_leaves_room_for_the_next_install() -> None:
+    """Removing is terminal, so the owner can install something else afterwards."""
+    jobs = _jobs()
+    job = _ready(jobs)
+    jobs.mark_removed(job.job_id)
+    nxt = jobs.start(_request(idempotency_key="key-2"))
+    assert nxt.job_id != job.job_id
+    assert nxt.phase is InstallPhase.PREPARING_RUNTIME
+
+
+def test_a_removed_job_is_not_walked_or_resumed_again() -> None:
+    jobs = _jobs()
+    job = _ready(jobs)
+    jobs.mark_removed(job.job_id)
+    with pytest.raises(ValueError, match="only a paused install"):
+        jobs.resume(job.job_id)
+    with pytest.raises(ValueError, match="already finished"):
+        jobs.advance(job.job_id)
+
+
+def test_an_unknown_origin_survives_a_restart_as_unknown(tmp_path: Path) -> None:
+    """A record written before the origin was kept reads back as "not established", never "no"."""
+    path = tmp_path / "local-installs.json"
+    jobs = _jobs(path)
+    job = jobs.start(_request())
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    for entry in raw["jobs"]:
+        entry.pop("already_present", None)
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    reloaded = _jobs(path)
+    again = reloaded.get(job.job_id)
+    assert again is not None
+    assert again.already_present is None
+
+
+def test_the_origin_is_written_once_and_kept() -> None:
+    """``None`` is a value here, not "unset": a runtime that could not answer stays unanswerable."""
+    jobs = _jobs()
+    job = jobs.start(_request())
+    jobs.record_origin(job.job_id, None)
+    jobs.record_origin(job.job_id, False)
+    assert jobs.get(job.job_id).already_present is False  # type: ignore[union-attr]

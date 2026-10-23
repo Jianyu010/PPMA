@@ -109,6 +109,7 @@ nothing, so it never marks an engine as failing.
 | POST | `/_local/routing/local/install/{job_id}/cancel` | Stop an install; what landed stays (#773) |
 | POST | `/_local/routing/local/install/{job_id}/resume` | Continue a paused install (#773) |
 | POST | `/_local/routing/local/install/{job_id}/attach` | Make a finished install the local engine and switch routing on, in one save (#773 §8.5) |
+| DELETE | `/_local/routing/local/model` | Delete the model PPMA downloaded and prove it was PPMA's; leaves API settings and foreign models alone (#773 §8.2) |
 
 All require the install owner token in `X-PPMA-Setup-Token`, loopback peer/Host
 and matching browser Origin. They are outside the versioned North Contract.
@@ -361,6 +362,31 @@ already running. Neither outcome falls through to another engine or another mode
 reported, never substituted (§8.2, D13). A restore cannot fail the server either — the local engine
 is the API's fallback, never a precondition for serving — so the whole step is logged and dropped if
 it raises.
+
+**Deleting the model is a separate act from forgetting the engine, and it needs proof of ownership.**
+`DELETE /_local/routing/local` frees the binding and the process; the bytes stay, because a download
+of several gigabytes is not a side effect of pressing Disconnect (D15). `DELETE
+/_local/routing/local/model` is the one route that removes them, and it can do so only for a model
+PPMA demonstrably fetched: the newest install that finished ready, whose record says the pinned bytes
+were **not** already in the store when this install asked for them. That flag is written before the
+pull, never after, because after it the store holds the model either way and the question can no
+longer be answered — so an install that predates the flag, or one whose runtime would not list its
+models at that moment, records `null`, and `null` is read exactly like "someone else's": it is never
+turned into permission (D12). A model the owner already had, even at the identical digest, belongs to
+whatever runtime they use, and the route says so instead of deleting it. Three ordered refusals keep
+the destructive step from being a surprise: an install still walking is refused rather than cancelled,
+since that download is the owner's work and killing it to make room would destroy more than it frees;
+nothing installed is an answer, not a crash; and a foreign or unknown-origin model is named as not
+PPMA's to delete. The order of the write itself is what makes a failure safe: the binding is released
+under the routing lock *before* the daemon is asked, so no send is in flight while the bytes go, and a
+delete the runtime refuses leaves routing untouched with a message saying nothing was removed. Shared
+blobs survive by the daemon's own accounting — `/api/delete` drops the manifest and only the blobs no
+other manifest still references — so a model PPMA fetched from the same base layer as one the owner
+keeps costs the owner nothing. The record then moves to `removed`, a finished phase, and the engine
+stops only after the bytes are gone: an unmount that failed must never leave the card claiming freed
+space. Uninstalling never touches the API engine, its key or its model, so the owner lands on API-only
+routing with their settings intact, and the record keeps what the install measured and how many bytes
+it took, so the space that was freed can still be explained afterwards.
 
 **The runtime is Ollama on loopback, reached without an opener.** `OllamaRuntime` speaks
 `http.client` to `127.0.0.1:11434` rather than an opener built from the environment, which is

@@ -36,7 +36,7 @@ from ppma.hyper_agent.ports.local_install import (
     InstallRequest,
 )
 from ppma.hyper_agent.ports.local_process import ProcessHandle
-from ppma.hyper_agent.ports.local_runtime import PulledModel, PullProgress
+from ppma.hyper_agent.ports.local_runtime import LocalRuntimeError, PulledModel, PullProgress
 from ppma.hyper_agent.ports.settings import (
     POLICY_VERSION,
     EngineUpdate,
@@ -1764,3 +1764,182 @@ def test_starting_the_local_engine_again_is_a_route(client: TestClient) -> None:
 def test_starting_the_local_engine_again_needs_the_setup_token(client: TestClient) -> None:
     refused = client.post("/_local/routing/local/start", headers={"X-PPMA-Setup-Token": ""})
     assert refused.status_code == 401
+
+
+# --- deleting the model PPMA installed (D15, §8.2) ----------------------------------------
+
+
+def _installed(client: TestClient, runtime: _FakeRuntime) -> str:
+    """Run one install to ready and attach it, so deleting has something real to remove."""
+    opened = client.post(
+        "/_local/routing/local/install",
+        json={"catalog_id": "qwen3-8b", "snapshot_id": "snap-fixed", "idempotency_key": "del-1"},
+    )
+    job_id = str(opened.json()["job_id"])
+    assert _wait(client, job_id)["phase"] == "ready_unprofiled"
+    assert client.post(f"/_local/routing/local/install/{job_id}/attach").status_code == 200
+    return job_id
+
+
+def test_deleting_the_model_leaves_the_owner_on_the_api_engine(
+    install_client: tuple[TestClient, _FakeRuntime],
+) -> None:
+    """§8.2: after an uninstall the app answers from the API, and the API settings are untouched."""
+    client, runtime = install_client
+    # An API engine the owner saved before installing anything: the deletion must not touch it.
+    saved_api = client.put(
+        "/_local/engines/main",
+        json={"kind": "openai", "base_url": API_URL.base_url, "model": API_URL.model},
+    )
+    assert saved_api.status_code == 200
+    client.put(
+        "/_local/routing",
+        json={"enabled": True, "strictness": 50, "interactive_deadline_seconds": 12.5},
+    )
+    job_id = _installed(client, runtime)
+    assert client.get("/_local/routing").json()["local"]["model"] == PINNED.model
+
+    response = client.delete("/_local/routing/local/model")
+    assert response.status_code == 200
+    local = response.json()
+    assert local["deployment_mode"] == "none"
+    assert local["model"] is None
+    assert local["base_url"] is None
+    assert local["installed_model"] is None
+    assert local["removable"] is False
+    assert local["status"] == "not_installed"
+    # The daemon was asked to delete exactly the model this install pulled.
+    assert all(held.model != PINNED.model for held in runtime.models())
+    # The preference and the API engine are not part of the deletion.
+    saved = client.get("/_local/routing").json()
+    assert saved["settings"]["enabled"] is False
+    assert saved["settings"]["strictness"] == 50
+    assert saved["settings"]["interactive_deadline_seconds"] == pytest.approx(12.5)
+    assert saved["api_ready"] is True
+    assert client.get("/_local/engines").json()[0]["model"] == API_URL.model
+    # The record says where the space went instead of pretending nothing happened.
+    assert client.get(f"/_local/routing/local/install/{job_id}").json()["phase"] == "removed"
+
+
+def test_the_card_names_what_deleting_would_free_before_it_is_deleted(
+    install_client: tuple[TestClient, _FakeRuntime],
+) -> None:
+    """PPMA put these bytes here, so the view says so and quotes the manifest's size (§8.2)."""
+    client, runtime = install_client
+    _installed(client, runtime)
+    local = client.get("/_local/routing").json()["local"]
+    assert local["installed_model"] == PINNED.model
+    assert local["removable"] is True
+    assert local["reclaimable_bytes"] == PINNED.download_bytes
+
+
+def test_a_model_the_owner_already_had_is_never_deleted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D12: the bytes were here before PPMA asked, so removing them would remove their copy."""
+    _fixed_machine(monkeypatch)
+
+    class _OwnerHadIt(_FakeRuntime):
+        """Already holds the pinned model when the install starts asking."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self._held = [PulledModel(model=PINNED.model, digest=PINNED.digest or "", size_bytes=1)]
+
+    runtime = _OwnerHadIt()
+    manager = _manager(tmp_path / "engines.json", monkeypatch, install_runtime=runtime)
+    app = FastAPI()
+    app.include_router(router_for(manager, setup_token=manager.setup_token))
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 1)) as client:
+        client.headers.update({"X-PPMA-Setup-Token": manager.setup_token})
+        job_id = _installed(client, runtime)
+        record = client.get(f"/_local/routing/local/install/{job_id}").json()
+        assert record["already_present"] is True
+        before = client.get("/_local/routing").json()["local"]
+        assert before["removable"] is False
+
+        refused = client.delete("/_local/routing/local/model")
+        assert refused.status_code == 409
+        assert "not PPMA's to delete" in refused.json()["detail"]
+        # Nothing was removed and the engine is still bound: a refusal changes no state.
+        assert any(held.model == PINNED.model for held in runtime.models())
+        assert client.get("/_local/routing").json()["local"]["model"] == PINNED.model
+
+
+def test_an_unknown_origin_is_treated_as_not_ours(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not knowing may not delete: only a positive "PPMA put these bytes here" may."""
+    _fixed_machine(monkeypatch)
+
+    class _Blind(_FakeRuntime):
+        """Will not list its store on the first question, then answers normally."""
+
+        blind = True
+
+        def models(self) -> tuple[PulledModel, ...]:
+            if self.blind:
+                self.blind = False
+                raise LocalRuntimeError("the runtime went away", unreachable=True)
+            return super().models()
+
+    runtime = _Blind()
+    manager = _manager(tmp_path / "engines.json", monkeypatch, install_runtime=runtime)
+    app = FastAPI()
+    app.include_router(router_for(manager, setup_token=manager.setup_token))
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 1)) as client:
+        client.headers.update({"X-PPMA-Setup-Token": manager.setup_token})
+        job_id = _installed(client, runtime)
+        record = client.get(f"/_local/routing/local/install/{job_id}").json()
+        assert record["already_present"] is None
+        assert client.get("/_local/routing").json()["local"]["removable"] is False
+        refused = client.delete("/_local/routing/local/model")
+        assert refused.status_code == 409
+        assert any(held.model == PINNED.model for held in runtime.models())
+
+
+def test_nothing_installed_is_an_answer_not_a_crash(
+    install_client: tuple[TestClient, _FakeRuntime],
+) -> None:
+    client, _runtime = install_client
+    response = client.delete("/_local/routing/local/model")
+    assert response.status_code == 409
+    assert "no installed model" in response.json()["detail"]
+
+
+def test_deleting_a_model_needs_the_setup_token(
+    install_client: tuple[TestClient, _FakeRuntime],
+) -> None:
+    """An owner-only route: a page from another origin cannot delete a multi-GB download."""
+    client, runtime = install_client
+    _installed(client, runtime)
+    client.headers.pop("X-PPMA-Setup-Token")
+    refused = client.delete("/_local/routing/local/model", headers={"X-PPMA-Setup-Token": "wrong"})
+    assert refused.status_code == 401
+    assert any(held.model == PINNED.model for held in runtime.models())
+
+
+def test_a_running_install_is_refused_rather_than_cancelled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D15: a download is the owner's work, so freeing space never spends it unasked."""
+    _fixed_machine(monkeypatch)
+    runtime = _FakeRuntime(pull_seconds=0.2)
+    manager = _manager(tmp_path / "engines.json", monkeypatch, install_runtime=runtime)
+    app = FastAPI()
+    app.include_router(router_for(manager, setup_token=manager.setup_token))
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 1)) as client:
+        client.headers.update({"X-PPMA-Setup-Token": manager.setup_token})
+        # One model is installed and ready; a second install is downloading when the owner asks to
+        # free space. Cancelling that download to reclaim the first would destroy their work.
+        _installed(client, runtime)
+        opened = client.post(
+            "/_local/routing/local/install",
+            json={"catalog_id": "qwen3-8b", "snapshot_id": "snap-fixed", "idempotency_key": "c-2"},
+        )
+        job_id = opened.json()["job_id"]
+        refused = client.delete("/_local/routing/local/model")
+        assert refused.status_code == 409
+        assert "cancel it first" in refused.json()["detail"]
+        # The download kept going: refusing changed nothing about it.
+        assert _wait(client, job_id)["phase"] == "ready_unprofiled"

@@ -722,3 +722,75 @@ async def test_a_cancel_during_the_launch_keeps_the_process_on_the_record() -> N
     assert done.phase is InstallPhase.CANCELLED
     assert done.managed is not None
     assert done.managed.pid == 777
+
+
+# ------------------------------------------------------------------ whose bytes are these (D15)
+
+
+@pytest.mark.anyio
+async def test_a_model_that_was_not_here_before_is_ppmas_to_delete() -> None:
+    """The pull put these bytes here, so the record says so and a delete may remove them."""
+    jobs = _jobs()
+    job = jobs.start(_request())
+    done = await InstallRunner(jobs, FakeRuntime(pulled=_landed())).run(job.job_id)
+    assert done.already_present is False
+
+
+@pytest.mark.anyio
+async def test_a_model_the_owner_already_had_with_the_pinned_digest_is_theirs() -> None:
+    """Same tag, same bytes: the owner's copy is what a delete would remove, so it is not ours."""
+    jobs = _jobs()
+    job = jobs.start(_request())
+    runtime = FakeRuntime(held=(_landed(),), pulled=_landed())
+    done = await InstallRunner(jobs, runtime).run(job.job_id)
+    assert done.already_present is True
+
+
+@pytest.mark.anyio
+async def test_the_same_tag_with_other_bytes_becomes_ppmas_after_the_pull() -> None:
+    """A different digest is replaced by this install, so what ends up on disk is PPMA's."""
+    jobs = _jobs()
+    job = jobs.start(_request())
+    runtime = FakeRuntime(held=(_landed("sha256:" + "b" * 64),), pulled=_landed())
+    done = await InstallRunner(jobs, runtime).run(job.job_id)
+    assert done.already_present is False
+
+
+@pytest.mark.anyio
+async def test_a_runtime_that_will_not_list_its_models_leaves_the_origin_unknown() -> None:
+    """Not "no": an unknown origin may never lead to a deletion, so it is kept as unknown."""
+    jobs = _jobs()
+    job = jobs.start(_request())
+
+    class _BlindOnce(FakeRuntime):
+        """The listing fails on the question the origin asks, then answers as it usually would."""
+
+        blind = True
+
+        def models(self) -> tuple[PulledModel, ...]:
+            if self.blind:
+                self.blind = False
+                raise LocalRuntimeError("the runtime went away", unreachable=True)
+            return super().models()
+
+    done = await InstallRunner(jobs, _BlindOnce(pulled=_landed())).run(job.job_id)
+    assert done.phase is InstallPhase.READY_UNPROFILED
+    assert done.already_present is None
+
+
+@pytest.mark.anyio
+async def test_the_origin_is_asked_before_the_pull_and_only_once() -> None:
+    """After the transfer the store looks the same either way, so the question cannot wait."""
+    jobs = _jobs()
+    job = jobs.start(_request())
+    asked: list[str] = []
+
+    class _Watching(FakeRuntime):
+        def models(self) -> tuple[PulledModel, ...]:
+            asked.append(f"models:{len(self.pulls)}")
+            return super().models()
+
+    await InstallRunner(jobs, _Watching(pulled=_landed())).run(job.job_id)
+    # The first listing is the origin's, and it happens with nothing pulled yet; verification asks
+    # again afterwards, which is how it checks what landed rather than what was requested.
+    assert asked[0] == "models:0"

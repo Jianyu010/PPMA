@@ -277,6 +277,24 @@ def test_removing_a_model_asks_the_daemon_to_delete_that_one() -> None:
     ]
 
 
+def test_a_delete_that_worked_is_not_read_as_a_failure_because_it_has_no_body() -> None:
+    """A real delete answers HTTP 200 and no body at all, so success is the status alone."""
+    runtime, opened = _runtime(FakeResponse(200, body=b""))
+    runtime.remove("qwen3:4b")
+    assert opened[0].closed is True
+
+
+def test_a_delete_the_daemon_refused_quotes_the_reason_it_gave() -> None:
+    """A delete that did not happen must never look like one that did (§8.2, D15)."""
+    runtime, _ = _runtime(
+        FakeResponse(404, body=json.dumps({"error": "model 'qwen3:4b' not found"}).encode())
+    )
+    with pytest.raises(LocalRuntimeError) as refused:
+        runtime.remove("qwen3:4b")
+    assert "model 'qwen3:4b' not found" in str(refused.value)
+    assert refused.value.transient is True
+
+
 TEXT_ASK = SyntheticAsk(check=SyntheticCheck.TEXT, prompt=PROBE_PROMPT, max_tokens=16)
 
 

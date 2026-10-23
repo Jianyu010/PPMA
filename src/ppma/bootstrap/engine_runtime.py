@@ -98,7 +98,7 @@ from ppma.hyper_agent.ports.local_install import (
     InstallStart,
 )
 from ppma.hyper_agent.ports.local_process import LocalProcessHost, ProcessHandle
-from ppma.hyper_agent.ports.local_runtime import LocalRuntime
+from ppma.hyper_agent.ports.local_runtime import LocalRuntime, LocalRuntimeError
 from ppma.hyper_agent.ports.settings import (
     POLICY_VERSION,
     CatalogSelection,
@@ -1346,6 +1346,7 @@ class EngineManager:
 
     def _local_view(self) -> LocalEngineView:
         binding = self._local_binding or {}
+        installed = self._installed()
         return LocalEngineView(
             deployment_mode=self._local_mode,
             provider=str(binding.get("provider") or LOCAL_PROVIDER),
@@ -1356,7 +1357,23 @@ class EngineManager:
             trust=self._local_trust.level.value,
             cleared=sorted(self._local_trust.cleared),
             catalog_selection=self._local_selection,
+            installed_model=installed.model if installed is not None else None,
+            removable=installed is not None and installed.already_present is False,
+            reclaimable_bytes=installed.total_bytes if installed is not None else None,
         )
+
+    def _installed(self) -> InstallJob | None:
+        """The newest install that finished ready, so the card can offer to delete its model.
+
+        Only ``ready_unprofiled`` counts: a job that failed or was cancelled may have left bytes
+        behind, but nothing verified that they are this model's, and a delete is not a place to
+        find out. The newest wins because the owner's last install is the one they can see; an
+        older one becomes visible again once it is deleted.
+        """
+        for job in self.install_jobs.jobs():
+            if job.phase is InstallPhase.READY_UNPROFILED:
+                return job
+        return None
 
     def routing_counts(self) -> RoutingCounts:
         """What routing has done since this process started (#773 §16).
@@ -1438,14 +1455,13 @@ class EngineManager:
                 api_ready=self.agent.selected("main") is not None,
             )
 
-    async def detach_local(self) -> RoutingView:
-        """Forget the local engine, switch routing off and stop a runtime PPMA started (§8.1).
+    def _release(self) -> tuple[RoutingView, str | None]:
+        """Forget the local binding and switch routing off, without touching any process.
 
-        The binding is forgotten first, under the same lock as every other routing change, so no
-        send can reach the endpoint once this returns. Only then is a process asked to exit, and
-        only the one PPMA launched: an instance the owner runs, and one attached from elsewhere,
-        has no handle on the install record and is left alone. A model's files stay either way —
-        detaching a service is not deleting a download.
+        Every routing change takes the same lock, so once this returns no send can reach the local
+        endpoint. Stopping a process is deliberately not part of it: deleting a model needs the
+        service that holds the model to keep answering, and only a caller that knows the order it
+        wants may decide when the runtime goes away (§8.1, D15).
         """
         with self._guard, self._update_lock:
             binding = self._local_binding
@@ -1472,10 +1488,63 @@ class EngineManager:
                 local=self._local_view(),
                 api_ready=self.agent.selected("main") is not None,
             )
-        stopped = await asyncio.to_thread(self._stop_managed, (binding or {}).get("base_url"))
+            return view, (binding or {}).get("base_url")
+
+    async def detach_local(self) -> RoutingView:
+        """Forget the local engine, switch routing off and stop a runtime PPMA started (§8.1).
+
+        The binding is forgotten first, under the same lock as every other routing change, so no
+        send can reach the endpoint once this returns. Only then is a process asked to exit, and
+        only the one PPMA launched: an instance the owner runs, and one attached from elsewhere,
+        has no handle on the install record and is left alone. A model's files stay either way —
+        detaching a service is not deleting a download.
+        """
+        view, endpoint = self._release()
+        stopped = await asyncio.to_thread(self._stop_managed, endpoint)
         if stopped is not None:
             logger.info("local: stopped the runtime PPMA started on %s", stopped.endpoint)
         return view
+
+    async def delete_local_model(self) -> LocalEngineView:
+        """Delete the model PPMA installed and leave the owner on the API alone (§8.2, §24).
+
+        The order is the design. A running install is refused rather than cancelled — a download is
+        the owner's work, and spending it to free space for a different model is not a trade PPMA
+        gets to make unasked (D15). The binding is then released, so no send reaches the model while
+        its files are going away, but the service itself is deliberately *not* stopped yet: the same
+        daemon that holds the model is the only thing that can delete it. Only a successful delete
+        ends the runtime PPMA started, and the owner's API configuration is never part of this.
+
+        Two refusals carry the whole safety story, and both are answers rather than best efforts: a
+        model the owner already held before PPMA pulled it, and one whose origin was never recorded,
+        are not PPMA's to delete. Deleting either would remove someone else's copy (D12), which is
+        why "we are not sure" is treated exactly like "it was already here".
+        """
+        if self.install_jobs.active() is not None:
+            raise ValueError("an install is still running; cancel it first, then delete this model")
+        job = self._installed()
+        if job is None:
+            raise ValueError("this PPMA has no installed model to delete")
+        if job.already_present is not False:
+            raise ValueError(
+                "this model was already on the machine before PPMA asked for it, so it is not "
+                "PPMA's to delete; remove it with the local runtime the owner uses"
+            )
+        _, endpoint = self._release()
+        try:
+            await asyncio.to_thread(self._install_runtime.remove, job.model)
+        except LocalRuntimeError as exc:
+            raise ValueError(
+                f"the local runtime could not delete {job.model} ({exc}); nothing was removed"
+            ) from exc
+        self.install_jobs.mark_removed(job.job_id)
+        stopped = await asyncio.to_thread(self._stop_managed, endpoint)
+        if stopped is not None:
+            logger.info("local: stopped the runtime PPMA started on %s", stopped.endpoint)
+        # Read again rather than reusing the released view: it was taken while the record still
+        # said the model was there, and the answer has to be the state the owner now has.
+        with self._guard:
+            return self._local_view()
 
     def _stop_managed(self, endpoint: str | None) -> ProcessHandle | None:
         """Stop the runtime PPMA started for ``endpoint``, if any, and only if it is still ours.

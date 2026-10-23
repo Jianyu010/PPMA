@@ -872,3 +872,86 @@ def test_the_restart_button_reaches_the_start_route() -> None:
     assert '"/_local/routing/local/start"' in client
     zh = (ASSET / "i18n" / "zh.js").read_text(encoding="utf-8")
     assert '"Start it again": "重新启动"' in zh
+
+
+def test_the_delete_button_reaches_the_delete_route() -> None:
+    """The second click sends one DELETE to the model route, and the card says what happened."""
+    model = (ASSET / "model.js").read_text(encoding="utf-8")
+    assert "onDelete: deleteModel" in model
+    assert "onDeleteAsk: askDelete" in model
+    assert "localInstall.deleteModel()" in model
+    client = (ASSET / "client.js").read_text(encoding="utf-8")
+    assert 'call("DELETE", "/_local/routing/local/model")' in client
+    zh = (ASSET / "i18n" / "zh.js").read_text(encoding="utf-8")
+    assert '"Delete it for good": "永久删除"' in zh
+    assert '"Keep it": "保留"' in zh
+
+
+def test_deleting_the_model_takes_two_clicks_and_says_what_it_costs() -> None:
+    """§8.2: deleting is permanent, so the first click only asks and the second one does it."""
+    module = (ASSET / "local.js").as_uri()
+    script = f"""
+      {STUB}
+      const {{ localCard }} = await import({json.dumps(module)});
+      const asked = [];
+      const deleted = [];
+      const kept = [];
+      const card = (local, options = {{}}) => localCard({{
+        settings: {{ enabled: true, strictness: 0 }},
+        local,
+        api_ready: true,
+      }}, {{
+        onDeleteAsk: () => asked.push(true),
+        onDelete: () => deleted.push(true),
+        onDeleteKeep: () => kept.push(true),
+        ...options,
+      }});
+      const installed = {{
+        deployment_mode: "managed",
+        status: "works",
+        model: "qwen3:8b",
+        installed_model: "qwen3:8b",
+        removable: true,
+        reclaimable_bytes: 4.9 * 1024 ** 3,
+      }};
+      const nodes = walk(card(installed));
+      const button = nodes.find((node) => "data-local-delete" in node.attrs);
+      button.events.click[0]();
+      const armed = walk(card(installed, {{ confirmDelete: true }}));
+      const confirm = armed.find((node) => "data-local-delete-confirm" in node.attrs);
+      const keep = armed.find((node) => "data-local-delete-keep" in node.attrs);
+      confirm.events.click[0]();
+      keep.events.click[0]();
+      const foreign = walk(card({{
+        ...installed,
+        removable: false,
+      }}));
+      console.log(JSON.stringify({{
+        label: text(button),
+        asked,
+        deleted,
+        kept,
+        // The armed step names the consequence instead of asking the same question twice.
+        confirmLabel: text(confirm),
+        keepLabel: text(keep),
+        armedOffersFirst: armed.some((node) => "data-local-delete" in node.attrs),
+        // A model the owner already had never gets a button, and the card says why.
+        foreignButton: foreign.some((node) => "data-local-delete" in node.attrs),
+        foreignNote: foreign.some((node) => "data-local-foreign" in node.attrs),
+        // Nothing installed means no row at all.
+        empty: walk(card({{ deployment_mode: "none", status: "not_installed" }}))
+          .some((node) => "data-local-removable" in node.attrs),
+      }}));
+    """
+    answer = _run_node(script)
+    assert answer["label"] == "Delete the model (4.9 GB)"
+    assert answer["asked"] == [True]
+    assert answer["deleted"] == [True]
+    assert answer["kept"] == [True]
+    assert answer["confirmLabel"] == "Delete it for good"
+    assert answer["keepLabel"] == "Keep it"
+    # The armed step replaces the first button rather than adding a second way to delete.
+    assert answer["armedOffersFirst"] is False
+    assert answer["foreignButton"] is False
+    assert answer["foreignNote"] is True
+    assert answer["empty"] is False

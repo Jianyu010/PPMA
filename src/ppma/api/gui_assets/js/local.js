@@ -151,6 +151,10 @@ export function localCard(
     onCancel = () => {},
     onResume = () => {},
     onStart = () => {},
+    confirmDelete = false,
+    onDeleteAsk = () => {},
+    onDelete = () => {},
+    onDeleteKeep = () => {},
     message = null,
   } = {},
 ) {
@@ -198,6 +202,9 @@ export function localCard(
     ),
   );
   body.push(localStateRow(view.local, { busy, onStart }));
+  // What PPMA put on disk, and the one way to get that space back. Shown only when an install
+  // record says a model is there: an empty row would be a nag for an owner who never installed.
+  body.push(removeModelRow(view.local, { busy, confirming: confirmDelete, onAsk: onDeleteAsk, onDelete, onKeep: onDeleteKeep }));
   // The optional half: this machine could take a model PPMA downloads itself, and a job that is
   // already running is shown here rather than being lost when the page is reopened (§8.4).
   body.push(installBlock({ view, candidates, job, busy, onInstall, onAttach, onCancel, onResume }));
@@ -345,6 +352,62 @@ function localStateRow(local, { busy = false, onStart = () => {} } = {}) {
     h("p", { class: "hint" }, sentence),
     local.detail ? h("p", { class: "hint", "data-local-detail": "" }, local.detail) : null,
     restart,
+  );
+}
+
+/**
+ * The model PPMA installed, and the one way to give the space back (§8.2, D15).
+ *
+ * Deleting is permanent, so it takes two clicks and the second one says what it does. The sentence
+ * under it is state, not advice: a model the owner already had — or one PPMA cannot prove it
+ * downloaded — is shown as theirs and never gets a button (D12).
+ */
+function removeModelRow(local, { busy = false, confirming = false, onAsk = () => {}, onDelete = () => {}, onKeep = () => {} } = {}) {
+  if (!local?.installed_model) return null;
+  const size = installSize(local.reclaimable_bytes);
+  const what = size === null
+    ? t("PPMA installed {model}.", { model: local.installed_model })
+    : t("PPMA installed {model}, using {size}.", { model: local.installed_model, size });
+  const controls = local.removable
+    ? (confirming
+      ? [
+        h("button", {
+          class: "btn danger",
+          type: "button",
+          disabled: busy,
+          "data-local-delete-confirm": "",
+          onclick: () => onDelete(),
+        }, t("Delete it for good")),
+        h("button", {
+          class: "btn",
+          type: "button",
+          disabled: busy,
+          "data-local-delete-keep": "",
+          onclick: () => onKeep(),
+        }, t("Keep it")),
+      ]
+      : [
+        h("button", {
+          class: "btn",
+          type: "button",
+          disabled: busy,
+          "data-local-delete": "",
+          onclick: () => onAsk(),
+        }, size === null ? t("Delete the model") : t("Delete the model ({size})", { size })),
+      ])
+    : [];
+  return h(
+    "div",
+    { class: "field", "data-local-removable": "" },
+    h("span", { class: "field-label" }, t("The model on this machine")),
+    h("p", { class: "hint" }, what),
+    local.removable
+      ? (confirming
+        ? h("p", { class: "hint" }, t("Deleting removes the files. PPMA keeps your API settings and answers from the API engine."))
+        : h("p", { class: "hint" }, t("Deleting frees the space and leaves you on the API engine.")))
+      : h("p", { class: "hint", "data-local-foreign": "" },
+        t("PPMA did not download this model, or cannot tell, so it will not delete it. Remove it with the runtime you use.")),
+    controls,
   );
 }
 

@@ -109,6 +109,10 @@ class InstallPhase(StrEnum):
     answers ``GET /_local/routing/local/candidates``: by the time a job exists the owner has chosen,
     so a job walks ``preparing_runtime`` onward. ``paused``, ``cancelled`` and ``failed`` are
     branches off that walk; only ``ready_unprofiled``, ``cancelled`` and ``failed`` are terminal.
+
+    ``removed`` is the one terminal phase a finished job can still reach: the owner asked for
+    the model to be deleted, and the record says so rather than forgetting the install ever
+    happened (§8.2).
     """
 
     NOT_INSTALLED = "not_installed"
@@ -120,6 +124,7 @@ class InstallPhase(StrEnum):
     STARTING = "starting"
     BENCHMARKING = "benchmarking"
     READY_UNPROFILED = "ready_unprofiled"
+    REMOVED = "removed"
     PAUSED = "paused"
     CANCELLED = "cancelled"
     FAILED = "failed"
@@ -220,6 +225,18 @@ class InstallJob(BaseModel):
     ``None`` until ``benchmarking`` has asked anything, which is also what a job cancelled earlier
     reports: no profile is better than a profile that describes checks nobody ran (§8.4, D13).
     """
+    already_present: bool | None = None
+    """Whether the pinned bytes were in the runtime *before* this install asked for them.
+
+    A pull cannot tell "downloaded" from "already had it", and the two differ for deletion: a
+    model the owner already held is theirs, so removing it would delete their copy rather than
+    something PPMA installed (§8.2, D12). The question is asked once, before the pull.
+
+    ``None`` is "not established": a record written before this was recorded, or a runtime that
+    would not answer. It is never read as "no", because only a positive "PPMA put these bytes
+    here" may lead to a deletion, and a guess is not evidence (§8.4, D15).
+    """
+
     managed: ProcessHandle | None = None
     """The runtime process this install started, when it had to start one.
 

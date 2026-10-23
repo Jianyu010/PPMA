@@ -392,6 +392,14 @@ export const localInstall = {
   // A start says a process answered; it never says the model can answer. The probe is the second
   // question, and it does not generate, so asking it costs no tokens (§8.4).
   probeLocal: async () => call("POST", "/_local/routing/local/probe"),
+  // Delete the model PPMA installed and go back to the API alone (§8.2). A refusal is PPMA's
+  // answer, not a failure to retry: a model the owner already had is theirs and stays.
+  deleteModel: async () => {
+    if (sources.engines.mode !== "live") {
+      throw new PpmaError(503, t("PPMA is not ready. Open or restart its desktop app and try again."));
+    }
+    return call("DELETE", "/_local/routing/local/model");
+  },
 };
 
 // ------------------------------------------------------------------ inference usage (read-only status, #677)

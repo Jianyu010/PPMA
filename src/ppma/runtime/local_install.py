@@ -53,7 +53,14 @@ WALK: tuple[InstallPhase, ...] = (
 )
 """The phases a job steps through, in order; a job starts at the first one and may not skip."""
 
-FINISHED = frozenset({InstallPhase.READY_UNPROFILED, InstallPhase.CANCELLED, InstallPhase.FAILED})
+FINISHED = frozenset(
+    {
+        InstallPhase.READY_UNPROFILED,
+        InstallPhase.REMOVED,
+        InstallPhase.CANCELLED,
+        InstallPhase.FAILED,
+    }
+)
 """Phases that end a job: nothing may change one afterwards, and a new job may start."""
 
 _WALKING = frozenset(WALK[:-1])
@@ -165,6 +172,18 @@ class InstallJobs:
                 raise ValueError("downloaded bytes cannot exceed the size this job was opened for")
             return self._store(job.model_copy(update={"completed_bytes": completed_bytes}))
 
+    def record_origin(self, job_id: str, already_present: bool | None) -> InstallJob:
+        """Keep what the runtime held before this install pulled, so deletion has an owner.
+
+        Written once, before the transfer, because afterwards the store looks the same either way.
+        ``None`` records "could not tell" rather than "no": a later delete refuses an unknown
+        origin, so a runtime that refused to list its models never turns into a deletion (§8.2).
+        """
+        with self._lock:
+            job = self._require(job_id)
+            self._require_walking(job)
+            return self._store(job.model_copy(update={"already_present": already_present}))
+
     def record_benchmark(self, job_id: str, profile: BenchmarkProfile) -> InstallJob:
         """Keep what the install test measured, and the one number the attach flow reports from it.
 
@@ -260,6 +279,22 @@ class InstallJobs:
                         "error_detail": None,
                     }
                 )
+            )
+
+    def mark_removed(self, job_id: str) -> InstallJob:
+        """Record that this install's model was deleted, so the record stops offering it.
+
+        Only a job that finished ready may be removed: there is nothing verified to delete before
+        that, and a cancelled or failed job may hold bytes nobody proved are this model's. Keeping
+        the record rather than dropping it is what lets the GUI explain where the space went, and
+        what keeps ``already_present`` available if the owner installs the same tag again (§8.2).
+        """
+        with self._lock:
+            job = self._require(job_id)
+            if job.phase is not InstallPhase.READY_UNPROFILED:
+                raise ValueError("only an install that finished ready can have its model removed")
+            return self._store(
+                job.model_copy(update={"phase": InstallPhase.REMOVED, "resume_phase": None})
             )
 
     def fail(self, job_id: str, error: InstallError, detail: str | None = None) -> InstallJob:

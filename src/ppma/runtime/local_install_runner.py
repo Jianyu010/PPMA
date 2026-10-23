@@ -131,6 +131,7 @@ class InstallRunner:
 
     async def _download(self, job: InstallJob) -> InstallJob:
         total = job.total_bytes
+        job = await self._note_origin(job)
 
         def on_progress(event: PullProgress) -> None:
             if self._moved(job):
@@ -148,6 +149,25 @@ class InstallRunner:
             moved = self._unless_moved(job)
             return moved if moved is not None else job
         return self._advance(job)
+
+    async def _note_origin(self, job: InstallJob) -> InstallJob:
+        """Ask the runtime what it already held, before the pull makes the question unanswerable.
+
+        Only the digest decides this. A tag that is here with different bytes is about to be
+        replaced by this install, so what ends up on disk afterwards is PPMA's; a tag that is here
+        with the pinned digest is the owner's own copy, and PPMA installed nothing. A runtime that
+        will not list its models leaves the origin unknown, which a delete reads as "not mine".
+        """
+        try:
+            held = await asyncio.to_thread(self._runtime.models)
+        except LocalRuntimeError:
+            return self._jobs.record_origin(job.job_id, None)
+        present = any(
+            tag_key(entry.model) == tag_key(job.model)
+            and digest_key(entry.digest) == digest_key(job.digest)
+            for entry in held
+        )
+        return self._jobs.record_origin(job.job_id, present)
 
     def _verify(self, job: InstallJob) -> InstallJob:
         landed = self._landed(job)

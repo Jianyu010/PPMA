@@ -81,6 +81,9 @@ export function renderModel(root) {
     loaded: false, main: null, system1: null, s1Enabled: false, busy: null,
     message: null, dispatch: [], routing: null, diagnostics: null,
     candidates: null, install: null,
+    // Deleting a model is permanent, so the first click only arms the second (§8.2). Kept outside
+    // the view because it is the page's own transient state, not something PPMA answered.
+    confirmDelete: false,
   };
   let loading = false;
   let modelLookup = { kind: null, models: [], detail: null, loading: false };
@@ -320,6 +323,10 @@ export function renderModel(root) {
         onCancel: cancelInstall,
         onResume: resumeInstall,
         onStart: startLocal,
+        confirmDelete: state.confirmDelete,
+        onDeleteAsk: askDelete,
+        onDelete: deleteModel,
+        onDeleteKeep: keepModel,
         message: state.message?.slot === "routing"
           ? { tone: state.message.tone, text: state.message.text }
           : null,
@@ -511,6 +518,38 @@ export function renderModel(root) {
       state.message = { slot: "routing", tone: "error", text: describe(error) };
     }
     state.busy = null;
+    draw();
+  };
+
+  // Deleting a model the owner installed: two clicks, and the first one only asks (§8.2, D15).
+  // The answer is the local engine alone, so the card updates without re-reading the preference;
+  // PPMA has already switched routing to the API by the time it answers.
+  const deleteModel = async () => {
+    if (state.busy !== null) return;
+    state.busy = "local";
+    state.message = null;
+    draw();
+    try {
+      const local = await localInstall.deleteModel();
+      state.routing = { ...state.routing, local };
+      state.install = null;
+      state.message = { slot: "routing", tone: "ok", text: t("The model is gone. PPMA answers from the API engine.") };
+    } catch (error) {
+      state.message = { slot: "routing", tone: "error", text: describe(error) };
+    }
+    state.confirmDelete = false;
+    state.busy = null;
+    draw();
+  };
+
+  const askDelete = () => {
+    state.confirmDelete = true;
+    state.message = null;
+    draw();
+  };
+
+  const keepModel = () => {
+    state.confirmDelete = false;
     draw();
   };
 
