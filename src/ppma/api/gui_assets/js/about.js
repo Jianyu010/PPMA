@@ -7,17 +7,23 @@ import { fill, h, icon } from "./dom.js";
 import { t } from "./i18n.js";
 
 const short = (commit) => (commit ? commit.slice(0, 7) : null);
-const joined = (...parts) => parts.filter(Boolean).join(" ");
+/** The parts that are there, space-joined; null (shown as unknown) when none is (#1324). */
+const joined = (...parts) => parts.filter(Boolean).join(" ") || null;
 
+/** A value in words: the page shows it in the page's language, the copy in English (#1324). */
+const phrase = (copy, shown) => ({ copy, shown });
+
+/** "stable (ppma-v0.2.0) @ 4f2c9e1": the ref whenever it says more than the channel's name. */
 function install(record) {
   if (!record) return null;
-  const ref = record.channel === "ref" && record.ref ? record.ref : null;
+  const ref = record.ref && record.ref !== record.channel ? record.ref : null;
   return joined(record.channel, ref && `(${ref})`, record.commit && `@ ${short(record.commit)}`);
 }
 
-/** "kind · model"; an empty slot is "Not configured" only when PPMA itself said so. */
+/** "kind · model"; "Not configured" only for a slot PPMA listed with no kind, else unknown. */
 function engine(view) {
-  if (!view?.kind) return sources.engines.mode === "live" ? t("Not configured") : null;
+  if (!view) return null;
+  if (!view.kind) return phrase("Not configured", t("Not configured"));
   return view.model ? `${view.kind} · ${view.model}` : view.kind;
 }
 
@@ -54,13 +60,17 @@ export function renderAbout(root) {
     draw();
   };
 
-  /** [English label, value]: the copy keeps English labels, so any maintainer can read a report. */
+  /** [English label, value]: the copy stays in English, so any maintainer can read a report. */
   const rows = () => {
     const a = state.about;
-    const slot = (name) => (state.engines ? engine(state.engines.find((v) => v.slot === name)) : null);
+    // In preview the list is a stand-in: an empty slot there is unknown, not "Not configured".
+    const slot = (name) => {
+      const view = state.engines?.find((v) => v.slot === name);
+      return view?.kind || sources.engines.mode === "live" ? engine(view) : null;
+    };
     return [
       ["PPMA version", a && joined(a.version, a.commit && `(${short(a.commit)})`)],
-      ["Install", a && (install(a.install) ?? t("Not installed (runs from a checkout)"))],
+      ["Install", a && (install(a.install) ?? phrase("Not installed (runs from a checkout)", t("Not installed (runs from a checkout)")))],
       ["North contract", a?.contracts],
       ["Operating system", a && joined(a.os?.name, a.os?.version)],
       ["CPU", a?.arch],
@@ -71,7 +81,7 @@ export function renderAbout(root) {
   };
 
   const copy = async () => {
-    const text = rows().map(([label, value]) => `${label}: ${value ?? "unknown"}`).join("\n");
+    const text = rows().map(([label, value]) => `${label}: ${value?.copy ?? value ?? "unknown"}`).join("\n");
     state.message = (await toClipboard(text))
       ? { tone: "ok", text: t("Copied. Paste it into your bug report.") }
       : { tone: "error", text: t("This window can't reach the clipboard. Select the lines and copy them.") };
@@ -94,7 +104,7 @@ export function renderAbout(root) {
         h(
           "dl",
           { class: "facts", "data-about": "" },
-          rows().flatMap(([label, value]) => [h("dt", {}, t(label)), h("dd", {}, value ?? t("unknown"))]),
+          rows().flatMap(([label, value]) => [h("dt", {}, t(label)), h("dd", {}, value?.shown ?? value ?? t("unknown"))]),
         ),
         h("button", { class: "btn", type: "button", onclick: copy }, icon("copy", 16), t("Copy for a bug report")),
         state.message && h("p", { class: `message ${state.message.tone}`, role: "status" }, state.message.text),
