@@ -1,0 +1,862 @@
+"""Tests for ``ppma.runtime.mission_delivery`` — the Host's committed-outbox sender (§14, §15).
+
+Every test drives the real module over real in-memory storage and the real ``Committer`` seam, so
+what is asserted is the committed state after the operation, not a mock's call log. There is no
+model and no network anywhere: the Missions peer is a ``FakeInbox`` that answers from a script.
+"""
+
+import asyncio
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+
+from ppma.common.mission_protocol import (
+    ControlOperation,
+    CoreToMission,
+    DeliveryReceipt,
+    DeliveryStatus,
+    ExecutionCondition,
+    MissionErrorCode,
+    MissionMatcher,
+    RouteState,
+    TaskControlPayload,
+    TaskLifecycle,
+    error_of,
+)
+from ppma.core.commit import Committer
+from ppma.core.mission_control import inputs, keys
+from ppma.core.mission_control.models import (
+    ControlState,
+    MissionControl,
+    MissionOutbox,
+    MissionQuota,
+    MissionRoute,
+    MissionTask,
+    OutboxKind,
+    OutboxState,
+    key_of,
+)
+from ppma.runtime.mission_delivery import (
+    DATA_QUOTA_BURST,
+    DATA_QUOTA_PER_HOUR,
+    OUTBOX_CAP,
+    CommittedEgress,
+    EgressRequest,
+    MissionDelivery,
+    build_mission_delivery,
+    charge_quota,
+    coalesce,
+    new_quota,
+    scan_batch,
+)
+from ppma.storage.adapters.memory import InMemoryStateStore, in_memory_storage
+from ppma.storage.ports.read import CommitProvenance
+from ppma.storage.ports.write import StateChange
+from ppma_contracts.envelope import Kind, Message, Source
+from ppma_contracts.ids import new_ulid
+from tests.mission_contract import fixtures
+from tests.runtime.manual_clock import ManualClock
+
+_SPACE = fixtures.SPACE
+_TASK = "01JGF7V3B6Q0K3M5N7P9R1T2V4"
+_TASK_TWO = "01JGF7V3B6Q0K3M5N7P9R1T2V5"
+_AT = datetime(2026, 10, 13, 6, 0, tzinfo=UTC)
+"""The ``ManualClock`` start; seeded records are created at or before the current instant."""
+
+
+def _provenance(at: datetime) -> CommitProvenance:
+    return CommitProvenance(actor="test", trigger="test", decision_id=None, basis=(), at=at)
+
+
+async def _seed(state: InMemoryStateStore, records: Sequence[Any], *, at: datetime = _AT) -> None:
+    """Write committed mission records directly, as an already-authorized Core commit would."""
+    changes = [
+        StateChange(key=key_of(record), value=record.model_dump(mode="json")) for record in records
+    ]
+    await state.commit(_SPACE, changes, _provenance(at))
+
+
+def _task(
+    *,
+    task_id: str = _TASK,
+    lifecycle: TaskLifecycle = TaskLifecycle.RUNNING,
+    epoch: int = 1,
+    dispatch_id: str | None = None,
+    attempt_id: str | None = None,
+    at: datetime = _AT,
+) -> MissionTask:
+    binding = None
+    if dispatch_id is not None and attempt_id is not None:
+        binding = fixtures.binding(dispatch_id=dispatch_id, attempt_id=attempt_id)
+    return MissionTask(
+        task_id=task_id,
+        space=_SPACE,
+        work_key="code://repo/A/pull/42",
+        worker_key="worker-1",
+        partition="code/repo=A/claude",
+        task_revision=5,
+        owner_epoch=epoch,
+        lifecycle=lifecycle,
+        execution=ExecutionCondition.RUNNING,
+        binding=binding,
+        created_at=at,
+        updated_at=at,
+    )
+
+
+def _route(
+    *,
+    route_id: str = "R1",
+    task_id: str = _TASK,
+    state: RouteState = RouteState.ACTIVE,
+    at: datetime = _AT,
+) -> MissionRoute:
+    return MissionRoute(
+        route_id=route_id,
+        task_id=task_id,
+        scope_id="S1",
+        owner_epoch=1,
+        route_revision=1,
+        matcher=MissionMatcher(clauses=(fixtures.ci_clause(),)),
+        reason="watch this pull request's CI",
+        state=state,
+        start_sequence=80,
+        installed_at=at,
+        activated_at=at,
+        created_at=at,
+    )
+
+
+def _control(
+    *,
+    message_id: str,
+    task_id: str = _TASK,
+    control_id: str = "C1",
+    target_epoch: int = 1,
+    at: datetime = _AT,
+) -> MissionControl:
+    return MissionControl(
+        control_id=control_id,
+        message_id=message_id,
+        task_id=task_id,
+        operation=ControlOperation.REVOKE,
+        request_revision=5,
+        current_epoch=1,
+        target_epoch=target_epoch,
+        commit_ref="commit-1",
+        state=ControlState.COMMITTED,
+        created_at=at,
+        updated_at=at,
+    )
+
+
+def _intent(
+    message: CoreToMission,
+    *,
+    kind: OutboxKind,
+    task_id: str = _TASK,
+    owner_epoch: int = 1,
+    state: OutboxState = OutboxState.PENDING,
+    attempts: int = 0,
+    next_due_at: datetime | None = None,
+    route_id: str | None = None,
+    control_id: str | None = None,
+    created_at: datetime = _AT,
+) -> MissionOutbox:
+    """One durable send intent whose body is the exact committed message it will ship."""
+    body = message.model_dump(mode="json")
+    return MissionOutbox(
+        message_id=body["message_id"],
+        task_id=task_id,
+        kind=kind,
+        body=body,
+        body_hash=f"hash-{body['message_id']}",
+        owner_epoch=owner_epoch,
+        dispatch_id=message.dispatch_id,
+        attempt_id=message.attempt_id,
+        control_id=control_id,
+        route_id=route_id,
+        required_refs=(),
+        state=state,
+        attempts=attempts,
+        next_due_at=next_due_at,
+        created_at=created_at,
+        updated_at=created_at,
+    )
+
+
+def _control_message(*, task_id: str = _TASK, control_id: str = "C1") -> CoreToMission:
+    """A ``task.control revoke`` whose id is pinned so the committed control can name it."""
+    return CoreToMission(
+        message_id=new_ulid(),
+        space=_SPACE,
+        task_id=task_id,
+        owner_epoch=1,
+        task_revision=5,
+        occurred_at=_AT,
+        type="task.control",
+        payload=TaskControlPayload(
+            operation=ControlOperation.REVOKE,
+            control_id=control_id,
+            commit_ref="commit-1",
+            snapshot=fixtures.snapshot(task_id=task_id, revision=5, epoch=1),
+        ),
+    )
+
+
+def _app_event(message_id: str) -> Message:
+    """An ordinary app event, as the doorbell would hand it to the fan-out."""
+    return Message(
+        id=message_id,
+        kind=Kind.EVENT,
+        type="code.ci_finished",
+        space=_SPACE,
+        source=Source(app="code", app_version="0.0.0"),
+        occurred_at=_AT,
+    )
+
+
+class FakeInbox:
+    """A Missions inbox that answers from a script, recording every message it was handed."""
+
+    def __init__(self, script: Sequence[DeliveryReceipt | MissionErrorCode] = ()) -> None:
+        self.sent: list[CoreToMission] = []
+        self.script = list(script)
+
+    def refuse(self, code: MissionErrorCode) -> None:
+        """Queue one refusal for the next delivery attempt."""
+        self.script.append(code)
+
+    async def deliver(self, message: CoreToMission) -> DeliveryReceipt:
+        """Record the delivery, then answer with the scripted outcome or a plain receipt."""
+        self.sent.append(message)
+        if self.script:
+            answer = self.script.pop(0)
+            if isinstance(answer, MissionErrorCode):
+                return DeliveryReceipt(
+                    message_id=message.message_id,
+                    status=DeliveryStatus.REJECTED,
+                    error=error_of(answer, f"fake inbox refused with {answer.value}"),
+                )
+            return answer
+        return DeliveryReceipt(message_id=message.message_id, status=DeliveryStatus.RECEIVED)
+
+
+class Harness:
+    """A ``MissionDelivery`` over real in-memory storage, the real Committer and a fake inbox."""
+
+    def __init__(self, *, clock: ManualClock, inbox: FakeInbox | None = None) -> None:
+        self.clock = clock
+        self.ledger, self.state, self.boundary = in_memory_storage(clock=clock.now)
+        self.committer = Committer(self.ledger, self.state, clock=clock.now, boundary=self.boundary)
+        self.inbox = inbox if inbox is not None else FakeInbox()
+        self.delivery = build_mission_delivery(
+            self.state, self.committer, self.inbox, clock=clock.now
+        )
+
+    async def seed(self, *records: Any, at: datetime | None = None) -> None:
+        await _seed(self.state, records, at=at if at is not None else self.clock.now())
+
+    async def outbox(self, message_id: str) -> MissionOutbox:
+        stored = await self.state.get(_SPACE, keys.outbox_key(message_id))
+        assert stored is not None, f"outbox {message_id} was not committed"
+        return MissionOutbox.model_validate(stored.value)
+
+    async def written_keys(self) -> set[str]:
+        return {record.key for record in await self.state.list(_SPACE)}
+
+
+@pytest.fixture
+def clock() -> ManualClock:
+    return ManualClock(start=_AT)
+
+
+# ---------------------------------------------------------------- the pending bound (§18)
+
+
+@pytest.mark.anyio
+async def test_more_than_a_thousand_pending_advances_without_deadlock(clock: ManualClock) -> None:
+    """>1,000 owed sends stay bounded per task AND still drain: no wait on room, no lost message.
+
+    The materialization bound holds at exactly :data:`OUTBOX_CAP` while the task's remaining
+    intents wait durably; as soon as the ones in front are acknowledged the next ones surface. If
+    the bound were applied to every record ever written (or the loop waited for room before
+    sending), the task would starve behind its own acknowledged records.
+    """
+    harness = Harness(clock=clock)
+    await harness.seed(_task())
+    total = OUTBOX_CAP + 5
+    for index in range(total):
+        await harness.seed(
+            _intent(
+                fixtures.task_snapshot_message(task_id=_TASK),
+                kind=OutboxKind.SNAPSHOT,
+                created_at=_AT + timedelta(milliseconds=index),
+            )
+        )
+
+    bounded = await harness.delivery.pending(_SPACE, task_id=_TASK)
+    assert len(bounded) == OUTBOX_CAP
+    assert OUTBOX_CAP == 1000, "the per-task bound is exactly 1,000"
+
+    facts = await harness.delivery.drain(_SPACE, task_id=_TASK, limit=OUTBOX_CAP)
+    assert len(facts) == OUTBOX_CAP
+    assert all(fact.state is OutboxState.ACKED for fact in facts)
+    assert len(harness.inbox.sent) == OUTBOX_CAP, "no send was refused or repeated"
+
+    rest = await harness.delivery.pending(_SPACE, task_id=_TASK)
+    assert len(rest) == 5, "the remaining owed intents surfaced; none was lost or stuck"
+    assert all(record.state is OutboxState.PENDING for record in rest)
+
+    left = await harness.delivery.drain(_SPACE, task_id=_TASK)
+    assert len(left) == 5
+    assert await harness.delivery.pending(_SPACE, task_id=_TASK) == ()
+
+
+@pytest.mark.anyio
+async def test_the_bound_is_per_task_not_global(clock: ManualClock) -> None:
+    """Two tasks at the bound keep their own 1,000: one busy task cannot hide another's sends."""
+    harness = Harness(clock=clock)
+    await harness.seed(_task(), _task(task_id=_TASK_TWO))
+    for index in range(OUTBOX_CAP + 1):
+        at = _AT + timedelta(milliseconds=index)
+        await harness.seed(
+            _intent(
+                fixtures.task_snapshot_message(task_id=_TASK),
+                kind=OutboxKind.SNAPSHOT,
+                created_at=at,
+            ),
+            _intent(
+                fixtures.task_snapshot_message(task_id=_TASK_TWO),
+                kind=OutboxKind.SNAPSHOT,
+                task_id=_TASK_TWO,
+                created_at=at,
+            ),
+        )
+    assert len(await harness.delivery.pending(_SPACE, task_id=_TASK)) == OUTBOX_CAP
+    assert len(await harness.delivery.pending(_SPACE, task_id=_TASK_TWO)) == OUTBOX_CAP
+    assert len(await harness.delivery.pending(_SPACE)) == 2 * OUTBOX_CAP
+
+
+def test_scan_batch_stops_at_the_cap_instead_of_waiting_for_active() -> None:
+    """The install-side bound: a full backlog is reported so the caller drains it, not blocks."""
+    roomy = scan_batch(
+        boundary=1200,
+        cursor=0,
+        registered=0,
+        lifecycle=TaskLifecycle.RUNNING,
+        execution=ExecutionCondition.RUNNING,
+    )
+    assert roomy.window.limit == inputs.PENDING_CAP
+    assert roomy.live is True
+    assert roomy.backlog is True, "1,200 unregistered events are still owed"
+
+    full = scan_batch(
+        boundary=1200,
+        cursor=0,
+        registered=inputs.PENDING_CAP,
+        lifecycle=TaskLifecycle.RUNNING,
+        execution=ExecutionCondition.RUNNING,
+    )
+    assert full.window.empty is True, "no room: the caller drains the 1,000 it already holds"
+    assert full.window.limit == 0
+
+    caught_up = scan_batch(
+        boundary=80,
+        cursor=80,
+        registered=10,
+        lifecycle=TaskLifecycle.RUNNING,
+        execution=ExecutionCondition.RUNNING,
+    )
+    assert caught_up.window.empty is True, "a caught-up scan waits for live input, not the ledger"
+    assert caught_up.backlog is False
+
+
+# ---------------------------------------------------------------- the three facts (§15)
+
+
+@pytest.mark.anyio
+async def test_an_acknowledgement_is_not_processing(clock: ManualClock) -> None:
+    """Inbox receipt moves the outbox to ``acked`` and leaves the Host's obligation standing."""
+    harness = Harness(clock=clock)
+    await harness.seed(_task())
+    intent = _intent(fixtures.task_snapshot_message(task_id=_TASK), kind=OutboxKind.SNAPSHOT)
+    await harness.seed(intent)
+
+    fact = await harness.delivery.deliver_once(_SPACE, intent)
+    assert fact.acked is True, "the inbox took the message in"
+    assert fact.state is OutboxState.ACKED
+    assert fact.obligation_kept is True, "a receipt never discharges the assignment"
+    assert fact.retry_at is None
+    stored = await harness.outbox(intent.message_id)
+    assert stored.state is OutboxState.ACKED
+    assert stored.acked_at is not None
+    assert stored.attempts == 1
+
+
+@pytest.mark.anyio
+async def test_a_refused_input_request_keeps_the_request_and_what_is_owed(
+    clock: ManualClock,
+) -> None:
+    """A retryable refusal keeps the input request durable and owed; it is never dropped.
+
+    The Host is a transport, not a decider: it must not answer a refused input delivery with a
+    made-up local decision, so the only records this operation writes are the outbox and the data
+    budget. The owed request stays visible for the next attempt.
+    """
+    harness = Harness(clock=clock, inbox=FakeInbox([MissionErrorCode.TEMPORARILY_UNAVAILABLE]))
+    await harness.seed(_task())
+    intent = _intent(
+        fixtures.event_input(task_id=_TASK, event_id=new_ulid()), kind=OutboxKind.EVENT_INPUT
+    )
+    await harness.seed(intent)
+
+    fact = await harness.delivery.deliver_once(_SPACE, intent)
+    assert fact.acked is False, "a refusal is not a receipt"
+    assert fact.state is OutboxState.PENDING, "the request stays owed, not silently dropped"
+    assert fact.obligation_kept is True
+    assert fact.retry_at == clock.now() + timedelta(seconds=1.0), "the retry ladder starts at 1 s"
+    assert fact.reason is not None
+    assert "temporarily_unavailable" in fact.reason
+
+    written = await harness.written_keys()
+    assert keys.outbox_key(intent.message_id) in written
+    assert not {key for key in written if key.startswith(keys.DECISION_REQUESTS_PREFIX)}
+    assert not {key for key in written if key.startswith(keys.RECEIPTS_PREFIX)}
+    others = {key for key in written if key != keys.task_key(_TASK)}
+    assert all(
+        key.startswith(keys.OUTBOX_PREFIX) or key.startswith(keys.QUOTA_PREFIX) for key in others
+    ), "no second storage path and no fabricated decision"
+
+    # The next due attempt carries the SAME message id and body — the request is not re-created.
+    await clock.advance_seconds(1.0)
+    due = await harness.delivery.due(_SPACE, task_id=_TASK)
+    assert [record.message_id for record in due] == [intent.message_id]
+    assert due[0].body == intent.body
+
+
+@pytest.mark.anyio
+async def test_a_retryable_refusal_then_the_ladder_then_a_terminal_refusal(
+    clock: ManualClock,
+) -> None:
+    """The retry ladder is 1/2/4/8/16/30 and then every 30 s; a terminal code stops at blocked."""
+    harness = Harness(
+        clock=clock,
+        inbox=FakeInbox([MissionErrorCode.TEMPORARILY_UNAVAILABLE] * 7),
+    )
+    await harness.seed(_task())
+    intent = _intent(fixtures.task_snapshot_message(task_id=_TASK), kind=OutboxKind.SNAPSHOT)
+    await harness.seed(intent)
+
+    delays: list[float] = []
+    for _ in range(7):
+        due = await harness.delivery.due(_SPACE, task_id=_TASK)
+        assert due, "the record must still be due at every rung of the ladder"
+        fact = await harness.delivery.deliver_once(_SPACE, due[0])
+        assert fact.state is OutboxState.PENDING
+        assert fact.retry_at is not None
+        delay = (fact.retry_at - clock.now()).total_seconds()
+        delays.append(delay)
+        await clock.advance_seconds(delay + 0.001)
+
+    assert delays == [1.0, 2.0, 4.0, 8.0, 16.0, 30.0, 30.0]
+    assert delays[-1] == inputs.RETRY_INTERVAL
+    assert inputs.RETRY_INTERVAL == 30.0, "30 s is the steady state"
+
+    harness.inbox.refuse(MissionErrorCode.REVISION_CONFLICT)
+    due = await harness.delivery.due(_SPACE, task_id=_TASK)
+    fact = await harness.delivery.deliver_once(_SPACE, due[0])
+    assert fact.state is OutboxState.BLOCKED, "a non-retryable code is not retried"
+    assert fact.retry_at is None
+    assert fact.acked is False
+    assert fact.reason is not None
+    assert "revision_conflict" in fact.reason
+    stored = await harness.outbox(intent.message_id)
+    assert stored.blocked_cause is not None, "the terminal cause is kept, never discarded"
+    assert await harness.delivery.due(_SPACE, task_id=_TASK) == (), "blocked is not due again"
+
+
+@pytest.mark.anyio
+async def test_an_unsettled_inbox_call_is_retried_not_lost(clock: ManualClock) -> None:
+    """A transport exception is retried with the same id; it is never read as a receipt."""
+
+    class Broken(FakeInbox):
+        async def deliver(self, message: CoreToMission) -> DeliveryReceipt:
+            raise TimeoutError("the Missions peer did not answer")
+
+    harness = Harness(clock=clock, inbox=Broken())
+    await harness.seed(_task())
+    intent = _intent(fixtures.task_snapshot_message(task_id=_TASK), kind=OutboxKind.SNAPSHOT)
+    await harness.seed(intent)
+
+    fact = await harness.delivery.deliver_once(_SPACE, intent)
+    assert fact.acked is False
+    assert fact.state is OutboxState.PENDING
+    assert fact.retry_at == clock.now() + timedelta(seconds=1.0)
+    assert fact.obligation_kept is True
+
+
+# ---------------------------------------------------------------- the data budget (§15, §18)
+
+
+def test_the_data_budget_is_120_an_hour_with_a_burst_of_ten(clock: ManualClock) -> None:
+    """Refill is rate-based and restores a spent budget instead of resetting it."""
+    assert DATA_QUOTA_PER_HOUR == 120
+    assert DATA_QUOTA_BURST == 10
+    quota = new_quota(_TASK, clock.now())
+    assert quota.burst_tokens == float(DATA_QUOTA_BURST)
+    assert quota.rate_per_hour == DATA_QUOTA_PER_HOUR
+
+    granted = 0
+    for _ in range(11):
+        charge = charge_quota(quota, now=clock.now(), data=True)
+        assert charge.allowed is (granted < DATA_QUOTA_BURST)
+        if charge.allowed:
+            granted += 1
+            quota = quota.model_copy(
+                update={"burst_tokens": charge.tokens, "refilled_at": clock.now()}
+            )
+        else:
+            assert charge.retry_at == clock.now() + timedelta(seconds=30.0), (
+                "one token accrues every 30 s at 120/hour"
+            )
+    assert granted == DATA_QUOTA_BURST
+
+    # Sixty seconds of refill buys exactly two tokens; an hour cannot exceed the burst capacity.
+    minute = charge_quota(
+        quota.model_copy(update={"refilled_at": clock.now() - timedelta(seconds=60)}),
+        now=clock.now(),
+        data=True,
+    )
+    assert minute.tokens == 1.0, "2 tokens accrued, 1 was spent by this very send"
+    hour = charge_quota(
+        quota.model_copy(update={"refilled_at": clock.now() - timedelta(hours=1)}),
+        now=clock.now(),
+        data=True,
+    )
+    assert hour.tokens == float(DATA_QUOTA_BURST - 1), "the burst is the ceiling, not 120"
+
+
+def test_control_and_acknowledgement_traffic_is_never_queued_behind_data(
+    clock: ManualClock,
+) -> None:
+    """A spent data budget cannot hold a control or an acknowledgement behind it."""
+    spent = new_quota(_TASK, clock.now()).model_copy(update={"burst_tokens": 0.0})
+    charge = charge_quota(spent, now=clock.now(), data=False)
+    assert charge.allowed is True
+    assert charge.tokens == 0.0
+    assert charge.retry_at is None
+
+
+@pytest.mark.anyio
+async def test_the_eleventh_data_send_waits_and_then_goes(clock: ManualClock) -> None:
+    """The budget is enforced at egress: the 11th input is held, then delivered 30 s later."""
+    harness = Harness(clock=clock)
+    await harness.seed(_task())
+    for index in range(11):
+        await harness.seed(
+            _intent(
+                fixtures.event_input(task_id=_TASK, event_id=new_ulid()),
+                kind=OutboxKind.EVENT_INPUT,
+                created_at=_AT + timedelta(milliseconds=index),
+            )
+        )
+    facts = await harness.delivery.drain(_SPACE, task_id=_TASK)
+    assert len(facts) == 11
+    assert sum(1 for fact in facts if fact.state is OutboxState.ACKED) == DATA_QUOTA_BURST
+    held = [fact for fact in facts if fact.state is OutboxState.PENDING]
+    assert len(held) == 1, "the 11th send is held, not dropped and not sent"
+    assert len(harness.inbox.sent) == DATA_QUOTA_BURST, "the peer never saw the held send"
+    assert held[0].retry_at == clock.now() + timedelta(seconds=30.0)
+    stored = await harness.outbox(held[0].message_id)
+    assert stored.state is OutboxState.PENDING
+    assert stored.attempts == 0, "a budget hold is not a failed attempt"
+
+    await clock.advance_seconds(30.0)
+    assert await harness.delivery.due(_SPACE, task_id=_TASK) != ()
+    later = await harness.delivery.drain(_SPACE, task_id=_TASK)
+    assert [fact.state for fact in later] == [OutboxState.ACKED]
+    assert len(harness.inbox.sent) == DATA_QUOTA_BURST + 1
+
+
+@pytest.mark.anyio
+async def test_the_budget_survives_a_restart(clock: ManualClock) -> None:
+    """A rebuilt sender restores the committed balance: a restart never hands back a full burst."""
+    harness = Harness(clock=clock)
+    await harness.seed(_task())
+    await harness.seed(
+        new_quota(_TASK, clock.now()).model_copy(update={"burst_tokens": 0.0, "delivered": 10})
+    )
+    intent = _intent(
+        fixtures.event_input(task_id=_TASK, event_id=new_ulid()), kind=OutboxKind.EVENT_INPUT
+    )
+    await harness.seed(intent)
+
+    rebuilt = MissionDelivery(harness.state, harness.committer, harness.inbox, clock=clock.now)
+    fact = await rebuilt.deliver_once(_SPACE, intent)
+    assert fact.state is OutboxState.PENDING, "the committed zero balance still binds"
+    stored = await harness.state.get(_SPACE, keys.quota_key(_TASK))
+    assert stored is not None
+    assert MissionQuota.model_validate(stored.value).burst_tokens < 1.0
+
+
+# ---------------------------------------------------------------- coalescing (§15)
+
+
+def test_the_coalescing_window_is_five_seconds_on_the_exact_resource_and_version() -> None:
+    """Only the same resource and version inside five seconds collapses into the kept event."""
+    assert inputs.COALESCE_WINDOW_SECONDS == 5.0
+    first = inputs.InputObservation(
+        event_id="E1",
+        kind="code.ci_finished",
+        resource_id="repo/A/pull/42",
+        version="sha-a",
+        at=_AT,
+    )
+    within = inputs.InputObservation(
+        event_id="E2",
+        kind="code.ci_finished",
+        resource_id="repo/A/pull/42",
+        version="sha-a",
+        at=_AT + timedelta(seconds=5.0),
+    )
+    outside = inputs.InputObservation(
+        event_id="E3",
+        kind="code.ci_finished",
+        resource_id="repo/A/pull/42",
+        version="sha-a",
+        at=_AT + timedelta(seconds=5.001),
+    )
+    other_version = inputs.InputObservation(
+        event_id="E4",
+        kind="code.ci_finished",
+        resource_id="repo/A/pull/42",
+        version="sha-b",
+        at=_AT + timedelta(seconds=1.0),
+    )
+    other_resource = inputs.InputObservation(
+        event_id="E5",
+        kind="code.ci_finished",
+        resource_id="repo/A/pull/43",
+        version="sha-a",
+        at=_AT + timedelta(seconds=1.0),
+    )
+
+    assert coalesce([first, within]) == ("E2",)
+    assert coalesce([first, outside]) == (), "outside the window is a new observation"
+    assert coalesce([first, other_version]) == (), "a new version is never swallowed"
+    assert coalesce([first, other_resource]) == ()
+    assert coalesce([first, within, outside, other_version]) == ("E2",)
+
+
+# ---------------------------------------------------------------- per-operation recheck (§14)
+
+
+def _request(
+    *,
+    kind: OutboxKind = OutboxKind.SNAPSHOT,
+    owner_epoch: int = 1,
+    route_id: str | None = None,
+    control_id: str | None = None,
+    message_id: str = "M1",
+    dispatch_id: str | None = None,
+    attempt_id: str | None = None,
+) -> EgressRequest:
+    return EgressRequest(
+        space=_SPACE,
+        task_id=_TASK,
+        message_id=message_id,
+        kind=kind,
+        owner_epoch=owner_epoch,
+        dispatch_id=dispatch_id,
+        attempt_id=attempt_id,
+        route_id=route_id,
+        control_id=control_id,
+        required_refs=(),
+        body={},
+    )
+
+
+@pytest.mark.anyio
+async def test_egress_is_rechecked_per_operation_against_committed_state(
+    clock: ManualClock,
+) -> None:
+    """A withdrawal committed between two sends is seen by the second send, with no cache."""
+    harness = Harness(clock=clock)
+    await harness.seed(_task())
+    egress = CommittedEgress(harness.state)
+
+    first = await egress(_request())
+    assert first.allowed is True
+
+    await harness.seed(_task(lifecycle=TaskLifecycle.REVOKED, epoch=2, at=clock.now()))
+    second = await egress(_request())
+    assert second.allowed is False, "the same check now sees the committed revoke"
+    assert second.retryable is False, "an advanced epoch is not a transient failure"
+    assert "owner_epoch" in (second.reason or "")
+
+    current = await egress(_request(owner_epoch=2))
+    assert current.allowed is False, "a revoked task sends no new work even at the new epoch"
+    assert current.reason is not None
+    assert "revoked" in current.reason
+
+
+@pytest.mark.anyio
+async def test_a_route_scoped_send_needs_a_still_delivering_route(clock: ManualClock) -> None:
+    """A retired route's own revision cannot send; the recheck reads the route, not a memory."""
+    harness = Harness(clock=clock)
+    await harness.seed(_task(), _route(state=RouteState.ACTIVE))
+    egress = CommittedEgress(harness.state)
+    active = await egress(_request(kind=OutboxKind.EVENT_INPUT, route_id="R1"))
+    assert active.allowed is True
+
+    await harness.seed(_route(state=RouteState.RETIRED))
+    retired = await egress(_request(kind=OutboxKind.EVENT_INPUT, route_id="R1"))
+    assert retired.allowed is False
+    assert retired.retryable is False, "a retired route is terminal, not a transient failure"
+    assert "retired" in (retired.reason or "")
+
+    missing = await egress(_request(kind=OutboxKind.EVENT_INPUT, route_id="R9"))
+    assert missing.allowed is False
+    assert missing.retryable is True
+
+
+@pytest.mark.anyio
+async def test_a_committed_stop_still_reaches_its_own_old_attempt(clock: ManualClock) -> None:
+    """Withdrawing data must never suppress the control that withdraws it (§14.3)."""
+    harness = Harness(clock=clock)
+    await harness.seed(_task())
+    message = _control_message()
+    await harness.seed(_control(message_id=message.message_id, target_epoch=1))
+    egress = CommittedEgress(harness.state)
+
+    await harness.seed(_task(lifecycle=TaskLifecycle.REVOKED, epoch=2, at=clock.now()))
+    allowed = await egress(
+        _request(
+            kind=OutboxKind.CONTROL,
+            control_id="C1",
+            owner_epoch=1,
+            message_id=message.message_id,
+        )
+    )
+    assert allowed.allowed is True, "the control is checked against its own target epoch"
+
+    forged = await egress(
+        _request(kind=OutboxKind.CONTROL, control_id="C1", message_id="not-the-control")
+    )
+    assert forged.allowed is False
+    assert "not the control's" in (forged.reason or "")
+
+    unknown = await egress(_request(kind=OutboxKind.CONTROL, control_id="C9"))
+    assert unknown.allowed is False
+    assert unknown.retryable is True
+
+
+@pytest.mark.anyio
+async def test_an_uncommitted_task_or_unreadable_record_is_never_sent(
+    clock: ManualClock,
+) -> None:
+    """Nothing leaves for a task that is not committed, and a corrupt row is skipped safely."""
+    harness = Harness(clock=clock)
+    egress = CommittedEgress(harness.state)
+    absent = await egress(_request())
+    assert absent.allowed is False
+    assert absent.retryable is False
+
+    await harness.state.commit(
+        _SPACE,
+        [StateChange(key=keys.task_key(_TASK), value={"nonsense": True})],
+        _provenance(clock.now()),
+    )
+    unreadable = await egress(_request())
+    assert unreadable.allowed is False
+    assert "not committed" in (unreadable.reason or "")
+
+    records = await harness.state.list(_SPACE)
+    assert len(records) == 1, "the failed check wrote nothing"
+
+
+@pytest.mark.anyio
+async def test_a_send_whose_binding_moved_is_refused(clock: ManualClock) -> None:
+    """A live-injection pair that is no longer the committed binding cannot be sent."""
+    harness = Harness(clock=clock)
+    dispatch, attempt = new_ulid(), new_ulid()
+    await harness.seed(_task(dispatch_id=dispatch, attempt_id=attempt))
+    egress = CommittedEgress(harness.state)
+    current = await egress(
+        _request(kind=OutboxKind.EVENT_INPUT, dispatch_id=dispatch, attempt_id=attempt)
+    )
+    assert current.allowed is True
+
+    await harness.seed(_task(dispatch_id=new_ulid(), attempt_id=new_ulid(), at=clock.now()))
+    moved = await egress(
+        _request(kind=OutboxKind.EVENT_INPUT, dispatch_id=dispatch, attempt_id=attempt)
+    )
+    assert moved.allowed is False
+    assert "binding" in (moved.reason or "")
+
+
+@pytest.mark.anyio
+async def test_an_unrenderable_body_is_blocked_not_looped(clock: ManualClock) -> None:
+    """A body that is not a committed Core -> Missions message is kept blocked, not retried."""
+    harness = Harness(clock=clock)
+    await harness.seed(_task())
+    intent = MissionOutbox(
+        message_id="M1",
+        task_id=_TASK,
+        kind=OutboxKind.SNAPSHOT,
+        body={"type": "not.a.mission.type"},
+        body_hash="hash-M1",
+        owner_epoch=1,
+        created_at=_AT,
+        updated_at=_AT,
+    )
+    await harness.seed(intent)
+    fact = await harness.delivery.deliver_once(_SPACE, intent)
+    assert fact.state is OutboxState.BLOCKED
+    assert fact.retry_at is None
+    assert "not a committed" in (fact.reason or "")
+    assert harness.inbox.sent == []
+
+
+@pytest.mark.anyio
+async def test_a_finished_send_is_never_re_sent(clock: ManualClock) -> None:
+    """A terminal transport state is inert: a second call reports it and sends nothing."""
+    harness = Harness(clock=clock)
+    await harness.seed(_task())
+    intent = _intent(fixtures.task_snapshot_message(task_id=_TASK), kind=OutboxKind.SNAPSHOT)
+    await harness.seed(intent)
+    first = await harness.delivery.deliver_once(_SPACE, intent)
+    assert first.state is OutboxState.ACKED
+
+    done = intent.model_copy(update={"state": OutboxState.DONE})
+    await harness.seed(done)
+    fact = await harness.delivery.deliver_once(_SPACE, done)
+    assert fact.state is OutboxState.DONE
+    assert fact.obligation_kept is False, "only a Core-set done discharges the obligation"
+    assert len(harness.inbox.sent) == 1
+
+
+# ---------------------------------------------------------------- the doorbell signal (§14.2)
+
+
+@pytest.mark.anyio
+async def test_the_doorbell_signal_only_wakes_the_durable_scan(clock: ManualClock) -> None:
+    """The fan-out never blocks and nothing depends on it: the durable cursor is the source."""
+    harness = Harness(clock=clock)
+    waiter = asyncio.get_running_loop().create_task(harness.delivery.wait_for_wake())
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert not waiter.done(), "nothing has been recorded yet"
+
+    harness.delivery.ingest_recorded(_SPACE, _app_event(new_ulid()), 7)
+    await asyncio.wait_for(waiter, timeout=1.0)
+    assert harness.delivery.woken == 1
+
+    check = asyncio.get_running_loop().create_task(harness.delivery.wait_for_wake())
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert not check.done(), "the signal is consumed once, never sticky"
+    check.cancel()

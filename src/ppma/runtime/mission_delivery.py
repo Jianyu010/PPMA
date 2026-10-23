@@ -1,0 +1,721 @@
+"""Host-side outbound mission transport: durable outbox delivery (handoff §14, §15, §18).
+
+The Core never hands a message to Missions directly: it commits a durable send intent (a
+``mission_outbox/<message_id>`` record) in the same transaction as the state change the message
+reports. This module is the Host side of that bargain:
+
+* :class:`MissionDelivery` drains the outbox into a
+  :class:`~ppma.common.mission_protocol.MissionInbox` and commits the transport outcome back
+  through the Core's one mission commit seam.
+* The three facts of §15 stay separate. An inbox acknowledgement (``DeliveryReceipt.received``) is
+  receipt only: it advances the outbox record to ``acked`` and *keeps* the Host's obligation, which
+  only Core-accepted assignment/processing evidence may discharge. ``retry`` is a schedule, never a
+  state; a non-retryable refusal stops at ``blocked`` with its cause kept.
+* Retry follows the ADR ladder (1/2/4/8/16/30 s, then every 30 s) from
+  :func:`ppma.core.mission_control.inputs.retry_delay`, and the task-wide data budget (120/hour,
+  burst 10) is restored from its committed record rather than reset, so a restart never hands back
+  a full burst. Control and acknowledgement traffic is never queued behind the data budget.
+* Every operation is re-checked against committed state at the moment it is performed
+  (:class:`CommittedEgress`), so a withdrawal that commits between two sends is seen by the second
+  one — while a committed stop control still reaches its own old attempt.
+
+Nothing here reasons or calls a model; it moves committed bytes and reports what happened.
+"""
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any, Protocol
+
+from ppma.common.mission_protocol import (
+    CoreToMission,
+    DeliveryStatus,
+    ExecutionCondition,
+    MissionInbox,
+    MissionProtocolError,
+    TaskLifecycle,
+    parse_mission_message,
+)
+from ppma.core.commit import MissionCommitted
+from ppma.core.mission_control import inputs, keys
+from ppma.core.mission_control.models import (
+    MissionControl,
+    MissionOutbox,
+    MissionQuota,
+    MissionRecord,
+    MissionRoute,
+    MissionTask,
+    OutboxKind,
+    OutboxState,
+    parse_mission_record,
+)
+from ppma.core.mission_control.plan import MissionCommit, MissionWrite
+from ppma.storage.ports.read import StateReader
+from ppma_contracts.envelope import Message
+
+logger = logging.getLogger(__name__)
+
+__all__ = [
+    "DATA_QUOTA_BURST",
+    "DATA_QUOTA_PER_HOUR",
+    "OUTBOX_CAP",
+    "CommittedEgress",
+    "DeliveryFact",
+    "EgressGate",
+    "EgressRequest",
+    "EgressVerdict",
+    "MissionCommitter",
+    "MissionDelivery",
+    "QuotaCharge",
+    "ScanBatch",
+    "build_mission_delivery",
+    "charge_quota",
+    "coalesce",
+    "new_quota",
+    "scan_batch",
+]
+
+DATA_QUOTA_PER_HOUR = 120
+"""Deliveries per task per hour shared by every route the task installs (handoff §15, §18)."""
+
+DATA_QUOTA_BURST = 10
+"""The burst a fresh budget starts with; a restart restores the committed balance (§15)."""
+
+OUTBOX_CAP = inputs.PENDING_CAP
+"""How many send intents are materialized for one task at a time; the rest stay durable (§18)."""
+
+
+class MissionCommitter(Protocol):
+    """The Core's one mission commit entry point (``core.commit.Committer``, handoff §12.2)."""
+
+    async def commit_mission(
+        self,
+        space: str,
+        plan: MissionCommit,
+        *,
+        trigger: str,
+        actor: str = "epistemic.commit",
+        basis: Sequence[str] = (),
+        decision_id: str | None = None,
+        expected_version: int | None = None,
+    ) -> MissionCommitted:
+        """Publish one authorized mutation all-or-nothing; never a second storage path."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class EgressRequest:
+    """One operation about to leave PPMA, with the facts the recheck must revalidate (§14.3)."""
+
+    space: str
+    task_id: str
+    message_id: str
+    kind: OutboxKind
+    owner_epoch: int
+    dispatch_id: str | None
+    attempt_id: str | None
+    route_id: str | None
+    control_id: str | None
+    required_refs: tuple[str, ...]
+    body: Mapping[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class EgressVerdict:
+    """The per-operation answer: allowed, or a reason and whether retrying could ever help."""
+
+    allowed: bool
+    reason: str | None = None
+    retryable: bool = False
+
+
+EgressGate = Callable[[EgressRequest], Awaitable[EgressVerdict]]
+"""The per-operation egress check; called for every send, never once at install time (§14.3)."""
+
+
+class CommittedEgress:
+    """Rechecks every operation against committed state as it is performed (handoff §14.3).
+
+    Nothing is cached between sends. Each call re-reads the task and, when the send is route- or
+    control-scoped, the route or control it names, so a withdrawal committed between two sends is
+    seen by the second one. A committed pause/revoke/inspect control is judged against its OWN
+    target (control id, pair, fenced epoch) and is allowed even when the task is already revoked or
+    the live epoch has advanced: withdrawing data must never suppress the stop that withdraws it.
+    """
+
+    def __init__(self, reader: StateReader) -> None:
+        self._reader = reader
+
+    async def __call__(self, request: EgressRequest) -> EgressVerdict:
+        """Re-validate one operation against the committed records, right now."""
+        task = await self._record(request.space, keys.task_key(request.task_id))
+        if not isinstance(task, MissionTask):
+            return EgressVerdict(False, f"task {request.task_id} is not committed", False)
+        if request.kind is OutboxKind.CONTROL and request.control_id is not None:
+            return await self._control(request)
+        if request.owner_epoch != task.owner_epoch:
+            return EgressVerdict(
+                False,
+                f"owner_epoch {request.owner_epoch} is not the current {task.owner_epoch}",
+                False,
+            )
+        sending = (TaskLifecycle.READY, TaskLifecycle.RUNNING, TaskLifecycle.WAITING)
+        if task.lifecycle not in sending:
+            return EgressVerdict(
+                False, f"lifecycle {task.lifecycle.value} does not send new work", True
+            )
+        if request.route_id is not None:
+            verdict = await self._route(request)
+            if not verdict.allowed:
+                return verdict
+        if request.dispatch_id is not None:
+            binding = task.binding
+            pair = None if binding is None else (binding.dispatch_id, binding.attempt_id)
+            if pair != (request.dispatch_id, request.attempt_id):
+                return EgressVerdict(
+                    False, "the target execution pair is no longer the committed binding", False
+                )
+        return EgressVerdict(True)
+
+    async def _control(self, request: EgressRequest) -> EgressVerdict:
+        """A committed control is checked against its own target, never the live epoch (§14.3)."""
+        control = await self._record(request.space, keys.control_key(request.control_id or ""))
+        if not isinstance(control, MissionControl):
+            return EgressVerdict(False, "the control is not committed", True)
+        if control.task_id != request.task_id:
+            return EgressVerdict(False, "the control names another task", False)
+        if control.message_id != request.message_id:
+            return EgressVerdict(False, "the send is not the control's committed message", False)
+        if control.dispatch_id is not None and (
+            control.dispatch_id,
+            control.attempt_id,
+        ) != (request.dispatch_id, request.attempt_id):
+            return EgressVerdict(False, "the control targets another execution pair", False)
+        return EgressVerdict(True)
+
+    async def _route(self, request: EgressRequest) -> EgressVerdict:
+        """A route-scoped send needs a delivered (installed or active) route revision (§14.1)."""
+        route = await self._record(request.space, keys.route_key(request.route_id or ""))
+        if not isinstance(route, MissionRoute):
+            return EgressVerdict(False, f"route {request.route_id} is not committed", True)
+        if not route.delivering:
+            return EgressVerdict(False, f"route {request.route_id} is {route.state.value}", False)
+        return EgressVerdict(True)
+
+    async def _record(self, space: str, key: str) -> MissionRecord | None:
+        """Read one committed mission record, or ``None`` when it is absent or unreadable."""
+        stored = await self._reader.get(space, key)
+        if stored is None:
+            return None
+        try:
+            return parse_mission_record(key, stored.value)
+        except ValueError as exc:
+            logger.warning("mission record %s is unreadable: %s", key, exc)
+            return None
+
+
+@dataclass(frozen=True, slots=True)
+class QuotaCharge:
+    """The task-wide data budget after one refill and, for a data send, one charge (§15, §18)."""
+
+    allowed: bool
+    tokens: float
+    retry_at: datetime | None = None
+    reason: str | None = None
+
+
+def new_quota(
+    task_id: str,
+    now: datetime,
+    *,
+    burst: int = DATA_QUOTA_BURST,
+    per_hour: int = DATA_QUOTA_PER_HOUR,
+) -> MissionQuota:
+    """A fresh task-wide data budget: a full burst, never a full hour of unearned credit."""
+    return MissionQuota(
+        task_id=task_id,
+        burst_tokens=float(burst),
+        capacity=burst,
+        rate_per_hour=per_hour,
+        refilled_at=now,
+        delivered=0,
+        created_at=now,
+    )
+
+
+def charge_quota(quota: MissionQuota, *, now: datetime, data: bool) -> QuotaCharge:
+    """Refill the task-wide budget, then decide whether one send may go now (handoff §15, §18).
+
+    Every route of one task shares the budget, and a grant that states a smaller cap rules; the
+    record's own ``rate_per_hour``/``capacity`` are that effective bound. A control send and an
+    acknowledgement are never queued behind data, so they are not charged and not held.
+    """
+    elapsed = max(0.0, (now - quota.refilled_at).total_seconds())
+    rate = max(0, quota.rate_per_hour)
+    tokens = min(float(quota.capacity), quota.burst_tokens + rate * elapsed / 3600.0)
+    if not data:
+        return QuotaCharge(True, tokens, None, "control and acknowledgement are not data")
+    if tokens < 1.0:
+        wait = (1.0 - tokens) * 3600.0 / max(1, rate)
+        return QuotaCharge(
+            False,
+            tokens,
+            now + timedelta(seconds=wait),
+            "the task-wide data budget is exhausted",
+        )
+    return QuotaCharge(True, tokens - 1.0, None, "one data delivery charged")
+
+
+def coalesce(
+    observations: Sequence[inputs.InputObservation],
+    *,
+    window: float = inputs.COALESCE_WINDOW_SECONDS,
+) -> tuple[str, ...]:
+    """The event ids that collapse into a kept earlier observation inside the window (§15).
+
+    Only the same exact resource and version inside five seconds merges, and the kept earlier
+    event id is the one that carries them; a distinct terminal outcome is a different observation
+    and is kept, so rate limiting and debouncing can never swallow a necessary CI result.
+    """
+    kept: list[inputs.InputObservation] = []
+    collapsed: list[str] = []
+    for observation in observations:
+        if any(inputs.may_coalesce(one, observation, window=window) for one in kept):
+            collapsed.append(observation.event_id)
+        else:
+            kept.append(observation)
+    return tuple(collapsed)
+
+
+@dataclass(frozen=True, slots=True)
+class ScanBatch:
+    """One bounded scan step for an installing route (handoff §14.1 step 4, §18)."""
+
+    window: inputs.ScanWindow
+    backlog: bool
+    live: bool
+
+
+def scan_batch(
+    *,
+    boundary: int,
+    cursor: int,
+    registered: int,
+    lifecycle: TaskLifecycle,
+    execution: ExecutionCondition | None,
+    backlog: int = 0,
+    cap: int = inputs.PENDING_CAP,
+) -> ScanBatch:
+    """The next bounded scan step; the 1,000 materialized-refs cap is never relaxed (§14.1).
+
+    ``window.empty`` means the backlog is full: the caller must drain the inputs it already
+    registered instead of waiting for the route to become ``active``, which is the wait loop that
+    would otherwise deadlock an install of more than 1,000 refs. ``live`` says whether a newly
+    installed route may join live delivery, and ``backlog`` that it still owes unregistered events.
+    """
+    room = inputs.scan_room(registered, cap=cap)
+    return ScanBatch(
+        window=inputs.scan_window(boundary, cursor, room=room),
+        backlog=backlog > 0 or boundary > cursor + room,
+        live=inputs.joins_live(lifecycle, execution),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class DeliveryFact:
+    """What one outbox send established; the three facts stay separate (handoff §15).
+
+    ``acked`` is the inbox's receipt and nothing more. ``obligation_kept`` says the Host still owes
+    the assignment and the accepted processed claim, which only Core-accepted evidence moves — an
+    acknowledgement never does. ``retry_at`` is the transport schedule, never a state.
+    """
+
+    message_id: str
+    task_id: str
+    kind: OutboxKind
+    state: OutboxState
+    acked: bool
+    obligation_kept: bool
+    attempts: int
+    retry_at: datetime | None = None
+    reason: str | None = None
+
+
+class MissionDelivery:
+    """Delivers committed outbox intents to Missions and commits what actually happened (§15)."""
+
+    def __init__(
+        self,
+        reader: StateReader,
+        committer: MissionCommitter,
+        inbox: MissionInbox,
+        *,
+        clock: Callable[[], datetime],
+        egress: EgressGate | None = None,
+        batch: int = 32,
+        cap: int = OUTBOX_CAP,
+    ) -> None:
+        self._reader = reader
+        self._committer = committer
+        self._inbox = inbox
+        self._clock = clock
+        self._egress = egress if egress is not None else CommittedEgress(reader)
+        self._batch = max(1, batch)
+        self._cap = cap
+        self._locks: dict[str, asyncio.Lock] = {}
+        self._wake: asyncio.Event | None = None
+        self._woken = 0
+
+    @property
+    def woken(self) -> int:
+        """How many doorbell recordings woke the scan; observability only, never correctness."""
+        return self._woken
+
+    def ingest_recorded(self, space: str, message: Message, seq: int) -> None:
+        """The doorbell fan-out hook: wake the durable scan WITHOUT blocking (§14.2).
+
+        The signal is only a wake-up: the scan cursor is durable, so the consumer re-reads the
+        ledger from its committed position and never depends on this call for correctness. It
+        therefore never awaits anything and never waits on Missions.
+        """
+        logger.debug("mission scan woken by %s at seq %s in %s", message.id, seq, space)
+        if self._wake is not None:
+            self._wake.set()
+        self._woken += 1
+
+    async def wait_for_wake(self) -> None:
+        """Block until the doorbell records a message; the durable cursor is the real source."""
+        if self._wake is None:
+            self._wake = asyncio.Event()
+        await self._wake.wait()
+        self._wake.clear()
+
+    async def pending(self, space: str, *, task_id: str | None = None) -> tuple[MissionOutbox, ...]:
+        """Each task's durable send intents still owed, oldest first, capped per task (§18).
+
+        Only records that are still owed (``pending`` or ``sent``) count against the task's
+        materialization bound, so finishing one lets the next one surface: a task with more than
+        1,000 sends advances instead of starving behind its own acknowledged ones. At most
+        :data:`OUTBOX_CAP` owed records are returned for one task; the rest stay durable and are
+        reached as the ones ahead of them settle, so a backlog of more than 1,000 can never lose a
+        message or be refused.
+        """
+        owed = (OutboxState.PENDING, OutboxState.SENT)
+        outbox: list[MissionOutbox] = []
+        for stored in await self._reader.list(space, prefix=keys.OUTBOX_PREFIX):
+            record = self._outbox(stored.key, stored.value)
+            if record is None or record.state not in owed:
+                continue
+            if task_id is not None and record.task_id != task_id:
+                continue
+            outbox.append(record)
+        outbox.sort(key=lambda item: (item.created_at, item.message_id))
+        if task_id is not None:
+            return tuple(outbox[: self._cap])
+        per_task: dict[str, int] = {}
+        kept: list[MissionOutbox] = []
+        for record in outbox:
+            seen = per_task.get(record.task_id, 0)
+            if seen >= self._cap:
+                continue
+            per_task[record.task_id] = seen + 1
+            kept.append(record)
+        return tuple(kept)
+
+    async def due(
+        self,
+        space: str,
+        *,
+        task_id: str | None = None,
+        now: datetime | None = None,
+        limit: int | None = None,
+    ) -> tuple[MissionOutbox, ...]:
+        """The send intents that may be attempted now: due, not terminal, oldest first (§15).
+
+        A record already ``sent`` is retried with the same message id and body, because a crash
+        between the send and its acknowledgement must re-send rather than lose the message.
+        """
+        at = self._clock() if now is None else now
+        ready = [
+            record
+            for record in await self.pending(space, task_id=task_id)
+            if record.state in (OutboxState.PENDING, OutboxState.SENT)
+            and (record.next_due_at is None or record.next_due_at <= at)
+        ]
+        return tuple(ready[: (self._batch if limit is None else limit)])
+
+    async def drain(
+        self, space: str, *, task_id: str | None = None, limit: int | None = None
+    ) -> tuple[DeliveryFact, ...]:
+        """Attempt every send intent that is due now and report each outcome honestly."""
+        facts = []
+        for record in await self.due(space, task_id=task_id, limit=limit):
+            facts.append(await self.deliver_once(space, record))
+        return tuple(facts)
+
+    async def deliver_once(self, space: str, record: MissionOutbox) -> DeliveryFact:
+        """Attempt one send, then commit its transport outcome in ONE transaction (§12.2, §15)."""
+        async with self._lock_for(space, record.task_id):
+            return await self._attempt(space, record)
+
+    async def _attempt(self, space: str, record: MissionOutbox) -> DeliveryFact:
+        """The send itself: render, recheck egress, charge data quota, deliver, then commit."""
+        now = self._clock()
+        if record.state in (OutboxState.DONE, OutboxState.BLOCKED):
+            return self._fact(
+                record,
+                acked=record.state is OutboxState.DONE,
+                reason=f"terminal transport state {record.state.value}",
+            )
+        if record.next_due_at is not None and now < record.next_due_at:
+            return self._fact(record, acked=False, retry_at=record.next_due_at, reason="not due")
+        message = self._render(record)
+        if message is None:
+            return await self._settle(
+                space,
+                record,
+                state=OutboxState.BLOCKED,
+                acked=False,
+                attempts=record.attempts,
+                retry_at=None,
+                reason="the outbox body is not a committed Core -> Missions message",
+            )
+        verdict = await self._egress(self._request(message, record))
+        if not verdict.allowed:
+            return await self._refuse(space, record, now=now, verdict=verdict)
+        quota_after: MissionQuota | None = None
+        if record.kind is OutboxKind.EVENT_INPUT:
+            quota = await self._quota(space, record.task_id)
+            charge = charge_quota(quota, now=now, data=True)
+            if not charge.allowed:
+                return await self._settle(
+                    space,
+                    record,
+                    state=OutboxState.PENDING,
+                    acked=False,
+                    attempts=record.attempts,
+                    retry_at=charge.retry_at,
+                    reason=charge.reason,
+                    quota=quota.model_copy(
+                        update={"burst_tokens": charge.tokens, "refilled_at": now}
+                    ),
+                )
+            # The refill and this charge are committed with the send's own outcome, so a restart
+            # resumes from the balance this delivery actually spent, never a fresh burst (§15).
+            quota_after = quota.model_copy(
+                update={
+                    "burst_tokens": charge.tokens,
+                    "refilled_at": now,
+                    "delivered": quota.delivered + 1,
+                }
+            )
+        attempts = record.attempts + 1
+        try:
+            receipt = await self._inbox.deliver(message)
+        except Exception as exc:  # an unsettled inbox call is transport, not a refusal
+            logger.warning("mission send %s did not settle: %s", record.message_id, exc)
+            return await self._settle(
+                space,
+                record,
+                state=OutboxState.PENDING,
+                acked=False,
+                attempts=attempts,
+                retry_at=now + timedelta(seconds=inputs.retry_delay(attempts)),
+                reason=f"the inbox call did not settle: {exc}",
+                sent_at=now,
+                quota=quota_after,
+            )
+        if receipt.status is DeliveryStatus.RECEIVED:
+            # Receipt only. The obligation (assignment and accepted processed evidence) stays.
+            return await self._settle(
+                space,
+                record,
+                state=OutboxState.ACKED,
+                acked=True,
+                attempts=attempts,
+                retry_at=None,
+                reason=None,
+                sent_at=now,
+                acked_at=now,
+                quota=quota_after,
+            )
+        error = receipt.error
+        explanation = error.explanation if error is not None else "the inbox refused the message"
+        retryable = bool(error is not None and error.retryable)
+        return await self._settle(
+            space,
+            record,
+            state=OutboxState.PENDING if retryable else OutboxState.BLOCKED,
+            acked=False,
+            attempts=attempts,
+            retry_at=(now + timedelta(seconds=inputs.retry_delay(attempts)) if retryable else None),
+            reason=explanation,
+            sent_at=now,
+            quota=quota_after,
+        )
+
+    async def _refuse(
+        self, space: str, record: MissionOutbox, *, now: datetime, verdict: EgressVerdict
+    ) -> DeliveryFact:
+        """A refused egress: a retryable one is rescheduled, a terminal one is kept blocked."""
+        attempts = record.attempts + (0 if verdict.retryable else 1)
+        return await self._settle(
+            space,
+            record,
+            state=OutboxState.PENDING if verdict.retryable else OutboxState.BLOCKED,
+            acked=False,
+            attempts=attempts,
+            retry_at=(
+                now + timedelta(seconds=inputs.retry_delay(attempts + 1))
+                if verdict.retryable
+                else None
+            ),
+            reason=verdict.reason or "egress refused",
+            sent_at=None,
+        )
+
+    async def _settle(
+        self,
+        space: str,
+        record: MissionOutbox,
+        *,
+        state: OutboxState,
+        acked: bool,
+        attempts: int,
+        retry_at: datetime | None,
+        reason: str | None,
+        sent_at: datetime | None = None,
+        acked_at: datetime | None = None,
+        quota: MissionQuota | None = None,
+    ) -> DeliveryFact:
+        """Commit the new transport state (and any quota refill) in one Core transaction."""
+        updated = record.model_copy(
+            update={
+                "state": state,
+                "attempts": attempts,
+                "next_due_at": retry_at,
+                "sent_at": sent_at if sent_at is not None else record.sent_at,
+                "acked_at": acked_at if acked_at is not None else record.acked_at,
+                "blocked_cause": reason if state is OutboxState.BLOCKED else None,
+            }
+        )
+        extra: tuple[MissionWrite, ...] = ()
+        if quota is not None:
+            extra = (
+                MissionWrite(
+                    key=keys.quota_key(quota.task_id), value=quota.model_dump(mode="json")
+                ),
+            )
+        await self._committer.commit_mission(
+            space, MissionCommit(records=(updated,), extra=extra), trigger="mission.delivery"
+        )
+        return DeliveryFact(
+            message_id=record.message_id,
+            task_id=record.task_id,
+            kind=record.kind,
+            state=state,
+            acked=acked,
+            obligation_kept=state is not OutboxState.DONE,
+            attempts=attempts,
+            retry_at=retry_at,
+            reason=reason,
+        )
+
+    @staticmethod
+    def _fact(
+        record: MissionOutbox,
+        *,
+        acked: bool,
+        retry_at: datetime | None = None,
+        reason: str | None = None,
+    ) -> DeliveryFact:
+        """A fact for a record nothing was attempted on: no state change, no commit."""
+        return DeliveryFact(
+            message_id=record.message_id,
+            task_id=record.task_id,
+            kind=record.kind,
+            state=record.state,
+            acked=acked,
+            obligation_kept=record.state is not OutboxState.DONE,
+            attempts=record.attempts,
+            retry_at=retry_at,
+            reason=reason,
+        )
+
+    @staticmethod
+    def _render(record: MissionOutbox) -> CoreToMission | None:
+        """Render the committed send intent into its typed message; ``None`` when it is not one."""
+        try:
+            message = parse_mission_message(dict(record.body))
+        except MissionProtocolError as exc:
+            logger.warning("outbox %s has an unrenderable body: %s", record.message_id, exc)
+            return None
+        return message if isinstance(message, CoreToMission) else None
+
+    @staticmethod
+    def _request(message: CoreToMission, record: MissionOutbox) -> EgressRequest:
+        """The egress facts of one pmessage, taken from its committed intent, never a cache."""
+        return EgressRequest(
+            space=message.space,
+            task_id=record.task_id,
+            message_id=record.message_id,
+            kind=record.kind,
+            owner_epoch=record.owner_epoch,
+            dispatch_id=record.dispatch_id,
+            attempt_id=record.attempt_id,
+            route_id=record.route_id,
+            control_id=record.control_id,
+            required_refs=record.required_refs,
+            body=dict(record.body),
+        )
+
+    async def _quota(self, space: str, task_id: str) -> MissionQuota:
+        """The task-wide data budget, restored across restarts rather than reset (§15)."""
+        key = keys.quota_key(task_id)
+        stored = await self._reader.get(space, key)
+        if stored is not None:
+            try:
+                record = parse_mission_record(key, stored.value)
+            except ValueError as exc:
+                logger.warning("mission quota %s is unreadable: %s", key, exc)
+            else:
+                if isinstance(record, MissionQuota):
+                    return record
+        return new_quota(task_id, self._clock())
+
+    @staticmethod
+    def _outbox(key: str, value: Mapping[str, Any]) -> MissionOutbox | None:
+        """Parse one stored send intent; an unreadable row is skipped, never guessed at."""
+        try:
+            record = parse_mission_record(key, value)
+        except ValueError as exc:
+            logger.warning("mission outbox %s is unreadable: %s", key, exc)
+            return None
+        return record if isinstance(record, MissionOutbox) else None
+
+    def _lock_for(self, space: str, task_id: str) -> asyncio.Lock:
+        """One drain at a time per task, so two sends never race the same outbox record.
+
+        The lock is per task and not global, so a slow, high-traffic task cannot stall a normal
+        one, normal ingress or a control (handoff §21.5 D16).
+        """
+        return self._locks.setdefault(f"{space}\x00{task_id}", asyncio.Lock())
+
+
+def build_mission_delivery(
+    reader: StateReader,
+    committer: MissionCommitter,
+    inbox: MissionInbox,
+    *,
+    clock: Callable[[], datetime],
+    egress: EgressGate | None = None,
+    batch: int = 32,
+) -> MissionDelivery:
+    """Build the Host outbox sender the Runtime holds (handoff §19, §20 slice 6).
+
+    The composition root wires ``build_mission_delivery(state, core, missions_inbox, clock=...)``
+    and keeps the result as ``Runtime.mission_delivery``.
+    """
+    return MissionDelivery(reader, committer, inbox, clock=clock, egress=egress, batch=batch)

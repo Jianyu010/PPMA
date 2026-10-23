@@ -24,6 +24,7 @@ from ppma.core.triggers import (
     BACKGROUND,
     DISPATCHES,
     INTERACTIVE,
+    MISSIONS,
     RESPONSES,
     SURFACE_TRIGGER_PREFIXES,
     EventTrigger,
@@ -32,6 +33,7 @@ from ppma.core.triggers import (
     TimerTrigger,
     Trigger,
     UserMessageTrigger,
+    is_model_free,
 )
 from ppma.hyper_agent.ports.errors import EngineUnavailableError
 from ppma.hyper_agent.ports.harness import Harness
@@ -50,6 +52,7 @@ from ppma.runtime.lanes import (
     RetryPolicy,
     _trigger_token,
 )
+from ppma.runtime.mission_bridge import LaneTriggerSink, build_mission_bridge
 from ppma.runtime.observe.activity import ActivityBoard
 from ppma.runtime.observe.liveness import Liveness
 from ppma.runtime.observe.owed import OwedAnswers
@@ -218,12 +221,27 @@ class Runtime:
                 on_retry=self._retry_notice(DISPATCHES.name),
                 on_retry_end=self._retry_clear if activity is not None else None,
             ),
+            MISSIONS.name: Lane(
+                MISSIONS.name,
+                MISSIONS,
+                1,
+                self._handle,
+                on_failure=self._record_failure,
+                retry=retry,
+                retry_sleep=retry_sleep,
+            ),
         }
         self._lanes: Lanes = lanes
         self._dispatches = DispatchRunner(
             core, harness, sandbox, lanes, clock=clock, sleep=sleep, state=state
         )
-        self.doorbell = Doorbell(core, router, lanes, filters=IntakeFilters(core))
+        # The Host gateway Missions reaches: it validates an envelope, queues it as a typed trigger
+        # on the missions lane and reads the Core's committed receipt back. It never commits, so the
+        # Core stays the sole commit authority and a recorded envelope is never lost (handoff §9).
+        self.missions = build_mission_bridge(core, LaneTriggerSink(lanes), clock=clock)
+        self.doorbell = Doorbell(
+            core, router, lanes, filters=IntakeFilters(core), missions=(self.missions,)
+        )
         self.delivery = Delivery(ledger)
         self.liveness = Liveness(ledger, self.delivery, self.doorbell, clock)
         self._owed = owed
@@ -583,6 +601,10 @@ class Runtime:
         while True:
             while (
                 not isinstance(trigger, TimerTrigger)
+                # A mechanical mission commit must not queue behind an offline engine: the work
+                # the Core owes here needs no model, so holding it would strand a stop confirmation
+                # or a receipt while the engine is down (handoff §21.7 I06, I10).
+                and not is_model_free(trigger)
                 and self._engine_ready is not None
                 and not self._engine_ready()
             ):
