@@ -156,8 +156,10 @@ adapter PR.
 - [x] Add reusable `adapters/harnesses/trust.py:ClearedHarness` to enforce the existing
       `EngineTrust` labels across `Harness.run`. Add deterministic regression tests under
       `tests/hyper_agent/adapters/test_harness_trust.py` for unknown/context labels,
-      no-egress refusal, allowed clearance and worker failure staging. **Not yet wired into
-      live PPMA, and test execution/CI is still pending while #831 is Draft.**
+      no-egress refusal, allowed clearance and worker failure staging. **Shipped in #831
+      (`f7f7570`), and the suite runs in PR CI.** The live path enforces the same labels through
+      `ClearedAgent` and the roster's per-candidate `EngineTrust` check; `ClearedHarness` stays the
+      guard for a direct `Harness.run`.
 - [x] Add `src/ppma/hyper_agent/adapters/harnesses/jiuwenswarm_a2a.py` implementing
       **offline text-only JSON-RPC request/final-result parsing** behind an injected async
       transport, with no bundled HTTP transport or bootstrap wiring.
@@ -165,7 +167,8 @@ adapter PR.
       `tests/hyper_agent/adapters/test_jiuwenswarm_a2a.py` for completed/pending/failed
       tasks, JSON-RPC/task identity mismatch, filtered thinking events, unsupported parts,
       input/response byte bounds, hard budget refusal, disconnected ambiguous POST,
-      concurrent contexts and worker failure staging. Tests are **committed, not run**.
+      concurrent contexts and worker failure staging. Tests run offline in PR CI with fake A2A
+      responses.
 - [ ] Implement a real, bounded HTTP transport only after the target version, server-side
       effect-disablement, auth, DNS/redirect policy and task reconciliation are verified.
       **Built and wired; reconciliation still open:** `adapters/harnesses/jiuwenswarm_http.py`
