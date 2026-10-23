@@ -525,12 +525,17 @@ def rerun_review(gh: GitHub, sha: str, now: float | None = None) -> str:
 
 
 def _http_detail(exc: BaseException) -> str:
-    """GitHub's ``message`` for an HTTP error (`` (…)``), or nothing."""
+    """GitHub's ``message`` for an HTTP error (`` (…)``), or nothing; it never raises.
+
+    It only decorates a log line inside an ``except``: a body that cannot be read, such as a
+    truncated one (``http.client.IncompleteRead``, not an ``OSError``), must not stop the sweep
+    (#1270).
+    """
     if not isinstance(exc, urllib.error.HTTPError):
         return ""
     try:
         message = json.loads(exc.read() or b"{}").get("message")
-    except (ValueError, OSError, AttributeError):
+    except Exception:
         return ""
     return f" ({message})" if message else ""
 
