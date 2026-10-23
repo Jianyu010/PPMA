@@ -1,0 +1,44 @@
+{
+  "name": "JiuwenSwarm Gateway A2A Server",
+  "description": "A2A ingress for JiuwenSwarm Gateway",
+  "supportedInterfaces": [
+    {
+      "url": "http://127.0.0.1:19100/a2a",
+      "protocolBinding": "JSONRPC",
+      "protocolVersion": "1.0.0"
+    }
+  ],
+  "version": "0.1.0",
+  "capabilities": {
+    "streaming": true,
+    "pushNotifications": false
+  },
+  "defaultInputModes": [
+    "text/plain"
+  ],
+  "defaultOutputModes": [
+    "text/plain"
+  ],
+  "skills": [
+    {
+      "id": "chat",
+      "name": "chat",
+      "description": "Send user prompt to JiuwenSwarm via Gateway",
+      "tags": [
+        "chat",
+        "gateway",
+        "jiuwenswarm"
+      ],
+      "examples": [
+        "Hello",
+        "Summarize this"
+      ],
+      "inputModes": [
+        "text/plain"
+      ],
+      "outputModes": [
+        "text/plain"
+      ]
+    }
+  ]
+}

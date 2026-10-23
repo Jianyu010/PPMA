@@ -5,6 +5,7 @@ exercise JSON-RPC protocol parsing and preflight with a fake async transport onl
 """
 
 import asyncio
+import json
 from collections.abc import Callable
 from datetime import UTC, datetime
 from itertools import count
@@ -16,6 +17,7 @@ import pytest
 from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_a2a import (
     MAX_REPORT_BYTES,
     JiuwenSwarmA2AHarness,
+    parse_final_response,
 )
 from ppma.hyper_agent.ports.errors import (
     BudgetExhaustedError,
@@ -330,6 +332,59 @@ def test_auxiliary_tool_artifact_cannot_contaminate_final_answer(tmp_path: Path)
     result = asyncio.run(_harness(FakeTransport(response)).run(_envelope(tmp_path)))
     assert result.report == "final"
     assert "HIDDEN_TOOL_TRACE" not in result.log
+
+
+def test_a_streamed_answer_is_reported_once(tmp_path: Path) -> None:
+    """One part per token plus the assembled text is the pinned gateway's real reply shape."""
+
+    def response(payload: dict[str, Any]) -> dict[str, Any]:
+        return _result(
+            payload,
+            artifacts=[
+                {
+                    "name": "response",
+                    "parts": [
+                        {"text": "alpha"},
+                        {"text": "beta"},
+                        {"text": "gamma"},
+                        {"text": "alpha beta gamma"},
+                    ],
+                }
+            ],
+        )
+
+    result = asyncio.run(_harness(FakeTransport(response)).run(_envelope(tmp_path)))
+    assert result.report == "alpha beta gamma"
+
+
+def test_parts_that_are_not_a_restatement_are_kept_in_order(tmp_path: Path) -> None:
+    def response(payload: dict[str, Any]) -> dict[str, Any]:
+        return _result(
+            payload,
+            artifacts=[
+                {
+                    "name": "response",
+                    "parts": [{"text": "First paragraph."}, {"text": "Second paragraph."}],
+                }
+            ],
+        )
+
+    result = asyncio.run(_harness(FakeTransport(response)).run(_envelope(tmp_path)))
+    assert result.report == "First paragraph.\nSecond paragraph."
+
+
+def test_the_recorded_wire_reply_is_read_as_one_answer() -> None:
+    """The fixture is what the pinned gateway served, not a hand-written shape (#807)."""
+    path = (
+        Path(__file__).parents[2]
+        / "live"
+        / "fixtures"
+        / "jiuwenswarm"
+        / "jiuwenswarm-dispatch-reply.json"
+    )
+    response = json.loads(path.read_text(encoding="utf-8"))
+    task = response["result"]["task"]
+    assert parse_final_response(response, response["id"], task["contextId"]) == "pong"
 
 
 def test_oversized_nonfinal_artifact_is_rejected_before_output(tmp_path: Path) -> None:

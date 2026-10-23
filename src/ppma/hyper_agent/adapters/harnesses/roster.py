@@ -38,6 +38,16 @@ from ppma.hyper_agent.ports.trust import SENSITIVE, EngineTrust
 CLI_KINDS = ("claude-code", "codex", "opencode")
 """The CLI kinds the roster may run; their ids are the kind names themselves."""
 
+JIUWENSWARM_KIND = "jiuwenswarm-a2a"
+"""A JiuwenSwarm gateway as a text-only dispatch engine: one A2A ``SendMessage`` per mission.
+
+Such a candidate carries its own harness (``Candidate.harness``), built by bootstrap with the
+gateway's bounded transport and the slot's current trust; the roster never builds one here.
+"""
+
+_URL_KINDS = ("openai", JIUWENSWARM_KIND)
+"""The URL-addressed kinds the roster may run after every workspace CLI; text-only in effect."""
+
 _EFFORT: dict[str, Effort] = {"easy": "low", "medium": "medium", "hard": "high"}
 """The reasoning effort each difficulty asks of the chosen engine (#688)."""
 
@@ -65,7 +75,9 @@ class Candidate:
 
     ``agent`` is the slot's own agent for an ``openai`` candidate, already behind its trust
     check; a CLI candidate is built per dispatch instead. ``model`` is the configured model a
-    candidate keeps (codex and openai); ``models`` are the CLI's listed models (opencode).
+    candidate keeps (codex and openai); ``models`` are the CLI's listed models (opencode);
+    ``harness`` is the candidate's dispatch harness when it cannot be built as an agent
+    (``jiuwenswarm-a2a``), already carrying its own trust check.
     """
 
     id: str
@@ -77,6 +89,7 @@ class Candidate:
     model: str | None = None
     models: tuple[str, ...] = ()
     agent: Agent | None = None
+    harness: Harness | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,7 +170,7 @@ def choose(
         if candidate.checked_in
         and candidate.available
         and not candidate.trust.missing(labels)
-        and (candidate.kind in CLI_KINDS or candidate.kind == "openai")
+        and (candidate.kind in CLI_KINDS or candidate.kind in _URL_KINDS)
     ]
     preferred = _preferred(usable, level, preferred_engine, preferred_trust_generation)
     if preferred is not None:
@@ -403,7 +416,7 @@ class RosterHarness:
                         )
                     else:
                         ability = "no checked-in engine qualifies; fallback tools are unspecified"
-                elif not picked.workspace or picked.kind == "openai":
+                elif not picked.workspace or picked.kind in _URL_KINDS:
                     ability = "can research and draft only; no file editing or commands"
                 elif picked.kind == "claude-code":
                     ability = "can read and edit files; no command execution"
@@ -434,6 +447,10 @@ class RosterHarness:
         restart; the chosen engine and effort are recorded on the result.
         """
         candidates = await self._source.dispatch_candidates()
+        if envelope.tool_scope:
+            # A text-only A2A engine cannot be granted a tool scope: it would be a refusal at
+            # send time, so it is not a candidate for this dispatch in the first place (#807).
+            candidates = [item for item in candidates if item.kind != JIUWENSWARM_KIND]
         choice = choose(
             candidates,
             envelope.difficulty,
@@ -478,6 +495,9 @@ class RosterHarness:
         self, choice: Choice, candidate: Candidate, envelope: DispatchEnvelope
     ) -> Harness:
         """A workspace harness for a CLI (file tools, artifacts), one ask for an openai slot."""
+        if candidate.harness is not None:
+            # A JiuwenSwarm dispatch is the candidate's own A2A harness, trust check included.
+            return candidate.harness
         agent = self._agent_for(choice, candidate, envelope)
         if candidate.kind == "openai":
             return AskHarness(agent, clock=self._clock)

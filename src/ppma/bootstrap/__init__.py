@@ -841,7 +841,7 @@ def _fallback_engine_from(manager: EngineManager) -> FallbackEngine:
     trust = EngineTrust.of(TrustLevel(view.trust), view.cleared)
     return FallbackEngine(
         kind=view.kind,
-        slot="main" if view.kind == "openai" else None,
+        slot="main" if view.kind in {"openai", "jiuwenswarm-a2a"} else None,
         model=view.model,
         trust_generation=trust.generation,
     )

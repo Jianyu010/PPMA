@@ -296,11 +296,14 @@ function backendSignature(settings) {
   const kind = view.kind ?? null;
   if (kind === null) return "none";
   const model = String(view.model ?? "").trim() || null;
+  // A JiuwenSwarm gateway is URL-addressed like an API endpoint, so its URL is part of the
+  // signature too (#807); a CLI has none.
+  const keyed = kind === "openai" || kind === "jiuwenswarm-a2a";
   return JSON.stringify({
     kind,
     model,
-    base_url: kind === "openai" ? (view.base_url ?? null) : null,
-    allow_insecure_http: kind === "openai" ? Boolean(view.allow_insecure_http) : false,
+    base_url: keyed ? (view.base_url ?? null) : null,
+    allow_insecure_http: keyed ? Boolean(view.allow_insecure_http) : false,
     api_key: Boolean(view.api_key) || Boolean(view.has_api_key),
   });
 }

@@ -7,7 +7,7 @@ from typing import Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field
 
 Slot = Literal["main", "system1"]
-Kind = Literal["openai", "claude-code", "codex", "opencode"]
+Kind = Literal["openai", "claude-code", "codex", "opencode", "jiuwenswarm-a2a"]
 Trust = Literal["local", "approved-cloud", "cloud"]
 Label = Literal["health", "financial", "personal"]
 Session = Literal["same", "fresh"]
@@ -28,6 +28,10 @@ class EngineUpdate(BaseModel):
     allow_insecure_http: bool = False
     session: Session | None = None
     """Codex only (#1199); omitted means ``same``. Any other backend refuses it."""
+    a2a_attested: bool = False
+    """JiuwenSwarm only (#807): the owner attests that the pinned gateway runs with tools
+    disabled or read-only and does not expose reasoning as working state. A JiuwenSwarm
+    backend cannot be saved without it; this is an attestation, not remote proof."""
 
 
 class RememberedEngine(BaseModel):
@@ -42,6 +46,7 @@ class RememberedEngine(BaseModel):
     allow_insecure_http: bool = False
     has_api_key: bool = False
     session: Session | None = None
+    a2a_attested: bool = False
 
 
 class EngineView(BaseModel):
@@ -55,6 +60,8 @@ class EngineView(BaseModel):
     has_api_key: bool = False
     session: Session | None = None
     """Codex's session mode (#1199); ``None`` for every other backend."""
+    a2a_attested: bool = False
+    """JiuwenSwarm's deployment attestation (#807); ``False`` for every other backend."""
     status: Literal["not_configured", "untested", "works", "failing"]
     detail: str | None = None
     trust: Trust = "cloud"

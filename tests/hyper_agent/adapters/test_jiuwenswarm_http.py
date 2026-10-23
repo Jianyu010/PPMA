@@ -34,6 +34,7 @@ from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_http import (
     A2AEndpoint,
     A2AHttpTransport,
     DeploymentAttestation,
+    LazyA2AHttpTransport,
     _read_json,
     fetch_agent_card,
     read_agent_card,
@@ -319,6 +320,56 @@ def test_an_unreachable_gateway_is_reported_as_transient() -> None:
     assert (caught.value.status, caught.value.transient) == (None, True)
     # A send that may have started before the socket failed is never reported as no egress.
     assert caught.value.calls == 1
+
+
+def test_a_lazy_transport_reads_its_token_at_send_time_not_when_built() -> None:
+    reads: list[str] = []
+
+    def token() -> str | None:
+        reads.append("read")
+        return "OWNER_TOKEN"
+
+    with _gateway() as server:
+        port = cast(tuple[str, int], server.server_address)[1]
+        transport = LazyA2AHttpTransport(
+            f"http://127.0.0.1:{port}/a2a",
+            attestation=_attested(),
+            token=token,
+            allow_plain_http=True,
+        )
+        assert reads == []  # building a slot's transport touches no vault and no network
+        asyncio.run(transport({"jsonrpc": "2.0", "id": "r1"}))
+        (request,) = server.requests
+    assert reads == ["read"]
+    assert request["headers"]["authorization"] == "Bearer OWNER_TOKEN"
+
+
+def test_an_unreadable_lazy_token_refuses_before_anything_is_sent() -> None:
+    def token() -> str | None:
+        raise RuntimeError("keychain LOCKED_SECRET is unavailable")
+
+    with _gateway() as server:
+        port = cast(tuple[str, int], server.server_address)[1]
+        transport = LazyA2AHttpTransport(
+            f"http://127.0.0.1:{port}/a2a",
+            attestation=_attested(),
+            token=token,
+            allow_plain_http=True,
+        )
+        with pytest.raises(A2AEgressError) as caught:
+            asyncio.run(transport({"jsonrpc": "2.0", "id": "r1"}))
+        assert server.requests == []
+    assert caught.value.calls == 0
+    assert "LOCKED_SECRET" not in str(caught.value)
+
+
+def test_a_lazy_transport_admits_its_endpoint_only_on_the_first_send() -> None:
+    """Saving a backend never resolves a host; the send does, and a refusal is zero-egress."""
+    # The refused scheme proves the point without making the test depend on a DNS answer.
+    transport = LazyA2AHttpTransport("ftp://gateway.invalid/a2a", attestation=_attested())
+    with pytest.raises(A2AEgressError) as caught:
+        asyncio.run(transport({"jsonrpc": "2.0", "id": "r1"}))
+    assert caught.value.calls == 0
 
 
 def test_a_dripped_response_cannot_hold_the_call_past_the_timeout() -> None:

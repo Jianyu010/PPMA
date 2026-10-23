@@ -465,6 +465,70 @@ def _headers(token: str | None) -> dict[str, str]:
     return headers
 
 
+class LazyA2AHttpTransport:
+    """Build one ``A2AHttpTransport`` on first use, so saving settings never resolves a host.
+
+    Endpoint admission runs DNS, and a settings save must not do network work (a save can be a
+    draft or a probe). The first dispatch resolves and pins the endpoint; every dispatch gets a
+    fresh transport, so a later DNS answer is admitted again rather than inherited.
+
+    ``token`` may be a callable: it is read in the worker thread right before a request, so a
+    dispatch holds no credential between sends and an owner whose keychain is locked sends none.
+    """
+
+    def __init__(
+        self,
+        url: str,
+        *,
+        attestation: DeploymentAttestation,
+        token: str | Callable[[], str | None] | None = None,
+        allow_plain_http: bool = False,
+        timeout: float = 30.0,
+        max_request_bytes: int = MAX_REQUEST_BYTES,
+    ) -> None:
+        attestation.admit()
+        _admit_timeout(timeout, label="A2A transport timeout")
+        if max_request_bytes <= 0:
+            raise ValueError("A2A transport request bound must be positive")
+        if token is not None and not callable(token):
+            _admit_token(token)
+        self._url = url
+        self._attestation = attestation
+        self._token = token
+        self._allow_plain_http = allow_plain_http
+        self._timeout = timeout
+        self._max_request_bytes = max_request_bytes
+
+    def _build(self) -> A2AHttpTransport:
+        endpoint = A2AEndpoint.parse(self._url, allow_plain_http=self._allow_plain_http)
+        token = self._token
+        if callable(token):
+            try:
+                token = token()
+            except Exception as exc:
+                # An unreadable credential means nothing was sent; never send it unauthenticated.
+                raise _refuse("A2A bearer token could not be read") from exc
+            _admit_token(token)
+        return A2AHttpTransport(
+            endpoint,
+            attestation=self._attestation,
+            token=token,
+            timeout=self._timeout,
+            max_request_bytes=self._max_request_bytes,
+        )
+
+    async def __call__(self, payload: Mapping[str, Any]) -> object:
+        """Resolve (off the loop) and send one request through the admitted endpoint."""
+        try:
+            transport = await asyncio.to_thread(self._build)
+        except A2AEgressError:
+            raise
+        except Exception:
+            # Admission failed before any request existed: a proven zero-egress refusal.
+            raise _refuse("A2A endpoint could not be admitted") from None
+        return await transport(payload)
+
+
 class A2AHttpTransport:
     """One POST per dispatch to an admitted JiuwenSwarm gateway; never retries or redirects.
 
@@ -487,14 +551,18 @@ class A2AHttpTransport:
         token: str | None = None,
         timeout: float = 30.0,
         post: Post = post_json,
+        max_request_bytes: int = MAX_REQUEST_BYTES,
     ) -> None:
         attestation.admit()
         _admit_timeout(timeout, label="A2A transport timeout")
+        if max_request_bytes <= 0:
+            raise ValueError("A2A transport request bound must be positive")
         _admit_token(token)
         self._endpoint = endpoint
         self._token = token
         self._timeout = timeout
         self._post = post
+        self._max_request_bytes = max_request_bytes
         self._in_flight = 0
         self._gate = threading.Lock()
 
@@ -509,8 +577,8 @@ class A2AHttpTransport:
             body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
         except (TypeError, ValueError, OverflowError, RecursionError):
             raise _refuse("A2A request cannot be encoded") from None
-        if len(body) > MAX_REQUEST_BYTES:
-            # A direct caller of this transport is still held to the dispatch byte budget.
+        if len(body) > self._max_request_bytes:
+            # A direct caller of this transport is still held to its stated byte budget.
             raise _refuse("A2A request exceeds allowed byte size")
         self._reserve()
         abandoned = threading.Event()

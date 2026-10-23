@@ -76,6 +76,22 @@ def test_every_module_parses_as_an_es_module() -> None:
         assert result.returncode == 0, f"{module.name}: {result.stderr}"
 
 
+def test_the_model_page_offers_a_jiuwenswarm_gateway_and_demands_attestation() -> None:
+    """#807: the A2A backend is a delegated agent, and Save waits for its attestation."""
+    model = (ASSETS / "js" / "model.js").read_text(encoding="utf-8")
+    for text in (
+        'label: "JiuwenSwarm (A2A)"',
+        't("A2A endpoint")',
+        '"data-engine-a2a-attest"',
+        "change.a2a_attested",
+        'change.kind === "jiuwenswarm-a2a"',
+        "The A2A endpoint and the deployment attestation are both needed.",
+    ):
+        assert text in model, text
+    usage = (ASSETS / "js" / "usage.js").read_text(encoding="utf-8")
+    assert '"jiuwenswarm-a2a"' in usage
+
+
 def test_model_gui_removes_disconnect_and_keeps_original_controls() -> None:
     model = (ASSETS / "js" / "model.js").read_text(encoding="utf-8")
     assert "Confirm disconnect" not in model

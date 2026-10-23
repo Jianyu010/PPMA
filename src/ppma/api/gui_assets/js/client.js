@@ -203,11 +203,11 @@ export const intakeFilters = {
 // ------------------------------------------------------------------ engines (HyperAgent, #289)
 //
 // EngineView   { slot: "main"|"system1", kind, base_url, model, has_api_key,
-//                status: "not_configured"|"untested"|"works"|"failing", detail }
-// EngineUpdate { kind: Kind|null, base_url?, model?, api_key?, clear_api_key?, allow_insecure_http? }
-// Kind         "claude-code" | "codex" | "opencode" | "openai"
-//              (#325 serves claude-code and openai; codex and opencode arrive with #292 and are
-//               refused with a 422 until then, which the page shows in plain words)
+//                status: "not_configured"|"untested"|"works"|"failing", detail,
+//                a2a_attested }   (#807: the owner attested the gateway's deployment)
+// EngineUpdate { kind: Kind|null, base_url?, model?, api_key?, clear_api_key?,
+//                allow_insecure_http?, a2a_attested? }
+// Kind         "claude-code" | "codex" | "opencode" | "openai" | "jiuwenswarm-a2a"
 // DispatchAgentView { id, kind, available, checked_in, detail, workspace }   (#855)
 // DispatchCheckIn   { checked_in }
 

@@ -499,3 +499,40 @@ needed to activate the model. For HTTPS URLs, the insecure-remote-HTTP opt-in
 is disabled and sent as `false`; switching back to a remote HTTP URL requires
 an explicit fresh opt-in. The backend independently enforces the HTTP policy.
 
+## JiuwenSwarm A2A backend (#807)
+
+The main slot accepts a fifth kind, `jiuwenswarm-a2a`, for a running JiuwenSwarm Gateway's A2A
+JSON-RPC entry (upstream default `http://127.0.0.1:19100/a2a`). It is a *delegated agent*, shown
+in Settings as **JiuwenSwarm (A2A)**, not a model vendor: every ask is one `SendMessage` carrying
+the rendered prompt as text, and only the final `response` artifact is read back. Working-state,
+reasoning and tool-trace events are never surfaced, stored or logged. System-1 does not accept the
+kind (closed-option asks keep an OpenAI-compatible engine), and the A2A endpoint is not the
+JiuwenSwarm web UI or a model `api_base`.
+
+The form takes the endpoint, an optional bearer token, an optional model label and a required
+attestation checkbox. Saving without the attestation fails with 422; the attestation says the
+gateway runs the pinned release with tools disabled or read-only and reasoning exposure off.
+`engines.json` keeps the endpoint, the attested flag and the insecure-HTTP opt-in — never the
+token. The token goes to the native OS keychain bound to the endpoint URL, like an API key
+(#936): moving the slot to another gateway drops it, and a draft probe uses only a key supplied
+in the form.
+
+Plain `http` is admitted only for an all-loopback endpoint, and only after the explicit switch;
+a remote gateway must be `https` and resolve to a public address. The transport resolves once and
+pins the address, follows no redirects, ignores environment proxies, caps the response and never
+puts the token in an error. Remote usage is unknown, so answers report it as unknown, a hard
+`max_cost_usd` ceiling is refused before egress, and an unanswered send is reported as ambiguous
+rather than retried.
+
+**Health and Test connection.** `GET /_local/engines/health` reads the gateway's Agent Card
+(same-origin, pinned protocol, token attached) instead of spending an inference call; its detail
+names the endpoint as reachable or the refusal reason. **Test connection** still performs one
+bounded synthetic ask, so it can spend the gateway's own model budget.
+
+**Dispatch roster.** With the slot checked in, `jiuwenswarm-a2a@main` is a text-only candidate
+after every workspace CLI and before other URL engines: the roster runs it through the slot's own
+`JiuwenSwarmA2AHarness`, records `jiuwenswarm-a2a@main` as the engine and describes the mission as
+research-and-draft only. A dispatch with a tool scope never routes there, and the gateway is never
+given a workspace.
+
+
