@@ -18,6 +18,8 @@ uses wall-clock time: it follows committed task revisions for controls and ledge
 event inputs.
 """
 
+import hashlib
+import json
 from collections.abc import Mapping
 from datetime import datetime, timedelta
 from enum import StrEnum
@@ -767,6 +769,20 @@ def parse_mission_to_core(raw: Mapping[str, Any]) -> MissionToCore:
             MissionErrorCode.UNKNOWN_TYPE, f"{message.type} is not a Missions -> Core message"
         )
     return message
+
+
+def body_digest(message: MissionMessage) -> str:
+    """The content digest of one wire message, so the same id with other content is a conflict.
+
+    ``message_id`` is the transport's idempotency key, so the first answer to an id is final: a
+    retry that reuses the id and the body is a duplicate, and one that reuses the id for different
+    content is refused with ``idempotency_conflict`` instead of being answered as if it were the
+    first message (§9.1). Both sides of the wire compute the digest with this function, over the
+    canonical JSON form (sorted keys, no whitespace), so an id is never compared against a digest
+    produced by a different rendering.
+    """
+    rendered = json.dumps(message.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(rendered.encode()).hexdigest()
 
 
 # ---------------------------------------------------------------- receipts and reads

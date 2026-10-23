@@ -230,12 +230,14 @@ class Core(Protocol):
         ...
 
     async def mission_receipt(
-        self, space: str, message_id: str, *, sender_key: str
+        self, space: str, message_id: str, *, sender_key: str, body_hash: str | None = None
     ) -> SubmitReceipt | None:
         """The durable receipt of ``message_id`` in the authenticated ``sender_key`` namespace.
 
         The Host bridge reads it back so a legal retry returns the original receipt instead of
-        committing twice (§9.1); ``None`` when the message has no recorded outcome yet.
+        committing twice (§9.1); ``None`` when the message has no recorded outcome yet. Passing
+        ``body_hash`` makes a retry that reuses the id for other content an ``idempotency_conflict``
+        rather than a duplicate, answered without a commit.
         """
         ...
 

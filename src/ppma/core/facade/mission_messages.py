@@ -25,8 +25,6 @@ compares revisions or sequences lexically.
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -55,6 +53,7 @@ from ppma.common.mission_protocol import (
     SubmitStatus,
     TaskLifecycle,
     TaskSnapshot,
+    body_digest,
     error_of,
     rejected_submit,
 )
@@ -117,6 +116,16 @@ def _targets(control: MissionControl) -> frozenset[str]:
     """
     shallower = {control.attempt_id} if control.attempt_id is not None else set()
     return frozenset(shallower | set(control.target_attempts))
+
+
+def _unique(ids: Sequence[str]) -> bool:
+    """Whether a sender's list names each record once.
+
+    Every record a message reaches is written under its own canonical key, so naming one record
+    twice would make the commit write one key twice — which the commit layer refuses outright,
+    after the awaits that decided the writes. The message is answered instead of faulting the lane.
+    """
+    return len(set(ids)) == len(ids)
 
 
 _RESULT_STATES = {
@@ -206,12 +215,6 @@ def _refused(message: MissionToCore, code: MissionErrorCode, explanation: str) -
     return _Outcome(receipt=rejected_submit(message.message_id, error_of(code, explanation)))
 
 
-def _body_hash(message: MissionToCore) -> str:
-    """The message's content digest, so the same id with different content is a conflict."""
-    rendered = json.dumps(message.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(rendered.encode()).hexdigest()
-
-
 def _handled(version: int, decision_id: str, rationale: str) -> Handled:
     """The outcome of one mechanical message step: a NOOP decision over what was committed."""
     return Handled(
@@ -286,11 +289,27 @@ class MissionMessages:
         )
 
     async def receipt(
-        self, space: str, message_id: str, *, sender_key: str
+        self, space: str, message_id: str, *, sender_key: str, body_hash: str | None = None
     ) -> SubmitReceipt | None:
-        """The receipt already committed for ``message_id``, if this sender was answered."""
+        """The receipt already committed for ``message_id``, if this sender was answered.
+
+        ``body_hash`` is the digest of the message asking. The first answer to an id is final, so
+        an id asked again with different content is answered here as ``idempotency_conflict``: the
+        committed receipt is the authority, and a conflict is never allowed to replace it (§9.1,
+        §21 P06). Nothing is committed to answer it, so the stored record stays exactly as it was.
+        """
         record = await self._receipt(space, sender_key, message_id)
-        return None if record is None else record.receipt
+        if record is None:
+            return None
+        if body_hash is not None and body_hash != record.body_hash:
+            return rejected_submit(
+                message_id,
+                error_of(
+                    MissionErrorCode.IDEMPOTENCY_CONFLICT,
+                    f"message {message_id} was already answered with different content",
+                ),
+            )
+        return record.receipt
 
     # ---------------------------------------------------------------- handling
 
@@ -349,7 +368,7 @@ class MissionMessages:
             sender_key=sender_key(message.task_id),
             message_id=message.message_id,
             payload_type=message.type,
-            body_hash=_body_hash(message),
+            body_hash=body_digest(message),
             receipt=outcome.receipt,
             error=outcome.receipt.error,
             recorded_at=self._clock(),
@@ -404,6 +423,23 @@ class MissionMessages:
                 message,
                 MissionErrorCode.EXECUTION_UNKNOWN,
                 f"no committed attempt {message.attempt_id}",
+            )
+        # An attempt belongs to one task and ran under one dispatch: a status filed under another
+        # task's sender namespace cannot address it, and one that names a different dispatch is
+        # telemetry about an execution this attempt never was (§13.2). Neither refusal confirms
+        # that the attempt exists.
+        if attempt.task_id != task.task_id:
+            return _refused(
+                message,
+                MissionErrorCode.REFERENCE_UNAVAILABLE,
+                f"no committed attempt {message.attempt_id} for task {task.task_id}",
+            )
+        if message.dispatch_id != attempt.dispatch_id:
+            return _refused(
+                message,
+                MissionErrorCode.STALE_ATTEMPT,
+                f"attempt {attempt.attempt_id} ran under dispatch {attempt.dispatch_id}, "
+                f"not {message.dispatch_id}",
             )
         if attempt.owner_epoch != message.owner_epoch:
             return _refused(
@@ -462,6 +498,15 @@ class MissionMessages:
                 MissionErrorCode.REFERENCE_UNAVAILABLE,
                 f"no committed control {payload.control_message_id}",
             )
+        # A control belongs to the task that committed it: answering another task's control would
+        # apply its operation to this sender while marking that control resolved without the task
+        # it targeted ever seeing the effect, so the record's own task is the fence (§13.2).
+        if control.task_id != task.task_id:
+            return _refused(
+                message,
+                MissionErrorCode.REFERENCE_UNAVAILABLE,
+                f"no committed control {payload.control_message_id} for task {task.task_id}",
+            )
         if message.owner_epoch not in {control.current_epoch, control.target_epoch}:
             return _refused(
                 message,
@@ -473,6 +518,22 @@ class MissionMessages:
         records: list[MissionRecord] = []
         targets = _targets(control)
         answered: dict[str, ControlResultValue] = {}
+        if not _unique([disposition.attempt_id for disposition in payload.attempts]):
+            return _refused(
+                message, MissionErrorCode.INVALID_MESSAGE, "two results for one attempt"
+            )
+        if not payload.attempts:
+            # The wire format lets an execution-scoped result name its attempt once, in the
+            # envelope pair, with no dispositions. It is then a result about that attempt and must
+            # be recorded on it: marking the control stopped while its attempt still reads
+            # ``running`` would leave the two records disagreeing, and recovery would hold the
+            # task as "execution not confirmed unable to continue" forever (§13.2 L02).
+            refused, scoped = await self._scoped_result(space, task, message, payload, targets, now)
+            if refused is not None:
+                return refused
+            if scoped is not None:
+                records.append(scoped)
+                answered[scoped.attempt_id] = payload.result
         for disposition in payload.attempts:
             attempt = await self._attempt(space, disposition.attempt_id)
             if attempt is None:
@@ -543,11 +604,37 @@ class MissionMessages:
             )
         )
         releases: tuple[str, ...] = ()
-        if control.operation is ControlOperation.REVOKE and payload.attempts and terminal:
-            records.append(
-                task.model_copy(update={"lifecycle": TaskLifecycle.REVOKED, "updated_at": now})
+        if control.operation is ControlOperation.REVOKE and terminal:
+            # A revoke is decided by the lifecycle module, never here: it is the one place that
+            # knows a revoke retires the task's routes, releases the dead execution's locks and
+            # must not overwrite a lifecycle that is already terminal (§13.2 L12). Committing
+            # ``revoked`` by hand would turn a completed task into a revoked one and leave its
+            # locks held; a refused step is answered as a refusal, not as an applied revoke.
+            # A stop only belongs to the task's own execution when it covers what the task is
+            # bound to: a result that ends an older attempt leaves whatever the binding runs now
+            # untouched, and the task then revokes around an execution whose end is unproven.
+            bound = task.binding.attempt_id if task.binding is not None else None
+            proven = confirmed and (
+                bound is None or answered.get(bound) is ControlResultValue.STOPPED
             )
-            records.extend(await self._retired_routes(space, task, now=now, cause="revoked"))
+            step = lifecycle.next_step(
+                task.lifecycle,
+                ExecutionCondition.STOPPED if proven else task.execution,
+                LifecycleAction.REVOKE,
+            )
+            if not step.accepted:
+                return _refused(message, MissionErrorCode.NOT_READY, step.reason)
+            applied = self._lifecycle_record(task, step, now=now)
+            if applied is not None:
+                records.append(applied)
+            # What a revoked task must not own is a property of the resulting lifecycle, not of
+            # this message: a revoke that arrives after the task already reads ``revoked`` still
+            # has to leave no lock held and no route delivering, or the task would go on receiving
+            # input nothing is left to act on (§13.2 L12). A step that did not move echoes the
+            # task's own pair back, so ``step.lifecycle`` answers for both cases.
+            if step.lifecycle is TaskLifecycle.REVOKED:
+                releases = await self._held_locks(space, task)
+                records.extend(await self._retired_routes(space, task, now=now, cause="revoked"))
         elif control.operation is ControlOperation.PAUSE and confirmed:
             # A verified stop answers the pause (§13.2). ``pausing`` only ever becomes ``paused``
             # here, and ``paused`` is the one lifecycle a resume may start again from (§13.1), so
@@ -555,21 +642,98 @@ class MissionMessages:
             step = lifecycle.next_step(
                 task.lifecycle, task.execution, LifecycleAction.STOP_CONFIRMED
             )
-            records.append(
-                task.model_copy(
-                    update={
-                        "lifecycle": step.lifecycle,
-                        "execution": step.execution or task.execution,
-                        "updated_at": now,
-                    }
-                )
-            )
+            applied = self._lifecycle_record(task, step, now=now)
+            if applied is not None:
+                records.append(applied)
             if step.release_locks:
                 releases = await self._held_locks(space, task)
         elif confirmed:
             records.append(task.model_copy(update={"updated_at": now}))
         return _outcome(
             message, SubmitStatus.COMMITTED, records=records, task=task, deletes=releases
+        )
+
+    def _lifecycle_record(
+        self, task: MissionTask, step: lifecycle.LifecycleStep, *, now: datetime
+    ) -> MissionTask | None:
+        """The task record a lifecycle step produces, or ``None`` when it moved nothing."""
+        if not step.changed:
+            return None
+        return task.model_copy(
+            update={
+                "lifecycle": step.lifecycle,
+                "execution": task.execution if step.execution is None else step.execution,
+                "updated_at": now,
+            }
+        )
+
+    async def _scoped_result(
+        self,
+        space: str,
+        task: MissionTask,
+        message: MissionToCore,
+        payload: ControlResultPayload,
+        targets: frozenset[str],
+        now: datetime,
+    ) -> tuple[_Outcome | None, MissionAttempt | None]:
+        """The attempt an execution-scoped result names in its envelope pair, updated to match it.
+
+        The result's opinion of its attempt is the only evidence this message carries, so every
+        fence the disposition form applies applies here too: the attempt must be this task's, must
+        have run the dispatch the envelope names, and must be one this control targeted. A refusal
+        never confirms that the attempt exists (§13.2, P04).
+        """
+        if message.attempt_id is None or message.dispatch_id is None:
+            return None, None
+        attempt = await self._attempt(space, message.attempt_id)
+        if attempt is None:
+            return (
+                _refused(
+                    message,
+                    MissionErrorCode.EXECUTION_UNKNOWN,
+                    f"no committed attempt {message.attempt_id}",
+                ),
+                None,
+            )
+        if attempt.task_id != task.task_id:
+            return (
+                _refused(
+                    message,
+                    MissionErrorCode.REFERENCE_UNAVAILABLE,
+                    f"no committed attempt {message.attempt_id} for task {task.task_id}",
+                ),
+                None,
+            )
+        if message.dispatch_id != attempt.dispatch_id or message.owner_epoch != attempt.owner_epoch:
+            return (
+                _refused(
+                    message,
+                    MissionErrorCode.STALE_ATTEMPT,
+                    f"attempt {attempt.attempt_id} ran under dispatch {attempt.dispatch_id} "
+                    f"at epoch {attempt.owner_epoch}, not {message.dispatch_id} "
+                    f"at {message.owner_epoch}",
+                ),
+                None,
+            )
+        if targets and attempt.attempt_id not in targets:
+            return (
+                _refused(
+                    message,
+                    MissionErrorCode.STALE_ATTEMPT,
+                    f"control targets no attempt {attempt.attempt_id}",
+                ),
+                None,
+            )
+        stopped = payload.result is ControlResultValue.STOPPED
+        return (
+            None,
+            attempt.model_copy(
+                update={
+                    "reconcile_result": payload.result.value,
+                    "condition": ExecutionCondition.STOPPED if stopped else attempt.condition,
+                    "stop_confirmed_at": (now if stopped else attempt.stop_confirmed_at),
+                }
+            ),
         )
 
     async def _on_input(
@@ -580,6 +744,10 @@ class MissionMessages:
         payload: InputProgressPayload,
     ) -> _Outcome:
         """Advance inputs only from evidence; an ACK alone leaves every phase where it is (I08)."""
+        if not _unique(payload.delivery_keys):
+            return _refused(
+                message, MissionErrorCode.INVALID_MESSAGE, "a delivery key is reported twice"
+            )
         processing = payload.phase is InputPhase.PROCESSING
         verified = payload.phase is InputPhase.PROCESSED
         failed = payload.phase is InputPhase.FAILED
@@ -590,6 +758,14 @@ class MissionMessages:
             record = await self._record(space, raw)
             if not isinstance(record, (MissionInput, MissionInputAttempt)):
                 continue
+            # An input key is sender-supplied and resolves to whatever record it names, so a key
+            # committed for another task is refused rather than advanced under this sender's name.
+            if record.task_id != task.task_id:
+                return _refused(
+                    message,
+                    MissionErrorCode.REFERENCE_UNAVAILABLE,
+                    f"no committed input {raw} for task {task.task_id}",
+                )
             answered += 1
             step = inputs.advance_phase(
                 record.phase,
@@ -657,12 +833,31 @@ class MissionMessages:
             )
         if payload.operation is RouteOperation.RETIRE:
             return await self._on_retire(space, task, message, payload, now=now)
+        # An install is new authorization, so it is fenced by the owner epoch it is granted under:
+        # a request that names an epoch the task or the grant has left would otherwise commit a
+        # route the current owner never authorized, and recovery re-arms it after a restart (§17).
+        if message.owner_epoch != task.owner_epoch or message.owner_epoch != granted.owner_epoch:
+            return _refused(
+                message,
+                MissionErrorCode.STALE_OWNER,
+                f"scope {granted.scope_id} is granted under epoch {granted.owner_epoch}",
+            )
         verdict = self._verdict(granted, payload)
         if not verdict.in_scope:
             # An install outside the grant is refused, never downgraded: the three verdicts of
             # §10.1 are never merged, so nothing is installed to be widened later.
             return _refused(message, MissionErrorCode.SCOPE_DENIED, verdict.reason)
         route_id = payload.route_id or self._ids()
+        # A route id is sender-chosen, so it can collide with one another task committed. Installing
+        # over that record would end the other task's subscription and attribute its history to the
+        # sender, so a foreign id is refused instead of silently taken over (§10.1).
+        held = await self._record(space, keys.route_key(route_id))
+        if isinstance(held, MissionRoute) and held.task_id != task.task_id:
+            return _refused(
+                message,
+                MissionErrorCode.REFERENCE_UNAVAILABLE,
+                f"route {route_id} is committed to another task",
+            )
         route = MissionRoute(
             route_id=route_id,
             task_id=task.task_id,
@@ -748,10 +943,22 @@ class MissionMessages:
         """
         records: list[MissionRecord] = []
         recognized = 0
+        if not _unique(payload.claimed_processed_input_keys):
+            return _refused(
+                message, MissionErrorCode.INVALID_MESSAGE, "a claimed input is reported twice"
+            )
         for raw in payload.claimed_processed_input_keys:
             record = await self._record(space, raw)
             if not isinstance(record, (MissionInput, MissionInputAttempt)):
                 continue
+            # A claim names its inputs the same way progress does, so it is fenced the same way: a
+            # key that resolves to another task's record never gains a verdict from this sender.
+            if record.task_id != task.task_id:
+                return _refused(
+                    message,
+                    MissionErrorCode.REFERENCE_UNAVAILABLE,
+                    f"no committed input {raw} for task {task.task_id}",
+                )
             recognized += 1
             if record.phase is InputPhase.PROCESSED:
                 continue

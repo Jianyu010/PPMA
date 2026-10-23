@@ -896,10 +896,16 @@ class EpistemicCore:
         return await self._mission_messages.get_snapshot(space, task_id, min_revision=min_revision)
 
     async def mission_receipt(
-        self, space: str, message_id: str, *, sender_key: str
+        self, space: str, message_id: str, *, sender_key: str, body_hash: str | None = None
     ) -> SubmitReceipt | None:
-        """The receipt already committed for one message, so a retry never commits twice (§9.1)."""
-        return await self._mission_messages.receipt(space, message_id, sender_key=sender_key)
+        """The receipt already committed for one message, so a retry never commits twice (§9.1).
+
+        ``body_hash`` is the digest of the message asking: the same id with different content is a
+        conflict, answered without committing and without touching the committed receipt.
+        """
+        return await self._mission_messages.receipt(
+            space, message_id, sender_key=sender_key, body_hash=body_hash
+        )
 
     async def resume_missions(self, space: str) -> MissionResumption:
         """Survey the committed missions and resume them in one ordered commit (§17)."""
