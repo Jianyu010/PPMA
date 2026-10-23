@@ -61,7 +61,8 @@ from ppma.common.mission_protocol import (
 from ppma.core.commit import Applied, MissionCommitted
 from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, DecisionKind, StaleDecision
-from ppma.core.mission_control import dependencies, inputs, keys, scope
+from ppma.core.mission_control import dependencies, inputs, keys, lifecycle, scope
+from ppma.core.mission_control.lifecycle import LifecycleAction
 from ppma.core.mission_control.models import (
     ControlState,
     DependencyState,
@@ -73,9 +74,11 @@ from ppma.core.mission_control.models import (
     MissionInputAttempt,
     MissionReceipt,
     MissionRecord,
+    MissionResourceLock,
     MissionRoute,
     MissionScope,
     MissionTask,
+    key_of,
     parse_mission_record,
 )
 from ppma.core.mission_control.plan import MissionCommit, MissionWrite
@@ -104,6 +107,17 @@ _TERMINAL_RESULTS = frozenset(
     }
 )
 """Control results that end an attempt's pursuit; ``unknown`` and ``applied`` do not."""
+
+
+def _targets(control: MissionControl) -> frozenset[str]:
+    """The attempt ids a control names, so a result cannot answer for a different one.
+
+    A task-wide control (a pending stop sweep) names no attempt and may be answered for
+    any attempt of its own task; one that names attempts is answered by those alone (§13.2).
+    """
+    shallower = {control.attempt_id} if control.attempt_id is not None else set()
+    return frozenset(shallower | set(control.target_attempts))
+
 
 _RESULT_STATES = {
     ControlResultValue.STOPPED: ControlState.STOPPED,
@@ -457,7 +471,8 @@ class MissionMessages:
             )
         now = self._clock()
         records: list[MissionRecord] = []
-        terminal = True
+        targets = _targets(control)
+        answered: dict[str, ControlResultValue] = {}
         for disposition in payload.attempts:
             attempt = await self._attempt(space, disposition.attempt_id)
             if attempt is None:
@@ -465,6 +480,30 @@ class MissionMessages:
                     message,
                     MissionErrorCode.EXECUTION_UNKNOWN,
                     f"no committed attempt {disposition.attempt_id}",
+                )
+            # An attempt belongs to one task: a result filed under another task's sender
+            # namespace cannot address it, and the refusal does not confirm it exists.
+            if attempt.task_id != task.task_id:
+                return _refused(
+                    message,
+                    MissionErrorCode.REFERENCE_UNAVAILABLE,
+                    f"no committed attempt {disposition.attempt_id} for task {task.task_id}",
+                )
+            # The result must describe the execution the attempt actually ran as (§13.2).
+            if disposition.dispatch_id != attempt.dispatch_id:
+                return _refused(
+                    message,
+                    MissionErrorCode.STALE_ATTEMPT,
+                    f"attempt {attempt.attempt_id} ran under dispatch {attempt.dispatch_id}, "
+                    f"not {disposition.dispatch_id}",
+                )
+            # A control that named its attempts is answered by those, not by whichever
+            # attempts the sender chooses to report on instead.
+            if targets and attempt.attempt_id not in targets:
+                return _refused(
+                    message,
+                    MissionErrorCode.STALE_ATTEMPT,
+                    f"control {control.control_id} does not target attempt {attempt.attempt_id}",
                 )
             # The pair was committed together with the control, so the control's fenced epoch is
             # the authority for its own attempt even after the task's owner moved (§13.2).
@@ -478,8 +517,13 @@ class MissionMessages:
                     }
                 )
             )
-            if disposition.disposition not in _TERMINAL_RESULTS:
-                terminal = False
+            answered[attempt.attempt_id] = disposition.disposition
+        # Only a control whose own targets were all answered terminally ends the task: a report
+        # about other attempts can never confirm one that was never answered.
+        terminal = bool(answered) and all(
+            result in _TERMINAL_RESULTS for result in answered.values()
+        )
+        terminal = terminal and targets <= answered.keys()
         # ``applied`` says the control arrived, not that the effect happened, so only a real stop
         # confirmation records one; a timeout is never a stop (§13.2, case L03).
         confirmed = payload.result is ControlResultValue.STOPPED
@@ -498,14 +542,35 @@ class MissionMessages:
                 }
             )
         )
+        releases: tuple[str, ...] = ()
         if control.operation is ControlOperation.REVOKE and payload.attempts and terminal:
             records.append(
                 task.model_copy(update={"lifecycle": TaskLifecycle.REVOKED, "updated_at": now})
             )
             records.extend(await self._retired_routes(space, task, now=now, cause="revoked"))
+        elif control.operation is ControlOperation.PAUSE and confirmed:
+            # A verified stop answers the pause (§13.2). ``pausing`` only ever becomes ``paused``
+            # here, and ``paused`` is the one lifecycle a resume may start again from (§13.1), so
+            # without this step a pause would be a dead end the task never leaves.
+            step = lifecycle.next_step(
+                task.lifecycle, task.execution, LifecycleAction.STOP_CONFIRMED
+            )
+            records.append(
+                task.model_copy(
+                    update={
+                        "lifecycle": step.lifecycle,
+                        "execution": step.execution or task.execution,
+                        "updated_at": now,
+                    }
+                )
+            )
+            if step.release_locks:
+                releases = await self._held_locks(space, task)
         elif confirmed:
             records.append(task.model_copy(update={"updated_at": now}))
-        return _outcome(message, SubmitStatus.COMMITTED, records=records, task=task)
+        return _outcome(
+            message, SubmitStatus.COMMITTED, records=records, task=task, deletes=releases
+        )
 
     async def _on_input(
         self,
@@ -912,6 +977,19 @@ class MissionMessages:
             if isinstance(record, MissionRoute)
             and record.task_id == task.task_id
             and record.delivering
+        )
+
+    async def _held_locks(self, space: str, task: MissionTask) -> tuple[str, ...]:
+        """The state keys of the business mutexes ``task`` still holds, deleted when it stops.
+
+        What a stop releases is the held lock, not the task's record of which keys it wants: the
+        plan stays on ``MissionTask.resource_locks`` so a resume re-acquires the same resources,
+        while the Core-owned lock record (the authority for who holds what, §13.3) goes away.
+        """
+        return tuple(
+            key_of(record)
+            for record in await self._records(space)
+            if isinstance(record, MissionResourceLock) and record.task_id == task.task_id
         )
 
     def _lock(self, space: str) -> asyncio.Lock:

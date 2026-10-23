@@ -12,8 +12,10 @@ and none of it asks a model or needs an engine (I10).
 
 import asyncio
 from datetime import UTC, datetime
+from typing import Any
 
 from ppma.common.mission_protocol import (
+    AttemptDisposition,
     ControlOperation,
     ControlResultPayload,
     ControlResultValue,
@@ -34,6 +36,7 @@ from ppma.common.mission_protocol import (
     TaskLifecycle,
 )
 from ppma.core.commit import Committer
+from ppma.core.core import Handled
 from ppma.core.decisions import DecisionKind
 from ppma.core.facade.mission_messages import MissionMessages, sender_key
 from ppma.core.mission_control import keys
@@ -45,6 +48,8 @@ from ppma.core.mission_control.models import (
     MissionControl,
     MissionInput,
     MissionInputAttempt,
+    MissionRecord,
+    MissionResourceLock,
     MissionRoute,
     MissionScope,
     MissionTask,
@@ -63,6 +68,9 @@ ATTEMPT_ID = new_ulid()
 CONTROL_ID = new_ulid()
 CONTROL_MESSAGE_ID = new_ulid()
 SCOPE_ID = "scope-calendar"
+OTHER_TASK_ID = new_ulid()
+OTHER_ATTEMPT_ID = new_ulid()
+SECOND_ATTEMPT_ID = new_ulid()
 
 
 def _now() -> datetime:
@@ -92,7 +100,7 @@ class Harness:
             clock=_now,
         )
 
-    async def seed(self, *records: object) -> None:
+    async def seed(self, *records: MissionRecord) -> None:
         """Commit the records a later message is authorized against."""
         await self.committer.commit_mission(
             SPACE, MissionCommit(records=tuple(records)), trigger="test.seed"
@@ -114,7 +122,7 @@ class Harness:
             "updated_at": AT,
         }
         fields.update(overrides)
-        return MissionTask(**fields)  # type: ignore[arg-type]
+        return MissionTask(**fields)
 
     async def attempt(self, **overrides: object) -> MissionAttempt:
         """A committed attempt row for the bound dispatch."""
@@ -129,16 +137,22 @@ class Harness:
             "created_at": AT,
         }
         fields.update(overrides)
-        return MissionAttempt(**fields)  # type: ignore[arg-type]
+        return MissionAttempt(**fields)
 
-    async def handle(self, message: MissionToCore) -> object:
+    async def handle(self, message: MissionToCore) -> Handled:
         return await self.messages.handle(
             MissionMessageTrigger(space=message.space, message=message)
         )
 
-    async def stored(self, key: str, *, space: str = SPACE) -> object:
+    async def stored(self, key: str, *, space: str = SPACE) -> dict[str, Any]:
+        """One committed record's body; a missing record fails the test, it is not ``None``."""
         found = await self.state.get(space, key)
-        return None if found is None else found.value
+        assert found is not None, f"{key} was never committed"
+        return dict(found.value)
+
+    async def absent(self, key: str, *, space: str = SPACE) -> bool:
+        """Whether nothing is committed under ``key``, for absence assertions."""
+        return await self.state.get(space, key) is None
 
     async def keys(self) -> tuple[str, ...]:
         return tuple(stored.key for stored in await self.state.list(SPACE))
@@ -625,7 +639,7 @@ def _control(**overrides: object) -> MissionControl:
         "updated_at": AT,
     }
     fields.update(overrides)
-    return MissionControl(**fields)  # type: ignore[arg-type]
+    return MissionControl(**fields)
 
 
 def test_a_stop_results_are_recorded_for_their_own_attempt() -> None:
@@ -687,6 +701,200 @@ def test_a_result_for_an_unknown_control_is_refused() -> None:
         await harness.handle(message)
         recorded = await harness.stored(keys.receipt_key(sender_key(TASK_ID), message.message_id))
         assert recorded["error"]["code"] == "reference_unavailable"
+
+    _run(scenario())
+
+
+def _disposition(
+    attempt_id: str,
+    *,
+    dispatch_id: str = DISPATCH_ID,
+    result: ControlResultValue = ControlResultValue.STOPPED,
+) -> AttemptDisposition:
+    """One attempt's outcome inside a result, as a sender reports it."""
+    return AttemptDisposition(dispatch_id=dispatch_id, attempt_id=attempt_id, disposition=result)
+
+
+def test_a_control_result_cannot_reach_another_tasks_attempt() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(
+            await harness.task(),
+            await harness.attempt(),
+            await harness.task(task_id=OTHER_TASK_ID, work_key="another task"),
+            await harness.attempt(attempt_id=OTHER_ATTEMPT_ID, task_id=OTHER_TASK_ID),
+            _control(),
+        )
+        message = _message(
+            ControlResultPayload(
+                control_message_id=CONTROL_MESSAGE_ID,
+                result=ControlResultValue.STOPPED,
+                attempts=(_disposition(OTHER_ATTEMPT_ID),),
+            )
+        )
+        await harness.handle(message)
+
+        # A receipt is filed under this task's sender namespace, so it may not reach another
+        # task's execution: that attempt is not addressable from here (§12.1).
+        recorded = await harness.stored(keys.receipt_key(sender_key(TASK_ID), message.message_id))
+        assert recorded["error"]["code"] == "reference_unavailable"
+        foreign = await harness.stored(keys.attempt_key(OTHER_ATTEMPT_ID))
+        assert foreign["stop_confirmed_at"] is None
+        assert foreign["condition"] == ExecutionCondition.RUNNING.value
+        # Nor may the refusal still record the stop the message claimed.
+        control = await harness.stored(keys.control_key(CONTROL_ID))
+        assert control["state"] != ControlState.STOPPED.value
+
+    _run(scenario())
+
+
+def test_a_control_result_for_a_different_dispatch_is_refused() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task(), await harness.attempt(), _control())
+        message = _message(
+            ControlResultPayload(
+                control_message_id=CONTROL_MESSAGE_ID,
+                result=ControlResultValue.STOPPED,
+                attempts=(_disposition(ATTEMPT_ID, dispatch_id=new_ulid()),),
+            )
+        )
+        await harness.handle(message)
+
+        # The attempt ran under one dispatch; a result carrying another cannot describe it.
+        recorded = await harness.stored(keys.receipt_key(sender_key(TASK_ID), message.message_id))
+        assert recorded["error"]["code"] == "stale_attempt"
+        attempt = await harness.stored(keys.attempt_key(ATTEMPT_ID))
+        assert attempt["stop_confirmed_at"] is None
+
+    _run(scenario())
+
+
+def test_a_revoke_is_not_confirmed_by_an_attempt_it_did_not_name() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(
+            await harness.task(),
+            await harness.attempt(),
+            await harness.attempt(attempt_id=SECOND_ATTEMPT_ID),
+            _control(target_attempts=(ATTEMPT_ID,)),
+        )
+        message = _message(
+            ControlResultPayload(
+                control_message_id=CONTROL_MESSAGE_ID,
+                result=ControlResultValue.STOPPED,
+                attempts=(_disposition(SECOND_ATTEMPT_ID),),
+            )
+        )
+        await harness.handle(message)
+
+        # The control named ATTEMPT_ID, so a report about a different attempt of the same task
+        # answers for nothing: the named attempt is left unresolved (§13.2).
+        recorded = await harness.stored(keys.receipt_key(sender_key(TASK_ID), message.message_id))
+        assert recorded["error"]["code"] == "stale_attempt"
+        task = await harness.stored(keys.task_key(TASK_ID))
+        assert task["lifecycle"] == TaskLifecycle.RUNNING.value
+        named = await harness.stored(keys.attempt_key(ATTEMPT_ID))
+        assert named["stop_confirmed_at"] is None
+
+    _run(scenario())
+
+
+def test_a_revoke_naming_its_attempt_is_confirmed_by_that_attempt() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(
+            await harness.task(),
+            await harness.attempt(),
+            _control(target_attempts=(ATTEMPT_ID,)),
+        )
+        message = _message(
+            ControlResultPayload(
+                control_message_id=CONTROL_MESSAGE_ID,
+                result=ControlResultValue.STOPPED,
+                attempts=(_disposition(ATTEMPT_ID),),
+            )
+        )
+        await harness.handle(message)
+
+        # Every attempt the control named is terminal, so the revoke is confirmed.
+        named = await harness.stored(keys.attempt_key(ATTEMPT_ID))
+        assert named["stop_confirmed_at"] == AT.isoformat().replace("+00:00", "Z")
+        task = await harness.stored(keys.task_key(TASK_ID))
+        assert task["lifecycle"] == TaskLifecycle.REVOKED.value
+        control = await harness.stored(keys.control_key(CONTROL_ID))
+        assert control["state"] == ControlState.STOPPED.value
+
+    _run(scenario())
+
+
+def _lock(task_id: str, *, key: str = "thesis") -> MissionResourceLock:
+    """One Core-owned business mutex, held by ``task_id`` for ``key``."""
+    return MissionResourceLock(canonical_key=key, task_id=task_id, owner_epoch=0, acquired_at=AT)
+
+
+def test_a_confirmed_pause_writes_paused_and_releases_the_tasks_locks() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(
+            await harness.task(lifecycle=TaskLifecycle.PAUSING),
+            await harness.attempt(),
+            _control(operation=ControlOperation.PAUSE),
+            _lock(TASK_ID),
+            _lock(OTHER_TASK_ID, key="calendar:other"),
+        )
+        message = _message(
+            ControlResultPayload(
+                control_message_id=CONTROL_MESSAGE_ID,
+                result=ControlResultValue.STOPPED,
+                attempts=(_disposition(ATTEMPT_ID),),
+            )
+        )
+        await harness.handle(message)
+
+        # A verified stop is what a pause is made of: ``pausing`` becomes ``paused``, the one
+        # lifecycle a resume may start from again, over a confirmed-stopped execution (§13.2 L02).
+        task = await harness.stored(keys.task_key(TASK_ID))
+        assert task["lifecycle"] == TaskLifecycle.PAUSED.value
+        assert task["execution"] == ExecutionCondition.STOPPED.value
+        # The held mutex goes with the dead execution, and only the held mutex: another task's
+        # lock is left exactly where it is.
+        assert await harness.absent(keys.lock_key("thesis"))
+        assert not await harness.absent(keys.lock_key("calendar:other"))
+
+    _run(scenario())
+
+
+def test_an_applied_pause_result_leaves_the_task_pausing() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(
+            await harness.task(lifecycle=TaskLifecycle.PAUSING),
+            await harness.attempt(),
+            _control(operation=ControlOperation.PAUSE),
+            _lock(TASK_ID),
+        )
+        message = _message(
+            ControlResultPayload(
+                control_message_id=CONTROL_MESSAGE_ID, result=ControlResultValue.APPLIED
+            ),
+            attempt_id=ATTEMPT_ID,
+            dispatch_id=DISPATCH_ID,
+        )
+        await harness.handle(message)
+
+        # ``applied`` says the control arrived, never that execution stopped, so the task keeps
+        # the lifecycle that still owes a stop and the locks the live execution may still hold.
+        task = await harness.stored(keys.task_key(TASK_ID))
+        assert task["lifecycle"] == TaskLifecycle.PAUSING.value
+        assert task["execution"] == ExecutionCondition.RUNNING.value
+        assert not await harness.absent(keys.lock_key("thesis"))
 
     _run(scenario())
 
@@ -797,7 +1005,7 @@ def test_a_task_from_another_space_is_refused() -> None:
             keys.receipt_key(sender_key(TASK_ID), message.message_id), space="other"
         )
         home_key = keys.receipt_key(sender_key(TASK_ID), message.message_id)
-        assert await harness.stored(home_key) is None
+        assert await harness.absent(home_key)
         assert recorded["receipt"]["status"] == SubmitStatus.REJECTED.value
 
     _run(scenario())
