@@ -163,12 +163,12 @@ def pull_titles(commits: list[dict[str, Any]]) -> list[tuple[int, str]]:
 
 
 def build_range(newest: tuple[int, int, int] | None, count: int) -> str:
-    """The ``main`` builds a release covers (ADR-0021 Amendment 13): from the previous stable
-    tag ``X.Y.0`` to the candidate, its ``count``-th commit since (``0.0.*`` before any tag)."""
+    """The ``main`` builds a release covers (ADR-0021 Amendment 13): the dev builds of this
+    release since the previous stable tag ``X.Y.0``, up to the candidate, its ``count``-th."""
     if newest is None:
-        return "Covers the builds `0.0.*` up to this commit."
+        return "Covers the builds `0.1.0.dev*` up to this commit."
     major, minor, _ = newest
-    return f"Covers the builds `{TAG_PREFIX}{major}.{minor}.0` → `{major}.{minor}.{count}`."
+    return f"Covers the builds `{major}.{minor + 1}.0.dev1` → `{major}.{minor + 1}.0.dev{count}`."
 
 
 def section_body(pulls: list[tuple[int, str]], first: bool, builds: str | None = None) -> str:

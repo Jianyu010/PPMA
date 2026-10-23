@@ -340,7 +340,7 @@ uv run ppma backup DIR | restore DIR  # copy the data dir / restore into an empt
 open http://127.0.0.1:8765/app/      # PPMA's GUI, served by that backend (?sample=1 for samples)
 PPMA_SOURCE=. sh scripts/install.sh  # install this tree as the desktop app (macOS/Linux)
 sh scripts/install.sh                # the newest ppma-v* tag (PPMA_CHANNEL=main: rolling; PPMA_REF pins)
-uv run ppma --version                # build X.Y.Z: commits since ppma-vX.Y.0, never in a PR (ADR-0021 Am. 13)
+uv run ppma --version                # build X.(Y+1).0.devN, N = commits since ppma-vX.Y.0 (ADR-0021 Am. 13)
 make hygiene | secrets               # tier 1 PR rules (needs gh) / secrets scan (needs gitleaks)
 make nightly                         # tier 5 locally: tier 1 on main
 uv run ppma export me.zip            # the owner's readable copy of space `me` (plaintext zip)

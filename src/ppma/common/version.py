@@ -1,11 +1,13 @@
-"""PPMA's build version: ``X.Y.Z`` for every ``main`` commit (ADR-0021 Amendment 13, #1262).
+"""PPMA's build version for every ``main`` commit (ADR-0021 Amendment 13, #1262).
 
-``X.Y`` comes from the newest stable tag ``ppma-vX.Y.0`` that is an ancestor of the commit
-(``0.0`` before the first one); ``Z`` is the number of commits since that tag
+A rolling build is a dev build of the next release, ``X.(Y+1).0.devN``: ``X.Y`` comes from the
+newest stable tag ``ppma-vX.Y.0`` that is an ancestor of the commit (``0.0`` before the first,
+so ``0.1.0.devN``), and ``N`` is the number of commits since that tag
 (``git rev-list --count ppma-vX.Y.0..<sha>``, the same number as the REST compare API's
-``ahead_by``). Nobody writes it: no PR names its version, and computing it twice for one commit
-gives the same answer. A dev checkout with local edits is ``X.Y.Z+dirty``; a source with no
-history PPMA can read is ``<floor>+unknown``, the floor being ``pyproject.toml``'s version.
+``ahead_by``); the tagged commit itself is ``X.Y.0``. Nobody writes it: no PR names its version,
+and computing it twice for one commit gives the same answer. A dev checkout with local edits is
+``…+dirty``; a source with no history PPMA can read is ``<floor>+unknown``, the floor being
+``pyproject.toml``'s version. ``compose`` is the one place the format lives.
 
 Three ways in, one rule:
 
@@ -55,9 +57,13 @@ def stable_of(tag: str) -> tuple[int, int] | None:
 
 
 def compose(base: tuple[int, int] | None, count: int, *, dirty: bool = False) -> str:
-    """``X.Y.count`` (``0.0.count`` with no base), ``+dirty`` for a tree with local edits."""
+    """The one place the format lives: ``count`` commits after the stable tag ``X.Y.0``
+    (``base``; none before the first tag, read as ``0.0``) are a dev build of the next release,
+    ``X.(Y+1).0.dev<count>``; the tagged commit itself is ``X.Y.0``. ``+dirty`` marks a tree with
+    local edits. PEP 440 sorts ``0.1.0 < 0.2.0.dev1 < 0.2.0.dev137 < 0.2.0``."""
     major, minor = base or (0, 0)
-    return f"{major}.{minor}.{count}" + ("+dirty" if dirty else "")
+    built = f"{major}.{minor}.0" if base and count == 0 else f"{major}.{minor + 1}.0.dev{count}"
+    return built + ("+dirty" if dirty else "")
 
 
 def unknown(floor: str | None) -> str:
@@ -111,7 +117,7 @@ _LAST_PAGE = re.compile(r"[?&]page=(\d+)[^>]*>;\s*rel=\"last\"")
 def from_github(repo: str, sha: str, get: Get, tags: Iterable[str] | None = None) -> str | None:
     """The build version of commit ``sha`` of ``repo`` through the REST API, or ``None``.
 
-    ``Z`` is the compare API's ``ahead_by`` from the newest stable tag that is an ancestor
+    ``N`` is the compare API's ``ahead_by`` from the newest stable tag that is an ancestor
     (status ``ahead`` or ``identical``); before any tag, every commit ``sha`` reaches, counted
     from the commits list's last page at one commit per page. ``tags`` defaults to the
     repository's ``ppma-v*`` tags.

@@ -233,7 +233,7 @@ command -v uv >/dev/null 2>&1 || die "uv could not be installed"
 
 # ------------------------------------------------------------------ 3. ppma
 
-# What exactly is installed: its commit (ADR-0021 Amendment 4) and its build version X.Y.Z
+# What exactly is installed: its commit (ADR-0021 Amendment 4) and its build version
 # (Amendment 13): from git for a checkout with history (PPMA_SOURCE), else from the compare API
 # for this shallow clone's commit, else the pyproject.toml floor marked +unknown.
 COMMIT="$(git -C "$SRC" rev-parse HEAD 2>/dev/null || true)"

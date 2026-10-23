@@ -721,9 +721,9 @@ Types that cross a component boundary, the Protocols every component publishes, 
 utilities (ids, time). Nothing in it does work, and it imports nothing from any component.
 
 **Build version (#1262, ADR-0021 Amendment 13).** `common.version` is where PPMA's version comes
-from: `X.Y.Z` for any `main` commit, `X.Y` from the newest ancestor stable tag `ppma-vX.Y.0`
-(`0.0` before one) and `Z` the commits since it (`git rev-list --count`, the compare API's
-`ahead_by`). No PR writes it; `pyproject.toml`'s version is only the floor the release PR sets.
+from: a `main` commit is a dev build of the next release, `X.(Y+1).0.devN`, with `X.Y` from the
+newest ancestor stable tag `ppma-vX.Y.0` (`0.0` before one) and `N` the commits since it
+(`git rev-list --count`, the compare API's `ahead_by`); the tagged commit is `X.Y.0`. No PR writes it; `pyproject.toml`'s version is only the floor the release PR sets.
 `scripts/install.sh` runs the module by path before PPMA is installed (git for a checkout with
 history, the compare API for its shallow clone) and records the result in `desktop.json` and the
 tool environment's `install.json`. The running PPMA (`build_version()`) reads that record, then

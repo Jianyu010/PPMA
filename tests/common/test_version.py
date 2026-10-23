@@ -1,4 +1,4 @@
-"""Build versions X.Y.Z from history (ppma.common.version, ADR-0021 Amendment 13, #1262).
+"""Build versions X.(Y+1).0.devN from history (ppma.common.version, ADR-0021 Amendment 13, #1262).
 
 On temporary git repositories and faked compare-API responses: no network (invariant 12).
 """
@@ -6,6 +6,7 @@ On temporary git repositories and faked compare-API responses: no network (invar
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -54,22 +55,30 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return root
 
 
+def test_the_format_is_a_dev_build_of_the_next_release() -> None:
+    """The owner's choice (#1262): a patch number would claim "fixes only"."""
+    assert v.compose((0, 1), 137) == "0.2.0.dev137"
+    assert v.compose((0, 1), 0) == "0.1.0"
+    assert v.compose(None, 0) == "0.1.0.dev0"
+    assert v.compose((1, 4), 2, dirty=True) == "1.5.0.dev2+dirty"
+
+
 def test_before_any_tag_the_version_counts_every_commit(repo: Path) -> None:
     commit(repo, "a")
     commit(repo, "b")
-    assert v.from_git(repo) == "0.0.3"
+    assert v.from_git(repo) == "0.1.0.dev3"
 
 
-def test_a_stable_tag_sets_x_y_and_restarts_z(repo: Path) -> None:
+def test_a_stable_tag_makes_builds_dev_builds_of_the_next_release(repo: Path) -> None:
     commit(repo, "a")
     git(repo, "tag", "ppma-v0.1.0")
-    assert v.from_git(repo) == "0.1.0"
+    assert v.from_git(repo) == "0.1.0"  # the tagged commit is the release itself
     commit(repo, "b")
     commit(repo, "c")
-    assert v.from_git(repo) == "0.1.2"
+    assert v.from_git(repo) == "0.2.0.dev2"
     git(repo, "tag", "ppma-v0.2.0")
     commit(repo, "d")
-    assert v.from_git(repo) == "0.2.1"
+    assert v.from_git(repo) == "0.3.0.dev1"
 
 
 def test_a_merge_counts_every_commit_it_brings(repo: Path) -> None:
@@ -81,7 +90,7 @@ def test_a_merge_counts_every_commit_it_brings(repo: Path) -> None:
     commit(repo, "z")
     git(repo, "merge", "-q", "--no-ff", "-m", "Merge pull request #1 from feat", "feat")
     # x, y, z and the merge commit: the compare API's ahead_by for the same range.
-    assert v.from_git(repo) == "0.1.4"
+    assert v.from_git(repo) == "0.2.0.dev4"
     assert git(repo, "rev-list", "--count", "ppma-v0.1.0..HEAD") == "4"
 
 
@@ -94,14 +103,14 @@ def test_patch_tags_and_tags_off_the_history_are_not_bases(repo: Path) -> None:
     git(repo, "tag", "ppma-v0.2.0")  # not an ancestor of main
     git(repo, "checkout", "-q", "main")
     commit(repo, "b")
-    assert v.from_git(repo) == "0.1.2"
+    assert v.from_git(repo) == "0.2.0.dev2"
 
 
 def test_local_edits_mark_the_version_dirty_untracked_files_do_not(repo: Path) -> None:
     (repo / "new.txt").write_text("untracked", encoding="utf-8")
-    assert v.from_git(repo) == "0.0.1"
+    assert v.from_git(repo) == "0.1.0.dev1"
     (repo / "pyproject.toml").write_text('[project]\nversion = "0.2.0"\n', encoding="utf-8")
-    assert v.from_git(repo) == "0.0.1+dirty"
+    assert v.from_git(repo) == "0.1.0.dev1+dirty"
 
 
 def test_no_checkout_of_its_own_or_a_shallow_one_has_no_git_version(
@@ -155,11 +164,11 @@ def test_the_compare_api_counts_from_the_newest_ancestor_tag() -> None:
         },
         asked,
     )
-    assert v.from_github(repo, sha, get) == "0.1.137"
+    assert v.from_github(repo, sha, get) == "0.2.0.dev137"
     assert not any("0.2.1" in path for path in asked)  # a patch tag is never compared
 
 
-def test_the_tagged_commit_itself_is_z_zero() -> None:
+def test_the_tagged_commit_itself_is_the_release() -> None:
     compare = "/repos/o/r/compare/ppma-v0.3.0...abc?per_page=1"
     get = fake({compare: ({"status": "identical", "ahead_by": 0}, {})}, [])
     assert v.from_github("o/r", "abc", get, tags=["ppma-v0.3.0"]) == "0.3.0"
@@ -171,9 +180,9 @@ def test_before_any_tag_the_api_counts_commits_by_the_last_page() -> None:
         '<https://api.github.com/repositories/1/commits?sha=abc&per_page=1&page=3414>; rel="last"'
     )
     get = fake({"/repos/o/r/commits?sha=abc&per_page=1": ([{"sha": "abc"}], {"link": link})}, [])
-    assert v.from_github("o/r", "abc", get, tags=[]) == "0.0.3414"
+    assert v.from_github("o/r", "abc", get, tags=[]) == "0.1.0.dev3414"
     one = fake({"/repos/o/r/commits?sha=abc&per_page=1": ([{"sha": "abc"}], {})}, [])
-    assert v.from_github("o/r", "abc", one, tags=["junk"]) == "0.0.1"
+    assert v.from_github("o/r", "abc", one, tags=["junk"]) == "0.1.0.dev1"
 
 
 def test_an_unreachable_api_gives_no_version() -> None:
@@ -187,7 +196,7 @@ def test_resolve_prefers_a_release_tag_then_git_then_the_api_then_the_floor(
         raise AssertionError(path)
 
     assert v.resolve(None, ref="ppma-v0.4.0", get=never) == "0.4.0"
-    assert v.resolve(repo, repo="o/r", commit="abc", ref="main", get=never) == "0.0.1"
+    assert v.resolve(repo, repo="o/r", commit="abc", ref="main", get=never) == "0.1.0.dev1"
     tree = tmp_path / "tarball"
     tree.mkdir()
     (tree / "pyproject.toml").write_text('[project]\nversion = "0.1.0"\n', encoding="utf-8")
@@ -200,7 +209,7 @@ def test_resolve_prefers_a_release_tag_then_git_then_the_api_then_the_floor(
         },
         [],
     )
-    assert v.resolve(tree, repo="o/r", commit="abc", get=get) == "0.1.9"
+    assert v.resolve(tree, repo="o/r", commit="abc", get=get) == "0.2.0.dev9"
     assert v.resolve(tree, repo="o/r", commit="abc", get=fake({}, [])) == "0.1.0+unknown"
     assert v.resolve(tree) == "0.1.0+unknown"
     assert v.resolve(None) == "0.0.0+unknown"
@@ -210,15 +219,15 @@ def test_the_running_ppma_reads_the_install_record_first(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     record = tmp_path / "install.json"
-    record.write_text(json.dumps({"ref": "main", "version": "0.1.42"}), encoding="utf-8")
+    record.write_text(json.dumps({"ref": "main", "version": "0.2.0.dev42"}), encoding="utf-8")
     monkeypatch.setattr(v, "RECORD", record)
     v.build_version.cache_clear()
     try:
-        assert v.build_version() == "0.1.42"
+        assert v.build_version() == "0.2.0.dev42"
         record.write_text("{}", encoding="utf-8")
         v.build_version.cache_clear()
         # No record: this checkout's git, or the floor +unknown; always a PEP 440 version.
-        assert v.build_version().split("+")[0].count(".") == 2
+        assert re.fullmatch(r"\d+\.\d+\.0(\.dev\d+)?(\+(dirty|unknown))?", v.build_version())
     finally:
         v.build_version.cache_clear()
 
@@ -227,4 +236,4 @@ def test_the_cli_prints_the_version_of_a_source(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert v.main(["--source", str(repo)]) == 0
-    assert capsys.readouterr().out.strip() == "0.0.1"
+    assert capsys.readouterr().out.strip() == "0.1.0.dev1"

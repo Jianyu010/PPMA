@@ -66,16 +66,20 @@ def _utcnow() -> datetime:
     return datetime.now(UTC)
 
 
-def _release(version: str) -> tuple[int, ...]:
-    match = re.match(r"\d+(?:\.\d+)*", version.strip().lstrip("v"))
+def _release(version: str) -> tuple[tuple[int, ...], int]:
+    """The release numbers and the dev number (a dev build sorts before its release, PEP 440;
+    ADR-0021 Amendment 13); a local ``+…`` part is ignored."""
+    text = version.strip().lstrip("v")
+    match = re.match(r"\d+(?:\.\d+)*", text)
     parts = [int(part) for part in match.group().split(".")] if match else [0]
     while len(parts) > 1 and parts[-1] == 0:
         parts.pop()
-    return tuple(parts)
+    dev = re.match(r"\.?dev(\d+)", text[match.end() :]) if match else None
+    return tuple(parts), int(dev.group(1)) if dev else sys.maxsize
 
 
 def newer_version(candidate: str, running: str) -> bool:
-    """Whether ``candidate`` is a later release than ``running`` (release numbers only)."""
+    """Whether ``candidate`` is a later build than ``running`` (release, then dev number)."""
     return _release(candidate) > _release(running)
 
 

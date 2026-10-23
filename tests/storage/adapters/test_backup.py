@@ -286,6 +286,13 @@ def test_newer_version_compares_releases() -> None:
     assert backup_module.newer_version("0.2.0", "0.1.9")
     assert not backup_module.newer_version("0.1.0", "0.1")
     assert not backup_module.newer_version("0.1.0", "0.10.0")
+    # Dev builds of the next release (ADR-0021 Amendment 13): after the last release, before
+    # their own, in build order; a local part is ignored.
+    assert backup_module.newer_version("0.2.0.dev140", "0.2.0.dev137+dirty")
+    assert backup_module.newer_version("0.2.0.dev1", "0.1.0")
+    assert backup_module.newer_version("0.2.0", "0.2.0.dev999")
+    assert not backup_module.newer_version("0.2.0.dev5", "0.2.0")
+    assert not backup_module.newer_version("0.1.0+unknown", "0.1.0")
 
 
 @pytest.mark.anyio

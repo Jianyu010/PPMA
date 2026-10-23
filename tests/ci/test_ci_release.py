@@ -105,11 +105,11 @@ def test_the_lock_records_the_release_version() -> None:
 
 
 def test_the_notes_name_the_build_range_they_cover() -> None:
-    """ADR-0021 Amendment 13: from the previous X.Y.0 tag to the candidate's build."""
-    assert build_range((0, 1, 0), 137) == "Covers the builds `ppma-v0.1.0` → `0.1.137`."
-    assert build_range(None, 0) == "Covers the builds `0.0.*` up to this commit."
+    """ADR-0021 Amendment 13: this release's dev builds since the previous X.Y.0 tag."""
+    assert build_range((0, 1, 0), 137) == "Covers the builds `0.2.0.dev1` → `0.2.0.dev137`."
+    assert build_range(None, 0) == "Covers the builds `0.1.0.dev*` up to this commit."
     body = section_body([(5, "feat: x")], first=False, builds=build_range((0, 2, 0), 3))
-    assert body == "- feat: x (#5)\n\nCovers the builds `ppma-v0.2.0` → `0.2.3`.\n"
+    assert body == "- feat: x (#5)\n\nCovers the builds `0.3.0.dev1` → `0.3.0.dev3`.\n"
     assert section_body([], first=False) == "No PRs merged since the last release.\n"
 
 
@@ -275,7 +275,7 @@ def test_prepare_opens_the_first_release_pr_on_the_newest_proved_commit() -> Non
     blobs = [body["content"] for m, p, body in gh.writes if p == "/git/blobs"]
     assert 'version = "0.1.0"' in blobs[0]
     assert "## 0.1.0 — 2026-10-23\nThe first stable release" in blobs[1]
-    assert "Covers the builds `0.0.*` up to this commit." in blobs[1]
+    assert "Covers the builds `0.1.0.dev*` up to this commit." in blobs[1]
     commit = next(body for _, p, body in gh.writes if p == "/git/commits")
     assert commit["parents"] == ["c" * 40]
     ref = next(body for _, p, body in gh.writes if p == "/git/refs")

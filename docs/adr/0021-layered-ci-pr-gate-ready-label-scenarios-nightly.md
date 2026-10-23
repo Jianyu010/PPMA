@@ -17,9 +17,9 @@
 - Amended 2026-10-18 (#545, owner): no gate needs a person's `ready`. CI-sensitive paths, ADRs,
   AGENTS.md §4 and the stable release PR take the automatic route like any PR. See "Amendment 6"
   at the end.
-- Proposed 2026-10-23 (#1262): every `main` commit has a build version `X.Y.Z` derived from
-  history, and no PR carries one; Amendment 4's backport patch is retired for 0.x. See
-  "Amendment 13" at the end.
+- Proposed 2026-10-23 (#1262): every `main` commit has a build version, a dev build
+  `X.(Y+1).0.devN` of the next release derived from history, and no PR carries one; Amendment 4's
+  backport patch is retired for 0.x. See "Amendment 13" at the end.
 
 ## Context
 
@@ -707,9 +707,10 @@ joins a CN pool, and that the model pools are untouched.
 
 ## Amendment 13 (Proposed 2026-10-23, #1262): every `main` commit has a build version
 
-Status: **Proposed**; the owner accepts it. Amends Amendment 4 point 1 ("a backport bumps the
-patch", "`main` keeps the last released number between releases") and retires point 5
-(backports) for 0.x.
+Status: **Proposed**; the owner accepts it. The format is the owner's decision of 2026-10-23
+(#1262). Amends Amendment 4 point 1 ("a backport bumps the patch", "`main` keeps the last
+released number between releases") and retires point 5 (backports) for 0.x. Background on SemVer,
+PEP 440 and pre-releases: #1262, "Background for the team: how version numbers work".
 
 **Why.** Between stable releases `main` had no version of its own: `pyproject.toml` kept the last
 released number, and a rolling install was told apart only by its commit. With dozens to hundreds
@@ -718,43 +719,53 @@ is this?" has a one-glance answer (the tray, `ppma --version`, `/_local/status`,
 backups and exports). Merges must stay parallel: the merger merges out-of-date PRs (Amendment 5),
 so nothing a PR carries may depend on which PRs merged before it.
 
-1. **The rule.** The build version of a `main` commit is `X.Y.Z`:
+1. **The rule.** A `main` commit's build is a **dev build of the next release**,
+   `X.(Y+1).0.devN` (PEP 440):
    - `X.Y` is that of the newest stable tag `ppma-vX.Y.0` that is an ancestor of the commit, and
-     `0.0` before the first one. Patch tags are no base.
-   - `Z` is the number of commits since that tag: `git rev-list --count ppma-vX.Y.0..<sha>`, the
+     `0.0` before the first one (so builds before it are `0.1.0.devN`). Patch tags are no base.
+   - `N` is the number of commits since that tag: `git rev-list --count ppma-vX.Y.0..<sha>`, the
      same number as the REST compare API's `ahead_by` (`GET /repos/{repo}/compare/ppma-vX.Y.0...<sha>`).
      Before the first tag it is every commit the commit reaches (`git rev-list --count <sha>`).
-   - The number is unique per `main` commit and strictly increasing along `main`. It grows by each
-     merge's commit count, not by exactly one.
-   - PEP 440 forms: a build is `0.1.137`; a dev checkout with local edits to tracked files is
-     `0.1.137+dirty`; a source whose history PPMA cannot read is `<floor>+unknown`, the floor being
-     `pyproject.toml`'s version.
+     The tagged commit itself is the release, `X.Y.0`.
+   - `N` is unique per `main` commit and strictly increasing along `main`. It grows by each
+     merge's commit count, not by exactly one. PEP 440 sorts the builds where they really sit:
+     `0.1.0 < 0.2.0.dev1 < 0.2.0.dev137 < 0.2.0`.
+   - A dev checkout with local edits to tracked files is `0.2.0.dev137+dirty`; a source whose
+     history PPMA cannot read is `<floor>+unknown`, the floor being `pyproject.toml`'s version.
 2. **No PR names its version.** A PR never edits `version =`, carries no version label and waits for
    no other PR. The number is a pure function of a commit and the tags: no counter file, no state,
    no commit-back. The one moment it moves for a fixed commit is when a stable tag appears: the
-   release PR's merge commit reads `0.0.N` until the release job tags its head, then `0.1.1`.
+   release PR's merge commit reads as a dev build of that release until the release job tags its
+   head, then as a dev build of the next.
 3. **Stable releases are unchanged** (Amendment 4 points 2–4, 6): the release PR bumps the minor in
    0.x and sets `pyproject.toml`'s version, which stays the floor `X.Y.0` and is edited by nothing
-   else; the tag `ppma-vX.Y.0` goes on its head, and `Z` restarts at 0 there. Its notes name the
-   build range they cover (`ppma-v0.1.0` → `0.1.N`).
-4. **No backports in 0.x.** The patch belongs to `main` builds, so Amendment 4's "a backport bumps
-   the patch" and point 5 are retired until 1.0: a fix goes forward into the next build (rolling)
-   or the next stable release. The 1.0 promise and what backports look like after it are #1263.
-5. **Where it is computed.** `ppma.common.version` holds the one rule, standard library only: from
-   git in a checkout with its history, from the compare API for a commit without one (the
-   installer's shallow clone; CI that fetches no git, #518). `scripts/install.sh` records it as
-   `version` in `desktop.json` and in the tool environment's `install.json`; the running PPMA reads
-   that record, then its own checkout's git, then the installed floor `+unknown`. A stable install
-   of `ppma-vX.Y.Z` is that version without asking anyone.
+   else; the tag `ppma-vX.Y.0` goes on its head, and `N` restarts there. Its notes name the dev
+   builds they cover (`0.2.0.dev1` → `0.2.0.devN` for `0.2.0`).
+4. **The patch number stays free; no backports in 0.x.** Amendment 4's "a backport bumps the patch"
+   and point 5 are retired until 1.0: a fix goes forward into the next build (rolling) or the next
+   stable release. After 1.0 the patch is for real fix releases; the 1.0 promise is #1263.
+5. **Where it is computed.** `ppma.common.version` holds the one rule, standard library only, with
+   the format in one function (`compose`): from git in a checkout with its history, from the
+   compare API for a commit without one (the installer's shallow clone; CI that fetches no git,
+   #518). `scripts/install.sh` records it as `version` in `desktop.json` and in the tool
+   environment's `install.json`; the running PPMA reads that record, then its own checkout's git,
+   then the installed floor `+unknown`. A stable install of `ppma-vX.Y.Z` is that version without
+   asking anyone.
 6. **Version-keyed rules act on builds.** ADR-0035's backup keeps the copy the previous version made
-   after a version change, and restore refuses a backup from a newer version: both now compare build
-   versions, so a rolling update is an upgrade like a release (Amendment 4 point 1 said they acted
-   on stable versions only). The connectors download from a release only when the install is that
-   release's tag (#543), unchanged.
+   after a version change, and restore refuses a backup from a newer version: both now compare
+   builds in PEP 440 order (a dev build before its release, then by `N`), so a rolling update is
+   an upgrade like a release (Amendment 4 point 1 said they acted on stable versions only). The
+   connectors download from a release only when the install is that release's tag (#543),
+   unchanged.
+
+**Rejected: `0.Y.N`** (the build as a patch of the last release). Simpler to read, but a patch
+number promises "fixes only", and a `main` build after `0.1.0` also carries new features, so
+`0.1.137` would claim something untrue and leave no patch number for real fix releases.
+setuptools-scm, the usual tool for git-derived Python versions, uses the dev-build form.
 
 **Rejected: exactly +1 per merge** (`git rev-list --first-parent --count`). It needs git history,
 and the compare API cannot count first-parent commits; hp-laptop's CI fetches no git (#518). The
-other way to get it is a post-merge job on `ppma-gate` that records `0.Y.N` per merge commit,
+other way to get it is a post-merge job on `ppma-gate` that records `N` per merge commit,
 serialized by a concurrency group after the merge: PRs would still never wait, but the version
 would become state with a write per merge, a job that can fail or lag, and a record to back up.
 The stateless count needs none of that and is as unique and as monotonic; the step size carries
@@ -764,6 +775,6 @@ no meaning.
 - Every place PPMA names its version shows the build: `ppma --version`, `/_local/status`
   (`version`), the tray (from `desktop.json`), provenance (`Source.app_version`), backup and
   export manifests.
-- A dev checkout counts its own local tags; one without `ppma-v*` tags fetched reads `0.0.N`.
+- A dev checkout counts its own local tags; one without `ppma-v*` tags fetched reads `0.1.0.devN`.
 - `scripts/install.ps1` still records the floor on Windows, and the installed PPMA there reads
   `+unknown` until it writes the record too.
