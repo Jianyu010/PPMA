@@ -231,7 +231,7 @@ def test_the_compare_api_counts_merges_from_the_newest_ancestor_tag() -> None:
                 {},
             ),
             f"/repos/{repo}/compare/ppma-v0.1.1...{sha}?per_page=1": (
-                {"status": "ahead", "ahead_by": 5, "head_commit": {"sha": sha}},
+                {"status": "ahead", "ahead_by": 5, "total_commits": 5},
                 {},
             ),
             f"/repos/{repo}/compare/ppma-v0.1.1...{sha}?per_page=100&page=1": (
@@ -252,13 +252,44 @@ def test_the_compare_api_pages_through_every_commit() -> None:
     path = "/repos/o/r/compare/ppma-v0.1.0...c149"
     get = fake(
         {
-            f"{path}?per_page=1": ({"status": "ahead", "head_commit": {"sha": "c149"}}, {}),
+            f"{path}?per_page=1": ({"status": "ahead", "total_commits": 150}, {}),
             f"{path}?per_page=100&page=1": ({"commits": commits[:100]}, {}),
             f"{path}?per_page=100&page=2": ({"commits": commits[100:]}, {}),
         },
         [],
     )
     assert v.from_github("o/r", "c149", get, tags=["ppma-v0.1.0"]) == "0.1.1.dev150"
+
+
+def test_an_incomplete_compare_list_gives_no_version_not_a_short_count() -> None:
+    """The compare API may list fewer commits than the range holds: fail closed (#1338 F1)."""
+    path = "/repos/o/r/compare/ppma-v0.1.0...c9"
+    pages: dict[str, tuple[Any, dict[str, str]]] = {
+        f"{path}?per_page=100&page=1": ({"commits": chain("c0", "c1")}, {})
+    }
+    short = fake(
+        {f"{path}?per_page=1": ({"status": "ahead", "total_commits": 10}, {}), **pages}, []
+    )
+    assert v.from_github("o/r", "c9", short, tags=["ppma-v0.1.0"]) is None
+    headless = fake(
+        {f"{path}?per_page=1": ({"status": "ahead", "total_commits": 2}, {}), **pages}, []
+    )
+    assert v.from_github("o/r", "c9", headless, tags=["ppma-v0.1.0"]) is None
+
+
+def test_a_list_of_exactly_max_pages_is_complete_one_page_more_is_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(v, "MAX_PAGES", 2)
+    full = [{"sha": f"s{i}"} for i in range(100)]
+    exact = fake(
+        {f"/l?per_page=100&page={n}": (full, {}) for n in (1, 2)}
+        | {"/l?per_page=100&page=3": ([], {})},
+        [],
+    )
+    assert v._paged(exact, "/l", None) == full + full
+    longer = fake({f"/l?per_page=100&page={n}": (full, {}) for n in (1, 2, 3)}, [])
+    assert v._paged(longer, "/l", None) is None
 
 
 def test_the_tagged_commit_itself_is_the_release() -> None:
@@ -272,6 +303,12 @@ def test_before_any_tag_the_api_walks_every_commit_the_commit_reaches() -> None:
     get = fake({"/repos/o/r/commits?sha=abc&per_page=100&page=1": (listed, {})}, [])
     assert v.from_github("o/r", "abc", get, tags=[]) == "0.0.1.dev3"
     assert v.from_github("o/r", "abc", get, tags=["junk"]) == "0.0.1.dev3"
+    # The walk starts at the commit asked for, not the list's first (a skewed date, #1338 F2).
+    skewed = [listed[1], listed[0], *listed[2:]]
+    one = fake({"/repos/o/r/commits?sha=abc&per_page=100&page=1": (skewed, {})}, [])
+    assert v.from_github("o/r", "abc", one, tags=[]) == "0.0.1.dev3"
+    broken = fake({"/repos/o/r/commits?sha=abc&per_page=100&page=1": ([{"sha": 1}], {})}, [])
+    assert v.from_github("o/r", "abc", broken, tags=[]) is None
 
 
 def test_first_parent_count_ends_outside_the_range() -> None:
@@ -302,7 +339,7 @@ def test_resolve_prefers_a_release_tag_then_git_then_the_api_then_the_floor(
     get = fake(
         {
             tags: ([{"ref": "refs/tags/ppma-v0.1.0"}], {}),
-            compare: ({"status": "ahead", "ahead_by": 9, "head_commit": {"sha": "abc"}}, {}),
+            compare: ({"status": "ahead", "ahead_by": 9, "total_commits": 9}, {}),
             "/repos/o/r/compare/ppma-v0.1.0...abc?per_page=100&page=1": (
                 {"commits": chain(*[f"c{i}" for i in range(8)], "abc")},
                 {},

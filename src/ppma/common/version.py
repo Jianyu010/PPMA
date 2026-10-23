@@ -149,16 +149,24 @@ def first_parent_count(commits: Iterable[dict[str, Any]], head: str) -> int:
 
 def _paged(get: Get, path: str, key: str | None) -> list[dict[str, Any]] | None:
     """Every commit of a paginated list (``key`` when it sits inside an object), or ``None``
-    past ``MAX_PAGES``."""
+    when it runs past ``MAX_PAGES`` full pages (one more page tells a list of exactly that many
+    apart from a longer one)."""
     items: list[dict[str, Any]] = []
     sep = "&" if "?" in path else "?"
-    for page in range(1, MAX_PAGES + 1):
+    for page in range(1, MAX_PAGES + 2):
         data, _ = get(f"{path}{sep}per_page={PAGE}&page={page}")
         batch = list(data.get(key) or [] if key else data or [])
+        if page > MAX_PAGES:
+            return None if batch else items
         items += batch
         if len(batch) < PAGE:
             return items
     return None
+
+
+def _head(commits: list[dict[str, Any]], sha: str) -> str | None:
+    """The full sha of ``sha`` (full or abbreviated) among ``commits``, else ``None``."""
+    return next((str(c["sha"]) for c in commits if str(c.get("sha") or "").startswith(sha)), None)
 
 
 def from_github(repo: str, sha: str, get: Get, tags: Iterable[str] | None = None) -> str | None:
@@ -166,7 +174,9 @@ def from_github(repo: str, sha: str, get: Get, tags: Iterable[str] | None = None
 
     ``N`` walks the first parents of ``sha`` through the compare API's commits from the newest
     version tag that is an ancestor (status ``ahead`` or ``identical``); before any tag, through
-    every commit ``sha`` reaches. ``tags`` defaults to the repository's ``ppma-v*`` tags.
+    every commit ``sha`` reaches. A list that is not complete (fewer commits than the compare's
+    ``total_commits``, or without ``sha``) gives ``None``, never a short count. ``tags``
+    defaults to the repository's ``ppma-v*`` tags.
     """
     try:
         if tags is None:
@@ -178,16 +188,22 @@ def from_github(repo: str, sha: str, get: Get, tags: Iterable[str] | None = None
                 return compose(tag_of(tag), 0)
             if compared.get("status") == "ahead":
                 commits = _paged(get, f"/repos/{repo}/compare/{tag}...{sha}", "commits")
-                if commits is None:
+                total = compared.get("total_commits", compared.get("ahead_by"))
+                if commits is None or total is None or len(commits) != int(total):
                     return None
-                head = str((compared.get("head_commit") or {}).get("sha") or sha)
-                return compose(tag_of(tag), first_parent_count(commits, head))
+                head = _head(commits, sha)
+                return (
+                    None
+                    if head is None
+                    else compose(tag_of(tag), first_parent_count(commits, head))
+                )
         listed = _paged(get, f"/repos/{repo}/commits?sha={sha}", None)
+        head = _head(listed or [], sha)
+        if listed is None or head is None:
+            return None
+        return compose(None, first_parent_count(listed, head))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):
         return None
-    if not listed:
-        return None
-    return compose(None, first_parent_count(listed, str(listed[0]["sha"])))
 
 
 def floor_of(pyproject: Path) -> str | None:

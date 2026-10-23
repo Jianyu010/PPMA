@@ -932,8 +932,9 @@ night.
 2. **Through the API** (#518): the compare response for `ppma-vX.Y.Z...<sha>`, all of its pages,
    walked from `head_commit` along first parents until the chain leaves the range
    (`ppma.common.version.first_parent_count`). Before any tag, the commits list of `<sha>`, walked
-   the same way. A range over 10,000 commits gives no API version (`+unknown`); a nightly tag
-   keeps the range to a day.
+   the same way. It fails closed: a list that is shorter than the compare's `total_commits` or
+   lacks `<sha>`, or a range over 10,000 commits, gives no API version (`+unknown`), never a
+   short count. A nightly tag keeps the range to a day.
 3. **Release notes** name their dev builds with the same `N` (`scripts/ci_release.py` keeps a copy
    of the walk, since the release job fetches only its scripts; a test holds the two to one
    answer).
