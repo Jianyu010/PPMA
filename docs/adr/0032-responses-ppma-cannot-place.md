@@ -4,7 +4,7 @@
 - Date: 2026-10-17
 - Amended: 2026-10-17 (Amendment 1, accepted by the owner, #262 live check: a `ui.*` premise,
   the episode text, one Core notice per wake; the existing-entries point is deferred);
-  2026-10-23 (Amendment 3, proposed, #1278: "nothing" answers, `responds_to_ppma`, notice wording)
+  2026-10-23 (Amendment 3, accepted by the owner, #1278: "nothing" answers, `responds_to_ppma`, notice wording)
 
 ## Context
 
@@ -113,7 +113,7 @@ the answered ask, retired once answered (rule 14), was not a premise on record e
 The mark itself stays on the entry (point 1: never cleared in place); only the Commander's checks
 read it as accounted for. Enforced by `core/commander/assemble.py` and `tests/api/test_unplaced.py`.
 
-## Amendment 3 (Proposed 2026-10-23, #1278)
+## Amendment 3 (Accepted 2026-10-23, owner, #1278)
 
 Five days of real use (54 rule 12 notices, 48 of them on Git and GitHub activity) showed point 3
 told the user about events PPMA had no part in. Two causes: a model wrote its "no" into
