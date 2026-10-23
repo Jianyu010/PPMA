@@ -152,6 +152,86 @@ def test_start_requires_authorized_snapshot_and_deduplicates_control(tmp_path: P
     asyncio.run(run())
 
 
+def test_completed_snapshot_releases_attempt_for_the_next_bounded_dispatch(
+    tmp_path: Path,
+) -> None:
+    async def run() -> None:
+        execution = FakeExecution()
+        manager = TaskManager(execution, report=_record)
+        manager.apply_snapshot(
+            _snapshot(TaskLifecycle.RUNNING, dispatch_id="dispatch-1", attempt_id="attempt-1")
+        )
+        manager.apply_snapshot(
+            _snapshot(
+                TaskLifecycle.COMPLETED,
+                revision=2,
+                dispatch_id="dispatch-1",
+                attempt_id="attempt-1",
+            )
+        )
+        manager.apply_snapshot(_snapshot(TaskLifecycle.READY, revision=3))
+        result = await manager.handle(
+            _control(ControlOperation.START, revision=3, binding=_binding(tmp_path))
+        )
+        assert result.kind is ControlResultKind.APPLIED
+        assert len(execution.starts) == 1
+
+    asyncio.run(run())
+
+
+def test_retryable_control_rejections_are_re_evaluated_after_snapshot_arrives(
+    tmp_path: Path,
+) -> None:
+    async def run() -> None:
+        reports: list[TaskControlResult] = []
+
+        async def report(result: TaskControlResult) -> None:
+            reports.append(result)
+
+        execution = FakeExecution()
+        manager = TaskManager(execution, report=report)
+        control = _control(ControlOperation.START, binding=_binding(tmp_path))
+        first = await manager.handle(control)
+        assert first.kind is ControlResultKind.UNKNOWN
+        manager.apply_snapshot(_snapshot())
+        second = await manager.handle(control)
+        assert second.kind is ControlResultKind.APPLIED
+        assert len(execution.starts) == 1
+        assert len(reports) == 2
+
+    asyncio.run(run())
+
+
+def test_rejected_control_is_reported_once() -> None:
+    async def run() -> None:
+        reports: list[TaskControlResult] = []
+
+        async def report(result: TaskControlResult) -> None:
+            reports.append(result)
+
+        manager = TaskManager(FakeExecution(), report=report)
+        manager.apply_snapshot(_snapshot(TaskLifecycle.RUNNING))
+        result = await manager.handle(_control(ControlOperation.START, binding=_binding(Path("."))))
+        assert result.kind is ControlResultKind.STALE
+        assert len(reports) == 1
+
+    asyncio.run(run())
+
+
+def test_control_revision_behind_snapshot_is_retryable(tmp_path: Path) -> None:
+    async def run() -> None:
+        execution = FakeExecution()
+        manager = TaskManager(execution, report=_record)
+        manager.apply_snapshot(_snapshot(revision=1))
+        control = _control(ControlOperation.START, revision=2, binding=_binding(tmp_path))
+        assert (await manager.handle(control)).kind is ControlResultKind.UNKNOWN
+        manager.apply_snapshot(_snapshot(revision=2))
+        assert (await manager.handle(control)).kind is ControlResultKind.APPLIED
+        assert len(execution.starts) == 1
+
+    asyncio.run(run())
+
+
 def test_same_control_id_with_changed_body_is_rejected_without_restarting(tmp_path: Path) -> None:
     async def run() -> None:
         execution = FakeExecution()
@@ -231,6 +311,56 @@ def test_pause_reports_confirmation_without_mutating_committed_snapshot() -> Non
     asyncio.run(run())
 
 
+def test_live_input_is_deferred_while_stop_confirmation_is_pending() -> None:
+    async def run() -> None:
+        class SlowStop(FakeExecution):
+            def __init__(self) -> None:
+                super().__init__()
+                self.stop_started = asyncio.Event()
+                self.allow_stop = asyncio.Event()
+
+            async def stop(self, request: StopRequest) -> StopAcknowledgement:
+                self.stop_started.set()
+                await self.allow_stop.wait()
+                return StopAcknowledgement(
+                    request.control_id,
+                    request.dispatch_id,
+                    request.attempt_id,
+                    StopDisposition.CONFIRMED_STOPPED,
+                )
+
+        execution = SlowStop()
+        manager = TaskManager(execution, report=_record, input_injector=execution)
+        manager.apply_snapshot(
+            _snapshot(
+                TaskLifecycle.RUNNING,
+                dispatch_id="dispatch-1",
+                attempt_id="attempt-1",
+                can_inject=True,
+            )
+        )
+        pause = asyncio.create_task(
+            manager.handle(
+                _control(
+                    ControlOperation.PAUSE,
+                    dispatch_id="dispatch-1",
+                    attempt_id="attempt-1",
+                )
+            )
+        )
+        await execution.stop_started.wait()
+        message = TaskInput(
+            "task-1", 1, "event-slow", 110, "observation", "ref:slow", "dispatch-1", "attempt-1"
+        )
+        result = await asyncio.wait_for(manager.deliver_input("space-1", message), timeout=1)
+        assert result.disposition is InputDisposition.DEFERRED
+        assert not execution.inputs
+        execution.allow_stop.set()
+        assert (await pause).kind is ControlResultKind.STOPPED
+
+    asyncio.run(run())
+
+
 def test_revoke_is_task_scoped_and_unknown_stop_stays_unconfirmed() -> None:
     async def run() -> None:
         execution = FakeExecution((ExecutionState.UNKNOWN,))
@@ -265,7 +395,9 @@ def test_revoke_still_reconciles_attempt_when_snapshot_is_terminal() -> None:
         result = await manager.handle(_control(ControlOperation.REVOKE, revision=2))
         assert result.kind is ControlResultKind.STOPPED
         assert len(result.attempt_dispositions) == 1
-        assert execution.stops[0].attempt_id == "attempt-1"
+        assert result.attempt_dispositions[0].attempt_id == "attempt-1"
+        assert result.attempt_dispositions[0].confirmation.confirmed
+        assert not execution.stops
 
     asyncio.run(run())
 
@@ -337,6 +469,27 @@ def test_live_input_is_deduplicated_and_receipt_does_not_claim_processing() -> N
         assert duplicate.duplicate
         assert len(execution.inputs) == 1
         assert execution.inputs[0][2] is message
+
+    asyncio.run(run())
+
+
+def test_input_rejection_for_missing_snapshot_is_retryable() -> None:
+    async def run() -> None:
+        execution = FakeExecution()
+        manager = TaskManager(execution, report=_record, input_injector=execution)
+        message = TaskInput("task-1", 1, "event-before-snapshot", 109, "observation", "ref:before")
+        first = await manager.deliver_input("space-1", message)
+        assert first.disposition is InputDisposition.REJECTED
+        manager.apply_snapshot(
+            _snapshot(
+                TaskLifecycle.RUNNING,
+                can_inject=True,
+                dispatch_id="dispatch-1",
+                attempt_id="attempt-1",
+            )
+        )
+        retried = await manager.deliver_input("space-1", message)
+        assert retried.disposition is InputDisposition.DEFERRED
 
     asyncio.run(run())
 
@@ -426,5 +579,31 @@ def test_proxy_acknowledges_committed_control_then_reports_manager_result(tmp_pa
         assert execution.starts
         assert len(reported) == 1
         assert reported[0].kind is ControlResultKind.APPLIED
+
+    asyncio.run(run())
+
+
+def test_proxy_done_callback_does_not_remove_a_replacement_control_task() -> None:
+    async def run() -> None:
+        manager = TaskManager(FakeExecution(), report=_record)
+        proxy = MissionProxy(manager)
+
+        async def result() -> TaskControlResult:
+            return TaskControlResult("control", ControlResultKind.APPLIED, "task", 1)
+
+        old = asyncio.create_task(result())
+        await old
+
+        async def replacement_result() -> TaskControlResult:
+            await asyncio.Event().wait()
+            return TaskControlResult("control", ControlResultKind.APPLIED, "task", 1)
+
+        replacement = asyncio.create_task(replacement_result())
+        key = ("space", "task", "control")
+        proxy._controls[key] = replacement
+        proxy._control_done(key, old)
+        assert proxy._controls.get(key) is replacement
+        replacement.cancel()
+        await asyncio.gather(replacement, return_exceptions=True)
 
     asyncio.run(run())

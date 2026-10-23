@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 
@@ -23,6 +24,7 @@ from ppma.missions.worker import run_dispatch
 logger = logging.getLogger(__name__)
 
 AttemptKey = tuple[str, str]
+MAX_RETAINED_STATES = 1024
 ResultSink = Callable[[ExecutionBinding, DispatchResult], Awaitable[None]]
 InputSink = Callable[[ExecutionBinding, TaskInput], Awaitable[bool]]
 
@@ -51,7 +53,7 @@ class MissionExecutor:
         self._stop_timeout = stop_timeout
         self._clock = clock
         self._runs: dict[AttemptKey, asyncio.Task[None]] = {}
-        self._states: dict[AttemptKey, ExecutionState] = {}
+        self._states: OrderedDict[AttemptKey, ExecutionState] = OrderedDict()
         self._bindings: dict[AttemptKey, ExecutionBinding] = {}
         self._pending_results: dict[AttemptKey, tuple[ExecutionBinding, DispatchResult]] = {}
 
@@ -70,6 +72,7 @@ class MissionExecutor:
         """Cancel the owned run and await its cancellation boundary before confirming stopped."""
         key = self._key(request.dispatch_id, request.attempt_id)
         task = self._runs.get(key)
+        binding = self._bindings.get(key)
         if task is None:
             disposition = (
                 StopDisposition.CONFIRMED_STOPPED
@@ -96,7 +99,7 @@ class MissionExecutor:
                 raise
             self._states[key] = ExecutionState.STOPPED
             if not execution_already_ended:
-                await self._report_stopped(key)
+                await self._report_stopped(key, binding)
             return self._ack(request, StopDisposition.CONFIRMED_STOPPED)
         except TimeoutError:
             return self._ack(request, StopDisposition.UNKNOWN)
@@ -145,19 +148,21 @@ class MissionExecutor:
 
     async def _run(self, key: AttemptKey, binding: ExecutionBinding) -> None:
         try:
-            result = await run_dispatch(self._harness, binding.envelope, clock=self._clock)
-        except asyncio.CancelledError:
+            try:
+                result = await run_dispatch(self._harness, binding.envelope, clock=self._clock)
+            except asyncio.CancelledError:
+                self._states[key] = ExecutionState.STOPPED
+                raise
+            except Exception:
+                logger.exception("mission attempt ended without a staged dispatch result")
+                self._states[key] = ExecutionState.UNKNOWN
+                return
             self._states[key] = ExecutionState.STOPPED
-            raise
-        except Exception:
-            logger.exception("mission attempt ended without a staged dispatch result")
-            self._states[key] = ExecutionState.UNKNOWN
-            return
-        self._states[key] = ExecutionState.STOPPED
-        await self._send_result(binding, result)
+            await self._send_result(binding, result)
+        finally:
+            self._forget_live_handles(key)
 
-    async def _report_stopped(self, key: AttemptKey) -> None:
-        binding = self._bindings.get(key)
+    async def _report_stopped(self, key: AttemptKey, binding: ExecutionBinding | None) -> None:
         if binding is None:
             return
         result = DispatchResult(
@@ -188,6 +193,26 @@ class MissionExecutor:
             return False
         self._pending_results.pop(key, None)
         return True
+
+    def _forget_live_handles(self, key: AttemptKey) -> None:
+        """Drop finished Task/envelope references while retaining bounded stop evidence."""
+        self._runs.pop(key, None)
+        self._bindings.pop(key, None)
+        self._states.move_to_end(key)
+        while len(self._states) > MAX_RETAINED_STATES:
+            candidate = next(
+                (
+                    item
+                    for item, state in self._states.items()
+                    if state is not ExecutionState.RUNNING
+                    and item not in self._runs
+                    and item not in self._pending_results
+                ),
+                None,
+            )
+            if candidate is None:
+                break
+            self._states.pop(candidate, None)
 
     def _ack(self, request: StopRequest, disposition: StopDisposition) -> StopAcknowledgement:
         return StopAcknowledgement(
