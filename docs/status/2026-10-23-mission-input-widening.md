@@ -15,4 +15,9 @@
   authorization answer, not an outcome, and the new route is a new answer. The outbox is indexed
   once per pass rather than once per widened event, and a registration round wakes the sender from
   inside itself as soon as it commits an intent, so a later pass failing in the same space cannot
-  swallow the wake for a send that already exists.
+  swallow the wake for a send that already exists. The open-input cap bounds what a pass may
+  materialize, not what it may read: a task sitting at its cap still scans its batch, because the
+  widening and the revival above spend no room, and a batch stops at the first event the cap cannot
+  admit, so its cursor advances only over the entries it actually took. Without that, the state that
+  needed the repair — a full cap of open inputs whose sends were all blocked — was the state that
+  made the repair impossible.

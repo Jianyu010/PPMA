@@ -356,12 +356,15 @@ class MissionInputRegistration:
                     live_joined=False,
                     updated_at=now,
                 )
-            window = inputs.scan_window(
-                head,
-                scan.cursor,
-                room=inputs.scan_room(
-                    _pending(records.inputs, task.task_id) + planned.get(task.task_id, 0)
-                ),
+            # The read window is a batch bound, NOT the materialization budget. An entry this pass
+            # cannot materialize may still widen an input it already holds or revive a blocked
+            # send, and neither spends room; bounding the read by the room would stop the widening
+            # and revival §6.3 promises exactly when the cap is full, which is the state those
+            # sends are in (§15). The room is spent per entry below, and the batch stops before
+            # the first key it cannot materialize.
+            window = inputs.scan_window(head, scan.cursor, room=inputs.PENDING_CAP)
+            room = inputs.scan_room(
+                _pending(records.inputs, task.task_id) + planned.get(task.task_id, 0)
             )
             if created:
                 # Say what the subscription can do once, when it is first seen: a route installed
@@ -387,10 +390,9 @@ class MissionInputRegistration:
                         route.route_id,
                     )
             if window.empty:
-                if scan.cursor < head:
-                    # Nothing to read although the ledger moved: the task's open-input cap is full.
-                    # Reported, never retried in a loop — only settling an input makes room (§15).
-                    blocked += 1
+                # Nothing to scan at all (the cursor is already at the head). This is the only way
+                # the window can be empty now: a full cap no longer empties it, because the batch
+                # may still carry widenings, so it is reported below instead.
                 if created:
                     # A route with nothing to replay still gets its scan persisted: the boundary
                     # it fixes is the record of what the install covered, and the replay state
@@ -400,27 +402,39 @@ class MissionInputRegistration:
                     )
                 continue
             entries = await self._ledger.read(space, after=window.after, limit=window.limit)
+            # What this batch actually examined. The cursor moves by this, never by what was read,
+            # so an entry stopped at for want of room is retried by the next pass instead of being
+            # skipped over (§15).
+            consumed: list[LedgerEntry] = []
+            capped = False
             for entry in entries:
                 facts = routes.facts_of(entry.message)
                 # Only a fact is registerable input: a command is an intent addressed to an app,
                 # and delivering one to a Mission as an observed event would invent a fact (§6.3).
-                if facts.kind is not Kind.EVENT:
-                    continue
-                if not routes.matcher_matches(route.matcher, facts):
-                    continue
-                key = keys.input_record_key(task.task_id, entry.message.id, INPUT_KIND)
-                found = matches.get(key)
-                if found is None:
-                    matches[key] = _Match(entry=entry, task=task, routes=[route])
-                    if key not in records.inputs:
-                        # A held input is already counted by ``_pending``: only an event this
-                        # pass would materialize for the first time spends the budget.
-                        planned[task.task_id] = planned.get(task.task_id, 0) + 1
-                elif route.route_id not in {known.route_id for known in found.routes}:
-                    found.routes.append(route)
-            scans[route.route_id] = self._scanned(
-                scan, route=route, entries=entries, head=head, task=task, now=now
-            )
+                if facts.kind is Kind.EVENT and routes.matcher_matches(route.matcher, facts):
+                    key = keys.input_record_key(task.task_id, entry.message.id, INPUT_KIND)
+                    found = matches.get(key)
+                    if found is None:
+                        if key not in records.inputs:
+                            # A held input is already counted by ``_pending``: only an event this
+                            # pass would materialize for the first time spends the budget.
+                            if room <= 0:
+                                capped = True
+                                break
+                            room -= 1
+                            planned[task.task_id] = planned.get(task.task_id, 0) + 1
+                        matches[key] = _Match(entry=entry, task=task, routes=[route])
+                    elif route.route_id not in {known.route_id for known in found.routes}:
+                        found.routes.append(route)
+                consumed.append(entry)
+            if capped:
+                # The cap is full and this pass met an event it could not materialize: reported,
+                # never retried in a loop — only settling an input makes room (§15).
+                blocked += 1
+            if created or consumed:
+                scans[route.route_id] = self._scanned(
+                    scan, route=route, entries=consumed, head=head, task=task, now=now
+                )
 
         written_inputs: list[MissionInput] = []
         written_attempts: list[MissionInputAttempt] = []

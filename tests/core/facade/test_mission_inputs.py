@@ -594,6 +594,73 @@ def test_a_later_route_replaying_a_registered_event_widens_the_one_input_and_sen
     _run(scenario())
 
 
+def test_a_full_cap_does_not_stop_a_later_route_from_widening_what_it_holds() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        cap = input_rules.PENDING_CAP
+        # A task holding its whole cap with every input still open: the pass below may materialize
+        # nothing at all, which is exactly the state that used to make its own repair impossible.
+        for _ in range(cap):
+            await harness.append(_event())
+        await harness.seed(_task(), _attempt(), _route())
+        await harness.register()
+        assert len(await harness.inputs()) == cap
+
+        # A later route over the same events. Every key is already held, so nothing it can do needs
+        # the room the task no longer has: widening an input's routes and its pending send's refs
+        # spends no budget. Bounding the read window by the room silenced that repair precisely
+        # while the cap was full, and the blocked state that needed it was the state that blocked
+        # it (§6.3, §15).
+        await harness.seed(_route(route_id=OTHER_ROUTE_ID, reason="a second ask, same events"))
+        widened = await harness.register()
+
+        assert widened.blocked == 0, "a full cap is not a reason to stop reading"
+        assert len(widened.inputs) == cap, "every held input learned the route that now covers it"
+        assert len(await harness.inputs()) == cap, "and none of them was duplicated"
+        both = tuple(sorted({ROUTE_ID, OTHER_ROUTE_ID}))
+        assert all(record.route_refs == both for record in await harness.inputs())
+        sends = await harness.outbox()
+        assert len(sends) == cap
+        assert all(send.route_id is None for send in sends)
+        assert all(
+            send.required_refs == tuple(keys.route_key(route_id) for route_id in both)
+            for send in sends
+        )
+
+    _run(scenario())
+
+
+def test_a_batch_stops_at_the_first_event_the_cap_cannot_admit() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        cap = input_rules.PENDING_CAP
+        for _ in range(cap - 1):
+            await harness.append(_event())
+        await harness.seed(_task(), _attempt(), _route())
+        await harness.register()
+        assert len(await harness.inputs()) == cap - 1, "one room is still open"
+
+        admitted = await harness.append(_event())
+        refused = await harness.append(_event())
+
+        blocked = await harness.register()
+
+        # The batch took the entry it could admit and stopped before the one it could not, so a
+        # pass with a full cap makes whatever progress is left instead of nothing at all. The scan
+        # advances to the last entry actually taken, never to the last entry read: an entry skipped
+        # here would be an entry no later pass retries (§15).
+        assert len(blocked.inputs) == 1, "the last room was spent, not wasted"
+        assert blocked.blocked == 1
+        scan = await harness.scan()
+        assert scan.cursor == admitted
+        assert scan.unregistered == refused - admitted
+        assert len(await harness.inputs()) == cap
+
+    _run(scenario())
+
+
 def test_a_second_pass_over_the_same_events_changes_nothing() -> None:
     harness = Harness()
 
@@ -734,11 +801,20 @@ def test_two_routes_share_one_task_wide_pending_cap() -> None:
 
         assert len(result.inputs) == cap
         assert len(await harness.inputs()) == cap
-        # The second route found the budget already spent, so it read nothing and said so.
-        assert result.blocked == 1
         assert await harness.scan(ROUTE_ID) is not None
+        # The second route found the budget already spent. The read window is not bounded by the
+        # room — a capped pass still has widening to do — so it examined the entries it had a
+        # window for and materialized none of them: the budget is per task, not per route.
         second = await harness.scan(OTHER_ROUTE_ID)
-        assert second.cursor == 0
+        assert second.cursor == cap
+        assert result.blocked == 0, "it stopped at the batch bound, not at the cap"
+
+        # The next pass meets the events it cannot materialize and says so, leaving its cursor
+        # where the first of them is so a later settlement retries rather than skips it (§15).
+        blocked = await harness.register()
+        assert blocked.inputs == ()
+        assert blocked.blocked == 1
+        assert (await harness.scan(OTHER_ROUTE_ID)).cursor == cap
 
     _run(scenario())
 

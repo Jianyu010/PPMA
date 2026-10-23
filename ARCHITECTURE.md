@@ -617,7 +617,10 @@ Missions stays its own component and reaches PPMA only over that protocol.
   `event.input` outbox intent. With no live attempt the input is recorded pending and nothing is
   sent, so a pause buffers input instead of racing a delivery nobody could accept; dedupe is the
   composed key, never a timestamp, so overlapping routes and repeated passes converge on one record,
-  and the open-input cap is per task, so two routes over one task share one budget. A route that
+  and the open-input cap is per task, so two routes over one task share one budget. The cap bounds
+  what a pass may *materialize*, not what it may read: a full cap still scans its batch and still
+  widens and revives what the task already holds, because neither spends room, and the batch stops
+  at the first event it cannot admit, advancing its cursor only over what it took. A route that
   matches an already-registered event widens that input's `route_refs`, its pending send's
   `required_refs` and that send's own body, rather than adding a second send: the lookup is keyed by
   task as well as input, because the outbox key omits the task, and egress rechecks the routes a send
