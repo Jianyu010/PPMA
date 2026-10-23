@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from pydantic import ValidationError
+
 from ppma.core import changeability
 from ppma.core import filters as intake
 from ppma.core.asking import Asks, Cost
@@ -41,7 +43,7 @@ from ppma.core.ingestor.shrink import shrink
 from ppma.core.ingestor.surfaces import Surfaces, Thresholds, load, load_open_work
 from ppma.core.ingestor.user_words import merge_restatements, supersede_contradicted, user_actors
 from ppma.core.plugins.registry import PluginRegistry
-from ppma.core.records import SYSTEM_SPACE
+from ppma.core.records import SYSTEM_SPACE, manifest_key
 from ppma.core.surface.categories import Category
 from ppma.core.surface.entry import Entries, EventSource
 from ppma.core.surface.layout import SurfaceLayouts
@@ -50,6 +52,7 @@ from ppma.core.surface.verb_types import Verb
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.storage.ports.read import StateReader
 from ppma_contracts.envelope import Message
+from ppma_contracts.manifest import AppManifest
 
 NO_COST = Cost()
 """The cost of a run that asked nothing (``let_go``, ``keep``)."""
@@ -101,6 +104,20 @@ class Runner:
     async def labeller(self, space: str) -> Labeller:
         """How ``space`` labels event sources now (ADR-0033): the asks are stamped with it."""
         return await load_labeller(self.state, space)
+
+    async def may_respond(self, message: Message) -> bool:
+        """Rule 12 (ADR-0032 Amendment 3, #1278): whether ``message`` may respond to something
+        PPMA did. Only its app's manifest declaring the type ``responds_to_ppma: false`` says
+        no; an unregistered app, an undeclared type or a manifest that does not parse may."""
+        record = await self.state.get(SYSTEM_SPACE, manifest_key(message.source.app))
+        if record is None:
+            return True
+        try:
+            manifest = AppManifest.model_validate(dict(record.value))
+        except ValidationError:
+            return True
+        declared = next((decl for decl in manifest.emits if decl.type == message.type), None)
+        return declared is None or declared.responds_to_ppma
 
     async def work_answers(self, space: str) -> tuple[EventSource, ...]:
         """The sources of the answers the space's open work renders (an answering app's own
@@ -278,6 +295,10 @@ class Runner:
                 lines.append(f"rule 2: episode {entry.entry_id} holds the user's request")
         for event in replay.unplaced:
             # Rule 12 (#262): each event's own entries carry its mark, in its event's burst too.
+            if not await self.may_respond(event.message):
+                # ADR-0032 Amendment 3 (#1278): the app says this type never answers PPMA.
+                lines.append(f"rule 12: {event.message.type} never responds to PPMA; not marked")
+                continue
             marked = mark_unplaced(surfaces.entries, surfaces.before, event, ids=self.ids, now=now)
             if marked:
                 held = ", ".join(entry.entry_id for entry in marked)

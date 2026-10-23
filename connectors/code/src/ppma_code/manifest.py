@@ -156,6 +156,9 @@ def _events(schema: dict[str, Any], verbs: dict[str, str]) -> list[EventTypeDecl
             description=text,
             payload_schema=schema,
             sensitivity=Sensitivity.PERSONAL,
+            # Activity on the user's own work, by them, others or bots: never a reply to PPMA,
+            # whose only public writes are claims it records (ADR-0032 Amendment 3, PPMA#1278).
+            responds_to_ppma=False,
         )
         for verb, text in verbs.items()
     ]

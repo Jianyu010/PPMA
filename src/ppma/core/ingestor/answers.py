@@ -6,11 +6,23 @@ Unknown fields are ignored (tolerant reader); a model cannot smuggle an origin, 
 an entry id through them, because the Core derives those itself (spec §14 rules 4-5).
 """
 
+import re
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ppma.core.surface.verb_types import ExtractRecord, VerbApplication
+
+_NAMES_NOTHING = re.compile(
+    r"\s*(nothing|none|n/?a|null|nil|not applicable|no)(\W.*)?", re.IGNORECASE | re.DOTALL
+)
+"""A model's "no" written into ``unplaced`` ("nothing — the user opened the PR himself",
+"none"): it names no presupposition (#1278)."""
+
+
+def presupposes(text: str) -> bool:
+    """Whether an ``unplaced`` item names something: neither blank nor a "nothing" (#1278)."""
+    return bool(text.strip()) and _NAMES_NOTHING.fullmatch(text) is None
 
 
 class _Answer(BaseModel):
@@ -51,7 +63,13 @@ class JurisdictionAnswer(_Answer):
     deviations: list[str] = Field(default_factory=list)
     unplaced: list[str] = Field(default_factory=list)
     """``ingest.jurisdiction`` only: what earlier action of PPMA's the event responds to that
-    PPMA has no record of (spec §6.3, #262); empty when it responds to nothing or to known work."""
+    PPMA has no record of (spec §6.3, #262); empty when it responds to nothing or to known work.
+    An item that is blank or says "nothing" is dropped (#1278)."""
+
+    @field_validator("unplaced")
+    @classmethod
+    def _named(cls, value: list[str]) -> list[str]:
+        return [item for item in value if presupposes(item)]
 
 
 class IntakeAnswer(_Answer):
@@ -97,3 +115,9 @@ class BurstJurisdictionAnswer(_Answer):
     apply: list[VerbApplication] = Field(default_factory=list)
     deviations: list[str] = Field(default_factory=list)
     unplaced: list[BurstUnplaced] = Field(default_factory=list)
+
+    @field_validator("unplaced")
+    @classmethod
+    def _named(cls, value: list[BurstUnplaced]) -> list[BurstUnplaced]:
+        """An item that is blank or says "nothing" names no presupposition (#1278)."""
+        return [item for item in value if presupposes(item.what)]

@@ -154,6 +154,9 @@ RULE_2_RATIONALE = "core rule 2: a user request always gets a user-facing answer
 """Rationale of the acknowledgement the Core adds for an unanswered user request."""
 
 RULE_12_RATIONALE = "core rule 12: a response PPMA cannot place is told to the user"
+UNPLACED_TITLE = "A reply PPMA can't connect"
+UNPLACED_CLOSING = "PPMA won't act on it; if you did that yourself, tell PPMA."
+"""Rule 12's notice in plain words: what it seems to answer, and that PPMA holds off (#1278)."""
 """Rationale of the notice the Core adds for an unplaced entry no ``ui.*`` command names."""
 
 UI_PREFIX = "ui."
@@ -1323,15 +1326,16 @@ class _Assembly:
                 text = self._view.entries[entry_id].claim.text
                 presupposes = self.unplaced[entry_id].presupposes
                 lines.append(
-                    f"{text.rstrip('. ')}. PPMA has no record of {presupposes}. "
-                    "Did you do this yourself?"
+                    f"{text.rstrip('. ')}. It looks like a response to {presupposes}, "
+                    "which PPMA has no record of."
                 )
+            lines.append(UNPLACED_CLOSING)
             self.command(
                 CommandAnswer(
                     target=app,
                     type=UI_NOTIFY,
                     args={
-                        "title": "Something PPMA cannot place",
+                        "title": UNPLACED_TITLE,
                         "body": " ".join(lines),
                         "severity": "info",
                     },

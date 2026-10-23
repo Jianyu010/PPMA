@@ -3,7 +3,8 @@
 - Status: Accepted (owner, 2026-10-17)
 - Date: 2026-10-17
 - Amended: 2026-10-17 (Amendment 1, accepted by the owner, #262 live check: a `ui.*` premise,
-  the episode text, one Core notice per wake; the existing-entries point is deferred)
+  the episode text, one Core notice per wake; the existing-entries point is deferred);
+  2026-10-23 (Amendment 3, proposed, #1278: "nothing" answers, `responds_to_ppma`, notice wording)
 
 ## Context
 
@@ -111,3 +112,27 @@ the answered ask, retired once answered (rule 14), was not a premise on record e
 
 The mark itself stays on the entry (point 1: never cleared in place); only the Commander's checks
 read it as accounted for. Enforced by `core/commander/assemble.py` and `tests/api/test_unplaced.py`.
+
+## Amendment 3 (Proposed 2026-10-23, #1278)
+
+Five days of real use (54 rule 12 notices, 48 of them on Git and GitHub activity) showed point 3
+told the user about events PPMA had no part in. Two causes: a model wrote its "no" into
+`unplaced` ("nothing — the user opened the PR himself", "none"), and the Core took any non-blank
+line as a finding; and jurisdiction read a review round, a push or an issue the user filed as a
+response to something PPMA did, because the step it answers was the user's, a bot's or another
+person's.
+
+1. **An item that names nothing is dropped.** The Core drops an `unplaced` item that is blank or
+   says "nothing", "none", "n/a" or the like, before it marks anything. The prompt says to leave
+   `unplaced` empty instead, and that only an action PPMA itself took counts.
+2. **An app may declare an event type never a response.** `EventTypeDecl.responds_to_ppma`
+   (contract, optional, default `true`): `false` says events of the type report activity the app
+   observes, never a response to something PPMA did. The Core marks no entry unplaced for such an
+   event, whatever jurisdiction answers. The `code` connector declares every event `false`: its
+   only public writes are claims PPMA records as its own commands.
+3. **The notice is in plain words.** Title "A reply PPMA can't connect"; each line "<what the
+   event says>. It looks like a response to <presupposes>, which PPMA has no record of."; one
+   closing line, "PPMA won't act on it; if you did that yourself, tell PPMA."
+
+Enforced by `core/ingestor/answers.py`, `core/ingestor/runner.py`, `core/commander/assemble.py`,
+`tests/api/test_unplaced.py` and `tests/core/ingestor/test_unplaced_answers.py`.

@@ -17,6 +17,7 @@ import pytest
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import AskRequest
 from ppma_contracts.envelope import Message
+from ppma_contracts.manifest import EventTypeDecl
 from ppma_contracts.standard import UI_ASK, UI_NOTIFY
 from tests.api import system_helpers as v0
 
@@ -733,3 +734,88 @@ async def test_a_blank_unplaced_answer_changes_nothing(tmp_path: Path) -> None:
         await v0.post(app, v0.event(REPLY, payload={"text": "2pm works"}))
         await v0.wait_for(lambda: evidence(2))
         assert not await _unplaced_entries(app)
+
+
+@pytest.mark.anyio
+async def test_an_unplaced_answer_that_names_nothing_changes_nothing(tmp_path: Path) -> None:
+    """A model that writes its "no" into ``unplaced`` ("nothing — the user opened the PR
+    himself", "none") names no presupposition: the event is placed and nobody is told (#1278)."""
+    nothing = ["nothing — the user opened the PR himself", "None", "N/A.", "nothing"]
+    agent = FakeAgent(
+        {
+            "ingest.extract": v0.extract(v0.record("The user opened PR #12")),
+            "ingest.jurisdiction": {
+                "apply": [v0.observe(0, confidence=0.8)],
+                "deviations": [],
+                "unplaced": nothing,
+            },
+            "command.decide": v0.SILENT_DECIDE,
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event(REPLY, payload={"text": "opened #12"}))
+
+        async def ingested() -> bool:
+            return bool(await v0.records(app, "surface/entries/"))
+
+        await v0.wait_for(ingested)
+        assert not await _unplaced_entries(app)
+        assert not await _commands(app)
+
+
+@pytest.mark.anyio
+async def test_an_event_type_that_never_responds_to_ppma_is_never_unplaced(
+    tmp_path: Path,
+) -> None:
+    """An app declares an event type ``responds_to_ppma: false`` (activity it observes, never a
+    reply to PPMA): a model that calls it unplaced anyway changes nothing (#1278)."""
+    agent = FakeAgent(
+        {
+            "ingest.extract": v0.extract(v0.record("A review round on PR #12 found no blockers")),
+            "ingest.jurisdiction": _unplaced_jurisdiction(v0.observe(0, confidence=0.8)),
+            "command.decide": v0.SILENT_DECIDE,
+        },
+        clock=v0.utcnow,
+    )
+    observed = EventTypeDecl(
+        type=REPLY,
+        description="Activity the app observes",
+        payload_schema={"type": "object"},
+        responds_to_ppma=False,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest().model_copy(update={"emits": (observed,)}))
+        await v0.post(app, v0.event(REPLY, payload={"text": "round 3: no blockers"}))
+
+        async def ingested() -> bool:
+            return bool(await v0.records(app, "surface/entries/"))
+
+        await v0.wait_for(ingested)
+        assert not await _unplaced_entries(app)
+        assert not await _commands(app)
+
+
+@pytest.mark.anyio
+async def test_the_notice_says_what_ppma_cannot_connect(tmp_path: Path) -> None:
+    """The notice reads as plain words: it names the response, what it seems to answer and
+    that PPMA will not act on it; no internal "cannot place" title (#1278)."""
+    agent = FakeAgent(
+        {
+            "ingest.extract": v0.extract(v0.record("Alex: 2pm works")),
+            "ingest.jurisdiction": _unplaced_jurisdiction(v0.observe(0, confidence=0.8)),
+            "command.decide": v0.SILENT_DECIDE,
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event(REPLY, payload={"text": "2pm works"}))
+        notice = (await v0.stream_until(app, lambda m: m.type == UI_NOTIFY))[-1]
+
+        assert notice.payload["title"] == "A reply PPMA can't connect"
+        assert notice.payload["body"] == (
+            f"Alex: 2pm works. It looks like a response to {PRESUPPOSES}, which PPMA has no "
+            "record of. PPMA won't act on it; if you did that yourself, tell PPMA."
+        )

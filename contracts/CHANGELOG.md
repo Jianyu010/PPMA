@@ -4,6 +4,11 @@ Semver. While on 0.x, a breaking change bumps the minor version. Consumers must 
 fields and message types (tolerant reader), so additive changes are non-breaking.
 
 ## Unreleased
+Additive (PPMA#1278, ADR-0032 Amendment 3): an event type may say it never responds to PPMA.
+- `EventTypeDecl.responds_to_ppma` (bool, default `true`): `false` marks activity the app
+  observes, never a response to something PPMA did; PPMA then never treats such an event as one
+  it cannot place. Additive.
+
 Additive (PPMA#1143): a statement says which one prevails over it.
 - `Statement.challenged_by` (optional id): the statement that prevails over this one, the
   user's correction of an app's record or another app's newer record. The challenged record
