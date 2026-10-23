@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from ppma.common.mission_protocol import SnapshotRead, SubmitReceipt
 from ppma.core.commit import Applied
 from ppma.core.credentials import Issued, Revoked
 from ppma.core.decisions import ActivationDecision, DispatchRequest, Refusal
@@ -220,3 +221,19 @@ class Core(Protocol):
         summary: str | None = None,
         attempt: int | None = None,
     ) -> Applied: ...
+
+    async def get_mission_snapshot(
+        self, space: str, task_id: str, *, min_revision: int | None = None
+    ) -> SnapshotRead:
+        """An authorized committed mission task view; reading never executes anything (§9)."""
+        ...
+
+    async def mission_receipt(
+        self, space: str, message_id: str, *, sender_key: str
+    ) -> SubmitReceipt | None:
+        """The durable receipt of ``message_id`` in the authenticated ``sender_key`` namespace.
+
+        The Host bridge reads it back so a legal retry returns the original receipt instead of
+        committing twice (§9.1); ``None`` when the message has no recorded outcome yet.
+        """
+        ...

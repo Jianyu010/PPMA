@@ -1,0 +1,869 @@
+"""Core handles one inbound mission message per ``handle`` (handoff 2026-10-22 §16).
+
+These tests drive ``MissionMessages`` against the in-memory adapter triple and the real
+``Committer``, so a message exercises the same path production takes: authorize the sender, apply
+only what the message is entitled to, and record the durable receipt in the SAME commit. The
+acceptance cases they cover are the I group of §21.7, plus the snapshot and receipt reads of §5.
+
+The point of most of them is a negative: a status line is not a new fact (I04), a delivery ACK is
+not processing (I08), a request still waiting on something is recorded rather than decided (I06),
+and none of it asks a model or needs an engine (I10).
+"""
+
+import asyncio
+from datetime import UTC, datetime
+
+from ppma.common.mission_protocol import (
+    ControlOperation,
+    ControlResultPayload,
+    ControlResultValue,
+    DecisionRequestPayload,
+    ExecutionCondition,
+    ExecutionStatusPayload,
+    InputPhase,
+    InputProgressPayload,
+    MatchClause,
+    MissionMatcher,
+    MissionReportPayload,
+    MissionToCore,
+    RouteOperation,
+    RouteRequestPayload,
+    RouteState,
+    SnapshotReadStatus,
+    SubmitStatus,
+    TaskLifecycle,
+)
+from ppma.core.commit import Committer
+from ppma.core.decisions import DecisionKind
+from ppma.core.facade.mission_messages import MissionMessages, sender_key
+from ppma.core.mission_control import keys
+from ppma.core.mission_control.models import (
+    ControlState,
+    DecisionStatus,
+    DependencyState,
+    MissionAttempt,
+    MissionControl,
+    MissionInput,
+    MissionInputAttempt,
+    MissionRoute,
+    MissionScope,
+    MissionTask,
+)
+from ppma.core.mission_control.plan import MissionCommit
+from ppma.core.triggers import MissionMessageTrigger
+from ppma.storage.adapters.memory import in_memory_storage
+from ppma_contracts.envelope import Kind, Message, Source
+from ppma_contracts.ids import new_ulid
+
+AT = datetime(2026, 10, 22, 12, 0, 0, tzinfo=UTC)
+SPACE = "me"
+TASK_ID = new_ulid()
+DISPATCH_ID = new_ulid()
+ATTEMPT_ID = new_ulid()
+CONTROL_ID = new_ulid()
+CONTROL_MESSAGE_ID = new_ulid()
+SCOPE_ID = "scope-calendar"
+
+
+def _now() -> datetime:
+    return AT
+
+
+def _matcher(
+    *, app: str = "calendar", event_type: str = "calendar.event.created"
+) -> MissionMatcher:
+    return MissionMatcher(clauses=(MatchClause(app=app, event_type=event_type),))
+
+
+class Harness:
+    """The in-memory adapter triple with the real committer and one committed task."""
+
+    def __init__(self) -> None:
+        ledger, state, boundary = in_memory_storage(clock=_now)
+        self.ledger = ledger
+        self.state = state
+        self.boundary = boundary
+        self.committer = Committer(ledger, state, clock=_now, boundary=boundary)
+        self.ids = iter(new_ulid() for _ in range(10_000))
+        self.messages = MissionMessages(
+            self.committer,
+            state,
+            ids=lambda: next(self.ids),
+            clock=_now,
+        )
+
+    async def seed(self, *records: object) -> None:
+        """Commit the records a later message is authorized against."""
+        await self.committer.commit_mission(
+            SPACE, MissionCommit(records=tuple(records)), trigger="test.seed"
+        )
+
+    async def task(self, **overrides: object) -> MissionTask:
+        """A committed task row, bound to a live attempt when ``overrides`` asks for one."""
+        fields: dict[str, object] = {
+            "task_id": TASK_ID,
+            "space": SPACE,
+            "work_key": "thesis",
+            "worker_key": "worker-1",
+            "partition": "p1",
+            "task_revision": 0,
+            "owner_epoch": 0,
+            "lifecycle": TaskLifecycle.RUNNING,
+            "execution": ExecutionCondition.RUNNING,
+            "created_at": AT,
+            "updated_at": AT,
+        }
+        fields.update(overrides)
+        return MissionTask(**fields)  # type: ignore[arg-type]
+
+    async def attempt(self, **overrides: object) -> MissionAttempt:
+        """A committed attempt row for the bound dispatch."""
+        fields: dict[str, object] = {
+            "attempt_id": ATTEMPT_ID,
+            "task_id": TASK_ID,
+            "dispatch_id": DISPATCH_ID,
+            "owner_epoch": 0,
+            "condition": ExecutionCondition.RUNNING,
+            "status_sequence": 1,
+            "start_revision": 0,
+            "created_at": AT,
+        }
+        fields.update(overrides)
+        return MissionAttempt(**fields)  # type: ignore[arg-type]
+
+    async def handle(self, message: MissionToCore) -> object:
+        return await self.messages.handle(
+            MissionMessageTrigger(space=message.space, message=message)
+        )
+
+    async def stored(self, key: str, *, space: str = SPACE) -> object:
+        found = await self.state.get(space, key)
+        return None if found is None else found.value
+
+    async def keys(self) -> tuple[str, ...]:
+        return tuple(stored.key for stored in await self.state.list(SPACE))
+
+
+def _needs_pair(payload: object) -> bool:
+    """Whether the wire format requires the target dispatch/attempt pair for ``payload``."""
+    if isinstance(payload, ExecutionStatusPayload):
+        return True
+    if isinstance(payload, InputProgressPayload):
+        return payload.phase is not InputPhase.RECEIVED
+    if isinstance(payload, ControlResultPayload):
+        return not payload.attempts
+    return False
+
+
+def _message(
+    payload: object,
+    *,
+    task_id: str = TASK_ID,
+    owner_epoch: int = 0,
+    task_revision: int = 0,
+    attempt_id: str | None = None,
+    dispatch_id: str | None = None,
+    space: str = SPACE,
+) -> MissionToCore:
+    """One inbound envelope carrying ``payload``, with the pair only when it is asked for."""
+    if attempt_id is None and dispatch_id is None and _needs_pair(payload):
+        attempt_id, dispatch_id = ATTEMPT_ID, DISPATCH_ID
+    return MissionToCore(
+        message_id=new_ulid(),
+        space=space,
+        task_id=task_id,
+        owner_epoch=owner_epoch,
+        task_revision=task_revision,
+        dispatch_id=dispatch_id,
+        attempt_id=attempt_id,
+        occurred_at=AT,
+        type=payload.type,  # type: ignore[attr-defined]
+        payload=payload,
+    )
+
+
+def _status(
+    sequence: int = 2, *, status: ExecutionCondition = ExecutionCondition.RUNNING
+) -> object:
+    return ExecutionStatusPayload(status=status, status_sequence=sequence)
+
+
+def _event() -> Message:
+    """One ledger event, so an installed route has a real boundary to start at."""
+    return Message(
+        id=new_ulid(),
+        kind=Kind.EVENT,
+        type="calendar.event.created",
+        space=SPACE,
+        source=Source(app="calendar", app_version="0.1.0"),
+        occurred_at=AT,
+        payload={},
+    )
+
+
+def _run(coroutine: object) -> object:
+    return asyncio.run(coroutine)  # type: ignore[arg-type]
+
+
+# ------------------------------------------------------------------ receipts and idempotency
+
+
+def test_a_first_message_is_committed_and_its_receipt_is_readable() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task(), await harness.attempt())
+        message = _message(_status(), attempt_id=ATTEMPT_ID, dispatch_id=DISPATCH_ID)
+        await harness.handle(message)
+        receipt = await harness.messages.receipt(
+            SPACE, message.message_id, sender_key=sender_key(TASK_ID)
+        )
+        assert receipt is not None
+        assert receipt.status is SubmitStatus.COMMITTED
+        assert receipt.task_revision == 0
+
+    _run(scenario())
+
+
+def test_a_duplicate_message_returns_the_recorded_receipt_without_a_second_commit() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task(), await harness.attempt())
+        message = _message(_status(), attempt_id=ATTEMPT_ID, dispatch_id=DISPATCH_ID)
+        await harness.handle(message)
+        settled = await harness.state.version(SPACE)
+        again = await harness.handle(message)
+        # A resend answers from what was committed, so the space does not move at all.
+        assert await harness.state.version(SPACE) == settled
+        assert again.applied.version == settled
+        assert again.decision.kind is DecisionKind.NOOP
+        recorded = await harness.stored(keys.receipt_key(sender_key(TASK_ID), message.message_id))
+        assert recorded is not None
+
+    _run(scenario())
+
+
+def test_an_unknown_task_is_refused_and_the_refusal_is_recorded() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        message = _message(_status())
+        await harness.handle(message)
+        recorded = await harness.stored(keys.receipt_key(sender_key(TASK_ID), message.message_id))
+        assert recorded is not None
+        assert recorded["receipt"]["status"] == SubmitStatus.REJECTED.value
+
+    _run(scenario())
+
+
+def test_a_refusal_is_not_read_as_an_answered_task() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task(), await harness.attempt())
+        message = _message(_status(1), attempt_id=ATTEMPT_ID, dispatch_id=DISPATCH_ID)
+        first = await harness.handle(message)
+        # A stale sequence is refused, and the refusal is durable rather than lost.
+        stale = _message(_status(0), attempt_id=ATTEMPT_ID, dispatch_id=DISPATCH_ID)
+        await harness.handle(stale)
+        recorded = await harness.stored(keys.receipt_key(sender_key(TASK_ID), stale.message_id))
+        assert recorded is not None
+        assert recorded["receipt"]["status"] == SubmitStatus.REJECTED.value
+        assert first.decision.kind is DecisionKind.NOOP
+
+    _run(scenario())
+
+
+# ------------------------------------------------------------------ I04: status is telemetry
+
+
+def test_i04_a_status_updates_the_attempt_and_never_commits_a_belief() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task(), await harness.attempt())
+        message = _message(
+            _status(3, status=ExecutionCondition.WAITING),
+            attempt_id=ATTEMPT_ID,
+            dispatch_id=DISPATCH_ID,
+        )
+        handled = await harness.handle(message)
+        # Nothing was issued: no command, no dispatch, no state delta beyond the mission records.
+        assert handled.decision.kind is DecisionKind.NOOP
+        assert handled.decision.commands == ()
+        assert handled.dispatches() == ()
+        assert handled.applied.events == ()
+        assert all(key.startswith("mission_") for key in await harness.keys())
+        attempt = await harness.stored(keys.attempt_key(ATTEMPT_ID))
+        assert attempt["condition"] == ExecutionCondition.WAITING.value
+        assert attempt["status_sequence"] == 3
+
+    _run(scenario())
+
+
+def test_a_status_from_a_foreign_epoch_is_refused() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task(), await harness.attempt())
+        message = _message(
+            _status(3),
+            attempt_id=ATTEMPT_ID,
+            dispatch_id=DISPATCH_ID,
+            owner_epoch=7,
+        )
+        await harness.handle(message)
+        recorded = await harness.stored(keys.receipt_key(sender_key(TASK_ID), message.message_id))
+        assert recorded["error"]["code"] == "stale_owner"
+
+    _run(scenario())
+
+
+def test_a_status_out_of_order_is_refused_rather_than_applied_backwards() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task(), await harness.attempt(status_sequence=5))
+        message = _message(_status(4), attempt_id=ATTEMPT_ID, dispatch_id=DISPATCH_ID)
+        await harness.handle(message)
+        recorded = await harness.stored(keys.receipt_key(sender_key(TASK_ID), message.message_id))
+        assert recorded["error"]["code"] == "stale_attempt"
+        attempt = await harness.stored(keys.attempt_key(ATTEMPT_ID))
+        assert attempt["status_sequence"] == 5
+
+    _run(scenario())
+
+
+# ------------------------------------------------------------------ I08: ACK is not processing
+
+
+def test_i08_an_acknowledgement_alone_does_not_advance_an_input() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task(), await harness.attempt())
+        delivery = keys.input_attempt_key("input-1", "binding-1")
+        await harness.seed(
+            MissionInputAttempt(
+                input_key="input-1",
+                task_id=TASK_ID,
+                binding="binding-1",
+                owner_epoch=0,
+                dispatch_id=DISPATCH_ID,
+                attempt_id=ATTEMPT_ID,
+                send_message_id=new_ulid(),
+                created_at=AT,
+            )
+        )
+        message = _message(
+            InputProgressPayload(delivery_keys=(delivery,), phase=InputPhase.RECEIVED)
+        )
+        await harness.handle(message)
+        recorded = await harness.stored(delivery)
+        # The ACK was accepted, and the input is still where it was.
+        assert recorded["phase"] == InputPhase.RECEIVED.value
+        assert recorded["processed_at"] is None
+
+    _run(scenario())
+
+
+def test_i08_verified_processing_evidence_advances_the_input() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task(), await harness.attempt())
+        delivery = keys.input_attempt_key("input-2", "binding-1")
+        await harness.seed(
+            MissionInputAttempt(
+                input_key="input-2",
+                task_id=TASK_ID,
+                binding="binding-1",
+                owner_epoch=0,
+                dispatch_id=DISPATCH_ID,
+                attempt_id=ATTEMPT_ID,
+                send_message_id=new_ulid(),
+                created_at=AT,
+            )
+        )
+        message = _message(
+            InputProgressPayload(delivery_keys=(delivery,), phase=InputPhase.PROCESSED)
+        )
+        await harness.handle(message)
+        recorded = await harness.stored(delivery)
+        assert recorded["phase"] == InputPhase.PROCESSED.value
+        assert recorded["processed_at"] is not None
+
+    _run(scenario())
+
+
+def test_a_progress_report_for_no_known_input_is_refused() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task())
+        message = _message(
+            InputProgressPayload(
+                delivery_keys=("mission_delivery/nothing",), phase=InputPhase.PROCESSING
+            )
+        )
+        await harness.handle(message)
+        recorded = await harness.stored(keys.receipt_key(sender_key(TASK_ID), message.message_id))
+        assert recorded["receipt"]["status"] == SubmitStatus.REJECTED.value
+
+    _run(scenario())
+
+
+# ------------------------------------------------------------------ I05/I06: decision requests
+
+
+def test_i06_a_request_waiting_on_an_unmet_reference_is_recorded_not_decided() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task())
+        message = _message(
+            DecisionRequestPayload(
+                request_id="request-1",
+                question="may I file the chapter?",
+                requires_commits=("ledger:42",),
+            )
+        )
+        await harness.handle(message)
+        # No model was consulted and nothing was decided: the obligation is durable instead.
+        assert message.message_id is not None
+        recorded = await harness.stored(keys.receipt_key(sender_key(TASK_ID), message.message_id))
+        assert recorded["receipt"]["status"] == SubmitStatus.RECORDED.value
+        request = await harness.stored(keys.decision_request_key("request-1"))
+        assert request is not None
+        assert request["status"] == DecisionStatus.RECORDED.value
+        assert request["dependencies"][0]["state"] == DependencyState.PENDING.value
+        assert request["blocked_reason"] is not None
+
+    _run(scenario())
+
+
+def test_i05_a_forged_reference_fails_its_dependency() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task())
+        message = _message(
+            DecisionRequestPayload(
+                request_id="request-2",
+                question="may I proceed?",
+                requires_commits=("cassette:42",),
+            )
+        )
+        await harness.handle(message)
+        request = await harness.stored(keys.decision_request_key("request-2"))
+        # A scheme Core does not own is a routing error, never a maybe-that-arrives.
+        assert request["dependencies"][0]["state"] == DependencyState.UNAVAILABLE.value
+
+    _run(scenario())
+
+
+def test_a_duplicate_request_is_updated_in_place_never_multiplied() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task())
+        first = _message(DecisionRequestPayload(request_id="request-3", question="first wording?"))
+        second = _message(
+            DecisionRequestPayload(request_id="request-3", question="second wording?")
+        )
+        await harness.handle(first)
+        created_at = (await harness.stored(keys.decision_request_key("request-3")))["created_at"]
+        await harness.handle(second)
+        # One logical request: the first wording is replaced, and its identity is kept.
+        request = await harness.stored(keys.decision_request_key("request-3"))
+        assert request["question"] == "second wording?"
+        assert request["created_at"] == created_at
+
+    _run(scenario())
+
+
+# ------------------------------------------------------------------ route grants
+
+
+def _scope(*, historical: bool = False) -> MissionScope:
+    return MissionScope(
+        scope_id=SCOPE_ID,
+        task_id=TASK_ID,
+        owner_epoch=0,
+        matcher=_matcher(),
+        granted_decision_id=new_ulid(),
+        historical=historical,
+        created_at=AT,
+    )
+
+
+def test_a_route_inside_the_grant_installs_at_the_committed_boundary() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task(), _scope())
+        await harness.ledger.append(
+            SPACE,
+            _event(),
+        )
+        message = _message(
+            RouteRequestPayload(
+                scope_id=SCOPE_ID,
+                operation=RouteOperation.INSTALL,
+                matcher=_matcher(),
+                reason="watch calendar",
+            )
+        )
+        await harness.handle(message)
+        routes = [
+            value
+            for key in await harness.keys()
+            for value in [await harness.stored(key)]
+            if isinstance(value, dict) and value.get("route_id")
+        ]
+        assert routes, "the install was refused"
+        route = routes[0]
+        assert route["state"] == RouteState.INSTALLED.value
+        # The route starts at the boundary the commit fixed, never at a value read beforehand.
+        assert route["start_sequence"] == 1
+
+    _run(scenario())
+
+
+def test_a_route_outside_the_grant_is_refused_rather_than_narrowed() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task(), _scope())
+        message = _message(
+            RouteRequestPayload(
+                scope_id=SCOPE_ID,
+                operation=RouteOperation.INSTALL,
+                matcher=_matcher(app="gmail", event_type="gmail.message.received"),
+                reason="watch mail",
+            )
+        )
+        await harness.handle(message)
+        recorded = await harness.stored(keys.receipt_key(sender_key(TASK_ID), message.message_id))
+        # OUT_OF_SCOPE is never merged into a grant: nothing is installed at all.
+        assert recorded["error"]["code"] == "scope_denied"
+        assert not any(key.startswith("mission_routes") for key in await harness.keys())
+
+    _run(scenario())
+
+
+def test_a_route_for_an_unknown_scope_is_denied() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task())
+        message = _message(
+            RouteRequestPayload(
+                scope_id="scope-unknown",
+                operation=RouteOperation.INSTALL,
+                matcher=_matcher(),
+                reason="watch calendar",
+            )
+        )
+        await harness.handle(message)
+        recorded = await harness.stored(keys.receipt_key(sender_key(TASK_ID), message.message_id))
+        assert recorded["error"]["code"] == "scope_denied"
+
+    _run(scenario())
+
+
+def test_retiring_a_committed_route_records_why() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task(), _scope())
+        route = MissionRoute(
+            route_id="route-1",
+            task_id=TASK_ID,
+            scope_id=SCOPE_ID,
+            owner_epoch=0,
+            route_revision=0,
+            matcher=_matcher(),
+            reason="watch calendar",
+            state=RouteState.INSTALLED,
+            start_sequence=1,
+            installed_at=AT,
+            created_at=AT,
+        )
+        await harness.seed(route)
+        message = _message(
+            RouteRequestPayload(
+                scope_id=SCOPE_ID,
+                operation=RouteOperation.RETIRE,
+                route_id="route-1",
+                reason="no longer needed",
+            )
+        )
+        await harness.handle(message)
+        retired = await harness.stored(keys.route_key("route-1"))
+        assert retired["state"] == RouteState.RETIRED.value
+        assert retired["retired_cause"] == "no longer needed"
+
+    _run(scenario())
+
+
+# ------------------------------------------------------------------ control results
+
+
+def _control(**overrides: object) -> MissionControl:
+    fields: dict[str, object] = {
+        "control_id": CONTROL_ID,
+        "message_id": CONTROL_MESSAGE_ID,
+        "task_id": TASK_ID,
+        "operation": ControlOperation.REVOKE,
+        "request_revision": 0,
+        "current_epoch": 0,
+        "target_epoch": 0,
+        "commit_ref": "ledger:1",
+        "created_at": AT,
+        "updated_at": AT,
+    }
+    fields.update(overrides)
+    return MissionControl(**fields)  # type: ignore[arg-type]
+
+
+def test_a_stop_results_are_recorded_for_their_own_attempt() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task(), await harness.attempt(), _control())
+        message = _message(
+            ControlResultPayload(
+                control_message_id=CONTROL_MESSAGE_ID,
+                result=ControlResultValue.STOPPED,
+            ),
+            attempt_id=ATTEMPT_ID,
+            dispatch_id=DISPATCH_ID,
+        )
+        await harness.handle(message)
+        control = await harness.stored(keys.control_key(CONTROL_ID))
+        assert control["state"] == ControlState.STOPPED.value
+
+    _run(scenario())
+
+
+def test_i08_applied_is_not_a_confirmed_stop() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task(), await harness.attempt(), _control())
+        message = _message(
+            ControlResultPayload(
+                control_message_id=CONTROL_MESSAGE_ID,
+                result=ControlResultValue.APPLIED,
+            ),
+            attempt_id=ATTEMPT_ID,
+            dispatch_id=DISPATCH_ID,
+        )
+        await harness.handle(message)
+        control = await harness.stored(keys.control_key(CONTROL_ID))
+        # The control arrived; that is not the same as the stop having taken effect.
+        assert control["state"] == ControlState.APPLIED.value
+        attempt = await harness.stored(keys.attempt_key(ATTEMPT_ID))
+        assert attempt["stop_confirmed_at"] is None
+
+    _run(scenario())
+
+
+def test_a_result_for_an_unknown_control_is_refused() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task(), await harness.attempt())
+        message = _message(
+            ControlResultPayload(
+                control_message_id=new_ulid(),
+                result=ControlResultValue.STOPPED,
+            ),
+            attempt_id=ATTEMPT_ID,
+            dispatch_id=DISPATCH_ID,
+        )
+        await harness.handle(message)
+        recorded = await harness.stored(keys.receipt_key(sender_key(TASK_ID), message.message_id))
+        assert recorded["error"]["code"] == "reference_unavailable"
+
+    _run(scenario())
+
+
+# ------------------------------------------------------------------ snapshots (§5)
+
+
+def test_a_snapshot_of_a_committed_task_is_ready() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task(), await harness.attempt(), _scope())
+        read = await harness.messages.get_snapshot(SPACE, TASK_ID)
+        assert read.status is SnapshotReadStatus.READY
+        assert read.snapshot is not None
+        assert read.snapshot.task_id == TASK_ID
+        assert read.snapshot.scopes[0].scope_id == SCOPE_ID
+        assert read.snapshot.binding is None
+
+    _run(scenario())
+
+
+def test_a_snapshot_of_an_unknown_task_is_not_found() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        read = await harness.messages.get_snapshot(SPACE, new_ulid())
+        assert read.status is SnapshotReadStatus.NOT_FOUND
+        assert read.snapshot is None
+
+    _run(scenario())
+
+
+def test_a_snapshot_below_the_floor_is_not_ready_and_carries_no_older_view() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task())
+        read = await harness.messages.get_snapshot(SPACE, TASK_ID, min_revision=4)
+        assert read.status is SnapshotReadStatus.NOT_READY
+        assert read.snapshot is None
+        assert read.error is not None
+
+    _run(scenario())
+
+
+def test_the_snapshot_carries_the_boundary_each_route_started_at() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task(), _scope())
+        await harness.seed(
+            MissionRoute(
+                route_id="route-2",
+                task_id=TASK_ID,
+                scope_id=SCOPE_ID,
+                owner_epoch=0,
+                route_revision=0,
+                matcher=_matcher(),
+                reason="watch calendar",
+                state=RouteState.ACTIVE,
+                start_sequence=17,
+                created_at=AT,
+            )
+        )
+        read = await harness.messages.get_snapshot(SPACE, TASK_ID)
+        assert read.snapshot is not None
+        assert read.snapshot.routes[0].start_sequence == 17
+        assert read.snapshot.routes[0].state is RouteState.ACTIVE
+
+    _run(scenario())
+
+
+# ------------------------------------------------------------------ record integrity
+
+
+def test_the_mission_receipt_records_the_sender_and_the_content_digest() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task(), await harness.attempt())
+        message = _message(_status(), attempt_id=ATTEMPT_ID, dispatch_id=DISPATCH_ID)
+        await harness.handle(message)
+        raw = await harness.stored(keys.receipt_key(sender_key(TASK_ID), message.message_id))
+        assert raw["sender_key"] == f"task:{TASK_ID}"
+        assert raw["message_id"] == message.message_id
+        assert raw["payload_type"] == "execution.status"
+        assert len(raw["body_hash"]) == 64
+
+    _run(scenario())
+
+
+def test_a_task_from_another_space_is_refused() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task(), await harness.attempt())
+        message = _message(
+            _status(),
+            attempt_id=ATTEMPT_ID,
+            dispatch_id=DISPATCH_ID,
+            space="other",
+        )
+        await harness.handle(message)
+        # The answer is recorded in the space the sender addressed, so its own retry loop can
+        # read the refusal instead of resending forever; the home space stays untouched.
+        recorded = await harness.stored(
+            keys.receipt_key(sender_key(TASK_ID), message.message_id), space="other"
+        )
+        home_key = keys.receipt_key(sender_key(TASK_ID), message.message_id)
+        assert await harness.stored(home_key) is None
+        assert recorded["receipt"]["status"] == SubmitStatus.REJECTED.value
+
+    _run(scenario())
+
+
+def test_a_report_records_a_claim_without_advancing_the_input() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task())
+        item = MissionInput(
+            task_id=TASK_ID,
+            event_id=new_ulid(),
+            ledger_seq=1,
+            registered_at=AT,
+            updated_at=AT,
+        )
+        await harness.seed(item)
+        delivery = keys.input_attempt_key("input-2", "binding-1")
+        await harness.seed(
+            MissionInputAttempt(
+                input_key="input-2",
+                task_id=TASK_ID,
+                binding="binding-1",
+                owner_epoch=0,
+                dispatch_id=DISPATCH_ID,
+                attempt_id=ATTEMPT_ID,
+                send_message_id=new_ulid(),
+                created_at=AT,
+            )
+        )
+        input_key = keys.input_record_key(TASK_ID, item.event_id, item.input_kind)
+        message = _message(
+            MissionReportPayload(
+                report_ref="report-1",
+                claimed_processed_input_keys=(delivery, input_key),
+            )
+        )
+        await harness.handle(message)
+        attempt = await harness.stored(delivery)
+        # A claim is recorded as a claim; the phase only moves on evidence Core can verify.
+        assert attempt["phase"] == InputPhase.RECEIVED.value
+        assert attempt["accepted_verdict"] == "claim-unverified"
+        # A logical input carries no verdict, and a claim is not evidence, so it is untouched.
+        logical = await harness.stored(input_key)
+        assert logical["phase"] == InputPhase.RECEIVED.value
+        assert "accepted_verdict" not in logical
+
+    _run(scenario())
+
+
+def test_a_report_naming_only_unknown_inputs_is_refused() -> None:
+    harness = Harness()
+
+    async def scenario() -> None:
+        await harness.seed(await harness.task())
+        message = _message(
+            MissionReportPayload(
+                report_ref="report-1",
+                claimed_processed_input_keys=("mission_delivery/nothing",),
+            )
+        )
+        await harness.handle(message)
+        recorded = await harness.stored(keys.receipt_key(sender_key(TASK_ID), message.message_id))
+        assert recorded["error"]["code"] == "reference_unavailable"
+
+    _run(scenario())
+
+    _run(scenario())

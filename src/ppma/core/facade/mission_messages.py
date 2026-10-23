@@ -1,0 +1,930 @@
+"""The Core side of the missions message seam (handoff doc §16, ADR-0044).
+
+One inbound message is one ``handle``: Core authorizes it against the committed task record,
+applies only the change that message is entitled to, and records the durable receipt in the SAME
+mission commit as the state it changed (§12.2). A resend is therefore answered from what was
+committed, never from what was attempted, so a crash between "state changed" and "sender told"
+cannot duplicate the effect and cannot lose it either.
+
+Three rules shape every handler:
+
+* The receipt is not the effect. ``delivered`` never means processed, and a Mission's claim that
+  an input was processed is not evidence: only a phase the record itself can support advances an
+  input, so an ACK alone leaves the obligation standing (§15, case I08).
+* A status message is telemetry. ``execution.status`` and ``mission.report`` update what was
+  observed and what the sender claims; neither commits a belief, an entry or a decision, because
+  a status line is not a new fact and must never become one (§16, case I04).
+* Nothing here calls a model or waits on an engine. The model-free types are handled while every
+  engine is offline, so a legal stop confirmation still commits at that moment (§21.7 I06/I10).
+
+Route grants are decided by the deterministic subset proof in
+:mod:`ppma.core.mission_control.scope`; this module only records the verdict it reached and never
+compares revisions or sequences lexically.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Protocol
+
+from ppma.common.mission_protocol import (
+    ControlOperation,
+    ControlResultPayload,
+    ControlResultValue,
+    DecisionRequestPayload,
+    ExecutionCondition,
+    ExecutionStatusPayload,
+    InputPhase,
+    InputProgressPayload,
+    MissionErrorCode,
+    MissionReportPayload,
+    MissionToCore,
+    RouteOperation,
+    RouteRequestPayload,
+    RouteState,
+    RouteSummary,
+    ScopeSummary,
+    SnapshotRead,
+    SnapshotReadStatus,
+    SubmitReceipt,
+    SubmitStatus,
+    TaskLifecycle,
+    TaskSnapshot,
+    error_of,
+    rejected_submit,
+)
+from ppma.core.commit import Applied, MissionCommitted
+from ppma.core.core import Handled
+from ppma.core.decisions import ActivationDecision, DecisionKind, StaleDecision
+from ppma.core.mission_control import dependencies, inputs, keys, scope
+from ppma.core.mission_control.models import (
+    ControlState,
+    DependencyState,
+    MissionAttempt,
+    MissionControl,
+    MissionDecisionRequest,
+    MissionDependency,
+    MissionInput,
+    MissionInputAttempt,
+    MissionReceipt,
+    MissionRecord,
+    MissionRoute,
+    MissionScope,
+    MissionTask,
+    parse_mission_record,
+)
+from ppma.core.mission_control.plan import MissionCommit, MissionWrite
+from ppma.core.triggers import MissionMessageTrigger
+from ppma.storage.ports.read import StateReader
+
+__all__ = ["MissionCommitter", "MissionMessages", "RefEvidenceReader", "sender_key"]
+
+SENDER_PREFIX = "task:"
+"""What a message's sender key starts with: one task may only ever speak for itself."""
+
+TRIGGER = "mission.message"
+"""The provenance trigger of every commit this handler makes."""
+
+BASIS = ("handoff-2026-10-22 §16",)
+"""The document these decisions implement, recorded as each commit's basis."""
+
+_ATTEMPTS = 3
+"""How many times one message is re-decided after a lost CAS before the conflict is raised."""
+
+_TERMINAL_RESULTS = frozenset(
+    {
+        ControlResultValue.STOPPED,
+        ControlResultValue.FAILED,
+        ControlResultValue.UNSUPPORTED,
+    }
+)
+"""Control results that end an attempt's pursuit; ``unknown`` and ``applied`` do not."""
+
+_RESULT_STATES = {
+    ControlResultValue.STOPPED: ControlState.STOPPED,
+    ControlResultValue.APPLIED: ControlState.APPLIED,
+    ControlResultValue.UNSUPPORTED: ControlState.UNSUPPORTED,
+    ControlResultValue.FAILED: ControlState.FAILED,
+    ControlResultValue.UNKNOWN: ControlState.UNKNOWN,
+}
+"""How a reported result maps onto the committed control's own progress (§13.2)."""
+
+
+def sender_key(task_id: str) -> str:
+    """The receipt namespace one task owns; a message may never be answered across tasks."""
+    return f"{SENDER_PREFIX}{task_id}"
+
+
+class RefEvidenceReader(Protocol):
+    """What Core can actually verify about a ``requires_commits`` reference (§16).
+
+    A dependency may only be satisfied by an observed fact, so the reader returns evidence rather
+    than a verdict: this module owns the ordering rules, the reader owns the lookup.
+    """
+
+    async def evidence(self, space: str, ref: dependencies.CommitRef) -> dependencies.RefEvidence:
+        """What ``space`` holds for ``ref``; never raises for an absent reference."""
+        ...
+
+
+class MissionCommitter(Protocol):
+    """The one mission commit path (``ppma.core.commit.Committer``, handoff §12.2)."""
+
+    async def commit_mission(
+        self,
+        space: str,
+        plan: MissionCommit,
+        *,
+        trigger: str,
+        actor: str = ...,
+        basis: Sequence[str] = ...,
+        decision_id: str | None = None,
+        expected_version: int | None = None,
+    ) -> MissionCommitted:
+        """Publish one authorized mission mutation, all-or-nothing."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class _Outcome:
+    """What one handler asks the commit to publish, and the receipt the sender reads back."""
+
+    receipt: SubmitReceipt
+    records: tuple[MissionRecord, ...] = ()
+    extra: tuple[MissionWrite, ...] = ()
+    deletes: tuple[str, ...] = ()
+    boundary_routes: tuple[str, ...] = ()
+    """Routes whose ``start_sequence`` only the storage capability may fix inside the commit."""
+
+
+def _outcome(
+    message: MissionToCore,
+    status: SubmitStatus,
+    *,
+    records: Sequence[MissionRecord] = (),
+    extra: Sequence[MissionWrite] = (),
+    deletes: Sequence[str] = (),
+    boundary_routes: Sequence[str] = (),
+    task: MissionTask | None = None,
+) -> _Outcome:
+    """An accepted receipt over the records it authorizes, in one commit."""
+    return _Outcome(
+        receipt=SubmitReceipt(
+            message_id=message.message_id,
+            status=status,
+            task_revision=task.task_revision if task is not None else None,
+            owner_epoch=task.owner_epoch if task is not None else None,
+        ),
+        records=tuple(records),
+        extra=tuple(extra),
+        deletes=tuple(deletes),
+        boundary_routes=tuple(boundary_routes),
+    )
+
+
+def _refused(message: MissionToCore, code: MissionErrorCode, explanation: str) -> _Outcome:
+    """A terminal refusal: the message is answered, and nothing it asked for is recorded."""
+    return _Outcome(receipt=rejected_submit(message.message_id, error_of(code, explanation)))
+
+
+def _body_hash(message: MissionToCore) -> str:
+    """The message's content digest, so the same id with different content is a conflict."""
+    rendered = json.dumps(message.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(rendered.encode()).hexdigest()
+
+
+def _handled(version: int, decision_id: str, rationale: str) -> Handled:
+    """The outcome of one mechanical message step: a NOOP decision over what was committed."""
+    return Handled(
+        decision=ActivationDecision(
+            decision_id=decision_id,
+            kind=DecisionKind.NOOP,
+            rationale=rationale,
+            basis=(),
+        ),
+        applied=Applied(version=version, commands=(), events=()),
+    )
+
+
+class MissionMessages:
+    """Handle one inbound mission message, and answer the two reads a Mission may make.
+
+    ``committer`` is the Core's commit seam (``commit_mission``, handoff §12.2). ``evidence`` is
+    optional: without it a ``requires_commits`` reference stays pending, because this module will
+    not invent a fact it cannot observe.
+    """
+
+    def __init__(
+        self,
+        committer: MissionCommitter,
+        state: StateReader,
+        *,
+        ids: Callable[[], str],
+        clock: Callable[[], datetime],
+        evidence: RefEvidenceReader | None = None,
+    ) -> None:
+        self._seam = _seam(committer)
+        self._state = state
+        self._ids = ids
+        self._clock = clock
+        self._evidence = evidence
+        self._locks: dict[str, asyncio.Lock] = {}
+
+    # ---------------------------------------------------------------- the seam
+
+    async def handle(self, trigger: MissionMessageTrigger) -> Handled:
+        """Handle one delivered message, serialized per space so two never race a receipt."""
+        async with self._lock(trigger.space):
+            return await self._handle(trigger.space, trigger.message)
+
+    async def get_snapshot(
+        self, space: str, task_id: str, *, min_revision: int | None = None
+    ) -> SnapshotRead:
+        """The authorized committed view of one task (§5), or a structured refusal.
+
+        ``min_revision`` is a floor, never a filter: a task older than the floor is reported
+        ``not_ready`` rather than answered with the older view it happens to have.
+        """
+        task = await self._task(space, task_id)
+        if task is None:
+            return SnapshotRead(
+                status=SnapshotReadStatus.NOT_FOUND,
+                error=error_of(
+                    MissionErrorCode.TASK_NOT_FOUND, f"no committed task {task_id} in {space}"
+                ),
+            )
+        if min_revision is not None and task.task_revision < min_revision:
+            return SnapshotRead(
+                status=SnapshotReadStatus.NOT_READY,
+                error=error_of(
+                    MissionErrorCode.NOT_READY,
+                    f"task {task_id} is at revision {task.task_revision}, below {min_revision}",
+                ),
+            )
+        return SnapshotRead(
+            status=SnapshotReadStatus.READY,
+            snapshot=self._snapshot(space, task, await self._records(space)),
+        )
+
+    async def receipt(
+        self, space: str, message_id: str, *, sender_key: str
+    ) -> SubmitReceipt | None:
+        """The receipt already committed for ``message_id``, if this sender was answered."""
+        record = await self._receipt(space, sender_key, message_id)
+        return None if record is None else record.receipt
+
+    # ---------------------------------------------------------------- handling
+
+    async def _handle(self, space: str, message: MissionToCore) -> Handled:
+        """Decide, then publish, re-deciding if the space moved under the commit."""
+        for attempt in range(_ATTEMPTS):
+            version = await self._state.version(space)
+            outcome = await self._decide(space, message)
+            if outcome is None:
+                return await self._repeat(space, message)
+            try:
+                return await self._publish(space, message, outcome, version=version)
+            except StaleDecision:
+                if attempt == _ATTEMPTS - 1:
+                    raise
+        raise AssertionError("unreachable: the retry loop always returns or raises")
+
+    async def _decide(self, space: str, message: MissionToCore) -> _Outcome | None:
+        """The outcome this message is entitled to, or ``None`` when it was already answered."""
+        recorded = await self._receipt(space, sender_key(message.task_id), message.message_id)
+        if recorded is not None:
+            # The first committed receipt is authoritative (§6 ordering, §12.1 idempotency): a
+            # resend with the same content is a duplicate, and one with different content is a
+            # conflict that must not silently replace it.
+            return None
+        task = await self._task(space, message.task_id)
+        if task is None:
+            return _refused(
+                message,
+                MissionErrorCode.TASK_NOT_FOUND,
+                f"no committed task {message.task_id} in {space}",
+            )
+        payload = message.payload
+        if isinstance(payload, ExecutionStatusPayload):
+            return await self._on_status(space, task, message, payload)
+        if isinstance(payload, ControlResultPayload):
+            return await self._on_control(space, task, message, payload)
+        if isinstance(payload, InputProgressPayload):
+            return await self._on_input(space, task, message, payload)
+        if isinstance(payload, RouteRequestPayload):
+            return await self._on_route(space, task, message, payload)
+        if isinstance(payload, MissionReportPayload):
+            return await self._on_report(space, task, message, payload)
+        if isinstance(payload, DecisionRequestPayload):
+            return await self._on_decision_request(space, task, message, payload)
+        return _refused(
+            message, MissionErrorCode.UNKNOWN_TYPE, f"unsupported payload {message.type!r}"
+        )
+
+    async def _publish(
+        self, space: str, message: MissionToCore, outcome: _Outcome, *, version: int
+    ) -> Handled:
+        """Commit the change and its receipt together, then report only what was committed."""
+        decision_id = self._ids()
+        receipt = MissionReceipt(
+            sender_key=sender_key(message.task_id),
+            message_id=message.message_id,
+            payload_type=message.type,
+            body_hash=_body_hash(message),
+            receipt=outcome.receipt,
+            error=outcome.receipt.error,
+            recorded_at=self._clock(),
+        )
+        committed = await self._seam.commit_mission(
+            space,
+            MissionCommit(
+                records=outcome.records,
+                receipt=receipt,
+                extra=outcome.extra,
+                deletes=outcome.deletes,
+                boundary_routes=outcome.boundary_routes,
+            ),
+            trigger=TRIGGER,
+            basis=BASIS,
+            decision_id=decision_id,
+            expected_version=version,
+        )
+        return _handled(
+            committed.version,
+            decision_id,
+            f"mission {message.type} handled: {outcome.receipt.status.value}",
+        )
+
+    async def _repeat(self, space: str, message: MissionToCore) -> Handled:
+        """Answer a resend from the receipt already committed, without a second commit."""
+        return _handled(
+            await self._state.version(space),
+            self._ids(),
+            f"mission {message.type} already answered from its committed receipt",
+        )
+
+    # ---------------------------------------------------------------- handlers
+
+    async def _on_status(
+        self,
+        space: str,
+        task: MissionTask,
+        message: MissionToCore,
+        payload: ExecutionStatusPayload,
+    ) -> _Outcome:
+        """Record an observed execution condition; never a belief and never a new fact (I04)."""
+        if message.attempt_id is None:
+            return _refused(
+                message,
+                MissionErrorCode.INVALID_MESSAGE,
+                "execution.status requires the dispatch/attempt pair",
+            )
+        attempt = await self._attempt(space, message.attempt_id)
+        if attempt is None:
+            return _refused(
+                message,
+                MissionErrorCode.EXECUTION_UNKNOWN,
+                f"no committed attempt {message.attempt_id}",
+            )
+        if attempt.owner_epoch != message.owner_epoch:
+            return _refused(
+                message,
+                MissionErrorCode.STALE_OWNER,
+                f"attempt {attempt.attempt_id} belongs to epoch {attempt.owner_epoch}",
+            )
+        if payload.status_sequence < attempt.status_sequence:
+            return _refused(
+                message,
+                MissionErrorCode.STALE_ATTEMPT,
+                f"status sequence {payload.status_sequence} is below the recorded "
+                f"{attempt.status_sequence}",
+            )
+        now = self._clock()
+        records: list[MissionRecord] = [
+            attempt.model_copy(
+                update={
+                    "condition": payload.status,
+                    "status_sequence": payload.status_sequence,
+                    "liveness_at": message.occurred_at,
+                    "expected_resources": payload.observed_resources,
+                }
+            )
+        ]
+        if task.binding is not None and task.binding.attempt_id == attempt.attempt_id:
+            records.append(
+                task.model_copy(
+                    update={
+                        "execution": payload.status,
+                        "binding": task.binding.model_copy(
+                            update={
+                                "status": payload.status,
+                                "status_sequence": payload.status_sequence,
+                                "liveness_at": message.occurred_at,
+                            }
+                        ),
+                        "updated_at": now,
+                    }
+                )
+            )
+        return _outcome(message, SubmitStatus.COMMITTED, records=records, task=task)
+
+    async def _on_control(
+        self,
+        space: str,
+        task: MissionTask,
+        message: MissionToCore,
+        payload: ControlResultPayload,
+    ) -> _Outcome:
+        """Record a control's result, honouring a fenced epoch and never a fabricated stop."""
+        control = await self._control(space, payload.control_message_id)
+        if control is None:
+            return _refused(
+                message,
+                MissionErrorCode.REFERENCE_UNAVAILABLE,
+                f"no committed control {payload.control_message_id}",
+            )
+        if message.owner_epoch not in {control.current_epoch, control.target_epoch}:
+            return _refused(
+                message,
+                MissionErrorCode.STALE_OWNER,
+                f"control {control.control_id} targets epoch {control.target_epoch}, "
+                f"not {message.owner_epoch}",
+            )
+        now = self._clock()
+        records: list[MissionRecord] = []
+        terminal = True
+        for disposition in payload.attempts:
+            attempt = await self._attempt(space, disposition.attempt_id)
+            if attempt is None:
+                return _refused(
+                    message,
+                    MissionErrorCode.EXECUTION_UNKNOWN,
+                    f"no committed attempt {disposition.attempt_id}",
+                )
+            # The pair was committed together with the control, so the control's fenced epoch is
+            # the authority for its own attempt even after the task's owner moved (§13.2).
+            stopped = disposition.disposition is ControlResultValue.STOPPED
+            records.append(
+                attempt.model_copy(
+                    update={
+                        "reconcile_result": disposition.disposition.value,
+                        "condition": ExecutionCondition.STOPPED if stopped else attempt.condition,
+                        "stop_confirmed_at": now if stopped else attempt.stop_confirmed_at,
+                    }
+                )
+            )
+            if disposition.disposition not in _TERMINAL_RESULTS:
+                terminal = False
+        # ``applied`` says the control arrived, not that the effect happened, so only a real stop
+        # confirmation records one; a timeout is never a stop (§13.2, case L03).
+        confirmed = payload.result is ControlResultValue.STOPPED
+        records.append(
+            control.model_copy(
+                update={
+                    "state": _RESULT_STATES[payload.result],
+                    "dispositions": payload.attempts,
+                    "stop_deadline_at": None if confirmed else control.stop_deadline_at,
+                    "blocked_reason": (
+                        None
+                        if confirmed or payload.result is ControlResultValue.APPLIED
+                        else f"control {control.control_id} ended {payload.result.value}"
+                    ),
+                    "updated_at": now,
+                }
+            )
+        )
+        if control.operation is ControlOperation.REVOKE and payload.attempts and terminal:
+            records.append(
+                task.model_copy(update={"lifecycle": TaskLifecycle.REVOKED, "updated_at": now})
+            )
+            records.extend(await self._retired_routes(space, task, now=now, cause="revoked"))
+        elif confirmed:
+            records.append(task.model_copy(update={"updated_at": now}))
+        return _outcome(message, SubmitStatus.COMMITTED, records=records, task=task)
+
+    async def _on_input(
+        self,
+        space: str,
+        task: MissionTask,
+        message: MissionToCore,
+        payload: InputProgressPayload,
+    ) -> _Outcome:
+        """Advance inputs only from evidence; an ACK alone leaves every phase where it is (I08)."""
+        processing = payload.phase is InputPhase.PROCESSING
+        verified = payload.phase is InputPhase.PROCESSED
+        failed = payload.phase is InputPhase.FAILED
+        now = self._clock()
+        records: list[MissionRecord] = []
+        answered = 0
+        for raw in payload.delivery_keys:
+            record = await self._record(space, raw)
+            if not isinstance(record, (MissionInput, MissionInputAttempt)):
+                continue
+            answered += 1
+            step = inputs.advance_phase(
+                record.phase,
+                processing_evidence=processing or verified,
+                receipts_verified=verified,
+                failed=failed,
+            )
+            if step.changed:
+                records.append(self._advanced(record, step.phase, payload, now=now))
+        if not answered:
+            return _refused(
+                message,
+                MissionErrorCode.REFERENCE_UNAVAILABLE,
+                "none of the reported delivery keys is a committed input",
+            )
+        return _outcome(message, SubmitStatus.COMMITTED, records=records, task=task)
+
+    def _advanced(
+        self,
+        record: MissionInput | MissionInputAttempt,
+        phase: InputPhase,
+        payload: InputProgressPayload,
+        *,
+        now: datetime,
+    ) -> MissionRecord:
+        """The record with its phase advanced and only the timestamps that phase proves."""
+        updates: dict[str, Any] = {"phase": phase}
+        if phase is InputPhase.PROCESSING:
+            updates["processing_at"] = now
+        elif phase is InputPhase.PROCESSED:
+            updates["processed_at"] = now
+        if payload.evidence_refs:
+            updates["evidence_refs"] = payload.evidence_refs
+        if isinstance(record, MissionInput):
+            updates["updated_at"] = now
+        return record.model_copy(update=updates)
+
+    async def _on_route(
+        self,
+        space: str,
+        task: MissionTask,
+        message: MissionToCore,
+        payload: RouteRequestPayload,
+    ) -> _Outcome:
+        """Install or retire one route, decided by the deterministic subset proof (§10.1)."""
+        granted = await self._record(space, keys.scope_key(payload.scope_id))
+        if not isinstance(granted, MissionScope) or granted.task_id != task.task_id:
+            return _refused(
+                message,
+                MissionErrorCode.SCOPE_DENIED,
+                f"no scope {payload.scope_id} granted to task {task.task_id}",
+            )
+        now = self._clock()
+        if not granted.live:
+            return _refused(
+                message,
+                MissionErrorCode.SCOPE_DENIED,
+                f"scope {granted.scope_id} was revoked",
+            )
+        if granted.expires_at is not None and granted.expires_at <= now:
+            return _refused(
+                message,
+                MissionErrorCode.SCOPE_DENIED,
+                f"scope {granted.scope_id} expired",
+            )
+        if payload.operation is RouteOperation.RETIRE:
+            return await self._on_retire(space, task, message, payload, now=now)
+        verdict = self._verdict(granted, payload)
+        if not verdict.in_scope:
+            # An install outside the grant is refused, never downgraded: the three verdicts of
+            # §10.1 are never merged, so nothing is installed to be widened later.
+            return _refused(message, MissionErrorCode.SCOPE_DENIED, verdict.reason)
+        route_id = payload.route_id or self._ids()
+        route = MissionRoute(
+            route_id=route_id,
+            task_id=task.task_id,
+            scope_id=granted.scope_id,
+            owner_epoch=message.owner_epoch,
+            route_revision=0,
+            matcher=payload.matcher,
+            reason=payload.reason,
+            state=RouteState.INSTALLED,
+            # The real boundary is pinned inside the commit by the storage capability (§12.3);
+            # a value read here could not be the one the route starts at.
+            start_sequence=0,
+            expires_at=payload.requested_expiry,
+            installed_at=now,
+            created_at=now,
+        )
+        return _outcome(
+            message,
+            SubmitStatus.COMMITTED,
+            records=(route,),
+            boundary_routes=(route_id,),
+            task=task,
+        )
+
+    async def _on_retire(
+        self,
+        space: str,
+        task: MissionTask,
+        message: MissionToCore,
+        payload: RouteRequestPayload,
+        *,
+        now: datetime,
+    ) -> _Outcome:
+        """Retire a committed route; retiring one never needs a boundary."""
+        existing = await self._record(space, keys.route_key(payload.route_id or ""))
+        if not isinstance(existing, MissionRoute) or existing.task_id != task.task_id:
+            return _refused(
+                message,
+                MissionErrorCode.REFERENCE_UNAVAILABLE,
+                f"no route {payload.route_id} committed to task {task.task_id}",
+            )
+        retired = existing.model_copy(
+            update={
+                "state": RouteState.RETIRED,
+                "retired_at": now,
+                "retired_cause": payload.reason,
+            }
+        )
+        return _outcome(message, SubmitStatus.COMMITTED, records=(retired,), task=task)
+
+    def _verdict(self, granted: MissionScope, payload: RouteRequestPayload) -> scope.ScopeDecision:
+        """The subset proof for one install: the matcher, then the limits (§10.1)."""
+        matcher = payload.matcher
+        if matcher is None:  # the payload's own validator already refuses this for install
+            return scope.ScopeDecision(scope.ScopeVerdict.OUT_OF_SCOPE, "install needs a matcher")
+        subset = scope.check_matcher_subset(granted.matcher, matcher)
+        if not subset.in_scope:
+            return subset
+        return scope.check_route_limits(
+            scope.GrantLimits(
+                expiry=granted.expires_at,
+                history_permitted=granted.historical,
+                history_start_sequence=granted.history_start_sequence,
+                history_end_sequence=granted.history_end_sequence,
+                task_quota_per_hour=granted.task_quota_per_hour,
+            ),
+            payload,
+        )
+
+    async def _on_report(
+        self,
+        space: str,
+        task: MissionTask,
+        message: MissionToCore,
+        payload: MissionReportPayload,
+    ) -> _Outcome:
+        """Record a report reference; a claim that work was processed is not evidence (I04/I08).
+
+        Only an assignment record carries a verdict, and an unverified claim is recorded as
+        exactly that: ``claim-unverified``, with the phase left where it was. A logical input has
+        no verdict field and a claim is not evidence, so naming one here changes nothing about
+        it: the phase moves only on evidence Core can verify (handoff 2026-10-22 §15).
+        """
+        records: list[MissionRecord] = []
+        recognized = 0
+        for raw in payload.claimed_processed_input_keys:
+            record = await self._record(space, raw)
+            if not isinstance(record, (MissionInput, MissionInputAttempt)):
+                continue
+            recognized += 1
+            if record.phase is InputPhase.PROCESSED:
+                continue
+            if not isinstance(record, MissionInputAttempt):
+                continue
+            records.append(record.model_copy(update={"accepted_verdict": "claim-unverified"}))
+        if payload.claimed_processed_input_keys and not recognized:
+            return _refused(
+                message,
+                MissionErrorCode.REFERENCE_UNAVAILABLE,
+                "no claimed input resolves to a committed record",
+            )
+        return _outcome(message, SubmitStatus.COMMITTED, records=records, task=task)
+
+    async def _on_decision_request(
+        self,
+        space: str,
+        task: MissionTask,
+        message: MissionToCore,
+        payload: DecisionRequestPayload,
+    ) -> _Outcome:
+        """Record one decision request and gate it on what Core can actually verify (I05/I06)."""
+        now = self._clock()
+        resolved = await self._dependencies(space, payload)
+        found = await self._record(space, keys.decision_request_key(payload.request_id))
+        existing = found if isinstance(found, MissionDecisionRequest) else None
+        if existing is not None and existing.task_id != task.task_id:
+            return _refused(
+                message,
+                MissionErrorCode.SCOPE_DENIED,
+                f"request {payload.request_id} belongs to another task",
+            )
+        readiness = dependencies.progress(resolved)
+        outstanding = (*readiness.pending, *readiness.failed, *readiness.unavailable)
+        fresh = MissionDecisionRequest(
+            request_id=payload.request_id,
+            task_id=task.task_id,
+            question=payload.question,
+            reason=payload.reason,
+            permission_request=payload.permission_request,
+            observation_event_ids=payload.observation_event_ids,
+            requires_commits=payload.requires_commits,
+            dependencies=resolved,
+            status=readiness.status(),
+            wake_ref=existing.wake_ref if existing is not None else None,
+            resolution_ref=existing.resolution_ref if existing is not None else None,
+            blocked_reason=(
+                f"unmet dependencies: {', '.join(outstanding)}" if outstanding else None
+            ),
+            created_at=existing.created_at if existing is not None else now,
+            updated_at=now,
+        )
+        # A request still waiting on something is recorded, not committed work: no decision was
+        # made, so the obligation to ask must survive a restart (I06).
+        return _outcome(
+            message,
+            SubmitStatus.RECORDED if outstanding else SubmitStatus.COMMITTED,
+            records=(fresh,),
+            task=task,
+        )
+
+    async def _dependencies(
+        self, space: str, payload: DecisionRequestPayload
+    ) -> tuple[MissionDependency, ...]:
+        """Every ``requires_commits`` entry with the state Core's own evidence supports."""
+        now = self._clock()
+        resolved: list[MissionDependency] = []
+        for raw in payload.requires_commits:
+            if not dependencies.is_commit_ref(raw):
+                # A forged or foreign scheme is a routing error, not an unknown fact that might
+                # still arrive, so it fails the dependency instead of holding it open (§16 I05).
+                resolved.append(
+                    MissionDependency(
+                        ref=raw,
+                        state=DependencyState.UNAVAILABLE,
+                        detail="not a reference scheme Core owns",
+                        resolved_at=now,
+                    )
+                )
+                continue
+            ref = dependencies.parse_commit_ref(raw)
+            evidence = (
+                await self._evidence.evidence(space, ref)
+                if self._evidence is not None
+                else dependencies.RefEvidence(found=False)
+            )
+            state = dependencies.dependency_state(evidence, kind=ref.kind)
+            resolved.append(
+                MissionDependency(
+                    ref=raw,
+                    state=state,
+                    detail=state.value,
+                    resolved_at=now if state is not DependencyState.PENDING else None,
+                )
+            )
+        return tuple(resolved)
+
+    # ---------------------------------------------------------------- reads
+
+    async def _receipt(self, space: str, sender: str, message_id: str) -> MissionReceipt | None:
+        """The receipt committed for ``message_id`` in ``sender``'s namespace, if any."""
+        found = await self._record(space, keys.receipt_key(sender, message_id))
+        return found if isinstance(found, MissionReceipt) else None
+
+    async def _task(self, space: str, task_id: str) -> MissionTask | None:
+        """The committed task record, or ``None`` when this space never recorded one."""
+        found = await self._record(space, keys.task_key(task_id))
+        return found if isinstance(found, MissionTask) else None
+
+    async def _attempt(self, space: str, attempt_id: str) -> MissionAttempt | None:
+        """The committed attempt record, or ``None`` when it was never recorded."""
+        found = await self._record(space, keys.attempt_key(attempt_id))
+        return found if isinstance(found, MissionAttempt) else None
+
+    async def _control(self, space: str, identifier: str) -> MissionControl | None:
+        """A committed control, matched by its control id or by the message id it was sent as."""
+        direct = await self._record(space, keys.control_key(identifier))
+        if isinstance(direct, MissionControl):
+            return direct
+        for record in await self._records(space):
+            if isinstance(record, MissionControl) and identifier in {
+                record.control_id,
+                record.message_id,
+            }:
+                return record
+        return None
+
+    async def _record(self, space: str, key: str) -> MissionRecord | None:
+        """One committed mission record; an unreadable record is absent, never trusted."""
+        found = await self._state.get(space, key)
+        if found is None:
+            return None
+        try:
+            return parse_mission_record(found.key, found.value)
+        except ValueError:
+            return None
+
+    async def _records(self, space: str) -> tuple[MissionRecord, ...]:
+        """Every readable mission record in ``space``; used by the snapshot projection."""
+        found: list[MissionRecord] = []
+        for stored in await self._state.list(space, prefix=keys.MISSION_PREFIX):
+            try:
+                parsed = parse_mission_record(stored.key, stored.value)
+            except ValueError:
+                continue
+            if parsed is not None:
+                found.append(parsed)
+        return tuple(found)
+
+    def _snapshot(
+        self, space: str, task: MissionTask, records: Sequence[MissionRecord]
+    ) -> TaskSnapshot:
+        """The authorized projection of one task, including the boundary each route started at."""
+        scopes = tuple(
+            ScopeSummary(
+                scope_id=granted.scope_id,
+                owner_epoch=granted.owner_epoch,
+                task_revision=task.task_revision,
+                expires_at=granted.expires_at,
+                historical=granted.historical,
+            )
+            for granted in records
+            if isinstance(granted, MissionScope) and granted.task_id == task.task_id
+        )
+        routes = [
+            RouteSummary(
+                route_id=route.route_id,
+                scope_id=route.scope_id,
+                route_revision=route.route_revision,
+                start_sequence=route.start_sequence,
+                owner_epoch=route.owner_epoch,
+                state=route.state,
+                installed=route.installed_at is not None,
+            )
+            for route in records
+            if isinstance(route, MissionRoute) and route.task_id == task.task_id
+        ]
+        routes.sort(key=lambda route: (route.start_sequence, route.route_id))
+        pending = [
+            item
+            for item in records
+            if isinstance(item, MissionInput)
+            and item.task_id == task.task_id
+            and item.phase in {InputPhase.RECEIVED, InputPhase.PROCESSING}
+        ]
+        return TaskSnapshot(
+            space=space,
+            task_id=task.task_id,
+            work_key=task.work_key,
+            worker_key=task.worker_key,
+            partition=task.partition,
+            task_revision=task.task_revision,
+            owner_epoch=task.owner_epoch,
+            lifecycle=task.lifecycle,
+            execution=task.execution,
+            binding=task.binding,
+            resource_locks=task.resource_locks,
+            scopes=scopes,
+            routes=tuple(routes),
+            pending_count=len(pending),
+            pending_oldest_at=min((item.registered_at for item in pending), default=None),
+            backlog=len(pending) > inputs.PENDING_CAP,
+            capabilities=task.capabilities,
+            last_control_id=task.last_control_id,
+            checkpoint_ref=task.checkpoint_ref,
+            workspace_ref=task.workspace_ref,
+            deadline_at=task.deadline_at,
+            budget_usd=task.budget_usd,
+            blocked_reason=task.blocked_reason,
+        )
+
+    # ---------------------------------------------------------------- plumbing
+
+    async def _retired_routes(
+        self, space: str, task: MissionTask, *, now: datetime, cause: str
+    ) -> tuple[MissionRoute, ...]:
+        """Every route still delivering for ``task``, retired because the task is gone."""
+        return tuple(
+            record.model_copy(
+                update={"state": RouteState.RETIRED, "retired_at": now, "retired_cause": cause}
+            )
+            for record in await self._records(space)
+            if isinstance(record, MissionRoute)
+            and record.task_id == task.task_id
+            and record.delivering
+        )
+
+    def _lock(self, space: str) -> asyncio.Lock:
+        """The per-space lock that keeps two deliveries from racing one receipt."""
+        lock = self._locks.get(space)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[space] = lock
+        return lock
+
+
+def _seam(committer: MissionCommitter) -> MissionCommitter:
+    """The object that really publishes a mission plan: the Core's mission commit seam."""
+    if not callable(getattr(committer, "commit_mission", None)):
+        raise TypeError("mission messages need a committer with commit_mission (§12.2)")
+    return committer

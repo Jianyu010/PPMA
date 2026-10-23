@@ -16,6 +16,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from ppma.common.mission_protocol import SnapshotRead, SubmitReceipt
 from ppma.common.space import ASK_SPACE
 from ppma.core.calibration import Calibrator
 from ppma.core.commander.commander import Commander
@@ -43,6 +44,7 @@ from ppma.core.facade.flow import Flows
 from ppma.core.facade.holding_policy import HoldingPolicies
 from ppma.core.facade.imports import IMPORT_IDLE, LATE_OPEN, Imports
 from ppma.core.facade.locks import UrgentFirstLock
+from ppma.core.facade.mission_messages import MissionMessages
 from ppma.core.facade.proactivity import Proactivity
 from ppma.core.facade.reads import INTAKE_RESUME, IntakeReads
 from ppma.core.facade.recovery import Recovery
@@ -66,6 +68,7 @@ from ppma.core.triggers import (
     ContinuationTrigger,
     DispatchResultTrigger,
     EventTrigger,
+    MissionMessageTrigger,
     Profile,
     SurfaceChangedTrigger,
     TimerTrigger,
@@ -164,6 +167,7 @@ class EpistemicCore:
             horizon=horizon or clock,
         )
         self._commit = commit
+        self._mission_messages = MissionMessages(committer, state, ids=ids, clock=clock)
         reads = IntakeReads(commit, ingestor)
         self._bursts = Bursts()
         self._events = Events(
@@ -769,6 +773,10 @@ class EpistemicCore:
                     message_id=message_id,
                 )
                 return handled
+            case MissionMessageTrigger() as mission:
+                # One inbound mission message is one handle: authorize it, apply only what it is
+                # entitled to, and record the durable receipt in the same commit (§16, §12.2).
+                return await self._mission_messages.handle(mission)
         raise TypeError(f"unhandled trigger type: {type(trigger).__name__}")
 
     async def _event(
@@ -876,6 +884,20 @@ class EpistemicCore:
 
         return await self._commit.apply(space, build, trigger=trigger)
 
+    # ------------------------------------------------------------------ missions (§16)
+
+    async def get_mission_snapshot(
+        self, space: str, task_id: str, *, min_revision: int | None = None
+    ) -> SnapshotRead:
+        """The authorized committed view of one mission task; reading executes nothing (§9)."""
+        return await self._mission_messages.get_snapshot(space, task_id, min_revision=min_revision)
+
+    async def mission_receipt(
+        self, space: str, message_id: str, *, sender_key: str
+    ) -> SubmitReceipt | None:
+        """The receipt already committed for one message, so a retry never commits twice (§9.1)."""
+        return await self._mission_messages.receipt(space, message_id, sender_key=sender_key)
+
     async def _after_entries(self, space: str, handled: Handled, trigger: str) -> Handled:
         return await self._events.after_entries(space, handled, trigger=trigger)
 
@@ -907,6 +929,8 @@ class EpistemicCore:
                 return space, None, None, f"timer:{timer_id}"
             case SurfaceChangedTrigger(space=space, version=version):
                 return space, None, None, f"surface:{version}"
+            case MissionMessageTrigger(space=space, message=message):
+                return space, None, None, f"mission:{message.message_id}"
         raise TypeError(f"unhandled trigger type: {type(trigger).__name__}")
 
     @staticmethod
