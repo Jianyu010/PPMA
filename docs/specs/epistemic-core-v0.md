@@ -875,7 +875,13 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     beside it, linked `contradicts`, and `forget` puts a user entry "The user asked PPMA not to
     rely on this: …" beside it, linked the same way; the newer user entry prevails, so the record
     is marked `challenged` (#1143) while the app itself is unchanged. Rule 5's user half then
-    keeps every later app event and the Core's own passes from changing the user's entry. A correction with no `action` (or an
+    keeps every later app event and the Core's own passes from changing the user's entry. A
+    correction naming a statement an earlier correction already replaced (retired "corrected by
+    the user", `replaced_by` the user entry this rule made, or superseded by the model's
+    stand-in this rule then retired into its entry) applies to that replacement instead,
+    following the chain to its end (#1144): a second Edit or a *Forget this* sent before the
+    first correction committed, or after it, acts on the user's newest statement. No other
+    `replaced_by` is followed. A correction with no `action` (or an
     unknown one) stays plain user input; a statement that is not an active entry, or is held
     work (rule 15), is left alone with the reason on the rationale.
 19. **An app's changed report takes back what the user said against it** (#1143,

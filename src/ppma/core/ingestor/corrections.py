@@ -22,6 +22,12 @@ stays until that app changes it (primitives rule 10, ADR-0025 Amendment 1). ``re
 ``wrong`` then put the user's entry beside it, linked ``contradicts``, for the Commander to bring
 the app in line by a command; ``forget`` leaves it to its app.
 
+A correction naming a statement an earlier correction already replaced (the user corrected it
+again before the first one committed, or acts on what the view showed before) applies to that
+replacement instead, following the chain to its end (#1144), through the model's stand-in this
+rule retired into it: the user's latest word wins, however slow the model is. Only replacements
+this rule made are followed, never another ``replaced_by``.
+
 A correction with no ``action`` (or one PPMA does not know, ADR-0024) stays plain user input. A
 statement that is not an entry, is already gone, or is held work (rule 9), or a ``replace`` or
 ``wrong`` with a blank text, is left alone, with the reason on the decision's rationale.
@@ -102,6 +108,39 @@ def _beside(
     return add_evidence(entries, actor, new.entry_id, text)
 
 
+def _next(entries: Entries, entry: Entry) -> Entry | None:
+    """The entry a correction of the retired ``entry`` moves on to, if this rule replaced it.
+
+    Rule 18 retires a corrected statement into its own user entry (``CORRECTED``), and retires
+    the model's stand-in for it there too (``RESTATED``, #1202 review F1): a statement the model
+    superseded first is followed through that stand-in."""
+    successor = entry.lifecycle.replaced_by
+    nxt = entries.get(successor) if successor is not None and not entry.active else None
+    if nxt is None:
+        return None
+    if entry.lifecycle.reason in (CORRECTED, RESTATED):
+        return nxt if nxt.origin is Origin.USER else None
+    # The model's stand-in counts only once this rule has retired it into the user's words.
+    stand_in = not nxt.active and nxt.lifecycle.reason == RESTATED
+    return nxt if stand_in and _next(entries, nxt) is not None else None
+
+
+def _current(entries: Entries, statement_id: str) -> str:
+    """The statement a correction of ``statement_id`` applies to (#1144).
+
+    While it is retired by this rule's own correction (see ``_next``), the user's word applies
+    to its replacement, to the end of the chain."""
+    seen = {statement_id}
+    entry = entries.get(statement_id)
+    while entry is not None:
+        nxt = _next(entries, entry)
+        if nxt is None or nxt.entry_id in seen:
+            break
+        seen.add(nxt.entry_id)
+        entry = nxt
+    return statement_id if entry is None else entry.entry_id
+
+
 def apply_correction(
     entries: Entries,
     before: Mapping[str, Entry],
@@ -114,13 +153,21 @@ def apply_correction(
     payload = correction_of(message)
     if payload is None or not actor.user:
         return []
-    statement_id = str(payload.statement_id)
+    named = str(payload.statement_id)
+    statement_id = _current(entries, named)
     target = entries.get(statement_id)
-    held = before.get(statement_id)
+    # A replacement an earlier correction in this run made is held, though not yet committed.
+    held = before.get(statement_id, None if statement_id == named else target)
     if target is None or held is None or not held.active:
-        return [f"rule 18: {statement_id} is not a statement PPMA holds; nothing to correct"]
+        return [f"rule 18: {named} is not a statement PPMA holds; nothing to correct"]
+    redirected = (
+        [f"rule 18: {named} was already corrected; this applies to {statement_id}"]
+        if statement_id != named
+        else []
+    )
     if held.hold is not None:
-        return [f"rule 18: {statement_id} is work its app holds; it changes only there"]
+        held_line = f"rule 18: {statement_id} is work its app holds; it changes only there"
+        return [*redirected, held_line]
     made = made_by(entries, before, actor.event_id)
     # Rule 10 (ADR-0025 Amendment 1): an app's own record stays until its app changes it.
     app_record = target.origin is Origin.APP
@@ -144,12 +191,13 @@ def apply_correction(
                 continue
             retire(entries, actor, entry.entry_id, MADE_FROM_FORGET)
             lines.append(f"rule 18: {entry.entry_id} was made from the forget; retired")
-        return lines
+        return redirected + lines
     text = payload.text.strip()
     if not readable(text):
         # The contract allows a blank text, or one only of characters that draw nothing; a
         # replacement needs words (#1109 review F8, F12).
-        return [f"rule 18: {statement_id} left alone; the correction says nothing to put there"]
+        blank = f"rule 18: {statement_id} left alone; the correction says nothing to put there"
+        return [*redirected, blank]
     data = dict(payload.structured or {})
     # Beside an app's record the user's word contradicts it, whatever the action: the record stays.
     contradicts = app_record or payload.action is CorrectionAction.WRONG
@@ -173,4 +221,4 @@ def apply_correction(
             continue
         retire(entries, actor, entry.entry_id, RESTATED, replaced_by=new.entry_id)
         lines.append(f"rule 18: {entry.entry_id} gave way to {new.entry_id}")
-    return lines
+    return redirected + lines

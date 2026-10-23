@@ -7,6 +7,7 @@ shows the user's own statement (``origin: user``) in place of the old one, or no
 forgotten one, and no later app event changes the user's statement (rule 4).
 """
 
+import asyncio
 import json
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -18,7 +19,7 @@ from ppma.api.local import LOCAL_SPACE
 from ppma.core.ingestor.corrections import CORRECTED_TTL
 from ppma.core.records import INBOX_APP
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
-from ppma.hyper_agent.ports.ask import AskRequest
+from ppma.hyper_agent.ports.ask import AskAnswer, AskRequest
 from ppma.hyper_agent.ports.errors import PermanentInferenceError
 from ppma_contracts.standard import USER_CORRECTION
 from tests.api import helpers
@@ -36,16 +37,17 @@ def _take_over(request: AskRequest) -> dict[str, Any]:
     return v0.jurisdiction(*applies, v0.observe(0))
 
 
+def _script(intake: Any) -> dict[str, Any]:
+    return {
+        "ingest.extract": v0.extract_title,
+        "ingest.jurisdiction": [v0.jurisdiction(v0.observe(0)), _take_over],
+        "ingest.intake": intake,
+        "command.decide": v0.SILENT_DECIDE,
+    }
+
+
 def _agent(intake: Any) -> FakeAgent:
-    return FakeAgent(
-        {
-            "ingest.extract": v0.extract_title,
-            "ingest.jurisdiction": [v0.jurisdiction(v0.observe(0)), _take_over],
-            "ingest.intake": intake,
-            "command.decide": v0.SILENT_DECIDE,
-        },
-        clock=v0.utcnow,
-    )
+    return FakeAgent(_script(intake), clock=v0.utcnow)
 
 
 async def _learned(app: Any) -> str:
@@ -531,3 +533,88 @@ async def test_editing_the_correction_of_an_apps_record_keeps_the_record_challen
         assert view is not None
         record = next(s for s in view.statements if s.id == record_id)
         assert record.challenged_by == second_id
+
+
+class _SlowIntake(FakeAgent):
+    """``_agent`` whose ``ingest.intake`` asks wait, once ``hold`` is set, until ``go`` is."""
+
+    def __init__(self) -> None:
+        super().__init__(_script(v0.intake()), clock=v0.utcnow)
+        self.hold = False
+        self.waiting = asyncio.Event()
+        self.go = asyncio.Event()
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        if self.hold and request.task == "ingest.intake":
+            self.waiting.set()
+            await self.go.wait()
+        return await super().ask(request)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("second", "result"),
+    [("replace", {"Runs Mon-Sat at 05:00": "user"}), ("forget", {})],
+)
+async def test_a_second_correction_sent_before_the_first_commits_wins(
+    tmp_path: Path, second: str, result: dict[str, str]
+) -> None:
+    """#1144: the first correction's intake is slow; the user corrects the same statement again
+    (a newer Edit, or *Forget this*). The newer word applies to the first one's replacement."""
+    agent = _SlowIntake()
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        statement_id = await _learned(app)
+        agent.hold = True
+        await v0.post(app, _correction(statement_id, "replace", "Runs Mon-Sat at 06:00"))
+        await agent.waiting.wait()
+        later = _correction(statement_id, second, "Runs Mon-Sat at 05:00")
+        await v0.post(app, later)
+        agent.go.set()
+
+        async def settled() -> bool:
+            return f"skeleton/nodes/{later.id}" in await v0.records(app, "skeleton/nodes/")
+
+        await v0.wait_for(settled)
+        await v0.wait_for(lambda: _is(app, result))
+        assert await _statements(app) == result
+
+
+async def _is(app: Any, expected: dict[str, str]) -> bool:
+    return await _statements(app) == expected
+
+
+@pytest.mark.anyio
+async def test_forget_after_an_edit_forgets_the_edited_statement(tmp_path: Path) -> None:
+    """#1144: *Forget this* naming a statement the user already edited forgets the edit."""
+    edited = "Runs Mon-Sat at 06:00"
+    async with v0.v0_backend(tmp_path, _agent(v0.intake())) as app:
+        await v0.register(app, v0.manifest())
+        statement_id = await _learned(app)
+        await v0.post(app, _correction(statement_id, "replace", edited))
+        await v0.wait_for(lambda: _is(app, {edited: "user"}))
+
+        await v0.post(app, _correction(statement_id, "forget", "Forget this"))
+
+        await v0.wait_for(lambda: _is(app, {}))
+        entries = await v0.records(app, "surface/entries/")
+        mine = next(e for e in entries.values() if e["claim"]["text"] == edited)
+        assert mine["lifecycle"]["state"] == "retired"
+        assert "forget" in mine["lifecycle"]["reason"]
+
+
+@pytest.mark.anyio
+async def test_forget_after_an_edit_the_model_superseded_forgets_the_edit(tmp_path: Path) -> None:
+    """#1202 review F1: the Edit's intake superseded the statement with its own paraphrase, which
+    rule 18 retired into the user's words; *Forget this* naming the original still finds them."""
+    edited = "Runs Mon-Sat at 06:00"
+    intake = [_supersedes_with("Runs at about six"), v0.intake()]
+    async with v0.v0_backend(tmp_path, _agent(intake)) as app:
+        await v0.register(app, v0.manifest())
+        statement_id = await _learned(app)
+        await v0.post(app, _correction(statement_id, "replace", edited))
+        await v0.wait_for(lambda: _is(app, {edited: "user"}))
+
+        await v0.post(app, _correction(statement_id, "forget", "Forget this"))
+
+        await v0.wait_for(lambda: _is(app, {}))
