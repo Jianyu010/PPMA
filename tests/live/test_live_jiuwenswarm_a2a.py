@@ -24,6 +24,7 @@ the upstream source.
 
 import asyncio
 import json
+import math
 import os
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -71,9 +72,16 @@ def _timeout() -> float:
         raise pytest.UsageError(
             f"PPMA_A2A_LIVE_TIMEOUT must be a number of seconds, not {raw!r}"
         ) from None
-    if value <= 0:
-        raise pytest.UsageError("PPMA_A2A_LIVE_TIMEOUT must be positive")
+    if not math.isfinite(value) or value <= 0:
+        raise pytest.UsageError("PPMA_A2A_LIVE_TIMEOUT must be finite and positive")
     return value
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf"])
+def test_a_non_finite_live_timeout_is_refused(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("PPMA_A2A_LIVE_TIMEOUT", value)
+    with pytest.raises(pytest.UsageError, match="finite and positive"):
+        _timeout()
 
 
 def _tools() -> ToolsProfile:
