@@ -29,7 +29,8 @@ IDENTIFIER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./:+@() -]{0,127}\Z")
 # credentials directly concatenated to other words. A short ``sk-model-v2``
 # substring in a benign model ID is not an API key.
 SECRET_RE = re.compile(
-    r"(?:sk-[A-Za-z0-9_-]{32,}|gh[pousr]_[A-Za-z0-9]{20,}|"
+    r"(?:sk-(?:[A-Za-z0-9_]{32,}|(?:proj|svcacct|admin)-[A-Za-z0-9_-]{24,})|"
+    r"gh[pousr]_[A-Za-z0-9]{20,}|"
     r"github_pat_[A-Za-z0-9_]{20,}|AIza[A-Za-z0-9_-]{20,}|"
     r"xox[baprs]-[A-Za-z0-9-]{20,}|AKIA[0-9A-Z]{16}|"
     r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
@@ -376,10 +377,11 @@ def _reset_cutoff(history: Path, key: dict[str, Any]) -> tuple[datetime | None, 
         _nonempty(data.get("reason"), "reset reason")
         _nonempty(data.get("actor"), "reset actor")
         created = _timestamp(data.get("created_at"))
-        evidence_time = _timestamp(data.get("cutoff_at", data["created_at"]))
-        # Bound lagging runners by the collector's reset time. Existing history
-        # with fast/future clocks is explicitly excluded by content identity.
-        cutoffs.append(max(created, evidence_time))
+        # Validate historical evidence timestamps, but never use untrusted runner
+        # clocks as admission bounds. Existing records are excluded by identity.
+        if "cutoff_at" in data:
+            _timestamp(data["cutoff_at"])
+        cutoffs.append(created)
         identities = data.get("excluded_record_ids", [])
         if (
             not isinstance(identities, list)
@@ -399,11 +401,14 @@ def reset(history: Path, record: dict[str, Any], reason: str, actor: str) -> str
         raise MetricsError("reset requires a specific reason (at least 12 characters)")
     key = record["key"]
     stamp = datetime.now(UTC).isoformat()
-    identities = sorted({_identity(item) for item in _load_history(history) if item["key"] == key})
+    identities = sorted(
+        {_identity(item) for item in _load_history(history) if item["key"] == key}
+        | {_identity(record)}
+    )
     if len(identities) > MAX_RESET_IDENTITIES:
         raise MetricsError("too many records for an auditable reset snapshot")
-    # Runner clocks and the collector clock can differ by hours or years.
-    # Anchor eligibility to the trusted candidate evidence timeline instead.
+    # Keep runner time for audit only: collector creation time and the identity
+    # snapshot (including the selected record) govern reset admission.
     data = {
         "format": FORMAT,
         "key": key,
