@@ -12,6 +12,12 @@ the running of the second leg belongs to the store and the router that calls it;
 belongs to the quality slice, which does not exist yet. This module only fixes the values those
 pieces have to agree on, so the store can be tested without a socket and a comparison can be
 written without re-reading the router.
+
+One of those agreements is promotion (§13 point 7). A shadow is normally something the owner never
+sees, but when the API is the preferred target and it fails, the local run already in flight — or
+already finished — for the same request is the one qualified backup the reply is allowed to take:
+it is not a second local send, it is the run that was already happening. The record therefore has
+to be findable by the request it answers and repay its spend to whoever used it.
 """
 
 from __future__ import annotations
@@ -21,7 +27,7 @@ from datetime import datetime
 from typing import Protocol
 
 from ppma.hyper_agent.ports.ask import Agent, AskRequest
-from ppma.hyper_agent.ports.types import Usage
+from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,6 +43,11 @@ class ShadowPair:
     ``probability`` is the rate in force when the draw happened and ``window`` names the rate it
     came from, put on the pair rather than read back later, so a report weights warmup and steady
     samples apart and never describes only the requests that happened to be sampled.
+
+    ``policy_version`` is the routing policy the pair was drawn under. Together with the frozen
+    request it is what makes one pair substitutable for another ask: §13 point 7 only lets a
+    running or finished shadow stand in as the API's one backup when it is the *same* version,
+    input and labels, and a policy change is exactly the case where it is not.
     """
 
     request_id: str
@@ -46,6 +57,7 @@ class ShadowPair:
     created_at: datetime
     request: AskRequest
     api_text: str | None = None
+    policy_version: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +74,10 @@ class ShadowRecord:
     turned off, a full store, a day gone by) need not forget what the comparison already cost
     (§20 B07, B08). ``None`` means the run reported nothing — a failure, or an engine that does not
     count — and never that it was free.
+
+    ``local_provenance`` is the local engine's own record of who answered and when, kept so a
+    promoted shadow can name the engine that actually produced the words rather than the API the
+    reply started with (§13 point 7, line 452: the winner's provenance names the real answerer).
     """
 
     pair: ShadowPair
@@ -69,15 +85,35 @@ class ShadowRecord:
     failure: str | None = None
     finished_at: datetime | None = None
     local_usage: Usage | None = None
+    local_provenance: ModelProvenance | None = None
 
     @property
     def settled(self) -> bool:
         """Whether the local leg has been asked and has answered (or failed) already."""
         return self.finished_at is not None
 
-    def with_answer(self, text: str, at: datetime, *, usage: Usage | None = None) -> ShadowRecord:
-        """The record of a local answer, keeping the pair it answered and what the run spent."""
-        return replace(self, local_text=text, failure=None, finished_at=at, local_usage=usage)
+    def with_answer(
+        self,
+        text: str,
+        at: datetime,
+        *,
+        usage: Usage | None = None,
+        provenance: ModelProvenance,
+    ) -> ShadowRecord:
+        """The record of a local answer, keeping the pair it answered and what the run spent.
+
+        ``provenance`` is required because an answer that can be promoted into a reply must be
+        able to say who answered it; a record without one could only be reported as a comparison
+        sample, and the store never keeps an answer it cannot attribute.
+        """
+        return replace(
+            self,
+            local_text=text,
+            failure=None,
+            finished_at=at,
+            local_usage=usage,
+            local_provenance=provenance,
+        )
 
     def with_failure(
         self, reason: str, at: datetime, *, usage: Usage | None = None
@@ -114,5 +150,42 @@ class ShadowSink(Protocol):
         A drop with no denominator is indistinguishable from a bug: without this, "no pairs
         answered" cannot be told apart from "no pairs were ever drawn", and a coverage claim would
         be unfalsifiable (H05). ``reason`` is a short stable word, never a request's content.
+        """
+        ...
+
+    def shadow_for(self, request: AskRequest, *, policy_version: str) -> ShadowRecord | None:
+        """The pair already kept for this exact request under this policy, if there is one.
+
+        This is the lookup §13 point 7 turns on: when the API is tried first and fails, a local
+        shadow for the same version, input and labels is already a qualified target, so it may be
+        promoted instead of sending the question to the local engine a second time. "The same
+        input and labels" is the request's own identity — its clock is not part of it, since a
+        retry carries a new deadline for the same question — and "the same version" is the policy
+        the pair was drawn under, because a policy change is what makes an old pair a different
+        ask. ``None`` means this request was never shadowed, which is not an error: the router
+        then falls back to asking the local engine like any other switch.
+        """
+        ...
+
+    async def settle(self, record: ShadowRecord, *, timeout: float) -> ShadowRecord | None:
+        """Wait up to ``timeout`` for a pending run to settle, and answer with it if it did.
+
+        Promotion is the one place a reply may wait on a shadow, and it only does so after the
+        API has already failed: the run is using time the reply would otherwise spend asking the
+        local engine itself, so waiting for it costs nothing extra (§13 point 7: "use the
+        remaining time"). A ``None`` answer means the run did not settle in time; it keeps
+        running, its spend is still counted, and the caller must not start a second local send.
+        """
+        ...
+
+    def promote(self, record: ShadowRecord) -> Usage:
+        """Hand a settled record over to the reply that is using it, and count the spend once.
+
+        The tokens were spent once and must be charged once (line 452): the reply reports what
+        ``promote`` returns, and the store keeps the amount apart from the pairs nothing used, so
+        a report can show the learning spend and the promoted spend separately instead of adding
+        them up twice. A record the run answered for free — or one already promoted — returns an
+        empty usage rather than a made-up number, and a promoted answer stops being an independent
+        comparison sample: it is the reply now.
         """
         ...

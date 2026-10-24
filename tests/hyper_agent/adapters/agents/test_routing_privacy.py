@@ -322,6 +322,11 @@ def test_the_status_models_have_nowhere_to_put_a_prompt() -> None:
         "local_output_tokens",
         "costed",
         "uncosted",
+        # The part of that spend a reply used, so a promoted shadow is charged once and not twice
+        # (line 452). Counts and token counts only: no field here names the request it answered.
+        "promoted",
+        "promoted_input_tokens",
+        "promoted_output_tokens",
     }
     for model in (RoutingCounts, ShadowCoverage):
         assert model.model_config.get("extra") == "forbid"

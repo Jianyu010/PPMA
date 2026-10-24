@@ -326,6 +326,16 @@ class ShadowCoverage(BaseModel):
     """
     local_output_tokens: int = 0
     """Tokens the local legs reported writing, on the same reading as the prompt side above."""
+    promoted: int = 0
+    """Runs whose answer the reply used instead of asking the local engine again (§13 point 7).
+
+    Kept beside the totals because such a run is no longer an independent comparison sample: the
+    reply *is* its answer, so a score computed from two opinions has to leave it out.
+    """
+    promoted_input_tokens: int = 0
+    """The part of ``local_input_tokens`` a reply consumed, so the two are not added up twice."""
+    promoted_output_tokens: int = 0
+    """The part of ``local_output_tokens`` a reply consumed."""
     costed: int = 0
     """Settled runs that reported a spend, which is the denominator of the two sums above."""
     uncosted: int = 0

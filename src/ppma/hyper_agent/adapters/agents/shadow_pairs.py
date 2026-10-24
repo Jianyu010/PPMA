@@ -21,6 +21,14 @@ task names (H08), so a log or a crash dump is not a copy of the owner's traffic.
 second pair (H10), because two records of one request would weigh twice in any average computed
 from them.
 
+*An answer already on its way is the backup.* A shadow is normally the owner's invisible second
+opinion, but §13 point 7 gives it one more job: when the API is tried first and fails, the local run
+already going — or already finished — for the same request is the qualified backup, so it is
+promoted into the reply instead of sending the question to the local engine again. That is why the
+store keeps each record findable by its request, wakes a waiter when the run settles, and moves the
+spend of a promoted record into the reply's own count (line 452): the tokens were spent once and are
+charged once, while the pair stops being an independent sample because it is the reply now.
+
 *What a run cost stays counted.* A finished run reports what it spent, and that number is kept
 apart from the pair: the words can be forgotten — a switch turned off, a full store, a day gone by
 — while the tokens the comparison already burned are still a fact about the machine (§20 B07,
@@ -37,7 +45,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from ppma.hyper_agent.ports.ask import Agent
+from ppma.hyper_agent.adapters.agents.replay import ask_request_key
+from ppma.hyper_agent.ports.ask import Agent, AskRequest
 from ppma.hyper_agent.ports.shadow import ShadowPair, ShadowRecord
 from ppma.hyper_agent.ports.types import Usage
 
@@ -84,6 +93,16 @@ class ShadowCounts:
     """Tokens the local legs reported writing since this process started."""
     costed: int
     """Settled runs that reported a spend, which is the denominator of the two sums above."""
+    promoted: int
+    """Runs whose answer the foreground used instead of asking again (§13 point 7, line 452).
+
+    Such a run is still an answered shadow, but it is no longer an *independent* sample: the reply
+    is its answer, so a comparison that wants two opinions has to leave these out.
+    """
+    promoted_input_tokens: int
+    """The part of ``local_input_tokens`` a reply consumed, kept apart so it is charged once."""
+    promoted_output_tokens: int
+    """The part of ``local_output_tokens`` a reply consumed."""
     uncosted: int
     """Settled runs that reported nothing — a failure, or an engine that does not count.
 
@@ -128,6 +147,14 @@ class ShadowPairs:
         self._uncosted = 0
         # Requests the router never offered, by short reason: the denominator coverage needs (H03).
         self._skips: dict[str, int] = {}
+        # One event per held pair, set when the run settles: the only way a promoted shadow can be
+        # waited for, and it is per record so a second pair never releases the first (H02).
+        self._events: dict[str, asyncio.Event] = {}
+        # Pairs a reply already used, so the same spend is never charged twice (line 452).
+        self._promoted_ids: set[str] = set()
+        self._promoted = 0
+        self._promoted_input = 0
+        self._promoted_output = 0
 
     # ------------------------------------------------------------------ reading
 
@@ -163,6 +190,9 @@ class ShadowPairs:
             local_output_tokens=self._local_output,
             costed=self._costed,
             uncosted=self._uncosted,
+            promoted=self._promoted,
+            promoted_input_tokens=self._promoted_input,
+            promoted_output_tokens=self._promoted_output,
         )
 
     def note_skip(self, reason: str) -> None:
@@ -173,6 +203,46 @@ class ShadowPairs:
     def busy(self) -> bool:
         """Whether a shadow run is in flight, which is why a new one would be skipped."""
         return self._busy
+
+    def shadow_for(self, request: AskRequest, *, policy_version: str) -> ShadowRecord | None:
+        """The pair already kept for this exact request under this policy, if there is one (§13.7).
+
+        The request's identity is its own content — task, instructions, question, shape, context,
+        tools, attachments, labels and history — and not its clock: a retry of the same question
+        carries a new deadline and must still find the run the first attempt started. The policy
+        version is compared too, because a pair drawn under another policy is a different ask.
+
+        When several pairs match, the one that answered is preferred, then one still running, and a
+        failed one last: a failure is only read as "the local target was already tried" when there
+        is nothing better for the same question.
+        """
+        self._expire()
+        wanted = ask_request_key(request)
+        matches = [
+            record
+            for record in self._records
+            if record.pair.policy_version == policy_version
+            and ask_request_key(record.pair.request) == wanted
+        ]
+        answered = [
+            record
+            for record in matches
+            if record.local_text is not None and record.local_provenance is not None
+        ]
+        pending = [record for record in matches if not record.settled]
+        failed = [record for record in matches if record.settled and record.local_text is None]
+        for group in (answered, pending, failed):
+            if group:
+                # Newest first: the latest state of the same question is the one to trust.
+                return max(group, key=lambda record: record.pair.created_at)
+        return None
+
+    def _current(self, request_id: str) -> ShadowRecord | None:
+        """The record this store holds for one id right now, settled or not."""
+        for record in self._records:
+            if record.pair.request_id == request_id:
+                return record
+        return None
 
     # ------------------------------------------------------------------ offering
 
@@ -199,6 +269,7 @@ class ShadowPairs:
         self._trim()
         self._busy = True
         self._stored += 1
+        self._events[pair.request_id] = asyncio.Event()
         self._task = asyncio.get_running_loop().create_task(self._run(record, agent))
         # The id and the task only: a pair's words are the owner's and never reach a log (H08).
         logger.debug("shadow: started %s for task %s", pair.request_id, pair.task)
@@ -214,10 +285,44 @@ class ShadowPairs:
         """
         self._records.clear()
         self._ids.clear()
+        self._events.clear()
         task, self._task = self._task, None
         self._busy = False
         if task is not None and not task.done():
             task.cancel()
+
+    # ------------------------------------------------------------------ promotion
+
+    async def settle(self, record: ShadowRecord, *, timeout: float) -> ShadowRecord | None:
+        """Wait up to ``timeout`` for a pending run, and answer with it if it settled (§13.7)."""
+        if record.settled:
+            return record
+        event = self._events.get(record.pair.request_id)
+        if event is None:
+            # The pair was dropped or cancelled before the reply arrived: nothing is coming for it.
+            return None
+        try:
+            await asyncio.wait_for(event.wait(), timeout=max(timeout, 0.0))
+        except TimeoutError:
+            # Still running: its spend stays counted, and the caller must not send the question a
+            # second time while that run is alive (H02, §13 point 7).
+            return None
+        return self._current(record.pair.request_id)
+
+    def promote(self, record: ShadowRecord) -> Usage:
+        """Hand a settled record to the reply using it, and charge its spend exactly once."""
+        request_id = record.pair.request_id
+        usage = record.local_usage
+        if not record.settled or request_id in self._promoted_ids:
+            return Usage()
+        self._promoted_ids.add(request_id)
+        self._promoted += 1
+        if usage is None:
+            # The run reported nothing, so the reply reports nothing it does not know (§20 B07).
+            return Usage()
+        self._promoted_input += max(usage.input_tokens, 0)
+        self._promoted_output += max(usage.output_tokens, 0)
+        return usage
 
     async def stop(self) -> None:
         """Cancel the run in flight and forget the held pairs, but keep taking new ones.
@@ -280,7 +385,12 @@ class ShadowPairs:
             )
             return
         self._cost(answer.usage)
-        self._settle(record, record.with_answer(text, self._clock(), usage=answer.usage))
+        self._settle(
+            record,
+            record.with_answer(
+                text, self._clock(), usage=answer.usage, provenance=answer.provenance
+            ),
+        )
         logger.info("shadow: %s answered", pair.request_id)
 
     def _cost(self, usage: Usage | None) -> None:
@@ -299,25 +409,48 @@ class ShadowPairs:
         self._local_output += max(usage.output_tokens, 0)
 
     def _settle(self, record: ShadowRecord, settled: ShadowRecord) -> None:
-        """Replace the pending record with its settled form, where it still exists."""
+        """Replace the pending record with its settled form, where it still exists.
+
+        The waiting event is set whether or not the pair is still held: a reply that is waiting to
+        promote this run must learn that it finished, and a pair dropped by the limit or the day
+        since the wait began would otherwise leave it waiting for the whole slice.
+        """
+        self._release(record.pair.request_id)
         for index, held in enumerate(self._records):
             if held is record:
                 self._records[index] = settled
                 return
+
+    def _release(self, request_id: str) -> None:
+        """Wake whoever is waiting for this pair, and forget the event."""
+        event = self._events.pop(request_id, None)
+        if event is not None:
+            event.set()
 
     def _trim(self) -> None:
         """Drop the oldest pairs beyond the limit, counting each one so a report can say so."""
         while len(self._records) > self._limit:
             dropped = self._records.pop(0)
             self._ids.discard(dropped.pair.request_id)
+            self._events.pop(dropped.pair.request_id, None)
             self._dropped += 1
+        # A record that is gone can never be promoted again, so the set of promoted ids is bounded
+        # by the pairs held rather than by the number of promotions this process has ever done.
+        self._promoted_ids &= self._ids
 
     def _expire(self) -> None:
         """Forget pairs older than the time-to-live; they hold the owner's words."""
         if not self._records:
+            self._promoted_ids.clear()
             return
         oldest = self._clock() - self._ttl
         kept = [record for record in self._records if record.pair.created_at >= oldest]
         if len(kept) != len(self._records):
             self._ids = {record.pair.request_id for record in kept}
+            self._events = {
+                record.pair.request_id: event
+                for record in kept
+                if (event := self._events.get(record.pair.request_id)) is not None
+            }
             self._records = kept
+            self._promoted_ids &= self._ids

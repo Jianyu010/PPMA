@@ -10,6 +10,13 @@ after one. A rejected answer is not resurrected by asking the other model — th
 fallback's separate job (§13) — and a streamed reply that has already sent a delta is never
 re-routed, because the caller has seen it.
 
+The one answer this module may hand back that it did not ask for is a *shadow*: when the API is
+tried first and fails, a local run already going (or already finished) for the same request is the
+qualified backup, so promoting it is the switch rather than a second call (§13 point 7). That is
+not resurrecting a rejected answer — the shadow never answered this reply, it was asked in the
+background — and it is also why a shadow that has already failed is not re-run: the local target
+counts as tried.
+
 With routing off, or with no local engine bound, the ask goes straight to the API leg: no extra
 call, no shortened deadline, no changed provenance. An install that never attaches a local model
 behaves exactly as it did before this module existed.
@@ -22,7 +29,7 @@ import json
 import logging
 import math
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 from ppma.hyper_agent.adapters.agents.shadow_sampling import SkipReason, decide
@@ -48,6 +55,20 @@ MIN_SLICE_SECONDS = 2.0
 """Below this an attempt cannot answer, so it is not started at all."""
 
 Target = RouteTarget
+
+
+@dataclass(frozen=True, slots=True)
+class _Promotion:
+    """What looking for a shadow worth promoting came back with (§13 point 7).
+
+    ``answer`` is the local run's answer, ready to publish; ``already_tried`` says the local target
+    counts as tried without another send — because the shadow for this request already failed, or
+    because it was still running when the reply ran out of time.
+    """
+
+    answer: AskAnswer | None = None
+    already_tried: bool = False
+
 
 SHADOW_TASKS: tuple[str, ...] = ("converse.reply",)
 """The tasks this build shadows: the interactive reply, whose answer is free text.
@@ -303,6 +324,11 @@ class LocalRouterAgent:
         finally:
             self._sends.end()
 
+    @staticmethod
+    def _next_is_local(order: tuple[tuple[Target, Agent], ...], index: int) -> bool:
+        """Whether the target the switch would try next is the local engine."""
+        return index + 1 < len(order) and order[index + 1][0] == "local"
+
     def _over_window(self, request: AskRequest, view: RoutingView) -> bool:
         """Whether this ask is bigger than the window the local engine reads (§20 R13).
 
@@ -365,6 +391,9 @@ class LocalRouterAgent:
             # The frozen request the foreground sent: the same input, shape and labels (H01).
             request=request,
             api_text=answer.text,
+            # The policy it was drawn under: a pair only stands in for a later ask of the same
+            # request when the version has not changed under it (§13 point 7).
+            policy_version=view.settings.policy_version,
         )
         try:
             await sink.offer(pair, local)
@@ -378,6 +407,50 @@ class LocalRouterAgent:
         sink = self._shadow
         if sink is not None:
             sink.note_skip(SHADOW_SKIP_ROUTING_OFF)
+
+    async def _promote(
+        self, request: AskRequest, view: RoutingView, seconds: float
+    ) -> _Promotion | None:
+        """Answer the API's failure with a local shadow already run for this request (§13.7).
+
+        A shadow that is running, or one that has finished, is the one qualified backup the API's
+        failure is allowed to take: promoting it spends no second local send, and its answer is the
+        same question the reply was already asking. ``None`` means this request was never shadowed,
+        so the ordinary switch to local still happens.
+
+        Once a record is found, the local target is spent for this ask whatever it holds — an
+        answer to publish, a failure, or a run still going when the time ran out — because asking
+        the local engine again would be the duplicate send §13 point 7 forbids.
+        """
+        sink = self._shadow
+        if sink is None:
+            return None
+        record = sink.shadow_for(request, policy_version=view.settings.policy_version)
+        if record is None:
+            return None
+        if not record.settled:
+            if seconds < MIN_SLICE_SECONDS:
+                return _Promotion(already_tried=True)
+            settled = await sink.settle(record, timeout=seconds)
+            if settled is None:
+                return _Promotion(already_tried=True)
+            record = settled
+        if record.local_text is None or record.local_provenance is None:
+            # The run settled as a failure: treated as "the local target was already tried", never
+            # re-run (§13 point 7).
+            return _Promotion(already_tried=True)
+        # The winner's provenance names the engine that actually answered, and its spend is charged
+        # to this reply exactly once (line 452).
+        return _Promotion(
+            answer=AskAnswer(
+                text=record.local_text,
+                json=None,
+                options=None,
+                calibrated=False,
+                provenance=record.local_provenance,
+                usage=sink.promote(record),
+            )
+        )
 
     async def ask(self, request: AskRequest) -> AskAnswer:
         view = self._state()
@@ -434,6 +507,28 @@ class LocalRouterAgent:
                 )
                 reasons.append(reason_for(exc))
                 last = exc
+                if target == "api" and self._next_is_local(order, index):
+                    # §13 point 7: before asking local for a backup, use the local run this same
+                    # request already has — it is the qualified target, and asking again would be
+                    # the duplicate send the doc forbids.
+                    promotion = await self._promote(
+                        request,
+                        view,
+                        attempt_seconds((bound - self._clock()).total_seconds(), index + 1),
+                    )
+                    if promotion is not None and promotion.answer is not None:
+                        logger.info(
+                            "routing: the local shadow answered %s after the API failed",
+                            request.task,
+                        )
+                        self._record(first, "local", reasons[0])
+                        return promotion.answer
+                    if promotion is not None and promotion.already_tried:
+                        logger.info(
+                            "routing: the local shadow for %s was already tried; not asking again",
+                            request.task,
+                        )
+                        break
                 continue
             if index:
                 logger.info("routing: %s answered %s after one switch", target, request.task)

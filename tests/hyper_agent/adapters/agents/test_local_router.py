@@ -71,7 +71,7 @@ from ppma.hyper_agent.ports.settings import (
     RoutingView,
     ShadowSettings,
 )
-from ppma.hyper_agent.ports.shadow import ShadowPair
+from ppma.hyper_agent.ports.shadow import ShadowPair, ShadowRecord, ShadowSink
 from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
@@ -203,7 +203,7 @@ def _router(
     clock: Clock | None = None,
     stats: SwitchStats | None = None,
     sends: LocalSends | None = None,
-    shadow: Sink | None = None,
+    shadow: ShadowSink | None = None,
     cohort_seed: str = "test-cohort",
 ) -> LocalRouterAgent:
     return LocalRouterAgent(
@@ -886,6 +886,17 @@ class Sink:
 
     def note_skip(self, reason: str) -> None:
         self.skips.append(reason)
+
+    def shadow_for(self, request: AskRequest, *, policy_version: str) -> ShadowRecord | None:
+        # This double writes no records, so no ask of it can be promoted: the ordinary switch to
+        # local is what the offer tests below are about.
+        return None
+
+    async def settle(self, record: ShadowRecord, *, timeout: float) -> ShadowRecord | None:
+        return record
+
+    def promote(self, record: ShadowRecord) -> Usage:
+        return Usage()
 
 
 def test_the_api_answer_is_also_offered_to_the_local_engine() -> None:

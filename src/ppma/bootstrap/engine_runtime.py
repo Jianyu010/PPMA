@@ -578,6 +578,9 @@ def _shadow_coverage(counts: ShadowCounts) -> ShadowCoverage:
         skips=dict(counts.skips),
         local_input_tokens=counts.local_input_tokens,
         local_output_tokens=counts.local_output_tokens,
+        promoted=counts.promoted,
+        promoted_input_tokens=counts.promoted_input_tokens,
+        promoted_output_tokens=counts.promoted_output_tokens,
         costed=counts.costed,
         uncosted=counts.uncosted,
     )
