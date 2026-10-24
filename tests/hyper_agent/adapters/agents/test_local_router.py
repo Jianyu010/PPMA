@@ -1369,6 +1369,28 @@ def test_the_api_first_dial_does_not_fall_back_to_an_engine_that_cannot_read_the
     assert counts.reasons == {"error": 1}
 
 
+def test_the_api_first_dial_does_not_ask_a_model_that_cannot_read_the_file() -> None:
+    """R17 at the dial's API end, where the file and not the size is what removes the fallback.
+
+    The test above is named for "an engine that cannot read the ask", but its ask is 4000 wide
+    characters, so the size gate answers first and the media gate is never reached - measured:
+    removing the media gate at ``local_router.py:680`` leaves that test passing. This is the same
+    claim with an ask that fits an 8192-token window and one attachment the local entry does not
+    cover, so the only thing that keeps the local engine from being asked is the file.
+    """
+    local, stats = Leg("local"), SwitchStats()
+    api = Leg("api", error=TransientInferenceError("down"))
+    router = _router(api, local, _view(strictness=100, window=8192, media=("text",)), stats=stats)
+    with pytest.raises(TransientInferenceError):
+        _run(router, _with_file())
+    assert local.seen == [], "a text-only model is not sent the question without its file"
+    counts = stats.snapshot()
+    # As in the size case: with no answer to compare against, the API's own failure is the reason
+    # a reader is given (§20 R13 counts the size only when an answer exists).
+    assert (counts.first_api, counts.answered_local, counts.failed) == (1, 0, 1)
+    assert counts.reasons == {"error": 1}
+
+
 def test_an_ask_past_the_window_is_not_offered_as_a_shadow_pair() -> None:
     """A pair is the frozen request asked again: a truncated half grades a different question."""
     api, local, sink = ApiLeg("api"), Leg("local"), Sink()
