@@ -1,11 +1,17 @@
 """Tests for ``OpenAIAgent`` in ``ppma.hyper_agent.adapters.agents.openai_compat``.
 
 Every test injects a fake ``post`` transport into the existing ``LLMClient``; no socket opens.
+
+The §20 case this file carries by name: B11 (the wall bound runs from the request's entry to the
+end of its reply, so the shape repair a shape failure buys inherits what the first call left of
+it and never starts a fresh one, and a second ask gets its own bound rather than the previous
+one's leftover).
 """
 
 import asyncio
 import email.message
 import urllib.error
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -77,9 +83,25 @@ class FakeTransport:
         return item
 
 
-def _agent(transport: FakeTransport) -> OpenAIAgent:
+def _agent(
+    transport: FakeTransport, *, clock: Callable[[], datetime] = _fixed_clock
+) -> OpenAIAgent:
     client = LLMClient(base_url="http://127.0.0.1:18081/v1", model="test-model", post=transport)
-    return OpenAIAgent(client, clock=_fixed_clock)
+    return OpenAIAgent(client, clock=clock)
+
+
+def _clock_after_each_send(transport: FakeTransport, *, seconds: float) -> Callable[[], datetime]:
+    """A clock that moves only while a call is in flight: it counts the POSTs already sent.
+
+    A real engine burns the bound while it thinks, so the second (repair) call of one ask must
+    see a later clock than the first; tying the clock to the transport rather than to a number of
+    reads keeps the test independent of how often the adapter samples the time.
+    """
+
+    def clock() -> datetime:
+        return FIXED_TIME + timedelta(seconds=seconds * len(transport.calls))
+
+    return clock
 
 
 def _request(
@@ -373,6 +395,51 @@ async def test_expired_absolute_deadline_never_calls_transport() -> None:
     with pytest.raises(PermanentInferenceError, match="deadline already passed"):
         await _agent(transport).ask(request)
     assert transport.calls == []
+
+
+def test_a_shape_repair_gets_only_what_is_left_of_the_deadline() -> None:
+    # B11: the repair is a second call inside the same ask, so it inherits the remainder rather
+    # than resetting the wall bound the request arrived with.
+    transport = FakeTransport(
+        [_response('{"verdict": "maybe"}'), _response('{"verdict": "noise"}', request_id="r2")]
+    )
+    request = replace(_request(), deadline=FIXED_TIME + timedelta(seconds=3))
+    answer = asyncio.run(
+        _agent(transport, clock=_clock_after_each_send(transport, seconds=1)).ask(request)
+    )
+    assert answer.json == {"verdict": "noise"}
+    assert answer.calls == 2
+    assert [sent[3] for sent in transport.calls] == [3, 2], (
+        "the repair got what the first call left"
+    )
+
+
+def test_a_repair_that_would_start_past_the_deadline_sends_nothing() -> None:
+    # B11: a repair that cannot start inside the bound is refused before its POST, so the owner
+    # waits out the bound that was measured at the entry and the engine is not asked again.
+    transport = FakeTransport(
+        [_response('{"verdict": "maybe"}'), _response('{"verdict": "noise"}', request_id="r2")]
+    )
+    request = replace(_request(), deadline=FIXED_TIME + timedelta(seconds=3))
+    with pytest.raises(PermanentInferenceError, match="deadline already passed") as info:
+        asyncio.run(
+            _agent(transport, clock=_clock_after_each_send(transport, seconds=4)).ask(request)
+        )
+    assert len(transport.calls) == 1, "the refused repair never became a POST"
+    assert info.value.calls == 1, "the first reply's send is counted; the refused repair is not"
+
+
+def test_a_second_ask_gets_its_own_bound_rather_than_the_last_ones_leftover() -> None:
+    # B11: nothing about one ask's wall clock survives it, so a task that follows a neighbour
+    # starts from its own bound instead of the part of the previous one that was left.
+    transport = FakeTransport(
+        [_response('{"verdict": "digest"}'), _response('{"verdict": "noise"}', request_id="r2")]
+    )
+    request = replace(_request(), deadline=FIXED_TIME + timedelta(seconds=3))
+    agent = _agent(transport)
+    assert asyncio.run(agent.ask(request)).json == {"verdict": "digest"}
+    assert asyncio.run(agent.ask(request)).json == {"verdict": "noise"}
+    assert [sent[3] for sent in transport.calls] == [3, 3]
 
 
 def _cut(content: str) -> dict[str, Any]:
