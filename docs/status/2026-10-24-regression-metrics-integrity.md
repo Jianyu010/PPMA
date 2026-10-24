@@ -1,0 +1,1 @@
+- 2026-10-24 — **Cross-run regression evidence hardening (#1287)**: Reset markers verify their payload digests and use run-evidence cutoffs across skewed hosts; non-finite JSON exponents fail cleanly; publishing identifiers recognize more common credential shapes without rejecting `task-model-v2`. All checks remain offline and advisory pending #1283–#1285.
