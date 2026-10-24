@@ -8,10 +8,17 @@ from samples is only an estimate of traffic if it is divided by the chance each 
 being drawn (H03, H09).
 
 Nothing here decides anything. The rates, the switch and the opportunity belong to the sampler;
-the running of the second leg belongs to the store and the router that calls it; the comparison
-belongs to the quality slice, which does not exist yet. This module only fixes the values those
-pieces have to agree on, so the store can be tested without a socket and a comparison can be
-written without re-reading the router.
+the running of the second leg belongs to the store and the router that calls it. This module only
+fixes the values those pieces have to agree on, so the store can be tested without a socket and a
+comparison can be written without re-reading the router.
+
+One of those values is the verdict. §18.2 orders the comparison itself — a structured answer is
+judged mechanically first (the same schema, the same key decisions, the Core's own tolerances),
+and only free text needs a registered evaluation task to say which of two answers is better. So
+the vocabulary below is deliberately poorer than a score: ``equivalent``, ``differs`` and
+``uncomparable`` can all be said from the two answers alone, while "the local one is worse" cannot
+— the doc forbids reading a mismatch as the API winning (§18.2, §18.3), and a verdict that needs a
+rubric is reported as missing rather than guessed.
 
 One of those agreements is promotion (§13 point 7). A shadow is normally something the owner never
 sees, but when the API is the preferred target and it fails, the local run already in flight — or
@@ -22,9 +29,10 @@ to be findable by the request it answers and repay its spend to whoever used it.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Protocol
+from typing import Any, Protocol
 
 from ppma.hyper_agent.ports.ask import Agent, AskRequest
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
@@ -35,10 +43,16 @@ class ShadowPair:
     """One request the API answered, frozen so the local engine can be asked the same thing.
 
     ``request`` is the exact value the foreground sent — a frozen dataclass, so "the same input,
-    shape and labels" is identity rather than a claim anyone has to re-check (H01). ``api_text``
-    is the answer that was actually published; ``None`` records that the API leg answered in a
-    shape this slice cannot compare (a JSON or options answer), which is a pair kept for coverage
-    rather than for comparison.
+    shape and labels" is identity rather than a claim anyone has to re-check (H01). The answer the
+    API published is kept in the field its shape names: ``api_text`` for free text, ``api_json``
+    for a schema-validated object, ``api_options`` for the probability per option a System-1 ask
+    returns. Exactly one of them is set for a pair drawn from a real reply, so both sides of the
+    comparison are the answers the two engines actually gave rather than a re-parse of them.
+
+    ``api_*`` is the owner's own words and the model's answer, so it is held under the same rules as
+    everything else here: memory only, bounded, and forgotten after a day (H08). A shape this build
+    cannot compare is still kept — a pair is a record of what was asked, and coverage is counted
+    whether or not a verdict follows.
 
     ``probability`` is the rate in force when the draw happened and ``window`` names the rate it
     came from, put on the pair rather than read back later, so a report weights warmup and steady
@@ -58,6 +72,60 @@ class ShadowPair:
     request: AskRequest
     api_text: str | None = None
     policy_version: str = ""
+    api_json: Any | None = None
+    api_options: Mapping[str, float] | None = None
+
+
+EQUIVALENT = "equivalent"
+"""Both engines published the same answer in the shape the request asked for (§18.2 first row).
+
+A mechanical judgement only: the same object under the Core's tolerances, or the same option at the
+top of both probability maps. It says nothing about a *better* answer, which needs a rubric.
+"""
+
+DIFFERS = "differs"
+"""The two answers are not the same, and this build may not say which one is right (§18.2).
+
+The doc's warning is explicit: a mismatch must not default to the API winning. So a difference is
+recorded as a difference — a disagreement between the two targets — and whether it is a local
+failure or the API's is left to the rubric that does not exist yet (§18.2, §18.3).
+"""
+
+UNCOMPARABLE = "uncomparable"
+"""Nothing mechanical can judge this pair, and ``Verdict.reason`` names the part that is missing.
+
+This is the honest answer for free text (§18.4: a real evaluation task, not a non-empty check) and
+for a pair whose two sides answered in different shapes. It is a verdict, not a failure: the run
+answered, and counting it as broken would make the failure rate say the model is worse than it is.
+"""
+
+REASON_NEEDS_RUBRIC = "needs_rubric"
+"""The pair is free text: two answers are comparable only through a registered evaluation task."""
+
+REASON_DIFFERENT_SHAPE = "different_shape"
+"""The two sides are not in the same shape, so there is nothing to compare field by field."""
+
+REASON_NO_REFERENCE = "no_reference"
+"""The pair has no API-side value for its shape, so there is no reference to compare against."""
+
+REASON_AMBIGUOUS_CHOICE = "ambiguous_choice"
+"""The probability map has no single top option, so "which option was chosen" is not a fact."""
+
+REASON_TOO_DEEP = "too_deep"
+"""The object is nested deeper than this build walks, so equality cannot be established."""
+
+
+@dataclass(frozen=True, slots=True)
+class Verdict:
+    """How one settled pair compares, and the reason when it cannot be judged (§18.2, §18.3).
+
+    ``name`` is one of ``EQUIVALENT``, ``DIFFERS`` or ``UNCOMPARABLE``; ``reason`` is empty for the
+    two verdicts that speak for themselves and a short stable word otherwise, so a report can say
+    *why* the judged count is below the reference count instead of only that it is (§18.5).
+    """
+
+    name: str
+    reason: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +146,12 @@ class ShadowRecord:
     ``local_provenance`` is the local engine's own record of who answered and when, kept so a
     promoted shadow can name the engine that actually produced the words rather than the API the
     reply started with (§13 point 7, line 452: the winner's provenance names the real answerer).
+
+    ``verdict`` is what the comparison said about the pair, and it is ``None`` until something has
+    compared it — a pending run, or a run that failed, has no opinion about answers it does not
+    have. An answered run always carries one, including ``UNCOMPARABLE``: "nobody can judge this
+    yet" is a finding about the build, and keeping it silent would let an unjudged corpus read as
+    a judged one (§18.5).
     """
 
     pair: ShadowPair
@@ -86,15 +160,26 @@ class ShadowRecord:
     finished_at: datetime | None = None
     local_usage: Usage | None = None
     local_provenance: ModelProvenance | None = None
+    verdict: Verdict | None = None
 
     @property
     def settled(self) -> bool:
         """Whether the local leg has been asked and has answered (or failed) already."""
         return self.finished_at is not None
 
+    @property
+    def answered(self) -> bool:
+        """Whether the local leg produced an answer of *any* shape, rather than a failure.
+
+        Separate from ``local_text is not None`` because a JSON or options answer is an answer:
+        reading it as a failure would charge a model that answered correctly to the broken-run
+        count, which is the one number a reader uses to decide the local target is unusable.
+        """
+        return self.finished_at is not None and self.failure is None
+
     def with_answer(
         self,
-        text: str,
+        text: str | None,
         at: datetime,
         *,
         usage: Usage | None = None,
@@ -104,7 +189,8 @@ class ShadowRecord:
 
         ``provenance`` is required because an answer that can be promoted into a reply must be
         able to say who answered it; a record without one could only be reported as a comparison
-        sample, and the store never keeps an answer it cannot attribute.
+        sample, and the store never keeps an answer it cannot attribute. ``text`` is ``None`` for an
+        answer in a structured shape, which ``with_structured_answer`` is the readable way to say.
         """
         return replace(
             self,
@@ -114,6 +200,21 @@ class ShadowRecord:
             local_usage=usage,
             local_provenance=provenance,
         )
+
+    def with_structured_answer(
+        self, at: datetime, *, usage: Usage | None = None, provenance: ModelProvenance
+    ) -> ShadowRecord:
+        """The record of a JSON or options answer: an answer, with no text to stand for it.
+
+        Such a record is never promoted by this build — the reply path rebuilds a text answer, and
+        handing it an empty string would be a wrong answer rather than an early one — but it is
+        still an answered sample, and it still names the engine that answered it.
+        """
+        return self.with_answer(None, at, usage=usage, provenance=provenance)
+
+    def with_verdict(self, verdict: Verdict) -> ShadowRecord:
+        """Attach what the comparison said, without changing what the run answered."""
+        return replace(self, verdict=verdict)
 
     def with_failure(
         self, reason: str, at: datetime, *, usage: Usage | None = None

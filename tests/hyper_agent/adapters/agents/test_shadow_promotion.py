@@ -25,7 +25,7 @@ from typing import Any
 import pytest
 
 from ppma.hyper_agent.adapters.agents.shadow_pairs import ShadowPairs
-from ppma.hyper_agent.ports.ask import AskAnswer, AskRequest
+from ppma.hyper_agent.ports.ask import AskAnswer, AskRequest, JsonShape
 from ppma.hyper_agent.ports.errors import TransientInferenceError
 from ppma.hyper_agent.ports.settings import (
     LocalEngineView,
@@ -80,6 +80,14 @@ class Held(NamedLeg):
         self.started += 1
         await self.release.wait()
         return await super().ask(request)
+
+
+class JsonLeg(NamedLeg):
+    """A leg that answers in the JSON shape, so a pair is two objects rather than two texts."""
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        answer = await super().ask(request)
+        return replace(answer, text=None, json={"decision": "approve"})
 
 
 def _view(*, policy_version: str = POLICY, strictness: int = 100) -> RoutingView:
@@ -194,6 +202,30 @@ def test_a_shadow_that_failed_is_not_run_again() -> None:
         return [len(api.seen), len(local.seen)]
 
     assert _run(scenario()) == [2, 1], "a failed shadow is not a reason to ask local again"
+
+
+def test_a_structured_shadow_answer_is_still_the_local_target_tried() -> None:
+    # §18.2 decided that a JSON answer is a compared answer rather than a failure (H05), so the
+    # pair is now "answered" — and an answered pair is exactly what §13 point 7 calls the local
+    # target already tried. It cannot be promoted (the reply path rebuilds a text answer), so the
+    # reply ends with the API's failure instead of sending the same question to local twice.
+    async def scenario() -> tuple[list[int], tuple[int, int, int]]:
+        api = JsonLeg("api", request_id="call-1")
+        local = JsonLeg("local", usage=Usage(input_tokens=7, output_tokens=3))
+        store = ShadowPairs(clock=Clock())
+        router = _router(api, local, _view(), shadow=store)
+        request = replace(_ask(), shape=JsonShape(schema={"type": "object"}))
+        await router.ask(request)
+        await store.idle()
+        counts = store.counts()
+        api.error = TransientInferenceError("the API is down")
+        with pytest.raises(TransientInferenceError):
+            await router.ask(request)
+        return [len(api.seen), len(local.seen)], (counts.answered, counts.failed, counts.equivalent)
+
+    sends, counted = _run(scenario())
+    assert sends == [2, 1], "a structured shadow is not a reason to ask local again"
+    assert counted == (1, 0, 1), "the local engine answered the same object, not a failure"
 
 
 def test_a_pair_drawn_under_another_policy_is_not_promoted() -> None:

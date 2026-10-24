@@ -46,8 +46,15 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from ppma.hyper_agent.adapters.agents.replay import ask_request_key
+from ppma.hyper_agent.adapters.agents.shadow_compare import compare
 from ppma.hyper_agent.ports.ask import Agent, AskRequest
-from ppma.hyper_agent.ports.shadow import ShadowPair, ShadowRecord
+from ppma.hyper_agent.ports.shadow import (
+    DIFFERS,
+    EQUIVALENT,
+    UNCOMPARABLE,
+    ShadowPair,
+    ShadowRecord,
+)
 from ppma.hyper_agent.ports.types import Usage
 
 logger = logging.getLogger(__name__)
@@ -110,6 +117,14 @@ class ShadowCounts:
     comparisons cost 4 000 tokens" could not be told apart from "the comparisons spent nothing at
     all", and a run that never reported would read as free (H05, §20 B07).
     """
+    equivalent: int
+    """Settled pairs whose two answers are mechanically the same (§18.2 first row, §18.3)."""
+    differs: int
+    """Settled pairs whose two answers are not the same; never read as "the API won" (§18.2)."""
+    uncomparable: int
+    """Settled pairs nothing here can judge, so the judged count is below the reference count."""
+    verdict_reasons: dict[str, int]
+    """Why pairs went unjudged, by short reason, so a coverage gap has a denominator (§18.5)."""
 
 
 class ShadowPairs:
@@ -174,10 +189,15 @@ class ShadowPairs:
         """What this store has done so far; counters, never content."""
         records = self.records()
         settled = [record for record in records if record.settled]
+        verdicts = [record.verdict for record in settled if record.verdict is not None]
+        reasons: dict[str, int] = {}
+        for verdict in verdicts:
+            if verdict.reason:
+                reasons[verdict.reason] = reasons.get(verdict.reason, 0) + 1
         return ShadowCounts(
             held=len(records),
             settled=len(settled),
-            answered=sum(1 for record in settled if record.local_text is not None),
+            answered=sum(1 for record in settled if record.answered),
             failed=sum(1 for record in settled if record.failure is not None),
             duplicates=self._duplicates,
             busy_skips=self._busy_skips,
@@ -190,6 +210,10 @@ class ShadowPairs:
             local_output_tokens=self._local_output,
             costed=self._costed,
             uncosted=self._uncosted,
+            equivalent=sum(1 for verdict in verdicts if verdict.name == EQUIVALENT),
+            differs=sum(1 for verdict in verdicts if verdict.name == DIFFERS),
+            uncomparable=sum(1 for verdict in verdicts if verdict.name == UNCOMPARABLE),
+            verdict_reasons=dict(sorted(reasons.items())),
             promoted=self._promoted,
             promoted_input_tokens=self._promoted_input,
             promoted_output_tokens=self._promoted_output,
@@ -225,12 +249,10 @@ class ShadowPairs:
             and ask_request_key(record.pair.request) == wanted
         ]
         answered = [
-            record
-            for record in matches
-            if record.local_text is not None and record.local_provenance is not None
+            record for record in matches if record.answered and record.local_provenance is not None
         ]
         pending = [record for record in matches if not record.settled]
-        failed = [record for record in matches if record.settled and record.local_text is None]
+        failed = [record for record in matches if record.settled and record.failure is not None]
         for group in (answered, pending, failed):
             if group:
                 # Newest first: the latest state of the same question is the one to trust.
@@ -373,25 +395,30 @@ class ShadowPairs:
                 self._busy = False
                 self._task = None
         text = answer.text
-        if text is None:
-            # A JSON or options answer is not a text this slice can compare; saying so keeps it
-            # out of the answered count instead of reading an absent field as an empty answer (H05).
+        if text is None and answer.json is None and answer.options is None:
+            # An answer with nothing in it is a failure, not an empty answer: the shape the request
+            # asked for is absent, so there is nothing to compare and nothing to promote (H05).
             self._cost(answer.usage)
             self._settle(
                 record,
-                record.with_failure(
-                    "answered in a non-text shape", self._clock(), usage=answer.usage
-                ),
+                record.with_failure("answered with nothing", self._clock(), usage=answer.usage),
             )
             return
+        # Compare before settling, so the record carries its verdict from the moment it is visible
+        # to a reader: an answered pair with no verdict would read as "nobody looked" (§18.5).
+        verdict = compare(pair, answer)
         self._cost(answer.usage)
-        self._settle(
-            record,
+        settled = (
             record.with_answer(
                 text, self._clock(), usage=answer.usage, provenance=answer.provenance
-            ),
+            )
+            if text is not None
+            else record.with_structured_answer(
+                self._clock(), usage=answer.usage, provenance=answer.provenance
+            )
         )
-        logger.info("shadow: %s answered", pair.request_id)
+        self._settle(record, settled.with_verdict(verdict))
+        logger.info("shadow: %s answered (%s)", pair.request_id, verdict.name)
 
     def _cost(self, usage: Usage | None) -> None:
         """Count what one settled run spent, whether or not its pair is still held (§20 B08).

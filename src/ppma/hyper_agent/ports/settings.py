@@ -308,7 +308,12 @@ class ShadowCoverage(BaseModel):
     settled: int = 0
     answered: int = 0
     failed: int = 0
-    """Local runs that ended in a named failure, or an answer this build cannot compare."""
+    """Local runs that ended in a named failure, or answered with nothing at all.
+
+    A run that answered in a shape this build cannot compare is *not* counted here: it answered,
+    and charging it to the failures would make the local target look unusable for a reason that is
+    about the comparison rather than about the model (§18.3 "technical_failure" is its own bucket).
+    """
     pending: int = 0
     """Held pairs whose local run has not finished yet."""
     duplicates: int = 0
@@ -344,6 +349,22 @@ class ShadowCoverage(BaseModel):
     While this is above zero the sums are a floor, never an average: reading that silence as zero
     would let runs that did spend make the comparisons look free (H05, §20 B07).
     """
+    equivalent: int = 0
+    """Settled pairs whose two answers are mechanically the same (§18.2 first row, §18.3)."""
+    differs: int = 0
+    """Settled pairs whose two answers are not the same — a disagreement, not a verdict on quality.
+
+    §18.2 forbids reading a mismatch as the API winning, so this counts "the two targets said
+    different things" and says nothing about which one was right.
+    """
+    uncomparable: int = 0
+    """Settled pairs nothing in this build can judge (§18.2 free text, §18.3 "unknown").
+
+    Beside ``answered`` it is how a reader sees that the judged count is below the reference count
+    without mistaking that for a model that failed.
+    """
+    verdict_reasons: dict[str, int] = Field(default_factory=dict)
+    """Why pairs went unjudged, by short reason — the denominator of a coverage gap (§18.5)."""
 
 
 class RoutingCounts(BaseModel):

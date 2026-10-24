@@ -328,9 +328,26 @@ is skipped rather than queued — a queue would only grow into work nobody asked
 never becomes two pairs (a retry would otherwise weigh twice in any average), the store is bounded
 to 200 pairs for a day, and it is in memory only, logging ids and task names and never the owner's
 words. Turning the switch off, or detaching the model, cancels the run in flight and drops the
-pairs with it, because they belong to a configuration the owner has just left. What does not exist
-yet is the comparison: pairs are kept and nothing weighs them, so no switch or rate claims a
-learning effect, and the reference scores a routing decision would read are still absent.
+pairs with it, because they belong to a configuration the owner has just left.
+
+**A pair is compared, in the order §18.2 fixes.** The two answers are weighed by
+`hyper_agent/adapters/agents/shadow_compare.py` as soon as the local run settles, and the shape comes
+from the frozen request rather than from the answers: a JSON pair is compared as an object — the same
+keys, each value, numbers as numbers within the Core's tolerance, list order as part of the answer,
+and `true` never equal to `1` — an options pair by the option each side put on top, and only when
+both maps are over that question's own option set. The verdict is one of three: `equivalent` (the
+same answer), `differs` (the two targets disagreed) or `uncomparable` with a short reason
+(`needs_rubric`, `different_shape`, `no_reference`, `ambiguous_choice`, `too_deep`). Free text is
+always `uncomparable`: two paragraphs have no truth without a registered evaluation task, and "both
+are non-empty" is the check §18.4 names as the one not to pass off as validation. A mismatch is never
+recorded as the API winning (§18.2), because a mechanical comparison cannot say which answer is
+better — that is the rubric's job. An answered run always carries a verdict, and an answer in a shape
+this build cannot compare is an answer rather than a failure: charging it to `failed` would make the
+local target look unusable for a reason that belongs to the comparison (§18.3). Still absent are the
+parts that need a rubric or a contract decision — the reference scores, the
+`local_worse`/`independently_better` buckets, the independent anchors, and the judged-over-reference
+report a routing decision would read (§18.3, §18.5) — so no switch or rate claims a learning effect
+yet.
 
 **A comparison's spend is counted, late, and then the words are forgotten.** Each settled run
 reports what it cost — the prompt and completion tokens the local engine counted — and the store
@@ -358,7 +375,9 @@ what the verdict and source were (handoff §16), not a place to store what the o
 are process-local and describe, they never decide: routing reads the dial and readiness, never these
 counts. The answer carries a `shadow` block beside them, and it is the one that can say *why there
 is no sample*: `stored` is how many pairs were kept, `held`/`pending`/`settled`/`answered`/`failed`
-follow them through the run, and `skips` is a short reason per request that never got a run —
+follow them through the run, `equivalent`/`differs`/`uncomparable` say what the comparison found,
+with `verdict_reasons` naming why a pair could not be judged, and `skips` is a short reason per
+request that never got a run —
 `routing-off`, `switched-off`, `no-local`, `not-drawn`, `other-task`, `unnamed`. A zero with no
 reason would be indistinguishable from a broken shadow, which is exactly what a coverage claim must
 not be, so the two switches keep their own meanings in the counting too: the feature switch off
@@ -366,11 +385,10 @@ means nothing is routed *or* measured (`routing-off`, handoff §20 R01 — "disa
 routing and shadow tasks alike, §8.2), while with the feature on but its own switch off nothing is
 measured either (`switched-off`); only an enabled feature measures, and with no engine attached
 every request is counted `no-local` rather than quietly disappearing. The counts are still integers
-and words, never a request id, a label, a
-prompt or an answer.
-numbers, so a restart starting at zero cannot change how a reply is answered. A reason is recorded
-against the answering leg and a request that both engines refused is counted as failed with the last
-reason, so the buckets add up to the asks seen rather than double-counting a switch.
+and words, never a request id, a label, a prompt or an answer, and they are process-local numbers, so
+a restart starting at zero cannot change how a reply is answered. A reason is recorded against the
+answering leg and a request that both engines refused is counted as failed with the last reason, so
+the buckets add up to the asks seen rather than double-counting a switch.
 
 **The card says what routing did, not only what it is set to do.** Under the dial, *What PPMA
 did* turns the diagnostics counters into sentences: how many replies were answered since this PPMA

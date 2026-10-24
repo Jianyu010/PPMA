@@ -583,6 +583,10 @@ def _shadow_coverage(counts: ShadowCounts) -> ShadowCoverage:
         promoted_output_tokens=counts.promoted_output_tokens,
         costed=counts.costed,
         uncosted=counts.uncosted,
+        equivalent=counts.equivalent,
+        differs=counts.differs,
+        uncomparable=counts.uncomparable,
+        verdict_reasons=dict(counts.verdict_reasons),
     )
 
 

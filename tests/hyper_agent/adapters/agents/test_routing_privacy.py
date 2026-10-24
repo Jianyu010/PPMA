@@ -322,6 +322,12 @@ def test_the_status_models_have_nowhere_to_put_a_prompt() -> None:
         "local_output_tokens",
         "costed",
         "uncosted",
+        # What the comparison said, and why it could not say more: three verdicts and one reason
+        # count. Still nothing that names a request, a label or an answer (H08, §18.5).
+        "equivalent",
+        "differs",
+        "uncomparable",
+        "verdict_reasons",
         # The part of that spend a reply used, so a promoted shadow is charged once and not twice
         # (line 452). Counts and token counts only: no field here names the request it answered.
         "promoted",

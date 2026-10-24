@@ -390,7 +390,12 @@ class LocalRouterAgent:
             created_at=self._clock(),
             # The frozen request the foreground sent: the same input, shape and labels (H01).
             request=request,
+            # The answer to compare against, in the field its shape names: text for text, the
+            # validated object for JSON, the probability map for options. Exactly one is set, so
+            # the pair carries what the API actually published rather than a rendering of it.
             api_text=answer.text,
+            api_json=answer.json,
+            api_options=answer.options,
             # The policy it was drawn under: a pair only stands in for a later ask of the same
             # request when the version has not changed under it (§13 point 7).
             policy_version=view.settings.policy_version,
@@ -436,8 +441,9 @@ class LocalRouterAgent:
                 return _Promotion(already_tried=True)
             record = settled
         if record.local_text is None or record.local_provenance is None:
-            # The run settled as a failure: treated as "the local target was already tried", never
-            # re-run (§13 point 7).
+            # The run settled as a failure, or as an answer in a structured shape that this reply
+            # cannot be rebuilt from: either way the local target was already tried, so it is not
+            # sent the same question a second time (§13 point 7).
             return _Promotion(already_tried=True)
         # The winner's provenance names the engine that actually answered, and its spend is charged
         # to this reply exactly once (line 452).

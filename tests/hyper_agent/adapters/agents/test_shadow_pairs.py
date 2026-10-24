@@ -4,8 +4,10 @@ The §20 cases this file carries: H01 (the frozen request, by identity), H02 (ne
 queued), H03 (counts, including why nothing was drawn), H05 (a failure is not an empty answer), H08
 (bounded, expired, cancelled, and no words in a log), H10 (one request id, one pair), B07 (a leg
 that broke spent an unknown amount, never a free one), B08 (a settled run's spend is counted late
-and on its own), and S04 (a pair keeps the labels it was drawn with, so a private one is refused
-rather than sent out relabelled as a comparison).
+and on its own), S04 (a pair keeps the labels it was drawn with, so a private one is refused
+rather than sent out relabelled as a comparison), Q02 (a structured answer is compared rather than
+discarded as a failure), and Q05 (a pair nothing can judge is a verdict with a reason, never a
+positive example: an answered run carries `uncomparable` instead of entering `equivalent`).
 
 The store is the only place a shadow run exists. Its tests are therefore about the three ways a
 shadow could hurt the reply it shadows — waiting for it, queueing behind it, keeping it for ever —
@@ -35,9 +37,17 @@ from ppma.hyper_agent.ports.ask import (
     AskAnswer,
     AskBudget,
     AskRequest,
+    JsonShape,
+    OptionsShape,
     TextShape,
 )
-from ppma.hyper_agent.ports.shadow import ShadowPair
+from ppma.hyper_agent.ports.shadow import (
+    DIFFERS,
+    EQUIVALENT,
+    REASON_NEEDS_RUBRIC,
+    UNCOMPARABLE,
+    ShadowPair,
+)
 from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
@@ -63,6 +73,8 @@ def _pair(
     at: datetime = NOW,
     question: str = "hello",
     request: AskRequest | None = None,
+    api_json: object | None = None,
+    api_options: dict[str, float] | None = None,
 ) -> ShadowPair:
     return ShadowPair(
         request_id=request_id,
@@ -72,6 +84,8 @@ def _pair(
         created_at=at,
         request=_request(question) if request is None else request,
         api_text="from the api",
+        api_json=api_json,
+        api_options=api_options,
     )
 
 
@@ -83,10 +97,15 @@ class SlowAgent:
         text: str | None = "from the local",
         error: BaseException | None = None,
         usage: Usage = ONE_TOKEN_EACH,
+        *,
+        answered_json: object | None = None,
+        options: dict[str, float] | None = None,
     ):
         self.text = text
         self.error = error
         self.usage = usage
+        self.answered_json = answered_json
+        self.options = options
         self.seen: list[AskRequest] = []
         self.started = asyncio.Event()
         self.release = asyncio.Event()
@@ -103,8 +122,8 @@ class SlowAgent:
             raise self.error
         return AskAnswer(
             text=self.text,
-            json=None,
-            options=None,
+            json=self.answered_json,
+            options=self.options,
             calibrated=False,
             provenance=ModelProvenance(adapter="slow", model="slow", at=NOW),
             usage=self.usage,
@@ -320,9 +339,94 @@ def test_a_local_failure_is_recorded_as_a_failure_not_as_an_empty_answer() -> No
     asyncio.run(scenario())
 
 
-def test_a_non_text_answer_is_a_failure_rather_than_an_empty_text() -> None:
-    # H05: a JSON answer is not a text this slice can compare, and reading its absent field as
-    # "" would silently enter an empty answer into the comparison.
+def test_a_structured_answer_is_an_answer_with_a_verdict_not_a_failure() -> None:
+    # §18.2/§18.3: a model that answered correctly in JSON did not fail. Counting it as a failure
+    # would make the local target look broken for a reason that belongs to the comparison, so a
+    # JSON answer is answered, and the verdict says whether the two objects agree.
+    async def scenario() -> None:
+        request = AskRequest(
+            task="converse.reply",
+            instructions="reply",
+            question="hello",
+            shape=JsonShape(schema={"type": "object"}),
+            budget=AskBudget(max_seconds=30),
+        )
+        agent = SlowAgent(text=None, answered_json={"decision": "yes", "confidence": 0.5})
+        store = ShadowPairs()
+        agent.release.set()
+        assert (
+            await store.offer(
+                _pair(request=request, api_json={"confidence": 0.5, "decision": "yes"}), agent
+            )
+            == STORED
+        )
+        await store.idle()
+        (record,) = store.records()
+        assert record.local_text is None
+        assert record.failure is None
+        assert record.answered
+        assert record.verdict is not None
+        assert record.verdict.name == EQUIVALENT
+        counts = store.counts()
+        assert (counts.answered, counts.failed, counts.equivalent) == (1, 0, 1)
+        assert counts.uncomparable == 0
+
+    asyncio.run(scenario())
+
+
+def test_a_structured_answer_that_disagrees_differs_and_never_blames_the_local_engine() -> None:
+    # §18.2: "不能默认 API 赢". The two targets disagreed, and nothing in this build may say which
+    # of them was right, so the verdict is a difference and the local run is still an answered one.
+    async def scenario() -> None:
+        request = AskRequest(
+            task="converse.reply",
+            instructions="reply",
+            question="hello",
+            shape=OptionsShape(options=("yes", "no")),
+            budget=AskBudget(max_seconds=30),
+        )
+        agent = SlowAgent(text=None, options={"yes": 0.2, "no": 0.8})
+        store = ShadowPairs()
+        agent.release.set()
+        assert (
+            await store.offer(_pair(request=request, api_options={"yes": 0.9, "no": 0.1}), agent)
+            == STORED
+        )
+        await store.idle()
+        (record,) = store.records()
+        assert record.verdict is not None
+        assert record.verdict.name == DIFFERS
+        counts = store.counts()
+        assert (counts.answered, counts.failed, counts.differs) == (1, 0, 1)
+
+    asyncio.run(scenario())
+
+
+def test_a_text_pair_is_answered_but_uncomparable_until_a_rubric_exists() -> None:
+    # §18.4: the one check available for free text is "both are non-empty", and the doc names it as
+    # the thing a first version must not pass off as validation. So the pair is an answered sample
+    # and the verdict says the comparison is missing, which is a fact about this build.
+    async def scenario() -> None:
+        agent = SlowAgent()
+        store = ShadowPairs()
+        agent.release.set()
+        assert await store.offer(_pair(), agent) == STORED
+        await store.idle()
+        (record,) = store.records()
+        assert record.answered
+        assert record.verdict is not None
+        assert record.verdict.name == UNCOMPARABLE
+        assert record.verdict.reason == REASON_NEEDS_RUBRIC
+        counts = store.counts()
+        assert (counts.answered, counts.uncomparable) == (1, 1)
+        assert counts.verdict_reasons == {REASON_NEEDS_RUBRIC: 1}
+
+    asyncio.run(scenario())
+
+
+def test_an_answer_with_nothing_in_it_is_still_a_failure() -> None:
+    # H05: an answer whose every shape field is empty is a failure, not an empty answer, and it has
+    # no verdict because there is nothing to compare.
     async def scenario() -> None:
         agent = SlowAgent(text=None)
         store = ShadowPairs()
@@ -330,8 +434,9 @@ def test_a_non_text_answer_is_a_failure_rather_than_an_empty_text() -> None:
         assert await store.offer(_pair(), agent) == STORED
         await store.idle()
         (record,) = store.records()
-        assert record.local_text is None
-        assert record.failure == "answered in a non-text shape"
+        assert record.failure == "answered with nothing"
+        assert not record.answered
+        assert record.verdict is None
         assert store.counts().answered == 0
 
     asyncio.run(scenario())
