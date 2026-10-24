@@ -252,17 +252,20 @@ class ReleaseTests(unittest.TestCase):
 
     def test_weekly_proof_is_not_a_frozen_candidate(self) -> None:
         nightly_proof = nightly(night(), sha=A)
-        weekly_proof = weekly(
-            week(), sha=A, night=nightly_proof, checkpoint_date="2026-10-24"
-        )
+        weekly_proof = weekly(week(), sha=A, night=nightly_proof, checkpoint_date="2026-10-24")
         assert weekly_proof.state == "PASS"
         assert self.assess(frozen_decision=weekly_proof).state == "BLOCKED"
 
     def test_missing_frozen_manifest_digest_is_blocked(self) -> None:
         proof = frozen()
-        assert self.assess(
-            frozen_decision=Decision("PASS", proof.reason, A, "biweekly/candidate", "not-a-digest")
-        ).state == "BLOCKED"
+        assert (
+            self.assess(
+                frozen_decision=Decision(
+                    "PASS", proof.reason, A, "biweekly/candidate", "not-a-digest"
+                )
+            ).state
+            == "BLOCKED"
+        )
 
     def test_release_parent_sha_mismatch(self) -> None:
         assert self.assess(parent=B).state == "STALE"
