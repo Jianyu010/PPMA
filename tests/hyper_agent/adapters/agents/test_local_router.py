@@ -40,6 +40,7 @@ from ppma.hyper_agent.adapters.agents.local_router import (
     BACKUP_SLICE_SECONDS,
     FINALIZE_RESERVE_SECONDS,
     FIRST_SLICE_SECONDS,
+    SHADOW_SKIP_NO_MEDIA,
     SHADOW_SKIP_TOO_LARGE,
     LocalRouterAgent,
     LocalSends,
@@ -177,6 +178,7 @@ def _view(
     shadow_rate: float = 1.0,
     api_ready: bool = True,
     window: int | None = None,
+    media: tuple[str, ...] | None = None,
 ) -> RoutingView:
     return RoutingView(
         settings=RoutingSettings(
@@ -193,6 +195,7 @@ def _view(
             base_url="http://127.0.0.1:11434/v1" if local else None,
             model="qwen3:4b" if local else None,
             context_tokens=window,
+            media=media,
         ),
         api_ready=api_ready,
     )
@@ -1421,3 +1424,101 @@ def test_a_local_send_is_timed_even_when_it_fails() -> None:
     assert len(spans) == 1
     assert spans.values()[0] > FIRST_SLICE_SECONDS
     assert spans.over_slice(FIRST_SLICE_SECONDS) is False  # one sample is below the floor
+
+
+# --- media the local model does not read goes to the API (R13) ------------------------------
+#
+# §20 R13's fourth state: an ask carrying an image or a PDF for a model whose reviewed entry does
+# not cover every class it carries. Sending it would drop the attachment at the engine and answer
+# the text anyway, which is the same "answered a smaller question" failure the window check
+# already refuses - so the file travels whole to the middle tier instead. Unknown classes are not a
+# refusal: a vision model the owner attached themselves declares nothing here, and it keeps being
+# asked with pictures.
+
+
+def _with_file(mime: str = "image/png") -> AskRequest:
+    """An ask carrying one file, which is what gives the request a media class of its own."""
+    return replace(
+        _ask(),
+        attachments=(Attachment(name="page", mime_type=mime, data=b"\x89PNG\r\n"),),
+    )
+
+
+def test_a_picture_is_not_handed_to_a_text_only_model() -> None:
+    """R13: the file goes whole to the API; the local engine is never asked without it."""
+    api, local, stats = ApiLeg("api"), Leg("local"), SwitchStats()
+    router = _router(api, local, _view(strictness=0, media=("text",)), stats=stats)
+    answer = _run(router, _with_file())
+    assert (answer.provenance.adapter, answer.text) == ("api", "from api")
+    assert local.seen == [], "a text-only model is not sent the question without its file"
+    assert [(item.name, item.mime_type) for item in api.seen[0].attachments] == [
+        ("page", "image/png")
+    ]
+    counts = stats.snapshot()
+    # As with the window: the preference is untouched and the first target is still the local one,
+    # it just cannot read this ask. The reason is its own, so a reader is not told "too large".
+    assert (counts.first_local, counts.answered_api, counts.switched) == (1, 1, 1)
+    assert counts.reasons == {"no-media": 1}
+    assert counts.last_reason == "no-media"
+
+
+def test_a_pdf_is_not_handed_to_a_text_only_model_either() -> None:
+    """The class is the point, not one file type: a PDF is the same refusal (R13)."""
+    api, local = ApiLeg("api"), Leg("local")
+    router = _router(api, local, _view(strictness=0, media=("text",)))
+    answer = _run(router, _with_file("application/pdf"))
+    assert (answer.provenance.adapter, local.seen) == ("api", [])
+
+
+def test_a_picture_beside_a_pdf_needs_a_model_that_reads_both() -> None:
+    """A mixed ask is judged by every class it carries, not by its hardest one (R13)."""
+    attachments = (
+        Attachment(name="page", mime_type="image/png", data=b"\x89PNG\r\n"),
+        Attachment(name="doc", mime_type="application/pdf", data=b"%PDF-1.4"),
+    )
+    api, local = ApiLeg("api"), Leg("local")
+    router = _router(api, local, _view(strictness=0, media=("text", "image")))
+    answer = _run(router, replace(_ask(), attachments=attachments))
+    assert (answer.provenance.adapter, local.seen) == ("api", [])
+    assert len(api.seen[0].attachments) == 2
+
+    both, other = ApiLeg("api"), Leg("local")
+    router = _router(both, other, _view(strictness=0, media=("text", "image", "pdf")))
+    answer = _run(router, replace(_ask(), attachments=attachments))
+    assert (answer.provenance.adapter, answer.text) == ("local", "from local")
+    assert both.seen == []
+
+
+def test_a_model_that_reads_pictures_is_still_asked_locally() -> None:
+    """A declared class the request carries is not a refusal: the local model answers at 0."""
+    api, local = ApiLeg("api"), Leg("local")
+    router = _router(api, local, _view(strictness=0, media=("text", "image")))
+    answer = _run(router, _with_file())
+    assert (answer.provenance.adapter, answer.text) == ("local", "from local")
+    assert api.seen == []
+
+
+def test_unknown_media_classes_never_block_the_local_model() -> None:
+    """Unknown is not the same as "reads nothing", so no declared set means no filter (§20 R13)."""
+    api, local = ApiLeg("api"), Leg("local")
+    router = _router(api, local, _view(strictness=0, media=None))
+    answer = _run(router, _with_file())
+    assert (answer.provenance.adapter, answer.text) == ("local", "from local")
+
+
+def test_a_text_file_is_not_a_media_refusal() -> None:
+    """A text attachment is what every model reads, so it is not filtered out by the class."""
+    api, local = ApiLeg("api"), Leg("local")
+    router = _router(api, local, _view(strictness=0, media=("text",)))
+    answer = _run(router, _with_file("text/plain"))
+    assert (answer.provenance.adapter, answer.text) == ("local", "from local")
+
+
+def test_a_picture_is_not_drawn_into_a_shadow_a_text_only_model_cannot_answer() -> None:
+    """R13: the sampler skips it too, counted apart from the window, rather than half-comparing."""
+    api, local, sink = ApiLeg("api"), Leg("local"), Sink()
+    router = _router(api, local, _view(media=("text",), shadow=True), shadow=sink)
+    answer = _run(router, _with_file())
+    assert (answer.provenance.adapter, answer.text) == ("api", "from api")
+    assert sink.skips == [SHADOW_SKIP_NO_MEDIA]
+    assert local.seen == []

@@ -1442,6 +1442,7 @@ class EngineManager:
             catalog_selection=self._local_selection,
             installed_model=installed.model if installed is not None else None,
             context_tokens=self._bound_window(installed),
+            media=self._bound_media(installed),
             removable=installed is not None and installed.already_present is False,
             reclaimable_bytes=installed.total_bytes if installed is not None else None,
         )
@@ -1460,6 +1461,21 @@ class EngineManager:
         if installed.model != (self._local_binding or {}).get("model"):
             return None
         return installed.context_tokens
+
+    def _bound_media(self, installed: InstallJob | None) -> tuple[str, ...] | None:
+        """The media classes the bound local model reads, when the catalog is where it came from.
+
+        Unlike the window, this does not depend on who started the daemon: a window belongs to a
+        launch, while "this model reads pictures" is a property of the model itself. What it does
+        require is that the record names the model that is bound now, so a leftover record for a
+        model the owner has since swapped cannot speak for the new one — and ``None`` stays "not
+        known", never "reads nothing" (§20 R13).
+        """
+        if installed is None:
+            return None
+        if installed.model != (self._local_binding or {}).get("model"):
+            return None
+        return installed.media
 
     def _installed(self) -> InstallJob | None:
         """The newest install that finished ready, so the card can offer to delete its model.
@@ -1918,6 +1934,9 @@ class EngineManager:
                 # The window the daemon is actually started with, so the benchmark and every later
                 # restart use the one this install was verified against (§8.4, §20 R13).
                 context_tokens=self._window_for(chosen),
+                # What the reviewed entry says the model reads, kept on the record so routing can
+                # hand an image to the API rather than to a model that would refuse it (§20 R13).
+                media=chosen.media,
             )
         )
         self._walk_install(job.job_id)

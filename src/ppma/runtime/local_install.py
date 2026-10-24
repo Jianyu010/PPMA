@@ -139,6 +139,7 @@ class InstallJobs:
                 total_bytes=request.total_bytes,
                 advertised_context_tokens=request.advertised_context_tokens,
                 context_tokens=request.context_tokens,
+                media=request.media,
                 created_at=now,
                 updated_at=now,
             )

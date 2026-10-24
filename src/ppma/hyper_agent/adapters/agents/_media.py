@@ -1,8 +1,10 @@
 """Media handling shared by the ``ask`` adapters (plan §3 "M1b"; spec §13.3).
 
-An event may carry images or PDFs with no text. Which agent can read them is configuration,
-not a Core rule: ``media_class`` names the request's media (``image``, ``pdf``, ``text`` or
-``None`` when there is nothing attached) so ``RoutingAgent`` can try ``"<task>@<media>"`` first.
+An event may carry images or PDFs with no text. Which agent can read them is configuration, not a
+Core rule: ``media_class`` names the request's media (``image``, ``pdf``, ``text`` or ``None`` when
+there is nothing attached) so ``RoutingAgent`` can try ``"<task>@<media>"`` first, and
+``media_classes`` names *every* class the attachments belong to, which is what the local router
+needs to decide whether one model can take the whole request (a picture beside a PDF needs both).
 ``resolve_attachments`` is what the real adapters call before rendering: an attachment whose
 ``uri`` is a ``data:`` URI becomes inline bytes (its media type taken from the URI when the
 attachment names none), and one whose ``uri`` is ``files://sha256/<hex>`` (a file the PPMA app
@@ -78,7 +80,11 @@ def _mime(attachment: Attachment) -> str:
 
 
 def media_class(request: AskRequest) -> str | None:
-    """``image`` if any attachment is ``image/*``, else ``pdf``, else ``text``, else ``None``."""
+    """``image`` if any attachment is ``image/*``, else ``pdf``, else ``text``, else ``None``.
+
+    One class, for choosing a route key: an ask with a picture and a PDF is an image ask. A caller
+    asking what the request *needs* rather than what to try first wants :func:`media_classes`.
+    """
     if not request.attachments:
         return None
     mimes = [_mime(attachment) for attachment in request.attachments]
@@ -87,6 +93,26 @@ def media_class(request: AskRequest) -> str | None:
     if any(mime == "application/pdf" for mime in mimes):
         return PDF
     return TEXT
+
+
+def media_classes(request: AskRequest) -> frozenset[str]:
+    """Every class the request's attachments belong to; empty when nothing is attached.
+
+    Unlike :func:`media_class` this does not collapse a mixed ask to its hardest part: a picture
+    beside a PDF needs a model that reads both, so a caller deciding whether one model can take the
+    whole request must look at the set. An attachment whose type nothing reports counts as text,
+    exactly as it does in :func:`media_class`.
+    """
+    classes: set[str] = set()
+    for attachment in request.attachments:
+        mime = _mime(attachment)
+        if mime.startswith("image/"):
+            classes.add(IMAGE)
+        elif mime == "application/pdf":
+            classes.add(PDF)
+        else:
+            classes.add(TEXT)
+    return frozenset(classes)
 
 
 def _unsent(message: str) -> AttachmentError:

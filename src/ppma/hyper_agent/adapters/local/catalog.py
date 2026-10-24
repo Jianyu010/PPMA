@@ -52,7 +52,10 @@ _GIB = 1024**3
 # layers plus its config blob, the total a pull reports, and each computed total equals the size the
 # store reports for that tag — which is why the round "about 2 GB" figures gave way to the observed
 # ones: this number decides whether a download is offered at all and how a shortfall is worded.
-# Memory and window stay the publisher's guidance, never a measurement of this machine.
+# Memory, window and media stay the publisher's guidance, never a measurement of this machine.
+TEXT_ONLY: tuple[str, ...] = ("text",)
+"""What a model that reads text and nothing else declares (§20 R13): no ``image``, no ``pdf``."""
+
 CATALOG: tuple[Candidate, ...] = (
     Candidate(
         catalog_id="llama32-3b",
@@ -62,6 +65,9 @@ CATALOG: tuple[Candidate, ...] = (
         download_bytes=2_019_393_189,
         memory_bytes=4 * _GIB,
         context_tokens=131_072,
+        # A text model: the reviewed entry says so, so an ask carrying a picture goes to the API
+        # instead of being handed to an engine that would drop it (§20 R13).
+        media=TEXT_ONLY,
         tier="lightweight",
         reason="Fits a small machine; the cheapest trial.",
     ),
@@ -73,6 +79,7 @@ CATALOG: tuple[Candidate, ...] = (
         download_bytes=2_497_293_931,
         memory_bytes=5 * _GIB,
         context_tokens=40_960,
+        media=TEXT_ONLY,
         tier="balanced",
         reason="The usual first trial on a recent laptop.",
     ),
@@ -84,6 +91,7 @@ CATALOG: tuple[Candidate, ...] = (
         download_bytes=5_225_388_164,
         memory_bytes=9 * _GIB,
         context_tokens=40_960,
+        media=TEXT_ONLY,
         tier="stronger",
         reason="Needs a roomy machine; slower on battery.",
     ),

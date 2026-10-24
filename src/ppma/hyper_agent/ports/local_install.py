@@ -80,6 +80,15 @@ class Candidate(BaseModel):
     """The publisher's memory guidance, not a measurement of this machine."""
     context_tokens: int = Field(ge=0)
     """The advertised window. Not the usable one: prompts, history and the answer share it."""
+    media: tuple[str, ...] | None = None
+    """The media classes this reviewed model reads, or ``None`` when the catalog does not say.
+
+    The same classes :func:`ppma.hyper_agent.adapters.agents._media.media_class` names for a
+    request (``text``, ``image``, ``pdf``), so the two can be compared without a translation table.
+    It is a claim about the model, not a measurement of this machine, and ``None`` is "not known"
+    rather than "reads nothing": an attach, a model the owner already held and an older record all
+    answer ``None``, and the router must never read that as a refusal (§20 R13).
+    """
     tier: Tier
     evidence: Evidence = "unprofiled"
     reason: str = ""
@@ -194,6 +203,11 @@ class InstallRequest(BaseModel):
     daemon without an error — the answer still looks like an answer (§20 R13). ``None`` says the
     caller does not own the window, which is the only honest position when PPMA starts nothing.
     """
+    media: tuple[str, ...] | None = None
+    """The media classes the chosen candidate reads, copied from the reviewed catalog.
+
+    ``None`` when the catalog does not say, which the router reads as "not known" (§20 R13).
+    """
 
 
 class InstallJob(BaseModel):
@@ -226,6 +240,13 @@ class InstallJob(BaseModel):
     Copied from the request rather than re-derived: a restart that quietly re-read the catalog
     could hand the same model a different window than the one the install was verified against
     (§8.4, §20 R13).
+    """
+    media: tuple[str, ...] | None = None
+    """The media classes this install's model reads, copied from the choice; ``None``: not known.
+
+    Kept on the record for the same reason as the window: the routing rule reads the model's own
+    claim rather than whatever the catalog says today, and a record that names no classes is
+    silent rather than restrictive (§20 R13).
     """
     probe_seconds: float | None = Field(default=None, ge=0.0)
     """How long the first synthetic answer took, once one has been asked; ``None`` before that.

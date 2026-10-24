@@ -200,21 +200,39 @@ forecast supplies the money, so the rule does not wait on a flag that pricing co
 
 **A candidate that cannot meet the deadline is dropped before the dial is asked.** §10.3 step 2
 removes what capability, the full window, clearance, health or the deadline rules out, and only then
-do steps 3 and 4 pick a first target. Two of those filters are visible in the router: a request
+do steps 3 and 4 pick a first target. Three of those filters are visible in the router: a request
 bigger than the window the local engine reads is never sent there to be cut (§20 R13, `too-large`),
-and a local leg whose own measured answers outrun one attempt's slice is never started (§20 B12,
-`too-slow`). The second one is what stops an interactive reply from spending its first slice to
-rediscover what the previous sends already showed: a leg that cannot answer in 15 seconds cannot use
-a slice, so the API answers at once instead of the owner waiting out a bound that cannot be met. Both
-filters are about the candidate rather than the dial, so they hold at 0 as well, and both are
-recorded with their reason so the counts distinguish "the dial changed" from "the preference could
-not be honoured". The measurement is the foreground send itself (`latency.py`), which means a cold
-start is inside the first span rather than excluded as a warm-up; the window is bounded and every
-percentile is a nearest-rank one, so each number reported is a duration some send actually took.
-Below a small minimum of observations the filter claims nothing, so a fresh install - or one slow
-answer during a model swap - cannot take the local model away from the owner who just attached it.
-Memory pressure is not covered: this build reads no RAM or swap figure, so nothing here claims to
-notice it, and the local leg's own p95 is the only latency signal that exists.
+an ask carrying a file whose class the model's reviewed entry does not include goes to the API with
+the file intact (§20 R13, `no-media`), and a local leg whose own measured answers outrun one
+attempt's slice is never started (§20 B12, `too-slow`). The last one is what stops an interactive
+reply from spending its first slice to rediscover what the previous sends already showed: a leg that
+cannot answer in 15 seconds cannot use a slice, so the API answers at once instead of the owner
+waiting out a bound that cannot be met. All three filters are about the candidate rather than the
+dial, so they hold at 0 as well, and each is recorded with its reason so the counts distinguish
+"the dial changed" from "the preference could not be honoured". The measurement is the foreground
+send itself (`latency.py`), which means a cold start is inside the first span rather than excluded
+as a warm-up; the window is bounded and every percentile is a nearest-rank one, so each number
+reported is a duration some send actually took. Below a small minimum of observations the filter
+claims nothing, so a fresh install - or one slow answer during a model swap - cannot take the local
+model away from the owner who just attached it. Memory pressure is not covered: this build reads no
+RAM or swap figure, so nothing here claims to notice it, and the local leg's own p95 is the only
+latency signal that exists.
+
+**A file the local model does not read keeps its file and changes engine.** The capability half of
+§10.3 step 2 is the media class: `media_classes` names every class a request's attachments belong to
+(`text`, `image`, `pdf`), and a reviewed catalog entry declares which of those its model reads (the
+three shipped models declare text only). When the request carries an image or a PDF the declared set
+does not include, the local target is dropped and the API answers with the attachments whole - not
+dropped, not a question reworded to fit, because either would answer a smaller question while still
+looking like an answer. A mixed ask is judged by every class it carries: a picture beside a PDF
+still needs a model that reads both, which is why the filter reads the set rather than the single
+class the route key uses. The declaration travels the same road as the window: catalog entry to
+install request to install record to the view routing reads, so the rule reads this model's own
+claim rather than whatever the catalog says today. An unknown set is not a refusal. An attach, a
+model the owner already held and a record for a different model all answer "not known", and a vision
+model brought by the owner keeps being asked with pictures; only a declared set can filter anything.
+The shadow sampler applies the same rule, counting `no-media` beside `too-large`, because a pair
+would otherwise compare an answer to the text alone.
 
 **Only an availability failure pays for a second target.** A timeout, a transport error and a
 clearance refusal are worth the one switch, because the other engine could genuinely answer. A
@@ -427,19 +445,22 @@ counter the store keeps and the status has no field for is a number nobody can a
 money — local inference bills no API dollars — so the sums say what a comparison cost the machine,
 not what routing saved (§20 B07, B08, B13).
 
-**What switched is countable, and the counts carry no content.** `GET
-/_local/routing/diagnostics` reports, per process, how many asks the router saw, which engine was
-tried first, which one answered, how many switched and how many failed, with the transport reasons
-in their own bucket (`timeout`, `unreachable`, `not-cleared`, `out-of-time`, `error`) and the time of
-the last one. It holds integers and a timestamp and nothing else — no request ids, labels, prompts
-or answers — because a diagnostic is what tells a future report whether a switch happened at all and
-what the verdict and source were (handoff §16), not a place to store what the owner said. The counts
-are process-local and describe, they never decide: routing reads the dial and readiness, never these
-counts. The answer carries a `shadow` block beside them, and it is the one that can say *why there
-is no sample*: `stored` is how many pairs were kept, `held`/`pending`/`settled`/`answered`/`failed`
-follow them through the run, `equivalent`/`differs`/`uncomparable` say what the comparison found,
-with `verdict_reasons` naming why a pair could not be judged, and `skips` is a short reason per
-request that never got a run —
+**What switched is countable, and the counts carry no content.** `GET /_local/routing/diagnostics`
+reports, per process, how many asks the router saw, which engine was tried first, which one
+answered, how many switched and how many failed, with the transport reasons in their own bucket
+(`timeout`, `unreachable`, `not-cleared`, `out-of-time`, `error`) and the time of the last one, and
+with the three step-2 filters in buckets of their own as well (`too-large` for a request past the
+window, `no-media` for a file class the model does not declare, `too-slow` for a measured leg that
+cannot answer inside one slice), because a filter that looks like a failure would make an
+over-cautious router indistinguishable from a broken engine. It holds integers and a timestamp and
+nothing else — no request ids, labels, prompts or answers — because a diagnostic is what tells a
+future report whether a switch happened at all and what the verdict and source were (handoff §16),
+not a place to store what the owner said. The counts are process-local and describe, they never
+decide: routing reads the dial and readiness, never these counts. The answer carries a `shadow`
+block beside them, and it is the one that can say *why there is no sample*: `stored` is how many
+pairs were kept, `held`/`pending`/`settled`/`answered`/`failed` follow them through the run,
+`equivalent`/`differs`/`uncomparable` say what the comparison found, with `verdict_reasons` naming
+why a pair could not be judged, and `skips` is a short reason per request that never got a run —
 `routing-off`, `switched-off`, `no-local`, `not-drawn`, `other-task`, `unnamed`. A zero with no
 reason would be indistinguishable from a broken shadow, which is exactly what a coverage claim must
 not be, so the two switches keep their own meanings in the counting too: the feature switch off

@@ -259,6 +259,16 @@ class LocalEngineView(BaseModel):
     it was started with, and a record for another model says nothing about this one, so both answer
     ``None`` — "not known", which the router must not read as "small".
     """
+    media: tuple[str, ...] | None = None
+    """The media classes the bound local model reads, when this build's catalog is where it came
+    from (§20 R13).
+
+    Known wherever the installed record names this same model, whether or not PPMA started the
+    daemon: unlike the window, which is about a launch, this is a claim about the model. ``None`` is
+    "not known" — an attach, a model the owner already held, a record for another model — and the
+    router must not read it as "reads nothing": a vision model the owner brought themselves has no
+    declared classes here and keeps being asked with pictures.
+    """
     removable: bool = False
     """Whether PPMA put ``installed_model``'s bytes on disk and may therefore delete them (§8.2).
 
@@ -279,16 +289,25 @@ RouteTarget = Literal["local", "api"]
 """Which engine an attempt used, or would be tried first."""
 
 SwitchReason = Literal[
-    "timeout", "unreachable", "not-cleared", "out-of-time", "error", "too-large", "too-slow"
+    "timeout",
+    "unreachable",
+    "not-cleared",
+    "out-of-time",
+    "error",
+    "too-large",
+    "too-slow",
+    "no-media",
 ]
 """Why the engine that was tried first did not answer (#773 §16).
 
 Kept to the causes the router can actually tell apart: a timeout, a transport error, a clearance
-refusal, a spent bound, anything else that failed in a way the other engine could survive, and two
+refusal, a spent bound, anything else that failed in a way the other engine could survive, and three
 causes that are not failures at all. ``too-large`` is a request whose own size exceeds the window
 the local engine reads, so it is never sent there to be cut (§20 R13); ``too-slow`` is a local leg
 whose own measured answers take longer than one attempt's slice, so it is not started at all and the
-owner does not wait out a bound that cannot be met (§20 B12, §10.3 step 2). "Naming which one
+owner does not wait out a bound that cannot be met (§20 B12, §10.3 step 2); ``no-media`` is a
+request carrying an image or a PDF for a model whose catalog entry says it reads neither, so the
+attachment would be dropped or the call refused at the engine (§20 R13). "Naming which one
 happened" is what makes a switch explainable; the labels, prompts and answers that caused it are
 never part of this.
 """

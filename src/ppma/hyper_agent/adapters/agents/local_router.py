@@ -18,13 +18,16 @@ background — and it is also why a shadow that has already failed is not re-run
 counts as tried.
 
 Before the dial picks anything, §10.3 step 2 removes candidates that capability, the window or the
-deadline rule out. Two of those are visible here: a request bigger than the window the local engine
-reads is never sent there to be cut (§20 R13, ``too-large``), and a local leg whose own measured
-answers take longer than one attempt's slice is never started (§20 B12, ``too-slow``). Both are
-about the candidate rather than the dial, so they hold at either end of it, and both are recorded
-with the reason so a reader can tell "the preference changed" from "the preference could not be
-honoured". The second one is only ever based on sends this process observed (``latency.py``), so a
-fresh install filters nothing.
+deadline rule out. All three are visible here: a request bigger than the window the local engine
+reads is never sent there to be cut (§20 R13, ``too-large``); an ask carrying an image or a PDF for
+a model whose reviewed entry does not cover every class it carries goes to the API with the
+attachment intact (§20 R13, ``no-media``); and a local leg whose own measured answers take longer
+than one attempt's slice is never started (§20 B12, ``too-slow``). All three are about the candidate
+rather than the dial, so they hold at either end of it, and each is recorded with its reason so a
+reader can tell "the preference changed" from "the preference could not be honoured". The last one
+is only ever based on sends this process observed (``latency.py``), so a fresh install filters
+nothing, and an unknown window or an unknown set of media classes never filters anything either — a
+guess is not evidence.
 
 With routing off, or with no local engine bound, the ask goes straight to the API leg: no extra
 call, no shortened deadline, no changed provenance. An install that never attaches a local model
@@ -41,6 +44,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
+from ppma.hyper_agent.adapters.agents._media import TEXT, media_classes
 from ppma.hyper_agent.adapters.agents.dial import first_target
 from ppma.hyper_agent.adapters.agents.latency import LocalSpans
 from ppma.hyper_agent.adapters.agents.shadow_sampling import SkipReason, decide
@@ -114,6 +118,14 @@ SHADOW_SKIP_TOO_LARGE = "too-large"
 The shadow asks the local engine the same frozen request the API answered. Sending one that does
 not fit would produce a pair whose local half was silently truncated — a comparison against an
 answer to a different question — so such a request is counted here instead (§20 R13).
+"""
+
+SHADOW_SKIP_NO_MEDIA = "no-media"
+"""The request carries an image or a PDF this local model's entry says it does not read (§20 R13).
+
+Counted apart from ``too-large`` for the same reason: the pair would not show what the model can do
+with the question, it would show what it does without the picture. A model whose classes are
+unknown is not counted here, because unknown is not a refusal.
 """
 
 _SKIP_KEYS: dict[SkipReason, str] = {
@@ -432,6 +444,23 @@ class LocalRouterAgent:
         room = view.local.context_tokens
         return room is not None and request_tokens(request) > room
 
+    def _lacking_media(self, request: AskRequest, view: RoutingView) -> str | None:
+        """The media class this ask carries that the local model does not read (§20 R13).
+
+        ``None`` means "nothing to refuse": no attachment, text only, a model whose classes cover
+        every one the ask carries, or a record that does not say. The last is the important one — a
+        model whose classes are unknown is still asked, because "not known" is not "reads nothing",
+        and a vision model the owner brought themselves declares nothing here at all. A mixed ask is
+        judged by its whole set, not by :func:`media_class`'s single hardest class: a picture beside
+        a PDF still needs a model that reads both.
+        """
+        wanted = media_classes(request) - {TEXT}
+        declared = view.local.media
+        if not wanted or declared is None:
+            return None
+        missing = sorted(wanted - set(declared))
+        return missing[0] if missing else None
+
     async def _maybe_shadow(
         self, request: AskRequest, answer: AskAnswer, view: RoutingView
     ) -> None:
@@ -458,6 +487,11 @@ class LocalRouterAgent:
             # truncated half is a comparison with a different question, and a sample nobody can
             # trust is worse than a counted skip (§20 R13).
             sink.note_skip(SHADOW_SKIP_TOO_LARGE)
+            return
+        if self._lacking_media(request, view) is not None:
+            # Same reasoning as the window: a pair would send the picture to a model that cannot
+            # read it, and the local half would then be an answer to a smaller question.
+            sink.note_skip(SHADOW_SKIP_NO_MEDIA)
             return
         if not request_id:
             sink.note_skip(SHADOW_SKIP_UNNAMED)
@@ -596,6 +630,22 @@ class LocalRouterAgent:
                 view.local.context_tokens,
             )
             dropped = "too-large"
+            order = tuple(entry for entry in order if entry[0] != "local")
+        lacking = self._lacking_media(request, view)
+        if api is not None and dropped is None and lacking is not None:
+            # §20 R13's fourth state: an image or a PDF for a model whose reviewed entry says it
+            # reads neither. Sending it would drop the attachment at the engine and still answer,
+            # which is the "answered a different question" failure the window check already refuses,
+            # so the attachment is kept whole and the middle tier answers it instead. Unknown
+            # classes are not a refusal (see _lacking_media), and with no API peer the local target
+            # stays: an engine that may refuse the picture is still better than no answer at all.
+            logger.info(
+                "routing: %s carries %s and the local model reads %s; the API answers",
+                request.task,
+                lacking,
+                ", ".join(view.local.media or ()),
+            )
+            dropped = "no-media"
             order = tuple(entry for entry in order if entry[0] != "local")
         if api is not None and dropped is None and self._spans.over_slice(FIRST_SLICE_SECONDS):
             # §10.3 step 2's deadline filter, and the reason it is here rather than in step 4: a

@@ -687,6 +687,28 @@ async def test_the_window_the_job_asked_for_is_the_window_the_launch_asks_for() 
 
 
 @pytest.mark.anyio
+async def test_the_media_the_job_asked_for_is_what_the_record_keeps() -> None:
+    """R13: the media declaration travels with the job, so routing reads this model's claim.
+
+    The window has the same test next door for the same reason: a job that dropped the catalogue's
+    declaration would let the router send a picture to a model the catalogue says reads text only.
+    """
+    jobs = _jobs()
+    job = jobs.start(_request(media=("text", "pdf")))
+    assert job.media == ("text", "pdf")
+    stored = jobs.get(job.job_id)
+    assert stored is not None
+    assert stored.media == ("text", "pdf")
+
+
+@pytest.mark.anyio
+async def test_a_job_that_names_no_media_keeps_not_known_rather_than_reading_nothing() -> None:
+    """R13: ``None`` is "the catalogue did not say", which never filters anything."""
+    jobs = _jobs()
+    assert jobs.start(_request()).media is None
+
+
+@pytest.mark.anyio
 async def test_a_job_that_names_no_window_launches_the_runtime_without_one() -> None:
     """``None`` is "PPMA does not own the window", not "zero": nothing is invented."""
     jobs = _jobs()
