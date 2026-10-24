@@ -281,6 +281,70 @@ class TestRegressionMetrics(unittest.TestCase):
             with pytest.raises(MetricsError, match="unsafe"):
                 extract(candidate, SHA)
 
+    def test_secret_detection_covers_additional_tokens_without_false_positives(self) -> None:
+        for valid in ("task-model-v2", "risk-model-v3", "task-runner-x64"):
+            candidate = run(7)
+            candidate["model"] = valid
+            assert extract(candidate, SHA)[0]["key"]["model"] == valid
+        # Assemble *synthetic* credential shapes at runtime. Never check in a
+        # whole token-like fixture that the repository's gitleaks gate flags.
+        slack_prefix = "xoxb"
+        for credential in (
+            "AK" + "IA" + "ABCDEFGHIJKLMNOP",
+            f"{slack_prefix}-123456789012-123456789012-abcdefghijklmno",
+            ".".join(
+                ("eyJ" + "hbGciOiJIUzI1NiJ9", "eyJ" + "zdWIiOiJkYXRhIn0", "signature1234567890")
+            ),
+            "project/" + "sk-" + "abcdefghijklmnopqrstuvwxyz",
+        ):
+            candidate = run(7)
+            candidate["model"] = credential
+            with pytest.raises(MetricsError, match="unsafe"):
+                extract(candidate, SHA)
+
+    def test_json_exponent_overflow_fails_as_evidence_error(self) -> None:
+        file = self.path / "overflow.json"
+        file.write_text(json.dumps(run(1)).replace('"input_tokens": 100', '"input_tokens": 1e999'))
+        with pytest.raises(MetricsError, match="JSON"):
+            ingest(self.history, file, SHA)
+        # A corrupted downloaded history must not escape as a raw ValueError or traceback.
+        self._ingest(run(1))
+        artifact = next((self.history / "records").glob("*.json"))
+        artifact.write_text(
+            artifact.read_text().replace('"input_tokens":100.0', '"input_tokens":1e999')
+        )
+        with pytest.raises(MetricsError, match="JSON"):
+            self._compare(run(7))
+
+    def test_reset_marker_digest_rejects_tampered_cutoff(self) -> None:
+        self._five()
+        candidate = extract(run(7), SHA)[0]
+        marker = (
+            self.history
+            / "resets"
+            / reset(self.history, candidate, "model backend intentionally changed", "maintainer")
+        )
+        content = json.loads(marker.read_text())
+        content["created_at"] = "2100-01-01T00:00:00+00:00"
+        marker.write_text(json.dumps(content))
+        with pytest.raises(MetricsError, match="tampered reset"):
+            compare(self.history, candidate)
+
+    def test_reset_uses_evidence_time_not_reset_host_clock(self) -> None:
+        # A far-future runner clock must not let already-known evidence survive reset.
+        for i in range(1, 6):
+            historical = run(i)
+            historical["finished_at"] = f"2099-10-{i:02}T12:00:00Z"
+            historical["started_at"] = f"2099-10-{i:02}T11:00:00Z"
+            self._ingest(historical)
+        candidate = run(7)
+        candidate["finished_at"] = "2099-10-07T12:00:00Z"
+        candidate["started_at"] = "2099-10-07T11:00:00Z"
+        selected = extract(candidate, SHA)[0]
+        assert compare(self.history, selected)["baseline_count"] == 5
+        reset(self.history, selected, "restart after calibrated scenario update", "maintainer")
+        assert compare(self.history, selected)["state"] == "NO_BASELINE"
+
     def test_baseline_reset_requires_audit_reason_and_preserves_history(self) -> None:
         self._five()
         candidate = extract(run(7), SHA)[0]
