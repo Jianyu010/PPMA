@@ -1,10 +1,14 @@
 """#773 D2: one interactive ask, two targets, at most one switch, one reply bound.
 
 The §20 cases this file carries by name: R01 (the feature off is the legacy path at every dial and
-measures nothing), R06 (the local-first set never grows as the dial rises, and a tie at the midpoint
-is the API's), R07/R08 (a second failure ends the ask rather than looping back to the first target),
-R09 (a budget refusal is the owner's policy: never a network fault and never a reason to swap
-targets), B02/B03 (one expiry covers both legs, so a backup gets only what is left of it), B04 (a
+measures nothing), R02/R04 (each end of the dial is a preference, not a guard: the first target is
+the preferred one and the other is still reachable), R03/R05 (whichever end is first, one failure
+still buys the other target), R06 (the local-first set never grows as the dial rises, and a tie at
+the midpoint is the API's), R07/R08 (a second failure ends the ask rather than looping back to the
+first target), R09/R10 (a bad request, a bad attachment, an exhausted budget or a refused
+credential is the request's or the account's problem, never an outage to cover with the other
+target), E10 (an unready API does not gate a ready local engine), B02/B03 (one expiry covers both
+legs, so a backup gets only what is left of it), B04 (a
 spent slice may switch; a spent bound may not send again), B05 (a money refusal buys no second
 attempt, not even the one that looks free), S11 (a switch re-sends the frozen prompt: nothing is
 rebuilt, re-reduced or re-trimmed for the second leg), R12 (off restores the old answer for every
@@ -42,8 +46,11 @@ from ppma.hyper_agent.ports.ask import (
     TextShape,
 )
 from ppma.hyper_agent.ports.errors import (
+    AnswerShapeError,
+    AttachmentError,
     BudgetExhaustedError,
     NotClearedError,
+    ProviderUnavailableError,
     TransientInferenceError,
 )
 from ppma.hyper_agent.ports.settings import (
@@ -149,6 +156,7 @@ def _view(
     local: bool = True,
     shadow: bool = False,
     shadow_rate: float = 1.0,
+    api_ready: bool = True,
 ) -> RoutingView:
     return RoutingView(
         settings=RoutingSettings(
@@ -165,7 +173,7 @@ def _view(
             base_url="http://127.0.0.1:11434/v1" if local else None,
             model="qwen3:4b" if local else None,
         ),
-        api_ready=True,
+        api_ready=api_ready,
     )
 
 
@@ -227,6 +235,7 @@ def test_without_a_local_engine_the_api_answers_even_when_routing_is_on() -> Non
     [(0, "local"), (1, "local"), (49, "local"), (50, "api"), (51, "api"), (100, "api")],
 )
 def test_the_dial_picks_the_first_target_and_a_tie_goes_to_the_api(dial: int, first: str) -> None:
+    """§20 R02/R04, §10.3: the dial names the preferred target; a tie at 50 goes to the API."""
     api, local = Leg("api"), Leg("local")
     answer = _run(_router(api, local, _view(strictness=dial)))
     assert answer.provenance.adapter == first
@@ -238,7 +247,11 @@ def test_the_dial_picks_the_first_target_and_a_tie_goes_to_the_api(dial: int, fi
 
 
 def test_a_local_timeout_switches_once_to_the_api() -> None:
-    """The local model is the API's availability fallback (§11.1)."""
+    """§20 R03: the local model is the API's availability fallback (§11.1).
+
+    Dial 0 prefers the local engine and does not guard it: when it fails, the API answers, under
+    the same permissions and budget the ask already carried.
+    """
     api = Leg("api")
     local = Leg("local", error=TransientInferenceError("local engine is not running"))
     answer = _run(_router(api, local, _view(strictness=0)))
@@ -248,7 +261,11 @@ def test_a_local_timeout_switches_once_to_the_api() -> None:
 
 
 def test_an_api_timeout_switches_once_to_the_local_model() -> None:
-    """The API is the local model's quality/availability fallback, so the switch runs both ways."""
+    """§20 R05: dial 100 still reaches the local engine when the API connection fails.
+
+    The strict two-endpoint design this replaces would have refused to answer at all. The switch
+    runs both ways, so the API is the local model's quality *and* availability fallback.
+    """
     api = Leg("api", error=TransientInferenceError("api is down"))
     local = Leg("local")
     answer = _run(_router(api, local, _view(strictness=100)))
@@ -331,6 +348,56 @@ def test_a_money_refusal_keeps_the_api_unsent_when_local_refused_first() -> None
     with pytest.raises(BudgetExhaustedError, match="budget is spent"):
         _run(router)
     assert not api.seen, "a refusal for money may not become an API send"
+
+
+@pytest.mark.parametrize("dial", [0, 100])
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        AnswerShapeError("task=converse.reply: answer does not fit"),
+        AttachmentError("task=converse.reply: the provider rejected the picture"),
+        ProviderUnavailableError("api: 401 unauthorized"),
+    ],
+    ids=["bad-request", "bad-attachment", "bad-credentials"],
+)
+def test_a_typed_refusal_is_not_the_other_targets_to_fix(refusal: Exception, dial: int) -> None:
+    """§20 R09/R10: a refused shape, attachment or credential buys no second target.
+
+    These are decisions about the request or the account, not the engine being unavailable. Handing
+    them to the local backup would dress a configuration the owner has to fix up as "the model is
+    flaky", and a 401 that falls back quietly never gets fixed. R09 names the bad request, the bad
+    attachment and the exhausted budget; R10 names the credential and the typed outage.
+    """
+    first = Leg("local", error=refusal) if dial == 0 else Leg("api", error=refusal)
+    other = Leg("api") if dial == 0 else Leg("local")
+    api, local = (other, first) if dial == 0 else (first, other)
+    with pytest.raises(type(refusal)):
+        _run(_router(api, local, _view(strictness=dial)))
+    assert other.seen == [], "a refusal about the request or the account is not an outage"
+
+
+# --- readiness belongs to the pair, not to the API (E10) -----------------------------------
+
+
+def test_api_readiness_does_not_gate_the_local_backup() -> None:
+    """§20 E10: an API that is not ready must not make a ready local engine unreachable.
+
+    Readiness is a statement about the pair (§9): with the API offline and a working local model
+    the process is ready, and the local leg answers. The router therefore reads no readiness flag
+    at all — the dial decides the first target and one failure decides the switch — so a check
+    that only looks at ``main`` can never lock the owner out of the engine that does work, and can
+    never cause an API send on its own either.
+    """
+    api = Leg("api", error=TransientInferenceError("api is down"))
+    local = Leg("local")
+    answer = _run(_router(api, local, _view(strictness=100, api_ready=False)))
+    assert answer.provenance.adapter == "local", "the local engine answers with no API at all"
+
+    unready_api = Leg("api")
+    local_first = Leg("local")
+    first = _run(_router(unready_api, local_first, _view(strictness=0, api_ready=False)))
+    assert first.provenance.adapter == "local"
+    assert not unready_api.seen, "a readiness flag is not a reason to contact the API"
 
 
 # --- the owner's bound ----------------------------------------------------------------------
