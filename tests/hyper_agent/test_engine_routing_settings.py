@@ -2700,14 +2700,14 @@ def test_after_the_model_is_deleted_the_next_reply_never_reaches_it(
             "/_local/engines/main",
             json={"kind": "openai", "base_url": API_URL.base_url, "model": API_URL.model},
         )
-        # The dial sits left of the midpoint, so the local engine is the one tried first.
+        # The dial sits at the local-first end, so the local engine is the one tried first.
         client.put(
             "/_local/routing",
-            json={"enabled": True, "strictness": 20, "interactive_deadline_seconds": 30},
+            json={"enabled": True, "strictness": 0, "interactive_deadline_seconds": 30},
         )
         _installed(client, runtime)
         assert manager.local_agent is not None, "the install bound a local engine to delete"
-        assert manager.routing().settings.strictness == 20
+        assert manager.routing().settings.strictness == 0
 
         api = _CountingAgent("api")
         local = _CountingAgent("local")
@@ -2766,7 +2766,7 @@ def test_revoking_the_api_clearance_costs_no_new_send(
             json={"kind": "openai", "base_url": API_URL.base_url, "model": API_URL.model},
         )
         # The owner cleared the paid engine for every label a reply can carry; the local engine is
-        # attached below, and the dial sits right of the midpoint, so the paid one goes first.
+        # attached below, and the dial is at the API-first end, so the paid one goes first.
         granted = client.put(
             "/_local/engines/main/trust",
             json={"trust": "approved-cloud", "cleared": sorted(SENSITIVE)},

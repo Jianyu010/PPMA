@@ -297,13 +297,25 @@ class LocalRouterAgent:
         return "local-router"
 
     def _order(self, view: RoutingView) -> tuple[tuple[Target, Agent], ...]:
-        """The targets in the order the dial asks for; ``50`` and above start with the API."""
+        """The targets in the order the dial asks for; ``0`` starts local, everything above it
+        starts with the API until a profile could justify anything else.
+
+        The two ends are fixed by §10.3 step 3: ``0`` prefers the local model, ``100`` the API,
+        and each end lets the other answer a failure. The middle is *not* a half-way house:
+        step 4 lets ``1``-``99`` prefer the local model only when a matching profile has enough
+        evidence **and** the whole foreground path's cost is known — and §13's behaviour table
+        repeats it, "no sufficient profile: the normal middle dial picks the API before the
+        call". Neither condition can hold yet: there is no profile store (E04) and no price
+        version (B14), so every middle position takes the documented conservative path and
+        starts with the API while the shadow keeps collecting the evidence that would one day
+        move it (#773 R13). Guessing a midpoint instead would be inventing a rule the handoff
+        does not state, and it would quietly prefer the local model on dial settings nobody
+        has evidence for.
+        """
         local = self._local()
         if local is None:
             return (("api", self._inner),)
-        # 0-49 tries local first, 50-100 the API first: a tie goes to the API (§10.3), so the
-        # dial's midpoint is the API's, and no position forbids the other target.
-        if view.settings.strictness < 50:
+        if view.settings.strictness == 0:
             return (("local", local), ("api", self._inner))
         return (("api", self._inner), ("local", local))
 

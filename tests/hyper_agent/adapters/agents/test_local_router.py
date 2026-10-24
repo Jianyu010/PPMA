@@ -3,19 +3,20 @@
 The §20 cases this file carries by name: R01 (the feature off is the legacy path at every dial and
 measures nothing), R02/R04 (each end of the dial is a preference, not a guard: the first target is
 the preferred one and the other is still reachable), R03/R05 (whichever end is first, one failure
-still buys the other target), R06 (the local-first set never grows as the dial rises, and a tie at
-the midpoint is the API's), R07/R08 (a second failure ends the ask rather than looping back to the
-first target), R09/R10 (a bad request, a bad attachment, an exhausted budget or a refused
-credential is the request's or the account's problem, never an outage to cover with the other
-target), E10 (an unready API does not gate a ready local engine), A04 (the view a reply started
-with is the one it finishes with, so a mid-ask change reaches the next question), B02/B03 (one
-expiry covers both legs, so a backup gets only what is left of it), B04 (a spent slice may switch;
-a spent bound may not send again), B05 (a money refusal buys no second attempt, not even the one
-that looks free), S11 (a switch re-sends the frozen prompt: nothing is rebuilt, re-reduced or
-re-trimmed for the second leg), R12 (off restores the old answer for every task spelling), R17 (no
-fallback exists and the router says so instead of inventing one), S01 (no send for a label the
-target may not see), Q12 (the dial chooses the order, never the words: the same ask reaches either
-engine unchanged), plus the H cases the shadow offers are counted under.
+still buys the other target), R06 (the local-first set never grows as the dial rises), R13 (with no
+profile the middle of the dial asks the API first, and the local-first end is still reachable),
+R07/R08 (a second failure ends the ask rather than looping back to the first target), R09/R10 (a bad
+request, a bad attachment, an exhausted budget or a refused credential is the request's or the
+account's problem, never an outage to cover with the other target), E10 (an unready API does not
+gate a ready local engine), A04 (the view a reply started with is the one it finishes with, so a
+mid-ask change reaches the next question), B02/B03 (one expiry covers both legs, so a backup gets
+only what is left of it), B04 (a spent slice may switch; a spent bound may not send again), B05 (a
+money refusal buys no second attempt, not even the one that looks free), S11 (a switch re-sends the
+frozen prompt: nothing is rebuilt, re-reduced or re-trimmed for the second leg), R12 (off restores
+the old answer for every task spelling), R17 (no fallback exists and the router says so instead of
+inventing one), S01 (no send for a label the target may not see), Q12 (the dial chooses the order,
+never the words: the same ask reaches either engine unchanged), plus the H cases the shadow offers
+are counted under.
 
 Offline: both legs are recording stand-ins; no socket and no provider is involved.
 """
@@ -246,15 +247,48 @@ def test_without_a_local_engine_the_api_answers_even_when_routing_is_on() -> Non
 
 @pytest.mark.parametrize(
     ("dial", "first"),
-    [(0, "local"), (1, "local"), (49, "local"), (50, "api"), (51, "api"), (100, "api")],
+    [(0, "local"), (1, "api"), (49, "api"), (50, "api"), (99, "api"), (100, "api")],
 )
-def test_the_dial_picks_the_first_target_and_a_tie_goes_to_the_api(dial: int, first: str) -> None:
-    """§20 R02/R04, §10.3: the dial names the preferred target; a tie at 50 goes to the API."""
+def test_the_dial_picks_the_first_target_and_the_middle_waits_for_evidence(
+    dial: int, first: str
+) -> None:
+    """§20 R02/R04/R13, §10.3: ``0`` starts local, ``100`` starts the API, and ``1``-``99``
+    starts with the API because no profile can justify preferring the local model yet.
+
+    The middle used to split at 50, which is a rule the handoff does not state: §10.3 step 4
+    makes ``1``-``99`` conditional on a matching profile with enough evidence and a known cost,
+    and §13's table says what to do meanwhile — pick the API before the call. There is no
+    profile store (#773 E04) and no price version (B14), so the condition cannot hold, and a
+    midpoint would have preferred the local model on settings no evidence covers.
+    """
     api, local = Leg("api"), Leg("local")
     answer = _run(_router(api, local, _view(strictness=dial)))
     assert answer.provenance.adapter == first
     other = local if first == "api" else api
     assert not other.seen, "the first target answering ends the ask"
+
+
+def test_a_middle_dial_waits_for_a_profile_but_still_lets_the_other_engine_answer() -> None:
+    """§20 R13, §10.3 step 4 and §13's table: no profile means the API is asked first.
+
+    "No sufficient profile: the normal middle dial picks the API before the call" (§13). This
+    build has no profile store at all (#773 E04), so every position between the two ends is in
+    that state, and preferring the local model there would be a claim the evidence cannot make.
+    The same positions are still preferences, not a veto: one API failure switches to the local
+    engine, exactly as at 100, so nothing here re-introduces the old "this end may not use the
+    other engine" admission (§10.3 step 3).
+    """
+    for dial in (1, 25, 50, 99):
+        api, local = Leg("api"), Leg("local")
+        answer = _run(_router(api, local, _view(strictness=dial)))
+        assert answer.provenance.adapter == "api", f"dial {dial} preferred local without evidence"
+        assert local.seen == [], "the local model was not asked at all"
+
+    falling_api, fallback_local = Leg("api", error=TransientInferenceError("down")), Leg("local")
+    answer = _run(_router(falling_api, fallback_local, _view(strictness=25)))
+    assert answer.provenance.adapter == "local", "a middle preference still allows the backup"
+    assert len(falling_api.seen) == 1
+    assert len(fallback_local.seen) == 1
 
 
 def _rich_ask() -> AskRequest:
@@ -982,9 +1016,14 @@ def test_with_no_local_engine_there_is_nothing_to_shadow() -> None:
 
 def test_the_local_first_set_never_grows_as_the_dial_rises() -> None:
     # R06: with the input, the health and the price held fixed, the requests that start local can
-    # only shrink as the dial rises, and a tie at the midpoint belongs to the API. The torture is
-    # the whole 1-99 range, not the two ends: a future graded dial must not reintroduce a slot
-    # where a higher preference still starts local.
+    # only shrink as the dial rises. The torture is the whole 1-99 range, not the two ends: a
+    # future graded dial must not reintroduce a slot where a higher preference still starts local.
+    #
+    # Today the set is empty over 1-99, because §10.3 step 4 makes those positions conditional on
+    # a profile and §13's table says to pick the API until there is one (#773 R13). The invariant
+    # this test exists for is the *shape* of the answer, not the current emptiness: every dial in
+    # the range must start the API, and the moment a graded dial starts local somewhere it must
+    # still never start local again above that point.
     first = {}
     for dial in range(1, 100):
         api, local = Leg("api"), Leg("local")
@@ -996,9 +1035,10 @@ def test_the_local_first_set_never_grows_as_the_dial_rises() -> None:
             seen_api = True
         else:
             assert not seen_api, f"dial {dial} starts local after the dial had moved to the API"
-    assert first[1] == "local", "the low end still prefers the local model"
+    assert set(first.values()) == {"api"}, "no middle position may prefer local without evidence"
+    assert first[1] == "api", "the low end of the middle waits for a profile (§10.3 step 4)"
     assert first[99] == "api", "the high end prefers the API"
-    assert first[50] == "api", "a tie at the midpoint goes to the API (R06, §10.3)"
+    assert first[50] == "api", "the midpoint is the API's for the same reason as every other one"
 
 
 def test_routing_off_restores_the_old_answer_for_a_tasked_request() -> None:

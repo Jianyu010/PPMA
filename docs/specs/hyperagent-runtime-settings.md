@@ -154,6 +154,16 @@ API that is not cleared for it. At most one switch per foreground request (`max_
 0 or 1); two would be a loop. Local is the API's *availability* fallback, the API is the local
 model's *quality* fallback: a rejected answer is never resurrected by switching back.
 
+**The middle waits for evidence.** The two ends are fixed; positions 1–99 are not a linear split
+of them. §10.3 step 4 lets a middle position prefer the local model only when a matching profile
+has enough evidence *and* the whole foreground path's cost is known, and §13's behaviour table
+says what to do in the meantime: "no sufficient profile: the normal middle dial picks the API
+before the call". This build has neither a profile store (§20 E04) nor a price version (§20 B14),
+so every middle position asks the API first and the shadow keeps collecting the evidence that
+could one day move it — the same conservative path as the 100 end, for an explicit reason rather
+than by falling off the end of a threshold. The middle is still a preference and not a veto: one
+failure switches to the local engine, exactly as at 100.
+
 **Only an availability failure pays for a second target.** A timeout, a transport error and a
 clearance refusal are worth the one switch, because the other engine could genuinely answer. A
 budget refusal is not: money, tokens and the ask's own time are the owner's policy, so
