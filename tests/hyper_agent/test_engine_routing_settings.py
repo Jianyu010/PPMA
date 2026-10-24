@@ -2206,6 +2206,54 @@ def test_after_the_model_is_deleted_the_next_reply_never_reaches_it(
     assert all(held.model != PINNED.model for held in runtime.models())
 
 
+def test_deleting_the_local_model_leaves_every_other_engine_slot_configured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§20 A08: uninstalling local returns the install to API-only and touches nothing else.
+
+    Trying the local model must stay reversible. The paid engine the owner configured before #773,
+    the worker switches and the remembered per-task choices are not part of a local decision, so a
+    delete that rewrote them would make the experiment a one-way door — and an owner who cannot
+    undo an install will not try one.
+    """
+    _fixed_machine(monkeypatch)
+    runtime = _FakeRuntime()
+    path = tmp_path / "engines.json"
+    manager = _manager(path, monkeypatch, install_runtime=runtime)
+    app = FastAPI()
+    app.include_router(router_for(manager, setup_token=manager.setup_token))
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 1)) as client:
+        client.headers.update({"X-PPMA-Setup-Token": manager.setup_token})
+        client.put(
+            "/_local/engines/main",
+            json={"kind": "openai", "base_url": API_URL.base_url, "model": API_URL.model},
+        )
+        client.put(
+            "/_local/routing",
+            json={"enabled": True, "strictness": 20, "interactive_deadline_seconds": 30},
+        )
+        _installed(client, runtime)
+        assert manager.routing().api_ready is True
+        before = json.loads(path.read_text(encoding="utf-8"))
+
+        client.delete("/_local/routing/local/model")
+
+    after = json.loads(path.read_text(encoding="utf-8"))
+    view = manager.routing()
+    assert view.local.deployment_mode == "none", "the local engine is gone"
+    assert view.settings.enabled is False, "an install with no local model is API-only"
+    assert view.api_ready is True, "the paid engine is still there to answer"
+    assert after["slots"] == before["slots"], "no engine slot was rewritten by the delete"
+    assert after["dispatch"] == before["dispatch"], "the worker switches are not a local setting"
+    assert after["remembered"] == before["remembered"], "no remembered choice was dropped"
+    assert after["local"] == {
+        "deployment_mode": "none",
+        "binding": None,
+        "trust": before["local"]["trust"],
+        "catalog_selection": None,
+    }, "only the local section changed, and it holds no binding and no credential"
+
+
 def test_turning_routing_off_does_not_pretend_to_withdraw_a_permission(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
