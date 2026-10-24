@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import time
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1101,9 +1102,21 @@ async def test_cli_nonzero_exit_reason_is_its_last_stderr_line() -> None:
         ("token='abc123'", "token=[redacted]"),
         ("GITHUB_TOKEN=short1 x", "GITHUB_TOKEN=[redacted] x"),
         ("password: hunter2, next", "password: [redacted], next"),
+        ("GET /v1?key=abc123 failed", "GET /v1?key=[redacted] failed"),
+        ('{"key":"abc123"}', '{"key":[redacted]}'),
+        ("access_key=AKIAEXAMPLE1 x", "access_key=[redacted] x"),
+        ("x-api-key: abc", "x-api-key: [redacted]"),
         ("input_tokens=13750 max_tokens: 5", "input_tokens=13750 max_tokens: 5"),
     ],
 )
 def test_reason_redacts_quoted_and_prefixed_credentials(text: str, expected: str) -> None:
-    """#1345 review F1: JSON-style, quoted and prefixed credential pairs are redacted too."""
+    """#1345 review F1, F4: quoted, JSON-style, prefixed and any *key pairs are redacted."""
     assert safe_reason(text) == expected
+
+
+def test_reason_scans_a_huge_unbroken_run_quickly() -> None:
+    """#1345 review F5: a long token-like run neither stalls redaction nor reaches the owner."""
+    started = time.monotonic()
+    reason = safe_reason("a" * 200_000 + "=x")
+    assert time.monotonic() - started < 1.0
+    assert reason == "[redacted]"

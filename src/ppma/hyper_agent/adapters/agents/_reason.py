@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 
 MAX_REASON_CHARS = 300
+_MAX_SCANNED_CHARS = 4096
 
 # A value, quoted or bare: a quoted value is redacted whole, quotes included.
 _VALUE = r"""(?:"[^"]*"|'[^']*'|[^\s,;&"']+)"""
@@ -20,10 +21,11 @@ _SECRETS = (
     # Authorization headers and key=value / key: value / JSON "key": "value" pairs naming a
     # credential. A name may carry a prefix (GITHUB_TOKEN), so no word boundary before it.
     re.compile(r"(?i)(?P<keep>\b(?:bearer|basic)\s+)" + _VALUE),
+    # Any *key, *token, *secret name (key, api_key, access_key, x-api-key); the prefix is
+    # bounded so a long unbroken run cannot backtrack quadratically.
     re.compile(
-        r"""(?i)(?P<keep>["']?[A-Za-z0-9_\-]*(?:api[_-]?key|access[_-]?token|"""
-        r"""refresh[_-]?token|token|secret|password|passwd|authorization)["']?\s*[:=]\s*)"""
-        + _VALUE
+        r"""(?i)(?P<keep>["']?[A-Za-z0-9_\-]{0,64}?(?:key|token|secret|password|passwd|"""
+        r"""authorization)["']?\s*[:=]\s*)""" + _VALUE
     ),
     # Provider key prefixes (OpenAI, Anthropic, GitHub, Slack) and long opaque tokens.
     re.compile(r"\b(?:sk|rk|pk|ghp|gho|ghs|xox[abpr])[-_][A-Za-z0-9_\-]{8,}"),
@@ -35,7 +37,8 @@ def safe_reason(text: object) -> str | None:
     """``text`` as one redacted line of at most ``MAX_REASON_CHARS``; ``None`` when empty."""
     if not isinstance(text, str):
         return None
-    line = " ".join(text.split())
+    # Only the start can be shown; the rest is never scanned (#1345 review F5).
+    line = " ".join(text[:_MAX_SCANNED_CHARS].split())
     for pattern in _SECRETS:
         line = pattern.sub(_redacted, line)
     if not line:
