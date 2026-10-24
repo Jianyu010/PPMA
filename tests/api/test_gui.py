@@ -276,9 +276,12 @@ def test_model_gui_reloads_the_dispatch_roster_when_an_engine_changes() -> None:
 
 def test_model_clear_is_an_explicit_select_and_save_not_disconnect() -> None:
     model = (ASSETS / "js" / "model.js").read_text(encoding="utf-8")
-    assert "Not configured (remove saved model)" in model
-    assert "remove this model and its saved API key" in model
-    assert "if (kind === null) return { kind: null };" in model
+    # #1344: removing the model keeps its saved settings; erasing them is a confirmed choice.
+    assert "Not configured (keep saved settings)" in model
+    assert "PPMA keeps its settings and API key" in model
+    assert "values.forget ? { kind: null, forget: true } : { kind: null }" in model
+    assert "Also forget every saved model and its API key" in model
+    assert "if (change.forget && !window.confirm?.(" in model
     assert '"Disconnect"' not in model
     assert "isDirty(slot)" in model
     assert "You can test these settings before saving them." in model
