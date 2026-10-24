@@ -963,6 +963,8 @@ def test_routing_diagnostics_starts_empty_and_is_not_cached(client: TestClient) 
     assert body["shadow"]["stored"] == 0
     assert body["shadow"]["held"] == 0
     assert body["shadow"]["skips"] == {}
+    # §18.3: no settled pair means no profile, which is a readable empty map and not a zero score.
+    assert body["shadow"]["profiles"] == {}
 
 
 def test_routing_diagnostics_needs_the_setup_token(client: TestClient) -> None:

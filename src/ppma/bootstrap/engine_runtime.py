@@ -73,6 +73,7 @@ from ppma.hyper_agent.adapters.agents.ollama_runtime import OllamaRuntime
 from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
 from ppma.hyper_agent.adapters.agents.runtime import RuntimeAgent, failure_reason
 from ppma.hyper_agent.adapters.agents.shadow_pairs import ShadowCounts, ShadowPairs
+from ppma.hyper_agent.adapters.agents.shadow_profile import EngineEvidence, profiles
 from ppma.hyper_agent.adapters.agents.switch_stats import SwitchStats
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_a2a import JiuwenSwarmA2AHarness
@@ -120,6 +121,7 @@ from ppma.hyper_agent.ports.settings import (
     RoutingUpdate,
     RoutingView,
     ShadowCoverage,
+    ShadowEvidence,
     Slot,
     TrustUpdate,
 )
@@ -562,7 +564,7 @@ def _local_client_url(value: str) -> str:
     return f"{url}/v1" if urlsplit(url).path in {"", "/"} else url
 
 
-def _shadow_coverage(counts: ShadowCounts) -> ShadowCoverage:
+def _shadow_coverage(counts: ShadowCounts, evidence: dict[str, EngineEvidence]) -> ShadowCoverage:
     """Name the store's counters the way the diagnostics route reads them (#773 §18)."""
     return ShadowCoverage(
         stored=counts.stored,
@@ -588,6 +590,27 @@ def _shadow_coverage(counts: ShadowCounts) -> ShadowCoverage:
         uncomparable=counts.uncomparable,
         verdict_reasons=dict(counts.verdict_reasons),
         by_local_model=dict(counts.by_local_model),
+        profiles={key: _shadow_evidence(item) for key, item in evidence.items()},
+    )
+
+
+def _shadow_evidence(evidence: EngineEvidence) -> ShadowEvidence:
+    """One engine's §18.3 profile, with the share and the bound recomputed rather than stored."""
+    return ShadowEvidence(
+        key=evidence.key,
+        references=evidence.references,
+        judged=evidence.judged,
+        equivalent=evidence.equivalent,
+        differs=evidence.differs,
+        failed=evidence.failed,
+        unjudged=evidence.unjudged,
+        anchors=evidence.anchors,
+        critical_failures=evidence.critical_failures,
+        agreement=evidence.agreement,
+        judged_coverage=evidence.judged_coverage,
+        lower_bound=evidence.lower_bound,
+        blockers=evidence.blockers(),
+        sufficient=evidence.sufficient(),
     )
 
 
@@ -1485,7 +1508,8 @@ class EngineManager:
         store, not the router, that knows what happened to a pair after it was offered.
         """
         counts = self.switch_stats.snapshot()
-        return counts.model_copy(update={"shadow": _shadow_coverage(self.shadow_pairs.counts())})
+        shadow = _shadow_coverage(self.shadow_pairs.counts(), profiles(self.shadow_pairs.records()))
+        return counts.model_copy(update={"shadow": shadow})
 
     def _routing_view(self) -> RoutingView:
         """The answer every routing change returns: preference, local engine, targets (§9).

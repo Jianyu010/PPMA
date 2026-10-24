@@ -290,6 +290,45 @@ this.
 """
 
 
+class ShadowEvidence(BaseModel):
+    """Whether one engine's agreement so far is enough to start a call with it (§18.3, §10.3).
+
+    A profile is about one model on one sample. ``references`` is the sample §18.3 counts — the
+    requests that had a usable API reference — and ``judged`` is how many of those anyone could
+    judge, so the gap between them is unknown rather than failed. ``equivalent`` is the numerator
+    in this build; §18.2 keeps "better" out of a mechanical comparison, so no anchored win is added.
+
+    ``blockers`` names every precondition of §10.3 point 4 that does not hold, which is the honest
+    answer while this build has no rubric, no anchored questions and no price version. A closed
+    middle of the dial is therefore readable as a list of what is missing, not as a low score.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    key: str
+    """Provider, model and digest: a re-quantized or swapped engine starts a new profile (E04)."""
+    references: int = 0
+    judged: int = 0
+    equivalent: int = 0
+    differs: int = 0
+    """Agreements and disagreements, counted apart from quality (§18.2, §18.3)."""
+    failed: int = 0
+    """Technical failures of the local leg, which §18.3 counts as known substitution failures."""
+    unjudged: int = 0
+    """Settled pairs nobody could judge yet: in the sample, out of the numerator."""
+    anchors: int = 0
+    critical_failures: int | None = None
+    """Critical failures, or ``None`` when the build cannot assess one at all (§18.2, §18.4)."""
+    agreement: float | None = None
+    """Equivalent over references, or ``None`` with no sample — which is not zero (§18.3)."""
+    judged_coverage: float | None = None
+    lower_bound: float | None = None
+    """The Wilson lower bound of ``agreement`` (§18.3): relative, never a calibrated chance."""
+    blockers: tuple[str, ...] = ()
+    sufficient: bool = False
+    """Whether every precondition holds; false for every model today, by design (#773)."""
+
+
 class ShadowCoverage(BaseModel):
     """What shadow learning did with the requests it saw, in counts (#773 §18, H03, H05).
 
@@ -372,6 +411,13 @@ class ShadowCoverage(BaseModel):
     rule this serves is §20 E04: a score belongs to the model that produced it, and a pair drawn
     for a model the owner has since replaced stays that model's evidence. Two rows are two models;
     one row is one model, however many times the owner re-points the binding at it.
+    """
+    profiles: dict[str, ShadowEvidence] = Field(default_factory=dict)
+    """One evidence profile per local engine, keyed the same way as ``by_local_model`` (E04).
+
+    Counts and their derived share, never a stored score: the runtime recomputes both from the
+    traceable pairs on every read, so a report cannot drift from the records underneath it (§18.3).
+    Empty is a fact too: it says no model has settled a comparable pair yet.
     """
 
 

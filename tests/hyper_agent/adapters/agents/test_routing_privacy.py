@@ -26,8 +26,10 @@ from typing import get_args
 import pytest
 from pydantic import BaseModel, ValidationError
 
+from ppma.bootstrap.engine_runtime import _shadow_evidence
 from ppma.hyper_agent.adapters.agents.local_router import LocalRouterAgent
 from ppma.hyper_agent.adapters.agents.shadow_pairs import ShadowPairs
+from ppma.hyper_agent.adapters.agents.shadow_profile import profiles
 from ppma.hyper_agent.adapters.agents.switch_stats import SwitchStats
 from ppma.hyper_agent.ports.ask import (
     Agent,
@@ -140,9 +142,14 @@ def _coverage(store: ShadowPairs) -> ShadowCoverage:
     """The status block for ``store``, built the way the runtime builds it (#773 §18).
 
     Reading it through the model the API actually returns is the point: a counter the store kept
-    and the status had no field for would fail here, not go unnoticed.
+    and the status had no field for would fail here, not go unnoticed. The evidence profiles are
+    built by the same mapping the runtime uses, so a profile that had somewhere to put a question
+    would be caught by the leak scan below rather than only by the pinned field list.
     """
-    return ShadowCoverage(**asdict(store.counts()))
+    return ShadowCoverage(
+        **asdict(store.counts()),
+        profiles={key: _shadow_evidence(item) for key, item in profiles(store.records()).items()},
+    )
 
 
 def _models_in(annotation: object) -> list[type[BaseModel]]:
@@ -338,6 +345,10 @@ def test_the_status_models_have_nowhere_to_put_a_prompt() -> None:
         "promoted",
         "promoted_input_tokens",
         "promoted_output_tokens",
+        # One evidence profile per engine: the same identity key as ``by_local_model`` and six
+        # counts plus their derived share. Nothing here is an answer, a question or a request id,
+        # and the profile is rebuilt from the records on every read rather than stored (§18.3).
+        "profiles",
     }
     for model in (RoutingCounts, ShadowCoverage):
         assert model.model_config.get("extra") == "forbid"

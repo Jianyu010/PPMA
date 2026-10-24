@@ -416,6 +416,24 @@ often as one that never does. The key is a model name, never content: it is the 
 settings view already reports, and no row names a request, a label, a prompt or an answer (H10,
 §20 E04).
 
+**A profile is a claim about one model, and today it claims nothing.** The per-engine row says who
+a sample is about; `profiles` says what it supports. Each profile is a §18.3 reading of one
+engine's settled pairs: the references (requests whose API side was a usable answer in the shape
+the request asked for, so a request the API never answered is not in the denominator at all), how
+many of those anyone could judge, how many agreed, how many disagreed, how many failed, and how
+many nobody could judge yet. Agreement is the share of references that matched, and it is reported
+beside its Wilson lower bound (two-sided 95%) rather than alone, so a small sample cannot look like
+a trend. A technical failure is a known substitution failure and is judged; a pair nobody could
+judge lowers coverage without lowering agreement; a retried request is one case, not two, and a
+pair that names no engine is its own row. §10.3 point 4 asks for fifty references, eighty percent
+judged coverage, thirty frozen independent anchors and no critical failure before a middle position
+may start with the local engine, and each of those that does not hold is named in `blockers` rather
+than folded into a score. Three cannot hold in this build: there is no anchor set, no rubric that
+could call an answer critically bad (§18.2, §18.4), and no price version that would make the
+foreground path's cost known (§20 B14). So `sufficient` is false for every engine, the middle of
+the dial still starts with the API, and the report changes what a reader can check, never what a
+reply does.
+
 **The card says what routing did, not only what it is set to do.** Under the dial, *What PPMA
 did* turns the diagnostics counters into sentences: how many replies were answered since this PPMA
 started, how many of them the local model answered, how many switched after the first engine
