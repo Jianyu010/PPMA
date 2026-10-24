@@ -198,6 +198,24 @@ the dial only raises the local risk penalty, so the set of positions that start 
 never grow. A profile reports "no cost estimate" because nothing inside it can price a call; the
 forecast supplies the money, so the rule does not wait on a flag that pricing could never set.
 
+**A candidate that cannot meet the deadline is dropped before the dial is asked.** §10.3 step 2
+removes what capability, the full window, clearance, health or the deadline rules out, and only then
+do steps 3 and 4 pick a first target. Two of those filters are visible in the router: a request
+bigger than the window the local engine reads is never sent there to be cut (§20 R13, `too-large`),
+and a local leg whose own measured answers outrun one attempt's slice is never started (§20 B12,
+`too-slow`). The second one is what stops an interactive reply from spending its first slice to
+rediscover what the previous sends already showed: a leg that cannot answer in 15 seconds cannot use
+a slice, so the API answers at once instead of the owner waiting out a bound that cannot be met. Both
+filters are about the candidate rather than the dial, so they hold at 0 as well, and both are
+recorded with their reason so the counts distinguish "the dial changed" from "the preference could
+not be honoured". The measurement is the foreground send itself (`latency.py`), which means a cold
+start is inside the first span rather than excluded as a warm-up; the window is bounded and every
+percentile is a nearest-rank one, so each number reported is a duration some send actually took.
+Below a small minimum of observations the filter claims nothing, so a fresh install - or one slow
+answer during a model swap - cannot take the local model away from the owner who just attached it.
+Memory pressure is not covered: this build reads no RAM or swap figure, so nothing here claims to
+notice it, and the local leg's own p95 is the only latency signal that exists.
+
 **Only an availability failure pays for a second target.** A timeout, a transport error and a
 clearance refusal are worth the one switch, because the other engine could genuinely answer. A
 budget refusal is not: money, tokens and the ask's own time are the owner's policy, so

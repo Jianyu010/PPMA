@@ -7,7 +7,9 @@ still buys the other target), R06 (the local-first set never grows as the dial r
 profile the middle of the dial asks the API first, and the local-first end is still reachable),
 R07/R08 (a second failure ends the ask rather than looping back to the first target), R09/R10 (a bad
 request, a bad attachment, an exhausted budget or a refused credential is the request's or the
-account's problem, never an outage to cover with the other target), E10 (an unready API does not
+account's problem, never an outage to cover with the other target), B12 (a local leg whose own
+measured answers outrun one attempt's slice is not started, so the owner does not wait out a bound
+that cannot be met), E10 (an unready API does not
 gate a ready local engine), A04 (the view a reply started with is the one it finishes with, so a
 mid-ask change reaches the next question), B02/B03 (one expiry covers both legs, so a backup gets
 only what is left of it), B04 (a spent slice may switch; a spent bound may not send again), B05 (a
@@ -26,12 +28,14 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
+from ppma.hyper_agent.adapters.agents.latency import MIN_SPANS, LocalSpans
 from ppma.hyper_agent.adapters.agents.local_router import (
     BACKUP_SLICE_SECONDS,
     FINALIZE_RESERVE_SECONDS,
@@ -208,6 +212,8 @@ def _router(
     sends: LocalSends | None = None,
     shadow: ShadowSink | None = None,
     cohort_seed: str = "test-cohort",
+    spans: LocalSpans | None = None,
+    peer: Callable[[], Agent | None] | None = None,
 ) -> LocalRouterAgent:
     return LocalRouterAgent(
         api,
@@ -217,6 +223,8 @@ def _router(
         stats=stats,
         sends=sends,
         shadow=shadow,
+        api_peer=peer,
+        spans=spans,
         cohort_seed=cohort_seed,
     )
 
@@ -1324,3 +1332,92 @@ def test_the_local_identity_records_a_digest_only_when_this_build_chose_the_byte
 
     unnamed = view.model_copy(update={"local": view.local.model_copy(update={"model": None})})
     assert _local_identity(unnamed).key == "ollama/unstated"
+
+
+# --- a leg too slow for one slice is not started (B12) ------------------------------------
+
+
+def _slow_spans(seconds: float = 40.0) -> LocalSpans:
+    """A window that has already seen enough slow local answers to speak about the leg."""
+    spans = LocalSpans()
+    for _ in range(MIN_SPANS):
+        spans.record(seconds)
+    return spans
+
+
+def test_a_local_leg_too_slow_for_one_slice_lets_the_api_start() -> None:
+    """§20 B12 at the local-first end: the owner does not wait out a bound that cannot be met.
+
+    The slice exists so a hung engine costs one attempt, not the whole reply. A leg whose own
+    answers outrun the slice cannot use even that, so starting with it would spend the first slice
+    to learn what the previous sends already showed. The preference is still recorded as local, and
+    the reason says what moved the answer, so the count reads "the preference could not be honoured"
+    rather than "the dial changed".
+    """
+    api, local, stats = Leg("api"), Leg("local"), SwitchStats()
+    router = _router(
+        api,
+        local,
+        _view(strictness=0),
+        stats=stats,
+        spans=_slow_spans(),
+    )
+    answer = _run(router)
+    assert answer.text == "from api"
+    assert local.seen == []
+    counts = stats.snapshot()
+    assert (counts.first_local, counts.answered_api, counts.switched) == (1, 1, 1)
+    assert counts.reasons == {"too-slow": 1}
+    assert counts.last_reason == "too-slow"
+
+
+def test_a_leg_that_fits_one_slice_is_still_started() -> None:
+    """The filter is a bound, not a preference for the API: 14.9 s still fits a 15 s slice."""
+    api, local = Leg("api"), Leg("local")
+    router = _router(api, local, _view(strictness=0), spans=_slow_spans(FIRST_SLICE_SECONDS - 0.1))
+    assert _run(router).text == "from local"
+    assert local.seen != []
+
+
+def test_the_filter_claims_nothing_before_it_has_enough_observations() -> None:
+    """A fresh install, or one bad answer, must not take the local model away from its owner."""
+    api, local = Leg("api"), Leg("local")
+    spans = LocalSpans()
+    for _ in range(MIN_SPANS - 1):
+        spans.record(40.0)
+    router = _router(api, local, _view(strictness=0), spans=spans)
+    assert _run(router).text == "from local"
+
+
+def test_with_no_api_peer_a_slow_local_leg_is_still_asked() -> None:
+    """Filtering the only candidate would answer nothing at all, so it is not filtered."""
+    local = Leg("local")
+    router = _router(
+        Leg("api"),
+        local,
+        _view(strictness=0, api_ready=False),
+        spans=_slow_spans(),
+        peer=lambda: None,
+    )
+    assert _run(router).text == "from local"
+    assert local.seen != []
+
+
+def test_a_local_send_is_timed_even_when_it_fails() -> None:
+    """The span that matters most is the one that hit the slice, so a failure is a measurement."""
+    spans = LocalSpans()
+    # 16 s: past one 15 s slice, but not so far past that the API has no slice left to answer in.
+    clock = Clock()
+    router = _router(
+        Leg("api"),
+        Spends("local", clock=clock, seconds=16.0, error=TransientInferenceError("slow")),
+        _view(strictness=0),
+        clock=clock,
+        spans=spans,
+        sends=LocalSends(),
+    )
+    answer = _run(router)
+    assert answer.text == "from api"
+    assert len(spans) == 1
+    assert spans.values()[0] > FIRST_SLICE_SECONDS
+    assert spans.over_slice(FIRST_SLICE_SECONDS) is False  # one sample is below the floor

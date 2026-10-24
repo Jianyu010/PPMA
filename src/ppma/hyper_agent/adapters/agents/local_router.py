@@ -17,6 +17,15 @@ not resurrecting a rejected answer — the shadow never answered this reply, it 
 background — and it is also why a shadow that has already failed is not re-run: the local target
 counts as tried.
 
+Before the dial picks anything, §10.3 step 2 removes candidates that capability, the window or the
+deadline rule out. Two of those are visible here: a request bigger than the window the local engine
+reads is never sent there to be cut (§20 R13, ``too-large``), and a local leg whose own measured
+answers take longer than one attempt's slice is never started (§20 B12, ``too-slow``). Both are
+about the candidate rather than the dial, so they hold at either end of it, and both are recorded
+with the reason so a reader can tell "the preference changed" from "the preference could not be
+honoured". The second one is only ever based on sends this process observed (``latency.py``), so a
+fresh install filters nothing.
+
 With routing off, or with no local engine bound, the ask goes straight to the API leg: no extra
 call, no shortened deadline, no changed provenance. An install that never attaches a local model
 behaves exactly as it did before this module existed.
@@ -33,6 +42,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 from ppma.hyper_agent.adapters.agents.dial import first_target
+from ppma.hyper_agent.adapters.agents.latency import LocalSpans
 from ppma.hyper_agent.adapters.agents.shadow_sampling import SkipReason, decide
 from ppma.hyper_agent.adapters.agents.switch_stats import SwitchStats, reason_for
 from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest, JsonShape, OptionsShape
@@ -300,6 +310,7 @@ class LocalRouterAgent:
         shadow: ShadowSink | None = None,
         api_peer: Callable[[], Agent | None] | None = None,
         cohort_seed: str = DEFAULT_COHORT_SEED,
+        spans: LocalSpans | None = None,
     ) -> None:
         # Named ``_inner`` like every other decorator here, so the chain walks through to the
         # runtime agent it wraps (the API leg) without knowing about this adapter. With routing
@@ -318,6 +329,10 @@ class LocalRouterAgent:
         # Where a drawn pair goes (§18); None keeps a bare router from shadowing anything.
         self._shadow = shadow
         self._cohort = cohort_seed
+        # How long this process's own local sends took (§20 B12). Shared through the constructor so
+        # a caller can inspect it, and empty on a fresh process: nothing is remembered across
+        # restarts, and no measurement means no candidate is filtered on speed.
+        self._spans = spans if spans is not None else LocalSpans()
 
     @property
     def name(self) -> str:
@@ -383,14 +398,24 @@ class LocalRouterAgent:
             self._stats.record(first=first, answered=answered, reason=reason)
 
     async def _send(self, target: Target, agent: Agent, request: AskRequest) -> AskAnswer:
-        """Ask one target, counting a local send so an uninstall can wait for it (§8.2, D15)."""
-        if target != "local" or self._sends is None:
+        """Ask one target, timing a local send and counting it so an uninstall can wait (§8.2, D15).
+
+        The timing is this process's own observation of the local leg: start and end come from the
+        router's clock, and a failed or timed-out send is recorded too, because "it hit the slice"
+        is exactly the answer that matters for §20 B12. The API leg is not timed: its slice is a
+        constant here and nothing filters on it.
+        """
+        if target != "local":
             return await agent.ask(request)
-        self._sends.begin()
+        started = self._clock()
+        if self._sends is not None:
+            self._sends.begin()
         try:
             return await agent.ask(request)
         finally:
-            self._sends.end()
+            self._spans.record((self._clock() - started).total_seconds())
+            if self._sends is not None:
+                self._sends.end()
 
     @staticmethod
     def _next_is_local(order: tuple[tuple[Target, Agent], ...], index: int) -> bool:
@@ -571,6 +596,20 @@ class LocalRouterAgent:
                 view.local.context_tokens,
             )
             dropped = "too-large"
+            order = tuple(entry for entry in order if entry[0] != "local")
+        if api is not None and dropped is None and self._spans.over_slice(FIRST_SLICE_SECONDS):
+            # §10.3 step 2's deadline filter, and the reason it is here rather than in step 4: a
+            # local leg whose own answers take longer than one attempt's slice cannot answer inside
+            # any slice, so starting with it would spend the whole first slice to learn nothing and
+            # then switch - the "consider a backup only after the bound" behaviour §20 B12 forbids.
+            # The rule is about the candidate, not the dial: it holds at 0 too, because step 2
+            # filters before step 3 applies a preference. Nothing is known about a fresh install,
+            # so this cannot fire until the leg has actually been sent something (latency.py).
+            logger.info(
+                "routing: the local leg's own answers take longer than %.0fs; the API answers",
+                FIRST_SLICE_SECONDS,
+            )
+            dropped = "too-slow"
             order = tuple(entry for entry in order if entry[0] != "local")
         started = self._clock()
         bound = started + timedelta(seconds=view.settings.interactive_deadline_seconds)

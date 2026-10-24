@@ -278,15 +278,19 @@ class LocalEngineView(BaseModel):
 RouteTarget = Literal["local", "api"]
 """Which engine an attempt used, or would be tried first."""
 
-SwitchReason = Literal["timeout", "unreachable", "not-cleared", "out-of-time", "error", "too-large"]
+SwitchReason = Literal[
+    "timeout", "unreachable", "not-cleared", "out-of-time", "error", "too-large", "too-slow"
+]
 """Why the engine that was tried first did not answer (#773 §16).
 
 Kept to the causes the router can actually tell apart: a timeout, a transport error, a clearance
-refusal, a spent bound, anything else that failed in a way the other engine could survive, and one
-cause that is not a failure at all — ``too-large``, a request whose own size exceeds the window the
-local engine reads, so it is never sent there to be cut (§20 R13). "Naming which one happened" is
-what makes a switch explainable; the labels, prompts and answers that caused it are never part of
-this.
+refusal, a spent bound, anything else that failed in a way the other engine could survive, and two
+causes that are not failures at all. ``too-large`` is a request whose own size exceeds the window
+the local engine reads, so it is never sent there to be cut (§20 R13); ``too-slow`` is a local leg
+whose own measured answers take longer than one attempt's slice, so it is not started at all and the
+owner does not wait out a bound that cannot be met (§20 B12, §10.3 step 2). "Naming which one
+happened" is what makes a switch explainable; the labels, prompts and answers that caused it are
+never part of this.
 """
 
 
