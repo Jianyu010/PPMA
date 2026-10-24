@@ -353,6 +353,60 @@ async def test_transient_failure_reports_each_retry_attempt() -> None:
 
 
 @pytest.mark.anyio
+async def test_a_reply_delta_already_shown_is_never_retried_for_a_second_answer() -> None:
+    # §20 R18: the caller has already seen part of the reply, so a failure ends the turn instead of
+    # being retried. A retry runs the whole turn again, and since the local router re-reads the
+    # engines' health on every ask it could route that retry to the other engine — sending a second,
+    # complete answer behind the prefix the client already has.
+    calls = 0
+    shown: list[str] = []
+    notices: list[object] = []
+
+    async def handler(
+        trigger: Trigger,
+        profile: Profile,
+        on_delta: Callable[[str], Awaitable[None]] | None,
+    ) -> Handled:
+        nonlocal calls
+        calls += 1
+        assert on_delta is not None, "a streaming turn is given the delta callback"
+        await on_delta("Paris is the capital")
+        raise TransientInferenceError("the stream dropped a third of the way")
+
+    async def show(chunk: str) -> None:
+        shown.append(chunk)
+
+    def on_retry(
+        trigger: Trigger, attempt: int, max_attempts: int, delay: float, exc: BaseException
+    ) -> None:
+        notices.append((attempt, delay))
+
+    lane = Lane(
+        "test",
+        BACKGROUND,
+        1,
+        handler,
+        retry=RetryPolicy(max_attempts=3, base_delay=0.5),
+        on_retry=on_retry,
+    )
+    await lane.start()
+    try:
+        with pytest.raises(TransientInferenceError, match="dropped"):
+            await lane.submit(
+                LaneItem(
+                    trigger=TimerTrigger(space="s1", timer_id="t1", fired_at=_NOW),
+                    on_delta=show,
+                )
+            )
+    finally:
+        await lane.stop()
+
+    assert shown == ["Paris is the capital"], "the client saw the prefix exactly once"
+    assert calls == 1, "a delta already shown is not asked again, so no second answer is produced"
+    assert notices == [], "the failure is final rather than a retry worth announcing"
+
+
+@pytest.mark.anyio
 async def test_permanent_failure_is_never_reported_as_a_retry() -> None:
     notices: list[object] = []
     ended: list[object] = []
