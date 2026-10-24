@@ -24,7 +24,7 @@ from typing import Any
 
 import pytest
 
-from ppma.hyper_agent.adapters.agents.shadow_pairs import ShadowPairs
+from ppma.hyper_agent.adapters.agents.shadow_pairs import STORED, ShadowPairs
 from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest, JsonShape
 from ppma.hyper_agent.ports.errors import TransientInferenceError
 from ppma.hyper_agent.ports.settings import (
@@ -435,3 +435,35 @@ def test_settling_gives_up_on_a_run_that_outlives_its_slice_and_still_counts_it(
     assert pending_promotion == Usage(), "a pending record is not promoted"
     assert promoted == 0, "nothing was promoted, so nothing is charged twice"
     assert local_input == 5, "the late run's spend is still counted"
+
+
+def test_promoting_the_same_run_twice_charges_it_once() -> None:
+    # B09: a promoted run is one physical request. A retry of the same question whose API leg
+    # failed again finds the same settled pair, so `promote` is handed that one record twice -
+    # and the second hand-over must report nothing to charge. Without that, one local run would
+    # be counted twice in the learning spend and `promoted_input_tokens` would stop naming the
+    # part of it a reply consumed, which is the figure §18.3 line 452 publishes.
+    async def scenario() -> tuple[Usage, Usage, int, int]:
+        local = NamedLeg("local", usage=Usage(input_tokens=7, output_tokens=3))
+        store = ShadowPairs(clock=Clock())
+        pair = ShadowPair(
+            request_id="pair-1",
+            task="converse.reply",
+            probability=1.0,
+            window="steady",
+            created_at=NOW,
+            request=_ask(),
+            policy_version=POLICY,
+        )
+        assert await store.offer(pair, local) == STORED
+        await store.idle()
+        (record,) = store.records()
+        first = store.promote(record)
+        second = store.promote(record)
+        counts = store.counts()
+        return first, second, counts.promoted, counts.promoted_input_tokens
+
+    first, second, promoted, promoted_input = _run(scenario())
+    assert first == Usage(input_tokens=7, output_tokens=3), "the first hand-over is the run's spend"
+    assert second == Usage(), "the same run is not charged a second time"
+    assert (promoted, promoted_input) == (1, 7)
