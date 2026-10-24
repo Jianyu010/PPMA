@@ -164,6 +164,15 @@ feature-off path: switching the local model on does not quietly move closed-opti
 third engine. With no main engine configured there is no API peer, so the local model is the only
 target rather than the second half of a pair that cannot exist.
 
+**Two legs, two recordings.** Record and replay keep both legs of an ask in one cassette, so each
+leg names itself in its key: the local leg by provider, model, endpoint and policy version, the API
+leg by the main slot's adapter, model, endpoint and policy version (§20 A01). An engine change on
+either side starts a new namespace — a take recorded from an `openai` main is not replayed as a
+`claude-code` main's answer, and one local model's answer is not another's. The dial is deliberately
+in neither key: the preference decides which leg is asked first, not what an engine answers, so
+moving it must not invalidate a recording. An install that hands no cassette in keeps the plain
+request key, which is what the legacy System-1 path has always used.
+
 **The middle waits for evidence.** The two ends are fixed; positions 1–99 are not a linear split
 of them. §10.3 step 4 lets a middle position prefer the local model only when a matching profile
 has enough evidence *and* the whole foreground path's cost is known. §13's behaviour table says

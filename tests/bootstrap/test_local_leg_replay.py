@@ -19,9 +19,11 @@ What this file pins:
   stand-in's own counter, not a socket error: the stand-in would answer happily if it were
   consulted, so a live leg shows up as a non-zero count. In a real build the same dial is an
   ``OSError`` — a failure the router switches on — which is exactly why this leg has to be a tape.
-* **A01, as far as one leg carries it.** The local key is not the API's key, an engine change starts
-  a new namespace (one model's answer is not another's), and the dial is deliberately absent: the
-  preference decides which leg is asked first, not what an engine answers.
+* **A01, on both legs.** Each key is the other's key: the local leg names its provider, model,
+  endpoint and policy, the API leg names the main slot's adapter, model, endpoint and policy, and an
+  engine change on either side starts a new namespace (one model's answer is not another's). The
+  dial is deliberately absent from both: the preference decides which leg is asked first, not what
+  an engine answers.
 
 Offline: both engines are counting stand-ins that fail the ask if replay reaches them, and the
 "local" one is patched in before the manager builds it, so no client is ever asked.
@@ -38,7 +40,11 @@ import pytest
 
 from ppma.bootstrap import _local_key, _local_leg, build
 from ppma.bootstrap.engine_runtime import EngineManager
-from ppma.hyper_agent.adapters.agents.replay import ask_request_key, local_request_key
+from ppma.hyper_agent.adapters.agents.replay import (
+    api_request_key,
+    ask_request_key,
+    local_request_key,
+)
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore, ReplayMiss
 from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest, OptionsShape
 from ppma.hyper_agent.ports.settings import (
@@ -81,11 +87,11 @@ class _Engine:
         )
 
 
-def _settings(path: Path, *, dial: int) -> Path:
+def _settings(path: Path, *, dial: int, api_model: str = "api-model") -> Path:
     """A saved install: an API main, the local model attached, and the dial where asked."""
     path.parent.mkdir(parents=True, exist_ok=True)
     manager = EngineManager(path=path, secrets=MemorySecrets())
-    manager.update("main", EngineUpdate(kind="openai", base_url=API_URL, model="api-model"))
+    manager.update("main", EngineUpdate(kind="openai", base_url=API_URL, model=api_model))
     manager.attach_local(
         LocalAttach(mode="external", base_url=LOCAL_URL, model=LOCAL_MODEL, enable=True)
     )
@@ -220,6 +226,73 @@ def test_the_local_key_names_the_engine_and_leaves_the_dial_out() -> None:
         "an answer recorded under older routing semantics is not one this policy would produce"
     )
     assert local_request_key(request, **base) == key, "stable for one engine and one policy"
+
+
+def test_the_api_key_names_the_engine_and_leaves_the_dial_out() -> None:
+    """A01: the API leg names its adapter, model, endpoint and policy, never the preference."""
+    request = _asked()
+    base: dict[str, str] = {
+        "adapter": "openai",
+        "model": "api-model",
+        "base_url": API_URL,
+        "policy_version": POLICY_VERSION,
+    }
+    key = api_request_key(request, **base)
+
+    assert key != ask_request_key(request), (
+        "the legacy key names no engine: a take from an openai main would replay to any other main"
+    )
+    assert key != local_request_key(
+        request,
+        provider="ollama",
+        model=LOCAL_MODEL,
+        base_url=LOCAL_URL,
+        policy_version=POLICY_VERSION,
+    ), "the two legs are two recordings"
+    assert api_request_key(request, **{**base, "adapter": "claude-code"}) != key, (
+        "a claude-code main's words are not an openai main's answer"
+    )
+    assert api_request_key(request, **{**base, "model": "another-model"}) != key
+    assert api_request_key(request, **{**base, "base_url": "https://other.example.test/v1"}) != key
+    assert api_request_key(request, **{**base, "policy_version": "0.0.1"}) != key
+    assert api_request_key(request, **base) == key, "stable for one engine and one policy"
+
+
+def test_an_api_take_names_the_main_engine_so_another_main_cannot_play_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A01: the same prompt on another main is a miss, not the first main's words."""
+    api, local = _stand_ins(monkeypatch)
+    take = _cassette(tmp_path)
+    request = _asked()
+
+    recorded = _wired(
+        tmp_path / "took",
+        settings=_settings(tmp_path / "recorded.json", dial=100),
+        cassette=take,
+        inference="record",
+    )
+    assert asyncio.run(recorded.ask(request)).text == "the api said this"
+
+    # The owner re-points the main slot at another model: same adapter, same endpoint, new engine.
+    repointed = _wired(
+        tmp_path / "repointed-ask",
+        settings=_settings(tmp_path / "repointed.json", dial=100, api_model="another-model"),
+        cassette=take,
+        inference="replay",
+    )
+    with pytest.raises(ReplayMiss):
+        asyncio.run(repointed.ask(request))
+
+    # The recording is still the first engine's, so the binding that made it still replays it.
+    again = _wired(
+        tmp_path / "again",
+        settings=_settings(tmp_path / "same.json", dial=100),
+        cassette=take,
+        inference="replay",
+    )
+    assert asyncio.run(again.ask(request)).provenance.adapter == "replay:api"
+    assert (len(api.seen), len(local.seen)) == (1, 0), "no replay reached an engine"
 
 
 def test_the_leg_is_none_until_an_engine_is_attached(

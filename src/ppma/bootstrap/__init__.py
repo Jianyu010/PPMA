@@ -78,7 +78,11 @@ from ppma.core.views import Views
 from ppma.hyper_agent.adapters.agents.call_policy import CallPolicy, CallPolicyAgent
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
 from ppma.hyper_agent.adapters.agents.local_router import LocalRouterAgent
-from ppma.hyper_agent.adapters.agents.replay import ReplayAgent, local_request_key
+from ppma.hyper_agent.adapters.agents.replay import (
+    ReplayAgent,
+    api_request_key,
+    local_request_key,
+)
 from ppma.hyper_agent.adapters.agents.tally import CallCap, CappedAgent, TallyAgent
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.harnesses.ask import AskHarness
@@ -845,14 +849,25 @@ def build(
     )
 
 
-def _with_cassette(agent: Agent, store: CassetteStore | None, inference: str) -> Agent:
+def _with_cassette(
+    agent: Agent,
+    store: CassetteStore | None,
+    inference: str,
+    *,
+    key: Callable[[AskRequest], str] | None = None,
+) -> Agent:
     """A handed-in agent (tests) behind the same cassette ``build_agent`` would give a built one:
-    ``record`` records its answers, ``replay`` answers from the cassette and never calls it."""
+    ``record`` records its answers, ``replay`` answers from the cassette and never calls it.
+
+    ``key`` is the cassette namespace of the leg being wrapped (#773 A01). Without one the store
+    files the take under the plain request key, which is what the legacy S1 leg has always done and
+    what a handed-in test engine still gets.
+    """
     if store is None:
         return agent
     if inference == "replay":
-        return ReplayAgent(store, clock=_utcnow)
-    return ReplayAgent(store, inner=agent, clock=_utcnow)
+        return ReplayAgent(store, clock=_utcnow, key=key)
+    return ReplayAgent(store, inner=agent, clock=_utcnow, key=key)
 
 
 def _local_leg(
@@ -930,15 +945,52 @@ def _api_leg(
     has, so record and replay still file the answer under the API leg (A02): routing decides which
     binding answers, never how the answer is kept.
 
+    The wrap names the engine as well (#773 A01): a take is filed under the main slot's adapter,
+    model and endpoint, the same treatment the local leg got, so an ``openai`` recording cannot be
+    replayed as a ``claude-code`` main's answer. An install that hands no store in gets the plain
+    agent, exactly as before.
+
     ``None`` is the honest absence of a peer: an install with no main engine has nothing for the
     local model to fall back to, so the router is not offered a target that cannot answer.
     """
 
     def api() -> Agent | None:
         main = manager.agent.main_peer()
-        return None if main is None else _with_cassette(main, store, inference)
+        if main is None:
+            return None
+        if store is None:
+            return main
+        return _with_cassette(main, store, inference, key=_api_key(manager, main.name))
 
     return api
+
+
+def _api_key(manager: EngineManager, adapter: str) -> Callable[[AskRequest], str]:
+    """The API leg's key, frozen from the main slot's binding at the moment of the ask (#773 A01).
+
+    Read per ask, for the reason the local key gives: the owner re-points the main slot without a
+    restart, and an identity captured at build time would file a new engine's answer under the old
+    engine's namespace. ``views()`` is the reading the settings surface itself shows the owner, so
+    what a take names is what the owner sees configured rather than a private copy of it.
+
+    A CLI or the gateway may name no model and no endpoint; the key then carries the adapter alone
+    and the empty strings say so instead of being filled in from a guess.
+    """
+    main = next((view for view in manager.views() if view.slot == "main"), None)
+    model = (main.model or "") if main is not None else ""
+    base_url = (main.base_url or "") if main is not None else ""
+    policy_version = manager.routing().settings.policy_version
+
+    def key(request: AskRequest) -> str:
+        return api_request_key(
+            request,
+            adapter=adapter,
+            model=model,
+            base_url=base_url,
+            policy_version=policy_version,
+        )
+
+    return key
 
 
 def _tally(agent: Agent) -> Callable[[], Any] | None:

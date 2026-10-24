@@ -190,6 +190,49 @@ def local_request_key(
     )
 
 
+def api_request_key(
+    request: AskRequest,
+    *,
+    adapter: str,
+    model: str,
+    base_url: str,
+    policy_version: str,
+) -> str:
+    """The API leg's own cassette namespace, so a take names the engine that gave it (#773 A01).
+
+    The local leg has named itself since A01's first half; this is the same treatment for the side
+    that answers first. Without it the API leg keeps the plain request key, which names no engine
+    at all: a take recorded from an ``openai`` main replays without complaint to a ``claude-code``
+    main, and those two mains answer the same free-form question very differently. Handing one
+    engine's words to another is not a stale answer but a wrong one, so the adapter, the model and
+    the endpoint go in the key beside the request itself.
+
+    ``model`` and ``base_url`` are empty strings when the main slot does not name them, which is
+    ordinary for a CLI or the gateway. A take is then filed under its adapter alone, and the gap is
+    stated rather than filled in from a guess, the way ``EngineIdentity`` states an unstated model.
+    Two endpoints that happen to serve one model name are different engines here too.
+
+    ``policy_version`` is here for the reason the local key gives it: it is what the prompts and
+    labels mean, so an answer recorded under older routing semantics is not one this build would
+    have produced. The dial is deliberately absent: sliding the preference between the two legs is
+    not a change of engine, and must not invalidate a recording.
+
+    Opt-in, like ``s1_request_key`` and ``local_request_key``: a leg that does not ask for a
+    namespace keeps the hash it had, and the cassette file format is unchanged.
+    """
+    return request_key(
+        {
+            "namespace": "api-key-v1",
+            "leg": "api",
+            "adapter": adapter,
+            "model": model,
+            "base_url": base_url,
+            "policy": policy_version,
+            "ask": ask_request_key(request),
+        }
+    )
+
+
 def _payload(answer: AskAnswer) -> AskPayload:
     try:
         return AskPayload(
