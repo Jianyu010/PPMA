@@ -1419,6 +1419,9 @@ class EngineManager:
                     return
                 if (verified is False and result[0]) or revoked:
                     self._cli_verified[slot] = None
+                if revoked:
+                    # The logout or missing CLI replaces the reason on display (#1354 F1).
+                    self._failure_reported[slot] = False
             self._status[slot] = "works" if result[0] else "failing"
             # A Windows sandbox refusal is not a login failure. Preserve definitive
             # missing-executable/logout evidence, and never mask a verified real ask.

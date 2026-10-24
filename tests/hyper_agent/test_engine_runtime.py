@@ -2242,3 +2242,29 @@ async def test_login_probe_recovers_a_failure_without_a_reason(
 
     recovered = (await manager.refresh_health())[0]
     assert (recovered.status, recovered.detail) == ("works", None)
+
+
+@pytest.mark.anyio
+async def test_logout_replaces_an_explained_failure_and_a_login_recovers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1354 F1: after a logout replaces the CLI's reason, logging back in recovers (#376)."""
+    from ppma.bootstrap import engine_runtime
+
+    monkeypatch.setattr(engine_runtime, "HEALTH_INTERVAL", 0.0)
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(
+        manager, "_build", lambda value, secret: _LimitedAgent("codex") if value["kind"] else None
+    )
+    manager.update("main", EngineUpdate(kind="codex"))
+    with pytest.raises(EngineUnavailableError):
+        await manager.agent.ask(_ask())
+
+    logout = "codex is not logged in"
+    monkeypatch.setattr(engine_runtime, "_cli_ready", lambda kind, hidden: (False, logout))
+    out = (await manager.refresh_health())[0]
+    assert (out.status, out.detail) == ("failing", logout)
+
+    monkeypatch.setattr(engine_runtime, "_cli_ready", lambda kind, hidden: (True, None))
+    back = (await manager.refresh_health())[0]
+    assert (back.status, back.detail) == ("works", None)
