@@ -39,6 +39,9 @@ DEFAULT_HARD_INVARIANTS = frozenset(
 )
 _HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 _HEX40 = re.compile(r"[0-9a-f]{40}\Z")
+SAFE_RESPONSE_METADATA = frozenset(
+    {"finish_reason", "stop_reason", "provider_response_id", "response_model", "backend_version"}
+)
 
 
 @dataclass(frozen=True)
@@ -147,6 +150,11 @@ def _valid_metrics(attempt: Attempt) -> bool:
     return bool(
         _HEX64.fullmatch(attempt.transcript_digest)
         and attempt.response_metadata
+        and attempt.response_metadata.keys() <= SAFE_RESPONSE_METADATA
+        and all(
+            isinstance(value, str) and len(value) <= 128
+            for value in attempt.response_metadata.values()
+        )
         and attempt.calls_budget > 0
         and attempt.model_calls >= 0
         and attempt.input_tokens >= 0
