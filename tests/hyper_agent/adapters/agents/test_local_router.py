@@ -271,12 +271,13 @@ def test_the_dial_picks_the_first_target_and_the_middle_waits_for_evidence(
 def test_a_middle_dial_waits_for_a_profile_but_still_lets_the_other_engine_answer() -> None:
     """§20 R13, §10.3 step 4 and §13's table: no profile means the API is asked first.
 
-    "No sufficient profile: the normal middle dial picks the API before the call" (§13). This
-    build has no profile store at all (#773 E04), so every position between the two ends is in
-    that state, and preferring the local model there would be a claim the evidence cannot make.
-    The same positions are still preferences, not a veto: one API failure switches to the local
-    engine, exactly as at 100, so nothing here re-introduces the old "this end may not use the
-    other engine" admission (§10.3 step 3).
+    §13's table says the same for the no-profile row: the normal middle position picks the API
+    before the call, and only the local-first end may try the local model first. This build has no
+    profile store at all (#773 E04), so every position between the two ends is in that state, and
+    preferring the local model there would be a claim the evidence cannot make. The same positions
+    are still preferences, not a veto: one API failure switches to the local engine, exactly as at
+    100, so nothing here re-introduces the old "this end may not use the other engine" admission
+    (§10.3 step 3).
     """
     for dial in (1, 25, 50, 99):
         api, local = Leg("api"), Leg("local")
