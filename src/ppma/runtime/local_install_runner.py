@@ -127,7 +127,10 @@ class InstallRunner:
                 InstallError.RUNTIME_MISSING,
                 f"The local runtime is {version}, but this model needs {self._minimum_version}.",
             )
-        return self._advance(job)
+        # The only moment this build asks the daemon what it is; kept on the record so a profile
+        # can name the build its install was proved against rather than whichever runs later (§20
+        # E04). A runtime too old to accept the model records nothing, because it never installs.
+        return self._advance(self._jobs.record_runtime_version(job.job_id, version))
 
     async def _download(self, job: InstallJob) -> InstallJob:
         total = job.total_bytes

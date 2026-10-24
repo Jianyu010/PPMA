@@ -173,6 +173,19 @@ def _landed(digest: str = DIGEST) -> PulledModel:
     return PulledModel(model="qwen3:4b", digest=digest, size_bytes=1000)
 
 
+class _UpgradedMidWalk(FakeRuntime):
+    """A daemon replaced underneath a running install.
+
+    The owner upgrading Ollama in another window must not rewrite what this install was proved
+    against: the record keeps the build the walk began on, and the newer build the health check
+    sees later is what the next install will name.
+    """
+
+    def version(self) -> str:
+        self.versions += 1
+        return "0.32.4" if self.versions == 1 else "0.33.0"
+
+
 @pytest.mark.anyio
 async def test_a_working_runtime_walks_the_whole_job_to_ready() -> None:
     jobs = _jobs()
@@ -699,6 +712,41 @@ async def test_the_media_the_job_asked_for_is_what_the_record_keeps() -> None:
     stored = jobs.get(job.job_id)
     assert stored is not None
     assert stored.media == ("text", "pdf")
+
+
+@pytest.mark.anyio
+async def test_the_runtime_build_the_install_was_proved_against_is_kept() -> None:
+    """E04: the daemon that ran the install is part of what the profile names.
+
+    The walk asks the runtime what it is before the pull — the phase that decides whether this
+    model may be installed at all — and that answer is the only build PPMA can attribute the
+    install to. Keeping it on the record is what later lets a profile refuse to inherit a score
+    across a runtime upgrade; the record holds the daemon's own words rather than a version this
+    build was compiled against.
+    """
+    jobs = _jobs()
+    job = jobs.start(_request())
+    assert job.runtime_version is None, "nothing is guessed before the runtime is asked"
+    runtime = _UpgradedMidWalk(pulled=_landed())
+    await InstallRunner(jobs, runtime).run(job.job_id)
+    stored = jobs.get(job.job_id)
+    assert stored is not None
+    assert stored.runtime_version == "0.32.4", "the build the install was proved against"
+    assert runtime.version() == "0.33.0", "which is not what the daemon says now"
+
+
+@pytest.mark.anyio
+async def test_a_runtime_too_old_for_the_model_records_no_build_at_all() -> None:
+    """A refused install keeps no version: nothing was verified, so nothing may be attributed."""
+    jobs = _jobs()
+    job = jobs.start(_request())
+    await InstallRunner(jobs, FakeRuntime(version="0.1.0"), minimum_version="0.12.0").run(
+        job.job_id
+    )
+    stored = jobs.get(job.job_id)
+    assert stored is not None
+    assert stored.phase == "failed"
+    assert stored.runtime_version is None
 
 
 @pytest.mark.anyio

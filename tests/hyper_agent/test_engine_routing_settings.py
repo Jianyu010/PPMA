@@ -2101,12 +2101,14 @@ def _ready_job(
     *,
     model: str = "qwen3:4b",
     context_tokens: int | None = 8192,
+    runtime_version: str | None = None,
     managed: bool = True,
 ) -> InstallJob:
     """An install record that finished ready, naming a runtime PPMA launched when asked to.
 
     ``managed=False`` is the reused case (D11): the service was already answering, so this install
-    started nothing and its record holds no handle.
+    started nothing and its record holds no handle. ``runtime_version`` is written at the phase
+    that reads it (E04), so a record for a job that never got that far keeps ``None``.
     """
     job = jobs.start(
         InstallRequest(
@@ -2120,6 +2122,8 @@ def _ready_job(
             context_tokens=context_tokens,
         )
     )
+    if runtime_version is not None:
+        jobs.record_runtime_version(job.job_id, runtime_version)
     if managed:
         jobs.record_managed(
             job.job_id,
@@ -2294,6 +2298,46 @@ def test_an_install_that_named_no_window_reports_none(
     manager.attach_local(_attach(model="qwen3:4b"))
     _ready_job(manager.install_jobs, model="qwen3:4b", context_tokens=None)
     assert manager.routing().local.context_tokens is None
+
+
+def test_the_view_reports_the_build_the_install_was_proved_against(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E04: a profile can only refuse to inherit a score if the build it ran on is named."""
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    manager.attach_local(_attach(model="qwen3:4b"))
+    _ready_job(manager.install_jobs, model="qwen3:4b", runtime_version="0.32.4")
+    assert manager.routing().local.runtime_version == "0.32.4"
+
+
+def test_a_reused_runtime_still_reports_the_build_it_was_proved_against(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E04, unlike the window (D11): the record saw the daemon whether or not PPMA started it."""
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    manager.attach_local(_attach(model="qwen3:4b"))
+    _ready_job(manager.install_jobs, model="qwen3:4b", runtime_version="0.32.4", managed=False)
+    assert manager.routing().local.runtime_version == "0.32.4"
+
+
+def test_a_record_for_another_model_claims_no_build_for_the_bound_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A leftover record names the build that model was proved on, not the one bound now."""
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    manager.attach_local(_attach(model="qwen3:4b"))
+    _ready_job(manager.install_jobs, model="qwen3:8b", runtime_version="0.32.4")
+    assert manager.routing().local.runtime_version is None
+
+
+def test_an_install_that_named_no_build_reports_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A record from before the build was kept is not retroactively given one (D15)."""
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    manager.attach_local(_attach(model="qwen3:4b"))
+    _ready_job(manager.install_jobs, model="qwen3:4b")
+    assert manager.routing().local.runtime_version is None
 
 
 @pytest.mark.anyio

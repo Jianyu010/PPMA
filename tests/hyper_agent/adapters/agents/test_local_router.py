@@ -183,6 +183,7 @@ def _view(
     api_ready: bool = True,
     window: int | None = None,
     media: tuple[str, ...] | None = None,
+    runtime: str | None = None,
 ) -> RoutingView:
     return RoutingView(
         settings=RoutingSettings(
@@ -200,6 +201,7 @@ def _view(
             model="qwen3:4b" if local else None,
             context_tokens=window,
             media=media,
+            runtime_version=runtime,
         ),
         api_ready=api_ready,
     )
@@ -1372,6 +1374,30 @@ def test_the_drawn_pair_records_the_contract_it_was_asked_under() -> None:
     # What the pair asked for is: a different task, instructions or shape is a different contract.
     assert contract_key(replace(request, task="ingest.gate")) != pair.contract
     assert contract_key(replace(request, instructions="reply tersely")) != pair.contract
+
+
+def test_the_drawn_pair_records_the_runtime_build_it_was_asked_against() -> None:
+    """§20 E04: the pair names the daemon around the weights, not only the weights.
+
+    Upgrading a runtime in place changes how the same installed bytes answer, so a score earned
+    under one build may not be inherited by the next. The pair takes the build from the binding's
+    own record — the thing about to be asked — and a binding whose record names no build keeps
+    ``None`` rather than being filled in from whatever runs when the report is written.
+    """
+    api, local, sink = ApiLeg("api"), Leg("local"), Sink()
+    router = _router(api, local, _view(shadow=True, runtime="0.32.4"), shadow=sink)
+    _run(router, _ask())
+    ((pair, _),) = sink.offers
+    assert pair.runtime_version == "0.32.4"
+    # The contract is about the ask and the runtime is about the daemon: neither stands in for the
+    # other, and a build nobody recorded is recorded as unknown rather than assumed today's.
+    assert pair.contract == contract_key(_ask())
+
+    unknown = Sink()
+    router = _router(ApiLeg("api"), Leg("local"), _view(shadow=True), shadow=unknown)
+    _run(router, _ask())
+    ((unrecorded, _),) = unknown.offers
+    assert unrecorded.runtime_version is None
 
 
 def test_the_local_identity_records_a_digest_only_when_this_build_chose_the_bytes() -> None:

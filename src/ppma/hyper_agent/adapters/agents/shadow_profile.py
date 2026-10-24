@@ -33,6 +33,15 @@ a pair already in the store and a pair drawn today cannot be shown to have been 
 when the earlier one did not say. It keeps its own row rather than joining a known contract's.
 """
 
+UNRECORDED_RUNTIME = "unrecorded"
+"""The runtime build a bucket is named for when the pair's record did not name one (§18.3, E04).
+
+Same reasoning as ``UNRECORDED_CONTRACT`` one axis over: an upgraded daemon answers differently
+from the same weights, so a pair whose build nobody wrote down cannot be shown to belong with a
+pair whose build is known. It keeps its own row, and ``None`` is never read as "the build running
+today".
+"""
+
 MIN_REFERENCES = 50
 """References a bucket needs before its agreement means anything (§10.3 point 4)."""
 
@@ -125,6 +134,13 @@ class EngineEvidence:
     version with every bucket, and the row's name spells it too. ``None`` is the row of pairs whose
     build recorded none, which is its own row and never a known contract's.
     """
+    runtime: str | None = None
+    """The serving runtime's build these pairs were drawn against (§20 E04).
+
+    Beside ``key`` for the same reason as ``space`` and ``contract``: a build that upgrades changes
+    how the same weights answer, so its agreements are its own. ``None`` is the row of pairs whose
+    build named no runtime, which is never pooled with a build somebody stated.
+    """
     references: int = 0
     judged: int = 0
     equivalent: int = 0
@@ -211,6 +227,14 @@ def profiles(records: Iterable[ShadowRecord]) -> dict[str, EngineEvidence]:
     hand asks for this row with the same digest it would draw under, and a row it cannot name is
     evidence it does not have.
 
+    The runtime build is the fourth part, spelled after an ``@``:
+    ``space/engine#<contract>@<runtime>``. The engine identity names the weights and the contract
+    names the question; neither says which
+    daemon ran them, and upgrading a runtime in place changes how the same bytes answer. So a pair
+    carries the build its binding's record named at draw time, and a build nobody recorded keeps its
+    own ``@unrecorded`` row for the same reason the contract does — §18.3 line 513 publishes no
+    version it does not know, and an unknown runtime is never pooled with a stated one.
+
     Only settled pairs are in the sample: a run still going has not said anything yet. Pairs whose
     API side is not a usable reference are not in it either, which is the one place where the
     denominator differs from the number of stored pairs.
@@ -222,7 +246,7 @@ def profiles(records: Iterable[ShadowRecord]) -> dict[str, EngineEvidence]:
     nothing here can leave it out without also leaving out pairs that were never promoted.
     """
     grouped: dict[str, dict[tuple[str | None, str], ShadowRecord]] = {}
-    rows: dict[str, tuple[str, str | None, str | None]] = {}
+    rows: dict[str, tuple[str, str | None, str | None, str | None]] = {}
     for record in records:
         if not record.settled or not has_reference(record.pair):
             continue
@@ -230,13 +254,14 @@ def profiles(records: Iterable[ShadowRecord]) -> dict[str, EngineEvidence]:
         engine = identity.key if identity is not None else UNSTATED_ENGINE
         space = record.pair.request.space
         contract = record.pair.contract
-        bucket = f"{engine}#{contract or UNRECORDED_CONTRACT}"
+        runtime = record.pair.runtime_version
+        bucket = f"{engine}#{contract or UNRECORDED_CONTRACT}@{runtime or UNRECORDED_RUNTIME}"
         if space is not None:
             bucket = f"{space}/{bucket}"
-        # The bucket names the space, the engine and the contract; the evidence inside still names
-        # the *engine*, because that is the identity §20 E04 is about, and a space is a place and a
-        # contract is a wording, not a model.
-        rows.setdefault(bucket, (engine, space, contract))
+        # The bucket names the space, the engine, the contract and the runtime build; the evidence
+        # inside still names the *engine*, because that is the identity §20 E04 is about, and a
+        # space is a place, a contract is a wording and a runtime is a build, not a model.
+        rows.setdefault(bucket, (engine, space, contract, runtime))
         # First pair per request wins: later retries of the same request are the same case. The
         # space is in this key as well, so one space's retry never stands in for the other's case.
         grouped.setdefault(bucket, {}).setdefault((space, record.pair.request_id), record)
@@ -248,9 +273,13 @@ def profiles(records: Iterable[ShadowRecord]) -> dict[str, EngineEvidence]:
 
 
 def _evidence(
-    key: str, space: str | None, contract: str | None, records: list[ShadowRecord]
+    key: str,
+    space: str | None,
+    contract: str | None,
+    runtime: str | None,
+    records: list[ShadowRecord],
 ) -> EngineEvidence:
-    """Count one engine's settled pairs of one space and contract into §18.3's buckets.
+    """Count one engine's settled pairs of one space, contract and runtime into §18.3's buckets.
 
     A failure is a judged case and is checked first, because a run that failed has no verdict to
     read: §18.3 counts a technical failure as a known substitution failure, which is what keeps it
@@ -270,6 +299,7 @@ def _evidence(
         key=key,
         space=space,
         contract=contract,
+        runtime=runtime,
         references=len(records),
         judged=equivalent + differs + failed,
         equivalent=equivalent,

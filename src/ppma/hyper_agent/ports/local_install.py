@@ -262,6 +262,16 @@ class InstallJob(BaseModel):
     claim rather than whatever the catalog says today, and a record that names no classes is
     silent rather than restrictive (§20 R13).
     """
+    runtime_version: str | None = None
+    """The serving runtime's own version at the moment this install probed it; ``None``: not known.
+
+    Recorded from the runtime's answer rather than from the catalog, because it is the daemon that
+    runs the weights, not the model: two installs of the same pinned bytes under different runtime
+    builds are two serving environments, and §20 E04 wants the old profile no longer inherited when
+    that changes. ``None`` is "not established" — a record written before this was added, or a
+    runtime that would not say — and it is never filled in from the version this PPMA happens to
+    run today (§18.3 line 513: a version nobody knows is not published as a known one).
+    """
     probe_seconds: float | None = Field(default=None, ge=0.0)
     """How long the first synthetic answer took, once one has been asked; ``None`` before that.
 

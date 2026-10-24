@@ -1,8 +1,9 @@
 """Whether a model's agreement so far is enough evidence to start with it (#773 §18.3, §10.3).
 
-The §20 cases this file carries by name: E04 (a profile belongs to one engine *and* one ask
-contract, so a changed model, quantization, digest, template, framing or schema starts a new one
-instead of inheriting the old score), A06 (a row belongs to one space, so two spaces' private
+The §20 cases this file carries by name: E04 (a profile belongs to one engine, one ask contract
+*and* one runtime build, so a changed model, quantization, digest, template, framing, schema or
+daemon version starts a new one instead of inheriting the old score), A06 (a row belongs to one
+space, so two spaces' private
 samples are never mixed) and H10 (a repeated or retried pair is one case, and an old model's pairs
 never pollute a new profile). It also carries §18.3's worked example: 50 references, 43 supported,
 2 unknown, one technical failure, and the three numbers that follow from them: 86%, a lower bound
@@ -32,6 +33,7 @@ from ppma.hyper_agent.adapters.agents.shadow_profile import (
     BLOCKER_TOO_FEW_REFERENCES,
     MIN_REFERENCES,
     UNRECORDED_CONTRACT,
+    UNRECORDED_RUNTIME,
     EngineEvidence,
     has_reference,
     profiles,
@@ -82,6 +84,7 @@ def _pair(
     api_options: Any = None,
     local_engine: EngineIdentity | None = QWEN,
     contract: Any = _DRAWN,
+    runtime: str | None = None,
 ) -> ShadowPair:
     request = _request(shape, space=space, instructions=instructions)
     return ShadowPair(
@@ -98,6 +101,9 @@ def _pair(
         # What the router stamps at the draw site, so a hand-built pair is as current as a drawn
         # one unless a test is explicitly about an older or unrecorded contract.
         contract=contract_key(request) if contract is _DRAWN else contract,
+        # The runtime build the binding's record named at draw time; ``None`` is a build nobody
+        # recorded, which is its own row rather than the build running today (§20 E04).
+        runtime_version=runtime,
     )
 
 
@@ -112,6 +118,7 @@ def _record(
     api_options: Any = None,
     local_engine: EngineIdentity | None = QWEN,
     contract: Any = _DRAWN,
+    runtime: str | None = None,
     verdict: Verdict | None = None,
     failure: str | None = None,
 ) -> ShadowRecord:
@@ -126,6 +133,7 @@ def _record(
             api_options=api_options,
             local_engine=local_engine,
             contract=contract,
+            runtime=runtime,
         ),
         local_text=None if failure is not None else "a local answer",
         failure=failure,
@@ -166,11 +174,17 @@ def _row(
     *,
     contract: str | None = CURRENT,
     engine: EngineIdentity | str = QWEN,
+    runtime: str | None = None,
 ) -> str:
-    """The name ``profiles`` gives a row, spelled the way §18.3 reports it (E04, A06)."""
+    """The name ``profiles`` gives a row, spelled the way §18.3 reports it (E04, A06).
+
+    Four parts, because a row is four things: ``space/engine#contract@runtime``. The engine names
+    the weights, the contract names the question and the runtime names the daemon; a pair that
+    recorded none of the last two keeps an ``unrecorded`` row of its own.
+    """
     key = engine if isinstance(engine, str) else engine.key
     name = key if space is None else f"{space}/{key}"
-    return f"{name}#{contract or UNRECORDED_CONTRACT}"
+    return f"{name}#{contract or UNRECORDED_CONTRACT}@{runtime or UNRECORDED_RUNTIME}"
 
 
 def test_the_worked_example_reports_the_three_numbers_it_publishes() -> None:
@@ -508,3 +522,40 @@ def test_two_turns_asked_the_same_way_still_pool_under_one_contract() -> None:
     assert len(other) == 1, "a different framing text is a different contract, and only that"
     assert found[other[0]].references == 1
     assert found[other[0]].contract != CURRENT
+
+
+def test_a_runtime_upgrade_over_the_same_bytes_is_another_profile() -> None:
+    """§20 E04: the same weights under another runtime build do not inherit the old score.
+
+    The engine key already separates models and quantizations, and the contract separates how they
+    were asked; neither separates *who* ran them. An upgraded daemon answers differently from the
+    same installed bytes, so the two builds' agreements are two rows, and the row names the build
+    it belongs to rather than leaving a reader to guess which one produced the number.
+    """
+    found = profiles(
+        [
+            _agreed(request_id="req-1", runtime="0.32.4"),
+            _differed(request_id="req-2", runtime="0.32.4"),
+            _agreed(request_id="req-3", runtime="0.31.0"),
+        ]
+    )
+    assert found[_row(runtime="0.32.4")].references == 2
+    assert found[_row(runtime="0.32.4")].runtime == "0.32.4"
+    assert found[_row(runtime="0.32.4")].equivalent == 1
+    assert found[_row(runtime="0.31.0")].references == 1
+    assert found[_row(runtime="0.31.0")].equivalent == 1, "the upgraded build's own sample"
+    assert len(found) == 2, "two builds of one model under one contract are two rows"
+
+
+def test_a_pair_with_no_recorded_runtime_is_never_pooled_with_a_known_one() -> None:
+    """§18.3 line 513, one axis over: a build nobody recorded is not published as a known one.
+
+    An owner-attached runtime, or a record written before this build kept the version, leaves the
+    pair with ``None``. That is its own row: pooling it with a stated build would let an unknown
+    daemon's agreements be read as evidence for a build somebody named.
+    """
+    found = profiles([_agreed(request_id="req-1", runtime="0.32.4"), _agreed(request_id="req-2")])
+    assert found[_row(runtime="0.32.4")].references == 1
+    assert found[_row()].references == 1, "the unnamed build keeps the unrecorded row"
+    assert found[_row()].runtime is None
+    assert len(found) == 2, "an unknown runtime never joins a known one"

@@ -146,6 +146,17 @@ class ShadowPair:
     api_engine: EngineIdentity | None = None
     contract: str | None = None
 
+    runtime_version: str | None = None
+    """The build of the runtime that served the local leg, when PPMA's record knew one (§20 E04).
+
+    ``local_engine`` names the model and its quantized bytes; this names the daemon around them.
+    Upgrading the runtime in place changes how the same weights answer, so a score earned under one
+    build may not be inherited by another — and §18.3 line 513 refuses to publish a version it does
+    not know, which is why ``None`` is a value here rather than a default filled in at report time.
+    Read from the binding's own record at draw time (``LocalEngineView.runtime_version``), never
+    from whatever is installed when the report is written.
+    """
+
 
 EQUIVALENT = "equivalent"
 """Both engines published the same answer in the shape the request asked for (§18.2 first row).

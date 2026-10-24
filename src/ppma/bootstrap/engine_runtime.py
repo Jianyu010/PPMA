@@ -614,6 +614,7 @@ def _shadow_evidence(evidence: EngineEvidence) -> ShadowEvidence:
         key=evidence.key,
         space=evidence.space,
         contract=evidence.contract,
+        runtime=evidence.runtime,
         references=evidence.references,
         judged=evidence.judged,
         equivalent=evidence.equivalent,
@@ -1483,6 +1484,7 @@ class EngineManager:
             installed_model=installed.model if installed is not None else None,
             context_tokens=self._bound_window(installed),
             media=self._bound_media(installed),
+            runtime_version=self._bound_runtime_version(installed),
             removable=installed is not None and installed.already_present is False,
             reclaimable_bytes=installed.total_bytes if installed is not None else None,
         )
@@ -1501,6 +1503,21 @@ class EngineManager:
         if installed.model != (self._local_binding or {}).get("model"):
             return None
         return installed.context_tokens
+
+    def _bound_runtime_version(self, installed: InstallJob | None) -> str | None:
+        """The runtime build the bound model's install was proved against (§20 E04).
+
+        Like the media classes and unlike the window, this does not depend on who started the daemon
+        — the record observed it whether PPMA launched the runtime or reused the owner's. What it
+        requires is that the record names the model bound now, so a leftover record for a swapped
+        model cannot claim a build for the new one. ``None`` is "not known", which a profile keeps
+        as its own row rather than pooling with a build somebody stated.
+        """
+        if installed is None:
+            return None
+        if installed.model != (self._local_binding or {}).get("model"):
+            return None
+        return installed.runtime_version
 
     def _bound_media(self, installed: InstallJob | None) -> tuple[str, ...] | None:
         """The media classes the bound local model reads, when the catalog is where it came from.

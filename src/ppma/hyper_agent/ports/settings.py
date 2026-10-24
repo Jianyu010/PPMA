@@ -269,6 +269,17 @@ class LocalEngineView(BaseModel):
     router must not read it as "reads nothing": a vision model the owner brought themselves has no
     declared classes here and keeps being asked with pictures.
     """
+    runtime_version: str | None = None
+    """The build of the serving runtime this model's install was proved against (§20 E04).
+
+    Known wherever the installed record names the bound model, because it is the record's own
+    observation: the daemon answered ``/api/version`` before the pull and the number was kept. It is
+    the install's build, not a live reading — an owner who upgrades the runtime in place without
+    reinstalling still reads the old number here, which is why the profile names the build the
+    sample was drawn against rather than claiming to have measured today's. ``None`` is "not known"
+    — an attach, a model the owner already held, a record for another model — and a profile whose
+    runtime is unknown is its own row, never pooled with a known build's (§18.3 line 513).
+    """
     removable: bool = False
     """Whether PPMA put ``installed_model``'s bytes on disk and may therefore delete them (§8.2).
 
@@ -345,6 +356,14 @@ class ShadowEvidence(BaseModel):
     the instructions it was derived from, and ``None`` only for the row of pairs whose build
     recorded none. Two templates over the same installed bytes are two rows, so the score of one
     cannot be read as the other's.
+    """
+    runtime: str | None = None
+    """The serving runtime's build this row was drawn against, when the pair's record named one.
+
+    The engine key names the weights and the contract names the question; this names the daemon
+    around them, because an upgraded runtime answers differently from the same bytes (§20 E04).
+    ``None`` is the row of pairs whose build nobody recorded — its own row, never pooled with a
+    stated build (§18.3 line 513).
     """
     references: int = 0
     judged: int = 0

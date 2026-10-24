@@ -186,6 +186,19 @@ class InstallJobs:
             self._require_walking(job)
             return self._store(job.model_copy(update={"already_present": already_present}))
 
+    def record_runtime_version(self, job_id: str, version: str) -> InstallJob:
+        """Keep which build of the runtime this install was verified against (§20 E04).
+
+        ``version`` is the daemon's own answer, recorded while the install is still walking because
+        that is the only moment this build asks for it. It is not a claim about today: an owner who
+        upgrades the runtime in place keeps this record, so the profile names the build the install
+        was proved against rather than whichever build happens to run later.
+        """
+        with self._lock:
+            job = self._require(job_id)
+            self._require_walking(job)
+            return self._store(job.model_copy(update={"runtime_version": version}))
+
     def record_benchmark(self, job_id: str, profile: BenchmarkProfile) -> InstallJob:
         """Keep what the install test measured, and the one number the attach flow reports from it.
 

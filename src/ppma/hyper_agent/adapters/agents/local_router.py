@@ -539,6 +539,11 @@ class LocalRouterAgent:
             # instead of inheriting this one's score (§20 E04). Derived from the frozen request,
             # never from the owner's words: two turns asked the same way are one contract.
             contract=contract_key(request),
+            # Which build of the serving runtime will answer the local leg, from the same binding
+            # the pair is about (§20 E04). An in-place upgrade changes how the same weights answer,
+            # so a build the record cannot name stays unknown rather than inheriting a known one's
+            # score — which is also what §18.3 line 513 asks of a published version.
+            runtime_version=view.local.runtime_version,
         )
         try:
             await sink.offer(pair, local)
