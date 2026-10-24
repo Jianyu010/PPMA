@@ -10,7 +10,8 @@ rather than sent out relabelled as a comparison), Q02 (a structured answer is co
 discarded as a failure), Q05 (a pair nothing can judge is a verdict with a reason, never a
 positive example: an answered run carries `uncomparable` instead of entering `equivalent`), and A06
 (a pair belongs to the space it was drawn in: two spaces that name their requests the same way are
-two cases, and one space's pair is never an answer in another).
+two cases, one space's pair is never an answer in another, and a turn turned away as busy is no
+case at all).
 
 The store is the only place a shadow run exists. Its tests are therefore about the three ways a
 shadow could hurt the reply it shadows — waiting for it, queueing behind it, keeping it for ever —
@@ -798,6 +799,36 @@ def test_two_spaces_that_name_a_request_the_same_way_are_two_cases() -> None:
         assert store.counts().duplicates == 1
 
     asyncio.run(scenario())
+
+
+def test_a_run_in_one_space_does_not_consume_another_spaces_case() -> None:
+    # A06, H02: only one local run goes at a time, so a turn in a second space is turned away as
+    # busy rather than queued. That skip must leave the second space's request free: a skip is not
+    # a case, and recording its id would lose that space's turn for good while counting it against
+    # the space that was already running.
+    async def scenario() -> tuple[str, str, dict[str, int], int]:
+        store = ShadowPairs()
+        held = SlowAgent()
+        thesis = _pair("session-7", request=replace(_request(), space="thesis"))
+        assert await store.offer(thesis, held) == STORED
+        home = _pair("session-7", request=replace(_request(), space="home"))
+        skipped = await store.offer(home, SlowAgent())
+        held.release.set()
+        await store.idle()
+
+        # The same turn, once the other space's run is done: stored, not a duplicate of it.
+        after = SlowAgent()
+        after.release.set()
+        again = await store.offer(home, after)
+        await store.idle()
+        counts = store.counts()
+        return skipped, again, counts.by_space, counts.duplicates
+
+    skipped, again, by_space, duplicates = asyncio.run(scenario())
+    assert skipped == BUSY, "the second space was turned away, not queued behind the first"
+    assert again == STORED, "the skip consumed nothing: that space's case is still its own"
+    assert by_space == {"home": 1, "thesis": 1}
+    assert duplicates == 0
 
 
 def test_a_pair_answers_only_the_space_it_was_drawn_in() -> None:
