@@ -745,6 +745,34 @@ def test_a_switch_re_sends_the_frozen_prompt_unchanged() -> None:
     assert replace(second, deadline=None) == frozen, "nothing was reduced, trimmed or restamped"
 
 
+def test_a_rich_ask_reaches_the_local_leg_unrewritten() -> None:
+    """§20 Q17: the same task and context reach both ends, and nothing is rewritten for local.
+
+    S11 pins the frozen prompt for the plain ask. This pins it for the ask that actually carries
+    framing worth rewriting — instructions, two labelled context blocks, a shape and a sensitivity
+    set — on the path where a rewrite would be most tempting: the API failed and the backup is a
+    local model with a smaller window and no tools of its own. Dropping the context a small window
+    cannot hold, or reframing it as a "local candidate", would make the two answers incomparable
+    and would price a weaker engine as the same ask (§20 Q17, §10.3). The local leg therefore sees
+    the value the API leg saw, with its own slice of the deadline as the only difference.
+    """
+    api = Leg("api", error=TransientInferenceError("api is down"))
+    local = Leg("local")
+    router = _router(api, local, _view(strictness=100, seconds=30.0), clock=Clock())
+    frozen = _rich_ask()
+    _run(router, frozen)
+
+    (api_saw,) = api.seen
+    (local_saw,) = local.seen
+    assert local_saw.instructions == frozen.instructions
+    assert local_saw.question == frozen.question
+    assert local_saw.shape == frozen.shape
+    assert [block.label for block in local_saw.context] == ["NOW", "SURFACE_EXTERNAL"]
+    assert local_saw.context == frozen.context
+    assert local_saw.sensitivity == frozen.sensitivity
+    assert replace(local_saw, deadline=api_saw.deadline) == api_saw, "the local leg saw a rewrite"
+
+
 # --- what the owner can see afterwards (#773 §16) -----------------------------------------
 
 
