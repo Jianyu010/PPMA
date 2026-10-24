@@ -380,6 +380,61 @@ class TestRegressionMetrics(unittest.TestCase):
         very_late["finished_at"] = "2100-10-08T12:00:00Z"
         assert self._compare(very_late)["baseline_count"] == 0
 
+    def test_reset_fast_candidate_clock_does_not_suppress_new_normal_runs(self) -> None:
+        self._five()
+        fast_candidate = run(7)
+        fast_candidate["started_at"] = "2099-10-07T11:00:00Z"
+        fast_candidate["finished_at"] = "2099-10-07T12:00:00Z"
+        reset(
+            self.history,
+            extract(fast_candidate, SHA)[0],
+            "restart after future-dated worker evidence",
+            "maintainer",
+        )
+        for i in range(8, 13):
+            later = run(i)
+            later["started_at"] = f"2026-12-{i:02}T11:00:00Z"
+            later["finished_at"] = f"2026-12-{i:02}T12:00:00Z"
+            assert self._ingest(later)["inserted"] == 1
+        candidate = run(20)
+        candidate["started_at"] = "2026-12-20T11:00:00Z"
+        candidate["finished_at"] = "2026-12-20T12:00:00Z"
+        assert self._compare(candidate)["baseline_count"] == 5
+
+    def test_reset_selected_candidate_identity_excluded_on_later_import(self) -> None:
+        self._five()
+        selected = run(7)
+        selected["started_at"] = "2099-10-07T11:00:00Z"
+        selected["finished_at"] = "2099-10-07T12:00:00Z"
+        reset(
+            self.history,
+            extract(selected, SHA)[0],
+            "restart and exclude selected candidate evidence",
+            "maintainer",
+        )
+        assert self._ingest(selected)["inserted"] == 1
+        future = run(8)
+        future["started_at"] = "2100-10-08T11:00:00Z"
+        future["finished_at"] = "2100-10-08T12:00:00Z"
+        assert self._compare(future)["baseline_count"] == 0
+
+    def test_long_benign_identifiers_accepted_without_masking_secret_shapes(self) -> None:
+        for valid in (
+            "task-model-2026-10-24-experimental-v2",
+            "disk-image-linux-2026-10-24-experimental-x64",
+        ):
+            candidate = run(7)
+            candidate["model"] = valid
+            assert extract(candidate, SHA)[0]["key"]["model"] == valid
+        for unsafe in (
+            "openai" + "sk-" + "x" * 40,
+            "openai" + "sk-proj-" + "X9" * 20,
+        ):
+            candidate = run(7)
+            candidate["model"] = unsafe
+            with pytest.raises(MetricsError, match="unsafe"):
+                extract(candidate, SHA)
+
     def test_baseline_reset_requires_audit_reason_and_preserves_history(self) -> None:
         self._five()
         candidate = extract(run(7), SHA)[0]
