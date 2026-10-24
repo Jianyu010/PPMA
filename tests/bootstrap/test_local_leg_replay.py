@@ -15,9 +15,10 @@ What this file pins:
   neither leg is served the other's words. The recorded ``replay:<leg>`` provenance says which one
   answered, so "the winner and its purpose are right" is checked, not only the text.
 * **A03, a miss stays a miss.** The local leg with no recording raises ``ReplayMiss``; the router
-  does not cover it with the API, and nothing connects to the endpoint the binding names. The
-  binding here points at a closed loopback port, so a live dial would raise ``OSError`` — a
-  switchable failure — and the API's words would come back instead; the test fails on that.
+  does not cover it with the API, and nothing reaches the local leg at all. The evidence is the
+  stand-in's own counter, not a socket error: the stand-in would answer happily if it were
+  consulted, so a live leg shows up as a non-zero count. In a real build the same dial is an
+  ``OSError`` — a failure the router switches on — which is exactly why this leg has to be a tape.
 * **A01, as far as one leg carries it.** The local key is not the API's key, an engine change starts
   a new namespace (one model's answer is not another's), and the dial is deliberately absent: the
   preference decides which leg is asked first, not what an engine answers.
@@ -193,8 +194,8 @@ def test_a_local_leg_with_no_recording_is_a_miss_and_not_a_connection(
         asyncio.run(replayed.ask(request))
 
     assert (len(api.seen), len(local.seen)) == (1, 0), (
-        "a miss was not covered by the API, and it did not reach the local endpoint — whose "
-        "closed port would have made a live dial an OSError, a failure routing switches on"
+        "a miss was not covered by the API, and nothing reached the local leg — this count, not a "
+        "socket error, is the evidence: the stand-in answers whenever it is asked"
     )
 
 
