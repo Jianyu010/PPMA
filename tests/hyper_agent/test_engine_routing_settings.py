@@ -41,12 +41,14 @@ from ppma.hyper_agent.ports.local_process import ProcessHandle
 from ppma.hyper_agent.ports.local_runtime import LocalRuntimeError, PulledModel, PullProgress
 from ppma.hyper_agent.ports.settings import (
     POLICY_VERSION,
+    DispatchCheckIn,
     EngineUpdate,
     LocalAttach,
     LocalSelectionUpdate,
     RoutingSettings,
     RoutingUpdate,
     ShadowUpdate,
+    TrustUpdate,
 )
 from ppma.hyper_agent.ports.shadow import ShadowPair
 from ppma.hyper_agent.ports.trust import SENSITIVE
@@ -160,6 +162,43 @@ def test_the_dial_never_touches_a_slots_clearance(
     before = manager.views()
     manager.set_routing(RoutingUpdate(strictness=0))
     assert manager.views() == before
+
+
+def test_saving_the_dial_leaves_every_other_saved_block_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§20 Q12: one file holds the slots, the roster, the remembered choices, the pins and the
+    local engine, and the dial's save rewrites all of it.
+
+    So everything except the preference has to come back unchanged: a save that rebuilt one of
+    those blocks from a stale copy would drop a pin, a remembered choice or a binding the owner
+    never touched, which is exactly how a preference would start changing what the Core does.
+    """
+    path = tmp_path / "engines.json"
+    manager = _manager(path, monkeypatch)
+    manager.update("main", API_URL)
+    manager.set_trust("main", TrustUpdate(trust="approved-cloud", cleared=["health"]))
+    manager.attach_local(_attach())
+    manager.set_dispatch("claude-code", DispatchCheckIn(checked_in=True))
+
+    before = json.loads(path.read_text(encoding="utf-8"))
+    # Non-vacuous: every block has to be there before "left alone" means anything.
+    for block in ("slots", "dispatch", "remembered", "pins"):
+        assert before[block], f"{block} is empty, so leaving it alone would prove nothing"
+    assert before["local"]["binding"], "the binding has to be there to be left alone"
+
+    manager.set_routing(RoutingUpdate(strictness=0))
+
+    after = json.loads(path.read_text(encoding="utf-8"))
+    for block in ("slots", "dispatch", "remembered", "pins", "local"):
+        assert after[block] == before[block], f"the dial's save rewrote {block}"
+    moved = {
+        key
+        for key in set(after["routing"]) | set(before["routing"])
+        if after["routing"].get(key) != before["routing"].get(key)
+    }
+    assert moved <= {"strictness", "policy_version"}, moved
+    assert after["routing"]["strictness"] == 0
 
 
 @pytest.mark.parametrize("value", [-1, 101, 50.0, True, "50"])

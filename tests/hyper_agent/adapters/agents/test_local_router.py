@@ -14,7 +14,8 @@ a spent bound may not send again), B05 (a money refusal buys no second attempt, 
 that looks free), S11 (a switch re-sends the frozen prompt: nothing is rebuilt, re-reduced or
 re-trimmed for the second leg), R12 (off restores the old answer for every task spelling), R17 (no
 fallback exists and the router says so instead of inventing one), S01 (no send for a label the
-target may not see), plus the H cases the shadow offers are counted under.
+target may not see), Q12 (the dial chooses the order, never the words: the same ask reaches either
+engine unchanged), plus the H cases the shadow offers are counted under.
 
 Offline: both legs are recording stand-ins; no socket and no provider is involved.
 """
@@ -242,6 +243,47 @@ def test_the_dial_picks_the_first_target_and_a_tie_goes_to_the_api(dial: int, fi
     assert answer.provenance.adapter == first
     other = local if first == "api" else api
     assert not other.seen, "the first target answering ends the ask"
+
+
+def _rich_ask() -> AskRequest:
+    """One ask with every part a prompt carries, so "the same words" is a real comparison."""
+    return AskRequest(
+        task="converse.reply",
+        instructions="Answer the owner's question in their own words.",
+        question="what did I spend on the dentist?",
+        shape=TextShape(),
+        context=(
+            ContextBlock(label="NOW", content='"2026-10-23"', media_type="text/plain"),
+            ContextBlock(label="SURFACE_EXTERNAL", content='[{"claim": "dentist"}]'),
+        ),
+        budget=AskBudget(max_seconds=30),
+        sensitivity=frozenset({"financial"}),
+    )
+
+
+def test_the_dial_only_decides_who_is_asked_first() -> None:
+    """§20 Q12: a preference is not a fact standard, so it cannot re-cut the question.
+
+    The same business ask reaches whichever engine is preferred as the value the other end would
+    have sent — instructions, question, labelled context, shape, budget and labels included — and
+    the engine that was not preferred is not asked at all. The dial is therefore an order, not an
+    edit: nothing here can lower an action threshold or soften what the Core asks for.
+    """
+    request = _rich_ask()
+    local_first_api, local_first_local = Leg("api"), Leg("local")
+    _run(_router(local_first_api, local_first_local, _view(strictness=0)), request)
+    api_first_api, api_first_local = Leg("api"), Leg("local")
+    _run(_router(api_first_api, api_first_local, _view(strictness=100)), request)
+
+    (local_saw,) = local_first_local.seen
+    (api_saw,) = api_first_api.seen
+    assert local_saw == api_saw, "the dial changed the request, not only the order"
+    assert local_saw.question == request.question
+    assert local_saw.context == request.context
+    assert local_saw.sensitivity == request.sensitivity
+    # The preference really was the only difference: each end asked one engine and not the other.
+    assert local_first_api.seen == []
+    assert api_first_local.seen == []
 
 
 # --- one failure switch, in both directions ------------------------------------------------
