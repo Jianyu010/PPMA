@@ -49,6 +49,7 @@ from ppma.hyper_agent.ports.settings import (
     ShadowUpdate,
 )
 from ppma.hyper_agent.ports.shadow import ShadowPair
+from ppma.hyper_agent.ports.trust import SENSITIVE
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 from ppma.runtime.local_benchmark import plan
 from ppma.runtime.local_install import InstallJobs
@@ -2286,6 +2287,70 @@ def test_after_the_model_is_deleted_the_next_reply_never_reaches_it(
         assert api.calls == 1
 
     assert all(held.model != PINNED.model for held in runtime.models())
+
+
+def test_revoking_the_api_clearance_costs_no_new_send(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S02: the withdrawal binds the engine's next ask, and local is the one fallback.
+
+    The paid engine's clearance is checked by the engine itself when an ask reaches it, not by the
+    routing view, so the view may still report the engine as ready after the owner withdrew the
+    clearance. Revoking it once the local engine is attached must cost no new send: the API leg
+    refuses before it dials and the local engine answers instead.
+    """
+    _fixed_machine(monkeypatch)
+    runtime = _FakeRuntime()
+    manager = _manager(tmp_path / "engines.json", monkeypatch, install_runtime=runtime)
+    engine = _CountingAgent("api")
+    # The built engine counts the asks that reached it rather than the ones the router tried. No
+    # slot is configured yet, so this replaces the stand-in `_manager` set up before any ask.
+    monkeypatch.setattr(
+        EngineManager, "_build", lambda self, value, secret: engine if value["kind"] else None
+    )
+    app = FastAPI()
+    app.include_router(router_for(manager, setup_token=manager.setup_token))
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 1)) as client:
+        client.headers.update({"X-PPMA-Setup-Token": manager.setup_token})
+        client.put(
+            "/_local/engines/main",
+            json={"kind": "openai", "base_url": API_URL.base_url, "model": API_URL.model},
+        )
+        # The owner cleared the paid engine for every label a reply can carry; the local engine is
+        # attached below, and the dial sits right of the midpoint, so the paid one goes first.
+        granted = client.put(
+            "/_local/engines/main/trust",
+            json={"trust": "approved-cloud", "cleared": sorted(SENSITIVE)},
+        )
+        assert granted.status_code == 200
+        client.put(
+            "/_local/routing",
+            json={"enabled": True, "strictness": 100, "interactive_deadline_seconds": 30},
+        )
+        _installed(client, runtime)
+        local = _CountingAgent("local")
+        router = LocalRouterAgent(
+            manager.agent,
+            lambda: local if manager.local_agent is not None else None,
+            state=manager.routing,
+            sends=manager.local_sends,
+        )
+        first = asyncio.run(router.ask(_reply_request()))
+        assert first.provenance.adapter == "api"
+        assert (engine.calls, local.calls) == (1, 0), "the first ask took the API-first order"
+
+        # The withdrawal clears nothing; the next ask must not spend a permission the view still
+        # reports, and must not need the owner to change the dial as well.
+        revoked = client.put("/_local/engines/main/trust", json={"trust": "cloud"})
+        assert revoked.status_code == 200
+        assert manager.routing().api_ready is True, "the engine is still configured"
+
+        second = asyncio.run(router.ask(_reply_request()))
+        assert engine.calls == 1, "a revoked engine received the ask anyway"
+        assert second.provenance.adapter == "local", "the local engine is the one fallback"
+        assert local.calls == 1
+
+    assert manager.routing().local.trust == "local", "the withdrawal is the paid engine's only"
 
 
 def test_deleting_the_local_model_leaves_every_other_engine_slot_configured(
