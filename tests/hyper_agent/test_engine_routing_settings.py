@@ -38,6 +38,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from ppma.api.engine_settings import router_for
+from ppma.bootstrap import _engine_ready
 from ppma.bootstrap import engine_runtime as engine_module
 from ppma.bootstrap.engine_runtime import EngineManager
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
@@ -136,6 +137,38 @@ def test_an_api_only_install_is_ready_without_any_local_model(
     view = manager.routing()
     assert view.api_ready is True
     assert view.local.status == "not_installed"
+
+
+def test_a_cli_main_reads_as_ready_without_claiming_an_http_api(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E03: ``api_ready`` names a configured main target, never an HTTP LLM API (§9).
+
+    The flag keeps the older vocabulary of a slot that was always an API. A main slot may now be
+    an OpenAI-compatible endpoint, a CLI or the JiuwenSwarm gateway, and all of them answer a
+    converse ask, so what the flag answers is "a main target exists" — the question the GUI's
+    "no engine is configured" message asks — and not "a peer speaks HTTP". The docstrings at the
+    flag and at ``_engine_ready`` say so; this pins it, including the half that keeps the local
+    model out of the API role: the flag may only read a ``main`` slot, and the readiness check
+    accepts the local engine separately, so a working local model cannot stand in as this peer.
+    """
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    manager.update("main", EngineUpdate(kind="codex"))
+    cli = manager.routing()
+    assert cli.api_ready is True, "a CLI main is a configured main target"
+    assert cli.local.status == "not_installed", "the local engine had nothing to do with it"
+
+    # One `main` slot answers, whichever kind it is, and that is the whole of the flag's meaning:
+    # the same install also satisfies the readiness check the GUI's light reads.
+    assert _engine_ready(manager) is True
+
+    # The local engine alone never makes the flag true: `Kind` has no local member, so a working
+    # local model with no main slot is ready without being an API peer.
+    local_only = _manager(tmp_path / "local-only.json", monkeypatch)
+    local_only.attach_local(_attach())
+    assert local_only.routing().local.status != "not_installed"
+    assert local_only.routing().api_ready is False, "the local model is not the API peer"
+    assert _engine_ready(local_only) is True, "but it is still an engine that can answer"
 
 
 def test_a_local_engine_the_main_slot_already_names_is_not_a_backup(

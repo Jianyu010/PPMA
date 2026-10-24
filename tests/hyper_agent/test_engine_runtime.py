@@ -1812,6 +1812,51 @@ def test_a_blank_key_save_deletes_a_bound_entry_so_a_later_return_cannot_resurre
     assert manager._saved_probe_key("main", "https://a.example/v1") is None
 
 
+def test_a_cli_switch_keeps_the_key_and_the_blank_save_that_follows_still_clears_it(
+    tmp_path: Path,
+) -> None:
+    """#936, §20 S10: the remembered form clears the same way the slot's own entry does.
+
+    A slot switched to a CLI kind keeps the API settings it last had in the file's ``remembered``
+    section together with the key (#904, #1344), so a detour through a CLI never costs the owner
+    the credential they saved. The bound-entry test beside the plain one pins the blank save while
+    the keyed backend is the slot's own; here it is only remembered, and
+    that is a different read: ``keyed`` is built out of ``self._remembered`` rather than out of the
+    slot, and the switch that got there took the vault-skipping branch. Both halves are pinned
+    below.
+    """
+    path = tmp_path / "engines.json"
+    keychain = MemorySecrets()
+    manager = EngineManager(path=path, secrets=keychain)
+    manager.update(
+        "main",
+        EngineUpdate(kind="openai", base_url="https://a.example/v1", model="m", api_key="k"),
+    )
+    assert manager._saved_probe_key("main", "https://a.example/v1") == "k"
+
+    # A CLI backend leaves the key where it is: no keychain access at all, so the owner's API
+    # settings survive the switch and the remembered endpoint still answers for its own URL.
+    manager.update("main", EngineUpdate(kind="codex"))
+    assert json.loads(keychain.data["main"]) == {"base_url": "https://a.example/v1", "key": "k"}
+    assert manager._saved_probe_key("main", "https://a.example/v1") == "k"
+
+    # Returning to that backend and submitting an empty key box deletes the entry, although the
+    # slot itself no longer named the URL when the save began.
+    blank = manager.update(
+        "main", EngineUpdate(kind="openai", base_url="https://a.example/v1", model="m", api_key="")
+    )
+    assert not blank.has_api_key
+    assert "main" not in keychain.data
+
+    # ... and a later return to the remembered URL hands nothing out and rebinds nothing.
+    back = manager.update(
+        "main", EngineUpdate(kind="openai", base_url="https://a.example/v1", model="m")
+    )
+    assert not back.has_api_key
+    assert "main" not in keychain.data
+    assert manager._saved_probe_key("main", "https://a.example/v1") is None
+
+
 def test_a_disconnect_without_an_openai_backend_deletes_a_plain_entry(
     tmp_path: Path,
 ) -> None:
