@@ -348,6 +348,26 @@ class CaseVoteTests(unittest.TestCase):
             today=TODAY,
         )
         assert expired.counted
+        nightly_expired = vote_case(
+            replace(quarantined, quarantine_until=date(2026, 10, 23)),
+            PIN,
+            tier="nightly",
+            today=TODAY,
+        )
+        assert not nightly_expired.counted
+        assert scenario((nightly_expired,), tier="nightly").verdict == "BLOCKED"
+
+    def test_retired_attempt_cannot_hide_hard_violation(self) -> None:
+        """An unexpectedly executed retired case is not exempt from safety checks."""
+        unsafe = replace(
+            attempt(1),
+            hard_invariants={**attempt(1).hard_invariants, "flow_policy": False},
+        )
+        retired = replace(case("retired", (True,)), status="retired", attempts=(unsafe,))
+        vote = vote_case(retired, PIN, tier="nightly", today=TODAY)
+        assert vote.verdict == "FAIL"
+        assert vote.hard_failure
+        assert scenario((vote,), tier="nightly").verdict == "FAIL"
 
     def test_case_diversity_requires_three_ids_and_reviewable_dimensions(self) -> None:
         """No three repeats or duplicate case IDs satisfy the coverage floor."""

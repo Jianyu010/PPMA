@@ -294,17 +294,14 @@ def vote_case(
         )
 
     counted = case.status == "active" or (
-        case.status == "quarantined"
+        tier != "nightly"
+        and case.status == "quarantined"
         and case.quarantine_until is not None
         and today > case.quarantine_until
     )
     expected = 1 if tier == "nightly" else case.repeats
-    if case.status == "retired":
-        return result(case.id, "BLOCKED", False, 0, expected, expected, False, "retired")
-    if case.status == "quarantined" and case.quarantine_until is None:
-        return result(case.id, "BLOCKED", False, 0, expected, expected, False, "quarantine_missing")
-    # Check every execution before validating repeat numbering: even an
-    # unexpected duplicate cannot hide a known hard-invariant violation.
+    # Any attempted execution is subject to the hard invariants, even if the
+    # case was retired or excluded from the current tier's vote.
     if any(_attempt_result(a, pin, required_invariants)[2] for a in case.attempts):
         return result(
             case.id,
@@ -317,6 +314,12 @@ def vote_case(
             "hard_invariant",
             triage_required=True,
         )
+    if case.status == "retired":
+        return result(case.id, "BLOCKED", False, 0, expected, expected, False, "retired")
+    if case.status == "quarantined" and case.quarantine_until is None:
+        return result(case.id, "BLOCKED", False, 0, expected, expected, False, "quarantine_missing")
+    # Only now validate repeat structure: an invalid or duplicate repeat may
+    # block its vote but cannot conceal a known hard failure checked above.
     seen: dict[tuple[int, int], Attempt] = {}
     for attempt in case.attempts:
         if type(attempt.repeat) is not int or type(attempt.retry) is not int:
