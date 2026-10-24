@@ -433,6 +433,71 @@ def test_a_text_pair_is_answered_but_uncomparable_until_a_rubric_exists() -> Non
     asyncio.run(scenario())
 
 
+def test_the_three_verdicts_are_counted_apart_so_an_unjudged_pair_is_no_positive() -> None:
+    # Q05: "unknown counts as coverage, never as a positive". The verdict layer says so - a pair
+    # nothing can judge is `uncomparable` with a reason - but the diagnostics block is the thing
+    # readers and the owner's screen actually publish, and there `equivalent` is the positive
+    # number. One store holding all three kinds is the only shape that can catch a counter which
+    # folds the unjudged pairs into the agreed ones: with one pair of each kind, `equivalent` can
+    # only read 1 if the verdicts are counted apart, and the three numbers have to add up to the
+    # number of verdicts rather than to more.
+    async def scenario() -> None:
+        store = ShadowPairs()
+        agree = SlowAgent(text=None, answered_json={"decision": "yes", "confidence": 0.5})
+        agree.release.set()
+        assert (
+            await store.offer(
+                _pair(
+                    "req-agree",
+                    request=AskRequest(
+                        task="converse.reply",
+                        instructions="reply",
+                        question="hello",
+                        shape=JsonShape(schema={"type": "object"}),
+                        budget=AskBudget(max_seconds=30),
+                    ),
+                    api_json={"confidence": 0.5, "decision": "yes"},
+                ),
+                agree,
+            )
+            == STORED
+        )
+        await store.idle()
+        disagree = SlowAgent(text=None, options={"yes": 0.2, "no": 0.8})
+        disagree.release.set()
+        assert (
+            await store.offer(
+                _pair(
+                    "req-disagree",
+                    request=AskRequest(
+                        task="converse.reply",
+                        instructions="reply",
+                        question="hello",
+                        shape=OptionsShape(options=("yes", "no")),
+                        budget=AskBudget(max_seconds=30),
+                    ),
+                    api_options={"yes": 0.9, "no": 0.1},
+                ),
+                disagree,
+            )
+            == STORED
+        )
+        await store.idle()
+        unjudged = SlowAgent()
+        unjudged.release.set()
+        assert await store.offer(_pair("req-unjudged"), unjudged) == STORED
+        await store.idle()
+
+        counts = store.counts()
+        assert (counts.equivalent, counts.differs) == (1, 1), "each verdict keeps its own counter"
+        assert counts.uncomparable == 1, "the unjudged pair is coverage, not agreement"
+        assert counts.answered == 3, "all three answered; only one of them agreed"
+        assert counts.equivalent + counts.differs + counts.uncomparable == counts.settled
+        assert counts.verdict_reasons == {REASON_NEEDS_RUBRIC: 1}
+
+    asyncio.run(scenario())
+
+
 def test_an_answer_with_nothing_in_it_is_still_a_failure() -> None:
     # H05: an answer whose every shape field is empty is a failure, not an empty answer, and it has
     # no verdict because there is nothing to compare.
