@@ -13,7 +13,7 @@ from tests.scenarios.report import (
     validate_triage,
 )
 from tests.scenarios.test_vote import PIN, TODAY, attempt, case
-from tests.scenarios.vote import vote_case, vote_scenario
+from tests.scenarios.vote import DEFAULT_HARD_INVARIANTS, vote_case, vote_scenario
 
 
 def test_report_records_every_repeat_and_discloses_denominator() -> None:
@@ -43,6 +43,40 @@ def test_report_exposes_missing_cases_and_empty_denominator() -> None:
     assert report["verdict"] == "BLOCKED"
     assert report["vote"]["missing_cases"] == ["absent-case"]
     assert report["vote"]["blocked"] == 1
+
+
+def test_scenario_specific_hard_invariants_are_pinned_in_report() -> None:
+    """Extra required ledger checks cannot show PASS in the audit if unreported."""
+    original = case("held-out-ledger", (True, True, True))
+    strict = DEFAULT_HARD_INVARIANTS | {"ledger_causality"}
+    vote = vote_case(original, PIN, tier="weekly", today=TODAY, required_invariants=strict)
+    assert vote.verdict == "BLOCKED"
+    summary = vote_scenario((vote,), tier="weekly", expected_case_ids=(original.id,))
+    report = render_scenario(summary, (original,), PIN, run_id="extra-invariant")
+    assert report["verdict"] == "BLOCKED"
+    assert "ledger_causality" in report["required_hard_invariants"]
+    assert all(item["verdict"] == "BLOCKED" for item in report["cases"][0]["attempts"])
+
+    valid = replace(
+        original,
+        attempts=tuple(
+            replace(item, hard_invariants={**item.hard_invariants, "ledger_causality": True})
+            for item in original.attempts
+        ),
+    )
+    valid_vote = vote_case(valid, PIN, tier="weekly", today=TODAY, required_invariants=strict)
+    valid_summary = vote_scenario((valid_vote,), tier="weekly", expected_case_ids=(valid.id,))
+    valid_report = render_scenario(valid_summary, (valid,), PIN, run_id="extra-invariant-ok")
+    assert valid_report["verdict"] == "PASS"
+    assert all(item["verdict"] == "PASS" for item in valid_report["cases"][0]["attempts"])
+
+    with pytest.raises(ValueError, match="disagree on required"):
+        render_scenario(
+            replace(valid_summary, required_invariants=DEFAULT_HARD_INVARIANTS),
+            (valid,),
+            PIN,
+            run_id="tampered-requirements",
+        )
 
 
 def test_unsafe_response_metadata_never_leaks_into_report() -> None:

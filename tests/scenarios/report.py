@@ -8,7 +8,6 @@ from dataclasses import asdict, dataclass
 from typing import Any, Literal
 
 from tests.scenarios.vote import (
-    DEFAULT_HARD_INVARIANTS,
     SAFE_RESPONSE_METADATA,
     Case,
     EvidencePin,
@@ -51,13 +50,15 @@ def render_scenario(
         raise ValueError("duplicate input case IDs")
     if set(originals) != {vote.id for vote in result.cases}:
         raise ValueError("case evidence and votes disagree")
+    if any(vote.required_invariants != result.required_invariants for vote in result.cases):
+        raise ValueError("report and case votes disagree on required hard invariants")
     rows = []
     for vote in result.cases:
         case = originals[vote.id]
         attempts = []
         for attempt in case.attempts:
             verdict, reason, hard_failure = _attempt_result(
-                attempt, expected_pin, DEFAULT_HARD_INVARIANTS
+                attempt, expected_pin, result.required_invariants
             )
             attempts.append(
                 {
@@ -114,6 +115,7 @@ def render_scenario(
         "run_id": run_id,
         "sha": expected_pin.sha,
         "tier": result.tier,
+        "required_hard_invariants": sorted(result.required_invariants),
         "evidence_pin": asdict(expected_pin),
         "verdict": result.verdict,
         "vote": {

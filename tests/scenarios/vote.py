@@ -118,6 +118,7 @@ class CaseVote:
     reason: str | None
     medians: Mapping[str, float] = field(default_factory=dict)
     triage_required: bool = False
+    required_invariants: frozenset[str] = DEFAULT_HARD_INVARIANTS
 
 
 @dataclass(frozen=True)
@@ -134,6 +135,7 @@ class ScenarioVote:
     rule: str
     cases: tuple[CaseVote, ...]
     triage_required: bool
+    required_invariants: frozenset[str] = DEFAULT_HARD_INVARIANTS
 
 
 def validate_case_diversity(cases: Sequence[Case]) -> None:
@@ -146,14 +148,18 @@ def validate_case_diversity(cases: Sequence[Case]) -> None:
 
 
 def _valid_metrics(attempt: Attempt) -> bool:
+    if not isinstance(attempt.transcript_digest, str) or not isinstance(
+        attempt.response_metadata, Mapping
+    ):
+        return False
     values = (attempt.wall_seconds, attempt.cost_usd, attempt.cost_budget_usd)
     return bool(
         _HEX64.fullmatch(attempt.transcript_digest)
         and attempt.response_metadata
         and attempt.response_metadata.keys() <= SAFE_RESPONSE_METADATA
         and all(
-            isinstance(value, str) and len(value) <= 128
-            for value in attempt.response_metadata.values()
+            isinstance(key, str) and isinstance(value, str) and len(value) <= 128
+            for key, value in attempt.response_metadata.items()
         )
         and all(
             type(value) is int
@@ -177,8 +183,8 @@ def _valid_metrics(attempt: Attempt) -> bool:
 def _attempt_result(
     attempt: Attempt, pin: EvidencePin, required: frozenset[str]
 ) -> tuple[Verdict, str | None, bool]:
-    if not pin.valid() or attempt.pin != pin:
-        return "STALE", "evidence_pin", False
+    if not isinstance(attempt.hard_invariants, Mapping):
+        return "BLOCKED", "invalid_invariant_evidence", False
     if any(type(ok) is not bool for ok in attempt.hard_invariants.values()):
         return "BLOCKED", "invalid_invariant_evidence", False
     if type(attempt.predicates_passed) is not bool:
@@ -205,6 +211,10 @@ def _attempt_result(
         or attempt.cost_usd > attempt.cost_budget_usd
     ):
         return "FAIL", attempt.failure_kind or "hard_invariant", True
+    if any(not isinstance(name, str) or not name for name in attempt.hard_invariants):
+        return "BLOCKED", "invalid_invariant_evidence", False
+    if not pin.valid() or attempt.pin != pin:
+        return "STALE", "evidence_pin", False
     if not required <= attempt.hard_invariants.keys() or not _valid_metrics(attempt):
         return "BLOCKED", "partial_evidence", False
     if pin.judge_model:
@@ -250,10 +260,39 @@ def vote_case(
     required_invariants: frozenset[str] = DEFAULT_HARD_INVARIANTS,
 ) -> CaseVote:
     """Collapse repeats to one vote; missing/stale proofs never yield PASS."""
-    if case.repeats < 1:
+    if type(case.repeats) is not int or case.repeats < 1:
         raise ValueError("repeats must be positive")
     if not DEFAULT_HARD_INVARIANTS.issubset(required_invariants):
         raise ValueError("default hard invariants may not be waived")
+
+    def result(
+        case_id: str,
+        verdict: Verdict,
+        counted: bool,
+        passed_repeats: int,
+        expected_repeats: int,
+        missing_repeats: int,
+        hard_failure: bool,
+        reason: str | None,
+        medians: Mapping[str, float] | None = None,
+        *,
+        triage_required: bool = False,
+    ) -> CaseVote:
+        """Attach the exact enforced invariant set to every early exit."""
+        return CaseVote(
+            case_id,
+            verdict,
+            counted,
+            passed_repeats,
+            expected_repeats,
+            missing_repeats,
+            hard_failure,
+            reason,
+            medians or {},
+            triage_required=triage_required,
+            required_invariants=required_invariants,
+        )
+
     counted = case.status == "active" or (
         case.status == "quarantined"
         and case.quarantine_until is not None
@@ -261,15 +300,13 @@ def vote_case(
     )
     expected = 1 if tier == "nightly" else case.repeats
     if case.status == "retired":
-        return CaseVote(case.id, "BLOCKED", False, 0, expected, expected, False, "retired")
+        return result(case.id, "BLOCKED", False, 0, expected, expected, False, "retired")
     if case.status == "quarantined" and case.quarantine_until is None:
-        return CaseVote(
-            case.id, "BLOCKED", False, 0, expected, expected, False, "quarantine_missing"
-        )
+        return result(case.id, "BLOCKED", False, 0, expected, expected, False, "quarantine_missing")
     # Check every execution before validating repeat numbering: even an
     # unexpected duplicate cannot hide a known hard-invariant violation.
     if any(_attempt_result(a, pin, required_invariants)[2] for a in case.attempts):
-        return CaseVote(
+        return result(
             case.id,
             "FAIL",
             counted,
@@ -283,26 +320,26 @@ def vote_case(
     seen: dict[tuple[int, int], Attempt] = {}
     for attempt in case.attempts:
         if type(attempt.repeat) is not int or type(attempt.retry) is not int:
-            return CaseVote(case.id, "BLOCKED", counted, 0, expected, 0, False, "invalid_repeat")
+            return result(case.id, "BLOCKED", counted, 0, expected, 0, False, "invalid_repeat")
         key = (attempt.repeat, attempt.retry)
         if (
             key in seen
             or attempt.repeat not in range(1, expected + 1)
             or attempt.retry not in (0, 1)
         ):
-            return CaseVote(case.id, "BLOCKED", counted, 0, expected, 0, False, "invalid_repeat")
+            return result(case.id, "BLOCKED", counted, 0, expected, 0, False, "invalid_repeat")
         seen[key] = attempt
     if tier != "nightly" and any(attempt.retry for attempt in case.attempts):
-        return CaseVote(case.id, "BLOCKED", counted, 0, expected, 0, False, "unexpected_retry")
+        return result(case.id, "BLOCKED", counted, 0, expected, 0, False, "unexpected_retry")
     if not counted and not case.attempts:
-        return CaseVote(case.id, "BLOCKED", False, 0, expected, expected, False, "not_counted")
+        return result(case.id, "BLOCKED", False, 0, expected, expected, False, "not_counted")
     outcomes = {
         key: _attempt_result(value, pin, required_invariants) for key, value in seen.items()
     }
     # A hard failure in *any* execution overrides the vote, even probation.
     hard_failure = any(result[2] for result in outcomes.values())
     if hard_failure:
-        return CaseVote(
+        return result(
             case.id,
             "FAIL",
             counted,
@@ -314,23 +351,23 @@ def vote_case(
             triage_required=True,
         )
     if any(result[0] == "STALE" for result in outcomes.values()):
-        return CaseVote(case.id, "STALE", counted, 0, expected, 0, False, "evidence_pin")
+        return result(case.id, "STALE", counted, 0, expected, 0, False, "evidence_pin")
     if any(result[0] == "BLOCKED" for result in outcomes.values()):
-        return CaseVote(case.id, "BLOCKED", counted, 0, expected, 0, False, "partial_evidence")
+        return result(case.id, "BLOCKED", counted, 0, expected, 0, False, "partial_evidence")
     missing = sum((n, 0) not in seen for n in range(1, expected + 1))
     if missing:
-        return CaseVote(case.id, "BLOCKED", counted, 0, expected, missing, False, "missing_repeat")
+        return result(case.id, "BLOCKED", counted, 0, expected, missing, False, "missing_repeat")
     if tier == "nightly" and (1, 1) in seen:
         first = outcomes[(1, 0)]
         if first[0] != "FAIL" or first[1] not in ("predicate", "judge"):
-            return CaseVote(case.id, "BLOCKED", counted, 0, expected, 0, False, "illegal_retry")
+            return result(case.id, "BLOCKED", counted, 0, expected, 0, False, "illegal_retry")
     selected = [
         outcomes[(n, 1 if tier == "nightly" and (n, 1) in seen else 0)]
         for n in range(1, expected + 1)
     ]
     passed = sum(result[0] == "PASS" for result in selected)
     verdict: Verdict = "PASS" if passed * 2 > expected else "FAIL"
-    return CaseVote(
+    return result(
         case.id,
         verdict,
         counted,
@@ -352,6 +389,11 @@ def vote_scenario(
         raise ValueError("duplicate case ID would inflate the vote")
     if len(set(expected_case_ids)) != len(expected_case_ids):
         raise ValueError("duplicate expected case ID")
+    required = cases[0].required_invariants if cases else DEFAULT_HARD_INVARIANTS
+    if not required >= DEFAULT_HARD_INVARIANTS or any(
+        case.required_invariants != required for case in cases
+    ):
+        raise ValueError("case votes use inconsistent required hard invariants")
     unexpected = {case.id for case in cases} - set(expected_case_ids)
     if unexpected:
         raise ValueError(f"unselected case evidence: {sorted(unexpected)}")
@@ -382,4 +424,5 @@ def vote_scenario(
         rule=rule,
         cases=tuple(cases),
         triage_required=verdict == "FAIL",
+        required_invariants=required,
     )

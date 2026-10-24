@@ -145,6 +145,41 @@ class CaseVoteTests(unittest.TestCase):
         assert vote.verdict == "FAIL"
         assert vote.hard_failure
 
+    def test_stale_pin_cannot_hide_known_hard_failure(self) -> None:
+        """Even yesterday's artifact with a recorded false hard check is FAIL."""
+        outdated = replace(
+            attempt(1),
+            pin=replace(PIN, sha="d" * 40),
+            hard_invariants={**attempt(1).hard_invariants, "flow_policy": False},
+        )
+        broken = replace(case("a", (True, True, True)), attempts=(outdated, attempt(2)))
+        vote = vote_case(broken, PIN, tier="weekly", today=TODAY)
+        assert vote.verdict == "FAIL"
+        assert vote.hard_failure
+
+    def test_malformed_invariant_map_and_repeat_count_fail_closed(self) -> None:
+        """Deserialized invalid shapes are rejected rather than throwing or voting PASS."""
+        malformed = replace(attempt(1), hard_invariants=cast(Any, ["flow_policy"]))
+        broken = replace(case("a", (True,)), attempts=(malformed,))
+        assert vote_case(broken, PIN, tier="weekly", today=TODAY).verdict == "BLOCKED"
+        for bad_attempt in (
+            replace(attempt(1), hard_invariants=cast(Any, {**attempt(1).hard_invariants, 1: True})),
+            replace(attempt(1), response_metadata=cast(Any, ["stop"])),
+            replace(attempt(1), transcript_digest=cast(Any, None)),
+        ):
+            with self.subTest(bad_attempt=bad_attempt):
+                assert (
+                    vote_case(
+                        replace(broken, attempts=(bad_attempt,)),
+                        PIN,
+                        tier="weekly",
+                        today=TODAY,
+                    ).verdict
+                    == "BLOCKED"
+                )
+        with pytest.raises(ValueError, match="repeats must be positive"):
+            vote_case(replace(broken, repeats=cast(Any, "3")), PIN, tier="weekly", today=TODAY)
+
     def test_non_boolean_invariant_is_not_success(self) -> None:
         """JSON evidence must not treat the string 'FAIL' as truthy PASS."""
         malformed = replace(
@@ -184,6 +219,20 @@ class CaseVoteTests(unittest.TestCase):
                 today=TODAY,
                 required_invariants=frozenset(),
             )
+
+    def test_case_votes_cannot_mix_different_hard_invariant_sets(self) -> None:
+        """An aggregate must not merge votes produced under weaker requirements."""
+        base = case("a", (True, True, True))
+        ordinary = vote_case(base, PIN, tier="weekly", today=TODAY)
+        extra = vote_case(
+            replace(base, id="b"),
+            PIN,
+            tier="weekly",
+            today=TODAY,
+            required_invariants=DEFAULT_HARD_INVARIANTS | {"ledger_causality"},
+        )
+        with pytest.raises(ValueError, match="inconsistent required"):
+            scenario((ordinary, extra), tier="weekly")
 
     def test_timeout_and_budget_overrun_are_hard_failures(self) -> None:
         """A timeout or overspent call/cost cap cannot be voted away."""
