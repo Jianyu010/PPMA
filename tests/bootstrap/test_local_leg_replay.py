@@ -24,6 +24,10 @@ What this file pins:
   engine change on either side starts a new namespace (one model's answer is not another's). The
   dial is deliberately absent from both: the preference decides which leg is asked first, not what
   an engine answers.
+* **R11, at both ends of the dial.** With a System-1 model configured, an Options ask is answered by
+  a real engine on whichever side the dial prefers — the API main at 100, the local leg at 0 — and
+  S1 records no ask either way. The peer is named by the router, so the chain below never gets to
+  dispatch the shape to the slot it belongs to.
 
 Offline: both engines are counting stand-ins that fail the ask if replay reaches them, and the
 "local" one is patched in before the manager builds it, so no client is ever asked.
@@ -367,3 +371,34 @@ def test_an_options_ask_with_routing_on_answers_from_main_not_s1(
     replayed = _wired(tmp_path / "again", settings=settings, cassette=take, inference="replay")
     assert asyncio.run(replayed.ask(request)).provenance.adapter == "replay:api"
     assert (len(api.seen), len(s1.seen)) == (1, 0), "replay reached neither engine"
+
+
+def test_an_options_ask_at_the_local_end_still_avoids_the_s1_hop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R11: the other end of the dial does not hop to S1 either — the local leg answers."""
+    api, s1 = _Engine("api", "the api said this"), _Engine("s1", "the s1 said this")
+    local = _Engine("local", "the local said this")
+    # Both slot builds and the local build are stand-ins, so a hop to either is visible as a count.
+    _per_slot(monkeypatch, {"api-model": api, "s1-model": s1})
+    monkeypatch.setattr(EngineManager, "_build_local", lambda self: local)
+    take = _cassette(tmp_path)
+    request = _options_asked()
+    settings = _settings(tmp_path / "engines.json", dial=0)
+    EngineManager(path=settings, secrets=MemorySecrets()).update(
+        "system1", EngineUpdate(kind="openai", base_url=API_URL, model="s1-model")
+    )
+
+    recorded = _wired(tmp_path / "took", settings=settings, cassette=take, inference="record")
+    answer = asyncio.run(recorded.ask(request))
+    assert (answer.text, answer.provenance.adapter) == ("the local said this", "record:local")
+    assert not s1.seen, "the local end of the dial does not reach S1 either"
+    assert (len(api.seen), len(local.seen)) == (0, 1), (
+        "the local leg took the Options ask: preferring local does not mean asking both engines"
+    )
+
+    # Same take, same binding: the local leg's own recording answers, and no engine is reachable.
+    replayed = _wired(tmp_path / "again", settings=settings, cassette=take, inference="replay")
+    answer = asyncio.run(replayed.ask(request))
+    assert (answer.text, answer.provenance.adapter) == ("the local said this", "replay:local")
+    assert (len(api.seen), len(s1.seen), len(local.seen)) == (0, 0, 1), "replay reached no engine"
