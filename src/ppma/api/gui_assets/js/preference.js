@@ -50,6 +50,7 @@ export const FAILURE_WORDS = {
   "not-cleared": "was not cleared to answer",
   "out-of-time": "ran out of time",
   error: "returned an error",
+  "too-large": "was too long for the local model to read whole",
 };
 
 /** A counter as a whole number at or above zero, or null when it is not one. */

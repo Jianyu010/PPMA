@@ -23,6 +23,8 @@ Offline: both legs are recording stand-ins; no socket and no provider is involve
 from __future__ import annotations
 
 import asyncio
+import json
+import math
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -32,9 +34,11 @@ from ppma.hyper_agent.adapters.agents.local_router import (
     BACKUP_SLICE_SECONDS,
     FINALIZE_RESERVE_SECONDS,
     FIRST_SLICE_SECONDS,
+    SHADOW_SKIP_TOO_LARGE,
     LocalRouterAgent,
     LocalSends,
     attempt_seconds,
+    request_tokens,
 )
 from ppma.hyper_agent.adapters.agents.shadow_pairs import BUSY, STORED
 from ppma.hyper_agent.adapters.agents.switch_stats import SwitchStats
@@ -44,7 +48,11 @@ from ppma.hyper_agent.ports.ask import (
     AskAnswer,
     AskBudget,
     AskRequest,
+    Attachment,
     ContextBlock,
+    HistoryMessage,
+    JsonShape,
+    OptionsShape,
     TextShape,
 )
 from ppma.hyper_agent.ports.errors import (
@@ -159,6 +167,7 @@ def _view(
     shadow: bool = False,
     shadow_rate: float = 1.0,
     api_ready: bool = True,
+    window: int | None = None,
 ) -> RoutingView:
     return RoutingView(
         settings=RoutingSettings(
@@ -174,6 +183,7 @@ def _view(
             deployment_mode="external" if local else "none",
             base_url="http://127.0.0.1:11434/v1" if local else None,
             model="qwen3:4b" if local else None,
+            context_tokens=window,
         ),
         api_ready=api_ready,
     )
@@ -1035,3 +1045,131 @@ def test_a_busy_store_leaves_the_reply_untouched() -> None:
     answer = _run(router)
     assert (answer.provenance.adapter, answer.text) == ("api", "from api")
     assert [pair.request_id for pair, _ in sink.offers] == ["req-1"]
+
+
+# --- an ask the window cannot hold is never trimmed to fit (R13) ---------------------------
+#
+# §20 R13: no profile, an ask past the window, or media the target cannot read means the middle
+# tier answers or the ask has no candidate — never a trimmed prompt and never a dropped label. The
+# trim is the dangerous half: a model reads the first N tokens of a longer prompt and answers the
+# beginning of a question as though it were the whole one, so nothing downstream can tell that
+# answer from a good one. That is why the size is checked before the send rather than after.
+
+
+def _long_ask(tokens: int = 4000) -> AskRequest:
+    """An ask whose context alone is far past every window these tests set."""
+    return replace(_ask(), context=(ContextBlock(label="SURFACE_EXTERNAL", content="字" * tokens),))
+
+
+def test_an_ask_past_the_local_window_is_not_sent_to_the_local_engine() -> None:
+    """R13: the middle tier answers instead of a model being handed a prompt it will cut."""
+    api, local, stats = ApiLeg("api"), Leg("local"), SwitchStats()
+    router = _router(api, local, _view(strictness=0, window=1024), stats=stats)
+    answer = _run(router, _long_ask())
+    assert (answer.provenance.adapter, answer.text) == ("api", "from api")
+    assert local.seen == [], "the request was never handed over to be cut"
+    assert len(api.seen) == 1
+    counts = stats.snapshot()
+    # The dial is unchanged and so is the first target it picked: local is still what this owner
+    # asked for, it just could not read this one.
+    assert (counts.first_local, counts.answered_api, counts.switched) == (1, 1, 1)
+    assert counts.reasons == {"too-large": 1}
+    assert counts.last_reason == "too-large"
+
+
+def test_the_ask_that_does_not_fit_reaches_the_api_whole() -> None:
+    """R13: no trimming and no relabelling — the middle tier gets the ask the caller made."""
+    api, local = ApiLeg("api"), Leg("local")
+    request = replace(_long_ask(), sensitivity=frozenset({"personal"}))
+    router = _router(api, local, _view(strictness=0, window=1024))
+    _run(router, request)
+    sent = api.seen[0]
+    assert [block.content for block in sent.context] == [block.content for block in request.context]
+    assert (sent.question, sent.instructions) == (request.question, request.instructions)
+    assert sent.sensitivity == frozenset({"personal"}), "a label is never dropped to make it fit"
+
+
+def test_an_ask_that_fits_the_window_is_still_answered_locally() -> None:
+    api, local = ApiLeg("api"), Leg("local")
+    router = _router(api, local, _view(strictness=0, window=8192))
+    answer = _run(router, _long_ask(100))
+    assert answer.provenance.adapter == "local"
+    assert len(local.seen) == 1
+    assert not api.seen
+
+
+def test_the_window_is_a_ceiling_so_an_ask_that_exactly_fills_it_fits() -> None:
+    """The guard is "bigger than", never "as big as": a request at the window is read whole."""
+    request = _ask()
+    exact = request_tokens(request)
+    local = Leg("local")
+    fits = _run(_router(ApiLeg("api"), local, _view(strictness=0, window=exact)), request)
+    assert fits.provenance.adapter == "local"
+    over = _run(
+        _router(ApiLeg("api"), Leg("local"), _view(strictness=0, window=exact - 1)), request
+    )
+    assert over.provenance.adapter == "api"
+
+
+def test_an_unknown_window_never_blocks_the_local_engine() -> None:
+    """A runtime PPMA did not start has no window PPMA knows, and a guess is not a limit."""
+    api, local = ApiLeg("api"), Leg("local")
+    router = _router(api, local, _view(strictness=0, window=None))
+    answer = _run(router, _long_ask(20000))
+    assert answer.provenance.adapter == "local"
+    assert len(local.seen) == 1
+
+
+def test_the_api_first_dial_does_not_fall_back_to_an_engine_that_cannot_read_the_ask() -> None:
+    """R17: the fallback that exists on paper is absent for this ask, not tried and truncated."""
+    local, stats = Leg("local"), SwitchStats()
+    api = Leg("api", error=TransientInferenceError("down"))
+    router = _router(api, local, _view(strictness=100, window=1024), stats=stats)
+    with pytest.raises(TransientInferenceError):
+        _run(router, _long_ask())
+    assert local.seen == []
+    counts = stats.snapshot()
+    # The API's own failure is what the owner acts on, so it is the reason that gets counted; the
+    # size is counted whenever an answer exists to compare against (§20 R13).
+    assert (counts.first_api, counts.answered_local, counts.failed) == (1, 0, 1)
+    assert counts.reasons == {"error": 1}
+
+
+def test_an_ask_past_the_window_is_not_offered_as_a_shadow_pair() -> None:
+    """A pair is the frozen request asked again: a truncated half grades a different question."""
+    api, local, sink = ApiLeg("api"), Leg("local"), Sink()
+    router = _router(api, local, _view(shadow=True, window=1024), shadow=sink)
+    answer = _run(router, _long_ask())
+    assert answer.provenance.adapter == "api"
+    assert sink.offers == []
+    assert sink.skips == [SHADOW_SKIP_TOO_LARGE]
+
+
+def test_the_size_estimate_counts_a_wide_character_as_a_whole_token() -> None:
+    """Four ASCII characters to a token, one token per Chinese character (§20 R13)."""
+    empty = replace(_ask(), instructions="", question="")
+    assert request_tokens(replace(empty, question="abcd")) == 1
+    assert request_tokens(replace(empty, question="abcde")) == 2
+    assert request_tokens(replace(empty, question="字字字")) == 3
+
+
+def test_the_size_estimate_covers_what_the_engine_reads() -> None:
+    empty = replace(_ask(), instructions="", question="")
+    assert request_tokens(empty) == 0
+    assert request_tokens(replace(empty, context=(ContextBlock(label="A", content="abcd"),))) == 1
+    assert request_tokens(replace(empty, history=(HistoryMessage(role="user", text="abcd"),))) == 1
+    assert request_tokens(replace(empty, shape=OptionsShape(options=("abcd", "efgh")))) == 2
+    schema = {"type": "object", "title": "x" * 400}
+    shaped = replace(empty, shape=JsonShape(schema=schema))
+    assert request_tokens(shaped) == math.ceil(len(json.dumps(schema, sort_keys=True)) / 4)
+
+
+def test_the_size_estimate_is_a_floor_that_leaves_attachments_out() -> None:
+    """A picture is bytes rather than characters, so it is not counted and that is said out loud."""
+    attached = replace(
+        _ask(),
+        instructions="",
+        question="abcd",
+        attachments=(Attachment(name="a.txt", mime_type="text/plain", data=b"x" * 40_000),),
+    )
+    assert request_tokens(attached) == 1

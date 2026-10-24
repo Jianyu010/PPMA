@@ -251,6 +251,14 @@ class LocalEngineView(BaseModel):
     endpoint, and the weights stay where they were (§8.1), so the reminder that these bytes are
     PPMA's has to come from the record rather than from the current binding.
     """
+    context_tokens: int | None = None
+    """The window the running local engine reads, when PPMA is what chose it (§20 R13).
+
+    Known only where PPMA started the daemon itself: an install that had to launch a runtime handed
+    it this number, and the record keeps it. A service the owner already ran keeps whatever window
+    it was started with, and a record for another model says nothing about this one, so both answer
+    ``None`` — "not known", which the router must not read as "small".
+    """
     removable: bool = False
     """Whether PPMA put ``installed_model``'s bytes on disk and may therefore delete them (§8.2).
 
@@ -270,13 +278,15 @@ class LocalEngineView(BaseModel):
 RouteTarget = Literal["local", "api"]
 """Which engine an attempt used, or would be tried first."""
 
-SwitchReason = Literal["timeout", "unreachable", "not-cleared", "out-of-time", "error"]
+SwitchReason = Literal["timeout", "unreachable", "not-cleared", "out-of-time", "error", "too-large"]
 """Why the engine that was tried first did not answer (#773 §16).
 
 Kept to the causes the router can actually tell apart: a timeout, a transport error, a clearance
-refusal, a spent bound, and anything else that failed in a way the other engine could survive.
-"Naming which one happened" is what makes a switch explainable; the labels, prompts and answers
-that caused it are never part of this.
+refusal, a spent bound, anything else that failed in a way the other engine could survive, and one
+cause that is not a failure at all — ``too-large``, a request whose own size exceeds the window the
+local engine reads, so it is never sent there to be cut (§20 R13). "Naming which one happened" is
+what makes a switch explainable; the labels, prompts and answers that caused it are never part of
+this.
 """
 
 

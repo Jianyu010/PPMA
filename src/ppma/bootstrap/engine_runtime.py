@@ -1397,9 +1397,25 @@ class EngineManager:
             cleared=sorted(self._local_trust.cleared),
             catalog_selection=self._local_selection,
             installed_model=installed.model if installed is not None else None,
+            context_tokens=self._bound_window(installed),
             removable=installed is not None and installed.already_present is False,
             reclaimable_bytes=installed.total_bytes if installed is not None else None,
         )
+
+    def _bound_window(self, installed: InstallJob | None) -> int | None:
+        """The window the bound local engine reads, when PPMA is what set it (§20 R13).
+
+        Only a runtime PPMA launched has a window PPMA knows: the record keeps the number the
+        daemon was handed, and a restart hands it the same one. A service the owner already runs is
+        reused without a launch, so its window is whatever it was started with, and a record for a
+        different model says nothing about the bound one — both answer ``None``, which the router
+        reads as "not known" and never as "small".
+        """
+        if installed is None or installed.managed is None:
+            return None
+        if installed.model != (self._local_binding or {}).get("model"):
+            return None
+        return installed.context_tokens
 
     def _installed(self) -> InstallJob | None:
         """The newest install that finished ready, so the card can offer to delete its model.

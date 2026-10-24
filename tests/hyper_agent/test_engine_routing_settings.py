@@ -35,6 +35,8 @@ from ppma.hyper_agent.ports.local_benchmark import Measurement, SyntheticAsk, Sy
 from ppma.hyper_agent.ports.local_install import (
     CandidateList,
     HardwareSnapshot,
+    InstallJob,
+    InstallPhase,
     InstallRequest,
 )
 from ppma.hyper_agent.ports.local_process import ProcessHandle
@@ -1884,6 +1886,45 @@ def _started(
     return handle
 
 
+def _ready_job(
+    jobs: InstallJobs,
+    *,
+    model: str = "qwen3:4b",
+    context_tokens: int | None = 8192,
+    managed: bool = True,
+) -> InstallJob:
+    """An install record that finished ready, naming a runtime PPMA launched when asked to.
+
+    ``managed=False`` is the reused case (D11): the service was already answering, so this install
+    started nothing and its record holds no handle.
+    """
+    job = jobs.start(
+        InstallRequest(
+            catalog_id="qwen3-4b-q4",
+            model=model,
+            digest="sha256:" + "b" * 64,
+            snapshot_id="snap-1",
+            catalog_revision="rev-1",
+            install_volume="/Users/owner",
+            idempotency_key=f"click-{model}",
+            context_tokens=context_tokens,
+        )
+    )
+    if managed:
+        jobs.record_managed(
+            job.job_id,
+            ProcessHandle(
+                pid=4242,
+                endpoint="http://127.0.0.1:11434",
+                command="ollama",
+                started_at=datetime(2026, 10, 24, tzinfo=UTC),
+            ),
+        )
+    while job.phase is not InstallPhase.READY_UNPROFILED:
+        job = jobs.advance(job.job_id)
+    return job
+
+
 @pytest.mark.anyio
 async def test_detaching_stops_the_runtime_it_started(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -2003,6 +2044,46 @@ async def test_a_restart_of_a_job_that_named_no_window_invents_none(
     _started(manager.install_jobs, "http://127.0.0.1:11434")
     await manager.restore_local()
     assert launcher.windows == [None]
+
+
+def test_the_view_reports_the_window_the_runtime_was_started_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R13: the router can only hold an ask against a window somebody actually knows."""
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    manager.attach_local(_attach(model="qwen3:4b"))
+    _ready_job(manager.install_jobs, model="qwen3:4b", context_tokens=16384)
+    assert manager.routing().local.context_tokens == 16384
+
+
+def test_a_reused_runtime_reports_no_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D11: a service that was already answering keeps its own window; PPMA did not choose it."""
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    manager.attach_local(_attach(model="qwen3:4b"))
+    _ready_job(manager.install_jobs, model="qwen3:4b", context_tokens=16384, managed=False)
+    assert manager.routing().local.context_tokens is None
+
+
+def test_a_record_for_another_model_does_not_size_the_bound_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A leftover record is a fact about that model, not about the one now bound."""
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    manager.attach_local(_attach(model="qwen3:4b"))
+    _ready_job(manager.install_jobs, model="qwen3:8b", context_tokens=16384)
+    assert manager.routing().local.context_tokens is None
+
+
+def test_an_install_that_named_no_window_reports_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A record written before the window was kept is not retroactively given one (D15)."""
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    manager.attach_local(_attach(model="qwen3:4b"))
+    _ready_job(manager.install_jobs, model="qwen3:4b", context_tokens=None)
+    assert manager.routing().local.context_tokens is None
 
 
 @pytest.mark.anyio

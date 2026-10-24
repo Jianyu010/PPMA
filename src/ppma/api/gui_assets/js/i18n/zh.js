@@ -736,6 +736,7 @@ export default {
   "Last failure: was not cleared to answer.": "最近一次失败：未被授权回答。",
   "Last failure: ran out of time.": "最近一次失败：时间用尽。",
   "Last failure: returned an error.": "最近一次失败：返回了错误。",
+  "Last failure: was too long for the local model to read whole.": "最近一次失败：问题太长，本地模型无法完整读入。",
   "Add a local model": "添加本地模型",
   "PPMA can download and check one for you. Answering from the API engine alone works too.": "PPMA 可以为你下载并检查一个本地模型。只用 API 模型回答也完全可以。",
   "PPMA has not read what this machine could run.": "PPMA 还没有读取这台机器能运行什么。",

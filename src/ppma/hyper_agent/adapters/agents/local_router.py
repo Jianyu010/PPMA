@@ -18,14 +18,16 @@ behaves exactly as it did before this module existed.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import math
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from ppma.hyper_agent.adapters.agents.shadow_sampling import SkipReason, decide
 from ppma.hyper_agent.adapters.agents.switch_stats import SwitchStats, reason_for
-from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest
+from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest, JsonShape, OptionsShape
 from ppma.hyper_agent.ports.errors import (
     BudgetExhaustedError,
     NotClearedError,
@@ -73,6 +75,14 @@ SHADOW_SKIP_OTHER_TASK = "other-task"
 
 SHADOW_SKIP_UNNAMED = "unnamed"
 """The answer carried no request id, so a pair could not be deduplicated (H10)."""
+
+SHADOW_SKIP_TOO_LARGE = "too-large"
+"""The request is bigger than the local engine's window, so a pair would compare a cut prompt.
+
+The shadow asks the local engine the same frozen request the API answered. Sending one that does
+not fit would produce a pair whose local half was silently truncated — a comparison against an
+answer to a different question — so such a request is counted here instead (§20 R13).
+"""
 
 _SKIP_KEYS: dict[SkipReason, str] = {
     SkipReason.SWITCHED_OFF: SHADOW_SKIP_SWITCHED_OFF,
@@ -180,6 +190,51 @@ def _bounded(request: AskRequest, now: datetime, seconds: float) -> AskRequest:
     return replace(request, deadline=expiry)
 
 
+def _read_text(request: AskRequest) -> tuple[str, ...]:
+    """Every string the engine reads for this request, except the files travelling with it.
+
+    Attachments are left out on purpose and that makes the estimate a floor, not a ceiling: an
+    image is bytes rather than characters, and a byte count divided by four would be a number about
+    nothing. What this does cover is where an interactive reply actually grows — the surface and the
+    question — plus the schema a shape makes the engine read.
+    """
+    pieces = [request.instructions, request.question]
+    pieces.extend(block.content for block in request.context)
+    pieces.extend(message.text for message in request.history)
+    for tool in request.tools:
+        pieces.extend((tool.name, tool.description, _json(tool.schema)))
+    if isinstance(request.shape, JsonShape):
+        pieces.append(_json(request.shape.schema))
+    elif isinstance(request.shape, OptionsShape):
+        pieces.extend(request.shape.options)
+    return tuple(pieces)
+
+
+def _json(value: object) -> str:
+    """``value`` as stable JSON text, so the same schema always costs the same estimate."""
+    return json.dumps(value, sort_keys=True, default=str)
+
+
+def request_tokens(request: AskRequest) -> int:
+    """A cautious size estimate for one ask, in tokens, from what the engine will read.
+
+    Four ASCII characters to a token, and one token per non-ASCII character. The Core's slices
+    count ``chars / 4`` (``core.surface.render.estimate_tokens``), which is right in English and
+    far too small in Chinese, where a character costs about a token; this adapter may not import
+    the Core, and copying the ratio that does not hold would be worse than counting again. Sizing
+    from the generous side is deliberate: an over-estimate sends one ask to the API that local could
+    have read, while an under-estimate hands the local engine a prompt it cuts — and a cut prompt
+    answers confidently, so nothing downstream can tell it from a good answer (§20 R13).
+    """
+    characters = 0
+    wide = 0
+    for text in _read_text(request):
+        characters += len(text)
+        if not text.isascii():
+            wide += sum(1 for character in text if not character.isascii())
+    return math.ceil((characters - wide) / 4) + wide
+
+
 class LocalRouterAgent:
     """Try the preferred engine, then at most once the other one, inside one reply's bound.
 
@@ -248,6 +303,16 @@ class LocalRouterAgent:
         finally:
             self._sends.end()
 
+    def _over_window(self, request: AskRequest, view: RoutingView) -> bool:
+        """Whether this ask is bigger than the window the local engine reads (§20 R13).
+
+        ``None`` is "PPMA did not choose this engine's window" — a runtime the owner started, or an
+        attach — and an unknown size never blocks anything: a guess is not evidence, and treating
+        one as a limit would silently stop using a local model that reads perfectly well.
+        """
+        room = view.local.context_tokens
+        return room is not None and request_tokens(request) > room
+
     async def _maybe_shadow(
         self, request: AskRequest, answer: AskAnswer, view: RoutingView
     ) -> None:
@@ -268,6 +333,12 @@ class LocalRouterAgent:
         request_id = answer.provenance.request_id
         if local is None:
             sink.note_skip(SHADOW_SKIP_NO_LOCAL)
+            return
+        if self._over_window(request, view):
+            # The pair would ask local the same frozen request, so it meets the same window: a
+            # truncated half is a comparison with a different question, and a sample nobody can
+            # trust is worse than a counted skip (§20 R13).
+            sink.note_skip(SHADOW_SKIP_TOO_LARGE)
             return
         if not request_id:
             sink.note_skip(SHADOW_SKIP_UNNAMED)
@@ -326,12 +397,26 @@ class LocalRouterAgent:
             return answer
         order = self._order(view)
         first = order[0][0]
+        dropped: SwitchReason | None = None
+        if self._over_window(request, view):
+            # §20 R13: an ask that does not fit the local window is not handed to it to be cut. The
+            # middle tier answers instead. Nothing is trimmed to fit and no label is dropped, since
+            # either would answer a different question while still looking like an answer. The
+            # preference is unchanged: local is still first, it just cannot read this one.
+            logger.info(
+                "routing: %s needs ~%d tokens and the local window is %d; the API answers",
+                request.task,
+                request_tokens(request),
+                view.local.context_tokens,
+            )
+            dropped = "too-large"
+            order = tuple(entry for entry in order if entry[0] != "local")
         started = self._clock()
         bound = started + timedelta(seconds=view.settings.interactive_deadline_seconds)
         if request.deadline is not None and request.deadline < bound:
             bound = request.deadline
         last: BaseException | None = None
-        reasons: list[SwitchReason] = []
+        reasons: list[SwitchReason] = [] if dropped is None else [dropped]
         for index, (target, agent) in enumerate(order):
             if index > view.settings.max_target_switches:
                 break

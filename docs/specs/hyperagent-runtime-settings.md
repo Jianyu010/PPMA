@@ -291,6 +291,21 @@ window it asked for, and a restart re-asks for that same number, so the process 
 benchmarked and the process later routed to cannot differ; a record written before the window was
 kept says `None` and starts the runtime without one, because a missing fact is not a zero.
 
+**An ask past that window is not trimmed to fit.** The number is handed out *and* read back:
+`LocalEngineView.context_tokens` names the window the running engine was started on, and says `None`
+unless PPMA is what chose it — a runtime the owner already ran keeps whatever window it was started
+with, and a record for another model says nothing about the bound one. Against a known window the
+router compares the ask's own size before sending: four ASCII characters to a token and one token per
+non-ASCII character, because a Chinese character costs about a token and the Core's `chars / 4` would
+under-count exactly the asks that matter here. An ask over the window is not sent to the local engine
+at all: the middle tier answers and the refusal is counted as `too-large`, a switch reason beside
+timeouts and clearances. Nothing is trimmed to make it fit and no label is dropped, since either
+would answer a different question while still looking like an answer. A shadow pair meets the same
+rule (a pair whose local half was cut would grade one question against another), an unknown window
+blocks nothing (a guess is not a limit), and the estimate is a floor rather than a ceiling: it counts
+the text — instructions, question, context, history, a shape's schema, a tool's description — and
+leaves attachments out, because a picture is bytes rather than characters.
+
 **Shadow samples are drawn, not chosen.** When the owner turns shadow learning on, the local
 engine may later be asked the same frozen request the API is answering anyway — after the reply,
 never before it, and never with the reply's tools or side effects. Whether a given request is
