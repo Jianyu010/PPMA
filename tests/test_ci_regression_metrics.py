@@ -5,8 +5,10 @@ import tempfile
 import unittest
 from collections.abc import Callable
 from copy import deepcopy
+from datetime import UTC, datetime, tzinfo
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
+from unittest.mock import patch
 
 import pytest
 
@@ -275,9 +277,173 @@ class TestRegressionMetrics(unittest.TestCase):
             self._compare(run(7))
 
     def test_untrusted_identity_cannot_inject_text_or_secrets_in_report(self) -> None:
-        for malicious in ("model|prompt", "foo\nsecret", "sk-abcdefghijklmnopqrstuvwxyz"):
+        for malicious in ("model|prompt", "foo\nsecret", "sk-" + "x" * 40):
             candidate = run(7)
             candidate["model"] = malicious
+            with pytest.raises(MetricsError, match="unsafe"):
+                extract(candidate, SHA)
+
+    def test_secret_detection_covers_additional_tokens_without_false_positives(self) -> None:
+        for valid in ("task-model-v2", "risk-model-v3", "task-runner-x64"):
+            candidate = run(7)
+            candidate["model"] = valid
+            assert extract(candidate, SHA)[0]["key"]["model"] == valid
+        # Assemble *synthetic* credential shapes at runtime. Never check in a
+        # whole token-like fixture that the repository's gitleaks gate flags.
+        slack_prefix = "xoxb"
+        for credential in (
+            "AK" + "IA" + "ABCDEFGHIJKLMNOP",
+            f"{slack_prefix}-123456789012-123456789012-abcdefghijklmno",
+            ".".join(
+                ("eyJ" + "hbGciOiJIUzI1NiJ9", "eyJ" + "zdWIiOiJkYXRhIn0", "signature1234567890")
+            ),
+            "project/" + "sk-" + "x" * 40,
+            "openai" + "sk-" + "a" * 40,
+            "sk-" + "ant-api03-" + "a" * 48,
+            "sk-" + "or-v1-" + "b" * 48,
+            "prefix" + "AK" + "IA" + "ABCDEFGHIJKLMNOP" + "TAIL",
+        ):
+            candidate = run(7)
+            candidate["model"] = credential
+            with pytest.raises(MetricsError, match="unsafe"):
+                extract(candidate, SHA)
+
+    def test_json_exponent_overflow_fails_as_evidence_error(self) -> None:
+        file = self.path / "overflow.json"
+        file.write_text(json.dumps(run(1)).replace('"input_tokens": 100', '"input_tokens": 1e999'))
+        with pytest.raises(MetricsError, match="JSON"):
+            ingest(self.history, file, SHA)
+        # A corrupted downloaded history must not escape as a raw ValueError or traceback.
+        self._ingest(run(1))
+        artifact = next((self.history / "records").glob("*.json"))
+        artifact.write_text(
+            artifact.read_text().replace('"input_tokens":100.0', '"input_tokens":1e999')
+        )
+        with pytest.raises(MetricsError, match="JSON"):
+            self._compare(run(7))
+
+    def test_reset_marker_digest_rejects_tampered_cutoff(self) -> None:
+        self._five()
+        candidate = extract(run(7), SHA)[0]
+        marker = (
+            self.history
+            / "resets"
+            / reset(self.history, candidate, "model backend intentionally changed", "maintainer")
+        )
+        content = json.loads(marker.read_text())
+        content["created_at"] = "2100-01-01T00:00:00+00:00"
+        marker.write_text(json.dumps(content))
+        with pytest.raises(MetricsError, match="tampered reset"):
+            compare(self.history, candidate)
+
+    def test_reset_uses_evidence_time_not_reset_host_clock(self) -> None:
+        # A far-future runner clock must not let already-known evidence survive reset.
+        for i in range(1, 6):
+            historical = run(i)
+            historical["finished_at"] = f"2099-10-{i:02}T12:00:00Z"
+            historical["started_at"] = f"2099-10-{i:02}T11:00:00Z"
+            self._ingest(historical)
+        candidate = run(7)
+        candidate["finished_at"] = "2099-10-07T12:00:00Z"
+        candidate["started_at"] = "2099-10-07T11:00:00Z"
+        selected = extract(candidate, SHA)[0]
+        assert compare(self.history, selected)["baseline_count"] == 5
+        reset(self.history, selected, "restart after calibrated scenario update", "maintainer")
+        assert compare(self.history, selected)["state"] == "NO_BASELINE"
+
+    def test_reset_lagging_candidate_clock_cannot_preserve_existing_history(self) -> None:
+        self._five()
+        old = run(7)
+        old["started_at"] = "2026-09-30T11:00:00Z"
+        old["finished_at"] = "2026-09-30T12:00:00Z"
+        reset(
+            self.history,
+            extract(old, SHA)[0],
+            "restart after slow-clock executor migration",
+            "maintainer",
+        )
+        later = run(8)
+        later["started_at"] = "2026-12-08T11:00:00Z"
+        later["finished_at"] = "2026-12-08T12:00:00Z"
+        assert self._compare(later)["baseline_count"] == 0
+
+    def test_reset_excludes_preexisting_fast_clock_history_by_identity(self) -> None:
+        for i in range(1, 6):
+            fast = run(i)
+            fast["started_at"] = f"2099-10-{i:02}T11:00:00Z"
+            fast["finished_at"] = f"2099-10-{i:02}T12:00:00Z"
+            self._ingest(fast)
+        reset(
+            self.history,
+            extract(run(7), SHA)[0],
+            "restart after future-clock executor migration",
+            "maintainer",
+        )
+        very_late = run(8)
+        very_late["started_at"] = "2100-10-08T11:00:00Z"
+        very_late["finished_at"] = "2100-10-08T12:00:00Z"
+        assert self._compare(very_late)["baseline_count"] == 0
+
+    def test_reset_fast_candidate_clock_does_not_suppress_new_normal_runs(self) -> None:
+        class FrozenDatetime(datetime):
+            @classmethod
+            def now(cls, tz: tzinfo | None = None) -> Self:
+                return cls(2026, 10, 24, tzinfo=UTC)
+
+        self._five()
+        fast_candidate = run(7)
+        fast_candidate["started_at"] = "2099-10-07T11:00:00Z"
+        fast_candidate["finished_at"] = "2099-10-07T12:00:00Z"
+        # The synthetic December runs must stay eligible even if CI executes
+        # after December 2026; never compare them against the real wall clock.
+        with patch("scripts.ci_regression_metrics.datetime", FrozenDatetime):
+            reset(
+                self.history,
+                extract(fast_candidate, SHA)[0],
+                "restart after future-dated worker evidence",
+                "maintainer",
+            )
+        for i in range(8, 13):
+            later = run(i)
+            later["started_at"] = f"2026-12-{i:02}T11:00:00Z"
+            later["finished_at"] = f"2026-12-{i:02}T12:00:00Z"
+            assert self._ingest(later)["inserted"] == 1
+        candidate = run(20)
+        candidate["started_at"] = "2026-12-20T11:00:00Z"
+        candidate["finished_at"] = "2026-12-20T12:00:00Z"
+        assert self._compare(candidate)["baseline_count"] == 5
+
+    def test_reset_selected_candidate_identity_excluded_on_later_import(self) -> None:
+        self._five()
+        selected = run(7)
+        selected["started_at"] = "2099-10-07T11:00:00Z"
+        selected["finished_at"] = "2099-10-07T12:00:00Z"
+        reset(
+            self.history,
+            extract(selected, SHA)[0],
+            "restart and exclude selected candidate evidence",
+            "maintainer",
+        )
+        assert self._ingest(selected)["inserted"] == 1
+        future = run(8)
+        future["started_at"] = "2100-10-08T11:00:00Z"
+        future["finished_at"] = "2100-10-08T12:00:00Z"
+        assert self._compare(future)["baseline_count"] == 0
+
+    def test_long_benign_identifiers_accepted_without_masking_secret_shapes(self) -> None:
+        for valid in (
+            "task-model-2026-10-24-experimental-v2",
+            "disk-image-linux-2026-10-24-experimental-x64",
+        ):
+            candidate = run(7)
+            candidate["model"] = valid
+            assert extract(candidate, SHA)[0]["key"]["model"] == valid
+        for unsafe in (
+            "openai" + "sk-" + "x" * 40,
+            "openai" + "sk-proj-" + "X9" * 20,
+        ):
+            candidate = run(7)
+            candidate["model"] = unsafe
             with pytest.raises(MetricsError, match="unsafe"):
                 extract(candidate, SHA)
 
