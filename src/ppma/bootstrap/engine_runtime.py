@@ -86,8 +86,14 @@ from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_http import (
     fetch_agent_card,
 )
 from ppma.hyper_agent.adapters.harnesses.roster import Candidate
-from ppma.hyper_agent.adapters.local.catalog import disk_shortfall, entry, recommend
+from ppma.hyper_agent.adapters.local.catalog import (
+    MEMORY_HEADROOM,
+    disk_shortfall,
+    entry,
+    recommend,
+)
 from ppma.hyper_agent.adapters.local.hardware import probe as probe_hardware
+from ppma.hyper_agent.adapters.local.peak import memory_requirement
 from ppma.hyper_agent.adapters.local.process_host import PosixProcessHost
 from ppma.hyper_agent.ports.ask import Agent, AskBudget, AskRequest, TextShape
 from ppma.hyper_agent.ports.local_install import (
@@ -95,12 +101,14 @@ from ppma.hyper_agent.ports.local_install import (
 )
 from ppma.hyper_agent.ports.local_install import (
     CandidateList,
+    HardwareSnapshot,
     InstallError,
     InstallJob,
     InstallPhase,
     InstallRequest,
     InstallStart,
 )
+from ppma.hyper_agent.ports.local_peak import TRIAL_CONTEXT_TOKENS
 from ppma.hyper_agent.ports.local_process import LocalProcessHost, ProcessHandle
 from ppma.hyper_agent.ports.local_runtime import LocalRuntime, LocalRuntimeError
 from ppma.hyper_agent.ports.settings import (
@@ -168,13 +176,18 @@ REPLY_DRAIN_SECONDS = 30.0
 
 The same 30 seconds an interactive reply is allowed in total, so a send that outlives it has
 already broken its own bound and is reported rather than deleted out from under."""
-CONSERVATIVE_CONTEXT_TOKENS = 8192
+CONSERVATIVE_CONTEXT_TOKENS = TRIAL_CONTEXT_TOKENS
 """The window a local engine starts with before the owner has measured one (§20 R13).
 
 Advertised is not usable: a model that claims 131072 tokens runs slower and reads less once the
 key/value cache and the available memory are real. Starting small and raising it on evidence keeps
 a first answer honest, and the number is handed to the runtime explicitly so the daemon never
-falls back to a default of its own that PPMA cannot see."""
+falls back to a default of its own that PPMA cannot see.
+
+It is the same number the chooser prices a trial at (``TRIAL_CONTEXT_TOKENS``), named once so the
+window a candidate is offered at and the window an install asks for cannot drift apart. Widening it
+is allowed and is priced: a window whose cache does not fit the machine is refused when it is saved
+and again before a download starts (D05)."""
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -714,6 +727,30 @@ def _local_settings(
 def _gib(size: int) -> str:
     """Bytes as gigabytes with one decimal, for a sentence an owner reads."""
     return f"{size / 1024**3:.1f}"
+
+
+def _refuse_window_that_does_not_fit(
+    chosen: InstallCandidate,
+    snapshot: HardwareSnapshot,
+    context_tokens: int,
+) -> None:
+    """Raise when this model at this window needs more memory than the machine may give it (D05).
+
+    The window is the one thing an owner *can* widen, so a window that does not fit is refused with
+    both numbers instead of being downloaded and then failing at the first long prompt: the cache a
+    window needs is invisible in the model's file size, which is the whole reason this check exists.
+    A candidate whose attention geometry is unknown keeps the publisher's guidance as its figure, so
+    an entry this build cannot price is never refused on arithmetic it does not have.
+    """
+    needed = memory_requirement(chosen, context_tokens=context_tokens)
+    allowed = int(snapshot.memory_bytes * MEMORY_HEADROOM)
+    if snapshot.memory_bytes <= 0 or needed <= allowed:
+        return
+    raise ValueError(
+        f"{chosen.model} needs about {_gib(needed)} GB of memory at {context_tokens} tokens, and "
+        f"this machine may give a model {_gib(allowed)} GB, so keep the window narrower or choose "
+        "a smaller reviewed model"
+    )
 
 
 def _local_probe(base_url: str, model: str) -> tuple[bool, str | None]:
@@ -1868,18 +1905,23 @@ class EngineManager:
         chooser is shown again instead of an install quietly using a size that no longer fits. An
         id this machine is not offered is refused too, so a saved choice always names a candidate
         that was reviewed and that fits.
+
+        A window the owner names is priced before it is saved (D05): the cache a wide window needs
+        is not in the model's file size, so a window that does not fit is refused here, while the
+        number can still be changed, rather than after a download.
         """
         offered = self._reread_machine(change.snapshot_id)
         chosen = self._offered_candidate(offered, change.catalog_id)
+        window = change.context_tokens or min(CONSERVATIVE_CONTEXT_TOKENS, chosen.context_tokens)
+        if change.context_tokens:
+            _refuse_window_that_does_not_fit(chosen, offered.snapshot, window)
         selection = CatalogSelection(
             catalog_id=chosen.catalog_id,
             variant=chosen.model,
             digest=chosen.digest,
             # The advertised window is not the usable one: start from a conservative window and
             # let the owner widen it once a trial has been measured.
-            context_tokens=(
-                change.context_tokens or min(CONSERVATIVE_CONTEXT_TOKENS, chosen.context_tokens)
-            ),
+            context_tokens=window,
         )
         with self._guard, self._update_lock:
             self._local_selection = selection
@@ -1910,11 +1952,17 @@ class EngineManager:
         stale window or a candidate that no longer fits is refused instead of downloaded. The
         request names only the choice: the tag, the digest, the size and the volume come from this
         build's catalog and this PPMA's own data directory, never from the browser.
+
+        The window is checked once more here, at the last moment before bytes are pulled (D05): a
+        saved window is priced against the machine as it is now, and the same wrapper that checks
+        the disk checks the memory the cache needs.
         """
         offered = self._reread_machine(change.snapshot_id)
         chosen = self._offered_candidate(offered, change.catalog_id)
         if not chosen.digest:
             raise ValueError("this candidate has no pinned digest, so it cannot be installed yet")
+        window = self._window_for(chosen)
+        _refuse_window_that_does_not_fit(chosen, offered.snapshot, window)
         job = self.install_jobs.start(
             InstallRequest(
                 catalog_id=chosen.catalog_id,
@@ -1933,7 +1981,7 @@ class EngineManager:
                 advertised_context_tokens=chosen.context_tokens,
                 # The window the daemon is actually started with, so the benchmark and every later
                 # restart use the one this install was verified against (§8.4, §20 R13).
-                context_tokens=self._window_for(chosen),
+                context_tokens=window,
                 # What the reviewed entry says the model reads, kept on the record so routing can
                 # hand an image to the API rather than to a model that would refuse it (§20 R13).
                 media=chosen.media,

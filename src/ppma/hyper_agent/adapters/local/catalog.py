@@ -3,10 +3,15 @@
 Two rules shape this module.
 
 *Compatibility first, preference second.* A candidate is offered only when the machine can hold
-it: its published memory guidance has to fit inside the memory the machine actually has, with
+it: the memory it has to be given has to fit inside the memory the machine actually has, with
 headroom for the system and the context that shares the window, and its download has to fit in
 free disk. Nothing is offered "close enough" and nothing is trimmed to fit — an option that would
 not answer inside the interactive bound is worse than no option.
+
+What the memory has to be given is not a flat publisher figure: :func:`memory_requirement` prices
+the weights, the cache the *chosen* window needs and the runtime's own overheads, and keeps the
+publisher's guidance as a floor (D05). A model whose file is small can still be too large for a
+machine at the window its own card advertises, and that is the state this filter has to catch.
 
 *No unpinned download.* A candidate is pulled only at a digest this build resolved beforehand: a
 tag can be re-pointed, a digest cannot. Every entry below is pinned; the field stays nullable so a
@@ -21,7 +26,9 @@ trial first. A quality claim would need evidence this release does not have.
 
 from __future__ import annotations
 
+from ppma.hyper_agent.adapters.local.peak import estimate_peak, memory_requirement
 from ppma.hyper_agent.ports.local_install import Candidate, CandidateList, HardwareSnapshot
+from ppma.hyper_agent.ports.local_peak import TRIAL_CONTEXT_TOKENS, TRIAL_SLOTS, KvShape
 
 CATALOG_REVISION = "2026-10-24.1"
 """The revision of this list. A saved choice names it so a later build can tell it is stale.
@@ -56,6 +63,32 @@ _GIB = 1024**3
 TEXT_ONLY: tuple[str, ...] = ("text",)
 """What a model that reads text and nothing else declares (§20 R13): no ``image``, no ``pdf``."""
 
+# The attention geometry D05's arithmetic needs, read on 2026-10-24 rather than recalled. Every
+# entry keeps 8 key/value heads of 128 elements over its layers, so one token of context costs
+# 112 KiB for the 28-layer model and 144 KiB for the two 36-layer ones — the KV cache a window
+# multiplies, and the term a download size cannot stand for. llama3.2:3b is installed on this
+# machine, so its numbers are its own GGUF metadata: `POST /api/show` reports block_count 28,
+# attention.head_count_kv 8, key_length 128, value_length 128, and the publisher's config agrees.
+# The two qwen3 entries are not installed here, so their shape comes from the published config of
+# the same family (huggingface.co/Qwen/Qwen3-4B and Qwen3-8B, config.json: num_hidden_layers 36,
+# num_key_value_heads 8, head_dim 128) — a claim about the weights, cited in `source`, not a
+# measurement of this machine. A conversion that changed the attention shape would make these
+# wrong, which is why the estimate is a floor on the requirement and never a promise of a fit.
+LLAMA32_3B_KV = KvShape(
+    layers=28,
+    kv_heads=8,
+    key_length=128,
+    value_length=128,
+    source="this machine's GGUF metadata for sha256:a80c4f17, read with POST /api/show",
+)
+QWEN3_KV = KvShape(
+    layers=36,
+    kv_heads=8,
+    key_length=128,
+    value_length=128,
+    source="huggingface.co/Qwen/Qwen3-4B|8B config.json: layers, kv heads, head_dim",
+)
+
 CATALOG: tuple[Candidate, ...] = (
     Candidate(
         catalog_id="llama32-3b",
@@ -68,6 +101,7 @@ CATALOG: tuple[Candidate, ...] = (
         # A text model: the reviewed entry says so, so an ask carrying a picture goes to the API
         # instead of being handed to an engine that would drop it (§20 R13).
         media=TEXT_ONLY,
+        kv=LLAMA32_3B_KV,
         tier="lightweight",
         reason="Fits a small machine; the cheapest trial.",
     ),
@@ -80,6 +114,7 @@ CATALOG: tuple[Candidate, ...] = (
         memory_bytes=5 * _GIB,
         context_tokens=40_960,
         media=TEXT_ONLY,
+        kv=QWEN3_KV,
         tier="balanced",
         reason="The usual first trial on a recent laptop.",
     ),
@@ -92,6 +127,7 @@ CATALOG: tuple[Candidate, ...] = (
         memory_bytes=9 * _GIB,
         context_tokens=40_960,
         media=TEXT_ONLY,
+        kv=QWEN3_KV,
         tier="stronger",
         reason="Needs a roomy machine; slower on battery.",
     ),
@@ -100,16 +136,30 @@ CATALOG: tuple[Candidate, ...] = (
 _TIERS = {"lightweight": 0, "balanced": 1, "stronger": 2}
 
 
-def fits(candidate: Candidate, snapshot: HardwareSnapshot) -> bool:
-    """Whether this machine can hold the candidate at all.
+def _order(candidate: Candidate) -> tuple[int, int, str]:
+    """Cheapest trial first: tier, then the memory it asks for, then the tag as a tiebreak."""
+    return (_TIERS[candidate.tier], candidate.memory_bytes, candidate.model)
+
+
+def fits(
+    candidate: Candidate,
+    snapshot: HardwareSnapshot,
+    *,
+    context_tokens: int = TRIAL_CONTEXT_TOKENS,
+    slots: int = TRIAL_SLOTS,
+) -> bool:
+    """Whether this machine can hold the candidate at the window a trial would run at.
 
     Memory and disk are both required: a machine that will not report its memory (``0``) gets no
     memory-hungry offer rather than a guess, and free disk is checked because the download lands
-    before anything can be started.
+    before anything can be started. The memory figure is :func:`memory_requirement`, so a small
+    file at a window that needs a large cache is refused here rather than at the first long prompt
+    (D05) — and a candidate whose geometry is unknown is weighed by the publisher's guidance alone.
     """
     if snapshot.memory_bytes <= 0:
         return False
-    if candidate.memory_bytes > snapshot.memory_bytes * MEMORY_HEADROOM:
+    needed = memory_requirement(candidate, context_tokens=context_tokens, slots=slots)
+    if needed > snapshot.memory_bytes * MEMORY_HEADROOM:
         return False
     return candidate.download_bytes <= snapshot.free_disk_bytes
 
@@ -124,15 +174,27 @@ def recommend(
 
     An empty answer is a normal outcome, not an error: the app keeps working on the API alone and
     ``note`` says why in one sentence, without a stack trace or a demand to free disk.
+
+    Every offer carries ``trial_peak``: what the model's weights, its cache at the trial window and
+    the runtime's own overheads add up to, so the chooser shows the footprint it is recommending
+    rather than a publisher's figure for a window nobody named (D05).
     """
-    offered = sorted(
-        (candidate for candidate in catalog if fits(candidate, snapshot)),
-        key=lambda candidate: (_TIERS[candidate.tier], candidate.memory_bytes, candidate.model),
-    )[:limit]
+    priced = (
+        candidate.model_copy(
+            update={
+                "trial_peak": estimate_peak(
+                    candidate, context_tokens=TRIAL_CONTEXT_TOKENS, slots=TRIAL_SLOTS
+                )
+            }
+        )
+        for candidate in sorted(catalog, key=_order)
+        if fits(candidate, snapshot)
+    )
+    offered = tuple(priced)[:limit]
     return CandidateList(
         snapshot=snapshot,
         catalog_revision=CATALOG_REVISION,
-        candidates=tuple(offered),
+        candidates=offered,
         api_only=not offered,
         note=None if offered else _no_candidates_note(snapshot),
     )

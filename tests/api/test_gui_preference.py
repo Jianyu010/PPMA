@@ -536,6 +536,46 @@ def test_a_candidate_is_a_name_with_its_cost_not_a_recommendation() -> None:
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node to render the card")
+def test_a_measured_footprint_replaces_the_publishers_figure() -> None:
+    """D05: the file size is not the footprint, so the peak the trial would take is what is said."""
+    module = (ASSET / "local.js").as_uri()
+    priced = json.loads(json.dumps(TWO_CANDIDATES))
+    # llama3.2:3b at the 8192-token trial window: weights + 0.875 GiB of cache + buffers.
+    priced["candidates"][0]["trial_peak"] = {
+        "version": "peak@1",
+        "context_tokens": 8192,
+        "slots": 1,
+        "weights_bytes": 2 * 1024**3,
+        "kv_bytes": 939_524_096,
+        "runtime_bytes": 512 * 1024**2,
+        "slot_bytes": 256 * 1024**2,
+        "total_bytes": 3_764_223_653,
+    }
+    script = f"""
+      {STUB}
+      const {{ localCard }} = await import({json.dumps(module)});
+      {VIEW}
+      const card = localCard(view, {{ candidates: {json.dumps(priced)} }});
+      const nodes = walk(card);
+      const rows = nodes.filter((node) => "data-install-candidate" in node.attrs);
+      console.log(JSON.stringify({{ rows: rows.map((node) => text(node)) }}));
+    """
+    rows = _run_node(script)["rows"]
+    assert rows == [
+        "Lightweight · llama3.2:3b About 2 GB to download. "
+        "Needs about 3.5 GB of memory at 8192 tokens. Not tried on this machine yet. "
+        "This build has not pinned that download, so PPMA cannot install it yet. "
+        "Download and check",
+        # No geometry means no estimate: the publisher's figure is still the honest sentence.
+        "Stronger · qwen3:8b About 4.9 GB to download. The publisher suggests 9 GB of memory. "
+        "Not tried on this machine yet. Download and check",
+    ]
+    # The sentence is a sentence, not a hard-coded English one: the Chinese catalog holds it.
+    zh = (ASSET / "i18n" / "zh.js").read_text(encoding="utf-8")
+    assert '"在 {context} tokens 的窗口下约需 {peak} 内存。"' in zh
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to render the card")
 def test_a_running_install_says_its_phase_and_its_bytes() -> None:
     """§8.4, §8.5: a download with a total and one without are two different honest answers."""
     module = (ASSET / "local.js").as_uri()

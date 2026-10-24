@@ -745,6 +745,7 @@ export default {
   "Stronger": "更强",
   "About {size} to download.": "约需下载 {size}。",
   "The publisher suggests {memory} of memory.": "发布方建议的内存为 {memory}。",
+  "Needs about {peak} of memory at {context} tokens.": "在 {context} tokens 的窗口下约需 {peak} 内存。",
   "Not tried on this machine yet.": "尚未在这台机器上试运行。",
   "This build has not pinned that download, so PPMA cannot install it yet.": "此版本还没有固定该下载的校验值，因此暂时无法安装。",
   "Download and check": "下载并检查",

@@ -14,7 +14,9 @@ from ppma.hyper_agent.adapters.local.catalog import (
     fits,
     recommend,
 )
+from ppma.hyper_agent.adapters.local.peak import memory_requirement
 from ppma.hyper_agent.ports.local_install import Candidate, HardwareSnapshot
+from ppma.hyper_agent.ports.local_peak import TRIAL_CONTEXT_TOKENS
 
 GIB = 1024**3
 
@@ -144,3 +146,42 @@ def test_a_candidate_with_no_memory_guidance_is_still_weighed_by_disk() -> None:
     )
     assert fits(thin, _machine(memory=4 * GIB))
     assert not fits(thin, _machine(memory=4 * GIB, free=0))
+
+
+def test_an_offer_carries_the_footprint_a_trial_would_take() -> None:
+    """The chooser shows what the model would hold, not a publisher's figure for an unnamed window.
+
+    Every offered candidate is priced at the window an install would start it with, so the number
+    the owner reads and the number the fit used are the same number (D05).
+    """
+    offered = recommend(_machine())
+    assert offered.candidates
+    for candidate in offered.candidates:
+        peak = candidate.trial_peak
+        assert peak is not None, candidate.catalog_id
+        assert peak.context_tokens == TRIAL_CONTEXT_TOKENS
+        assert peak.total_bytes == (
+            peak.weights_bytes + peak.kv_bytes + peak.runtime_bytes + peak.slot_bytes
+        )
+        assert peak.weights_bytes == candidate.download_bytes
+
+
+def test_a_candidate_without_a_geometry_is_offered_without_a_peak() -> None:
+    """No shape, no number: the card falls back to the publisher rather than showing arithmetic."""
+    unknown = CATALOG[0].model_copy(update={"kv": None, "catalog_id": "unknown"})
+    offered = recommend(_machine(), catalog=(unknown,))
+    assert [candidate.trial_peak for candidate in offered.candidates] == [None]
+
+
+def test_a_small_file_at_a_wide_window_is_refused_rather_than_offered() -> None:
+    """D05 in one line: 1.9 GB of weights, 14 GB of cache, and no machine left to hold it.
+
+    The trial window fits this machine, and the window the model's own card advertises does not:
+    the same file is offered or refused depending on the window, which is exactly what a file size
+    cannot say.
+    """
+    llama = CATALOG[0]
+    machine = _machine()
+    assert fits(llama, machine)
+    assert not fits(llama, machine, context_tokens=131_072)
+    assert memory_requirement(llama) < memory_requirement(llama, context_tokens=131_072)

@@ -469,12 +469,23 @@ function installBlock({ view, candidates, job, busy, onInstall, onAttach, onCanc
 function candidateRow(candidate, { busy, onInstall }) {
   const size = installSize(candidate.download_bytes);
   const memory = installSize(candidate.memory_bytes);
+  // What the model would actually hold, when PPMA can price it: the weights plus the cache the
+  // window it would run at needs (D05). A file size is not a footprint, so the peak wins and the
+  // publisher's figure is the fallback for an entry whose attention shape PPMA does not know.
+  const peak = candidate.trial_peak ? installSize(candidate.trial_peak.total_bytes) : null;
   // A digest this build has not pinned is refused by PPMA, so the button says so instead of
   // offering a click that would fail: a tag can be re-pointed, a digest cannot (§8.4).
   const pinned = typeof candidate.digest === "string" && candidate.digest !== "";
   const facts = [];
   if (size) facts.push(t("About {size} to download.", { size }));
-  if (memory) facts.push(t("The publisher suggests {memory} of memory.", { memory }));
+  if (peak) {
+    facts.push(t("Needs about {peak} of memory at {context} tokens.", {
+      peak,
+      context: candidate.trial_peak.context_tokens,
+    }));
+  } else if (memory) {
+    facts.push(t("The publisher suggests {memory} of memory.", { memory }));
+  }
   if (candidate.evidence !== "measured") facts.push(t("Not tried on this machine yet."));
   return h(
     "div",

@@ -318,7 +318,9 @@ export const preference = {
 //                 free_disk_bytes, accelerator}, catalog_revision, candidates: [Candidate],
 //                 api_only, note }
 // Candidate    { catalog_id, label, model, digest, download_bytes, memory_bytes, context_tokens,
-//                tier, evidence: "unprofiled"|"measured", reason }
+//                tier, evidence: "unprofiled"|"measured", reason,
+//                trial_peak: {version, context_tokens, slots, weights_bytes, kv_bytes,
+//                             runtime_bytes, slot_bytes, total_bytes}|null }
 // InstallStart { catalog_id, snapshot_id, idempotency_key }
 // InstallJob   { schema_version, job_id, idempotency_key, catalog_id, model, digest, snapshot_id,
 //                catalog_revision, install_volume, phase, resume_phase, completed_bytes,

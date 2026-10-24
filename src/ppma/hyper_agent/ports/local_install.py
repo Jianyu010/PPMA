@@ -26,6 +26,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from ppma.hyper_agent.ports.local_benchmark import BenchmarkProfile
+from ppma.hyper_agent.ports.local_peak import KvShape, PeakEstimate
 from ppma.hyper_agent.ports.local_process import ProcessHandle
 
 Tier = Literal["lightweight", "balanced", "stronger"]
@@ -93,6 +94,19 @@ class Candidate(BaseModel):
     evidence: Evidence = "unprofiled"
     reason: str = ""
     """Why this candidate was offered, in the owner's words; empty when the catalog set it."""
+    kv: KvShape | None = None
+    """The attention geometry one token of context is priced with, or ``None`` when not known.
+
+    It comes from the model's own metadata, and ``KvShape.source`` says which. ``None`` keeps the
+    publisher's ``memory_bytes`` in charge rather than guessing a shape (D05).
+    """
+    trial_peak: PeakEstimate | None = None
+    """What a trial at :data:`~ppma.hyper_agent.ports.local_peak.TRIAL_CONTEXT_TOKENS` costs.
+
+    Filled by the chooser, not by the catalog table: it depends on the window and the concurrency
+    the trial would use, which are the chooser's to name. ``None`` when the geometry is unknown, so
+    the GUI says nothing rather than showing a number built on nothing (D05).
+    """
 
 
 class CandidateList(BaseModel):

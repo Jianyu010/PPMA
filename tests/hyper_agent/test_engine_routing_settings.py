@@ -38,6 +38,7 @@ from ppma.hyper_agent.ports.local_install import (
     InstallJob,
     InstallPhase,
     InstallRequest,
+    InstallStart,
 )
 from ppma.hyper_agent.ports.local_process import ProcessHandle
 from ppma.hyper_agent.ports.local_runtime import LocalRuntimeError, PulledModel, PullProgress
@@ -1366,6 +1367,66 @@ def test_a_disk_that_no_longer_holds_the_download_says_by_how_much(
     assert "1.0 GB" in detail
     assert "not a candidate" not in detail
     assert client.get("/_local/routing/local/install").json() == []
+
+
+def test_a_window_whose_cache_does_not_fit_is_refused_when_it_is_chosen(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A window is priced before it is saved, because the cache is invisible in the file (D05).
+
+    ``llama3.2:3b``'s file is 1.9 GB and its advertised 131072-token window needs 14 GB of cache on
+    its own, so the refusal names both numbers: the owner can keep the window narrower, and "not a
+    candidate" would hide that this machine can run the model at all.
+    """
+    _fixed_machine(monkeypatch)
+    response = client.put(
+        "/_local/routing/local/selection",
+        json={"catalog_id": "llama32-3b", "snapshot_id": "snap-fixed", "context_tokens": 131072},
+    )
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert "131072 tokens" in detail
+    assert "16.6 GB" in detail
+    assert "12.8 GB" in detail
+    # Nothing was saved, so the window is still the owner's to change.
+    accepted = client.put(
+        "/_local/routing/local/selection",
+        json={"catalog_id": "llama32-3b", "snapshot_id": "snap-fixed"},
+    )
+    assert accepted.status_code == 200
+    assert accepted.json()["local"]["catalog_selection"]["context_tokens"] == 8192
+
+
+def test_a_saved_window_that_does_not_fit_is_refused_before_a_download(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A window saved before this build priced it is priced again at the last moment (D05).
+
+    The config is the one an older build would have written, so the value never went through the
+    chooser's check. It is refused before a byte is pulled, and no job is opened for it.
+    """
+    _fixed_machine(monkeypatch)
+    path = tmp_path / "engines.json"
+    first = _manager(path, monkeypatch)
+    first.select_local_candidate(
+        LocalSelectionUpdate(catalog_id="llama32-3b", snapshot_id="snap-fixed")
+    )
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["local"]["catalog_selection"]["context_tokens"] = 131_072
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    second = _manager(path, monkeypatch)
+    with pytest.raises(ValueError, match="131072 tokens") as refused:
+        asyncio.run(
+            second.start_install(
+                InstallStart(
+                    catalog_id="llama32-3b", snapshot_id="snap-fixed", idempotency_key="click-1"
+                )
+            )
+        )
+    assert "131072 tokens" in str(refused.value)
+    assert "16.6 GB" in str(refused.value)
+    assert list(second.installs()) == []
 
 
 def test_an_unknown_candidate_id_is_refused(
