@@ -160,6 +160,42 @@ class OllamaRuntime:
             media.append(IMAGE)
         return tuple(media)
 
+    def running_window(self, model: str) -> int | None:
+        """The window the daemon loaded this model with, as ``GET /api/ps`` reports it (§20 R13).
+
+        Ollama answers with the models it is *currently serving*, and each entry carries the
+        ``context_length`` that load was started with — a number that is only as old as the load.
+        That is the fact this build was missing: ``OLLAMA_CONTEXT_LENGTH`` is a request, the daemon
+        may have been started without it or by somebody else, and a model advertised at 40K that is
+        actually loaded at 4K answers a long ask in half rather than refusing it (§12).
+
+        ``None`` is "did not say", and it covers every way this call can come up empty: nothing
+        loaded, this model not among the loaded ones, an entry without ``context_length``, or a
+        daemon that does not answer ``/api/ps`` at all. None of those is a window of zero — a model
+        that is not loaded will be loaded later, with whatever it is started with — so the caller
+        keeps the window it had rather than being told the engine reads nothing (§20 R13).
+        """
+        if not model.strip():
+            raise ValueError("a model tag cannot be blank")
+        listed = self._json("GET", "/api/ps").get("models")
+        if not isinstance(listed, list):
+            return None
+        wanted = model if ":" in model else f"{model}:latest"
+        for entry in listed:
+            if not isinstance(entry, dict):
+                continue
+            name = entry.get("model") or entry.get("name")
+            if not isinstance(name, str) or not name.strip():
+                continue
+            if (name if ":" in name else f"{name}:latest") != wanted:
+                continue
+            window = entry.get("context_length")
+            if isinstance(window, int) and not isinstance(window, bool) and window > 0:
+                return window
+            # The daemon names the model but not its window: "did not say", never "zero".
+            return None
+        return None
+
     # ------------------------------------------------------------------ changing
 
     def pull(

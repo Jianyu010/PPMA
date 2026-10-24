@@ -1535,6 +1535,7 @@ class _FakeRuntime:
         pull_seconds: float = 0.0,
         base_url: str = "http://127.0.0.1:11434",
         media: tuple[str, ...] | None = None,
+        window: int | None = None,
     ) -> None:
         self._digest = digest if digest is not None else (PINNED.digest or "")
         # What each model resolves to; a bare ``digest`` keeps answering for every model, which is
@@ -1545,10 +1546,12 @@ class _FakeRuntime:
         self._pull_seconds = pull_seconds
         self._base_url = base_url
         self._media = media
+        self._window = window
         self._held: list[PulledModel] = []
         self.pulls: list[str] = []
         self.probes: list[str] = []
         self.media_asks: list[str] = []
+        self.window_asks: list[str] = []
 
     provider = "ollama"
 
@@ -1593,6 +1596,11 @@ class _FakeRuntime:
         """What the daemon says the model reads; ``None`` when the test does not say (§20 R13)."""
         self.media_asks.append(model)
         return self._media
+
+    def running_window(self, model: str) -> int | None:
+        """The window the fake daemon is serving; ``None`` when the test does not say (§20 R13)."""
+        self.window_asks.append(model)
+        return self._window
 
     def remove(self, model: str) -> None:
         self._held = [held for held in self._held if held.model != model]
@@ -2365,12 +2373,15 @@ def _ready_job(
     context_tokens: int | None = 8192,
     runtime_version: str | None = None,
     managed: bool = True,
+    window_measured: int | None = None,
 ) -> InstallJob:
     """An install record that finished ready, naming a runtime PPMA launched when asked to.
 
     ``managed=False`` is the reused case (D11): the service was already answering, so this install
     started nothing and its record holds no handle. ``runtime_version`` is written at the phase
     that reads it (E04), so a record for a job that never got that far keeps ``None``.
+    ``window_measured`` is what the daemon said it had loaded, written while the job still walked
+    because that is the only phase the record accepts it in (R13).
     """
     job = jobs.start(
         InstallRequest(
@@ -2386,6 +2397,8 @@ def _ready_job(
     )
     if runtime_version is not None:
         jobs.record_runtime_version(job.job_id, runtime_version)
+    if window_measured is not None:
+        jobs.record_window_measured(job.job_id, window_measured)
     if managed:
         jobs.record_managed(
             job.job_id,
@@ -2530,6 +2543,57 @@ def test_the_view_reports_the_window_the_runtime_was_started_on(
     manager.attach_local(_attach(model="qwen3:4b"))
     _ready_job(manager.install_jobs, model="qwen3:4b", context_tokens=16384)
     assert manager.routing().local.context_tokens == 16384
+
+
+def test_a_measured_window_below_the_request_is_what_the_router_sees(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R13, §12: a daemon reading 4K must not be handed the 16K ask it was only asked to take.
+
+    The request is what PPMA wanted; the measurement is what the engine has. Holding asks against
+    the request would send a long one to an engine that answers it in half, which is the failure
+    the routing rule exists to prevent.
+    """
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    manager.attach_local(_attach(model="qwen3:4b"))
+    _ready_job(manager.install_jobs, model="qwen3:4b", context_tokens=16384, window_measured=4096)
+    assert manager.routing().local.context_tokens == 4096
+
+
+def test_a_measured_window_above_the_request_does_not_widen_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A daemon that happens to read more than PPMA asked is reported at the asked number.
+
+    The memory fit the install was accepted on was computed at the requested window, and §8 line
+    224 forbids treating a model's claimed maximum as the local default: a wider load is a fact
+    about one launch, not a licence to route bigger asks at it.
+    """
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    manager.attach_local(_attach(model="qwen3:4b"))
+    _ready_job(manager.install_jobs, model="qwen3:4b", context_tokens=8192, window_measured=32768)
+    assert manager.routing().local.context_tokens == 8192
+
+
+def test_a_reused_runtime_reports_the_window_it_was_measured_at(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D11 with a measurement: a daemon PPMA never launched still says what it is reading.
+
+    This is the case that used to answer nothing at all. An owner's own Ollama, started without
+    ``OLLAMA_CONTEXT_LENGTH``, serves 4K while the catalog advertises 40K, and the router cannot
+    hold an ask against a window it was never told — so the install asks.
+    """
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    manager.attach_local(_attach(model="qwen3:4b"))
+    _ready_job(
+        manager.install_jobs,
+        model="qwen3:4b",
+        context_tokens=16384,
+        managed=False,
+        window_measured=4096,
+    )
+    assert manager.routing().local.context_tokens == 4096
 
 
 def test_a_reused_runtime_reports_no_window(

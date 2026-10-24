@@ -211,6 +211,22 @@ class InstallJobs:
             self._require_walking(job)
             return self._store(job.model_copy(update={"media_measured": media}))
 
+    def record_window_measured(self, job_id: str, window: int) -> InstallJob:
+        """Keep the window the runtime was actually serving, beside what PPMA asked for (§20 R13).
+
+        ``context_tokens`` is a request: the number PPMA handed a launcher, or hoped an owner's
+        daemon was started with. This is what the daemon reported it had loaded, read after the
+        install's own synthetic calls had loaded the model, and the two differ whenever the request
+        was not honoured. Kept as an observation rather than a claim, so an install the runtime
+        would not describe keeps the requested window instead of losing it.
+        """
+        if window <= 0:
+            raise ValueError("a measured window must be a positive token count")
+        with self._lock:
+            job = self._require(job_id)
+            self._require_walking(job)
+            return self._store(job.model_copy(update={"window_measured": window}))
+
     def record_benchmark(self, job_id: str, profile: BenchmarkProfile) -> InstallJob:
         """Keep what the install test measured, and the one number the attach flow reports from it.
 

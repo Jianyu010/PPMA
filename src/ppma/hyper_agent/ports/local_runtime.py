@@ -123,6 +123,26 @@ class LocalRuntime(Protocol):
         """
         ...
 
+    def running_window(self, model: str) -> int | None:
+        """The window the runtime is serving this model with right now, in tokens (§20 R13).
+
+        A window belongs to a *load*, not to the weights: the same bytes read 2K when the daemon
+        was started with one setting and 32K with another, so neither a manifest nor the number
+        PPMA handed a launcher is evidence of what an ask will be held against. This asks the
+        running daemon what it actually loaded.
+
+        ``None`` is "the runtime did not say", and it covers two states this port cannot tell
+        apart: a model that is not loaded at all — most runtimes describe only what they are
+        serving — and a daemon too old or too reticent to report a window. Neither is "zero", so a
+        caller keeps the window it already had rather than concluding the engine can read nothing
+        (§20 R13's fourth state: unknown never blocks, and never narrows).
+
+        What a daemon reports may be smaller than what the caller asked for, because asking is not
+        enforcing; deciding what to do with that is the caller's judgement, and this port only
+        reports what is being read, never what was requested.
+        """
+        ...
+
     def measure(self, model: str, ask: SyntheticAsk) -> Measurement:
         """Run one synthetic check and report what it took, on PPMA's clock (§8.4, D13).
 

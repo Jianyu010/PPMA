@@ -369,12 +369,23 @@ daemon's own default is smaller than the catalog advertises, a prompt past it is
 at all, and the truncated answer comes back looking like an answer. The install record keeps the
 window it asked for, and a restart re-asks for that same number, so the process that was
 benchmarked and the process later routed to cannot differ; a record written before the window was
-kept says `None` and starts the runtime without one, because a missing fact is not a zero.
+kept says `None` and starts the runtime without one, because a missing fact is not a zero. A window
+handed over is a request rather than a fact, though: the number reaches the launch that was started
+with it, and what answers that endpoint later is whichever daemon holds it. So the install also
+reads back what the engine is actually serving, once the model is loaded (§8 line 224), and keeps
+that beside the request.
 
 **An ask past that window is not trimmed to fit.** The number is handed out *and* read back:
-`LocalEngineView.context_tokens` names the window the running engine was started on, and says `None`
-unless PPMA is what chose it — a runtime the owner already ran keeps whatever window it was started
-with, and a record for another model says nothing about the bound one. Against a known window the
+`LocalEngineView.context_tokens` names the window the running engine reads, as far as this build has
+established it — the smaller of the window PPMA asked a launcher for and the window the daemon
+reported it had loaded, because asking is not enforcing and the engine that answers is the one an
+ask has to fit. A measurement is also the only answer for a runtime the owner already ran, which
+PPMA never sized at all: started without `OLLAMA_CONTEXT_LENGTH` it reads 4K while the catalog
+advertises 40K, and every long ask sent there comes back cut (§12). It never widens past the
+request, since the memory fit the install was accepted on was computed at that number, and it is
+one observation of one load — a daemon restarted smaller afterwards keeps the older figure until
+the next install corrects it. A record for another model, or one that holds neither number, says
+`None`. Against a known window the
 router compares the ask's own size before sending: four ASCII characters to a token and one token per
 non-ASCII character, because a Chinese character costs about a token and the Core's `chars / 4` would
 under-count exactly the asks that matter here. An ask over the window is not sent to the local engine
@@ -629,7 +640,10 @@ in, that it stops at a cap *and* that the runtime says so, and that a long input
 answer. Every cap is small (16 to 64 tokens) so a runaway generation cannot cost more than the check
 it is proving, and the long input is bounded at 4,950 characters of repeated filler — about 1,141
 tokens, which is evidence that a real prompt is read, not a measurement of the advertised window.
-Timing is PPMA's own wall clock around the whole call, never the daemon's `total_duration` report.
+The window a deployment really reads is a separate question, asked of the daemon rather than proved
+by a prompt: it is read back from the load's own report once these checks have loaded the model, and
+the router holds asks against it. Timing is PPMA's own wall clock around the whole call, never the
+daemon's `total_duration` report.
 Nothing the owner wrote is ever sent (D14).
 
 The thinking flag is not a nicety: `qwen3:8b`, the one candidate this build pins, spent all sixteen

@@ -296,6 +296,10 @@ class InstallRunner:
             if moved is not None:
                 return moved
             run.record(ask, measured)
+        job = await self._probe_window(job)
+        moved = self._unless_moved(job)
+        if moved is not None:
+            return moved
         profile = run.profile()
         self._jobs.record_benchmark(job.job_id, profile)
         if profile.verdict is BenchmarkVerdict.UNSUITABLE:
@@ -332,6 +336,40 @@ class InstallRunner:
         if self._moved(job):
             return job
         return self._jobs.record_media_measured(job.job_id, media)
+
+    async def _probe_window(self, job: InstallJob) -> InstallJob:
+        """Ask the runtime what window it is really serving, and keep the answer (§20 R13).
+
+        Runs after the synthetic checks rather than before them, and that order is the whole point:
+        runtimes describe what they are *serving*, and nothing has loaded this model until the first
+        synthetic call, so asking first would measure nothing and the record would keep the window
+        PPMA asked for as if it had been confirmed.
+
+        Like ``_probe_media`` this is not a check and never fails an install. A daemon that will not
+        say leaves ``window_measured`` empty, and an empty measurement is "not known", never "zero":
+        the requested ``context_tokens`` then stands. Reporting a smaller number than the request
+        is not a failure either — §8 line 224 says an ask too big for the window goes to the API
+        rather than having the Core's surface trimmed, so the number is recorded and the router
+        uses it.
+
+        The job it returns is the one it was handed unless it wrote a record, so a stop that arrived
+        during the question is left to ``_benchmark``'s own check.
+        """
+        try:
+            window = await asyncio.to_thread(self._runtime.running_window, job.model)
+        except LocalRuntimeError as exc:
+            logger.info(
+                "install %s: the runtime did not say what window %s runs with: %s",
+                job.job_id,
+                job.model,
+                exc,
+            )
+            return job
+        if window is None:
+            return job
+        if self._moved(job):
+            return job
+        return self._jobs.record_window_measured(job.job_id, window)
 
     def _landed(self, job: InstallJob) -> PulledModel | None:
         """The model as the store holds it now, matched on the tag the job was opened for."""

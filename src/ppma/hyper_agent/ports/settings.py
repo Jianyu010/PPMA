@@ -252,12 +252,18 @@ class LocalEngineView(BaseModel):
     PPMA's has to come from the record rather than from the current binding.
     """
     context_tokens: int | None = None
-    """The window the running local engine reads, when PPMA is what chose it (§20 R13).
+    """The window the running local engine reads, as far as this build has established it (§20 R13).
 
-    Known only where PPMA started the daemon itself: an install that had to launch a runtime handed
-    it this number, and the record keeps it. A service the owner already ran keeps whatever window
-    it was started with, and a record for another model says nothing about this one, so both answer
-    ``None`` — "not known", which the router must not read as "small".
+    Two kinds of evidence stand behind it, and the answer is the smaller of the two where both
+    exist: the number PPMA asked a launcher for, which a restart hands over again, and the number
+    the daemon reported it had actually loaded while the install ran. A measurement wins where both
+    exist, because asking for a window is not enforcing one — but it never widens past the requested
+    number, since the memory fit the install was accepted on was computed there. A measurement is
+    also the only answer for a service the owner already ran, which PPMA never launched and so never
+    sized: such a daemon reads 4K where the catalog advertises 40K, and the router has to know.
+
+    With neither, this is ``None`` — a record written before the window was kept, a daemon that
+    would not say, or a record for another model — which the router must not read as "small".
     """
     media: tuple[str, ...] | None = None
     """The media classes the bound local model reads, when this build's catalog is where it came

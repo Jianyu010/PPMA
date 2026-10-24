@@ -1490,19 +1490,38 @@ class EngineManager:
         )
 
     def _bound_window(self, installed: InstallJob | None) -> int | None:
-        """The window the bound local engine reads, when PPMA is what set it (§20 R13).
+        """The window the bound local engine reads, as far as this build established it (§20 R13).
 
-        Only a runtime PPMA launched has a window PPMA knows: the record keeps the number the
-        daemon was handed, and a restart hands it the same one. A service the owner already runs is
-        reused without a launch, so its window is whatever it was started with, and a record for a
-        different model says nothing about the bound one — both answer ``None``, which the router
-        reads as "not known" and never as "small".
+        Two facts can stand for the window, and they are of different kinds. ``context_tokens`` is
+        what PPMA *asked* for: the record keeps the number a launcher was handed, and a restart
+        hands over the same one. ``window_measured`` is what the daemon said it had loaded, read
+        while the install ran. A measurement wins where both exist, and never widens: the memory fit
+        the install was accepted on was computed at the requested window, so a daemon reading more
+        than PPMA asked for is reported at the asked number, not above it.
+
+        A measurement is also the only answer for a service the owner already ran, which is reused
+        without a launch and so has no window PPMA chose. That is worth having rather than ignoring:
+        an owner's daemon started without ``OLLAMA_CONTEXT_LENGTH`` reads 4K while the catalog
+        advertises 40K, and a 6K ask sent there comes back cut in half (§12) — the very thing the
+        router is supposed to prevent.
+
+        With neither fact, this answers ``None``: a record written before the window was kept, a
+        daemon that would not say, or a record for a different model. ``None`` is "not known", which
+        the router reads as "hold no ask against a window" and never as "small".
         """
-        if installed is None or installed.managed is None:
+        if installed is None:
             return None
         if installed.model != (self._local_binding or {}).get("model"):
             return None
-        return installed.context_tokens
+        measured = installed.window_measured
+        if measured is None:
+            # No measurement: the requested number is still a fact, but only about a launch PPMA
+            # performed. An owner's daemon was never handed it, so it says nothing about the engine.
+            return installed.context_tokens if installed.managed is not None else None
+        chosen = installed.context_tokens
+        if chosen is None:
+            return measured
+        return min(chosen, measured)
 
     def _bound_runtime_version(self, installed: InstallJob | None) -> str | None:
         """The runtime build the bound model's install was proved against (§20 E04).

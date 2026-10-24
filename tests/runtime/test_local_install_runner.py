@@ -92,6 +92,9 @@ class FakeRuntime:
         media: tuple[str, ...] | None = None,
         media_failure: LocalRuntimeError | None = None,
         on_media: Callable[[], None] | None = None,
+        window: int | None = None,
+        window_failure: LocalRuntimeError | None = None,
+        on_window: Callable[[], None] | None = None,
     ) -> None:
         self._version = version
         self._held = list(held)
@@ -107,9 +110,13 @@ class FakeRuntime:
         self._media = media
         self._media_failure = media_failure
         self._on_media = on_media
+        self._window = window
+        self._window_failure = window_failure
+        self._on_window = on_window
         self.pulls: list[str] = []
         self.asks: list[tuple[str, SyntheticAsk]] = []
         self.media_asks: list[str] = []
+        self.window_asks: list[str] = []
         self.removed: list[str] = []
         self.versions = 0
 
@@ -151,6 +158,15 @@ class FakeRuntime:
         if self._media_failure is not None:
             raise self._media_failure
         return self._media
+
+    def running_window(self, model: str) -> int | None:
+        """The window this fake is serving; ``None`` stands for "the daemon did not say"."""
+        self.window_asks.append(model)
+        if self._on_window is not None:
+            self._on_window()
+        if self._window_failure is not None:
+            raise self._window_failure
+        return self._window
 
     def measure(self, model: str, ask: SyntheticAsk) -> Measurement:
         self.asks.append((model, ask))
@@ -308,6 +324,80 @@ async def test_a_cancel_while_the_runtime_describes_the_model_keeps_no_measureme
     # The synthetic run never started: the stop was seen before the first check, so nothing was
     # asked of a model the owner had already stopped.
     assert runtime.asks == []
+
+
+@pytest.mark.anyio
+async def test_the_window_the_runtime_is_serving_is_recorded_beside_the_one_asked_for() -> None:
+    """§20 R13: what the daemon loaded can be smaller than what PPMA asked a launcher for.
+
+    §8 line 224 puts the difference to work: the router holds an ask against the window that is
+    really there and hands an over-window request to the API instead of letting the local engine
+    answer half of it. The requested number is left on the record as its own field, because it is
+    still what a restart will ask for.
+    """
+    jobs = _jobs()
+    job = jobs.start(_request(context_tokens=8192))
+    loaded: list[int] = []
+    runtime = FakeRuntime(
+        pulled=_landed(),
+        window=4096,
+        on_window=lambda: loaded.append(len(runtime.asks)),
+    )
+    done = await InstallRunner(jobs, runtime).run(job.job_id)
+
+    assert done.phase is InstallPhase.READY_UNPROFILED
+    assert done.window_measured == 4096, "the engine that was proved is the one that answers"
+    assert done.context_tokens == 8192, "which is not the window a restart will be handed"
+    assert runtime.window_asks == ["qwen3:4b"]
+    assert loaded == [len(plan())], "asked once the synthetic calls had loaded the model"
+
+
+@pytest.mark.anyio
+async def test_a_runtime_that_will_not_say_its_window_leaves_the_install_alone() -> None:
+    """``None`` is "did not say": the requested window stands, and no check was failed."""
+    jobs = _jobs()
+    job = jobs.start(_request(context_tokens=8192))
+    runtime = FakeRuntime(pulled=_landed(), window=None)
+    done = await InstallRunner(jobs, runtime).run(job.job_id)
+
+    assert done.phase is InstallPhase.READY_UNPROFILED
+    assert done.window_measured is None
+    assert done.context_tokens == 8192, "an unanswered question does not erase what was asked"
+    assert runtime.window_asks == ["qwen3:4b"], "it was asked, and it declined to answer"
+
+
+@pytest.mark.anyio
+async def test_a_refused_window_question_is_not_a_failed_install() -> None:
+    """A management call is not a check: a daemon that will not answer still answers questions."""
+    jobs = _jobs()
+    job = jobs.start(_request(context_tokens=8192))
+    runtime = FakeRuntime(
+        pulled=_landed(), window_failure=LocalRuntimeError("no /api/ps", transient=True)
+    )
+    done = await InstallRunner(jobs, runtime).run(job.job_id)
+
+    assert done.phase is InstallPhase.READY_UNPROFILED
+    assert done.window_measured is None
+    assert done.error is None
+    assert done.profile is not None
+    assert done.profile.verdict is BenchmarkVerdict.READY
+
+
+@pytest.mark.anyio
+async def test_a_cancel_while_the_runtime_says_its_window_keeps_no_measurement() -> None:
+    """A stop landing during the question belongs to the walk, not to the probe's record write."""
+    jobs = _jobs()
+    job = jobs.start(_request(context_tokens=8192))
+
+    def cancel() -> None:
+        jobs.cancel(job.job_id)
+
+    runtime = FakeRuntime(pulled=_landed(), window=4096, on_window=cancel)
+    done = await InstallRunner(jobs, runtime).run(job.job_id)
+
+    assert done.phase is InstallPhase.CANCELLED
+    assert done.window_measured is None, "a cancelled record is not rewritten by a late answer"
+    assert runtime.asks, "the checks had already run; the stop arrived at the last question"
 
 
 class _Recording(InstallJobs):

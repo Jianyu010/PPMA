@@ -202,6 +202,83 @@ def test_a_blank_tag_is_refused_before_anything_is_asked() -> None:
     assert opened == []
 
 
+def test_the_window_a_loaded_model_is_served_with_is_read_from_the_daemon() -> None:
+    """§20 R13: what a load was started with, which the catalog's advertised window is not."""
+    runtime, opened = _runtime(
+        _json_response(
+            {
+                "models": [
+                    {"model": "qwen3:8b", "context_length": 32768},
+                    {"model": "qwen3:4b", "context_length": 4096},
+                ]
+            }
+        )
+    )
+    assert runtime.running_window("qwen3:4b") == 4096, "the entry for this model, not the first"
+    assert opened[0].calls == [("GET", "/api/ps", None)]
+    assert opened[0].closed
+
+
+def test_a_window_question_for_a_bare_tag_matches_what_the_daemon_loaded() -> None:
+    """Ollama spells a model named without a tag as ``:latest``; raw comparison would miss it."""
+    runtime, _ = _runtime(
+        _json_response({"models": [{"model": "qwen3:latest", "context_length": 8192}]})
+    )
+    assert runtime.running_window("qwen3") == 8192
+
+
+def test_a_daemon_that_names_the_load_only_by_name_is_still_understood() -> None:
+    """``/api/ps`` carries both spellings; reading only one would report "did not say"."""
+    runtime, _ = _runtime(
+        _json_response({"models": [{"name": "qwen3:4b", "context_length": 2048}]})
+    )
+    assert runtime.running_window("qwen3:4b") == 2048
+
+
+def test_nothing_loaded_is_not_a_window_of_zero() -> None:
+    """A model loaded later reads whatever it is started with; "not loaded" must not narrow."""
+    runtime, _ = _runtime(_json_response({"models": []}))
+    assert runtime.running_window("qwen3:4b") is None
+
+
+def test_a_loaded_model_that_is_not_this_one_leaves_the_window_unknown() -> None:
+    """Another model's load says nothing about this model's, so nothing is borrowed from it."""
+    runtime, _ = _runtime(
+        _json_response({"models": [{"model": "qwen3:8b", "context_length": 32768}]})
+    )
+    assert runtime.running_window("qwen3:4b") is None
+
+
+@pytest.mark.parametrize(
+    "loaded",
+    [
+        {"model": "qwen3:4b"},
+        {"model": "qwen3:4b", "context_length": 0},
+        {"model": "qwen3:4b", "context_length": -1},
+        {"model": "qwen3:4b", "context_length": "4096"},
+        {"model": "qwen3:4b", "context_length": True},
+    ],
+)
+def test_a_loaded_model_without_a_usable_window_says_nothing(loaded: dict[str, object]) -> None:
+    """``None`` is "did not say": an entry with no window is not an engine that reads nothing."""
+    runtime, _ = _runtime(_json_response({"models": [loaded]}))
+    assert runtime.running_window("qwen3:4b") is None
+
+
+def test_a_refused_window_question_raises_so_the_caller_can_swallow_it() -> None:
+    """The install probe is allowed to ignore this; it has to be an exception, not a zero."""
+    runtime, _ = _runtime(FakeResponse(status=500, body=b'{"error": "no such endpoint"}'))
+    with pytest.raises(LocalRuntimeError, match="HTTP 500"):
+        runtime.running_window("qwen3:4b")
+
+
+def test_a_window_question_with_a_blank_tag_opens_no_socket() -> None:
+    runtime, opened = _runtime()
+    with pytest.raises(ValueError, match="blank"):
+        runtime.running_window("  ")
+    assert opened == []
+
+
 def test_a_pull_streams_progress_and_answers_what_the_tag_resolved_to() -> None:
     runtime, opened = _runtime(
         _events(

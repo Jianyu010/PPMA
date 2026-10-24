@@ -272,6 +272,19 @@ class InstallJob(BaseModel):
     is "the runtime did not say" (an older daemon, or one that would not describe the model), and
     the catalogued claim then stands: unknown never narrows what a model may be sent.
     """
+    window_measured: int | None = Field(default=None, ge=1)
+    """The window the runtime reported it was serving this model with (§20 R13).
+
+    Measured once, after the install's own synthetic calls had loaded the model, because a window
+    belongs to a load rather than to the weights: ``context_tokens`` above is what PPMA *asked* the
+    daemon to run with, and a daemon that ignored the request — or one the owner had already
+    started — serves something else. The router holds an ask against this number when it is known,
+    so a 6K request is not handed to an engine reading 2K and answered in half (§12).
+
+    ``None`` is "not measured": no answer from the daemon, an older record, or a runtime that only
+    describes what it is serving and no longer had this model loaded. It is never "zero", and a
+    caller keeps the requested ``context_tokens`` when it is absent.
+    """
     runtime_version: str | None = None
     """The serving runtime's own version at the moment this install probed it; ``None``: not known.
 
