@@ -1,4 +1,10 @@
-"""Issue #289: offline coverage for engine settings, hot swapping and the local API."""
+"""Issue #289: offline coverage for engine settings, hot swapping and the local API.
+
+The §20 case this file carries by name: S10 (a key is URL-scoped — it is never handed to another
+endpoint, a keychain entry saved for one URL is not used for another, and clearing the key box
+deletes the vault entry in both forms, so returning to the old URL later cannot bring the old key
+back).
+"""
 
 import asyncio
 import io
@@ -1768,6 +1774,42 @@ def test_a_blank_key_save_deletes_a_plain_entry_instead_of_binding_it_later(
     reopened = EngineManager(path=path, secrets=keychain)
     assert built == [None]
     assert not reopened.views()[0].has_api_key
+
+
+def test_a_blank_key_save_deletes_a_bound_entry_so_a_later_return_cannot_resurrect_it(
+    tmp_path: Path,
+) -> None:
+    """#936, §20 S10: a blank save clears the vault whatever form the entry has.
+
+    A plain entry and a bound entry must behave the same way here, which is what
+    ``test_a_blank_key_save_deletes_a_plain_entry_instead_of_binding_it_later`` pins for the
+    plain form. The bound form is the dangerous one: keeping it would be invisible until the
+    owner returned to the URL the key was saved for, and the key would come back by itself.
+    """
+    path = tmp_path / "engines.json"
+    keychain = MemorySecrets()
+    manager = EngineManager(path=path, secrets=keychain)
+    saved = manager.update(
+        "main",
+        EngineUpdate(kind="openai", base_url="https://a.example/v1", model="m", api_key="k"),
+    )
+    assert saved.has_api_key
+    assert json.loads(keychain.data["main"]) == {"base_url": "https://a.example/v1", "key": "k"}
+
+    # The owner moves the slot and submits an empty key box: the bound entry goes with it.
+    blank = manager.update(
+        "main", EngineUpdate(kind="openai", base_url="https://b.example/v1", model="m", api_key="")
+    )
+    assert not blank.has_api_key
+    assert "main" not in keychain.data
+
+    # Returning to the URL the key was saved for hands nothing out and rebinds nothing.
+    back = manager.update(
+        "main", EngineUpdate(kind="openai", base_url="https://a.example/v1", model="m")
+    )
+    assert not back.has_api_key
+    assert "main" not in keychain.data
+    assert manager._saved_probe_key("main", "https://a.example/v1") is None
 
 
 def test_a_disconnect_without_an_openai_backend_deletes_a_plain_entry(
