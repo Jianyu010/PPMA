@@ -25,16 +25,15 @@ SHA_RE = re.compile(r"[0-9a-f]{40}\Z")
 HASH_RE = re.compile(r"[0-9a-f]{64}\Z")
 CASE_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*\Z")
 IDENTIFIER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./:+@() -]{0,127}\Z")
-# Require token boundaries and realistic lengths: ``task-model-v2`` contains an
-# internal ``sk-`` substring, but it is not an API key. Check several common
-# credential families before publishing any attacker-controlled identifier.
+# Require realistic token lengths, not token boundaries: identifiers can have
+# credentials directly concatenated to other words. A short ``sk-model-v2``
+# substring in a benign model ID is not an API key.
 SECRET_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?:"
-    r"sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|"
+    r"(?:sk-[A-Za-z0-9_-]{32,}|gh[pousr]_[A-Za-z0-9]{20,}|"
     r"github_pat_[A-Za-z0-9_]{20,}|AIza[A-Za-z0-9_-]{20,}|"
     r"xox[baprs]-[A-Za-z0-9-]{20,}|AKIA[0-9A-Z]{16}|"
     r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
-    r")(?![A-Za-z0-9])",
+    r")",
     re.IGNORECASE,
 )
 REQUIRED = ("model_calls", "input_tokens", "output_tokens", "wall_seconds")
@@ -77,6 +76,7 @@ KEY_FIELDS = (
     "cost_model_revision",
 )
 MAX_BYTES = 2_000_000
+MAX_RESET_IDENTITIES = 20_000
 
 
 class MetricsError(ValueError):
@@ -361,8 +361,9 @@ def _load_history(history: Path) -> list[dict[str, Any]]:
     return records
 
 
-def _reset_cutoff(history: Path, key: dict[str, Any]) -> datetime | None:
+def _reset_cutoff(history: Path, key: dict[str, Any]) -> tuple[datetime | None, set[str]]:
     cutoffs: list[datetime] = []
+    excluded: set[str] = set()
     key_digest = _digest(key)
     for file in (history / "resets").glob(f"{key_digest}-*.json"):
         data = _read_json(file)
@@ -374,10 +375,21 @@ def _reset_cutoff(history: Path, key: dict[str, Any]) -> datetime | None:
             raise MetricsError("tampered reset audit")
         _nonempty(data.get("reason"), "reset reason")
         _nonempty(data.get("actor"), "reset actor")
-        _timestamp(data.get("created_at"))  # audit metadata, never the evidence cutoff
-        # Old reset markers have no cutoff_at; retain their original semantics.
-        cutoffs.append(_timestamp(data.get("cutoff_at", data["created_at"])))
-    return max(cutoffs) if cutoffs else None
+        created = _timestamp(data.get("created_at"))
+        evidence_time = _timestamp(data.get("cutoff_at", data["created_at"]))
+        # Bound lagging runners by the collector's reset time. Existing history
+        # with fast/future clocks is explicitly excluded by content identity.
+        cutoffs.append(max(created, evidence_time))
+        identities = data.get("excluded_record_ids", [])
+        if (
+            not isinstance(identities, list)
+            or len(identities) > MAX_RESET_IDENTITIES
+            or any(not isinstance(item, str) or not HASH_RE.fullmatch(item) for item in identities)
+            or len(set(identities)) != len(identities)
+        ):
+            raise MetricsError("tampered reset audit identities")
+        excluded.update(identities)
+    return (max(cutoffs) if cutoffs else None), excluded
 
 
 def reset(history: Path, record: dict[str, Any], reason: str, actor: str) -> str:
@@ -387,6 +399,9 @@ def reset(history: Path, record: dict[str, Any], reason: str, actor: str) -> str
         raise MetricsError("reset requires a specific reason (at least 12 characters)")
     key = record["key"]
     stamp = datetime.now(UTC).isoformat()
+    identities = sorted({_identity(item) for item in _load_history(history) if item["key"] == key})
+    if len(identities) > MAX_RESET_IDENTITIES:
+        raise MetricsError("too many records for an auditable reset snapshot")
     # Runner clocks and the collector clock can differ by hours or years.
     # Anchor eligibility to the trusted candidate evidence timeline instead.
     data = {
@@ -394,6 +409,7 @@ def reset(history: Path, record: dict[str, Any], reason: str, actor: str) -> str
         "key": key,
         "created_at": stamp,
         "cutoff_at": _timestamp(record["finished_at"]).isoformat(),
+        "excluded_record_ids": identities,
         "reason": reason,
         "actor": actor,
     }
@@ -419,12 +435,13 @@ def compare(history: Path, candidate: dict[str, Any]) -> dict[str, Any]:
         raise MetricsError("candidate requires exactly three completed repeats")
     key = candidate["key"]
     candidate_time = _timestamp(candidate["finished_at"])
-    cutoff = _reset_cutoff(history, key)
+    cutoff, excluded = _reset_cutoff(history, key)
     eligible = [
         r
         for r in _load_history(history)
         if r["key"] == key
         and r.get("repeat_count") == 3
+        and _identity(r) not in excluded
         and (cutoff is None or _timestamp(r["finished_at"]) > cutoff)
         and _timestamp(r["finished_at"]) < candidate_time
         and not (r["sha"] == candidate["sha"] and r["run_id"] == candidate["run_id"])
