@@ -186,6 +186,14 @@ class InstallRequest(BaseModel):
     """The window the candidate advertises, kept on the record so the long-input check can be
     reported against it. Advertised is not usable: PPMA checks a bounded input of its own, and the
     profile says how many tokens that was (§8.3)."""
+    context_tokens: int | None = Field(default=None, ge=1024, le=131072)
+    """The window PPMA wants the runtime to run with, when it starts one.
+
+    Advertised is what the model claims; this is what is asked for. A runtime left on its own
+    default reads less than the catalog says, and a prompt past the real window is cut by the
+    daemon without an error — the answer still looks like an answer (§20 R13). ``None`` says the
+    caller does not own the window, which is the only honest position when PPMA starts nothing.
+    """
 
 
 class InstallJob(BaseModel):
@@ -212,6 +220,13 @@ class InstallJob(BaseModel):
     total_bytes: int | None = Field(default=None, ge=0)
     advertised_context_tokens: int | None = Field(default=None, ge=0)
     """What the publisher claims the model can read; copied from the choice, never measured here."""
+    context_tokens: int | None = Field(default=None, ge=1024, le=131072)
+    """The window this install asked the runtime to run with, so a restart asks for the same one.
+
+    Copied from the request rather than re-derived: a restart that quietly re-read the catalog
+    could hand the same model a different window than the one the install was verified against
+    (§8.4, §20 R13).
+    """
     probe_seconds: float | None = Field(default=None, ge=0.0)
     """How long the first synthetic answer took, once one has been asked; ``None`` before that.
 

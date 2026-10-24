@@ -138,6 +138,7 @@ class InstallJobs:
                 phase=WALK[0],
                 total_bytes=request.total_bytes,
                 advertised_context_tokens=request.advertised_context_tokens,
+                context_tokens=request.context_tokens,
                 created_at=now,
                 updated_at=now,
             )

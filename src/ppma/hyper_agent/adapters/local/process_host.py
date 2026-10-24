@@ -19,6 +19,12 @@ beside the install records — so a runtime outlives the request that started it
 the GUI's terminal. The model store is the daemon's own default: this build reuses the models the
 owner already downloaded rather than pulling a second copy into a PPMA-private directory, and it
 deletes nothing, so a shared store stays shared (D12).
+
+*The window is handed over, not assumed.* When the caller knows the context window this runtime
+should serve, it is passed as an environment variable at launch rather than left to the daemon's
+default. A default is smaller than what PPMA believes it may send, and the failure mode is the bad
+one: a prompt that does not fit is cut by the runtime, silently, and the answer comes back looking
+like any other (§20 R13). Nothing is set when the caller does not own the window.
 """
 
 from __future__ import annotations
@@ -52,6 +58,9 @@ _APP_PATHS = ("/Applications/Ollama.app/Contents/Resources/ollama",)
 """Where a runtime is installed without being on ``PATH``; macOS app installs land here."""
 
 _COMMAND = "ollama"
+
+_CONTEXT_ENV = "OLLAMA_CONTEXT_LENGTH"
+"""The variable a runtime reads as its default window: PPMA sets it when it knows the window."""
 
 
 class PosixProcessHost:
@@ -98,15 +107,26 @@ class PosixProcessHost:
                 return path
         return None
 
-    def start(self, endpoint: str) -> ProcessHandle:
-        """Launch ``<runtime> serve`` for a loopback endpoint, detached, logging to ``log_path``."""
+    def start(self, endpoint: str, *, context_tokens: int | None = None) -> ProcessHandle:
+        """Launch ``<runtime> serve`` for a loopback endpoint, detached, logging to ``log_path``.
+
+        ``context_tokens`` pins the window this runtime loads a model with, so the window PPMA
+        routes against is the window the engine actually has (§20 R13). A non-positive or absurd
+        value is refused rather than handed on: an engine told "0" is not a smaller engine, it is
+        an engine that misreads every prompt.
+        """
         executable = self.available()
         if executable is None:
             raise OSError(f"no {self._command} executable on this machine")
+        if context_tokens is not None and context_tokens <= 0:
+            raise ValueError(f"a context window must be positive, not {context_tokens}")
         host, port = split_endpoint(endpoint)
         served = f"{host}:{port}"
         environment = dict(self._env())
         environment["OLLAMA_HOST"] = served
+        environment.pop(_CONTEXT_ENV, None)
+        if context_tokens is not None:
+            environment[_CONTEXT_ENV] = str(context_tokens)
         self._log_path.parent.mkdir(parents=True, exist_ok=True)
         with self._log_path.open("ab", buffering=0) as log:
             process = self._popen(

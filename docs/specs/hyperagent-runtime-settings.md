@@ -281,6 +281,16 @@ install's test question in 2.0 s") rather than at `untested` directly under a li
 same seconds; a later process holds no measurement of its own and says `untested` again, which is
 what it then knows.
 
+**The window is handed over, not assumed.** When PPMA starts a runtime it passes the window as
+`OLLAMA_CONTEXT_LENGTH`, taken from the saved choice *for that same candidate* — the conservative
+8k, or whatever the owner widened it to after a trial — and any value inherited from the owner's
+shell is cleared rather than allowed to decide what PPMA's own daemon reads. A window left to the
+daemon's own default is smaller than the catalog advertises, a prompt past it is cut with no error
+at all, and the truncated answer comes back looking like an answer. The install record keeps the
+window it asked for, and a restart re-asks for that same number, so the process that was
+benchmarked and the process later routed to cannot differ; a record written before the window was
+kept says `None` and starts the runtime without one, because a missing fact is not a zero.
+
 **Shadow samples are drawn, not chosen.** When the owner turns shadow learning on, the local
 engine may later be asked the same frozen request the API is answering anyway — after the reply,
 never before it, and never with the reply's tools or side effects. Whether a given request is

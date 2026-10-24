@@ -590,6 +590,7 @@ class FakeLauncher:
         on_start: Callable[[], None] | None = None,
     ) -> None:
         self.starts: list[str] = []
+        self.windows: list[int | None] = []
         self.stops: list[ProcessHandle] = []
         self.up = False
         self._comes_up = comes_up
@@ -599,8 +600,9 @@ class FakeLauncher:
     def available(self) -> str | None:
         return "/opt/bin/ollama"
 
-    def start(self, endpoint: str) -> ProcessHandle:
+    def start(self, endpoint: str, *, context_tokens: int | None = None) -> ProcessHandle:
         self.starts.append(endpoint)
+        self.windows.append(context_tokens)
         if self._on_start is not None:
             self._on_start()
         if self._failure is not None:
@@ -668,6 +670,30 @@ async def test_a_launched_runtime_is_recorded_and_the_walk_goes_on() -> None:
     assert done.managed is not None
     assert done.managed.pid == 777
     assert done.managed.command == "ollama"
+
+
+@pytest.mark.anyio
+async def test_the_window_the_job_asked_for_is_the_window_the_launch_asks_for() -> None:
+    """R13: a restart and a first start must not disagree about the window.
+
+    The install is verified at the window it asked for; a launch that quietly left the daemon on its
+    own default would verify one engine and then route against another.
+    """
+    jobs = _jobs()
+    job = jobs.start(_request(context_tokens=8192))
+    launcher = FakeLauncher()
+    await InstallRunner(jobs, BootableRuntime(launcher), launcher=launcher).run(job.job_id)
+    assert launcher.windows == [8192]
+
+
+@pytest.mark.anyio
+async def test_a_job_that_names_no_window_launches_the_runtime_without_one() -> None:
+    """``None`` is "PPMA does not own the window", not "zero": nothing is invented."""
+    jobs = _jobs()
+    job = jobs.start(_request())
+    launcher = FakeLauncher()
+    await InstallRunner(jobs, BootableRuntime(launcher), launcher=launcher).run(job.job_id)
+    assert launcher.windows == [None]
 
 
 @pytest.mark.anyio

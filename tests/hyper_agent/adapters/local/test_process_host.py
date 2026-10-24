@@ -113,6 +113,40 @@ def test_a_named_port_reaches_the_runtime_as_an_environment_value(tmp_path: Path
     assert environment["OLLAMA_HOST"] == "127.0.0.1:11500"
 
 
+def test_the_window_ppma_asks_for_is_the_window_the_runtime_loads(tmp_path: Path) -> None:
+    """R13: the daemon is told the window, so it never runs one PPMA cannot see."""
+    host, popen = _host(tmp_path)
+    host.start("http://127.0.0.1:11434", context_tokens=8192)
+    environment = popen.options["env"]
+    assert isinstance(environment, dict)
+    assert environment["OLLAMA_CONTEXT_LENGTH"] == "8192"
+
+
+def test_an_inherited_window_is_cleared_when_ppma_starts_the_runtime_itself(
+    tmp_path: Path,
+) -> None:
+    """A value the owner's shell exported must not decide what PPMA's own daemon reads.
+
+    Otherwise the runtime would run a window chosen outside PPMA while PPMA routes against the one
+    its catalog believes, which is exactly the silent mismatch this hand-over exists to prevent.
+    """
+    host, popen = _host(
+        tmp_path,
+        env=lambda: {"PATH": "/opt/bin", "OLLAMA_CONTEXT_LENGTH": "512"},
+    )
+    host.start("http://127.0.0.1:11434")
+    environment = popen.options["env"]
+    assert isinstance(environment, dict)
+    assert "OLLAMA_CONTEXT_LENGTH" not in environment
+
+
+def test_a_window_of_zero_is_refused_before_anything_is_launched(tmp_path: Path) -> None:
+    host, popen = _host(tmp_path)
+    with pytest.raises(ValueError, match="must be positive"):
+        host.start("http://127.0.0.1:11434", context_tokens=0)
+    assert popen.argv == []
+
+
 def test_starting_without_a_runtime_on_the_machine_is_an_oserror(tmp_path: Path) -> None:
     host, _ = _host(tmp_path, which=lambda name: None)
     with pytest.raises(OSError, match="no ollama executable"):

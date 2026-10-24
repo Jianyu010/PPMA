@@ -1371,6 +1371,60 @@ def test_confirming_a_pinned_candidate_opens_a_job_and_walks_it_to_ready(
     assert done["profile"]["cold_seconds"] == pytest.approx(0.25)
 
 
+def test_an_install_starts_its_runtime_on_a_conservative_window(
+    install_client: tuple[TestClient, _FakeRuntime],
+) -> None:
+    """R13: the advertised window is recorded, and is not the one the daemon is started with."""
+    client, _ = install_client
+    job = client.post(
+        "/_local/routing/local/install",
+        json={"catalog_id": "qwen3-8b", "snapshot_id": "snap-fixed", "idempotency_key": "click-1"},
+    ).json()
+    assert job["advertised_context_tokens"] == 40960
+    assert job["context_tokens"] == 8192
+
+
+def test_an_install_uses_the_window_the_owner_saved_for_that_candidate(
+    install_client: tuple[TestClient, _FakeRuntime],
+) -> None:
+    """A widened window survives into the install, so the trial runs at the size that was asked."""
+    client, _ = install_client
+    chosen = client.put(
+        "/_local/routing/local/selection",
+        json={
+            "catalog_id": "qwen3-8b",
+            "snapshot_id": "snap-fixed",
+            "context_tokens": 16384,
+        },
+    )
+    assert chosen.status_code == 200
+    job = client.post(
+        "/_local/routing/local/install",
+        json={"catalog_id": "qwen3-8b", "snapshot_id": "snap-fixed", "idempotency_key": "click-1"},
+    ).json()
+    assert job["context_tokens"] == 16384
+
+
+def test_a_window_saved_for_another_candidate_does_not_carry_over(
+    install_client: tuple[TestClient, _FakeRuntime],
+) -> None:
+    """The saved window belongs to one model; another model starts at the conservative default."""
+    client, _ = install_client
+    client.put(
+        "/_local/routing/local/selection",
+        json={
+            "catalog_id": "qwen3-4b",
+            "snapshot_id": "snap-fixed",
+            "context_tokens": 32768,
+        },
+    )
+    job = client.post(
+        "/_local/routing/local/install",
+        json={"catalog_id": "qwen3-8b", "snapshot_id": "snap-fixed", "idempotency_key": "click-1"},
+    ).json()
+    assert job["context_tokens"] == 8192
+
+
 def test_an_install_leaves_the_local_engine_unbound_until_it_finishes(
     install_client: tuple[TestClient, _FakeRuntime],
 ) -> None:
@@ -1770,6 +1824,7 @@ class _Launcher:
     ) -> None:
         self.stops: list[ProcessHandle] = []
         self.starts: list[str] = []
+        self.windows: list[int | None] = []
         self._mine = mine
         self._up = up
         self._failure = failure
@@ -1778,10 +1833,11 @@ class _Launcher:
     def available(self) -> str | None:
         return "/opt/bin/ollama"
 
-    def start(self, endpoint: str) -> ProcessHandle:
+    def start(self, endpoint: str, *, context_tokens: int | None = None) -> ProcessHandle:
         if self._failure is not None:
             raise self._failure
         self.starts.append(endpoint)
+        self.windows.append(context_tokens)
         self._up = True
         self._pid += 1
         return ProcessHandle(
@@ -1802,7 +1858,9 @@ class _Launcher:
         return True
 
 
-def _started(jobs: InstallJobs, endpoint: str, *, pid: int = 777) -> ProcessHandle:
+def _started(
+    jobs: InstallJobs, endpoint: str, *, pid: int = 777, context_tokens: int | None = None
+) -> ProcessHandle:
     """A walking install record that names a runtime PPMA launched on ``endpoint``."""
     job = jobs.start(
         InstallRequest(
@@ -1813,6 +1871,7 @@ def _started(jobs: InstallJobs, endpoint: str, *, pid: int = 777) -> ProcessHand
             catalog_revision="rev-1",
             install_volume="/Users/owner",
             idempotency_key="click-1",
+            context_tokens=context_tokens,
         )
     )
     handle = ProcessHandle(
@@ -1918,6 +1977,32 @@ async def test_a_restart_starts_the_runtime_it_started_again(
     assert "again" in view.detail
     # The record names the new pid: the old number may belong to anything by now (D11).
     assert _managed_pids(manager.install_jobs) == [901]
+
+
+@pytest.mark.anyio
+async def test_a_restart_asks_for_the_window_the_install_was_verified_at(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R13: a restart that asked for nothing would hand back a smaller engine than was tested."""
+    launcher = _Launcher()
+    manager = _manager(tmp_path / "engines.json", monkeypatch, install_process=launcher)
+    manager.attach_local(_attach())
+    _started(manager.install_jobs, "http://127.0.0.1:11434", context_tokens=16384)
+    await manager.restore_local()
+    assert launcher.windows == [16384]
+
+
+@pytest.mark.anyio
+async def test_a_restart_of_a_job_that_named_no_window_invents_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A record written before the window was kept does not retroactively gain one (D15)."""
+    launcher = _Launcher()
+    manager = _manager(tmp_path / "engines.json", monkeypatch, install_process=launcher)
+    manager.attach_local(_attach())
+    _started(manager.install_jobs, "http://127.0.0.1:11434")
+    await manager.restore_local()
+    assert launcher.windows == [None]
 
 
 @pytest.mark.anyio

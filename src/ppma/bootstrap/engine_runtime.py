@@ -166,6 +166,13 @@ REPLY_DRAIN_SECONDS = 30.0
 
 The same 30 seconds an interactive reply is allowed in total, so a send that outlives it has
 already broken its own bound and is reported rather than deleted out from under."""
+CONSERVATIVE_CONTEXT_TOKENS = 8192
+"""The window a local engine starts with before the owner has measured one (§20 R13).
+
+Advertised is not usable: a model that claims 131072 tokens runs slower and reads less once the
+key/value cache and the available memory are real. Starting small and raising it on evidence keeps
+a first answer honest, and the number is handed to the runtime explicitly so the daemon never
+falls back to a default of its own that PPMA cannot see."""
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -1670,7 +1677,7 @@ class EngineManager:
             if host.running(handle):
                 return "running"
             try:
-                started = host.start(handle.endpoint)
+                started = host.start(handle.endpoint, context_tokens=job.context_tokens)
             except (OSError, ValueError):
                 logger.warning("local: could not start the runtime PPMA owns again", exc_info=True)
                 return "failed"
@@ -1766,7 +1773,9 @@ class EngineManager:
             digest=chosen.digest,
             # The advertised window is not the usable one: start from a conservative window and
             # let the owner widen it once a trial has been measured.
-            context_tokens=change.context_tokens or min(8192, chosen.context_tokens),
+            context_tokens=(
+                change.context_tokens or min(CONSERVATIVE_CONTEXT_TOKENS, chosen.context_tokens)
+            ),
         )
         with self._guard, self._update_lock:
             self._local_selection = selection
@@ -1778,6 +1787,21 @@ class EngineManager:
             )
 
     # ------------------------------------------------------------------ installing
+
+    def _window_for(self, chosen: InstallCandidate) -> int:
+        """The window this install asks the runtime to run with (§20 R13).
+
+        The owner's saved window wins only when the saved choice names this same candidate: a value
+        left over from another model would otherwise set a window nobody reviewed for this one, and
+        the install would be verified at a size it will not run at. Without a matching choice the
+        conservative default is used, so a PPMA-started runtime is never left on whatever window its
+        own daemon happens to default to — a prompt past the real window is cut silently, and the
+        answer that comes back is indistinguishable from a good one.
+        """
+        saved = self._local_selection
+        if saved is not None and saved.catalog_id == chosen.catalog_id:
+            return saved.context_tokens
+        return min(CONSERVATIVE_CONTEXT_TOKENS, chosen.context_tokens)
 
     async def start_install(self, change: InstallStart) -> InstallJob:
         """Open an install job for a reviewed, pinned candidate and start walking it (§8.4).
@@ -1807,6 +1831,9 @@ class EngineManager:
                 # The publisher's window, kept so the long-input check can be reported against it:
                 # the profile says how many tokens were actually read, and advertised is not usable.
                 advertised_context_tokens=chosen.context_tokens,
+                # The window the daemon is actually started with, so the benchmark and every later
+                # restart use the one this install was verified against (§8.4, §20 R13).
+                context_tokens=self._window_for(chosen),
             )
         )
         self._walk_install(job.job_id)

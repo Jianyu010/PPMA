@@ -221,7 +221,11 @@ class InstallRunner:
         """Start a runtime PPMA owns, wait for it to answer, and keep the process on the record."""
         assert self._launcher is not None  # the caller checked
         try:
-            handle = await asyncio.to_thread(self._launcher.start, self._runtime.base_url)
+            handle = await asyncio.to_thread(
+                self._launcher.start,
+                self._runtime.base_url,
+                context_tokens=job.context_tokens,
+            )
         except (OSError, ValueError) as exc:
             return self._fail(job, InstallError.START_FAILED, _sentence(exc))
         recorded = self._jobs.record_managed(job.job_id, handle)

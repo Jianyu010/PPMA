@@ -52,12 +52,18 @@ class LocalProcessHost(Protocol):
         """
         ...
 
-    def start(self, endpoint: str) -> ProcessHandle:
+    def start(self, endpoint: str, *, context_tokens: int | None = None) -> ProcessHandle:
         """Launch a managed runtime serving ``endpoint``, and return how to recognise it.
 
         The endpoint must be loopback: a local engine never binds a routable address (§8.4). An
         implementation raises ``ValueError`` for anything else, and a launch failure raises
         ``OSError`` rather than returning a handle nobody can use.
+
+        ``context_tokens`` is the window this runtime should serve, when the caller knows it. It is
+        not cosmetic: a runtime left on its own default reads less than PPMA believes it read, and
+        an answer produced from a silently truncated prompt is indistinguishable from a good one
+        (§20 R13). ``None`` means the caller does not own the window — an external service, or a
+        runtime PPMA did not start — and the platform default stands.
         """
         ...
 
