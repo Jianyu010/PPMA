@@ -147,6 +147,7 @@ async function boot() {
       body,
     );
     sheet.dataset.page = page;
+    document.body.classList.toggle("sheet-push", page === "knows"); // #1342: only knows moves the home
     dock();
     sheet.hidden = false;
     scrim.hidden = false;
@@ -160,7 +161,7 @@ async function boot() {
     if (sheet.dataset.page === "notifications") notifyCard.refresh();
     disposePage?.();
     disposePage = null;
-    document.body.classList.remove("sheet-open");
+    document.body.classList.remove("sheet-open", "sheet-push");
     delete sheet.dataset.page;
     sheet.hidden = true;
     scrim.hidden = true;
