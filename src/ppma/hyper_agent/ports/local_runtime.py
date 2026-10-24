@@ -108,6 +108,21 @@ class LocalRuntime(Protocol):
         """
         ...
 
+    def read_media(self, model: str) -> tuple[str, ...] | None:
+        """What the runtime says this model reads, in PPMA's own media vocabulary (§20 R13).
+
+        The vocabulary this answers in is PPMA's (``image``, ``pdf``, ``text``), not the runtime's,
+        because "vision" is one daemon's word for a capability while the routing rule is PPMA's:
+        the adapter translates and the caller records. Asking the runtime at all is the point —
+        the reviewed catalog is a hand-written claim about a model the owner may have re-tagged.
+
+        ``None`` is "the runtime did not say" — an older daemon whose management answer carries no
+        capability list, or a model it will not describe — and it is never "reads nothing", so a
+        caller keeps the catalogued claim and a runtime that cannot answer never narrows what a
+        model may be sent (§20 R13's fourth state: unknown never blocks).
+        """
+        ...
+
     def measure(self, model: str, ask: SyntheticAsk) -> Measurement:
         """Run one synthetic check and report what it took, on PPMA's clock (§8.4, D13).
 

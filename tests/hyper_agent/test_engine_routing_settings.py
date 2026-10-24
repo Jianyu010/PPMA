@@ -1534,6 +1534,7 @@ class _FakeRuntime:
         seconds: float = 0.25,
         pull_seconds: float = 0.0,
         base_url: str = "http://127.0.0.1:11434",
+        media: tuple[str, ...] | None = None,
     ) -> None:
         self._digest = digest if digest is not None else (PINNED.digest or "")
         # What each model resolves to; a bare ``digest`` keeps answering for every model, which is
@@ -1543,9 +1544,11 @@ class _FakeRuntime:
         self._seconds = seconds
         self._pull_seconds = pull_seconds
         self._base_url = base_url
+        self._media = media
         self._held: list[PulledModel] = []
         self.pulls: list[str] = []
         self.probes: list[str] = []
+        self.media_asks: list[str] = []
 
     provider = "ollama"
 
@@ -1586,8 +1589,26 @@ class _FakeRuntime:
             stopped_at_token_cap=ask.check is SyntheticCheck.TRUNCATION,
         )
 
+    def read_media(self, model: str) -> tuple[str, ...] | None:
+        """What the daemon says the model reads; ``None`` when the test does not say (§20 R13)."""
+        self.media_asks.append(model)
+        return self._media
+
     def remove(self, model: str) -> None:
         self._held = [held for held in self._held if held.model != model]
+
+
+def _client_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtime: _FakeRuntime
+) -> Iterator[tuple[TestClient, _FakeRuntime]]:
+    """A settings app whose install runtime is the one handed in, so no walk touches a daemon."""
+    _fixed_machine(monkeypatch)
+    manager = _manager(tmp_path / "engines.json", monkeypatch, install_runtime=runtime)
+    app = FastAPI()
+    app.include_router(router_for(manager, setup_token=manager.setup_token))
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 1)) as test:
+        test.headers.update({"X-PPMA-Setup-Token": manager.setup_token})
+        yield test, runtime
 
 
 @pytest.fixture
@@ -1595,14 +1616,15 @@ def install_client(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[tuple[TestClient, _FakeRuntime]]:
     """A settings client whose install runtime is a stand-in, so no daemon is touched."""
-    _fixed_machine(monkeypatch)
-    runtime = _FakeRuntime()
-    manager = _manager(tmp_path / "engines.json", monkeypatch, install_runtime=runtime)
-    app = FastAPI()
-    app.include_router(router_for(manager, setup_token=manager.setup_token))
-    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 1)) as test:
-        test.headers.update({"X-PPMA-Setup-Token": manager.setup_token})
-        yield test, runtime
+    yield from _client_for(tmp_path, monkeypatch, _FakeRuntime())
+
+
+@pytest.fixture
+def vision_install_client(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[tuple[TestClient, _FakeRuntime]]:
+    """An install whose daemon says it reads pictures, where the catalog claims text only."""
+    yield from _client_for(tmp_path, monkeypatch, _FakeRuntime(media=("text", "image")))
 
 
 def _wait(
@@ -2088,6 +2110,46 @@ def test_a_finished_install_becomes_the_local_engine_in_one_save(
     assert "0.2 s" in (body["local"]["detail"] or "")
     # The record names the volume the probe measured, not this app's config directory.
     assert job["install_volume"] == str(Path.home())
+
+
+def test_what_the_daemon_says_the_model_reads_beats_the_catalog_line(
+    vision_install_client: tuple[TestClient, _FakeRuntime],
+) -> None:
+    """R13: §20's row is about what the runtime says, not what the catalog wrote by hand.
+
+    The catalogued ``media`` is a claim PPMA wrote by hand about a model tag the owner may hold in
+    a variant the catalog never saw. Here the catalog says text only and the daemon says the model
+    reads pictures, which is exactly the disagreement that had a vision model refused a picture it
+    could have read. Both numbers stay on the record — the claim and the measurement — and the
+    routing view reports the measurement, which is what the router decides on.
+    """
+    client, runtime = vision_install_client
+    job = _ready(client)
+    assert job["phase"] == "ready_unprofiled"
+    # The daemon was asked once, about this job's model, before the synthetic calls.
+    assert runtime.media_asks == [PINNED.model]
+    assert job["media"] == ["text"]
+    assert job["media_measured"] == ["text", "image"]
+
+    attached = client.post(f"/_local/routing/local/install/{job['job_id']}/attach")
+    assert attached.status_code == 200
+    assert attached.json()["local"]["media"] == ["text", "image"]
+    # The view is what a restart reads back, not just what the attach happened to return.
+    assert client.get("/_local/routing").json()["local"]["media"] == ["text", "image"]
+
+
+def test_a_runtime_that_will_not_describe_the_model_leaves_the_catalog_line(
+    install_client: tuple[TestClient, _FakeRuntime],
+) -> None:
+    """R13's fourth state: "the runtime did not say" narrows nothing and is not "reads nothing"."""
+    client, runtime = install_client
+    job = _ready(client)
+    assert runtime.media_asks == [PINNED.model]
+    assert job["media_measured"] is None
+    attached = client.post(f"/_local/routing/local/install/{job['job_id']}/attach")
+    assert attached.status_code == 200
+    # The catalogued claim stands; read as "reads nothing" the view would report `[]` instead.
+    assert attached.json()["local"]["media"] == ["text"]
 
 
 def test_what_was_attached_survives_a_restart(

@@ -1520,18 +1520,26 @@ class EngineManager:
         return installed.runtime_version
 
     def _bound_media(self, installed: InstallJob | None) -> tuple[str, ...] | None:
-        """The media classes the bound local model reads, when the catalog is where it came from.
+        """The media classes the bound local model reads, measured when the runtime said so.
 
         Unlike the window, this does not depend on who started the daemon: a window belongs to a
         launch, while "this model reads pictures" is a property of the model itself. What it does
         require is that the record names the model that is bound now, so a leftover record for a
         model the owner has since swapped cannot speak for the new one — and ``None`` stays "not
         known", never "reads nothing" (§20 R13).
+
+        A measurement wins over the catalogued line: the catalog is a claim PPMA wrote by hand
+        about a model the owner may have re-tagged, while ``media_measured`` is the daemon
+        describing the bytes it holds. When the daemon did not say, the claim stands — the older
+        answer, kept because "the runtime was too old to be asked" is not evidence that a
+        picture-reading model cannot read pictures.
         """
         if installed is None:
             return None
         if installed.model != (self._local_binding or {}).get("model"):
             return None
+        if installed.media_measured is not None:
+            return installed.media_measured
         return installed.media
 
     def _installed(self) -> InstallJob | None:

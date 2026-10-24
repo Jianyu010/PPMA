@@ -27,6 +27,7 @@ import time
 from collections.abc import Callable
 from urllib.parse import urlsplit
 
+from ppma.hyper_agent.adapters.agents._media import IMAGE, TEXT
 from ppma.hyper_agent.ports.local_benchmark import Measurement, SyntheticAsk
 from ppma.hyper_agent.ports.local_runtime import (
     LocalRuntimeError,
@@ -125,6 +126,39 @@ class OllamaRuntime:
                 )
             )
         return tuple(models)
+
+    def read_media(self, model: str) -> tuple[str, ...] | None:
+        """What the daemon says this model accepts, translated into PPMA's media classes (§20 R13).
+
+        ``POST /api/show`` reports the model's own capability list — ``completion``, ``tools``,
+        ``vision`` on the build this was written against — and that list is the only measurement
+        this build has: the reviewed catalog's media line is a claim PPMA wrote by hand about a
+        model the owner may since have re-tagged, while this is the daemon describing the bytes it
+        actually holds.
+
+        Translation, not interpretation: ``vision`` is ``image``, and a chat-capable model reads
+        ``text``. A daemon that answers without a capability list is ``None`` ("did not say"), and
+        so is a model whose list carries no chat capability at all — an embedding-only model is not
+        described here as "reads nothing", because the caller would then refuse it files it was
+        never going to be sent. ``pdf`` is never claimed: no local runtime reads one here, and
+        guessing it from a text-capable model would send a file the model cannot open (§20 R13).
+        """
+        if not model.strip():
+            raise ValueError("a model tag cannot be blank")
+        listed = self._json("POST", "/api/show", {"model": model}).get("capabilities")
+        if not isinstance(listed, list):
+            return None
+        named = {
+            entry.strip().lower() for entry in listed if isinstance(entry, str) and entry.strip()
+        }
+        if "completion" not in named and "vision" not in named:
+            # Nothing says this model answers a chat turn, so its media are not this build's to
+            # state: "not known" is the honest answer, and it never blocks.
+            return None
+        media = [TEXT]
+        if "vision" in named:
+            media.append(IMAGE)
+        return tuple(media)
 
     # ------------------------------------------------------------------ changing
 

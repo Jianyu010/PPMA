@@ -169,6 +169,39 @@ def test_a_daemon_that_answers_no_list_is_an_error_not_an_empty_store() -> None:
         runtime.models()
 
 
+def test_a_vision_model_is_reported_as_reading_pictures_and_text() -> None:
+    """§20 R13: the daemon's own capability list, translated into PPMA's media classes."""
+    runtime, opened = _runtime(_json_response({"capabilities": ["completion", "tools", "vision"]}))
+    assert runtime.read_media("qwen3:4b") == ("text", "image")
+    assert opened[0].calls == [("POST", "/api/show", b'{"model": "qwen3:4b"}')]
+    assert opened[0].closed
+
+
+def test_a_model_without_vision_is_reported_as_reading_text_only() -> None:
+    """A text-only model listed as vision in the catalog was being sent files it cannot open."""
+    runtime, _ = _runtime(_json_response({"capabilities": ["completion", "tools"]}))
+    assert runtime.read_media("qwen3:4b") == ("text",)
+
+
+def test_a_daemon_that_says_nothing_about_capabilities_leaves_media_unknown() -> None:
+    """``None`` is "did not say", never "reads nothing": an old daemon narrows nothing (§20 R13)."""
+    runtime, _ = _runtime(_json_response({"model_info": {"general.architecture": "qwen3"}}))
+    assert runtime.read_media("qwen3:4b") is None
+
+
+def test_a_model_that_cannot_answer_a_chat_turn_is_not_given_a_media_answer() -> None:
+    """An embedding-only model's list says nothing about chat media, so PPMA does not state one."""
+    runtime, _ = _runtime(_json_response({"capabilities": ["embedding"]}))
+    assert runtime.read_media("nomic:embed") is None
+
+
+def test_a_blank_tag_is_refused_before_anything_is_asked() -> None:
+    runtime, opened = _runtime()
+    with pytest.raises(ValueError, match="blank"):
+        runtime.read_media("  ")
+    assert opened == []
+
+
 def test_a_pull_streams_progress_and_answers_what_the_tag_resolved_to() -> None:
     runtime, opened = _runtime(
         _events(

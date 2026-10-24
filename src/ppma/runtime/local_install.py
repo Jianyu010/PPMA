@@ -199,6 +199,18 @@ class InstallJobs:
             self._require_walking(job)
             return self._store(job.model_copy(update={"runtime_version": version}))
 
+    def record_media_measured(self, job_id: str, media: tuple[str, ...]) -> InstallJob:
+        """Keep what the runtime said this model reads, beside the catalog's claim (§20 R13).
+
+        Written while the install walks, because the daemon only has the model to describe after
+        the pull landed. A record with no measurement keeps the catalogued ``media`` and is read as
+        "not known" rather than as a model that reads nothing, so an older daemon narrows nothing.
+        """
+        with self._lock:
+            job = self._require(job_id)
+            self._require_walking(job)
+            return self._store(job.model_copy(update={"media_measured": media}))
+
     def record_benchmark(self, job_id: str, profile: BenchmarkProfile) -> InstallJob:
         """Keep what the install test measured, and the one number the attach flow reports from it.
 

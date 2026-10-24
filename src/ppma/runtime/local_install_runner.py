@@ -29,6 +29,7 @@ belongs to the owner (§8.4, D11, D12).
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 
 from ppma.hyper_agent.ports.local_benchmark import BenchmarkVerdict
@@ -60,6 +61,10 @@ _POLL_SECONDS = 0.5
 
 class _Stopped(Exception):
     """Raised through the progress callback to abort a transfer the owner has stopped."""
+
+
+logger = logging.getLogger(__name__)
+"""A runtime that will not describe a model is worth one line, not a failed install."""
 
 
 class InstallRunner:
@@ -269,6 +274,13 @@ class InstallRunner:
         cannot keep. The profile is written before a failure is recorded, so a job that failed at
         the long input still says the short answers worked.
         """
+        job = await self._probe_media(job)
+        # Checked here rather than inside the probe, so a stop the owner asked for while the
+        # daemon was describing the model returns their record instead of running one more
+        # synthetic call against a cancelled install.
+        moved = self._unless_moved(job)
+        if moved is not None:
+            return moved
         run = BenchmarkRun()
         for ask in run.asks():
             try:
@@ -291,6 +303,35 @@ class InstallRunner:
         return self._advance(job)
 
     # ------------------------------------------------------------------ internals
+
+    async def _probe_media(self, job: InstallJob) -> InstallJob:
+        """Ask the runtime what the model it just pulled reads, and keep the answer (§20 R13).
+
+        This is not a check and never fails an install: the catalogued media line is a claim PPMA
+        wrote by hand, this is the daemon describing the bytes it holds, and a daemon that will not
+        say leaves the claim standing rather than turning an otherwise finished install into a
+        failure. That is why a refused or missing answer is swallowed and only logged.
+
+        It runs at the start of ``benchmarking`` because that is the first moment the model is on
+        the daemon's disk and describable — the pull is verified by then — and before the first
+        synthetic call, so a record that later fails its benchmark still says what it measured.
+
+        The job it returns is the one it was handed, never the record as it now stands: a stop that
+        arrives during the question belongs to ``_benchmark``'s own check, and a cancelled record
+        handed back here would be recorded onto twice.
+        """
+        try:
+            media = await asyncio.to_thread(self._runtime.read_media, job.model)
+        except LocalRuntimeError as exc:
+            logger.info(
+                "install %s: the runtime did not say what %s reads: %s", job.job_id, job.model, exc
+            )
+            return job
+        if media is None:
+            return job
+        if self._moved(job):
+            return job
+        return self._jobs.record_media_measured(job.job_id, media)
 
     def _landed(self, job: InstallJob) -> PulledModel | None:
         """The model as the store holds it now, matched on the tag the job was opened for."""

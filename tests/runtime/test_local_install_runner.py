@@ -89,6 +89,9 @@ class FakeRuntime:
         clock_seconds: float | None = None,
         store: bool = True,
         base_url: str = "http://127.0.0.1:11434",
+        media: tuple[str, ...] | None = None,
+        media_failure: LocalRuntimeError | None = None,
+        on_media: Callable[[], None] | None = None,
     ) -> None:
         self._version = version
         self._held = list(held)
@@ -101,8 +104,12 @@ class FakeRuntime:
         self._clock_seconds = clock_seconds
         self._store = store
         self._base_url = base_url
+        self._media = media
+        self._media_failure = media_failure
+        self._on_media = on_media
         self.pulls: list[str] = []
         self.asks: list[tuple[str, SyntheticAsk]] = []
+        self.media_asks: list[str] = []
         self.removed: list[str] = []
         self.versions = 0
 
@@ -136,6 +143,14 @@ class FakeRuntime:
 
     def remove(self, model: str) -> None:
         self.removed.append(model)
+
+    def read_media(self, model: str) -> tuple[str, ...] | None:
+        self.media_asks.append(model)
+        if self._on_media is not None:
+            self._on_media()
+        if self._media_failure is not None:
+            raise self._media_failure
+        return self._media
 
     def measure(self, model: str, ask: SyntheticAsk) -> Measurement:
         self.asks.append((model, ask))
@@ -210,6 +225,89 @@ async def test_a_working_runtime_walks_the_whole_job_to_ready() -> None:
     assert runtime.asks[0][1].prompt == PROBE_PROMPT
     assert done.profile is not None
     assert done.profile.verdict is BenchmarkVerdict.READY
+
+
+@pytest.mark.anyio
+async def test_a_vision_model_the_catalog_called_text_only_is_recorded_as_reading_pictures() -> (
+    None
+):
+    """§20 R13: the daemon describing the bytes beats a hand-written catalog line."""
+    jobs = _jobs()
+    job = jobs.start(_request(media=("text",)))
+    runtime = FakeRuntime(pulled=_landed(), media=("text", "image"))
+    done = await InstallRunner(jobs, runtime).run(job.job_id)
+
+    assert done.phase is InstallPhase.READY_UNPROFILED
+    assert done.media_measured == ("text", "image"), "the measurement is what the record keeps"
+    assert done.media == ("text",), "the catalogued claim is left as it was written"
+    assert runtime.media_asks == ["qwen3:4b"], "one management call, for the model just pulled"
+    assert runtime.asks, "and the probe did not replace the checks that prove the model answers"
+
+
+@pytest.mark.anyio
+async def test_a_runtime_that_says_text_only_overrides_a_catalog_claim_of_pictures() -> None:
+    """The other direction of the same lie: a picture-reading label on a model that cannot."""
+    jobs = _jobs()
+    job = jobs.start(_request(media=("text", "image")))
+    runtime = FakeRuntime(pulled=_landed(), media=("text",))
+    done = await InstallRunner(jobs, runtime).run(job.job_id)
+
+    assert done.media_measured == ("text",), (
+        "a file sent to this model would fail as a shape or a technical error, not as a choice"
+    )
+    assert done.media == ("text", "image")
+
+
+@pytest.mark.anyio
+async def test_a_runtime_that_will_not_describe_the_model_leaves_the_catalogued_claim() -> None:
+    """``None`` is "did not say": an older daemon must not narrow what a model may be sent."""
+    jobs = _jobs()
+    job = jobs.start(_request(media=("text", "image")))
+    runtime = FakeRuntime(pulled=_landed(), media=None)
+    done = await InstallRunner(jobs, runtime).run(job.job_id)
+
+    assert done.phase is InstallPhase.READY_UNPROFILED
+    assert done.media_measured is None
+    assert done.media == ("text", "image"), "the claim stands, and unknown never blocks"
+    assert runtime.media_asks == ["qwen3:4b"]
+
+
+@pytest.mark.anyio
+async def test_a_refused_probe_is_not_a_failed_install() -> None:
+    """The probe is not a check: a daemon that will not answer leaves a working install alone."""
+    jobs = _jobs()
+    job = jobs.start(_request(media=("text",)))
+    runtime = FakeRuntime(
+        pulled=_landed(), media_failure=LocalRuntimeError("no capability list", transient=True)
+    )
+    done = await InstallRunner(jobs, runtime).run(job.job_id)
+
+    assert done.phase is InstallPhase.READY_UNPROFILED, "a management call cannot sink an install"
+    assert done.media_measured is None
+    assert done.media == ("text",)
+    assert done.error is None
+    assert done.profile is not None
+    assert done.profile.verdict is BenchmarkVerdict.READY
+
+
+@pytest.mark.anyio
+async def test_a_cancel_while_the_runtime_describes_the_model_keeps_no_measurement() -> None:
+    """A stop landing during the question belongs to the walk, not to the probe's record write."""
+    jobs = _jobs()
+    job = jobs.start(_request(media=("text",)))
+
+    def cancel() -> None:
+        jobs.cancel(job.job_id)
+
+    runtime = FakeRuntime(pulled=_landed(), media=("text", "image"), on_media=cancel)
+    done = await InstallRunner(jobs, runtime).run(job.job_id)
+
+    assert done.phase is InstallPhase.CANCELLED
+    assert done.media_measured is None, "a cancelled record is not rewritten by a late answer"
+    assert done.media == ("text",)
+    # The synthetic run never started: the stop was seen before the first check, so nothing was
+    # asked of a model the owner had already stopped.
+    assert runtime.asks == []
 
 
 class _Recording(InstallJobs):

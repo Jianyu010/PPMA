@@ -262,6 +262,16 @@ class InstallJob(BaseModel):
     claim rather than whatever the catalog says today, and a record that names no classes is
     silent rather than restrictive (§20 R13).
     """
+    media_measured: tuple[str, ...] | None = None
+    """What the runtime said this model reads, asked once while the install walked (§20 R13).
+
+    The catalogued ``media`` above is a claim PPMA wrote by hand; this is the daemon describing the
+    bytes it actually holds, in PPMA's own media vocabulary. It wins when present, because a
+    measurement beats a label — a vision model the catalog lists as text-only was being refused a
+    picture it could have read, and a text-only model listed as vision was being sent one. ``None``
+    is "the runtime did not say" (an older daemon, or one that would not describe the model), and
+    the catalogued claim then stands: unknown never narrows what a model may be sent.
+    """
     runtime_version: str | None = None
     """The serving runtime's own version at the moment this install probed it; ``None``: not known.
 
