@@ -102,6 +102,21 @@ def _ok(stdout: bytes) -> CompletedRun:
     return CompletedRun(0, stdout, b"")
 
 
+class _Ticking(StubRunner):
+    """A stub that moves the clock ``step`` seconds each time the CLI is asked to run."""
+
+    def __init__(
+        self, outcomes: list[CompletedRun | BaseException], now: list[datetime], *, step: float
+    ) -> None:
+        super().__init__(outcomes)
+        self.now = now
+        self.step = step
+
+    async def __call__(self, invocation: Invocation) -> CompletedRun:
+        self.now[0] += timedelta(seconds=self.step)
+        return await super().__call__(invocation)
+
+
 def _agent(runner: StubRunner, **kwargs: Any) -> ClaudeCodeAgent:
     kwargs.setdefault("hidden", ())
     kwargs.setdefault("environ", ENV)
@@ -416,6 +431,53 @@ def test_deadline_bounds_the_timeout_and_a_passed_deadline_is_permanent() -> Non
                 _request(TextShape(), deadline=FIXED_TIME - timedelta(seconds=1))
             )
         )
+
+
+def test_a_shape_repair_gets_only_the_remainder_of_the_deadline() -> None:
+    # §20 B11: the bound runs from entry to the end of the reply; a repair starts no fresh one.
+    now = [FIXED_TIME]
+
+    def clock() -> datetime:
+        return now[0]
+
+    runner = _Ticking(
+        [_ok(_result(text="not json")), _ok(_result(structured={"verdict": "digest"}))],
+        now,
+        step=1,
+    )
+    agent = ClaudeCodeAgent(clock=clock, run=runner, timeout=60.0, hidden=(), environ=ENV)
+    asyncio.run(agent.ask(_request(deadline=FIXED_TIME + timedelta(seconds=3))))
+    assert [invocation.timeout for invocation in runner.invocations] == [3.0, 2.0]
+
+
+def test_a_repair_whose_deadline_has_gone_starts_no_second_process() -> None:
+    now = [FIXED_TIME]
+
+    def clock() -> datetime:
+        return now[0]
+
+    runner = _Ticking(
+        [_ok(_result(text="not json")), _ok(_result(structured={"verdict": "digest"}))],
+        now,
+        step=2,
+    )
+    agent = ClaudeCodeAgent(clock=clock, run=runner, timeout=60.0, hidden=(), environ=ENV)
+    with pytest.raises(PermanentInferenceError, match="deadline has already passed") as info:
+        asyncio.run(agent.ask(_request(deadline=FIXED_TIME + timedelta(seconds=1))))
+    assert len(runner.invocations) == 1
+    assert info.value.calls == 1  # the first process only: the repair started none
+
+
+def test_a_deadline_that_has_gone_before_entry_reports_no_call() -> None:
+    runner = StubRunner([])
+    with pytest.raises(PermanentInferenceError, match="deadline has already passed") as info:
+        asyncio.run(
+            _agent(runner, timeout=60.0).ask(
+                _request(TextShape(), deadline=FIXED_TIME - timedelta(seconds=1))
+            )
+        )
+    assert runner.invocations == []
+    assert info.value.calls == 0  # no process was started, so no egress to report
 
 
 # ---------------------------------------------------------------- attachments

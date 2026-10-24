@@ -41,6 +41,9 @@ The subprocess runner is injectable (``run``) so tests use a stub; no test calls
 (invariant 12). ``is_error``, a non-zero exit or unparseable stdout is a
 ``PermanentInferenceError`` whose message never contains the prompt; a timeout kills the process
 and is a ``TransientInferenceError`` (the call policy retries it; the adapter never does).
+Every call — the first and the §15 re-ask — takes its own bound from ``AskRequest.deadline`` at
+the moment it starts, so a shape repair gets only the remainder and never a fresh one, and a
+repair whose deadline has gone starts no process and reports no call (§20 B11).
 Stdlib only (invariant 5).
 """
 
@@ -255,7 +258,10 @@ class ClaudeCodeAgent:
         # ceiling. Fail before sandbox setup or any subprocess creation.
         refuse_unverified_hard_cost(request.budget.max_cost_usd)
         request = await asyncio.to_thread(resolve_attachments, request, self._files)
-        limit = self._limit(request)
+        # Refuse a deadline that has already gone before a temp dir, an attachment or a sandbox
+        # is made for an answer that can no longer arrive. Each call below then takes its own
+        # bound from that same deadline, so a shape repair is never handed a fresh one (§20 B11).
+        self._limit(request)
         workdir = self._cwd if self._cwd is not None else Path(tempfile.mkdtemp(prefix="ppma-ask-"))
         try:
             # File writes are blocking I/O; they run in a worker thread (AGENTS.md §7).
@@ -290,7 +296,7 @@ class ClaudeCodeAgent:
                 invocation = Invocation(
                     argv=argv,
                     stdin=text.encode("utf-8"),
-                    timeout=limit,
+                    timeout=self._limit(request),
                     env=env,
                     cwd=workdir,
                     stdout_line=transcript.feed,
@@ -313,9 +319,11 @@ class ClaudeCodeAgent:
         if request.deadline is not None:
             remaining = (request.deadline - self._clock()).total_seconds()
             if remaining <= 0:
-                raise PermanentInferenceError(
+                error = PermanentInferenceError(
                     f"claude code task={request.task}: the deadline has already passed"
                 )
+                error.calls = 0  # No process was started, at entry or for a shape re-ask.
+                raise error
             limit = min(limit, remaining)
         return limit
 
