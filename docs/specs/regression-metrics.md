@@ -88,7 +88,9 @@ An ingest writes only numeric, allowlisted `records/<identity-digest>.json` unde
 `--history` directory, independent of runner-local `$HOME`. These records contain no raw
 prompts, ledger, answers, logs or image paths; identifiers are length-/character-allowlisted,
 and common provider tokens (including AWS, Slack and JWT shapes) are rejected before publishing.
-This is defense in depth, **not** exhaustive detection of every proprietary credential format;
+The common-token matcher checks realistic lengths, including tokens attached directly to a
+word prefix; short `task-model-v2`-style identifiers remain valid. This is defense in depth,
+**not** exhaustive detection of every proprietary credential format;
 upstream runners must keep secrets out of identifiers. Each record has a canonical SHA-256 payload
 digest and a logical identity; a second runner reimporting the same result gets one logical run,
 while conflicting or corrupted copies fail closed. The check detects tampering/corruption **of
@@ -106,11 +108,15 @@ Do not publish full `run.json` or a cassette merely because this tool is safe: t
 own synthetic-data classification, and the output of this tool alone is publishable.
 
 History is append-only; `reset` creates an audited reset marker with actor, UTC date, key and
-specific reason. The marker filename verifies the canonical payload SHA-256 on read, while the
-**eligibility cutoff** uses the selected run evidence's `finished_at`, not the reset command's
-local wall clock (runner/collector clocks need not agree). Old markers that predate the explicit
-`cutoff_at` field remain readable with their original UTC `created_at` semantics. Old records stay
-available. Non-finite JSON exponents are rejected with a bounded evidence error, not a traceback.
+specific reason. The marker filename verifies the canonical payload SHA-256 on read. The
+**eligibility cutoff** uses the later of the selected run's `finished_at` and the reset command's
+UTC timestamp, so a lagging runner cannot make the reset ineffective. A bounded, integrity-checked
+snapshot of the identities already in history excludes those records even if a runner clock was
+far ahead of the collector. Old markers without the new snapshot or `cutoff_at` remain readable
+with their original UTC `created_at` semantics. Late-imported artifacts that were *not* in the
+snapshot still require trusted Actions provenance and release-history aggregation (#1284) before
+they can count as definitive cross-run evidence. Old records stay available. Non-finite JSON
+exponents are rejected with a bounded evidence error, not a traceback.
 The 30-day artifact retention means a durable
 cross-run store or export is required before older entries expire; without it a case may correctly
 return `NO_BASELINE` until five new green runs accumulate.
@@ -127,5 +133,6 @@ return `NO_BASELINE` until five new green runs accumulate.
 The standalone negative coverage is `tests/test_ci_regression_metrics.py`. It covers five-run
 minimum, three-repeat outliers, thresholds, noise, both token directions, missing/non-finite
 usage, model/backend/spec/env mismatches, stale SHA, tampering, run deduplication and no private
-prompt leak, reset-marker integrity/time skew, non-finite JSON exponents, common credential
+prompt leak, reset-marker integrity/time skew and known-record snapshots, non-finite JSON exponents,
+common credential
 shapes and legitimate `task-model-v2`-style identifiers.
