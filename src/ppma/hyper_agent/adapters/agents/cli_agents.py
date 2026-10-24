@@ -40,6 +40,7 @@ from ppma.hyper_agent.adapters.agents._codex_session import (
 )
 from ppma.hyper_agent.adapters.agents._hard_money import refuse_unverified_hard_cost
 from ppma.hyper_agent.adapters.agents._media import FileResolver, resolve_attachments
+from ppma.hyper_agent.adapters.agents._reason import event_reason, stderr_reason
 from ppma.hyper_agent.adapters.agents._render import (
     RawAnswer,
     ReAsk,
@@ -121,7 +122,13 @@ class _EventCollector:
         if event_type is not None and not isinstance(event_type, str):
             raise PermanentInferenceError(f"{self.kind}: invalid event")
         if event_type in {"turn.failed", "error", "session.error"}:
-            raise ProviderUnavailableError(f"{self.kind}: provider reported failure")
+            # The CLI's own words say why (a usage limit, a timeout): kept, redacted (#1345).
+            reason = event_reason(event)
+            error = ProviderUnavailableError(
+                f"{self.kind}: provider reported failure" + (f": {reason}" if reason else "")
+            )
+            error.reason = reason
+            raise error
         if self.kind == "codex":
             if event_type == "thread.started" and valid_thread_id(event.get("thread_id")):
                 # Named as soon as codex announces it, so a turn that fails later can still
@@ -606,7 +613,9 @@ class CliAgent:
         except OSError as exc:
             raise ProviderUnavailableError(f"{self.kind}: CLI unavailable") from exc
         if result.returncode:
-            raise ProviderUnavailableError(f"{self.kind}: CLI exited {result.returncode}")
+            error = ProviderUnavailableError(f"{self.kind}: CLI exited {result.returncode}")
+            error.reason = stderr_reason(result.stderr)
+            raise error
         answer, request_id = events.result(dropped_events=result.dropped_events)
         raw = RawAnswer(
             text=answer,

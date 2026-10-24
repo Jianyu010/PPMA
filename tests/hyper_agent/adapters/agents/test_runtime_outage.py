@@ -78,7 +78,7 @@ async def test_missing_attachment_is_not_an_engine_outage() -> None:
     agent = RuntimeAgent()
     agent.replace("main", StubAgent("main", failure))
     seen: list[tuple[str, bool]] = []
-    agent.bind_status(lambda slot, ok: seen.append((slot, ok)))
+    agent.bind_status(lambda slot, ok, reason: seen.append((slot, ok)))
     with pytest.raises(AttachmentError) as caught:
         await agent.ask(_request())
     assert caught.value is failure
@@ -120,7 +120,7 @@ async def test_one_rate_limit_is_retried_and_leaves_the_engine_working() -> None
     flaky = _FlakyAgent(TransientInferenceError("HTTP 429"))
     runtime.replace("main", flaky)
     seen: list[tuple[str, bool]] = []
-    runtime.bind_status(lambda slot, ok: seen.append((slot, ok)))
+    runtime.bind_status(lambda slot, ok, reason: seen.append((slot, ok)))
     waits = _retrying(runtime)
     answer = await runtime.ask(_request())
     assert answer.text == "OK"
@@ -136,7 +136,7 @@ async def test_a_persistent_transport_failure_suspends_work_after_retries() -> N
     flaky = _FlakyAgent(*(TransientInferenceError("connection refused") for _ in range(5)))
     runtime.replace("main", flaky)
     seen: list[tuple[str, bool]] = []
-    runtime.bind_status(lambda slot, ok: seen.append((slot, ok)))
+    runtime.bind_status(lambda slot, ok, reason: seen.append((slot, ok)))
     waits = _retrying(runtime)
     with pytest.raises(EngineUnavailableError) as caught:
         await runtime.ask(_request())
@@ -172,7 +172,7 @@ async def test_request_failures_leave_the_engine_health_alone(failure: Exception
     runtime = RuntimeAgent()
     runtime.replace("main", StubAgent("main", failure))
     seen: list[tuple[str, bool]] = []
-    runtime.bind_status(lambda slot, ok: seen.append((slot, ok)))
+    runtime.bind_status(lambda slot, ok, reason: seen.append((slot, ok)))
     with pytest.raises(type(failure)):
         await runtime.ask(_request())
     assert seen == []
@@ -188,7 +188,7 @@ async def test_a_rejected_model_still_marks_the_slot_failing() -> None:
     runtime = RuntimeAgent()
     runtime.replace("main", StubAgent("main", failure))
     seen: list[tuple[str, bool]] = []
-    runtime.bind_status(lambda slot, ok: seen.append((slot, ok)))
+    runtime.bind_status(lambda slot, ok, reason: seen.append((slot, ok)))
     with pytest.raises(PermanentInferenceError) as caught:
         await runtime.ask(_request())
     assert caught.value is failure
@@ -203,7 +203,7 @@ async def test_a_missing_cli_executable_marks_the_slot_failing() -> None:
     runtime = RuntimeAgent()
     runtime.replace("main", StubAgent("main", failure))
     seen: list[tuple[str, bool]] = []
-    runtime.bind_status(lambda slot, ok: seen.append((slot, ok)))
+    runtime.bind_status(lambda slot, ok, reason: seen.append((slot, ok)))
     with pytest.raises(PermanentInferenceError):
         await runtime.ask(_request())
     assert seen == [("main", False)]
@@ -216,7 +216,7 @@ async def test_unverifiable_money_cap_is_request_fault_not_engine_outage() -> No
     failure = UnverifiableBudgetError("hard monetary ceiling cannot be verified; nothing sent")
     runtime.replace("main", StubAgent("main", failure))
     seen: list[tuple[str, bool]] = []
-    runtime.bind_status(lambda slot, ok: seen.append((slot, ok)))
+    runtime.bind_status(lambda slot, ok, reason: seen.append((slot, ok)))
     with pytest.raises(UnverifiableBudgetError) as caught:
         await runtime.ask(_request())
     assert caught.value is failure

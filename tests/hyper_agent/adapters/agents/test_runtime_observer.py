@@ -41,7 +41,7 @@ class StubAgent:
         )
 
 
-def _broken_observer(slot: str, ok: bool) -> None:
+def _broken_observer(slot: str, ok: bool, reason: str | None) -> None:
     raise RuntimeError("status sink failed")
 
 
@@ -114,7 +114,7 @@ async def test_stale_in_flight_result_does_not_report_new_slot_health() -> None:
 
     runtime = RuntimeAgent()
     runtime.replace("main", SlowAgent("old"))
-    runtime.bind_status(lambda slot, ok: events.append((slot, ok)))
+    runtime.bind_status(lambda slot, ok, reason: events.append((slot, ok)))
     pending = asyncio.create_task(runtime.ask(_request()))
     await started.wait()
     runtime.replace("main", StubAgent("new"))
@@ -132,7 +132,7 @@ async def test_broken_status_observer_warning_does_not_leak_details(
     runtime = RuntimeAgent()
     runtime.replace("main", StubAgent("main"))
 
-    def leaking_observer(slot: str, ok: bool) -> None:
+    def leaking_observer(slot: str, ok: bool, reason: str | None) -> None:
         raise RuntimeError("private-provider-credential")
 
     runtime.bind_status(leaking_observer)
