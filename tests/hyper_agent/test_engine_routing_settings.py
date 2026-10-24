@@ -18,6 +18,10 @@ The §20 cases this file carries by name, and what each one is held to here:
   runtime this PPMA started, or an external service it only attached to), a runtime it did not start
   is never adopted or restarted, a malformed section falls back to off rather than failing the
   server, and a finished install reads back as the same job so the same click cannot install twice.
+- D10 — the record, not the process, is what a later click is answered from: one click walks the
+  route and the runner to a finished job, and a server opened over the same data directory after
+  that answers the same click with the same job instead of downloading the model again, then still
+  attaches it.
 """
 
 import asyncio
@@ -26,7 +30,7 @@ import json
 import threading
 import time
 import urllib.request
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -1513,7 +1517,9 @@ def test_a_saved_choice_survives_a_restart(tmp_path: Path, monkeypatch: pytest.M
 
 TERMINAL = frozenset({"ready_unprofiled", "cancelled", "failed"})
 PINNED = next(candidate for candidate in CATALOG if candidate.catalog_id == "qwen3-8b")
-"""The one candidate this build pinned, so an install can actually be opened for it."""
+"""The candidate most of these walks install, so a job names one reviewed entry."""
+LIGHT = next(candidate for candidate in CATALOG if candidate.catalog_id == "llama32-3b")
+"""A second reviewed entry, so a walk can install a different model without leaving this file."""
 
 
 class _FakeRuntime:
@@ -1523,12 +1529,16 @@ class _FakeRuntime:
         self,
         *,
         digest: str | None = None,
+        digests: Mapping[str, str] | None = None,
         answer: str = "ready",
         seconds: float = 0.25,
         pull_seconds: float = 0.0,
         base_url: str = "http://127.0.0.1:11434",
     ) -> None:
         self._digest = digest if digest is not None else (PINNED.digest or "")
+        # What each model resolves to; a bare ``digest`` keeps answering for every model, which is
+        # what a test that only ever installs one model wants.
+        self._digests = dict(digests or {})
         self._answer = answer
         self._seconds = seconds
         self._pull_seconds = pull_seconds
@@ -1555,7 +1565,9 @@ class _FakeRuntime:
     ) -> PulledModel:
         self.pulls.append(model)
         time.sleep(self._pull_seconds)
-        landed = PulledModel(model=model, digest=self._digest, size_bytes=1)
+        landed = PulledModel(
+            model=model, digest=self._digests.get(model, self._digest), size_bytes=1
+        )
         self._held.append(landed)
         return landed
 
@@ -1755,6 +1767,147 @@ def test_the_same_click_twice_answers_the_same_job(
     assert first["job_id"] == second["job_id"]
     _wait(client, first["job_id"])
     assert runtime.pulls == [PINNED.model]
+
+
+def test_a_click_is_answered_from_the_record_after_the_server_that_opened_it_is_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§20 E06/D10: the data directory, not the process, is what a later click is answered from.
+
+    A record is written while the download runs, so a server that is stopped and started again over
+    the same directory can still say what it did. This walks one click through the route and the
+    runner to a finished job, closes the app, serves another app over the same directory, and clicks
+    the same button again: the answer is the job that already exists, the model is not pulled twice,
+    and the finished job still becomes the local engine.
+    """
+    _fixed_machine(monkeypatch)
+    runtime = _FakeRuntime()
+    path = tmp_path / "engines.json"
+    click = {
+        "catalog_id": "qwen3-8b",
+        "snapshot_id": "snap-fixed",
+        "idempotency_key": "click-1",
+    }
+
+    first = _manager(path, monkeypatch, install_runtime=runtime)
+    app = FastAPI()
+    app.include_router(router_for(first, setup_token=first.setup_token))
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 1)) as client:
+        client.headers.update({"X-PPMA-Setup-Token": first.setup_token})
+        job = client.post("/_local/routing/local/install", json=click).json()
+        assert _wait(client, job["job_id"])["phase"] == "ready_unprofiled"
+        assert runtime.pulls == [PINNED.model]
+
+    # The process is gone. A fresh manager opens the same data directory and finds the record.
+    second = _manager(path, monkeypatch, install_runtime=runtime)
+    app = FastAPI()
+    app.include_router(router_for(second, setup_token=second.setup_token))
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 1)) as client:
+        client.headers.update({"X-PPMA-Setup-Token": second.setup_token})
+        listed = client.get("/_local/routing/local/install").json()
+        assert [(entry["job_id"], entry["phase"]) for entry in listed] == [
+            (job["job_id"], "ready_unprofiled")
+        ]
+        again = client.post("/_local/routing/local/install", json=click)
+        assert again.status_code == 202
+        assert again.json()["job_id"] == job["job_id"], "the click answers the job it opened"
+        assert runtime.pulls == [PINNED.model], "a restart does not download the model again"
+        attached = client.post(f"/_local/routing/local/install/{job['job_id']}/attach")
+        assert attached.status_code == 200
+        assert attached.json()["local"]["model"] == PINNED.model
+        assert attached.json()["local"]["base_url"] == runtime.base_url
+        assert attached.json()["settings"]["enabled"] is True
+
+
+WALKING = frozenset({"preparing_runtime", "downloading", "verifying", "starting", "benchmarking"})
+"""The phases with work in flight, so a job that comes back in one was being stepped."""
+
+
+def test_a_walk_that_was_downloading_when_the_server_stopped_comes_back_paused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§20 D10/E06: work in flight is not handed back as running by a server that did not start it.
+
+    The record is written while the download runs, so what a stopping server leaves behind is a job
+    in a walking phase that nobody is stepping. Reading that back as ``downloading`` would claim
+    work is happening; it comes back ``paused``, naming the phase it stopped in and why, and the
+    route's resume then walks it to the end instead of starting another job.
+    """
+    _fixed_machine(monkeypatch)
+    # A pull slow enough that the server stops while it is still running, without a fake blocker
+    # to wait on: the app's own shutdown drains the thread, so nothing is written afterwards.
+    runtime = _FakeRuntime(pull_seconds=0.5)
+    path = tmp_path / "engines.json"
+    click = {
+        "catalog_id": "qwen3-8b",
+        "snapshot_id": "snap-fixed",
+        "idempotency_key": "click-1",
+    }
+
+    first = _manager(path, monkeypatch, install_runtime=runtime)
+    app = FastAPI()
+    app.include_router(router_for(first, setup_token=first.setup_token))
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 1)) as client:
+        client.headers.update({"X-PPMA-Setup-Token": first.setup_token})
+        job = client.post("/_local/routing/local/install", json=click).json()
+        caught = _wait(client, job["job_id"], terminal=frozenset({"downloading"}))
+        assert caught["phase"] == "downloading", "the download is what the server was doing"
+
+    second = _manager(path, monkeypatch, install_runtime=runtime)
+    app = FastAPI()
+    app.include_router(router_for(second, setup_token=second.setup_token))
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 1)) as client:
+        client.headers.update({"X-PPMA-Setup-Token": second.setup_token})
+        back = client.get(f"/_local/routing/local/install/{job['job_id']}").json()
+        assert back["phase"] == "paused", "a phase nobody is stepping is not reported as running"
+        assert back["error"] == "interrupted"
+        assert back["resume_phase"] in WALKING, "the record names the phase it stopped in"
+        resumed = client.post(f"/_local/routing/local/install/{job['job_id']}/resume")
+        assert resumed.status_code == 200
+        assert _wait(client, job["job_id"])["phase"] == "ready_unprofiled"
+
+
+def test_two_models_install_one_after_the_other_without_losing_the_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§8.4/D12: a second install adds a model; it does not take the first one away.
+
+    The reclaim test walks the record store by hand, which proves the card's arithmetic rather than
+    the flow. Here both installs go through the route and the runner in one app session, which is
+    what shows the second download leaves the first model on disk and offers back its own bytes.
+    """
+    _fixed_machine(monkeypatch)
+    runtime = _FakeRuntime(digests={entry.model: entry.digest or "" for entry in CATALOG})
+    manager = _manager(tmp_path / "engines.json", monkeypatch, install_runtime=runtime)
+    app = FastAPI()
+    app.include_router(router_for(manager, setup_token=manager.setup_token))
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 1)) as client:
+        client.headers.update({"X-PPMA-Setup-Token": manager.setup_token})
+        lighter = client.post(
+            "/_local/routing/local/install",
+            json={
+                "catalog_id": "llama32-3b",
+                "snapshot_id": "snap-fixed",
+                "idempotency_key": "click-1",
+            },
+        ).json()
+        assert lighter["digest"] == LIGHT.digest
+        assert _wait(client, lighter["job_id"])["phase"] == "ready_unprofiled"
+        stronger = client.post(
+            "/_local/routing/local/install",
+            json={
+                "catalog_id": "qwen3-8b",
+                "snapshot_id": "snap-fixed",
+                "idempotency_key": "click-2",
+            },
+        ).json()
+        assert stronger["job_id"] != lighter["job_id"]
+        assert _wait(client, stronger["job_id"])["phase"] == "ready_unprofiled"
+        assert runtime.pulls == [LIGHT.model, PINNED.model], "one pull per model, in click order"
+        assert [held.model for held in runtime.models()] == [LIGHT.model, PINNED.model]
+        offered = client.get("/_local/routing").json()["local"]
+        assert (offered["installed_model"], offered["removable"]) == (PINNED.model, True)
+        assert offered["reclaimable_bytes"] == PINNED.download_bytes, "the newest model's own bytes"
 
 
 def test_a_second_install_is_refused_while_one_is_running(
