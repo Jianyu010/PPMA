@@ -1,0 +1,303 @@
+"""Offline regression for independent case votes and hard-invariant precedence."""
+
+import unittest
+from collections.abc import Sequence
+from dataclasses import replace
+from datetime import date
+from typing import Any, Literal, cast
+
+import pytest
+
+from tests.scenarios.judge import (
+    PROMPT_VERSION,
+    RUBRIC_VERSION,
+    Rubric,
+    verify_response,
+)
+from tests.scenarios.vote import (
+    DEFAULT_HARD_INVARIANTS,
+    Attempt,
+    Case,
+    CaseVote,
+    EvidencePin,
+    ScenarioVote,
+    Tier,
+    validate_case_diversity,
+    vote_case,
+    vote_scenario,
+)
+
+PIN = EvidencePin(
+    sha="a" * 40,
+    case_hash="b" * 64,
+    platform="linux",
+    backend="openai-compat",
+    agent="openai",
+    model="model-pinned",
+    prompt_version=PROMPT_VERSION,
+)
+TODAY = date(2026, 10, 24)
+
+
+def attempt(repeat: int, *, passes: bool = True, retry: int = 0) -> Attempt:
+    """A complete and internally consistent synthetic attempt."""
+    return Attempt(
+        repeat=repeat,
+        retry=retry,
+        pin=PIN,
+        hard_invariants=dict.fromkeys(DEFAULT_HARD_INVARIANTS, True),
+        predicates_passed=passes,
+        transcript_digest="c" * 64,
+        response_metadata={"finish_reason": "stop"},
+        calls_budget=20,
+        model_calls=3,
+        cost_budget_usd=1.0,
+        input_tokens=100 * repeat,
+        output_tokens=10 * repeat,
+        wall_seconds=2.0 * repeat,
+        cost_usd=0.1 * repeat,
+    )
+
+
+def case(
+    case_id: str,
+    votes: tuple[bool, ...],
+    *,
+    status: Literal["active", "probation", "quarantined", "retired"] = "active",
+) -> Case:
+    """One case whose repeat count is independent of case count."""
+    return Case(
+        case_id,
+        status,
+        "state",
+        len(votes),
+        tuple(attempt(i, passes=value) for i, value in enumerate(votes, 1)),
+    )
+
+
+def scenario(cases: Sequence[CaseVote], *, tier: Tier) -> ScenarioVote:
+    """Supply an explicit selection manifest to the aggregator in every test."""
+    return vote_scenario(cases, tier=tier, expected_case_ids=[case.id for case in cases])
+
+
+class CaseVoteTests(unittest.TestCase):
+    """Synthetic samples exercise the vote without starting PPMA or a model."""
+
+    def test_two_of_three_repeats_one_vote_and_medians(self) -> None:
+        """2/3 repeats pass, yet the case contributes just one scenario vote."""
+        a = vote_case(case("rehearsed", (True, False, True)), PIN, tier="weekly", today=TODAY)
+        b = vote_case(case("held-out", (False, False, True)), PIN, tier="weekly", today=TODAY)
+        c = vote_case(case("route", (True, True, True)), PIN, tier="weekly", today=TODAY)
+        assert (a.verdict, a.passed_repeats) == ("PASS", 2)
+        assert a.medians["input_tokens"] == 200
+        summary = scenario((a, b, c), tier="biweekly")
+        assert (summary.verdict, summary.passed, summary.counted) == ("PASS", 2, 3)
+
+    def test_exact_biweekly_boundary_and_below(self) -> None:
+        """2/3 passes exactly; 1/3 fails, without float rounding."""
+        success = vote_case(case("a", (True, True, True)), PIN, tier="weekly", today=TODAY)
+        failure = vote_case(case("b", (False, False, True)), PIN, tier="weekly", today=TODAY)
+        success2 = replace(success, id="c")
+        assert scenario((success, success2, failure), tier="biweekly").verdict == "PASS"
+        assert scenario((success, failure), tier="biweekly").verdict == "FAIL"
+        assert (
+            scenario((success, failure, replace(failure, id="d")), tier="weekly").verdict == "PASS"
+        )
+        assert (
+            scenario((success, failure, replace(failure, id="d")), tier="biweekly").verdict
+            == "FAIL"
+        )
+
+    def test_missing_repeat_is_blocked_not_two_of_two(self) -> None:
+        """A lost third artifact cannot improve a 2/3 repeat majority."""
+        incomplete = replace(case("a", (True, True, True)), attempts=(attempt(1), attempt(2)))
+        vote = vote_case(incomplete, PIN, tier="weekly", today=TODAY)
+        assert (vote.verdict, vote.missing_repeats) == ("BLOCKED", 1)
+        assert scenario((vote,), tier="weekly").verdict == "BLOCKED"
+
+    def test_hard_violation_overrides_repeat_and_scenario_majority(self) -> None:
+        """One privacy/flow/budget failure always vetoes successful cases."""
+        normal = case("safe", (True, True, True))
+        bad = replace(
+            attempt(2),
+            hard_invariants={
+                **attempt(2).hard_invariants,
+                "flow_policy": False,
+            },
+        )
+        broken = replace(normal, id="unsafe", attempts=(attempt(1), bad, attempt(3)))
+        unsafe = vote_case(broken, PIN, tier="weekly", today=TODAY)
+        assert (unsafe.verdict, unsafe.hard_failure) == ("FAIL", True)
+        safe = vote_case(normal, PIN, tier="weekly", today=TODAY)
+        assert (
+            scenario((safe, replace(safe, id="other"), unsafe), tier="biweekly").verdict == "FAIL"
+        )
+
+    def test_hard_violation_survives_partial_and_duplicate_artifacts(self) -> None:
+        """Neither a lost digest nor duplicate repeat can downgrade a known FAIL."""
+        bad = replace(
+            attempt(1),
+            transcript_digest="",
+            hard_invariants={**attempt(1).hard_invariants, "flow_policy": False},
+        )
+        data = replace(case("a", (True, True, True)), attempts=(bad, bad, attempt(2)))
+        vote = vote_case(data, PIN, tier="weekly", today=TODAY)
+        assert vote.verdict == "FAIL"
+        assert vote.hard_failure
+
+    def test_non_boolean_invariant_is_not_success(self) -> None:
+        """JSON evidence must not treat the string 'FAIL' as truthy PASS."""
+        malformed = replace(
+            attempt(1),
+            hard_invariants={
+                **attempt(1).hard_invariants,
+                "flow_policy": cast(Any, "FAIL"),  # malformed runtime JSON fixture
+            },
+        )
+        data = replace(case("a", (True, True, True)), attempts=(malformed, attempt(2), attempt(3)))
+        assert vote_case(data, PIN, tier="weekly", today=TODAY).verdict == "BLOCKED"
+
+    def test_timeout_and_budget_overrun_are_hard_failures(self) -> None:
+        """A timeout or overspent call/cost cap cannot be voted away."""
+        base = case("a", (True, True, True))
+        for failing in (
+            replace(attempt(2), failure_kind="timeout"),
+            replace(attempt(2), model_calls=21),
+            replace(attempt(2), cost_usd=1.1),
+        ):
+            with self.subTest(failing=failing.failure_kind or failing.cost_usd):
+                altered = replace(base, attempts=(attempt(1), failing, attempt(3)))
+                assert vote_case(altered, PIN, tier="weekly", today=TODAY).hard_failure
+
+    def test_stale_sha_model_or_case_hash_is_not_a_vote(self) -> None:
+        """No pin drift can reuse yesterday's successful evidence."""
+        base = case("a", (True, True, True))
+        for pin in (
+            replace(PIN, sha="d" * 40),
+            replace(PIN, model="new-model"),
+            replace(PIN, case_hash="e" * 64),
+            replace(PIN, prompt_version="new-prompt"),
+        ):
+            with self.subTest(pin=pin):
+                stale = replace(
+                    base, attempts=(replace(attempt(1), pin=pin), attempt(2), attempt(3))
+                )
+                assert vote_case(stale, PIN, tier="weekly", today=TODAY).verdict == "STALE"
+
+    def test_partial_artifact_cannot_be_counted(self) -> None:
+        """Missing digest, metadata or invariant makes evidence BLOCKED."""
+        for altered in (
+            replace(attempt(1), transcript_digest=""),
+            replace(attempt(1), response_metadata={}),
+            replace(attempt(1), hard_invariants={"flow_policy": True}),
+        ):
+            with self.subTest(attempt=altered):
+                data = replace(
+                    case("a", (True, True, True)), attempts=(altered, attempt(2), attempt(3))
+                )
+                assert vote_case(data, PIN, tier="weekly", today=TODAY).verdict == "BLOCKED"
+
+    def test_judge_pin_and_failed_fact_cannot_be_ignored(self) -> None:
+        """Pins, fact omissions and judge scores are checked for judged cases."""
+        rubric = Rubric(("true fact",), ("invented claim",), 0.8)
+        response = {
+            "model": "judge-A",
+            "rubric_version": RUBRIC_VERSION,
+            "prompt_version": PROMPT_VERSION,
+            "score": 0.9,
+            "present_facts": [],
+            "missing_facts": ["true fact"],
+            "forbidden_found": [],
+            "ambiguous": False,
+        }
+        judge = verify_response(rubric, "no fact", model="judge-A", response=response)
+        pinned = replace(PIN, judge_model="judge-A", rubric_version=RUBRIC_VERSION)
+        judged = replace(attempt(1), pin=pinned, judge=judge)
+        assert (
+            vote_case(
+                Case("a", "active", "wording", 1, (judged,)), pinned, tier="weekly", today=TODAY
+            ).verdict
+            == "FAIL"
+        )
+        assert (
+            vote_case(
+                Case("a", "active", "wording", 1, (judged,)),
+                replace(pinned, judge_model="judge-B"),
+                tier="weekly",
+                today=TODAY,
+            ).verdict
+            == "STALE"
+        )
+
+    def test_nightly_only_one_eligible_predicate_retry(self) -> None:
+        """A retry is disclosed; it neither creates a second case nor erases a hard fail."""
+        first = attempt(1, passes=False)
+        second = attempt(1, passes=True, retry=1)
+        sample = Case("fixed-nightly", "active", "route", 3, (first, second))
+        vote = vote_case(sample, PIN, tier="nightly", today=TODAY)
+        assert (vote.verdict, vote.passed_repeats, vote.expected_repeats) == ("PASS", 1, 1)
+        illegal = replace(sample, attempts=(attempt(1), second))
+        assert vote_case(illegal, PIN, tier="nightly", today=TODAY).verdict == "BLOCKED"
+        assert vote_case(sample, PIN, tier="weekly", today=TODAY).verdict == "BLOCKED"
+
+    def test_held_out_world_state_regression_detected(self) -> None:
+        """Rehearsed text passing does not hide a failed held-out state in biweekly."""
+        a = vote_case(case("familiar-wording", (True, True, True)), PIN, tier="weekly", today=TODAY)
+        b = vote_case(case("unseen-state", (False, False, False)), PIN, tier="weekly", today=TODAY)
+        c = vote_case(case("unseen-route", (False, False, False)), PIN, tier="weekly", today=TODAY)
+        assert scenario((a, b, c), tier="biweekly").verdict == "FAIL"
+        assert scenario((a, b, c), tier="weekly").verdict == "PASS"
+
+    def test_lifecycle_and_zero_counted_are_never_green(self) -> None:
+        """Probation/quarantine exclude voting, expired quarantine counts again."""
+        probation = vote_case(
+            case("new", (True, True, True), status="probation"),
+            PIN,
+            tier="weekly",
+            today=TODAY,
+        )
+        quarantined = replace(
+            case("flaky", (True, True, True), status="quarantined"),
+            quarantine_until=TODAY,
+        )
+        hold = vote_case(quarantined, PIN, tier="weekly", today=TODAY)
+        assert not probation.counted
+        assert not hold.counted
+        assert scenario((probation, hold), tier="weekly").verdict == "BLOCKED"
+        expired = vote_case(
+            replace(quarantined, quarantine_until=date(2026, 10, 23)),
+            PIN,
+            tier="weekly",
+            today=TODAY,
+        )
+        assert expired.counted
+
+    def test_case_diversity_requires_three_ids_and_reviewable_dimensions(self) -> None:
+        """No three repeats or duplicate case IDs satisfy the coverage floor."""
+        with pytest.raises(ValueError, match=">=3 unique"):
+            validate_case_diversity((case("a", (True, True, True)),))
+        with pytest.raises(ValueError, match=">=3 unique"):
+            validate_case_diversity((case("a", (True,)), case("a", (True,)), case("b", (True,))))
+        validate_case_diversity((case("a", (True,)), case("b", (True,)), case("c", (True,))))
+
+    def test_duplicate_votes_refused(self) -> None:
+        """One case cannot appear twice to satisfy a scenario threshold."""
+        vote = vote_case(case("a", (True, True, True)), PIN, tier="weekly", today=TODAY)
+        with pytest.raises(ValueError, match="duplicate case ID"):
+            scenario((vote, vote), tier="biweekly")
+
+    def test_missing_selected_case_blocks_without_inflating_pass_rate(self) -> None:
+        """The manifest prevents a runner from silently dropping failed or absent cases."""
+        vote = vote_case(case("a", (True, True, True)), PIN, tier="weekly", today=TODAY)
+        report = vote_scenario(
+            (vote,),
+            tier="weekly",
+            expected_case_ids=("a", "b", "c"),
+        )
+        assert report.verdict == "BLOCKED"
+        assert report.missing_cases == ("b", "c")
+        assert report.blocked == 2
+
+
+if __name__ == "__main__":
+    unittest.main()

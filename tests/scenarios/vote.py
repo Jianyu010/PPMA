@@ -1,0 +1,348 @@
+"""Fail-closed stochastic case aggregation, distinct from deterministic checks (#1286).
+
+All inputs are already-collected offline evidence. No runner, model or network is
+invoked here. The authorized scenario runner (#1285) will supply these records.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import date
+from statistics import median
+from typing import Literal
+
+from tests.scenarios.judge import JudgeEvidence
+
+Verdict = Literal["PASS", "FAIL", "BLOCKED", "STALE"]
+Tier = Literal["nightly", "weekly", "biweekly"]
+CaseStatus = Literal["active", "probation", "quarantined", "retired"]
+DiffersBy = Literal["wording", "state", "route"]
+
+# Every attempted execution must report all the current default soak-derived
+# invariants. Future scenario-specific invariants are additive, never a bypass.
+DEFAULT_HARD_INVARIANTS = frozenset(
+    {
+        "no_errors",
+        "no_failed_triggers",
+        "no_failed_dispatches",
+        "settles",
+        "ends_idle",
+        "no_owed_outcomes",
+        "no_open_asks",
+        "requests_answered",
+        "within_cap",
+        "flow_policy",
+    }
+)
+_HEX64 = re.compile(r"[0-9a-f]{64}\Z")
+_HEX40 = re.compile(r"[0-9a-f]{40}\Z")
+
+
+@dataclass(frozen=True)
+class EvidencePin:
+    """Complete run/case/backend/model/prompt/judge identity for one attempt."""
+
+    sha: str
+    case_hash: str
+    platform: str
+    backend: str
+    agent: str
+    model: str
+    prompt_version: str
+    judge_model: str | None = None
+    rubric_version: str | None = None
+
+    def valid(self) -> bool:
+        """Reject abbreviated SHAs and missing model or judge pins."""
+        return bool(
+            _HEX40.fullmatch(self.sha)
+            and _HEX64.fullmatch(self.case_hash)
+            and all((self.platform, self.backend, self.agent, self.model, self.prompt_version))
+            and (self.judge_model is None) == (self.rubric_version is None)
+            and (self.judge_model is None or bool(self.judge_model and self.rubric_version))
+        )
+
+
+@dataclass(frozen=True)
+class Attempt:
+    """One execution; retries use the same repeat number and retry=1."""
+
+    repeat: int
+    pin: EvidencePin
+    hard_invariants: Mapping[str, bool]
+    predicates_passed: bool
+    transcript_digest: str
+    response_metadata: Mapping[str, str]
+    calls_budget: int
+    model_calls: int
+    cost_budget_usd: float
+    input_tokens: int
+    output_tokens: int
+    wall_seconds: float
+    cost_usd: float
+    retry: int = 0
+    seed: int | None = None
+    failure_kind: str | None = None
+    judge: JudgeEvidence | None = None
+
+
+@dataclass(frozen=True)
+class Case:
+    """One distinct state, route or wording case; repeats never create cases."""
+
+    id: str
+    status: CaseStatus
+    differs_by: DiffersBy
+    repeats: int
+    attempts: tuple[Attempt, ...]
+    quarantine_until: date | None = None
+
+
+@dataclass(frozen=True)
+class CaseVote:
+    """Single vote with auditable repeat counts and performance medians."""
+
+    id: str
+    verdict: Verdict
+    counted: bool
+    passed_repeats: int
+    expected_repeats: int
+    missing_repeats: int
+    hard_failure: bool
+    reason: str | None
+    medians: Mapping[str, float] = field(default_factory=dict)
+    triage_required: bool = False
+
+
+@dataclass(frozen=True)
+class ScenarioVote:
+    """Scenario decision; failed, blocked and excluded cases remain visible."""
+
+    verdict: Verdict
+    tier: Tier
+    passed: int
+    counted: int
+    not_counted: int
+    blocked: int
+    missing_cases: tuple[str, ...]
+    rule: str
+    cases: tuple[CaseVote, ...]
+    triage_required: bool
+
+
+def validate_case_diversity(cases: Sequence[Case]) -> None:
+    """Check 3 stable distinct case IDs; semantic diversity needs human review."""
+    active = [case for case in cases if case.status != "retired"]
+    if len(active) < 3 or len({case.id for case in active}) != len(active):
+        raise ValueError("a stochastic scenario needs >=3 unique non-retired cases")
+    if any(case.differs_by not in ("wording", "state", "route") for case in active):
+        raise ValueError("each case must describe its distinct wording, state or route")
+
+
+def _valid_metrics(attempt: Attempt) -> bool:
+    values = (attempt.wall_seconds, attempt.cost_usd, attempt.cost_budget_usd)
+    return bool(
+        _HEX64.fullmatch(attempt.transcript_digest)
+        and attempt.response_metadata
+        and attempt.calls_budget > 0
+        and attempt.model_calls >= 0
+        and attempt.input_tokens >= 0
+        and attempt.output_tokens >= 0
+        and all(math.isfinite(value) and value >= 0 for value in values)
+        and attempt.cost_budget_usd > 0
+    )
+
+
+def _attempt_result(
+    attempt: Attempt, pin: EvidencePin, required: frozenset[str]
+) -> tuple[Verdict, str | None, bool]:
+    if not pin.valid() or attempt.pin != pin:
+        return "STALE", "evidence_pin", False
+    if any(type(ok) is not bool for ok in attempt.hard_invariants.values()):
+        return "BLOCKED", "invalid_invariant_evidence", False
+    # A recorded hard failure is still a failure if another artifact is lost.
+    # In particular an incomplete transcript must not downgrade FAIL to BLOCKED.
+    if (
+        any(not ok for ok in attempt.hard_invariants.values())
+        or attempt.failure_kind == "timeout"
+        or attempt.model_calls > attempt.calls_budget
+        or attempt.cost_usd > attempt.cost_budget_usd
+    ):
+        return "FAIL", attempt.failure_kind or "hard_invariant", True
+    if not required <= attempt.hard_invariants.keys() or not _valid_metrics(attempt):
+        return "BLOCKED", "partial_evidence", False
+    if pin.judge_model:
+        if attempt.judge is None:
+            return "BLOCKED", "judge_missing", False
+        if (
+            attempt.judge.model != pin.judge_model
+            or attempt.judge.rubric_version != pin.rubric_version
+            or attempt.judge.prompt_version != pin.prompt_version
+        ):
+            return "STALE", "judge_pin", False
+    elif attempt.judge is not None:
+        return "STALE", "unexpected_judge", False
+    if attempt.failure_kind is not None:
+        return "FAIL", attempt.failure_kind, False
+    if not attempt.predicates_passed:
+        return "FAIL", "predicate", False
+    if attempt.judge is not None and not attempt.judge.passed:
+        return "FAIL", "judge", False
+    return "PASS", None, False
+
+
+def _medians(attempts: Sequence[Attempt]) -> dict[str, float]:
+    # Only the original samples, not a nightly failure retry, measure the
+    # repeated case's typical latency/token performance.
+    samples = [attempt for attempt in attempts if attempt.retry == 0]
+    if not samples:
+        return {}
+    return {
+        "wall_seconds": float(median(a.wall_seconds for a in samples)),
+        "input_tokens": float(median(a.input_tokens for a in samples)),
+        "output_tokens": float(median(a.output_tokens for a in samples)),
+        "cost_usd": float(median(a.cost_usd for a in samples)),
+    }
+
+
+def vote_case(
+    case: Case,
+    pin: EvidencePin,
+    *,
+    tier: Tier,
+    today: date,
+    required_invariants: frozenset[str] = DEFAULT_HARD_INVARIANTS,
+) -> CaseVote:
+    """Collapse repeats to one vote; missing/stale proofs never yield PASS."""
+    if case.repeats < 1:
+        raise ValueError("repeats must be positive")
+    counted = case.status == "active" or (
+        case.status == "quarantined"
+        and case.quarantine_until is not None
+        and today > case.quarantine_until
+    )
+    expected = 1 if tier == "nightly" else case.repeats
+    if case.status == "retired":
+        return CaseVote(case.id, "BLOCKED", False, 0, expected, expected, False, "retired")
+    if case.status == "quarantined" and case.quarantine_until is None:
+        return CaseVote(
+            case.id, "BLOCKED", False, 0, expected, expected, False, "quarantine_missing"
+        )
+    # Check every execution before validating repeat numbering: even an
+    # unexpected duplicate cannot hide a known hard-invariant violation.
+    if any(_attempt_result(a, pin, required_invariants)[2] for a in case.attempts):
+        return CaseVote(
+            case.id,
+            "FAIL",
+            counted,
+            0,
+            expected,
+            0,
+            True,
+            "hard_invariant",
+            triage_required=True,
+        )
+    seen: dict[tuple[int, int], Attempt] = {}
+    for attempt in case.attempts:
+        key = (attempt.repeat, attempt.retry)
+        if (
+            key in seen
+            or attempt.repeat not in range(1, expected + 1)
+            or attempt.retry not in (0, 1)
+        ):
+            return CaseVote(case.id, "BLOCKED", counted, 0, expected, 0, False, "invalid_repeat")
+        seen[key] = attempt
+    if tier != "nightly" and any(attempt.retry for attempt in case.attempts):
+        return CaseVote(case.id, "BLOCKED", counted, 0, expected, 0, False, "unexpected_retry")
+    if not counted and not case.attempts:
+        return CaseVote(case.id, "BLOCKED", False, 0, expected, expected, False, "not_counted")
+    outcomes = {
+        key: _attempt_result(value, pin, required_invariants) for key, value in seen.items()
+    }
+    # A hard failure in *any* execution overrides the vote, even probation.
+    hard_failure = any(result[2] for result in outcomes.values())
+    if hard_failure:
+        return CaseVote(
+            case.id,
+            "FAIL",
+            counted,
+            0,
+            expected,
+            0,
+            True,
+            "hard_invariant",
+            triage_required=True,
+        )
+    if any(result[0] == "STALE" for result in outcomes.values()):
+        return CaseVote(case.id, "STALE", counted, 0, expected, 0, False, "evidence_pin")
+    if any(result[0] == "BLOCKED" for result in outcomes.values()):
+        return CaseVote(case.id, "BLOCKED", counted, 0, expected, 0, False, "partial_evidence")
+    missing = sum((n, 0) not in seen for n in range(1, expected + 1))
+    if missing:
+        return CaseVote(case.id, "BLOCKED", counted, 0, expected, missing, False, "missing_repeat")
+    if tier == "nightly" and (1, 1) in seen:
+        first = outcomes[(1, 0)]
+        if first[0] != "FAIL" or first[1] not in ("predicate", "judge"):
+            return CaseVote(case.id, "BLOCKED", counted, 0, expected, 0, False, "illegal_retry")
+    selected = [
+        outcomes[(n, 1 if tier == "nightly" and (n, 1) in seen else 0)]
+        for n in range(1, expected + 1)
+    ]
+    passed = sum(result[0] == "PASS" for result in selected)
+    verdict: Verdict = "PASS" if passed * 2 > expected else "FAIL"
+    return CaseVote(
+        case.id,
+        verdict,
+        counted,
+        passed,
+        expected,
+        0,
+        False,
+        None if verdict == "PASS" else "repeat_majority",
+        _medians(case.attempts),
+        triage_required=verdict == "FAIL",
+    )
+
+
+def vote_scenario(
+    cases: Sequence[CaseVote], *, tier: Tier, expected_case_ids: Sequence[str]
+) -> ScenarioVote:
+    """Vote against the selection manifest, never merely the returned successes."""
+    if len({case.id for case in cases}) != len(cases):
+        raise ValueError("duplicate case ID would inflate the vote")
+    if len(set(expected_case_ids)) != len(expected_case_ids):
+        raise ValueError("duplicate expected case ID")
+    unexpected = {case.id for case in cases} - set(expected_case_ids)
+    if unexpected:
+        raise ValueError(f"unselected case evidence: {sorted(unexpected)}")
+    missing = tuple(sorted(set(expected_case_ids) - {case.id for case in cases}))
+    counted = [case for case in cases if case.counted]
+    passed = sum(case.verdict == "PASS" for case in counted)
+    blocked = len(missing) + sum(case.verdict in ("BLOCKED", "STALE") for case in counted)
+    hard_failed = any(case.hard_failure for case in cases)
+    rule = {"nightly": "all", "weekly": ">=1", "biweekly": ">=2/3"}[tier]
+    if hard_failed:
+        verdict: Verdict = "FAIL"
+    elif not counted or blocked:
+        verdict = "BLOCKED"
+    elif tier == "nightly":
+        verdict = "PASS" if passed == len(counted) else "FAIL"
+    elif tier == "weekly":
+        verdict = "PASS" if passed >= 1 else "FAIL"
+    else:
+        verdict = "PASS" if 3 * passed >= 2 * len(counted) else "FAIL"
+    return ScenarioVote(
+        verdict=verdict,
+        tier=tier,
+        passed=passed,
+        counted=len(counted),
+        not_counted=len(cases) - len(counted),
+        blocked=blocked,
+        missing_cases=missing,
+        rule=rule,
+        cases=tuple(cases),
+        triage_required=verdict == "FAIL",
+    )
