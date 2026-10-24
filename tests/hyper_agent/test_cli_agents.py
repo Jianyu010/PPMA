@@ -10,7 +10,7 @@ from typing import Literal
 
 import pytest
 
-from ppma.hyper_agent.adapters.agents._reason import MAX_REASON_CHARS
+from ppma.hyper_agent.adapters.agents._reason import MAX_REASON_CHARS, safe_reason
 from ppma.hyper_agent.adapters.agents._subprocess import CompletedRun, Invocation
 from ppma.hyper_agent.adapters.agents.cli_agents import (
     MAX_CLI_ANSWER_CHARS,
@@ -1091,3 +1091,19 @@ async def test_cli_nonzero_exit_reason_is_its_last_stderr_line() -> None:
     with pytest.raises(ProviderUnavailableError) as raised:
         await agent.ask(_request())
     assert raised.value.reason == "Error: not logged in"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ('{"api_key":"abc123"}', '{"api_key":[redacted]}'),
+        ('SECRET="hunter2" ok', "SECRET=[redacted] ok"),
+        ("token='abc123'", "token=[redacted]"),
+        ("GITHUB_TOKEN=short1 x", "GITHUB_TOKEN=[redacted] x"),
+        ("password: hunter2, next", "password: [redacted], next"),
+        ("input_tokens=13750 max_tokens: 5", "input_tokens=13750 max_tokens: 5"),
+    ],
+)
+def test_reason_redacts_quoted_and_prefixed_credentials(text: str, expected: str) -> None:
+    """#1345 review F1: JSON-style, quoted and prefixed credential pairs are redacted too."""
+    assert safe_reason(text) == expected
