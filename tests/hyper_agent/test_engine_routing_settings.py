@@ -179,7 +179,11 @@ def test_saving_the_dial_leaves_every_other_saved_block_alone(
     manager.update("main", API_URL)
     manager.set_trust("main", TrustUpdate(trust="approved-cloud", cleared=["health"]))
     manager.attach_local(_attach())
-    manager.set_dispatch("claude-code", DispatchCheckIn(checked_in=True))
+    # A keyed slot, not a CLI kind: the roster lists a CLI only when its executable is
+    # installed, so checking in ``claude-code`` would pass on a developer machine and fail on a
+    # runner without that CLI. ``main`` is in the roster by configuration.
+    assert "main" in {view.id for view in manager.dispatch_agents()}
+    manager.set_dispatch("main", DispatchCheckIn(checked_in=True))
 
     before = json.loads(path.read_text(encoding="utf-8"))
     # Non-vacuous: every block has to be there before "left alone" means anything.
