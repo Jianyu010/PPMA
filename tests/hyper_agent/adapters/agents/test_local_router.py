@@ -14,7 +14,8 @@ gate a ready local engine), A04 (the view a reply started with is the one it fin
 mid-ask change reaches the next question), B02/B03 (one expiry covers both legs, so a backup gets
 only what is left of it), B04 (a spent slice may switch; a spent bound may not send again), B05 (a
 money refusal buys no second attempt, not even the one that looks free), S11 (a switch re-sends the
-frozen prompt: nothing is rebuilt, re-reduced or re-trimmed for the second leg), R12 (off restores
+frozen prompt: nothing is rebuilt, re-reduced or re-trimmed for the second leg), S08 (a provider
+saved mid-ask never answers the ask that froze the one before it), R12 (off restores
 the old answer for every task spelling), R17 (no fallback exists and the router says so instead of
 inventing one), S01 (no send for a label the target may not see), Q12 (the dial chooses the order,
 never the words: the same ask reaches either engine unchanged), plus the H cases the shadow offers
@@ -48,6 +49,7 @@ from ppma.hyper_agent.adapters.agents.local_router import (
     attempt_seconds,
     request_tokens,
 )
+from ppma.hyper_agent.adapters.agents.runtime import RuntimeAgent
 from ppma.hyper_agent.adapters.agents.shadow_pairs import BUSY, STORED
 from ppma.hyper_agent.adapters.agents.switch_stats import SwitchStats
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
@@ -67,6 +69,7 @@ from ppma.hyper_agent.ports.errors import (
     AnswerShapeError,
     AttachmentError,
     BudgetExhaustedError,
+    EngineUnavailableError,
     NotClearedError,
     PermanentInferenceError,
     ProviderUnavailableError,
@@ -896,6 +899,35 @@ def test_a_local_failure_does_not_open_the_api_to_a_label_it_may_not_see() -> No
 
     assert inner.seen == [], "a failed local leg is not a clearance for the API"
     assert len(local.seen) == 1
+
+
+def test_a_provider_saved_mid_ask_is_never_asked_for_the_old_ask() -> None:
+    """S08: with local preferred the API leg is only reached seconds later — and B is not it.
+
+    The ask froze binding A when it began; by the time the local leg has failed, the slot holds B.
+    A's permission must not be B's to answer with, and B must not quietly sit in A's place, so the
+    ask ends as an unavailable binding with zero sends to either provider (handoff line 280).
+    """
+
+    class Swapping(Leg):
+        """A local leg whose own failure is when the owner saves another API provider."""
+
+        async def ask(self, request: AskRequest) -> AskAnswer:
+            runtime.replace("main", second)
+            return await super().ask(request)
+
+    runtime = RuntimeAgent()
+    first, second = Leg("first"), Leg("second")
+    runtime.replace("main", first)
+    local = Swapping("local", error=TransientInferenceError("the model is not loaded"))
+    router = _router(runtime, local, _view(strictness=0), peer=runtime.main_peer)
+
+    with pytest.raises(EngineUnavailableError):
+        _run(router)
+
+    assert second.seen == [], "the provider saved mid-ask is never asked about the old ask"
+    assert first.seen == [], "the frozen binding is gone, so it is not sent either"
+    assert len(local.seen) == 1, "the local leg was tried once, as the dial asked"
 
 
 # --- the shadow (§18, D3): one pair offered, never waited for ------------------------------

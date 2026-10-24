@@ -1,4 +1,4 @@
-"""#773 R11: with local routing on, the API peer is one binding, never a hop to S1 or a CLI.
+"""#773 R11/S08: with local routing on, the API peer is one binding, never a hop to S1 or a CLI.
 
 The §20 case is "on and an Options shape plus S1 both exist": both peers answer through their own
 binding, and nothing secretly goes through the legacy S1 fast path. The runtime agent is right to
@@ -6,8 +6,14 @@ prefer S1 for closed-option asks while the feature is *off* (§17.1 keeps that p
 the router wraps that same agent, so an api-first Options ask routed through it would be answered
 by S1 and, worse, a failed S1 would be answered by main *inside one leg*: the counters would then
 name an engine that did not answer, and the pair a shadow keeps would compare the wrong two models
-(H10). Hence ``main_peer``: the main slot as its own peer, resolving the binding per ask and going
+(H10). Hence ``main_peer``: the main slot as its own peer, one binding per ask and going
 through the runtime's own wrap so the call cap and policy still apply.
+
+The other §20 case here is S08 "API A切宽权限B": a peer names the engine the slot held when the ask
+asked for it, and it never answers an old ask from a provider the owner saved in between, so B's
+permission is never draped over an ask that froze A (handoff line 280). A new ask asks for a new
+peer, so an engine swap still takes effect without a restart; and clearance is read at the send,
+so a revoked pin still stops that send (handoff line 387).
 
 Offline: every leg is a recording stand-in; no socket and no provider is involved.
 """
@@ -15,6 +21,7 @@ Offline: every leg is a recording stand-in; no socket and no provider is involve
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
@@ -22,6 +29,7 @@ import pytest
 from ppma.hyper_agent.adapters.agents.local_router import LocalRouterAgent
 from ppma.hyper_agent.adapters.agents.runtime import RuntimeAgent
 from ppma.hyper_agent.adapters.agents.switch_stats import SwitchStats
+from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.ports.ask import (
     Agent,
     AskAnswer,
@@ -30,13 +38,18 @@ from ppma.hyper_agent.ports.ask import (
     OptionsShape,
     TextShape,
 )
-from ppma.hyper_agent.ports.errors import EngineUnavailableError, TransientInferenceError
+from ppma.hyper_agent.ports.errors import (
+    EngineUnavailableError,
+    NotClearedError,
+    TransientInferenceError,
+)
 from ppma.hyper_agent.ports.settings import (
     LocalEngineView,
     RoutingSettings,
     RoutingView,
     ShadowSettings,
 )
+from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
 NOW = datetime(2026, 10, 24, 12, 0, tzinfo=UTC)
@@ -171,16 +184,63 @@ def test_no_main_engine_means_no_api_peer() -> None:
     assert runtime.main_peer() is None
 
 
-def test_the_peer_reads_the_slot_on_every_ask() -> None:
+def test_a_new_peer_reads_the_slot_again() -> None:
+    """Each ask asks for a peer, so swapping engines needs no restart (§20 S08)."""
     first, second = Leg("first"), Leg("second")
     runtime = _wire(first)
     peer = runtime.main_peer()
     assert peer is not None
     asyncio.run(peer.ask(_ask()))
     runtime.replace("main", second)
-    asyncio.run(peer.ask(_ask()))
+    next_peer = runtime.main_peer()
+    assert next_peer is not None
+    asyncio.run(next_peer.ask(_ask()))
     assert len(first.seen) == 1
-    assert len(second.seen) == 1, "a swapped engine answers the next ask, not a stale one"
+    assert len(second.seen) == 1, "the next ask gets a peer of its own, so the swap takes effect"
+
+
+def test_a_peer_kept_across_a_swap_never_answers_from_the_new_provider() -> None:
+    """§20 S08: B's permission is not draped over an ask that froze A, and B is never asked.
+
+    This is the mid-ask swap: with local preferred, the API leg is reached seconds after the ask
+    began, so a provider saved during that time must not answer for it — neither with its own
+    clearance nor sitting in A's place. The ask fails as an unavailable binding instead, which is
+    what lets the other target answer when it is still there (handoff line 280 and line 409).
+    """
+    first, second = Leg("first"), Leg("second")
+    runtime = _wire(first)
+    peer = runtime.main_peer()
+    assert peer is not None
+    runtime.replace("main", second)
+    with pytest.raises(EngineUnavailableError) as raised:
+        asyncio.run(peer.ask(_ask()))
+    assert raised.value.calls == 0
+    assert not second.seen, "the provider saved after the ask is never asked about it"
+    assert not first.seen, "and the frozen engine is no longer the slot's, so it is not sent either"
+
+
+def test_a_peer_names_the_engine_it_froze() -> None:
+    """The name is the frozen binding's, so an answer and a cassette cannot name the next engine."""
+    first, second = Leg("first"), Leg("second")
+    runtime = _wire(first)
+    peer = runtime.main_peer()
+    assert peer is not None
+    assert peer.name == "first"
+    runtime.replace("main", second)
+    assert peer.name == "first", "the binding names the engine this ask froze, not the next one"
+
+
+def test_a_narrowed_pin_on_the_same_engine_is_read_at_the_send() -> None:
+    """§20 S02/S08: the binding is frozen, the clearance is not — a revocation still applies."""
+    engine = Leg("main")
+    runtime = _wire(ClearedAgent(engine, EngineTrust.of(TrustLevel.LOCAL)))
+    peer = runtime.main_peer()
+    assert peer is not None
+    # The owner narrows the same engine's pin after the ask froze it: same provider, new clearance.
+    runtime.replace("main", ClearedAgent(engine, EngineTrust.of(TrustLevel.CLOUD)))
+    with pytest.raises(NotClearedError):
+        asyncio.run(peer.ask(replace(_ask(), sensitivity=frozenset({"health"}))))
+    assert not engine.seen, "the narrowed clearance is applied before anything is sent"
 
 
 def test_a_detached_main_engine_is_an_explicit_error() -> None:

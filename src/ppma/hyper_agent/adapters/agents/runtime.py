@@ -17,6 +17,7 @@ import urllib.error
 from collections.abc import Callable
 from dataclasses import replace
 
+from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest, OptionsShape
 from ppma.hyper_agent.ports.errors import (
     AnswerShapeError,
@@ -93,8 +94,13 @@ class RuntimeAgent:
         answers from a third engine is counted as the engine that did not answer. With local
         routing on, the API role is the API binding itself, not a hop to legacy S1 (handoff line 89
         and line 360).
+
+        One peer is one ask's binding (§20 S08, handoff line 280): it names the engine the slot
+        holds *now*, and asking it later never answers from a provider the owner saved in between.
+        A new ask asks again, so swapping engines still needs no restart.
         """
-        return None if self._main is None else _MainPeer(self)
+        main = self._main
+        return None if main is None else _MainPeer(self, main)
 
     async def ask(self, request: AskRequest) -> AskAnswer:
         """Route closed-option System-1 questions to S1, otherwise to main."""
@@ -157,20 +163,29 @@ class RuntimeAgent:
 class _MainPeer:
     """The main slot as one peer of the local router, with no third engine behind it (#773 R11).
 
-    It resolves the slot on every ask, because the owner swaps engines without a restart, and it
-    invokes it through the runtime's own path, so the call cap, the call policy and the health
-    record are exactly the main engine's. What it never does is dispatch an Options shape to S1 or
-    let a failed S1 answer from main: while the router is on, one peer is one binding, and a peer
-    that answered from somewhere else would be recorded as that somewhere else's success.
+    It is one ask's binding (§20 S08, handoff line 280): the engine the slot held when the ask
+    asked for a peer, and it invokes that engine through the runtime's own path, so the call cap,
+    the call policy and the health record are exactly the main engine's. What it never does is
+    dispatch an Options shape to S1 or let a failed S1 answer from main: while the router is on,
+    one peer is one binding, and a peer that answered from somewhere else would be recorded as
+    that somewhere else's success.
+
+    A provider the owner saved after the ask is *not* asked for it. An ask that froze binding A
+    must not have B answer for it under B's clearance, so the peer refuses instead of following
+    the slot: "an old chain must not quietly swap in the new provider" (§20 S08). Clearance is
+    the deliberate exception — the slot's *current* trust check is invoked, so a revoked or
+    narrowed pin still takes effect at that send (handoff line 387, §20 S02); re-pinning the same
+    engine is a new clearance to apply, not a different engine to refuse.
     """
 
-    def __init__(self, runtime: RuntimeAgent) -> None:
+    def __init__(self, runtime: RuntimeAgent, engine: Agent) -> None:
         self._runtime = runtime
+        self._engine = _engine_behind(engine)
 
     @property
     def name(self) -> str:
-        agent = self._runtime.selected("main")
-        return agent.name if agent is not None else "runtime"
+        """The engine this binding named when the ask froze it, whatever the slot holds later."""
+        return self._engine.name
 
     async def ask(self, request: AskRequest) -> AskAnswer:
         agent = self._runtime.selected("main")
@@ -182,7 +197,21 @@ class _MainPeer:
             )
             error.calls = 0
             raise error
+        if _engine_behind(agent) is not self._engine:
+            # The owner saved another provider mid-ask. The other target may still answer, so this
+            # is an availability failure of the frozen binding — never a reason to use the new one.
+            error = EngineUnavailableError(
+                "The API engine this ask started with was replaced by another provider, "
+                "which is not asked about it."
+            )
+            error.calls = 0
+            raise error
         return await self._runtime._invoke("main", agent, request)
+
+
+def _engine_behind(agent: Agent) -> Agent:
+    """``agent`` without its trust check: a re-pin is the same provider, not a new one (S08)."""
+    return agent.inner if isinstance(agent, ClearedAgent) else agent
 
 
 def _request_fault(exc: Exception) -> bool:
