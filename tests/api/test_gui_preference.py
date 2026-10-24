@@ -190,6 +190,39 @@ def test_the_card_shows_the_engine_the_dial_asks_for_first() -> None:
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node to render the card")
+def test_one_engine_in_both_slots_is_not_shown_as_a_fallback() -> None:
+    """E05: the card says the two roles are one target instead of promising a backup (§7).
+
+    §7: "the two roles must not pass the same endpoint/model off as independent backups." So the
+    same view that reports ``shared_engine`` gets a sentence, and a view that does not gets none.
+    """
+    module = (ASSET / "local.js").as_uri()
+    script = f"""
+      {STUB}
+      const {{ localCard }} = await import({json.dumps(module)});
+      const view = (shared) => ({{
+        settings: {{ enabled: true, strictness: 100, policy_version: "dual-fallback-v1" }},
+        local: {{ deployment_mode: "external", base_url: "http://127.0.0.1:11434/v1",
+                  model: "qwen3:4b", status: "works" }},
+        api_ready: true,
+        shared_engine: shared,
+      }});
+      const hint = (shared) => {{
+        const nodes = walk(localCard(view(shared), {{}}));
+        const found = nodes.find((node) => "data-routing-same-engine" in node.attrs);
+        return found ? text(found) : null;
+      }};
+      console.log(JSON.stringify({{ shared: hint(true), apart: hint(false) }}));
+    """
+    answer = _run_node(script)
+    assert answer["apart"] is None
+    assert answer["shared"] == (
+        "The local model and the API engine are the same endpoint and model, so neither backs "
+        "the other up. Point them at different engines to get a real fallback."
+    )
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to render the card")
 def test_the_card_saves_the_whole_number_and_the_switch() -> None:
     """The dial saves an integer position, the switch a flag, and an end jumps the thumb to it."""
     module = (ASSET / "local.js").as_uri()

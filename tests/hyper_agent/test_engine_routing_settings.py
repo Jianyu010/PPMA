@@ -123,6 +123,98 @@ def test_an_api_only_install_is_ready_without_any_local_model(
     assert view.local.status == "not_installed"
 
 
+def test_a_local_engine_the_main_slot_already_names_is_not_a_backup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E05: one endpoint and model filling both roles is one target, not two (§7).
+
+    §7: "the two roles must not pass the same endpoint/model off as independent backups." The view
+    says so, so the settings page can stop promising a fallback that is the same server.
+    """
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    manager.update("main", EngineUpdate(kind="openai", base_url=LOCAL_URL, model="qwen3:4b"))
+    manager.attach_local(_attach())
+    view = manager.routing()
+    assert view.shared_engine is True
+
+
+def test_a_file_spelling_the_same_engine_differently_is_still_one_engine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E05: a saved file that pads the model or keeps a trailing slash is still one engine.
+
+    Both boxes are typed into separately and both are read back from a file a person may have
+    edited, so the comparison is the owner's ("the same address, the same model"), not a
+    byte-for-byte one. The write path stores the canonical spelling already; this is what makes a
+    file someone else wrote harmless.
+    """
+    path = tmp_path / "engines.json"
+    manager = _manager(path, monkeypatch)
+    manager.update("main", EngineUpdate(kind="openai", base_url=LOCAL_URL, model="qwen3:4b"))
+    manager.attach_local(_attach())
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    saved["slots"]["main"]["base_url"] = f"{LOCAL_URL}/  "
+    saved["slots"]["main"]["model"] = "  qwen3:4b "
+    path.write_text(json.dumps(saved), encoding="utf-8")
+    assert _manager(path, monkeypatch).routing().shared_engine is True
+
+
+def test_a_local_engine_on_another_endpoint_is_a_real_backup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E05: the ordinary case — a cloud API and a loopback model are two targets.
+
+    Without this, a view that always said "shared" would pass the test above while making the
+    honest install look degenerate.
+    """
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    manager.update("main", API_URL)
+    manager.attach_local(_attach())
+    assert manager.routing().shared_engine is False
+
+
+def test_the_same_endpoint_with_another_model_is_another_engine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E05: one server can host two models, and then the two roles really are different targets."""
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    manager.update("main", EngineUpdate(kind="openai", base_url=LOCAL_URL, model="qwen3:32b"))
+    manager.attach_local(_attach(model="qwen3:4b"))
+    assert manager.routing().shared_engine is False
+
+
+def test_the_gateway_answering_at_the_same_url_is_not_this_local_engine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E05: only an ``openai`` main is this engine; a JiuwenSwarm gateway is a different thing.
+
+    §7 keeps the API role on ``kind=openai`` and says the gateway does not pretend to be an LLM
+    API, so matching its URL would accuse an honest install of sharing an engine it never shared.
+    """
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    manager.update(
+        "main",
+        EngineUpdate(
+            kind="jiuwenswarm-a2a",
+            base_url=LOCAL_URL,
+            model="qwen3:4b",
+            a2a_attested=True,
+            allow_insecure_http=True,
+        ),
+    )
+    manager.attach_local(_attach())
+    assert manager.routing().shared_engine is False
+
+
+def test_an_install_with_no_local_model_shares_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E05: with no local binding there is no second role, so there is nothing to deduplicate."""
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    manager.update("main", EngineUpdate(kind="openai", base_url=LOCAL_URL, model="qwen3:4b"))
+    assert manager.routing().shared_engine is False
+
+
 def test_a_file_from_before_the_feature_loads_as_off_without_a_migration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

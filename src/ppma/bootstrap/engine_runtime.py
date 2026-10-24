@@ -1434,6 +1434,31 @@ class EngineManager:
                 return job
         return None
 
+    def _shares_engine_with_main(self) -> bool:
+        """Whether the local binding is the main API slot's own endpoint and model (#773 E05).
+
+        §7 forbids passing one engine off as two independent backups. The comparison is the one the
+        owner would make: the same endpoint spelling (their whitespace and trailing slash are not a
+        difference) and the same model name. Only an ``openai`` main can match — a CLI or the A2A
+        gateway is never this local engine — and an unbound or model-less local side matches
+        nothing, so an install that has not attached a model is never accused of sharing one.
+
+        Read from the saved slots rather than from ``views()``: this answers "what is configured",
+        and the readiness check calls it on a config this build may have just loaded, where building
+        every view would add parsing (and a way to fail) that a routing answer never had.
+        """
+        binding = self._local_binding or {}
+        local_url = str(binding.get("base_url") or "").strip().rstrip("/")
+        local_model = str(binding.get("model") or "").strip()
+        if not local_url or not local_model:
+            return False
+        main = self._config["main"]
+        if main.get("kind") != "openai":
+            return False
+        same_url = str(main.get("base_url") or "").strip().rstrip("/") == local_url
+        same_model = str(main.get("model") or "").strip() == local_model
+        return same_url and same_model
+
     def routing_counts(self) -> RoutingCounts:
         """What routing and shadow learning have done since this process started (#773 §16).
 
@@ -1445,6 +1470,22 @@ class EngineManager:
         counts = self.switch_stats.snapshot()
         return counts.model_copy(update={"shadow": _shadow_coverage(self.shadow_pairs.counts())})
 
+    def _routing_view(self) -> RoutingView:
+        """The answer every routing change returns: preference, local engine, targets (§9).
+
+        Built in one place so a change cannot answer with a view that has forgotten a field —
+        ``shared_engine`` in particular, which no caller computes for itself (#773 E05).
+        Callers hold the guard, and reading the slots again here is safe because it re-enters.
+        """
+        return RoutingView(
+            settings=self._routing.model_copy(),
+            local=self._local_view(),
+            api_ready=self.agent.selected("main") is not None,
+            migration_required=self._migration_required,
+            legacy_policy_version=self._legacy_policy_version,
+            shared_engine=self._shares_engine_with_main(),
+        )
+
     def routing(self) -> RoutingView:
         """The saved preference, the local engine and whether a main target is configured (§9).
 
@@ -1452,13 +1493,7 @@ class EngineManager:
         JiuwenSwarm gateway fills it too, and neither is dressed as an LLM API (#773 E03).
         """
         with self._guard:
-            return RoutingView(
-                settings=self._routing.model_copy(),
-                local=self._local_view(),
-                api_ready=self.agent.selected("main") is not None,
-                migration_required=self._migration_required,
-                legacy_policy_version=self._legacy_policy_version,
-            )
+            return self._routing_view()
 
     def set_routing(self, change: RoutingUpdate) -> RoutingView:
         """Save the owner's preference, the deadline bound and the shadow switch (§9)."""
@@ -1483,11 +1518,7 @@ class EngineManager:
                 self.shadow_pairs.cancel_pending()
             self._migration_required = False
             self._legacy_policy_version = None
-            return RoutingView(
-                settings=self._routing.model_copy(),
-                local=self._local_view(),
-                api_ready=self.agent.selected("main") is not None,
-            )
+            return self._routing_view()
 
     def attach_local(self, change: LocalAttach) -> RoutingView:
         """Bind the one local engine, and optionally switch routing on, in one atomic save (§8.1).
@@ -1519,11 +1550,7 @@ class EngineManager:
                 self._migration_required = False
                 self._legacy_policy_version = None
             self._bind_local()
-            return RoutingView(
-                settings=self._routing.model_copy(),
-                local=self._local_view(),
-                api_ready=self.agent.selected("main") is not None,
-            )
+            return self._routing_view()
 
     def _release(self) -> tuple[RoutingView, str | None]:
         """Forget the local binding and switch routing off, without touching any process.
@@ -1553,11 +1580,7 @@ class EngineManager:
             self._migration_required = False
             self._legacy_policy_version = None
             self._bind_local()
-            view = RoutingView(
-                settings=self._routing.model_copy(),
-                local=self._local_view(),
-                api_ready=self.agent.selected("main") is not None,
-            )
+            view = self._routing_view()
             return view, (binding or {}).get("base_url")
 
     async def detach_local(self) -> RoutingView:
@@ -1804,11 +1827,7 @@ class EngineManager:
         with self._guard, self._update_lock:
             self._local_selection = selection
             self._persist(self._config, self._dispatch)
-            return RoutingView(
-                settings=self._routing.model_copy(),
-                local=self._local_view(),
-                api_ready=self.agent.selected("main") is not None,
-            )
+            return self._routing_view()
 
     # ------------------------------------------------------------------ installing
 
@@ -1948,6 +1967,7 @@ class EngineManager:
             settings=view.settings,
             local=self._local_view(),
             api_ready=view.api_ready,
+            shared_engine=view.shared_engine,
         )
 
     def _walk_install(self, job_id: str) -> None:

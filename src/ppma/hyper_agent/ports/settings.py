@@ -367,7 +367,11 @@ class RoutingCounts(BaseModel):
 
 
 class RoutingView(BaseModel):
-    """What the settings UI reads: the preference, the local engine and API readiness (#773)."""
+    """What the settings UI reads: the preference, the local engine and what it may fall back to.
+
+    ``api_ready`` says a main target exists at all; ``shared_engine`` says that target and the local
+    engine are the same server and model, which is one target rather than two (#773 E03, E05).
+    """
 
     settings: RoutingSettings
     local: LocalEngineView
@@ -380,6 +384,20 @@ class RoutingView(BaseModel):
     gates is the GUI's "no engine is configured" message, never a claim that the peer speaks
     HTTP or holds a model name. The local engine is not a candidate: ``Kind`` has no local
     member, so the local model can never be reported as this peer (#773 E03).
+    """
+
+    shared_engine: bool = False
+    """The local binding is the same endpoint and model as the ``main`` API slot (#773 E05).
+
+    Two roles are independent fallbacks only if they are different engines. Pointing the local
+    binding at the API engine's own URL and model makes every "switch" a no-op that would still be
+    counted and shown as redundancy, so the card has to say so instead of pretending (§7: "the two
+    roles must not pass the same endpoint/model off as independent backups"). Only an
+    OpenAI-compatible ``main`` can match: a CLI or the A2A gateway is never this local engine.
+
+    What this does not do is rewrite the switch: routing still offers the second target and still
+    counts the attempt, because deciding that an overlap removes a target changes the fallback
+    rules themselves (§10) rather than reading them. This is the reading, and the sentence.
     """
 
     migration_required: bool = False

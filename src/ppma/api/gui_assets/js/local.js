@@ -216,6 +216,12 @@ export function localCard(
     body.push(h("p", { class: "hint", "data-api-missing": "" },
       t("No API engine is configured, so PPMA cannot answer until you save one above.")));
   }
+  // Two slots pointing at one engine are one target, not a main and a backup (§7, #773 E05). It is
+  // a note, not a refusal: the owner may have meant exactly that while trying a model out.
+  if (view.shared_engine === true) {
+    body.push(h("p", { class: "hint", "data-routing-same-engine": "" },
+      t("The local model and the API engine are the same endpoint and model, so neither backs the other up. Point them at different engines to get a real fallback.")));
+  }
   if (view.migration_required) {
     body.push(
       h("div", { class: "note", "data-routing-migration": "" },

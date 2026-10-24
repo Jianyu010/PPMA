@@ -273,7 +273,8 @@ function enginesChanged(result) {
 //
 // RoutingView   { settings: { enabled, policy_version, strictness, interactive_deadline_seconds,
 //                 max_target_switches, shadow: { enabled, warmup_sample_rate, steady_sample_rate } },
-//                 local: LocalEngineView, api_ready, migration_required, legacy_policy_version }
+//                 local: LocalEngineView, api_ready, shared_engine, migration_required,
+//                 legacy_policy_version }
 // LocalEngineView { deployment_mode: "none"|"managed"|"external", provider, base_url, model,
 //                 status: "not_installed"|"untested"|"works"|"failing"|"stopped", detail,
 //                 trust, cleared, catalog_selection }
