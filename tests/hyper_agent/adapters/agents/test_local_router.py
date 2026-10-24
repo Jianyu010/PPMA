@@ -7,13 +7,14 @@ still buys the other target), R06 (the local-first set never grows as the dial r
 the midpoint is the API's), R07/R08 (a second failure ends the ask rather than looping back to the
 first target), R09/R10 (a bad request, a bad attachment, an exhausted budget or a refused
 credential is the request's or the account's problem, never an outage to cover with the other
-target), E10 (an unready API does not gate a ready local engine), B02/B03 (one expiry covers both
-legs, so a backup gets only what is left of it), B04 (a
-spent slice may switch; a spent bound may not send again), B05 (a money refusal buys no second
-attempt, not even the one that looks free), S11 (a switch re-sends the frozen prompt: nothing is
-rebuilt, re-reduced or re-trimmed for the second leg), R12 (off restores the old answer for every
-task spelling), R17 (no fallback exists and the router says so instead of inventing one), S01 (no
-send for a label the target may not see), plus the H cases the shadow offers are counted under.
+target), E10 (an unready API does not gate a ready local engine), A04 (the view a reply started
+with is the one it finishes with, so a mid-ask change reaches the next question), B02/B03 (one
+expiry covers both legs, so a backup gets only what is left of it), B04 (a spent slice may switch;
+a spent bound may not send again), B05 (a money refusal buys no second attempt, not even the one
+that looks free), S11 (a switch re-sends the frozen prompt: nothing is rebuilt, re-reduced or
+re-trimmed for the second leg), R12 (off restores the old answer for every task spelling), R17 (no
+fallback exists and the router says so instead of inventing one), S01 (no send for a label the
+target may not see), plus the H cases the shadow offers are counted under.
 
 Offline: both legs are recording stand-ins; no socket and no provider is involved.
 """
@@ -504,6 +505,29 @@ def test_attaching_a_local_engine_takes_effect_without_a_restart() -> None:
     bound["agent"] = local
     state["view"] = _view(strictness=0)
     assert _run(router).provenance.adapter == "local"
+
+
+def test_an_ask_keeps_the_view_it_started_with() -> None:
+    """§20 A04: a preference published mid-ask reaches the next question, not the one in flight.
+
+    ``RoutingView`` is read once when an ask starts, so the dial, the switch budget and the shared
+    bound are frozen for that reply (§8.1). A router that re-read them per leg could grow a second
+    attempt after the owner had already narrowed the setting, and the two legs would no longer
+    agree about the bound they share.
+    """
+    reads: list[int] = []
+    views = iter([_view(strictness=0, switches=0), _view(strictness=0, switches=1)])
+
+    def read() -> RoutingView:
+        reads.append(1)
+        return next(views)
+
+    api, local = Leg("api"), Leg("local", error=TransientInferenceError("local is down"))
+    router = LocalRouterAgent(api, lambda: local, state=read, clock=Clock())
+    with pytest.raises(TransientInferenceError):
+        _run(router)
+    assert len(reads) == 1, "the saved preference is read once per ask"
+    assert not api.seen, "the switch budget frozen at the start is the one that rules this reply"
 
 
 def test_the_router_reports_its_own_name() -> None:
