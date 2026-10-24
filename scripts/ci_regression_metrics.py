@@ -378,6 +378,8 @@ def _variability(values: list[float]) -> dict[str, float | int]:
 
 def compare(history: Path, candidate: dict[str, Any]) -> dict[str, Any]:
     """Compare candidate repeat medians to five *earlier* green comparable runs."""
+    if candidate.get("repeat_count") != 3:
+        raise MetricsError("candidate requires exactly three completed repeats")
     key = candidate["key"]
     candidate_time = _timestamp(candidate["finished_at"])
     cutoff = _reset_cutoff(history, key)
@@ -385,6 +387,7 @@ def compare(history: Path, candidate: dict[str, Any]) -> dict[str, Any]:
         r
         for r in _load_history(history)
         if r["key"] == key
+        and r.get("repeat_count") == 3
         and (cutoff is None or _timestamp(r["finished_at"]) > cutoff)
         and _timestamp(r["finished_at"]) < candidate_time
         and not (r["sha"] == candidate["sha"] and r["run_id"] == candidate["run_id"])

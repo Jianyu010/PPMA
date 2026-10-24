@@ -70,8 +70,9 @@ distinct run the tool first finds the median of its completed repeats, then take
 earlier green eligible run medians**. Fewer than five is `NO_BASELINE`, not `PASS`. The candidate
 median of three repeats is compared to the median of those five, with signed deltas, percent,
 range, median absolute deviation (MAD), sample count, and a compact Markdown report. One nightly
-repeat is retained as evidence but is not a substitute for the weekly/biweekly three-repeat
-measurement. Failed/stale/probation/incomplete evidence never seeds the baseline.
+repeat is retained as evidence but **cannot enter the five-run performance baseline or be used as
+a comparison candidate**: both historical and candidate measurements require exactly three
+completed repeats. Failed/stale/probation/incomplete evidence never seeds the baseline.
 
 The proposed 5% boundary is strict (`>5%`); `>20%` gives `CRITICAL` for calibrated metrics.
 Upward token/cost/latency moves and downward accuracy moves warn. **Downward token movement also

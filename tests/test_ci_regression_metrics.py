@@ -137,6 +137,19 @@ class TestRegressionMetrics(unittest.TestCase):
         assert result["metrics"]["input_tokens"]["state"] == "WARN"
         assert result["metrics"]["wall_seconds"]["delta_percent"] == 6
 
+    def test_single_repeat_nightlies_never_form_three_repeat_baseline(self) -> None:
+        for index in range(1, 6):
+            assert self._ingest(run(index, repeats=1))["inserted"] == 1
+        result = self._compare(run(7, repeats=3))
+        assert result["state"] == "NO_BASELINE"
+        assert result["baseline_count"] == 0
+
+    def test_candidate_requires_exactly_three_completed_repeats(self) -> None:
+        self._five()
+        for repeats in (1, 2, 4):
+            with pytest.raises(MetricsError, match="three completed repeats"):
+                self._compare(run(7, repeats=repeats))
+
     def test_exact_five_percent_allowed_critical_above_twenty_both_directions(self) -> None:
         self._five()
         assert self._compare(run(7, 105))["metrics"]["input_tokens"]["state"] == "OK"
