@@ -5,13 +5,19 @@ transport is checked rather than called. The probe tests below do open one loopb
 to a server this file starts itself — that is what proves which path PPMA asks for, and no
 provider, key or outbound connection is involved.
 
-The §20 cases this file carries by name: D02 (reading what this machine could install is a read
-only: it inspects the machine and filters the reviewed catalog, leaves the local engine unbound and
-routing off, and marks every answer no-store so a second read is a fresh reading of the machine
-rather than the last one handed back) and D09 (one click is one job: the same idempotency key
-answers the job it already opened, a second install is refused while one is still walking so only
-one download runs at a time, and a stale reading is refused before any bytes are pulled instead of
-silently re-choosing a model).
+The §20 cases this file carries by name, and what each one is held to here:
+
+- D02 — reading what this machine could install is a read only: it inspects the machine and filters
+  the reviewed catalog, leaves the local engine unbound and routing off, and marks every answer
+  no-store so a second read is a fresh reading of the machine rather than the last one handed back.
+- D09 — one click is one job: the same idempotency key answers the job it already opened, a second
+  install is refused while one is still walking so only one download runs at a time, and a stale
+  reading is refused before any bytes are pulled instead of silently re-choosing a model.
+- E06 — a restart restores what was saved instead of deciding it again: the preference dial, the
+  chosen candidate and the local engine come back in the form they were left (none, a managed
+  runtime this PPMA started, or an external service it only attached to), a runtime it did not start
+  is never adopted or restarted, a malformed section falls back to off rather than failing the
+  server, and a finished install reads back as the same job so the same click cannot install twice.
 """
 
 import asyncio
