@@ -2461,6 +2461,99 @@ def test_a_reply_that_outlives_its_own_bound_is_reported_rather_than_cut(
         assert client.get("/_local/routing").json()["local"]["installed_model"] == PINNED.model
 
 
+# --- deleting is newest-first, and the model before it comes back (D12, §8.2) ---------------
+
+
+def _walked_install(
+    manager: EngineManager,
+    *,
+    catalog_id: str,
+    model: str,
+    total_bytes: int,
+    key: str,
+) -> str:
+    """Open an install and walk it to ready through the store, so two records can coexist.
+
+    The runtime is not involved on purpose: this test is about *which* record the card offers to
+    delete, and a real walk of two models would need a daemon answering twice with two different
+    digests — which is the install walk's own concern, already covered where it is stepped. Here
+    the records are the fact, and only the card's ordering is under test.
+    """
+    job = manager.install_jobs.start(
+        InstallRequest(
+            catalog_id=catalog_id,
+            model=model,
+            digest="sha256:" + "a" * 64,
+            snapshot_id="snap-fixed",
+            catalog_revision="rev-fixed",
+            install_volume="main",
+            idempotency_key=key,
+            total_bytes=total_bytes,
+        )
+    )
+    # Written before any transfer, because afterwards the store looks the same either way; the
+    # delete reads it as its only proof that these bytes are PPMA's (D12).
+    manager.install_jobs.record_origin(job.job_id, False)
+    walked = job.job_id
+    while True:
+        record = manager.install_jobs.get(walked)
+        assert record is not None
+        if record.phase is InstallPhase.READY_UNPROFILED:
+            return walked
+        manager.install_jobs.advance(walked)
+
+
+def test_deleting_the_newest_model_offers_the_one_installed_before_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§8.2/D12: a machine PPMA pulled two models on can reclaim both, one press at a time.
+
+    `removeModelRow` shows one model, so the honest question is not "can the owner delete any
+    model" but "do the bytes of the earlier one become reclaimable at all". They do, and only in
+    this order: the card offers the newest install, and deleting it makes the one before it the
+    offered record. Without that, a second install would silently strand the first on disk.
+    """
+    runtime = _FakeRuntime()
+    manager = _manager(tmp_path / "engines.json", monkeypatch, install_runtime=runtime)
+    app = FastAPI()
+    app.include_router(router_for(manager, setup_token=manager.setup_token))
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 1)) as client:
+        client.headers.update({"X-PPMA-Setup-Token": manager.setup_token})
+        # What the daemon would hold after two separate installs, so "the first one survived" is a
+        # fact about the store rather than a claim about a mock that never fetched anything.
+        runtime.pull("qwen3:8b")
+        runtime.pull("llama3.2:3b")
+        _walked_install(
+            manager, catalog_id="qwen3-8b", model="qwen3:8b", total_bytes=5_000, key="k1"
+        )
+        _walked_install(
+            manager, catalog_id="llama32-3b", model="llama3.2:3b", total_bytes=2_019, key="k2"
+        )
+
+        newest = client.get("/_local/routing").json()["local"]
+        assert (newest["installed_model"], newest["removable"]) == ("llama3.2:3b", True)
+        assert newest["reclaimable_bytes"] == 2_019, "the bytes offered are the ones being deleted"
+
+        first = client.delete("/_local/routing/local/model")
+        assert first.status_code == 200
+        older = first.json()
+        assert (older["installed_model"], older["removable"]) == ("qwen3:8b", True)
+        assert older["reclaimable_bytes"] == 5_000, "the older record's own size, not the newer's"
+        assert [held.model for held in runtime.models()] == ["qwen3:8b"], "one model was deleted"
+
+        second = client.delete("/_local/routing/local/model")
+        assert second.status_code == 200
+        emptied = second.json()
+        assert (emptied["installed_model"], emptied["removable"]) == (None, False)
+        assert runtime.models() == ()
+
+        # Nothing is left to offer, and a third press is answered rather than attempted.
+        assert client.get("/_local/routing").json()["local"]["removable"] is False
+        refused = client.delete("/_local/routing/local/model")
+        assert refused.status_code == 409
+        assert "no installed model to delete" in refused.json()["detail"]
+
+
 # --- a deleted binding stops the next local send (S12, §8.1) -------------------------------
 
 
