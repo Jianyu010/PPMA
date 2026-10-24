@@ -157,6 +157,32 @@ class CaseVoteTests(unittest.TestCase):
         data = replace(case("a", (True, True, True)), attempts=(malformed, attempt(2), attempt(3)))
         assert vote_case(data, PIN, tier="weekly", today=TODAY).verdict == "BLOCKED"
 
+    def test_predicate_and_budget_json_types_fail_closed(self) -> None:
+        """Truthy JSON strings and boolean counters never constitute numeric proof."""
+        for malformed in (
+            replace(attempt(1), predicates_passed=cast(Any, "false")),
+            replace(attempt(1), model_calls=0, calls_budget=cast(Any, True)),
+            replace(attempt(1), seed=cast(Any, True)),
+            replace(attempt(1), retry=cast(Any, True)),
+        ):
+            with self.subTest(malformed=malformed):
+                data = replace(
+                    case("a", (True, True, True)),
+                    attempts=(malformed, attempt(2), attempt(3)),
+                )
+                assert vote_case(data, PIN, tier="weekly", today=TODAY).verdict == "BLOCKED"
+
+    def test_no_caller_can_waive_default_hard_invariants(self) -> None:
+        """The optional extra-invariants parameter is strictly additive."""
+        with pytest.raises(ValueError, match="may not be waived"):
+            vote_case(
+                case("a", (True, True, True)),
+                PIN,
+                tier="weekly",
+                today=TODAY,
+                required_invariants=frozenset(),
+            )
+
     def test_timeout_and_budget_overrun_are_hard_failures(self) -> None:
         """A timeout or overspent call/cost cap cannot be voted away."""
         base = case("a", (True, True, True))

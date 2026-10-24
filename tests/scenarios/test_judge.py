@@ -103,6 +103,11 @@ class JudgeTests(unittest.TestCase):
         with pytest.raises(ValueError, match="explicitly pinned"):
             build_request(self.rubric, "x", model="")
 
+    def test_contradictory_required_and_forbidden_facts_rejected(self) -> None:
+        """A contradictory rubric cannot become a reliable release-quality signal."""
+        with pytest.raises(ValueError, match="both required and forbidden"):
+            Rubric(("court booked",), ("court booked",), 0.8)
+
 
 if __name__ == "__main__":
     unittest.main()

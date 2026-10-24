@@ -44,6 +44,8 @@ class Rubric:
             raise ValueError("duplicate required fact")
         if len(set(self.forbidden_claims)) != len(self.forbidden_claims):
             raise ValueError("duplicate forbidden claim")
+        if set(self.required_facts) & set(self.forbidden_claims):
+            raise ValueError("a fact cannot be both required and forbidden")
         if not math.isfinite(self.min_score) or not 0 <= self.min_score <= 1:
             raise ValueError("min_score must be within [0, 1]")
 

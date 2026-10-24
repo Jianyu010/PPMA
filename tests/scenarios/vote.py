@@ -155,6 +155,16 @@ def _valid_metrics(attempt: Attempt) -> bool:
             isinstance(value, str) and len(value) <= 128
             for value in attempt.response_metadata.values()
         )
+        and all(
+            type(value) is int
+            for value in (
+                attempt.calls_budget,
+                attempt.model_calls,
+                attempt.input_tokens,
+                attempt.output_tokens,
+            )
+        )
+        and (attempt.seed is None or type(attempt.seed) is int)
         and attempt.calls_budget > 0
         and attempt.model_calls >= 0
         and attempt.input_tokens >= 0
@@ -171,6 +181,8 @@ def _attempt_result(
         return "STALE", "evidence_pin", False
     if any(type(ok) is not bool for ok in attempt.hard_invariants.values()):
         return "BLOCKED", "invalid_invariant_evidence", False
+    if type(attempt.predicates_passed) is not bool:
+        return "BLOCKED", "invalid_predicate_evidence", False
     # A recorded hard failure is still a failure if another artifact is lost.
     # In particular an incomplete transcript must not downgrade FAIL to BLOCKED.
     if (
@@ -227,6 +239,8 @@ def vote_case(
     """Collapse repeats to one vote; missing/stale proofs never yield PASS."""
     if case.repeats < 1:
         raise ValueError("repeats must be positive")
+    if not DEFAULT_HARD_INVARIANTS.issubset(required_invariants):
+        raise ValueError("default hard invariants may not be waived")
     counted = case.status == "active" or (
         case.status == "quarantined"
         and case.quarantine_until is not None
@@ -255,6 +269,8 @@ def vote_case(
         )
     seen: dict[tuple[int, int], Attempt] = {}
     for attempt in case.attempts:
+        if type(attempt.repeat) is not int or type(attempt.retry) is not int:
+            return CaseVote(case.id, "BLOCKED", counted, 0, expected, 0, False, "invalid_repeat")
         key = (attempt.repeat, attempt.retry)
         if (
             key in seen
