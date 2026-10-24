@@ -16,14 +16,20 @@ fake/CLI覆盖" was read off the code, not off a behaviour.
 
 What this file pins:
 
-* **The file is armed.** The ``engines.json`` both tests build against reads back through
+* **The file is armed.** The ``engines.json`` the tests below build against reads back through
   ``EngineManager.routing()`` as routing *on*, at dial 0 (local-first) with the shadow switch on,
   so nothing here is a build that quietly ignored an off file.
 * **The control build routes.** ``agent="configured"`` on that same file does put a
   ``LocalRouterAgent`` in the chain, and the router that was built reads the dial as enabled — so
   the absence below is the override winning, not the wiring failing to route at all.
-* **The override wins.** ``agent="fake"`` and a handed-in instance both build a chain with no
-  router in it, and the agent the owner named is the one that answers the ask.
+* **The control build answers.** The router E07's control only inspected is asked one interactive
+  turn and answers it from the API leg, once, with no local model installed: the dial at 0 still
+  has a target when there is nothing local to prefer, which is §7's "no local installed ⇒
+  API-only works". A build that routes but cannot answer would have passed the line above.
+* **The override wins.** ``agent="fake"``, a handed-in instance and ``agent="claude-code"`` — the
+  CLI form E07 names beside the fake — all build a chain with no router in it, and the agent the
+  owner named is the one that answers the ask. No turn is sent through the CLI: that needs the
+  binary, and E07's claim is about precedence, not about the CLI answering.
 * **The offline fake contract is untouched.** Two overridden boots on different files — one armed,
   one with routing off — answer the same question identically and ask once, so the dial has no way
   to reach the fake.
@@ -35,6 +41,8 @@ import asyncio
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
+
+import pytest
 
 from ppma.bootstrap import build
 from ppma.bootstrap.engine_runtime import EngineManager
@@ -49,10 +57,17 @@ NOW = datetime(2026, 10, 24, 12, 0, tzinfo=UTC)
 
 
 class _Counting:
-    """An agent the owner handed in: it answers in its own name and remembers every ask."""
+    """A stand-in agent: it answers in the name it was given and remembers every ask.
 
-    def __init__(self, label: str = "handed-in") -> None:
+    Used both as an instance the owner handed in (E07's precedence claim) and, with a distinct
+    label and text, as the armed main slot's leg — so a test can see which of the two answered.
+    """
+
+    def __init__(
+        self, label: str = "handed-in", text: str = "the handed-in agent said this"
+    ) -> None:
         self.label = label
+        self.text = text
         self.seen: list[AskRequest] = []
 
     @property
@@ -62,7 +77,7 @@ class _Counting:
     async def ask(self, request: AskRequest) -> AskAnswer:
         self.seen.append(request)
         return AskAnswer(
-            text="the handed-in agent said this",
+            text=self.text,
             json=None,
             options=None,
             calibrated=False,
@@ -198,3 +213,76 @@ def test_a_handed_in_agent_keeps_its_precedence_over_the_routing_file(tmp_path: 
     assert answer.text == "the handed-in agent said this"
     assert answer.provenance.adapter == "handed-in"
     assert len(instance.seen) == 1, "the instance the owner handed in is the only agent asked"
+
+
+def test_the_control_build_answers_one_turn_with_nothing_installed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E07: the build E07's control only inspected answers — and with no local engine, API-only."""
+    settings = tmp_path / "engines.json"
+    _armed(settings)
+    api = _Counting("api", "the api leg said this")
+    # The one stand-in this file needs: the armed main slot builds from the file, and it is the
+    # target that must answer. No local engine is bound anywhere, which is the point of the turn.
+    monkeypatch.setattr(
+        EngineManager, "_build", lambda self, value, secret: api if value["kind"] else None
+    )
+
+    app = build(
+        "default",
+        agent="configured",
+        data_dir=tmp_path / "answering",
+        engine_settings_path=settings,
+        engine_secrets=MemorySecrets(),
+        inference="live",
+    )
+    routers = [node for node in _chain(_asking_agent(app)) if isinstance(node, LocalRouterAgent)]
+    assert len(routers) == 1, "the build must route, or the answer below is not the dial's"
+    view = routers[0]._state()
+    assert (view.settings.enabled, view.settings.strictness) == (True, 0)
+    assert view.api_ready is True, "the armed main slot is the peer the dial falls back to"
+    assert view.local.deployment_mode == "none", "nothing installed, so nothing local is a target"
+    assert view.local.status == "not_installed"
+
+    answer = asyncio.run(_asking_agent(app).ask(_interactive_ask()))
+    assert (answer.text, answer.provenance.adapter) == ("the api leg said this", "api")
+    assert len(api.seen) == 1, "one target exists, so it is asked once: no local leg to fail over"
+    assert api.seen[0].task == "converse.reply"
+
+    # No local engine is a counted skip, not a sample that quietly vanished with the turn (§18).
+    sink = cast(Any, routers[0]._shadow)
+    assert sink is not None, "the armed shadow switch must wire a sampler, or the skip is lost"
+    assert sink.counts().skips == {"no-local": 1}
+
+
+def test_a_named_cli_agent_is_not_moved_by_an_armed_routing_file(tmp_path: Path) -> None:
+    """E07: ``--agent claude-code`` is an explicit choice, so the dial behind it is not read.
+
+    The build only constructs an ``EngineManager`` — and with it a router — for
+    ``agent="configured"``, so naming the CLI must leave the chain identical whether the
+    ``engines.json`` behind it says local-first or nothing at all. No turn is sent here: a
+    ``claude-code`` answer needs the CLI binary, which this test suite does not have.
+    """
+
+    def chain_names(settings: Path) -> list[str]:
+        app = build(
+            "default",
+            agent="claude-code",
+            data_dir=tmp_path / settings.stem,
+            engine_settings_path=settings,
+            engine_secrets=MemorySecrets(),
+            inference="live",
+        )
+        return [type(node).__name__ for node in _chain(_asking_agent(app))]
+
+    armed = tmp_path / "engines.json"
+    _armed(armed)
+    off = tmp_path / "off.json"
+    _armed(off, enabled=False)
+
+    assert "LocalRouterAgent" not in chain_names(armed), (
+        "a named CLI agent must not be routed by a file it never asked for"
+    )
+    assert chain_names(armed) == chain_names(off), (
+        "the routing file must make no difference to the chain a named CLI agent gets"
+    )
