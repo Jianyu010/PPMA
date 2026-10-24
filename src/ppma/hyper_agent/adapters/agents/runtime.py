@@ -84,6 +84,18 @@ class RuntimeAgent:
             return self._system1
         raise ValueError("unknown engine slot")
 
+    def main_peer(self) -> Agent | None:
+        """The main slot as its own peer, for a router that must not hop through S1 (#773 R11).
+
+        ``None`` means no main engine is configured, so a caller that needs one binding per peer
+        has no API peer to offer. The view asks the main slot only: it never dispatches an Options
+        shape to S1, and it never lets an S1 failure answer from main, because a peer that silently
+        answers from a third engine is counted as the engine that did not answer. With local
+        routing on, the API role is the API binding itself, not a hop to legacy S1 (handoff line 89
+        and line 360).
+        """
+        return None if self._main is None else _MainPeer(self)
+
     async def ask(self, request: AskRequest) -> AskAnswer:
         """Route closed-option System-1 questions to S1, otherwise to main."""
         # Snapshot each adapter once: a concurrent S1 disable must not
@@ -140,6 +152,37 @@ class RuntimeAgent:
             except Exception as exc:
                 # Never expose callback error messages (they may contain credentials).
                 _log.warning("status observer failed (%s)", type(exc).__name__)
+
+
+class _MainPeer:
+    """The main slot as one peer of the local router, with no third engine behind it (#773 R11).
+
+    It resolves the slot on every ask, because the owner swaps engines without a restart, and it
+    invokes it through the runtime's own path, so the call cap, the call policy and the health
+    record are exactly the main engine's. What it never does is dispatch an Options shape to S1 or
+    let a failed S1 answer from main: while the router is on, one peer is one binding, and a peer
+    that answered from somewhere else would be recorded as that somewhere else's success.
+    """
+
+    def __init__(self, runtime: RuntimeAgent) -> None:
+        self._runtime = runtime
+
+    @property
+    def name(self) -> str:
+        agent = self._runtime.selected("main")
+        return agent.name if agent is not None else "runtime"
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        agent = self._runtime.selected("main")
+        if agent is None:
+            # Detached between the router's presence test and this call: the same explicit error
+            # the runtime raises, because an absent engine is never a silent fake-model fallback.
+            error = EngineUnavailableError(
+                "No AI engine is configured. Connect a main agent in PPMA Settings."
+            )
+            error.calls = 0
+            raise error
+        return await self._runtime._invoke("main", agent, request)
 
 
 def _request_fault(exc: Exception) -> bool:

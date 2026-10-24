@@ -278,9 +278,13 @@ class LocalRouterAgent:
     """Try the preferred engine, then at most once the other one, inside one reply's bound.
 
     ``api`` is the engine the install already had (the runtime agent over the main slot);
-    ``local`` reads the current local binding, because the owner attaches or detaches it while
-    the process runs. ``state`` reads the saved preference on every ask, so flipping the switch
-    or the dial in the app takes effect on the next question with no restart.
+    ``api_peer`` names the API peer's own binding, which routing asks instead of the runtime
+    agent's Options-to-S1 dispatch, so a routed ask has two direct peers and no third engine
+    (#773 R11). It returns ``None`` when no main engine is configured, because then there is no
+    API peer to fall back to and the local model is the only target. ``local`` reads the current
+    local binding, because the owner attaches or detaches it while the process runs. ``state``
+    reads the saved preference on every ask, so flipping the switch or the dial in the app takes
+    effect on the next question with no restart.
     """
 
     def __init__(
@@ -293,11 +297,16 @@ class LocalRouterAgent:
         stats: SwitchStats | None = None,
         sends: LocalSends | None = None,
         shadow: ShadowSink | None = None,
+        api_peer: Callable[[], Agent | None] | None = None,
         cohort_seed: str = DEFAULT_COHORT_SEED,
     ) -> None:
         # Named ``_inner`` like every other decorator here, so the chain walks through to the
-        # runtime agent it wraps (the API leg) without knowing about this adapter.
+        # runtime agent it wraps (the API leg) without knowing about this adapter. With routing
+        # off it is the whole legacy chain, S1 dispatch included (§17.1).
         self._inner = api
+        # With routing on, this is the API peer: the main engine's own binding. ``None`` keeps the
+        # bare-router case (and every test that wires no runtime) asking the chain below.
+        self._peer = api_peer
         self._local = local
         self._state = state
         self._clock = clock
@@ -314,9 +323,20 @@ class LocalRouterAgent:
         """A stable adapter name for provenance and logs."""
         return "local-router"
 
-    def _order(self, view: RoutingView) -> tuple[tuple[Target, Agent], ...]:
-        """The targets in the order the dial asks for; ``0`` starts local, everything above it
-        starts with the API until a profile could justify anything else.
+    def _api_peer(self) -> Agent | None:
+        """The API target as its own binding, or ``None`` when the install has no API peer.
+
+        Routing asks this rather than the chain below, because the chain below dispatches an
+        Options shape to S1 and even lets a failed S1 answer from main: measured that way, the
+        engine that answered a "switch" would not be the API peer at all (§20 R11, H10).
+        """
+        return self._peer() if self._peer is not None else self._inner
+
+    def _order(
+        self, view: RoutingView, local: Agent | None, api: Agent | None
+    ) -> tuple[tuple[Target, Agent], ...]:
+        """The targets that exist, in the order the dial asks for; ``0`` starts local, everything
+        above it starts with the API until a profile could justify anything else.
 
         The two ends are fixed by §10.3 step 3: ``0`` prefers the local model, ``100`` the API, and
         each end lets the other answer a failure. The middle is *not* a half-way house: step 4 lets
@@ -329,13 +349,19 @@ class LocalRouterAgent:
         the evidence that would one day move it (#773 R13). Guessing a midpoint instead would be
         inventing a rule the handoff does not state, and it would quietly prefer the local model on
         dial settings nobody has evidence for.
+
+        A peer that is not configured is not a target (§20 R11): with no main engine there is
+        nothing to fall back to, so an API-first order would spend the first slice on an engine
+        that cannot answer and, because an absent engine is not a switchable failure, end the ask
+        without ever reaching the local model that could have answered it.
         """
-        local = self._local()
         if local is None:
-            return (("api", self._inner),)
+            return (("api", api),) if api is not None else ()
+        if api is None:
+            return (("local", local),)
         if view.settings.strictness == 0:
-            return (("local", local), ("api", self._inner))
-        return (("api", self._inner), ("local", local))
+            return (("local", local), ("api", api))
+        return (("api", api), ("local", local))
 
     def _record(
         self, first: Target, answered: Target | None, reason: SwitchReason | None = None
@@ -506,20 +532,26 @@ class LocalRouterAgent:
             answer = await self._inner.ask(request)
             self._note_routing_off()
             return answer
-        if self._local() is None:
-            # Routing is on but there is nothing local to try: the API answers, and the missing
-            # engine is counted rather than a sample being silently lost (§18, H03).
-            answer = await self._inner.ask(request)
+        local = self._local()
+        api = self._api_peer()
+        if local is None:
+            # Routing is on but there is nothing local to try: the API peer answers its own
+            # binding, and the missing engine is counted rather than a sample being silently lost
+            # (§18, H03). With no API peer either there is nothing to route between, so the chain
+            # below answers or says why, exactly as it did before this module existed.
+            answer = await (api if api is not None else self._inner).ask(request)
             await self._maybe_shadow(request, answer, view)
             return answer
-        order = self._order(view)
+        order = self._order(view, local, api)
         first = order[0][0]
         dropped: SwitchReason | None = None
-        if self._over_window(request, view):
+        if api is not None and self._over_window(request, view):
             # §20 R13: an ask that does not fit the local window is not handed to it to be cut. The
             # middle tier answers instead. Nothing is trimmed to fit and no label is dropped, since
             # either would answer a different question while still looking like an answer. The
-            # preference is unchanged: local is still first, it just cannot read this one.
+            # preference is unchanged: local is still first, it just cannot read this one. With no
+            # API peer there is nowhere to hand the ask, so the local target stays: refusing to
+            # answer would be worse than the local engine's own refusal of an oversized prompt.
             logger.info(
                 "routing: %s needs ~%d tokens and the local window is %d; the API answers",
                 request.task,

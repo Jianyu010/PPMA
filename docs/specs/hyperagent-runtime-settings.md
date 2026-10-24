@@ -154,6 +154,16 @@ API that is not cleared for it. At most one switch per foreground request (`max_
 0 or 1); two would be a loop. Local is the API's *availability* fallback, the API is the local
 model's *quality* fallback: a rejected answer is never resurrected by switching back.
 
+**Two peers, two bindings.** While the feature is on, the API target is the main engine's own
+binding: the router does not reach it through the runtime agent's closed-option dispatch, which
+would send an Options shape to System-1 and even let a failed System-1 be answered by main inside
+one target (§20 R11). Measured through that hop, the engine credited with answering would not be
+the engine that did, and a shadow pair would compare the wrong two models (H10). So with routing
+on, an Options ask takes the same two peers as any other ask, and System-1's fast path stays a
+feature-off path: switching the local model on does not quietly move closed-option questions to a
+third engine. With no main engine configured there is no API peer, so the local model is the only
+target rather than the second half of a pair that cannot exist.
+
 **The middle waits for evidence.** The two ends are fixed; positions 1–99 are not a linear split
 of them. §10.3 step 4 lets a middle position prefer the local model only when a matching profile
 has enough evidence *and* the whole foreground path's cost is known. §13's behaviour table says

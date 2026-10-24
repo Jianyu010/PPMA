@@ -30,6 +30,7 @@ Offline: both engines are counting stand-ins that fail the ask if replay reaches
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -39,7 +40,7 @@ from ppma.bootstrap import _local_key, _local_leg, build
 from ppma.bootstrap.engine_runtime import EngineManager
 from ppma.hyper_agent.adapters.agents.replay import ask_request_key, local_request_key
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore, ReplayMiss
-from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest
+from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest, OptionsShape
 from ppma.hyper_agent.ports.settings import (
     POLICY_VERSION,
     EngineUpdate,
@@ -254,3 +255,42 @@ def test_re_pointing_the_engine_starts_a_new_namespace(
         LocalAttach(mode="external", base_url="http://127.0.0.1:11435/v1", model=LOCAL_MODEL)
     )
     assert _local_key(manager.routing())(_asked()) != first, "another endpoint is another engine"
+
+
+def _per_slot(monkeypatch: pytest.MonkeyPatch, engines: dict[str, _Engine]) -> None:
+    """Each slot builds the engine saved for its model, so main and S1 can be told apart."""
+    monkeypatch.setattr(
+        EngineManager, "_build", lambda self, value, secret: engines.get(value.get("model") or "")
+    )
+
+
+def _options_asked() -> AskRequest:
+    """The System-1 shape: exactly one of two options, the ask the runtime sends to S1."""
+    return replace(_asked(), shape=OptionsShape(options=("Paris", "Lyon")))
+
+
+def test_an_options_ask_with_routing_on_answers_from_main_not_s1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R11: two peers, two bindings, and no Options-to-S1 hop while the feature is on."""
+    api, s1 = _Engine("api", "the api said this"), _Engine("s1", "the s1 said this")
+    _per_slot(monkeypatch, {"api-model": api, "s1-model": s1})
+    take = _cassette(tmp_path)
+    request = _options_asked()
+    settings = _settings(tmp_path / "engines.json", dial=100)
+    # The install the case is about: an Options shape and an S1 model both exist.
+    EngineManager(path=settings, secrets=MemorySecrets()).update(
+        "system1", EngineUpdate(kind="openai", base_url=API_URL, model="s1-model")
+    )
+
+    recorded = _wired(tmp_path / "took", settings=settings, cassette=take, inference="record")
+    answer = asyncio.run(recorded.ask(request))
+    assert (answer.text, answer.provenance.adapter) == ("the api said this", "record:api")
+    assert not s1.seen, "an Options shape does not reach S1 while local routing is on"
+    assert len(api.seen) == 1
+
+    # The API leg's key did not move with this: the same take replays the same answer, and
+    # neither engine is reachable, so the recording still belongs to the API peer (A02).
+    replayed = _wired(tmp_path / "again", settings=settings, cassette=take, inference="replay")
+    assert asyncio.run(replayed.ask(request)).provenance.adapter == "replay:api"
+    assert (len(api.seen), len(s1.seen)) == (1, 0), "replay reached neither engine"

@@ -744,6 +744,10 @@ def build(
             # The shadow store is the sampler's consumer: the router draws a pair, the store runs
             # it without the owner waiting, and both are closed by the same switch (§18, H02).
             shadow=manager.shadow_pairs,
+            # While routing is on, the API peer is the main engine's own binding, so a routed ask
+            # has two direct peers and no Options-to-S1 hop or CLI in between (§20 R11). Routing
+            # off still asks the chain below, S1 included, exactly as before #773 (§17.1).
+            api_peer=_api_leg(manager, store, inference),
         )
     built_agent = TallyAgent(inner, mode=inference, cassette=store, cap=cap)
     missions: Harness | None = None
@@ -912,6 +916,29 @@ def _local_key(view: RoutingView) -> Callable[[AskRequest], str]:
         )
 
     return key
+
+
+def _api_leg(
+    manager: EngineManager, store: CassetteStore | None, inference: str
+) -> Callable[[], Agent | None]:
+    """The API peer as the router asks for it: the main slot's own binding (#773 R11).
+
+    With routing on, the router must not reach the API peer through the runtime agent's ask: that
+    dispatches an Options shape to S1 and even lets a failed S1 be answered by main inside one leg,
+    so a routed ask would have a hidden third engine and the counts would name an engine that did
+    not answer. This peer asks the main slot only, and keeps the same cassette wrap the chain below
+    has, so record and replay still file the answer under the API leg (A02): routing decides which
+    binding answers, never how the answer is kept.
+
+    ``None`` is the honest absence of a peer: an install with no main engine has nothing for the
+    local model to fall back to, so the router is not offered a target that cannot answer.
+    """
+
+    def api() -> Agent | None:
+        main = manager.agent.main_peer()
+        return None if main is None else _with_cassette(main, store, inference)
+
+    return api
 
 
 def _tally(agent: Agent) -> Callable[[], Any] | None:

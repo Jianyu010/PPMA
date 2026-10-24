@@ -1,0 +1,264 @@
+"""#773 R11: with local routing on, the API peer is one binding, never a hop to S1 or a CLI.
+
+The §20 case is "on and an Options shape plus S1 both exist": both peers answer through their own
+binding, and nothing secretly goes through the legacy S1 fast path. The runtime agent is right to
+prefer S1 for closed-option asks while the feature is *off* (§17.1 keeps that path compatible), but
+the router wraps that same agent, so an api-first Options ask routed through it would be answered
+by S1 and, worse, a failed S1 would be answered by main *inside one leg*: the counters would then
+name an engine that did not answer, and the pair a shadow keeps would compare the wrong two models
+(H10). Hence ``main_peer``: the main slot as its own peer, resolving the binding per ask and going
+through the runtime's own wrap so the call cap and policy still apply.
+
+Offline: every leg is a recording stand-in; no socket and no provider is involved.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime
+
+import pytest
+
+from ppma.hyper_agent.adapters.agents.local_router import LocalRouterAgent
+from ppma.hyper_agent.adapters.agents.runtime import RuntimeAgent
+from ppma.hyper_agent.adapters.agents.switch_stats import SwitchStats
+from ppma.hyper_agent.ports.ask import (
+    Agent,
+    AskAnswer,
+    AskBudget,
+    AskRequest,
+    OptionsShape,
+    TextShape,
+)
+from ppma.hyper_agent.ports.errors import EngineUnavailableError, TransientInferenceError
+from ppma.hyper_agent.ports.settings import (
+    LocalEngineView,
+    RoutingSettings,
+    RoutingView,
+    ShadowSettings,
+)
+from ppma.hyper_agent.ports.types import ModelProvenance, Usage
+
+NOW = datetime(2026, 10, 24, 12, 0, tzinfo=UTC)
+
+
+class Leg:
+    """A leg that records every ask and answers, or raises a fixed error."""
+
+    def __init__(self, label: str, error: BaseException | None = None) -> None:
+        self.label = label
+        self.error = error
+        self.seen: list[AskRequest] = []
+
+    @property
+    def name(self) -> str:
+        return self.label
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        self.seen.append(request)
+        if self.error is not None:
+            raise self.error
+        return AskAnswer(
+            text=f"from {self.label}",
+            json=None,
+            options=None,
+            calibrated=False,
+            provenance=ModelProvenance(adapter=self.label, model=self.label, at=NOW),
+            usage=Usage(input_tokens=1, output_tokens=1),
+        )
+
+
+class Wrapped:
+    """A leg behind a recording wrapper, so a test can prove the wrap path was used."""
+
+    def __init__(self, inner: Agent, seen: list[str]) -> None:
+        self._inner = inner
+        self._seen = seen
+
+    @property
+    def name(self) -> str:
+        return self._inner.name
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        self._seen.append(self._inner.name)
+        return await self._inner.ask(request)
+
+
+class Clock:
+    """A clock that does not move, so the reply bound is exact."""
+
+    def __call__(self) -> datetime:
+        return NOW
+
+
+def _ask(shape: TextShape | OptionsShape | None = None) -> AskRequest:
+    return AskRequest(
+        task="converse.reply",
+        instructions="reply",
+        question="which one?",
+        shape=shape or TextShape(),
+        budget=AskBudget(max_seconds=30),
+    )
+
+
+def _options() -> AskRequest:
+    return _ask(OptionsShape(options=("yes", "no")))
+
+
+def _view(*, enabled: bool = True, strictness: int = 100, local: bool = True) -> RoutingView:
+    return RoutingView(
+        settings=RoutingSettings(
+            enabled=enabled,
+            strictness=strictness,
+            max_target_switches=1,
+            interactive_deadline_seconds=30.0,
+            shadow=ShadowSettings(),
+        ),
+        local=LocalEngineView(
+            deployment_mode="external" if local else "none",
+            base_url="http://127.0.0.1:11434/v1" if local else None,
+            model="qwen3:4b" if local else None,
+        ),
+        api_ready=True,
+    )
+
+
+def _wire(main: Agent | None, s1: Agent | None = None) -> RuntimeAgent:
+    runtime = RuntimeAgent()
+    if main is not None:
+        runtime.replace("main", main)
+    if s1 is not None:
+        runtime.replace("system1", s1)
+    return runtime
+
+
+def _router(
+    runtime: RuntimeAgent,
+    local: Agent | None,
+    view: RoutingView,
+    *,
+    peer: bool = True,
+    stats: SwitchStats | None = None,
+) -> LocalRouterAgent:
+    return LocalRouterAgent(
+        runtime,
+        (lambda: local) if local is not None else (lambda: None),
+        state=lambda: view,
+        clock=Clock(),
+        stats=stats,
+        api_peer=runtime.main_peer if peer else None,
+        cohort_seed="test-cohort",
+    )
+
+
+# --- the API peer is the main slot and nothing else ----------------------------------------
+
+
+def test_the_api_peer_answers_an_options_ask_from_main_not_s1() -> None:
+    main, s1 = Leg("main"), Leg("s1")
+    runtime = _wire(main, s1)
+    peer = runtime.main_peer()
+    assert peer is not None
+    answer = asyncio.run(peer.ask(_options()))
+    assert answer.provenance.adapter == "main"
+    assert len(main.seen) == 1
+    assert not s1.seen, "the peer never dispatches an Options shape to S1"
+
+
+def test_no_main_engine_means_no_api_peer() -> None:
+    """A local-only install has one peer, so the router is offered no second one (§20 R11)."""
+    runtime = _wire(None, Leg("s1"))
+    assert runtime.main_peer() is None
+
+
+def test_the_peer_reads_the_slot_on_every_ask() -> None:
+    first, second = Leg("first"), Leg("second")
+    runtime = _wire(first)
+    peer = runtime.main_peer()
+    assert peer is not None
+    asyncio.run(peer.ask(_ask()))
+    runtime.replace("main", second)
+    asyncio.run(peer.ask(_ask()))
+    assert len(first.seen) == 1
+    assert len(second.seen) == 1, "a swapped engine answers the next ask, not a stale one"
+
+
+def test_a_detached_main_engine_is_an_explicit_error() -> None:
+    runtime = _wire(Leg("main"))
+    peer = runtime.main_peer()
+    assert peer is not None
+    runtime.replace("main", None)
+    with pytest.raises(EngineUnavailableError) as raised:
+        asyncio.run(peer.ask(_options()))
+    assert raised.value.calls == 0
+
+
+def test_a_peer_call_goes_through_the_wrap_and_marks_the_main_slot() -> None:
+    """The call cap and policy wrap every engine attempt, so the peer must not bypass it."""
+    wrapped: list[str] = []
+    main = Leg("main", TransientInferenceError("down"))
+    runtime = _wire(main, Leg("s1"))
+    runtime.wrap_calls(lambda agent: Wrapped(agent, wrapped))
+    statuses: list[tuple[str, bool]] = []
+    runtime.bind_status(lambda slot, ok, _reason: statuses.append((slot, ok)))
+    peer = runtime.main_peer()
+    assert peer is not None
+    with pytest.raises(EngineUnavailableError):
+        asyncio.run(peer.ask(_options()))
+    assert wrapped == ["main"]
+    assert statuses == [("main", False)], "the failure is the main engine's, never S1's"
+
+
+# --- what the router asks while the feature is on -------------------------------------------
+
+
+def test_routing_on_asks_the_api_peer_directly() -> None:
+    main, s1, local = Leg("main"), Leg("s1"), Leg("local")
+    view = _view(strictness=100)
+    router = _router(_wire(main, s1), local, view)
+    answer = asyncio.run(router.ask(_options()))
+    assert answer.provenance.adapter == "main"
+    assert not s1.seen, "no hidden third hop while the feature is on"
+    assert not local.seen
+
+
+def test_routing_on_still_switches_to_local_when_the_api_peer_fails() -> None:
+    main = Leg("main", TransientInferenceError("down"))
+    s1, local = Leg("s1"), Leg("local")
+    stats = SwitchStats(clock=Clock())
+    router = _router(_wire(main, s1), local, _view(), stats=stats)
+    answer = asyncio.run(router.ask(_options()))
+    assert answer.provenance.adapter == "local"
+    assert not s1.seen, "the switch reaches the local engine, not the legacy fast path"
+    counts = stats.snapshot()
+    assert (counts.first_api, counts.answered_local, counts.switched) == (1, 1, 1)
+
+
+def test_routing_off_still_dispatches_an_options_ask_to_s1() -> None:
+    """The bypass is scoped to the feature: off is the legacy path, S1 included (§17.1)."""
+    main, s1, local = Leg("main"), Leg("s1"), Leg("local")
+    router = _router(_wire(main, s1), local, _view(enabled=False), peer=False)
+    answer = asyncio.run(router.ask(_options()))
+    assert answer.provenance.adapter == "s1"
+    assert not main.seen
+
+
+def test_without_a_main_engine_the_local_model_answers() -> None:
+    """No API peer is not a failed first slice: the only existing peer answers (§20 R11)."""
+    s1, local = Leg("s1"), Leg("local")
+    stats = SwitchStats(clock=Clock())
+    router = _router(_wire(None, s1), local, _view(strictness=100), stats=stats)
+    answer = asyncio.run(router.ask(_options()))
+    assert answer.provenance.adapter == "local"
+    assert not s1.seen
+    counts = stats.snapshot()
+    assert (counts.first_local, counts.answered_local, counts.failed) == (1, 1, 0)
+
+
+def test_without_any_peer_the_chain_below_answers() -> None:
+    """Nothing to route between is not this adapter's problem: the chain says why (§20 R11)."""
+    s1 = Leg("s1")
+    router = _router(_wire(None, s1), None, _view())
+    answer = asyncio.run(router.ask(_options()))
+    assert answer.provenance.adapter == "s1"
+    assert len(s1.seen) == 1
