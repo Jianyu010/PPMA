@@ -2,6 +2,11 @@
 
 #773 §8.4/§8.5. The machine is tested without any downloader or launcher: this module only decides
 what the record says, so the tests drive it directly and check the claims it is allowed to make.
+
+The §20 case this file carries by name: D10 (the record reports the partial state and the cache it
+can actually see rather than the bytes it meant to write, so a resume may honestly come back with
+less than the progress it had, and a job found mid-walk — or stopped on purpose — is recorded as
+paused at the phase it will resume to, never as the state it was aiming for).
 """
 
 from __future__ import annotations
