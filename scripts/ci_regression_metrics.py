@@ -1,0 +1,553 @@
+"""Offline, privacy-safe cross-run scenario metric baselines (#1287).
+
+The future scenario runner writes ``run.json``; this tool ingests only an allowlisted
+numeric projection. It never invokes a model, reads an application's data directory,
+or changes release eligibility. Artifacts can be copied between runners and combined.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import re
+import statistics
+import sys
+import tempfile
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, cast
+
+FORMAT = 1
+SHA_RE = re.compile(r"[0-9a-f]{40}\Z")
+HASH_RE = re.compile(r"[0-9a-f]{64}\Z")
+CASE_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*\Z")
+IDENTIFIER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./:+@() -]{0,127}\Z")
+SECRET_RE = re.compile(r"(?:sk-|gh[pousr]_|github_pat_|AIza)[A-Za-z0-9_-]{8,}", re.I)
+REQUIRED = ("model_calls", "input_tokens", "output_tokens", "wall_seconds")
+OPTIONAL = (
+    "cache_read_tokens",
+    "cache_write_tokens",
+    "cost_usd",
+    "capture_seconds",
+    "first_token_seconds",
+    "complete_seconds",
+    "accuracy_score",
+    "peak_rss_bytes",
+    "rss_growth_bytes",
+    "cpu_active_seconds",
+    "cpu_idle_seconds",
+)
+METRICS = (*REQUIRED, *OPTIONAL)
+TOKEN_METRICS = frozenset(
+    ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
+)
+LATENCY_METRICS = frozenset(
+    ("wall_seconds", "capture_seconds", "first_token_seconds", "complete_seconds")
+)
+RESOURCE_METRICS = frozenset(
+    ("peak_rss_bytes", "rss_growth_bytes", "cpu_active_seconds", "cpu_idle_seconds")
+)
+KEY_FIELDS = (
+    "case_id",
+    "case_hash",
+    "platform",
+    "backend",
+    "agent",
+    "model",
+    "judge_model",
+    "rubric_version",
+    "environment_id",
+    "os_version",
+    "architecture",
+    "runner_class",
+    "cost_model_revision",
+)
+MAX_BYTES = 2_000_000
+
+
+class MetricsError(ValueError):
+    """Invalid, incomparable, or suspicious metric evidence."""
+
+
+def _canonical(value: Any) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+
+
+def _digest(value: Any) -> str:
+    return hashlib.sha256(_canonical(value)).hexdigest()
+
+
+def _timestamp(value: Any) -> datetime:
+    if not isinstance(value, str):
+        raise MetricsError("missing UTC timestamp")
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise MetricsError("invalid timestamp") from exc
+    if parsed.utcoffset() != UTC.utcoffset(None):
+        raise MetricsError("timestamps must be in UTC")
+    return parsed
+
+
+def _nonempty(value: Any, field: str) -> str:
+    if not isinstance(value, str) or not value.strip() or len(value) > 256:
+        raise MetricsError(f"missing or invalid {field}")
+    return value
+
+
+def _identifier(value: Any, field: str) -> str:
+    string = _nonempty(value, field)
+    if not IDENTIFIER_RE.fullmatch(string) or SECRET_RE.search(string):
+        raise MetricsError(f"unsafe {field} in publishable metrics")
+    return string
+
+
+def _metric(value: Any, name: str) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise MetricsError(f"{name} must be numeric")
+    try:
+        number = float(value)
+    except OverflowError as exc:
+        raise MetricsError(f"{name} exceeds supported range") from exc
+    if not math.isfinite(number):
+        raise MetricsError(f"{name} must be finite")
+    if number < 0 and name != "rss_growth_bytes":
+        raise MetricsError(f"{name} must not be negative")
+    if name == "accuracy_score" and number > 1:
+        raise MetricsError("accuracy_score must be between 0 and 1")
+    return number
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_BYTES:
+        raise MetricsError("missing, linked or oversized artifact")
+
+    def reject_nonfinite(value: str) -> None:
+        raise ValueError(f"invalid JSON number {value}")
+
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"), parse_constant=reject_nonfinite)
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise MetricsError("unreadable JSON artifact") from exc
+    if not isinstance(data, dict):
+        raise MetricsError("expected JSON object")
+    return data
+
+
+def _checked_sha(value: Any) -> str:
+    if not isinstance(value, str) or not SHA_RE.fullmatch(value):
+        raise MetricsError("requires a full lowercase commit SHA")
+    return value
+
+
+def extract(run: dict[str, Any], expected_sha: str) -> list[dict[str, Any]]:
+    """Project a scenario run to verifiable metric-only records; no raw input survives."""
+    if run.get("schema_version") != FORMAT:
+        raise MetricsError("unsupported run.json schema_version")
+    sha = _checked_sha(run.get("sha"))
+    if sha != _checked_sha(expected_sha):
+        raise MetricsError("stale run SHA: evidence belongs to a different commit")
+    run_id = _identifier(run.get("run_id"), "run_id")
+    started, finished = _timestamp(run.get("started_at")), _timestamp(run.get("finished_at"))
+    if started > finished:
+        raise MetricsError("run finishes before it starts")
+    environment = run.get("environment")
+    if not isinstance(environment, dict):
+        raise MetricsError("environment fingerprint is mandatory")
+    env_id = _identifier(environment.get("id"), "environment.id")
+    environment_fields = {
+        field: _identifier(environment.get(field), f"environment.{field}")
+        for field in ("os_version", "architecture", "runner_class")
+    }
+    cost_model = run.get("cost_model")
+    if cost_model is not None and not isinstance(cost_model, dict):
+        raise MetricsError("invalid cost_model")
+    cost_revision = cost_model.get("revision") if cost_model else None
+    if cost_revision is not None:
+        _identifier(cost_revision, "cost_model.revision")
+    judge = run.get("judge")
+    if not isinstance(judge, dict):
+        raise MetricsError("judge identification is mandatory (null fields allowed)")
+    key_common = {
+        "platform": _identifier(run.get("platform"), "platform"),
+        "backend": _identifier(run.get("backend"), "backend"),
+        "agent": _identifier(run.get("agent"), "agent"),
+        "model": _identifier(run.get("model"), "model"),
+        "judge_model": judge.get("model"),
+        "rubric_version": judge.get("rubric_version"),
+        "environment_id": env_id,
+        **environment_fields,
+        "cost_model_revision": cost_revision,
+    }
+    for field in ("judge_model", "rubric_version"):
+        if key_common[field] is not None:
+            _identifier(key_common[field], field)
+    if not isinstance(run.get("scenarios"), list):
+        raise MetricsError("missing scenarios")
+    if run.get("verdict") != "PASS":
+        return []  # Failed, blocked or stale runs cannot train a green baseline.
+
+    records: list[dict[str, Any]] = []
+    seen_cases: set[str] = set()
+    for scenario in run["scenarios"]:
+        if not isinstance(scenario, dict) or not isinstance(scenario.get("cases"), list):
+            raise MetricsError("invalid scenario structure")
+        scenario_id = _nonempty(scenario.get("id"), "scenario.id")
+        if scenario.get("verdict") != "PASS":
+            continue
+        for case in scenario["cases"]:
+            if not isinstance(case, dict):
+                raise MetricsError("invalid case")
+            case_id = f"{scenario_id}/{_nonempty(case.get('id'), 'case.id')}"
+            if not CASE_RE.fullmatch(case_id) or case_id in seen_cases:
+                raise MetricsError("invalid or duplicate case identity")
+            seen_cases.add(case_id)
+            if case.get("verdict") != "PASS" or case.get("status") != "active":
+                continue  # Probation, quarantine and failures are not baseline evidence.
+            declared_key = case.get("baseline_key")
+            if declared_key is not None and (
+                not isinstance(declared_key, dict)
+                or any(
+                    declared_key.get(field) != key_common[field]
+                    for field in (
+                        "platform",
+                        "backend",
+                        "agent",
+                        "model",
+                        "judge_model",
+                        "rubric_version",
+                    )
+                )
+            ):
+                raise MetricsError("case baseline_key disagrees with run identity")
+            case_hash = case.get("case_hash")
+            if not isinstance(case_hash, str) or not HASH_RE.fullmatch(case_hash):
+                raise MetricsError("case_hash must be SHA-256 of executable case and fixtures")
+            attempts = case.get("attempts")
+            if not isinstance(attempts, list) or not attempts:
+                raise MetricsError("passing case has no completed attempts")
+            projected: list[dict[str, float | None]] = []
+            repeats: set[int] = set()
+            for attempt in attempts:
+                if not isinstance(attempt, dict) or attempt.get("verdict") != "PASS":
+                    raise MetricsError("incomplete or non-passing repeat")
+                repeat = attempt.get("repeat")
+                if not isinstance(repeat, int) or isinstance(repeat, bool) or repeat < 1:
+                    raise MetricsError("invalid repeat number")
+                if repeat in repeats:
+                    raise MetricsError("duplicate repeat number")
+                repeats.add(repeat)
+                values = attempt.get("metrics")
+                if not isinstance(values, dict):
+                    raise MetricsError("missing attempt metrics")
+                clean = {name: _metric(values.get(name), name) for name in METRICS}
+                if any(clean[name] is None for name in REQUIRED):
+                    raise MetricsError("required attempt metric missing")
+                if clean["cost_usd"] is not None and cost_revision is None:
+                    raise MetricsError("cost_usd needs an identifiable cost_model revision")
+                projected.append(clean)
+            if repeats != set(range(1, len(attempts) + 1)):
+                raise MetricsError("repeat numbers must be contiguous")
+            key = {"case_id": case_id, "case_hash": case_hash, **key_common}
+            medians = {
+                name: statistics.median(numbers) if len(numbers) == len(projected) else None
+                for name in METRICS
+                if (numbers := [cast(float, a[name]) for a in projected if a[name] is not None])
+            }
+            samples = {name: [a[name] for a in projected] for name in METRICS}
+            records.append(
+                {
+                    "format": FORMAT,
+                    "run_id": run_id,
+                    "sha": sha,
+                    "finished_at": finished.isoformat(),
+                    "key": key,
+                    "repeat_count": len(projected),
+                    "medians": medians,
+                    "samples": samples,
+                }
+            )
+    return records
+
+
+def _identity(record: dict[str, Any]) -> str:
+    return _digest({name: record[name] for name in ("run_id", "sha", "key")})
+
+
+def _envelope(record: dict[str, Any]) -> dict[str, Any]:
+    return {"format": FORMAT, "digest": _digest(record), "record": record}
+
+
+def _write_once(path: Path, data: dict[str, Any]) -> bool:
+    """Never overwrite a conflicting result from another runner."""
+    payload = _canonical(data) + b"\n"
+    if path.exists():
+        if _read_json(path) != data:
+            raise MetricsError("logical run collision with different evidence")
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Write completely before publishing; O_EXCL alone could expose partial JSON.
+    fd, temporary = tempfile.mkstemp(prefix=".pending-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        try:
+            os.link(temporary, path)  # atomic, never overwrites an existing artifact
+            return True
+        except FileExistsError:
+            if _read_json(path) != data:
+                raise MetricsError("concurrent conflicting evidence") from None
+            return False
+    finally:
+        os.unlink(temporary)
+
+
+def ingest(history: Path, run_file: Path, expected_sha: str) -> dict[str, int]:
+    """Persist only sanitized summary records in a portable artifact directory."""
+    records = extract(_read_json(run_file), expected_sha)
+    inserted = sum(
+        _write_once(history / "records" / f"{_identity(r)}.json", _envelope(r)) for r in records
+    )
+    return {"eligible": len(records), "inserted": inserted, "duplicate": len(records) - inserted}
+
+
+def _load_history(history: Path) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    for file in sorted((history / "records").glob("*.json")):
+        envelope = _read_json(file)
+        record = envelope.get("record")
+        if not isinstance(record, dict) or envelope.get("format") != FORMAT:
+            raise MetricsError("invalid historical envelope")
+        if envelope.get("digest") != _digest(record) or file.stem != _identity(record):
+            raise MetricsError("historical metric artifact integrity mismatch")
+        key = record.get("key")
+        if (
+            record.get("format") != FORMAT
+            or not isinstance(key, dict)
+            or key.keys() != set(KEY_FIELDS)
+        ):
+            raise MetricsError("historical schema or baseline key drift")
+        _timestamp(record.get("finished_at"))
+        _checked_sha(record.get("sha"))
+        records.append(record)
+    return records
+
+
+def _reset_cutoff(history: Path, key: dict[str, Any]) -> datetime | None:
+    cutoffs: list[datetime] = []
+    for file in (history / "resets").glob(f"{_digest(key)}-*.json"):
+        data = _read_json(file)
+        if data.get("format") != FORMAT or data.get("key") != key:
+            raise MetricsError("tampered reset audit")
+        _nonempty(data.get("reason"), "reset reason")
+        _nonempty(data.get("actor"), "reset actor")
+        cutoffs.append(_timestamp(data.get("created_at")))
+    return max(cutoffs) if cutoffs else None
+
+
+def reset(history: Path, record: dict[str, Any], reason: str, actor: str) -> str:
+    """Auditably restart a key's history without deleting earlier evidence."""
+    reason, actor = _nonempty(reason, "reason"), _nonempty(actor, "actor")
+    if len(reason) < 12:
+        raise MetricsError("reset requires a specific reason (at least 12 characters)")
+    key = record["key"]
+    stamp = datetime.now(UTC).isoformat()
+    data = {"format": FORMAT, "key": key, "created_at": stamp, "reason": reason, "actor": actor}
+    name = f"{_digest(key)}-{_digest(data)}.json"
+    _write_once(history / "resets" / name, data)
+    return name
+
+
+def _variability(values: list[float]) -> dict[str, float | int]:
+    middle = statistics.median(values)
+    return {
+        "n": len(values),
+        "min": min(values),
+        "max": max(values),
+        "median": middle,
+        "mad": statistics.median(abs(v - middle) for v in values),
+    }
+
+
+def compare(history: Path, candidate: dict[str, Any]) -> dict[str, Any]:
+    """Compare candidate repeat medians to five *earlier* green comparable runs."""
+    if candidate.get("repeat_count") != 3:
+        raise MetricsError("candidate requires exactly three completed repeats")
+    key = candidate["key"]
+    candidate_time = _timestamp(candidate["finished_at"])
+    cutoff = _reset_cutoff(history, key)
+    eligible = [
+        r
+        for r in _load_history(history)
+        if r["key"] == key
+        and r.get("repeat_count") == 3
+        and (cutoff is None or _timestamp(r["finished_at"]) > cutoff)
+        and _timestamp(r["finished_at"]) < candidate_time
+        and not (r["sha"] == candidate["sha"] and r["run_id"] == candidate["run_id"])
+    ]
+    # One logical run counts only once, even if multiple runners uploaded it.
+    by_run: dict[tuple[str, str], dict[str, Any]] = {}
+    for record in eligible:
+        run_key = (record["sha"], record["run_id"])
+        if run_key in by_run and by_run[run_key] != record:
+            raise MetricsError("conflicting copies of a logical run")
+        by_run[run_key] = record
+    ordered = sorted(by_run.values(), key=lambda r: (r["finished_at"], r["run_id"]), reverse=True)
+    prior = ordered[:5]
+    report: dict[str, Any] = {
+        "format": FORMAT,
+        "policy": "ADVISORY: #1283 has not authorized a release-blocking metric gate",
+        "case_id": key["case_id"],
+        "key": key,
+        "candidate": {"sha": candidate["sha"], "run_id": candidate["run_id"]},
+        "baseline_runs": [{"sha": r["sha"], "run_id": r["run_id"]} for r in prior],
+        "baseline_count": len(prior),
+        "state": "NO_BASELINE" if len(prior) < 5 else "ADVISORY",
+        "metrics": {},
+    }
+    if len(prior) < 5:
+        return report
+    for name in METRICS:
+        current = candidate["medians"].get(name)
+        values = [r["medians"].get(name) for r in prior]
+        if current is None or any(v is None for v in values):
+            report["metrics"][name] = {"state": "NO_BASELINE", "sample_size": len(values)}
+            continue
+        numeric = [float(v) for v in values]
+        base = statistics.median(numeric)
+        delta = float(current) - base
+        percent = 0.0 if base == 0 and delta == 0 else (100 * delta / base if base else None)
+        spread = _variability(numeric)
+        sample = _variability([float(x) for x in candidate["samples"][name] if x is not None])
+        noisy = name in LATENCY_METRICS and (
+            base == 0 or 100 * float(spread["mad"]) / abs(base) > 5
+        )
+        state = "OK"
+        if name in RESOURCE_METRICS or name in {"model_calls", "cpu_idle_seconds"}:
+            state = "UNCALIBRATED"
+        elif noisy:
+            state = "NOISY"
+        elif percent is None:
+            state = "WARN" if delta != 0 else "OK"
+        elif name == "accuracy_score":
+            state = "WARN" if percent < -5 else "OK"
+        elif name in TOKEN_METRICS:
+            state = "WARN" if abs(percent) > 5 else "OK"
+        elif name in LATENCY_METRICS or name == "cost_usd":
+            state = "WARN" if percent > 5 else "OK"
+        if state == "WARN" and percent is not None and abs(percent) > 20:
+            state = "CRITICAL"
+        report["metrics"][name] = {
+            "state": state,
+            "baseline": spread,
+            "candidate": sample,
+            "delta": delta,
+            "delta_percent": percent,
+            "direction": "increase" if delta > 0 else "decrease" if delta < 0 else "unchanged",
+            "note": (
+                "a sharp token decrease may mean truncation"
+                if name in TOKEN_METRICS and delta < 0 and percent is not None and percent < -5
+                else "threshold not calibrated"
+                if state == "UNCALIBRATED"
+                else "latency variance requires an independent threshold"
+                if state == "NOISY"
+                else None
+            ),
+        }
+    return report
+
+
+def markdown_summary(report: dict[str, Any]) -> str:
+    """A compact trend and signed-delta table without private case inputs."""
+    lines = [
+        f"## {report['case_id']} — {report['state']}",
+        "",
+        f"Candidate SHA: `{report['candidate']['sha']}`; "
+        f"case hash: `{report['key']['case_hash']}`; "
+        f"cost model: `{report['key']['cost_model_revision'] or 'unreported'}`.",
+        f"Eligible preceding runs: {report['baseline_count']}/5. "
+        "Policy: advisory, never a release gate (#1283).",
+        "",
+    ]
+    if report["state"] == "NO_BASELINE":
+        lines.append("NO_BASELINE: fewer than five comparable green earlier runs.")
+    else:
+        lines.extend(
+            (
+                "| Metric | Prior median (n=5) | Candidate median | Signed Δ | Δ% | Result |",
+                "|---|---:|---:|---:|---:|---|",
+            )
+        )
+        for name, item in report["metrics"].items():
+            if item["state"] == "NO_BASELINE":
+                continue
+            percent = item["delta_percent"]
+            percentage = f"{percent:+.2f}%" if percent is not None else "n/a (zero base)"
+            lines.append(
+                f"| `{name}` | {item['baseline']['median']:.3f} | "
+                f"{item['candidate']['median']:.3f} | {item['delta']:+.3f} | "
+                f"{percentage} | {item['state']} |"
+            )
+    lines.extend(("", "Historical run SHA and IDs (newest first):"))
+    lines.extend(f"- `{r['sha']}` / `{r['run_id']}`" for r in report["baseline_runs"])
+    return "\n".join(lines) + "\n"
+
+
+def _atomic_report(path: Path, report: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".metric-report-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(_canonical(report) + b"\n")
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run an offline history ingest, advisory comparison, or audited reset."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("ingest", "compare", "reset"))
+    parser.add_argument("--history", type=Path, required=True)
+    parser.add_argument("--run", type=Path, required=True, help="scenario runner's run.json")
+    parser.add_argument("--expected-sha", required=True, help="exact, trusted tested commit SHA")
+    parser.add_argument("--case", help="scenario/case; needed when the run has multiple cases")
+    parser.add_argument("--out", type=Path, help="optional advisory JSON report file")
+    parser.add_argument("--markdown-out", type=Path, help="optional safe Markdown diff")
+    parser.add_argument("--reason", help="audited reset reason")
+    parser.add_argument("--actor", help="audited reset actor")
+    args = parser.parse_args(argv)
+    try:
+        if args.action == "ingest":
+            result: dict[str, Any] = ingest(args.history, args.run, args.expected_sha)
+        else:
+            records = extract(_read_json(args.run), args.expected_sha)
+            selected = [r for r in records if args.case is None or r["key"]["case_id"] == args.case]
+            if len(selected) != 1:
+                raise MetricsError("select exactly one passing active case with --case")
+            if args.action == "reset":
+                result = {"audit_file": reset(args.history, selected[0], args.reason, args.actor)}
+            else:
+                result = compare(args.history, selected[0])
+                if args.out:
+                    _atomic_report(args.out, result)
+                if args.markdown_out:
+                    args.markdown_out.parent.mkdir(parents=True, exist_ok=True)
+                    args.markdown_out.write_text(markdown_summary(result), encoding="utf-8")
+        print(json.dumps(result, sort_keys=True, allow_nan=False))
+        return 0
+    except (MetricsError, KeyError, TypeError, OverflowError) as exc:
+        print(f"metrics: invalid evidence ({exc})", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
