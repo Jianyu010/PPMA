@@ -887,6 +887,88 @@ def test_put_routing_refuses_an_impossible_value(
     assert client.get("/_local/routing").json()["settings"][field] == before
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"strictness": 500},
+        {"strictness": "local"},
+        {"interactive_deadline_seconds": 0},
+        {"max_target_switches": 2},
+        {"shadow": {"warmup_sample_rate": 2.0}},
+    ],
+)
+def test_a_refused_update_writes_nothing_at_all(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: dict[str, object]
+) -> None:
+    """S09: a refusal is not a partial save — no file, no install, no engine, no send.
+
+    The value-unchanged check above reads the preference back through the same endpoint that
+    refused it, so a handler that saved and then rolled back, or that opened an empty file, would
+    still look clean. This reads the file itself: a refused preference must not reach the disk.
+    """
+    runtime = _FakeRuntime()
+    path = tmp_path / "engines.json"
+    manager = _manager(path, monkeypatch, install_runtime=runtime)
+    app = FastAPI()
+    app.include_router(router_for(manager, setup_token=manager.setup_token))
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 1)) as client:
+        client.headers.update({"X-PPMA-Setup-Token": manager.setup_token})
+        refused = client.put("/_local/routing", json=body)
+        assert refused.status_code == 422
+        assert path.exists() is False, "a refused preference was written to the disk"
+        assert manager.routing().settings == RoutingSettings(), "a refusal moved the default"
+        assert manager.local_agent is None, "a refusal attached a local engine"
+        assert manager.install_jobs.active() is None, "a refusal started an install"
+        assert manager.install_jobs.jobs() == (), "a refusal left an install record behind"
+        assert runtime.pulls == [], "a refusal reached the runtime"
+        assert runtime.probes == [], "a refusal ran a synthetic check"
+
+        saved = client.put("/_local/routing", json={"enabled": True, "strictness": 30})
+        assert saved.status_code == 200
+        before = path.read_bytes()
+        assert client.put("/_local/routing", json=body).status_code == 422
+        assert path.read_bytes() == before, "a refusal rewrote the saved preference"
+        assert manager.routing().settings.strictness == 30, "the saved dial moved"
+
+
+@pytest.mark.parametrize(
+    ("peer", "headers"),
+    [
+        (("10.0.0.7", 40000), {}),
+        (("127.0.0.1", 1), {"host": "ppma.example.test"}),
+        (("127.0.0.1", 1), {"origin": "https://ppma.example.test"}),
+    ],
+)
+def test_a_request_from_off_this_machine_writes_nothing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    peer: tuple[str, int],
+    headers: dict[str, str],
+) -> None:
+    """S09's other half: the refusals that keep a page or another host out save nothing.
+
+    The value check happens inside the route; these happen before it. A peer that is not loopback,
+    a ``Host`` that names something else (a rebinding page) and a browser origin that is not this
+    one are refused while the setup token is valid, so the 403 is the boundary and not a token
+    miss — and a refused request must leave no preference, no install and no engine behind.
+    """
+    path = tmp_path / "engines.json"
+    manager = _manager(path, monkeypatch, install_runtime=_FakeRuntime())
+    app = FastAPI()
+    app.include_router(router_for(manager, setup_token=manager.setup_token))
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=peer) as client:
+        response = client.put(
+            "/_local/routing",
+            json={"enabled": True, "strictness": 0},
+            headers={"X-PPMA-Setup-Token": manager.setup_token} | headers,
+        )
+        assert response.status_code == 403, response.text
+        assert manager.routing().settings == RoutingSettings()
+        assert manager.local_agent is None
+        assert manager.install_jobs.jobs() == ()
+    assert path.exists() is False, "a refused request was written to the disk"
+
+
 def test_put_routing_requires_json(client: TestClient) -> None:
     response = client.put("/_local/routing", content="strictness=0")
     assert response.status_code == 415
