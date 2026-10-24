@@ -1,0 +1,18 @@
+id: synthetic-note
+title: Import synthetic note and continue work
+tier: nightly
+status: probation
+implementation: documented
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [openai-compat]
+budget: {calls: 10, minutes: 3}
+setup: {profile: fresh}
+fixtures: [../../fixtures/synthetic-note.txt]
+steps:
+  - import: [../../fixtures/synthetic-note.txt]
+  - request: "Summarize the next step of this synthetic project."
+  - wait: settled
+predicates:
+  - ledger: {kind: decision, count: ">=1"}
+source_tests: [tests/soak/test_night.py, tests/api/test_imports.py]

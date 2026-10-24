@@ -1,0 +1,17 @@
+id: web-request-box
+title: Request box submits a synthetic user request
+tier: weekly
+status: probation
+implementation: documented
+differs_by: route
+platforms: [linux]
+backends: [any]
+budget: {calls: 2, minutes: 2}
+setup: {profile: fake, ui: web}
+steps:
+  - gui: {click: Request}
+  - gui: {fill: "Summarize fictional project Atlas."}
+  - wait: settled
+predicates:
+  - ledger: {kind: event, type: user.request, count: ">=1"}
+source_tests: [tests/api/test_gui.py, tests/api/test_inbox_request.py]

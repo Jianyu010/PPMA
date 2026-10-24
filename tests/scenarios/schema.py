@@ -1,0 +1,310 @@
+"""Strict, network-free validation and identity of PPMA regression scenarios."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Any, Literal, cast
+
+import yaml  # type: ignore[import-untyped]  # PyYAML is supplied by the dev toolchain.
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+
+TIERS = ("nightly", "weekly", "biweekly", "manual")
+FAMILIES = frozenset(
+    {"core", "apps", "history", "backends", "missions", "install", "gui", "linking"}
+)
+PLATFORMS = frozenset({"linux", "macos", "windows"})
+BACKENDS = frozenset({"any", "openai-compat", "claude-code", "jiuwenswarm"})
+STEP_KINDS = frozenset(
+    {"event", "request", "import", "answer", "wait", "parallel", "gui", "link", "install"}
+)
+PREDICATE_KINDS = frozenset(
+    {"ledger", "feed", "app_received", "surface", "order", "absent", "install"}
+)
+NIGHTLY_CALL_BUDGET = 300
+NIGHTLY_MINUTE_BUDGET = 45
+SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+
+
+class StrictModel(BaseModel):
+    """Reject typos/unknown keys instead of silently dropping test expectations."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+def slug(value: str) -> str:
+    """Validate an immutable, path-safe identifier."""
+    if len(value) > 48 or not SLUG_RE.fullmatch(value):
+        raise ValueError("must be a lower-case slug, at most 48 chars")
+    return value
+
+
+class Budget(StrictModel):
+    """Caps used for offline admission and future runtime enforcement."""
+
+    calls: int = Field(ge=1, le=300)
+    minutes: int = Field(ge=1, le=45)
+
+
+class Quarantine(StrictModel):
+    """Time-limited, owner-accountable exclusion from votes."""
+
+    owner: str = Field(min_length=2)
+    since: date
+    until: date
+    reason: str = Field(min_length=4)
+
+    @model_validator(mode="after")
+    def valid_window(self) -> Quarantine:
+        if self.since > date.today() or not self.since <= self.until <= self.since + timedelta(
+            days=14
+        ):
+            raise ValueError("quarantine needs a non-future since and an at-most-14-day window")
+        return self
+
+
+class Scenario(StrictModel):
+    """Scenario-level semantics and the minimum coverage floor."""
+
+    id: str
+    title: str = Field(min_length=1, max_length=80)
+    goal: str = Field(min_length=8)
+    family: str
+    feature_issue: int | None = None
+    owner: str = Field(min_length=2)
+    status: Literal["active", "retired"] = "active"
+    retired_reason: str | None = None
+    floor: Literal["nightly", "weekly", "biweekly", "manual"]
+    floor_reason: str | None = None
+    hard_invariants: Literal["default"] | list[str] = "default"
+    activated_at: date | None = None
+
+    @field_validator("id")
+    @classmethod
+    def valid_id(cls, value: str) -> str:
+        return slug(value)
+
+    @field_validator("family")
+    @classmethod
+    def valid_family(cls, value: str) -> str:
+        if value not in FAMILIES:
+            raise ValueError(f"family must be one of {sorted(FAMILIES)}")
+        return value
+
+    @model_validator(mode="after")
+    def valid_lifecycle(self) -> Scenario:
+        if self.status == "retired" and not self.retired_reason:
+            raise ValueError("retired scenario requires retired_reason")
+        if self.floor != "nightly" and not self.floor_reason:
+            raise ValueError("non-nightly floor requires floor_reason")
+        if isinstance(self.hard_invariants, list) and "default" not in self.hard_invariants:
+            raise ValueError("hard_invariants list must include default")
+        return self
+
+
+class Case(StrictModel):
+    """Executable intent; documented cases are never mistaken for passing runs."""
+
+    id: str
+    title: str = Field(min_length=1)
+    tier: Literal["nightly", "weekly", "biweekly"]
+    status: Literal["probation", "active", "quarantined", "retired"]
+    implementation: Literal["documented", "automated", "in-suite"] = "documented"
+    differs_by: Literal["wording", "state", "route"]
+    platforms: list[str] = Field(min_length=1)
+    backends: list[str] = Field(min_length=1)
+    budget: Budget
+    setup: dict[str, Any]
+    steps: list[dict[str, Any]] = Field(min_length=1)
+    predicates: list[dict[str, Any]] = Field(min_length=1)
+    source_tests: list[str] = Field(default_factory=list)
+    entrypoint: str | None = None
+    quarantine: Quarantine | None = None
+    retired_reason: str | None = None
+    fixtures: list[str] = Field(default_factory=list)
+
+    @field_validator("id")
+    @classmethod
+    def valid_id(cls, value: str) -> str:
+        return slug(value)
+
+    @field_validator("platforms")
+    @classmethod
+    def valid_platforms(cls, value: list[str]) -> list[str]:
+        if len(value) != len(set(value)) or set(value) - PLATFORMS:
+            raise ValueError("duplicate or unsupported platforms")
+        return value
+
+    @field_validator("backends")
+    @classmethod
+    def valid_backends(cls, value: list[str]) -> list[str]:
+        if (
+            len(value) != len(set(value))
+            or set(value) - BACKENDS
+            or ("any" in value and len(value) != 1)
+        ):
+            raise ValueError("duplicate, incompatible or unsupported backends")
+        return value
+
+    @field_validator("steps", "predicates")
+    @classmethod
+    def valid_checks(cls, value: list[dict[str, Any]], info: Any) -> list[dict[str, Any]]:
+        if any(len(item) != 1 or not next(iter(item.values())) for item in value):
+            raise ValueError("each step/predicate must contain one nonempty operation")
+        allowed = STEP_KINDS if info.field_name == "steps" else PREDICATE_KINDS
+        if any(next(iter(item)) not in allowed for item in value):
+            raise ValueError(f"unsupported {info.field_name} operation")
+        return value
+
+    @model_validator(mode="after")
+    def valid_lifecycle(self) -> Case:
+        if (self.quarantine is None) != (self.status != "quarantined"):
+            raise ValueError("quarantine metadata required iff status is quarantined")
+        if self.status == "retired" and not self.retired_reason:
+            raise ValueError("retired case requires retired_reason")
+        if self.implementation != "documented" and not self.entrypoint:
+            raise ValueError("automated/in-suite cases require an entrypoint")
+        for step in self.steps:
+            if "import" not in step:
+                continue
+            names = step["import"]
+            if (
+                not isinstance(names, list)
+                or not names
+                or any(not isinstance(name, str) or name not in self.fixtures for name in names)
+            ):
+                raise ValueError("every import must reference a declared fixture")
+        return self
+
+
+class ValidationProblem(ValueError):
+    """Malformed, missing or unsafe reservoir input."""
+
+
+class _UniqueKeysLoader(yaml.SafeLoader):  # type: ignore[misc]  # PyYAML has no type stubs.
+    """Reject duplicate YAML keys (safe_load silently keeps only the last value)."""
+
+
+def _unique_mapping(loader: _UniqueKeysLoader, node: yaml.MappingNode) -> dict[Any, Any]:
+    mapping: dict[Any, Any] = {}
+    for key_node, value_node in node.value:
+        key = loader.construct_object(key_node)
+        if key in mapping:
+            raise ValidationProblem(f"duplicate YAML key: {key}")
+        mapping[key] = loader.construct_object(value_node)
+    return mapping
+
+
+_UniqueKeysLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _unique_mapping)
+
+
+def _read_yaml(path: Path) -> dict[str, Any]:
+    try:
+        value: Any = yaml.load(path.read_text(encoding="utf-8"), Loader=_UniqueKeysLoader)
+    except (OSError, yaml.YAMLError, ValidationProblem) as exc:
+        raise ValidationProblem(f"{path}: {exc}") from exc
+    if not isinstance(value, dict):
+        raise ValidationProblem(f"{path}: expected YAML mapping")
+    return cast(dict[str, Any], value)
+
+
+def _within(root: Path, source: Path, name: str) -> Path:
+    """Prevent paths from leaking private data outside the checked-in tree."""
+    candidate = (source / name).resolve()
+    if not candidate.is_relative_to(root.resolve()) or not candidate.is_file():
+        raise ValidationProblem(f"invalid or missing checked-in file: {name}")
+    return candidate
+
+
+def case_hash(scenario: Scenario, case: Case, fixtures: list[Path], root: Path) -> str:
+    """Hash semantic fields, including fixture content, not lifecycle/review metadata."""
+    scenario_part = {"goal": scenario.goal, "hard_invariants": scenario.hard_invariants}
+    case_part = case.model_dump(
+        mode="json",
+        exclude={
+            "title",
+            "status",
+            "quarantine",
+            "retired_reason",
+            "implementation",
+            "source_tests",
+        },
+    )
+    digest = hashlib.sha256(
+        json.dumps([scenario_part, case_part], sort_keys=True, separators=(",", ":")).encode()
+    )
+    for path in sorted(fixtures):
+        digest.update(path.relative_to(root.resolve()).as_posix().encode())
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def load_reservoir(root: Path) -> list[tuple[Scenario, list[tuple[Case, str]]]]:
+    """Fail closed on bad data, duplicated identities, or missing mandatory coverage."""
+    root = root.resolve()
+    errors: list[str] = []
+    result: list[tuple[Scenario, list[tuple[Case, str]]]] = []
+    seen: set[str] = set()
+    nightly_calls = 0
+    nightly_minutes = 0
+    for scenario_path in sorted(root.glob("*/scenario.yaml")):
+        try:
+            scenario = Scenario.model_validate(_read_yaml(scenario_path))
+            if scenario.id != scenario_path.parent.name or scenario.id in seen:
+                raise ValidationProblem("scenario ID must be unique and match directory")
+            seen.add(scenario.id)
+            entries: list[tuple[Case, str]] = []
+            hashes: set[str] = set()
+            for case_path in sorted(scenario_path.parent.glob("cases/*/case.yaml")):
+                case = Case.model_validate(_read_yaml(case_path))
+                identity = f"{scenario.id}/{case.id}"
+                if case.id != case_path.parent.name or identity in seen:
+                    raise ValidationProblem(f"{identity}: duplicate/mismatched case ID")
+                seen.add(identity)
+                assets = [_within(root, case_path.parent, name) for name in case.fixtures]
+                for name in case.source_tests:
+                    # Relative paths from the repository root, never from the case directory.
+                    _within(root.parent.parent, root.parent.parent, name)
+                digest = case_hash(scenario, case, assets, root)
+                if digest in hashes:
+                    raise ValidationProblem(f"{identity}: same semantic hash as a sibling case")
+                hashes.add(digest)
+                entries.append((case, digest))
+                if (
+                    scenario.status != "retired"
+                    and case.status != "retired"
+                    and case.tier == "nightly"
+                ):
+                    nightly_calls += 2 * case.budget.calls
+                    nightly_minutes += 2 * case.budget.minutes
+            if not entries:
+                raise ValidationProblem(f"{scenario.id}: no cases")
+            if scenario.status != "retired" and not any(
+                case.status != "retired" and TIERS.index(case.tier) <= TIERS.index(scenario.floor)
+                for case, _ in entries
+            ):
+                raise ValidationProblem(
+                    f"{scenario.id}: no non-retired case meets {scenario.floor} floor"
+                )
+            if (
+                scenario.activated_at
+                and (date.today() - scenario.activated_at).days >= 14
+                and scenario.status == "active"
+                and sum(case.status != "retired" for case, _ in entries) < 3
+            ):
+                raise ValidationProblem(f"{scenario.id}: active 14 days without 3 distinct cases")
+            result.append((scenario, entries))
+        except (ValidationError, ValidationProblem, ValueError) as exc:
+            errors.append(f"{scenario_path}: {exc}")
+    if not result and not errors:
+        errors.append(f"{root}: no scenarios found")
+    if nightly_calls > NIGHTLY_CALL_BUDGET or nightly_minutes > NIGHTLY_MINUTE_BUDGET:
+        calls = f"{nightly_calls}/{NIGHTLY_CALL_BUDGET}"
+        minutes = f"{nightly_minutes}/{NIGHTLY_MINUTE_BUDGET}"
+        errors.append(f"nightly budget exceeded: {calls} calls, {minutes} minutes (retry included)")
+    if errors:
+        raise ValidationProblem("\n".join(errors))
+    return result

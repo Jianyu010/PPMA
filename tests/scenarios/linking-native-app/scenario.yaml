@@ -1,0 +1,10 @@
+id: linking-native-app
+title: Native app linking obeys the north contract
+goal: The native app can link and exchange messages through the actual bridge interface.
+family: linking
+feature_issue: 1028
+owner: "@Jianyu010"
+status: active
+floor: weekly
+floor_reason: Native app linking needs a spawned bridge and the conformance profile.
+hard_invariants: default
