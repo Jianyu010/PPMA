@@ -144,8 +144,11 @@ def weekly(
     if guard:
         return guard
     return Decision(
-        "PASS", "full Weekly proof; immutable ref can be proposed", sha,
-        f"weekly/{checkpoint_date}", receipt["manifest_sha256"],
+        "PASS",
+        "full Weekly proof; immutable ref can be proposed",
+        sha,
+        f"weekly/{checkpoint_date}",
+        receipt["manifest_sha256"],
     )
 
 
@@ -193,7 +196,8 @@ def freeze_candidate(
         return Decision("BLOCKED", "candidate inputs incomplete or unpinned", sha)
     payload = json.dumps(
         {"sha": sha, "cutoff": cutoff_at, "pins": manifest},
-        sort_keys=True, separators=(",", ":"),
+        sort_keys=True,
+        separators=(",", ":"),
     )
     digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
     return Decision(
@@ -249,6 +253,7 @@ def release_evidence(
     if manual_signoff.get("result") != "PASS":
         return Decision("BLOCKED", "manual sign-off incomplete", frozen.sha)
     return Decision(
-        "PASS", "candidate evidence complete; existing authorized release path still required",
+        "PASS",
+        "candidate evidence complete; existing authorized release path still required",
         frozen.sha,
     )
