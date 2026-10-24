@@ -1,0 +1,296 @@
+"""Strict offline negative coverage for release metric baselines (#1287)."""
+
+import json
+import tempfile
+import unittest
+from collections.abc import Callable
+from copy import deepcopy
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from scripts.ci_regression_metrics import (
+    MetricsError,
+    compare,
+    extract,
+    ingest,
+    markdown_summary,
+    reset,
+)
+
+SHA = "a" * 40
+HASH = "b" * 64
+
+
+def run(
+    index: int,
+    value: float = 100,
+    *,
+    repeats: int = 3,
+    verdict: str = "PASS",
+) -> dict[str, Any]:
+    """A synthetic, green scenario report, not a real model observation."""
+    return {
+        "schema_version": 1,
+        "run_id": f"run-{index}",
+        "sha": SHA,
+        "started_at": f"2026-10-{index:02}T11:00:00Z",
+        "finished_at": f"2026-10-{index:02}T12:00:00Z",
+        "platform": "linux",
+        "backend": "openai-compat",
+        "agent": "openai",
+        "model": "fixed-model",
+        "judge": {"model": "fixed-judge", "rubric_version": "rubric-1"},
+        "environment": {
+            "id": "linux-x64-gate-image-1",
+            "os_version": "Ubuntu 24.04",
+            "architecture": "x86_64",
+            "runner_class": "gate-x64",
+        },
+        "cost_model": None,
+        "verdict": verdict,
+        "scenarios": [
+            {
+                "id": "core-confidence",
+                "verdict": verdict,
+                "cases": [
+                    {
+                        "id": "respond-once",
+                        "case_hash": HASH,
+                        "status": "active",
+                        "verdict": verdict,
+                        "attempts": [
+                            {
+                                "repeat": k + 1,
+                                "verdict": verdict,
+                                "metrics": {
+                                    "model_calls": 7,
+                                    "input_tokens": value,
+                                    "output_tokens": 20,
+                                    "cache_read_tokens": 60,
+                                    "cache_write_tokens": 5,
+                                    "wall_seconds": value,
+                                    "complete_seconds": value,
+                                    "accuracy_score": 0.9,
+                                    "peak_rss_bytes": 400_000,
+                                    "rss_growth_bytes": 1000,
+                                    "cost_usd": None,
+                                },
+                                # A runner may carry private data, but the artifact cannot.
+                                "private_user_prompt": "TOP_SECRET_REAL_PROMPT",
+                            }
+                            for k in range(repeats)
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+
+
+class TestRegressionMetrics(unittest.TestCase):
+    """A real isolated history for every case; zero network/model use."""
+
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name)
+        self.history = self.path / "shared-artifacts"
+
+    def _ingest(self, report: dict[str, Any]) -> dict[str, int]:
+        file = self.path / "run.json"
+        file.write_text(json.dumps(report))
+        return ingest(self.history, file, SHA)
+
+    def _five(self) -> None:
+        for i in range(1, 6):
+            assert self._ingest(run(i))["inserted"] == 1
+
+    def _compare(self, candidate: dict[str, Any]) -> dict[str, Any]:
+        return compare(self.history, extract(candidate, SHA)[0])
+
+    def test_four_green_runs_are_no_baseline_five_are_exact_median(self) -> None:
+        for i, metric in enumerate((90, 100, 500, 110), 1):
+            self._ingest(run(i, metric))
+        assert self._compare(run(7))["state"] == "NO_BASELINE"
+        self._ingest(run(5, 80))
+        result = self._compare(run(7, 100))
+        assert result["baseline_count"] == 5
+        assert result["metrics"]["input_tokens"]["baseline"]["median"] == 100
+        assert result["policy"].startswith("ADVISORY")
+
+    def test_three_repeat_median_smooths_outlier_but_not_sustained_regression(self) -> None:
+        self._five()
+        candidate = run(7)
+        metrics = [a["metrics"] for a in candidate["scenarios"][0]["cases"][0]["attempts"]]
+        for m, value in zip(metrics, (100, 300, 100), strict=True):
+            m["input_tokens"] = value
+            m["wall_seconds"] = value
+        result = self._compare(candidate)
+        assert result["metrics"]["input_tokens"]["state"] == "OK"
+        assert result["metrics"]["input_tokens"]["candidate"]["median"] == 100
+        for m in metrics:
+            m["input_tokens"] = 106
+            m["wall_seconds"] = 106
+        result = self._compare(candidate)
+        assert result["metrics"]["input_tokens"]["state"] == "WARN"
+        assert result["metrics"]["wall_seconds"]["delta_percent"] == 6
+
+    def test_single_repeat_nightlies_never_form_three_repeat_baseline(self) -> None:
+        for index in range(1, 6):
+            assert self._ingest(run(index, repeats=1))["inserted"] == 1
+        result = self._compare(run(7, repeats=3))
+        assert result["state"] == "NO_BASELINE"
+        assert result["baseline_count"] == 0
+
+    def test_candidate_requires_exactly_three_completed_repeats(self) -> None:
+        self._five()
+        for repeats in (1, 2, 4):
+            with pytest.raises(MetricsError, match="three completed repeats"):
+                self._compare(run(7, repeats=repeats))
+
+    def test_exact_five_percent_allowed_critical_above_twenty_both_directions(self) -> None:
+        self._five()
+        assert self._compare(run(7, 105))["metrics"]["input_tokens"]["state"] == "OK"
+        assert self._compare(run(7, 120))["metrics"]["input_tokens"]["state"] == "WARN"
+        assert self._compare(run(7, 120.1))["metrics"]["input_tokens"]["state"] == "CRITICAL"
+        low = self._compare(run(7, 79))
+        assert low["metrics"]["input_tokens"]["state"] == "CRITICAL"
+        assert "truncation" in low["metrics"]["input_tokens"]["note"]
+        assert low["metrics"]["complete_seconds"]["state"] == "OK"
+
+    def test_accuracy_falls_and_resources_remain_uncalibrated(self) -> None:
+        self._five()
+        candidate = run(7)
+        for repeat in candidate["scenarios"][0]["cases"][0]["attempts"]:
+            repeat["metrics"]["accuracy_score"] = 0.84
+            repeat["metrics"]["peak_rss_bytes"] = 900_000
+        result = self._compare(candidate)["metrics"]
+        assert result["accuracy_score"]["state"] == "WARN"
+        assert result["peak_rss_bytes"]["state"] == "UNCALIBRATED"
+        assert result["cost_usd"]["state"] == "NO_BASELINE"
+
+    def test_latency_noise_cannot_be_used_as_an_untuned_blocker(self) -> None:
+        for i, value in enumerate((70, 80, 100, 120, 130), 1):
+            self._ingest(run(i, value))
+        result = self._compare(run(7, 160))["metrics"]
+        assert result["wall_seconds"]["state"] == "NOISY"
+        assert result["input_tokens"]["state"] == "CRITICAL"
+
+    def test_exact_comparability_key_prevents_wrong_history(self) -> None:
+        self._five()
+        for field, new in (("backend", "cli"), ("model", "model-2"), ("platform", "windows")):
+            candidate = run(7)
+            candidate[field] = new
+            assert self._compare(candidate)["state"] == "NO_BASELINE"
+        candidate = run(7)
+        candidate["scenarios"][0]["cases"][0]["case_hash"] = "c" * 64
+        assert self._compare(candidate)["state"] == "NO_BASELINE"
+        candidate = run(7)
+        candidate["environment"]["id"] = "new-runner-image"
+        assert self._compare(candidate)["state"] == "NO_BASELINE"
+        candidate = run(7)
+        candidate["environment"]["os_version"] = "Ubuntu 26.04"
+        assert self._compare(candidate)["state"] == "NO_BASELINE"
+        candidate = run(7)
+        candidate["judge"]["rubric_version"] = "rubric-2"
+        assert self._compare(candidate)["state"] == "NO_BASELINE"
+
+    def test_case_level_baseline_key_must_agree_with_run_header(self) -> None:
+        candidate = run(1)
+        candidate["scenarios"][0]["cases"][0]["baseline_key"] = {
+            "platform": "linux",
+            "backend": "other-backend",
+            "agent": "openai",
+            "model": "fixed-model",
+            "judge_model": "fixed-judge",
+            "rubric_version": "rubric-1",
+        }
+        with pytest.raises(MetricsError, match="baseline_key"):
+            extract(candidate, SHA)
+
+    def test_failed_probation_and_incomplete_evidence_never_enter_history(self) -> None:
+        assert self._ingest(run(1, verdict="FAIL"))["eligible"] == 0
+        candidate = run(2)
+        candidate["scenarios"][0]["cases"][0]["status"] = "probation"
+        assert self._ingest(candidate)["eligible"] == 0
+        mutations: tuple[Callable[[dict[str, Any]], Any], ...] = (
+            lambda r: r.pop("schema_version"),
+            lambda r: r["scenarios"][0]["cases"][0].pop("case_hash"),
+            lambda r: r["scenarios"][0]["cases"][0]["attempts"][0]["metrics"].pop("input_tokens"),
+            lambda r: r.pop("environment"),
+            lambda r: r["scenarios"][0]["cases"][0].update(attempts=[]),
+        )
+        for mutation in mutations:
+            candidate = run(3)
+            mutation(candidate)
+            with pytest.raises(MetricsError):
+                self._ingest(candidate)
+        with pytest.raises(MetricsError, match="stale"):
+            extract(run(3), "c" * 40)
+
+    def test_nonfinite_negative_and_missing_cost_represented_safely(self) -> None:
+        for value in (float("nan"), float("inf"), -3, "5", True):
+            candidate = run(1)
+            candidate["scenarios"][0]["cases"][0]["attempts"][0]["metrics"]["input_tokens"] = value
+            with pytest.raises(MetricsError):
+                extract(candidate, SHA)
+        candidate = run(1)
+        candidate["scenarios"][0]["cases"][0]["attempts"][0]["metrics"]["rss_growth_bytes"] = -200
+        record = extract(candidate, SHA)[0]
+        assert record["medians"].get("cost_usd") is None
+        candidate = run(2)
+        candidate["scenarios"][0]["cases"][0]["attempts"][0]["metrics"]["cost_usd"] = 0.01
+        with pytest.raises(MetricsError, match="cost_model"):
+            extract(candidate, SHA)
+        candidate["cost_model"] = {"revision": "pricing-2026-10"}
+        assert extract(candidate, SHA)[0]["key"]["cost_model_revision"] == "pricing-2026-10"
+
+    def test_markdown_report_is_safe_and_links_evidence_identity(self) -> None:
+        self._five()
+        text = markdown_summary(self._compare(run(7, 110)))
+        assert "Prior median" in text
+        assert "SHA:" in text
+        assert HASH in text
+        assert "TOP_SECRET_REAL_PROMPT" not in text
+
+    def test_two_runners_same_result_are_deduplicated_and_collision_refused(self) -> None:
+        report = run(1)
+        assert self._ingest(report)["inserted"] == 1
+        assert self._ingest(deepcopy(report))["duplicate"] == 1
+        altered = run(1, 101)
+        with pytest.raises(MetricsError, match="collision"):
+            self._ingest(altered)
+        assert len(list((self.history / "records").glob("*.json"))) == 1
+
+    def test_tamper_detected_and_private_prompt_never_saved(self) -> None:
+        self._ingest(run(1))
+        artifact = next((self.history / "records").glob("*.json"))
+        assert "TOP_SECRET_REAL_PROMPT" not in artifact.read_text()
+        content = json.loads(artifact.read_text())
+        content["record"]["medians"]["input_tokens"] = 1
+        artifact.write_text(json.dumps(content))
+        with pytest.raises(MetricsError, match="integrity"):
+            self._compare(run(7))
+
+    def test_untrusted_identity_cannot_inject_text_or_secrets_in_report(self) -> None:
+        for malicious in ("model|prompt", "foo\nsecret", "sk-abcdefghijklmnopqrstuvwxyz"):
+            candidate = run(7)
+            candidate["model"] = malicious
+            with pytest.raises(MetricsError, match="unsafe"):
+                extract(candidate, SHA)
+
+    def test_baseline_reset_requires_audit_reason_and_preserves_history(self) -> None:
+        self._five()
+        candidate = extract(run(7), SHA)[0]
+        with pytest.raises(MetricsError, match="specific reason"):
+            reset(self.history, candidate, "reset", "maintainer")
+        audit = reset(self.history, candidate, "backend kernel upgraded", "maintainer")
+        assert (self.history / "resets" / audit).is_file()
+        assert len(list((self.history / "records").glob("*.json"))) == 5
+        assert compare(self.history, candidate)["state"] == "NO_BASELINE"
+
+
+if __name__ == "__main__":
+    unittest.main()
