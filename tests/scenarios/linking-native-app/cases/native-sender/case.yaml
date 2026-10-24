@@ -1,0 +1,16 @@
+id: native-sender
+title: Native sender links and emits one synthetic fact
+tier: weekly
+status: probation
+implementation: documented
+differs_by: route
+platforms: [linux, macos, windows]
+backends: [any]
+budget: {calls: 1, minutes: 3}
+setup: {apps: [{id: native_app, native: true}]}
+steps:
+  - link: {app: native_app}
+  - event: {app: native_app, type: fake.note, payload: {text: synthetic}}
+predicates:
+  - ledger: {kind: event, type: fake.note, count: ">=1"}
+source_tests: [tests/test_conformance_linking.py, tests/native_app/__main__.py]

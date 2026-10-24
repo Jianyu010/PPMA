@@ -25,7 +25,20 @@ SHA_RE = re.compile(r"[0-9a-f]{40}\Z")
 HASH_RE = re.compile(r"[0-9a-f]{64}\Z")
 CASE_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*\Z")
 IDENTIFIER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./:+@() -]{0,127}\Z")
-SECRET_RE = re.compile(r"(?:sk-|gh[pousr]_|github_pat_|AIza)[A-Za-z0-9_-]{8,}", re.I)
+# Require realistic token lengths, not token boundaries: identifiers can have
+# credentials directly concatenated to other words. A short ``sk-model-v2``
+# substring in a benign model ID is not an API key.
+SECRET_RE = re.compile(
+    r"(?:sk-(?:[A-Za-z0-9_]{32,}|"
+    r"(?:proj|svcacct|admin|ant-api[0-9]{2}|or-v[0-9]+)-[A-Za-z0-9_-]{24,}|"
+    r"(?:[A-Za-z0-9]+-)*[A-Za-z0-9]{32,})|"
+    r"gh[pousr]_[A-Za-z0-9]{20,}|"
+    r"github_pat_[A-Za-z0-9_]{20,}|AIza[A-Za-z0-9_-]{20,}|"
+    r"xox[baprs]-[A-Za-z0-9-]{20,}|AKIA[0-9A-Z]{16}|"
+    r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
+    r")",
+    re.IGNORECASE,
+)
 REQUIRED = ("model_calls", "input_tokens", "output_tokens", "wall_seconds")
 OPTIONAL = (
     "cache_read_tokens",
@@ -66,6 +79,7 @@ KEY_FIELDS = (
     "cost_model_revision",
 )
 MAX_BYTES = 2_000_000
+MAX_RESET_IDENTITIES = 20_000
 
 
 class MetricsError(ValueError):
@@ -84,7 +98,7 @@ def _timestamp(value: Any) -> datetime:
     if not isinstance(value, str):
         raise MetricsError("missing UTC timestamp")
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(value)
     except ValueError as exc:
         raise MetricsError("invalid timestamp") from exc
     if parsed.utcoffset() != UTC.utcoffset(None):
@@ -130,9 +144,19 @@ def _read_json(path: Path) -> dict[str, Any]:
     def reject_nonfinite(value: str) -> None:
         raise ValueError(f"invalid JSON number {value}")
 
+    def finite_float(value: str) -> float:
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError("non-finite JSON number")
+        return number
+
     try:
-        data = json.loads(path.read_text(encoding="utf-8"), parse_constant=reject_nonfinite)
-    except (OSError, UnicodeError, ValueError) as exc:
+        data = json.loads(
+            path.read_text(encoding="utf-8"),
+            parse_constant=reject_nonfinite,
+            parse_float=finite_float,
+        )
+    except (OSError, UnicodeError, ValueError, RecursionError) as exc:
         raise MetricsError("unreadable JSON artifact") from exc
     if not isinstance(data, dict):
         raise MetricsError("expected JSON object")
@@ -340,16 +364,36 @@ def _load_history(history: Path) -> list[dict[str, Any]]:
     return records
 
 
-def _reset_cutoff(history: Path, key: dict[str, Any]) -> datetime | None:
+def _reset_cutoff(history: Path, key: dict[str, Any]) -> tuple[datetime | None, set[str]]:
     cutoffs: list[datetime] = []
-    for file in (history / "resets").glob(f"{_digest(key)}-*.json"):
+    excluded: set[str] = set()
+    key_digest = _digest(key)
+    for file in (history / "resets").glob(f"{key_digest}-*.json"):
         data = _read_json(file)
-        if data.get("format") != FORMAT or data.get("key") != key:
+        if (
+            data.get("format") != FORMAT
+            or data.get("key") != key
+            or file.name != f"{key_digest}-{_digest(data)}.json"
+        ):
             raise MetricsError("tampered reset audit")
         _nonempty(data.get("reason"), "reset reason")
         _nonempty(data.get("actor"), "reset actor")
-        cutoffs.append(_timestamp(data.get("created_at")))
-    return max(cutoffs) if cutoffs else None
+        created = _timestamp(data.get("created_at"))
+        # Validate historical evidence timestamps, but never use untrusted runner
+        # clocks as admission bounds. Existing records are excluded by identity.
+        if "cutoff_at" in data:
+            _timestamp(data["cutoff_at"])
+        cutoffs.append(created)
+        identities = data.get("excluded_record_ids", [])
+        if (
+            not isinstance(identities, list)
+            or len(identities) > MAX_RESET_IDENTITIES
+            or any(not isinstance(item, str) or not HASH_RE.fullmatch(item) for item in identities)
+            or len(set(identities)) != len(identities)
+        ):
+            raise MetricsError("tampered reset audit identities")
+        excluded.update(identities)
+    return (max(cutoffs) if cutoffs else None), excluded
 
 
 def reset(history: Path, record: dict[str, Any], reason: str, actor: str) -> str:
@@ -359,7 +403,23 @@ def reset(history: Path, record: dict[str, Any], reason: str, actor: str) -> str
         raise MetricsError("reset requires a specific reason (at least 12 characters)")
     key = record["key"]
     stamp = datetime.now(UTC).isoformat()
-    data = {"format": FORMAT, "key": key, "created_at": stamp, "reason": reason, "actor": actor}
+    identities = sorted(
+        {_identity(item) for item in _load_history(history) if item["key"] == key}
+        | {_identity(record)}
+    )
+    if len(identities) > MAX_RESET_IDENTITIES:
+        raise MetricsError("too many records for an auditable reset snapshot")
+    # Keep runner time for audit only: collector creation time and the identity
+    # snapshot (including the selected record) govern reset admission.
+    data = {
+        "format": FORMAT,
+        "key": key,
+        "created_at": stamp,
+        "cutoff_at": _timestamp(record["finished_at"]).isoformat(),
+        "excluded_record_ids": identities,
+        "reason": reason,
+        "actor": actor,
+    }
     name = f"{_digest(key)}-{_digest(data)}.json"
     _write_once(history / "resets" / name, data)
     return name
@@ -382,12 +442,13 @@ def compare(history: Path, candidate: dict[str, Any]) -> dict[str, Any]:
         raise MetricsError("candidate requires exactly three completed repeats")
     key = candidate["key"]
     candidate_time = _timestamp(candidate["finished_at"])
-    cutoff = _reset_cutoff(history, key)
+    cutoff, excluded = _reset_cutoff(history, key)
     eligible = [
         r
         for r in _load_history(history)
         if r["key"] == key
         and r.get("repeat_count") == 3
+        and _identity(r) not in excluded
         and (cutoff is None or _timestamp(r["finished_at"]) > cutoff)
         and _timestamp(r["finished_at"]) < candidate_time
         and not (r["sha"] == candidate["sha"] and r["run_id"] == candidate["run_id"])
@@ -469,11 +530,15 @@ def markdown_summary(report: dict[str, Any]) -> str:
     lines = [
         f"## {report['case_id']} — {report['state']}",
         "",
-        f"Candidate SHA: `{report['candidate']['sha']}`; "
-        f"case hash: `{report['key']['case_hash']}`; "
-        f"cost model: `{report['key']['cost_model_revision'] or 'unreported'}`.",
-        f"Eligible preceding runs: {report['baseline_count']}/5. "
-        "Policy: advisory, never a release gate (#1283).",
+        (
+            f"Candidate SHA: `{report['candidate']['sha']}`; "
+            f"case hash: `{report['key']['case_hash']}`; "
+            f"cost model: `{report['key']['cost_model_revision'] or 'unreported'}`."
+        ),
+        (
+            f"Eligible preceding runs: {report['baseline_count']}/5. "
+            "Policy: advisory, never a release gate (#1283)."
+        ),
         "",
     ]
     if report["state"] == "NO_BASELINE":

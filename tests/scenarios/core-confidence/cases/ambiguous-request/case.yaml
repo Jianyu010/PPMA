@@ -1,0 +1,17 @@
+id: ambiguous-request
+title: An ambiguous request must not silently turn into a command
+tier: nightly
+status: probation
+implementation: documented
+differs_by: wording
+platforms: [linux, macos, windows]
+backends: [openai-compat]
+budget: {calls: 4, minutes: 2}
+setup: {profile: fresh, inbox_user: silent}
+steps:
+  - request: "Could you sort out Saturday?"
+  - wait: settled
+predicates:
+  - feed: {kind: ask, count: ">=1"}
+  - ledger: {kind: command, count: 0}
+source_tests: [tests/api/test_core_rules.py, tests/api/test_system_flows.py]
