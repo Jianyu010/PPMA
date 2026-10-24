@@ -4,6 +4,11 @@ Offline: the manager builds ``ReplyAgent`` stand-ins for the API slot, and the l
 transport is checked rather than called. The probe tests below do open one loopback socket each,
 to a server this file starts itself — that is what proves which path PPMA asks for, and no
 provider, key or outbound connection is involved.
+
+The §20 case this file carries by name: D02 (reading what this machine could install is a read
+only: it inspects the machine and filters the reviewed catalog, leaves the local engine unbound and
+routing off, and marks every answer no-store so a second read is a fresh reading of the machine
+rather than the last one handed back).
 """
 
 import asyncio
