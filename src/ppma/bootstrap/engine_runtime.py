@@ -20,7 +20,8 @@ are persisted, under ``"dispatch"`` in engines.json.
 Each slot also remembers every backend's last saved settings (#904), under ``"remembered"``:
 switching the slot to another backend and back offers them again. A slot's API key stays in the
 keychain while the slot uses a CLI backend, for the base URL it was saved with; another URL, a
-cleared key or removing the slot's model (kind ``None``) deletes it, as before. The keychain entry
+cleared key or forgetting the slot's model (kind ``None`` with ``forget``) deletes it. A plain
+Disconnect (kind ``None``) keeps the remembered backends, pins and key (#1344). The keychain entry
 stores that URL beside the key (``{"base_url": …, "key": …}``), and the key is handed out — on
 load, for draft probes, for the health probe and for ``has_api_key`` — only when the entry was
 saved for the URL the request targets (#936); a pre-#936 plain entry is bound, once, to the URL
@@ -2093,6 +2094,8 @@ class EngineManager:
             with self._guard:
                 if change.clear_api_key and change.api_key is not None:
                     raise ValueError("Specify api_key or clear_api_key, not both")
+                if change.forget and change.kind is not None:
+                    raise ValueError("Only removing the model can forget its saved settings")
                 config = _normalize(slot, change)
                 old = dict(self._config[slot])
                 config |= _carried_pin(old, config, self._pins[slot])
@@ -2102,14 +2105,15 @@ class EngineManager:
                 if config["kind"] not in KEYED_KINDS:
                     # A slot's check-in names its URL engine; a CLI kind has its own id.
                     dispatch.pop(slot, None)
-                # Every backend keeps its last saved settings in the slot; removing the slot's
-                # model forgets them all, with the key (#904).
+                # Every backend keeps its last saved settings in the slot (#904). A Disconnect
+                # keeps them, with the pins and the key; only an explicit Forget erases them
+                # (#1344), so a failing engine never costs the owner what they saved.
                 remembered = dict(self._remembered)
                 pins = dict(self._pins)
-                if config["kind"] is None:
+                if config["kind"] is None and change.forget:
                     remembered[slot] = {}
                     pins[slot] = {}
-                else:
+                elif config["kind"] is not None:
                     remembered[slot] = self._remembered[slot] | {
                         config["kind"]: _remembered(config)
                     }
@@ -2123,7 +2127,10 @@ class EngineManager:
                     if kind in KEYED_KINDS
                 ]
             cli = config["kind"] is not None and config["kind"] not in KEYED_KINDS
-            if cli and not change.clear_api_key:
+            # A Disconnect that keeps a keyed backend keeps its key as it is, bound or plain:
+            # the next load binds a plain one to that remembered URL (#936, #1344).
+            kept = config["kind"] is None and not change.forget and bool(keyed)
+            if (cli or kept) and not change.clear_api_key:
                 # A CLI backend leaves the API key where it is: no keychain access at all.
                 old_entry = new_entry = None
                 api_key = None
@@ -2187,7 +2194,7 @@ class EngineManager:
                 self._dispatch = dispatch
                 self._remembered = remembered
                 self._pins = pins
-                if not cli or change.clear_api_key:
+                if not (cli or kept) or change.clear_api_key:
                     self._has_key[slot] = bool(api_key)
                 self._status[slot] = "untested" if replacement is not None else "not_configured"
                 self._detail[slot] = None

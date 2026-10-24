@@ -49,8 +49,8 @@ export const MAIN_KINDS = [
   },
   {
     kind: null,
-    label: t("Not configured (remove saved model)"),
-    hint: t("Press Save to remove this model and its saved API key from PPMA."),
+    label: t("Not configured (keep saved settings)"),
+    hint: t("Press Save to stop using this model. PPMA keeps its settings and API key, so you can pick it again later without retyping."),
     cli: null,
   },
 ];
@@ -854,7 +854,22 @@ export function renderModel(root) {
                 t("Choose an explicit model to control cost. Leaving this blank uses the CLI's default, which may be expensive.")),
               kind === "codex" && sessionField(slot, saved),
             ]
-          : [];
+          : kind === null && Object.keys(view.remembered ?? {}).length > 0
+            ? [
+              // Erasing is its own explicit choice, confirmed on Save (#1344).
+              h("label", { class: "check" },
+                h("input", {
+                  type: "checkbox",
+                  checked: Boolean(values.forget),
+                  "data-engine-forget": slot,
+                  onchange: (event) => {
+                    values.forget = event.target.checked;
+                    state.message = null;
+                  },
+                }),
+                h("span", {}, t("Also forget every saved model and its API key"))),
+            ]
+            : [];
 
     // System-1 sits nested under its checkbox: no heading of its own, just the status.
     const head = title
@@ -1084,7 +1099,7 @@ export function renderModel(root) {
   const changeFor = (slot) => {
     const values = form[slot];
     const kind = values.kind;
-    if (kind === null) return { kind: null };
+    if (kind === null) return values.forget ? { kind: null, forget: true } : { kind: null };
     const saved = savedFor(slot, kind);
     if (kind !== "openai" && kind !== "jiuwenswarm-a2a") {
       const change = { kind, model: (values.model ?? saved.model ?? "").trim() || null };
@@ -1211,6 +1226,8 @@ export function renderModel(root) {
       draw();
       return;
     }
+    if (change.forget && !window.confirm?.(
+      t("Forget every saved model and its API key? You will have to type them again."))) return;
     const previous = state[slot] ?? { kind: null };
     return run(slot, "save", () => engines.update(slot, change), (view) => {
       editing[slot] = false;
