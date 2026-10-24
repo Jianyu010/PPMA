@@ -2,13 +2,15 @@
 
 The §20 cases this file carries: H01 (the frozen request, by identity), H02 (never waited for, never
 queued), H03 (counts, including why nothing was drawn), H05 (a failure is not an empty answer), H08
-(bounded, expired, cancelled, and no words in a log), H10 (one request id, one pair), and S04 (a
-pair keeps the labels it was drawn with, so a private one is refused rather than sent out
-relabelled as a comparison).
+(bounded, expired, cancelled, and no words in a log), H10 (one request id, one pair), B07 (a leg
+that broke spent an unknown amount, never a free one), B08 (a settled run's spend is counted late
+and on its own), and S04 (a pair keeps the labels it was drawn with, so a private one is refused
+rather than sent out relabelled as a comparison).
 
 The store is the only place a shadow run exists. Its tests are therefore about the three ways a
 shadow could hurt the reply it shadows — waiting for it, queueing behind it, keeping it for ever —
-and about the one thing it must never do with the owner's words, which is log them.
+about the one thing it must never do with the owner's words, which is log them, and about what a
+run cost, which stays counted after those words are gone.
 """
 
 from __future__ import annotations
@@ -40,6 +42,9 @@ from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
 NOW = datetime(2026, 10, 24, 9, 0, tzinfo=UTC)
+
+ONE_TOKEN_EACH = Usage(input_tokens=1, output_tokens=1)
+"""What a leg spends when a test does not care: one token in, one out."""
 
 
 def _request(question: str = "hello") -> AskRequest:
@@ -73,9 +78,15 @@ def _pair(
 class SlowAgent:
     """An agent that answers only when the test lets it, so "in flight" lasts as long as needed."""
 
-    def __init__(self, text: str | None = "from the local", error: BaseException | None = None):
+    def __init__(
+        self,
+        text: str | None = "from the local",
+        error: BaseException | None = None,
+        usage: Usage = ONE_TOKEN_EACH,
+    ):
         self.text = text
         self.error = error
+        self.usage = usage
         self.seen: list[AskRequest] = []
         self.started = asyncio.Event()
         self.release = asyncio.Event()
@@ -96,7 +107,7 @@ class SlowAgent:
             options=None,
             calibrated=False,
             provenance=ModelProvenance(adapter="slow", model="slow", at=NOW),
-            usage=Usage(input_tokens=1, output_tokens=1),
+            usage=self.usage,
         )
 
 
@@ -415,5 +426,136 @@ def test_a_reader_sees_the_same_counts_as_the_store() -> None:
         counts = store.counts()
         assert (counts.held, counts.settled, counts.answered, counts.failed) == (1, 1, 1, 0)
         assert store.collected() == counts.held
+
+    asyncio.run(scenario())
+
+
+def test_a_settled_run_counts_what_it_spent() -> None:
+    # B08: the local leg reports its own tokens, and the store keeps them as the comparison's
+    # price on this machine — never folded into the reply the API already answered.
+    async def scenario() -> None:
+        agent = SlowAgent(usage=Usage(input_tokens=11, output_tokens=7))
+        store = ShadowPairs()
+        agent.release.set()
+        assert await store.offer(_pair(), agent) == STORED
+        await store.idle()
+        counts = store.counts()
+        assert (counts.local_input_tokens, counts.local_output_tokens) == (11, 7)
+        assert (counts.costed, counts.uncosted) == (1, 0)
+        # The pair carries its own price too, so a comparison can read one run's cost without
+        # summing a store that may have forgotten its neighbours since.
+        assert store.records()[0].local_usage == Usage(input_tokens=11, output_tokens=7)
+
+    asyncio.run(scenario())
+
+
+def test_two_runs_add_up_and_one_request_cannot_be_charged_twice() -> None:
+    # B08 with H10: a re-draw of a request that already has a pair spends nothing, because no
+    # second run happens; a total that grew on a duplicate would double-count one request.
+    async def scenario() -> None:
+        agent = SlowAgent(usage=Usage(input_tokens=5, output_tokens=2))
+        store = ShadowPairs()
+        for request_id in ("req-1", "req-2"):
+            agent.release.set()
+            assert await store.offer(_pair(request_id), agent) == STORED
+            await store.idle()
+            agent.release.clear()
+        before = store.counts()
+        assert await store.offer(_pair("req-2"), agent) == DUPLICATE
+        after = store.counts()
+        assert (before.local_input_tokens, before.local_output_tokens) == (10, 4)
+        assert (after.local_input_tokens, after.local_output_tokens) == (10, 4)
+        assert after.costed == 2
+
+    asyncio.run(scenario())
+
+
+def test_a_failed_run_is_counted_as_unknown_and_not_as_free() -> None:
+    # B07: a leg that broke reported nothing about what it burned, so it is counted as uncosted.
+    # Reading that silence as zero would let a run that spent tokens lower the average.
+    async def scenario() -> None:
+        agent = SlowAgent(error=TimeoutError())
+        store = ShadowPairs()
+        agent.release.set()
+        assert await store.offer(_pair(), agent) == STORED
+        await store.idle()
+        counts = store.counts()
+        assert (counts.failed, counts.answered) == (1, 0)
+        assert (counts.costed, counts.uncosted) == (0, 1)
+        assert (counts.local_input_tokens, counts.local_output_tokens) == (0, 0)
+
+    asyncio.run(scenario())
+
+
+def test_a_non_text_answer_still_counts_the_tokens_it_burned() -> None:
+    # H05 with B08: an answer this slice cannot compare is still a run the machine paid for, so
+    # the comparison count stays honest even though the pair can never be scored.
+    async def scenario() -> None:
+        agent = SlowAgent(text=None, usage=Usage(input_tokens=30, output_tokens=9))
+        store = ShadowPairs()
+        agent.release.set()
+        assert await store.offer(_pair(), agent) == STORED
+        await store.idle()
+        counts = store.counts()
+        assert (counts.answered, counts.failed) == (0, 1)
+        assert (counts.local_input_tokens, counts.local_output_tokens) == (30, 9)
+        assert (counts.costed, counts.uncosted) == (1, 0)
+
+    asyncio.run(scenario())
+
+
+def test_forgetting_the_pairs_keeps_what_the_comparison_already_cost() -> None:
+    # B08: the words go when the switch is turned off (§8.2), but the spend is a fact about the
+    # machine and stays counted; a store that reset it would make every session look free.
+    async def scenario() -> None:
+        agent = SlowAgent(usage=Usage(input_tokens=8, output_tokens=3))
+        store = ShadowPairs()
+        agent.release.set()
+        assert await store.offer(_pair(), agent) == STORED
+        await store.idle()
+        await store.stop()
+        counts = store.counts()
+        assert (counts.held, counts.answered) == (0, 0)
+        assert (counts.local_input_tokens, counts.local_output_tokens) == (8, 3)
+        assert counts.costed == 1
+
+    asyncio.run(scenario())
+
+
+def test_the_spend_is_late_so_a_reply_is_never_held_back_for_it() -> None:
+    # H02 with B08: the offer has already returned when the local leg is still running, so at the
+    # moment the owner's reply exists the comparison has not been charged yet — the count appears
+    # only when the shadow settles, which is why it can never inflate the reply it shadows.
+    async def scenario() -> None:
+        agent = SlowAgent(usage=Usage(input_tokens=4, output_tokens=4))
+        store = ShadowPairs()
+        assert await store.offer(_pair(), agent) == STORED
+        await agent.started.wait()
+        during = store.counts()
+        assert (during.costed, during.uncosted) == (0, 0)
+        assert (during.local_input_tokens, during.local_output_tokens) == (0, 0)
+        agent.release.set()
+        await store.idle()
+        after = store.counts()
+        assert (after.local_input_tokens, after.local_output_tokens) == (4, 4)
+        assert after.costed == 1
+
+    asyncio.run(scenario())
+
+
+def test_a_daemon_that_reports_a_negative_count_cannot_refund_the_others() -> None:
+    # B08: the totals are a floor on what was spent. A broken daemon reporting -100 must not be
+    # able to spend down the tokens a good run already cost.
+    async def scenario() -> None:
+        store = ShadowPairs()
+        good = SlowAgent(usage=Usage(input_tokens=10, output_tokens=2))
+        bad = SlowAgent(usage=Usage(input_tokens=-100, output_tokens=-100))
+        for request_id, agent in (("req-1", good), ("req-2", bad)):
+            agent.release.set()
+            assert await store.offer(_pair(request_id), agent) == STORED
+            await store.idle()
+        counts = store.counts()
+        assert (counts.local_input_tokens, counts.local_output_tokens) == (10, 2)
+        assert (counts.costed, counts.uncosted) == (2, 0)
 
     asyncio.run(scenario())

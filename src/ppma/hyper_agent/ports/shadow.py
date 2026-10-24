@@ -21,6 +21,7 @@ from datetime import datetime
 from typing import Protocol
 
 from ppma.hyper_agent.ports.ask import Agent, AskRequest
+from ppma.hyper_agent.ports.types import Usage
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,25 +56,39 @@ class ShadowRecord:
     did not, and a failure is kept as a failure rather than as an empty answer, so a comparison
     cannot read "the model broke" as "the model said nothing" (H05). ``finished_at`` is ``None``
     while the run is still going, which is how a caller tells a pending pair from a settled one.
+
+    ``local_usage`` is what the run reported it spent, and it is deliberately not part of the pair:
+    it is a number about the machine, not about the owner's words, so forgetting a pair (a switch
+    turned off, a full store, a day gone by) need not forget what the comparison already cost
+    (§20 B07, B08). ``None`` means the run reported nothing — a failure, or an engine that does not
+    count — and never that it was free.
     """
 
     pair: ShadowPair
     local_text: str | None = None
     failure: str | None = None
     finished_at: datetime | None = None
+    local_usage: Usage | None = None
 
     @property
     def settled(self) -> bool:
         """Whether the local leg has been asked and has answered (or failed) already."""
         return self.finished_at is not None
 
-    def with_answer(self, text: str, at: datetime) -> ShadowRecord:
-        """The record of a local answer, keeping the pair it answered."""
-        return replace(self, local_text=text, failure=None, finished_at=at)
+    def with_answer(self, text: str, at: datetime, *, usage: Usage | None = None) -> ShadowRecord:
+        """The record of a local answer, keeping the pair it answered and what the run spent."""
+        return replace(self, local_text=text, failure=None, finished_at=at, local_usage=usage)
 
-    def with_failure(self, reason: str, at: datetime) -> ShadowRecord:
-        """The record of a local failure, kept apart from an answer that was merely empty."""
-        return replace(self, local_text=None, failure=reason, finished_at=at)
+    def with_failure(
+        self, reason: str, at: datetime, *, usage: Usage | None = None
+    ) -> ShadowRecord:
+        """The record of a local failure, kept apart from an answer that was merely empty.
+
+        ``usage`` is passed when the run spent something before it failed — a truncated or
+        unusable answer still cost the machine its tokens (§20 B07), and a failure that counted
+        nothing must stay countable as "nothing was reported" rather than being priced at zero.
+        """
+        return replace(self, local_text=None, failure=reason, finished_at=at, local_usage=usage)
 
 
 class ShadowSink(Protocol):

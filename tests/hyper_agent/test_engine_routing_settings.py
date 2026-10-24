@@ -906,6 +906,61 @@ def test_the_diagnostics_say_why_no_shadow_pairs_exist(
     assert shadow.pending == 0
 
 
+def test_the_diagnostics_carry_what_a_shadow_run_spent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B08: a comparison's spend is part of the counts the owner reads, not only its coverage."""
+
+    class Counting:
+        """A local engine that answers at once and reports a spend a reader can check."""
+
+        @property
+        def name(self) -> str:
+            return "counting"
+
+        async def ask(self, request: AskRequest) -> AskAnswer:
+            return AskAnswer(
+                text="from the local",
+                json=None,
+                options=None,
+                calibrated=False,
+                provenance=ModelProvenance(
+                    adapter="counting", model="counting", at=datetime.now(UTC)
+                ),
+                usage=Usage(input_tokens=120, output_tokens=45),
+            )
+
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    manager.set_routing(RoutingUpdate(shadow=ShadowUpdate(enabled=True)))
+    pair = ShadowPair(
+        request_id="req-1",
+        task="converse.reply",
+        probability=1.0,
+        window="warmup",
+        created_at=datetime.now(UTC),
+        request=AskRequest(
+            task="converse.reply",
+            instructions="reply",
+            question="hello",
+            shape=TextShape(),
+            budget=AskBudget(max_seconds=30),
+        ),
+        api_text="from the api",
+    )
+
+    async def scenario() -> str:
+        outcome = await manager.shadow_pairs.offer(pair, Counting())
+        await manager.shadow_pairs.idle()
+        return outcome
+
+    assert asyncio.run(scenario()) == "stored"
+    shadow = manager.routing_counts().shadow
+    assert (shadow.local_input_tokens, shadow.local_output_tokens) == (120, 45)
+    assert (shadow.costed, shadow.uncosted) == (1, 0)
+    # Non-vacuous: the same run is what the coverage counts, so the spend is not a stray number.
+    assert (shadow.answered, shadow.settled) == (1, 1)
+
+
 def test_put_routing_saves_the_dial(client: TestClient) -> None:
     response = client.put("/_local/routing", json={"strictness": 0})
     assert response.status_code == 200

@@ -332,6 +332,22 @@ pairs with it, because they belong to a configuration the owner has just left. W
 yet is the comparison: pairs are kept and nothing weighs them, so no switch or rate claims a
 learning effect, and the reference scores a routing decision would read are still absent.
 
+**A comparison's spend is counted, late, and then the words are forgotten.** Each settled run
+reports what it cost — the prompt and completion tokens the local engine counted — and the store
+keeps those two sums apart from the pairs (`ShadowCounts.local_input_tokens`, `local_output_tokens`).
+The number exists only once the run settles, which is necessarily after the reply it shadowed was
+already answered, so it cannot be folded into that reply's accounting; and a re-draw of a request
+that already has a pair starts no second run, so nothing is charged twice. Forgetting the pairs —
+the switch off, a full store, a day gone by — forgets their text but not what the machine already
+spent, because that spend is a fact about this computer rather than a copy of the owner's traffic. A
+run that reported nothing (a leg that broke, an engine that does not count) is counted as *unknown*,
+never as free: `costed` and `uncosted` are the denominator, so a total from these sums is always a
+floor and never an average presented as complete (H05). The four numbers are read back through
+`ShadowCoverage` on the diagnostics route, beside the coverage counts and for the same reason: a
+counter the store keeps and the status has no field for is a number nobody can act on. None of it is
+money — local inference bills no API dollars — so the sums say what a comparison cost the machine,
+not what routing saved (§20 B07, B08, B13).
+
 **What switched is countable, and the counts carry no content.** `GET
 /_local/routing/diagnostics` reports, per process, how many asks the router saw, which engine was
 tried first, which one answered, how many switched and how many failed, with the transport reasons

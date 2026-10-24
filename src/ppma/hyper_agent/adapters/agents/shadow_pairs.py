@@ -20,6 +20,12 @@ task names (H08), so a log or a crash dump is not a copy of the owner's traffic.
 *One pair per request.* A retry, a re-read or a second draw of the same request never becomes a
 second pair (H10), because two records of one request would weigh twice in any average computed
 from them.
+
+*What a run cost stays counted.* A finished run reports what it spent, and that number is kept
+apart from the pair: the words can be forgotten — a switch turned off, a full store, a day gone by
+— while the tokens the comparison already burned are still a fact about the machine (§20 B07,
+B08). The count is taken when the run settles, which is after the reply it shadowed was already
+answered, so it is late by construction and can never be folded into that reply's accounting.
 """
 
 from __future__ import annotations
@@ -33,6 +39,7 @@ from datetime import UTC, datetime, timedelta
 
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.hyper_agent.ports.shadow import ShadowPair, ShadowRecord
+from ppma.hyper_agent.ports.types import Usage
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +78,19 @@ class ShadowCounts:
     closed_skips: int
     pending: int
     skips: dict[str, int]
+    local_input_tokens: int
+    """Prompt tokens the local legs reported spending since this process started (§20 B08)."""
+    local_output_tokens: int
+    """Tokens the local legs reported writing since this process started."""
+    costed: int
+    """Settled runs that reported a spend, which is the denominator of the two sums above."""
+    uncosted: int
+    """Settled runs that reported nothing — a failure, or an engine that does not count.
+
+    Kept because a total computed from ``costed`` runs is only a floor: without this, "the
+    comparisons cost 4 000 tokens" could not be told apart from "the comparisons spent nothing at
+    all", and a run that never reported would read as free (H05, §20 B07).
+    """
 
 
 class ShadowPairs:
@@ -100,6 +120,12 @@ class ShadowPairs:
         self._dropped = 0
         self._closed_skips = 0
         self._stored = 0
+        # What the local legs spent, accumulated rather than derived from the held pairs: a pair's
+        # words may be forgotten, but the tokens the comparison already burned are still spent.
+        self._local_input = 0
+        self._local_output = 0
+        self._costed = 0
+        self._uncosted = 0
         # Requests the router never offered, by short reason: the denominator coverage needs (H03).
         self._skips: dict[str, int] = {}
 
@@ -133,6 +159,10 @@ class ShadowPairs:
             stored=self._stored,
             pending=len(records) - len(settled),
             skips=dict(self._skips),
+            local_input_tokens=self._local_input,
+            local_output_tokens=self._local_output,
+            costed=self._costed,
+            uncosted=self._uncosted,
         )
 
     def note_skip(self, reason: str) -> None:
@@ -225,6 +255,9 @@ class ShadowPairs:
         try:
             answer = await agent.ask(pair.request)
         except Exception as exc:  # a shadow failure is a datum, never a failure of the reply
+            # Nothing was reported about what the failed leg spent, so it is counted as unknown
+            # rather than as a free run (§20 B07).
+            self._cost(None)
             self._settle(record, record.with_failure(type(exc).__name__, self._clock()))
             logger.info("shadow: %s did not answer (%s)", pair.request_id, type(exc).__name__)
             return
@@ -238,10 +271,32 @@ class ShadowPairs:
         if text is None:
             # A JSON or options answer is not a text this slice can compare; saying so keeps it
             # out of the answered count instead of reading an absent field as an empty answer (H05).
-            self._settle(record, record.with_failure("answered in a non-text shape", self._clock()))
+            self._cost(answer.usage)
+            self._settle(
+                record,
+                record.with_failure(
+                    "answered in a non-text shape", self._clock(), usage=answer.usage
+                ),
+            )
             return
-        self._settle(record, record.with_answer(text, self._clock()))
+        self._cost(answer.usage)
+        self._settle(record, record.with_answer(text, self._clock(), usage=answer.usage))
         logger.info("shadow: %s answered", pair.request_id)
+
+    def _cost(self, usage: Usage | None) -> None:
+        """Count what one settled run spent, whether or not its pair is still held (§20 B08).
+
+        A run that reported nothing is counted as unknown, never as free: the two sums are only a
+        floor, and this is how a caller says so.
+        """
+        if usage is None:
+            self._uncosted += 1
+            return
+        self._costed += 1
+        # A daemon that reports a negative count is not believed; a negative total would let one
+        # bad run refund the spend of the good ones.
+        self._local_input += max(usage.input_tokens, 0)
+        self._local_output += max(usage.output_tokens, 0)
 
     def _settle(self, record: ShadowRecord, settled: ShadowRecord) -> None:
         """Replace the pending record with its settled form, where it still exists."""

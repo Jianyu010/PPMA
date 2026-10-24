@@ -316,6 +316,12 @@ def test_the_status_models_have_nowhere_to_put_a_prompt() -> None:
         "dropped",
         "closed_skips",
         "skips",
+        # What the comparisons cost the machine, and how many runs reported it: numbers about this
+        # computer, never about what was asked (B07, B08).
+        "local_input_tokens",
+        "local_output_tokens",
+        "costed",
+        "uncosted",
     }
     for model in (RoutingCounts, ShadowCoverage):
         assert model.model_config.get("extra") == "forbid"

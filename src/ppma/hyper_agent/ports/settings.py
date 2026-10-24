@@ -318,6 +318,22 @@ class ShadowCoverage(BaseModel):
     closed_skips: int = 0
     skips: dict[str, int] = Field(default_factory=dict)
     """Why a request was never offered, by short reason, so coverage has a denominator (H05)."""
+    local_input_tokens: int = 0
+    """Prompt tokens the local legs reported spending: what the comparisons cost the machine.
+
+    Not money and not a saving: local inference bills no API dollars, so this is read beside the API
+    cost rather than subtracted from it (§20 B08, B13).
+    """
+    local_output_tokens: int = 0
+    """Tokens the local legs reported writing, on the same reading as the prompt side above."""
+    costed: int = 0
+    """Settled runs that reported a spend, which is the denominator of the two sums above."""
+    uncosted: int = 0
+    """Settled runs that reported nothing — a failure, or an engine that does not count.
+
+    While this is above zero the sums are a floor, never an average: reading that silence as zero
+    would let runs that did spend make the comparisons look free (H05, §20 B07).
+    """
 
 
 class RoutingCounts(BaseModel):
