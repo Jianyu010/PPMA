@@ -50,11 +50,12 @@ bound once, on first load, to the URL `engines.json` names for its slot (its
 current or remembered API backend), and rewritten bound right away — a best-effort
 rewrite, retried on the next load. A plain entry no load can bind, because the slot
 names no API URL, is deleted: on load, on a save that supplies no key and on
-Disconnect, never left in the vault for a later save to bind. A keychain value that
+a Disconnect or Forget, never left in the vault for a later save to bind. A keychain value that
 is a JSON object but not the exact bound shape is malformed, not a key: it fails
 closed, never handed out or rewritten. A blank key keeps the existing credential at
 the same endpoint; changing the endpoint clears it unless a new key is supplied.
-Disconnect removes the credential. Remote HTTP endpoints require the GUI's explicit
+A Disconnect keeps the credential while the slot remembers an API backend; Forget removes it
+(#1344). Remote HTTP endpoints require the GUI's explicit
 insecure-HTTP checkbox; HTTPS is the default requirement.
 
 Each slot remembers every backend's last saved settings (#904), under `remembered` in
@@ -62,8 +63,17 @@ Each slot remembers every backend's last saved settings (#904), under `remembere
 `has_api_key`. Saving a CLI backend leaves the slot's API key in the keychain for the base URL it
 was saved with, so switching back to API at that URL with a blank key keeps it, and a draft test
 there may use it. The GUI refills a backend's fields from its unsaved edits in this session, else
-from what the slot remembers. Saving API at another URL without a key, clearing the key, or
-**Not configured (remove saved model)** deletes the key; the last also forgets every backend.
+from what the slot remembers. Saving API at another URL without a key, or clearing the key,
+deletes the key.
+
+Removing the model (`PUT /_local/engines/{slot}` with `{"kind": null}`, the GUI's **Not configured
+(keep saved settings)**) only disconnects it (#1344): the slot keeps every remembered backend, its
+pins and its API key, so picking the same backend again with a blank key needs no retyping. Only
+`{"kind": null, "forget": true}` (the GUI's **Also forget every saved model and its API key**,
+confirmed before it is sent) erases them; `forget` with any other kind is refused. A Disconnect
+that keeps an API backend's key never touches the keychain; a Forget on a keychain that cannot be
+read fails rather than leave the key behind. A failing engine, such as a gateway answering 502,
+used to invite a Disconnect that erased what the owner had typed.
 
 ## Engine trust per slot (#433, ADR-0033)
 
@@ -79,7 +89,7 @@ own pin in `engines.json` (`pins`, keyed by CLI kind or by `openai` and the base
 back restores it; a switch to a provider with no pin of
 its own keeps the previous pin and marks it `trust_kept_from` (the previous provider: its CLI kind
 or API host) until the owner sets the trust again, keeping or changing it. A slot with no pin stays
-on the default; removing the slot's model forgets every pin. `EngineView` reports `trust`,
+on the default; forgetting the slot's model forgets every pin (a plain Disconnect keeps them, #1344). `EngineView` reports `trust`,
 `cleared`, `trust_source` (`owner` or `default`) and `trust_kept_from`. The connection test carries nothing of the user's, so it passes any trust. A System-1
 engine the request may not reach hands it to main, which applies its own check; a refusal sends
 nothing, so it never marks an engine as failing.
@@ -360,9 +370,11 @@ the entered values and the editor open.
 
 ### Review follow-up: removing Main without a Disconnect button
 
-The Main provider selector includes **Not configured (remove saved model)**.
-Selecting it and pressing the existing Save button sends `{kind: null}`
-and deletes the OS-vault credential, while retaining the original GUI layout
+The Main provider selector includes **Not configured (keep saved settings)**.
+Selecting it and pressing the existing Save button sends `{kind: null}`, which
+disconnects and keeps the saved settings and credential (#1344); ticking **Also
+forget every saved model and its API key** sends `{kind: null, forget: true}`
+after a confirmation and deletes them, while retaining the original GUI layout
 and **not** reintroducing a Disconnect button. A modified but unsaved
 provider/URL/model/key makes Test connection unavailable with a Save-first hint;
 it must never test the previous saved adapter while appearing to test the new

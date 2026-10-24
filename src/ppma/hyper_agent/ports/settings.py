@@ -32,6 +32,9 @@ class EngineUpdate(BaseModel):
     """JiuwenSwarm only (#807): the owner attests that the pinned gateway runs with tools
     disabled or read-only and does not expose reasoning as working state. A JiuwenSwarm
     backend cannot be saved without it; this is an attestation, not remote proof."""
+    forget: bool = False
+    """With ``kind=None`` only (#1344): also erase the slot's remembered backends, pins and
+    API key. A plain ``kind=None`` disconnects and keeps them for the next reconnect."""
 
 
 class RememberedEngine(BaseModel):

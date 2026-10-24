@@ -150,7 +150,7 @@ def test_secrets_never_enter_settings_file_and_survive_restart(tmp_path: Path) -
     reopened = EngineManager(path=path, secrets=keychain)
     assert reopened.views()[0].has_api_key
     assert reopened.views()[0].status == "untested"
-    reopened.update("main", EngineUpdate(kind=None))
+    reopened.update("main", EngineUpdate(kind=None, forget=True))
     assert "main" not in keychain.data
 
 
@@ -1905,7 +1905,7 @@ def test_a_refused_migration_rewrite_still_hands_out_the_key(
     }
 
 
-def test_removing_the_model_forgets_every_backend_and_the_key(tmp_path: Path) -> None:
+def test_forgetting_the_model_forgets_every_backend_and_the_key(tmp_path: Path) -> None:
     keychain = MemorySecrets()
     manager = EngineManager(path=tmp_path / "engines.json", secrets=keychain)
     manager.update(
@@ -1913,9 +1913,61 @@ def test_removing_the_model_forgets_every_backend_and_the_key(tmp_path: Path) ->
         EngineUpdate(kind="openai", base_url="https://a.example/v1", model="m", api_key="k"),
     )
     manager.update("main", EngineUpdate(kind="opencode", model="x/y"))
-    removed = manager.update("main", EngineUpdate(kind=None))
+    removed = manager.update("main", EngineUpdate(kind=None, forget=True))
     assert removed.remembered == {}
     assert "main" not in keychain.data
+
+
+def test_a_disconnect_keeps_every_backend_and_the_key(tmp_path: Path) -> None:
+    """#1344: removing the model only stops using it; reconnecting needs no retyping."""
+    path = tmp_path / "engines.json"
+    keychain = MemorySecrets()
+    url = "https://a.example/v1"
+    manager = EngineManager(path=path, secrets=keychain)
+    manager.update("main", EngineUpdate(kind="openai", base_url=url, model="m", api_key="k"))
+    manager.update("main", EngineUpdate(kind="opencode", model="x/y"))
+    removed = manager.update("main", EngineUpdate(kind=None))
+    assert removed.kind is None
+    assert removed.status == "not_configured"
+    assert set(removed.remembered) == {"openai", "opencode"}
+    assert removed.remembered["openai"].has_api_key
+    assert json.loads(keychain.data["main"]) == {"base_url": url, "key": "k"}
+    # A restart keeps it too, and reconnecting with a blank key field uses the saved key.
+    reopened = EngineManager(path=path, secrets=keychain)
+    assert reopened.views()[0].remembered["openai"].has_api_key
+    view = reopened.update("main", EngineUpdate(kind="openai", base_url=url, model="m"))
+    assert view.has_api_key
+    assert view.status == "untested"
+
+
+def test_a_disconnect_on_an_unreadable_vault_keeps_a_remembered_key(tmp_path: Path) -> None:
+    """#1344: a Disconnect that keeps the key never touches the vault, so a locked one is fine;
+    a Forget on it still fails rather than leave the key behind (#936)."""
+
+    class Unreadable(MemorySecrets):
+        def get(self, slot: str) -> str | None:
+            raise RuntimeError("OS keychain is locked")
+
+    keychain = MemorySecrets()
+    path = tmp_path / "engines.json"
+    url = "https://a.example/v1"
+    EngineManager(path=path, secrets=keychain).update(
+        "main", EngineUpdate(kind="openai", base_url=url, model="m", api_key="k")
+    )
+    locked = Unreadable()
+    locked.data = dict(keychain.data)
+    manager = EngineManager(path=path, secrets=locked)
+    assert manager.update("main", EngineUpdate(kind=None)).kind is None
+    assert "main" in locked.data
+    with pytest.raises(RuntimeError):
+        manager.update("main", EngineUpdate(kind=None, forget=True))
+    assert "main" in locked.data
+
+
+def test_only_removing_the_model_can_forget(tmp_path: Path) -> None:
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    with pytest.raises(ValueError, match="Only removing the model"):
+        manager.update("main", EngineUpdate(kind="opencode", model="x/y", forget=True))
 
 
 def test_malformed_remembered_entry_is_dropped_not_fatal(tmp_path: Path) -> None:
