@@ -41,7 +41,7 @@ from ppma.hyper_agent.ports.errors import (
     TransientInferenceError,
 )
 from ppma.hyper_agent.ports.settings import RouteTarget, RoutingView, SwitchReason
-from ppma.hyper_agent.ports.shadow import ShadowPair, ShadowSink
+from ppma.hyper_agent.ports.shadow import EngineIdentity, ShadowPair, ShadowSink
 
 logger = logging.getLogger(__name__)
 
@@ -256,6 +256,24 @@ def request_tokens(request: AskRequest) -> int:
     return math.ceil((characters - wide) / 4) + wide
 
 
+def _local_identity(view: RoutingView) -> EngineIdentity:
+    """Which local engine a pair drawn right now belongs to (§20 H10, E04).
+
+    Read from the binding that is about to answer rather than from the install record: an attached
+    runtime the owner started leaves that record empty and may have no ``installed_model``, while
+    the binding is exactly the thing being asked. The digest comes from the catalog selection when
+    the owner chose a managed install, because that is the only place this build knows which build
+    of a tag the bytes are — an absent digest stays absent rather than being filled from the tag,
+    which can be re-pointed under it.
+    """
+    selection = view.local.catalog_selection
+    return EngineIdentity(
+        provider=view.local.provider,
+        model=view.local.model,
+        digest=selection.digest if selection is not None else None,
+    )
+
+
 class LocalRouterAgent:
     """Try the preferred engine, then at most once the other one, inside one reply's bound.
 
@@ -411,6 +429,14 @@ class LocalRouterAgent:
             # The policy it was drawn under: a pair only stands in for a later ask of the same
             # request when the version has not changed under it (§13 point 7).
             policy_version=view.settings.policy_version,
+            # Which two engines produced the answers, so the sample is attributable to a model
+            # rather than to "the local model" in general (H10, §20 E04). The local side is read
+            # from the binding that is about to be asked, the API side from the answer's own
+            # provenance: neither is inferred from what happens to be installed later.
+            local_engine=_local_identity(view),
+            api_engine=EngineIdentity(
+                provider=answer.provenance.adapter, model=answer.provenance.model
+            ),
         )
         try:
             await sink.offer(pair, local)

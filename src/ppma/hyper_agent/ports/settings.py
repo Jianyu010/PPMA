@@ -365,6 +365,14 @@ class ShadowCoverage(BaseModel):
     """
     verdict_reasons: dict[str, int] = Field(default_factory=dict)
     """Why pairs went unjudged, by short reason — the denominator of a coverage gap (§18.5)."""
+    by_local_model: dict[str, int] = Field(default_factory=dict)
+    """Settled pairs per local engine, so one model's samples cannot be read as another's (H10).
+
+    Keyed by the engine's short name (``ollama/llama3.2:3b``), not by a request or an answer. The
+    rule this serves is §20 E04: a score belongs to the model that produced it, and a pair drawn
+    for a model the owner has since replaced stays that model's evidence. Two rows are two models;
+    one row is one model, however many times the owner re-points the binding at it.
+    """
 
 
 class RoutingCounts(BaseModel):

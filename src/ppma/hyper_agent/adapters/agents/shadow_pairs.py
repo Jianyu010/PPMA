@@ -77,6 +77,14 @@ DEFAULT_PAIR_LIMIT = 200
 DEFAULT_TTL_SECONDS = 24 * 60 * 60.0
 """A pair is forgotten a day after it was drawn, whether or not anything compared it."""
 
+UNSTATED_ENGINE = "unstated"
+"""The row a pair with no recorded identity is counted under (§20 H10).
+
+A pair kept before this build named its engines cannot say which model answered it, so it is
+counted as unknown rather than attributed to whichever model happens to be bound when someone
+reads the number.
+"""
+
 
 @dataclass(frozen=True, slots=True)
 class ShadowCounts:
@@ -125,6 +133,32 @@ class ShadowCounts:
     """Settled pairs nothing here can judge, so the judged count is below the reference count."""
     verdict_reasons: dict[str, int]
     """Why pairs went unjudged, by short reason, so a coverage gap has a denominator (§18.5)."""
+    by_local_model: dict[str, int]
+    """Settled pairs per local engine, keyed by ``EngineIdentity.key`` (§20 H10, E04).
+
+    One row per model, never one blended number: when the owner swaps models the old pairs are
+    evidence about an engine that is no longer installed. §20 E04 says an old profile lapses
+    rather than inheriting another model's score, and adding those pairs to the new model's
+    count would be exactly that inheritance. A pair whose model name is unknown is its own row
+    (``provider/unstated``) rather than being spread across the models that happen to be known.
+    """
+
+
+def _by_local_model(settled: list[ShadowRecord]) -> dict[str, int]:
+    """How many settled pairs belong to each local engine, by ``EngineIdentity.key`` (§20 E04).
+
+    Settled rather than answered: a failed run is evidence about a model too — the technical
+    failures are the worst rows of any comparison — so the failures stay in the row of the engine
+    that produced them instead of vanishing from it. A record with no identity at all is counted
+    under the provider-less key ``unstated``, because a pair kept before this build named its
+    engines says nothing about which model answered it.
+    """
+    counts: dict[str, int] = {}
+    for record in settled:
+        identity = record.pair.local_engine
+        key = identity.key if identity is not None else UNSTATED_ENGINE
+        counts[key] = counts.get(key, 0) + 1
+    return dict(sorted(counts.items()))
 
 
 class ShadowPairs:
@@ -214,6 +248,7 @@ class ShadowPairs:
             differs=sum(1 for verdict in verdicts if verdict.name == DIFFERS),
             uncomparable=sum(1 for verdict in verdicts if verdict.name == UNCOMPARABLE),
             verdict_reasons=dict(sorted(reasons.items())),
+            by_local_model=_by_local_model(settled),
             promoted=self._promoted,
             promoted_input_tokens=self._promoted_input,
             promoted_output_tokens=self._promoted_output,

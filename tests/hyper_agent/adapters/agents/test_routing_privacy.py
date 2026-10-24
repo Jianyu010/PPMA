@@ -328,6 +328,11 @@ def test_the_status_models_have_nowhere_to_put_a_prompt() -> None:
         "differs",
         "uncomparable",
         "verdict_reasons",
+        # Which model each settled pair is evidence about, keyed by the short engine spelling. A
+        # model name is not a prompt and not an answer: the routing view already reports the bound
+        # one, so a count beside it adds no disclosure - and without it a sample collected from a
+        # model the owner has since swapped would be read as evidence about the new one (H10, E04).
+        "by_local_model",
         # The part of that spend a reply used, so a promoted shadow is charged once and not twice
         # (line 452). Counts and token counts only: no field here names the request it answered.
         "promoted",

@@ -587,6 +587,7 @@ def _shadow_coverage(counts: ShadowCounts) -> ShadowCoverage:
         differs=counts.differs,
         uncomparable=counts.uncomparable,
         verdict_reasons=dict(counts.verdict_reasons),
+        by_local_model=dict(counts.by_local_model),
     )
 
 

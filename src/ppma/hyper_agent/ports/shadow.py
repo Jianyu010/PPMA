@@ -37,6 +37,55 @@ from typing import Any, Protocol
 from ppma.hyper_agent.ports.ask import Agent, AskRequest
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
+UNSTATED_MODEL = "unstated"
+"""What an identity says instead of a model name when the build does not know one.
+
+A word rather than an empty string, because it appears in a count beside real model names and
+"unstated" reads as a missing fact while ``""`` reads as a model with no name.
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class EngineIdentity:
+    """Which engine produced one side of a pair, so a sample can be attributed (#773 H10, E04).
+
+    A number computed from pairs is a statement about *a model*, not about models in general: when
+    the owner swaps ``llama3.2:3b`` for ``qwen3:4b`` the old pairs are evidence about an engine that
+    is no longer installed. §20 E04 says the old profile lapses and does not inherit another
+    model's score, and that rule can only be applied by something able to tell the two apart,
+    which is what this value is for.
+
+    ``provider`` is the runtime the answer came from — ``ollama`` for a local binding, the adapter
+    id (``openai``, ``claude-code``, …) for the API side. ``model`` is the model name when the build
+    knows one, and ``None`` when it does not, which is stated rather than guessed: an attached
+    runtime the owner started themselves may answer without ever telling PPMA its model name.
+    ``digest`` is the pinned manifest digest of a managed install (§8.4), and ``None`` for a model
+    whose bytes PPMA did not choose — a tag can be re-pointed and this build refuses to invent the
+    hash it would need to tell two builds of the same tag apart.
+
+    Nothing here ranks the engines. Two identities are the same engine or they are not; the
+    comparison is a string, which is the only thing this build is entitled to say about them.
+    """
+
+    provider: str
+    model: str | None = None
+    digest: str | None = None
+
+    @property
+    def key(self) -> str:
+        """A short stable spelling, so counts can be grouped by engine without the values.
+
+        Deliberately not the tuple: a card or a report shows this beside a number, and a reader
+        comparing "ollama/llama3.2:3b" with "ollama/qwen3:4b" learns which sample is which without
+        being handed an internal repr. The digest is truncated to twelve characters for the same
+        reason the install record shows short hashes: enough to tell two builds apart, not a claim
+        that the reader should compare 64 characters by eye.
+        """
+        model = self.model or UNSTATED_MODEL
+        if self.digest:
+            return f"{self.provider}/{model}@{self.digest[:12]}"
+        return f"{self.provider}/{model}"
+
 
 @dataclass(frozen=True, slots=True)
 class ShadowPair:
@@ -62,6 +111,12 @@ class ShadowPair:
     request it is what makes one pair substitutable for another ask: §13 point 7 only lets a
     running or finished shadow stand in as the API's one backup when it is the *same* version,
     input and labels, and a policy change is exactly the case where it is not.
+
+    ``local_engine`` and ``api_engine`` say which two models produced the answers, so a sample can
+    be attributed to an engine rather than to "the local model" in general (H10, §20 E04). Both are
+    optional because a pair is still worth keeping when one side's name is unknown, and a missing
+    identity is recorded as unknown rather than filled in from whatever is bound now — the pair is
+    about the engine that answered it, which may not be the one installed today.
     """
 
     request_id: str
@@ -74,6 +129,8 @@ class ShadowPair:
     policy_version: str = ""
     api_json: Any | None = None
     api_options: Mapping[str, float] | None = None
+    local_engine: EngineIdentity | None = None
+    api_engine: EngineIdentity | None = None
 
 
 EQUIVALENT = "equivalent"

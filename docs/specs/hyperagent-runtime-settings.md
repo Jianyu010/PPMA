@@ -401,6 +401,21 @@ a restart starting at zero cannot change how a reply is answered. A reason is re
 answering leg and a request that both engines refused is counted as failed with the last reason, so
 the buckets add up to the asks seen rather than double-counting a switch.
 
+**A sample says which model it is evidence about.** Every settled pair is counted per local
+engine, keyed by a short spelling of provider and model (`ollama/qwen3:4b`, gaining `@` and the
+first twelve characters of the manifest digest when a managed install resolved one, and reading
+`unstated` where the build was never told a name). Beside the coverage counts, `by_local_model`
+answers the question the other numbers cannot: whether the sample is evidence about the model
+installed now or about one the owner has since swapped. §20 E04 says an old model's profile lapses
+rather than inheriting another model's score, and one blended number would be that inheritance, so
+each engine keeps its own row and an old model's pairs stay attributed to it. A pair that names no
+engine is its own row rather than being spread across the models that happen to be known, and a
+failed run stays in the row of the engine that broke, because a run that never answered is evidence
+too — counting only answered runs would make an engine that fails half the time look sampled as
+often as one that never does. The key is a model name, never content: it is the binding the same
+settings view already reports, and no row names a request, a label, a prompt or an answer (H10,
+§20 E04).
+
 **The card says what routing did, not only what it is set to do.** Under the dial, *What PPMA
 did* turns the diagnostics counters into sentences: how many replies were answered since this PPMA
 started, how many of them the local model answered, how many switched after the first engine

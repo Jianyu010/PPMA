@@ -39,6 +39,7 @@ from ppma.hyper_agent.adapters.agents.local_router import (
     SHADOW_SKIP_TOO_LARGE,
     LocalRouterAgent,
     LocalSends,
+    _local_identity,
     attempt_seconds,
     request_tokens,
 )
@@ -67,12 +68,13 @@ from ppma.hyper_agent.ports.errors import (
     TransientInferenceError,
 )
 from ppma.hyper_agent.ports.settings import (
+    CatalogSelection,
     LocalEngineView,
     RoutingSettings,
     RoutingView,
     ShadowSettings,
 )
-from ppma.hyper_agent.ports.shadow import ShadowPair, ShadowRecord, ShadowSink
+from ppma.hyper_agent.ports.shadow import EngineIdentity, ShadowPair, ShadowRecord, ShadowSink
 from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
@@ -1292,3 +1294,33 @@ def test_a_permanent_failure_is_neither_re_sent_nor_switched() -> None:
         _run(router)
     assert inner.attempts == 1, "a permanent failure is never re-sent"
     assert local.seen == [], "and it never becomes the other engine's question"
+
+
+def test_the_drawn_pair_names_both_engines_that_produced_it() -> None:
+    # H10: a comparison's numbers are a statement about two models, so the pair is stamped with
+    # the binding that is about to answer the local side and the provenance that answered the API
+    # side. Neither is read back from the settings later, when the owner may have swapped one.
+    api, local, sink = ApiLeg("api"), Leg("local"), Sink()
+    router = _router(api, local, _view(shadow=True), shadow=sink)
+    _run(router)
+    ((pair, _),) = sink.offers
+    assert pair.local_engine == EngineIdentity(provider="ollama", model="qwen3:4b")
+    assert pair.api_engine == EngineIdentity(provider="api", model="api")
+
+
+def test_the_local_identity_records_a_digest_only_when_this_build_chose_the_bytes() -> None:
+    # E04: a tag can be re-pointed under the owner, so the digest is recorded only where a managed
+    # install resolved one. An attached runtime's tag is all this build knows, and inventing a
+    # hash for it would be a version claim it cannot back - which is also why an unnamed model
+    # reads as unstated rather than being filled in from whatever is bound now.
+    view = _view()
+    assert _local_identity(view) == EngineIdentity(provider="ollama", model="qwen3:4b")
+
+    chosen = CatalogSelection(catalog_id="llama3.2", variant="3b-q4", digest="c" * 64)
+    managed = view.model_copy(
+        update={"local": view.local.model_copy(update={"catalog_selection": chosen})}
+    )
+    assert _local_identity(managed).key == f"ollama/qwen3:4b@{'c' * 12}"
+
+    unnamed = view.model_copy(update={"local": view.local.model_copy(update={"model": None})})
+    assert _local_identity(unnamed).key == "ollama/unstated"

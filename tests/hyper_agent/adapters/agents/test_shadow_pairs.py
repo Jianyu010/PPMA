@@ -2,7 +2,8 @@
 
 The §20 cases this file carries: H01 (the frozen request, by identity), H02 (never waited for, never
 queued), H03 (counts, including why nothing was drawn), H05 (a failure is not an empty answer), H08
-(bounded, expired, cancelled, and no words in a log), H10 (one request id, one pair), B07 (a leg
+(bounded, expired, cancelled, and no words in a log), H10 (one request id, one pair, and a pair
+that names the engine which answered it, so a swapped model starts its own row), B07 (a leg
 that broke spent an unknown amount, never a free one), B08 (a settled run's spend is counted late
 and on its own), S04 (a pair keeps the labels it was drawn with, so a private one is refused
 rather than sent out relabelled as a comparison), Q02 (a structured answer is compared rather than
@@ -29,6 +30,7 @@ from ppma.hyper_agent.adapters.agents.shadow_pairs import (
     CLOSED,
     DUPLICATE,
     STORED,
+    UNSTATED_ENGINE,
     ShadowPairs,
 )
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
@@ -46,6 +48,7 @@ from ppma.hyper_agent.ports.shadow import (
     EQUIVALENT,
     REASON_NEEDS_RUBRIC,
     UNCOMPARABLE,
+    EngineIdentity,
     ShadowPair,
 )
 from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
@@ -75,6 +78,7 @@ def _pair(
     request: AskRequest | None = None,
     api_json: object | None = None,
     api_options: dict[str, float] | None = None,
+    local_engine: EngineIdentity | None = None,
 ) -> ShadowPair:
     return ShadowPair(
         request_id=request_id,
@@ -86,6 +90,7 @@ def _pair(
         api_text="from the api",
         api_json=api_json,
         api_options=api_options,
+        local_engine=local_engine,
     )
 
 
@@ -662,5 +667,102 @@ def test_a_daemon_that_reports_a_negative_count_cannot_refund_the_others() -> No
         counts = store.counts()
         assert (counts.local_input_tokens, counts.local_output_tokens) == (10, 2)
         assert (counts.costed, counts.uncosted) == (2, 0)
+
+    asyncio.run(scenario())
+
+
+def test_an_engine_is_named_short_enough_to_sit_beside_a_number() -> None:
+    # H10: a count is a claim about a model, so the row has to say which one. The digest is cut to
+    # twelve characters for the same reason the install record shows short hashes: enough to tell
+    # two builds of the same tag apart, not sixty-four characters for a reader to compare by eye.
+    assert EngineIdentity(provider="ollama", model="qwen3:4b").key == "ollama/qwen3:4b"
+    pinned = EngineIdentity(provider="ollama", model="qwen3:4b", digest="a" * 64)
+    assert pinned.key == f"ollama/qwen3:4b@{'a' * 12}"
+
+
+def test_an_engine_with_no_model_name_says_so_instead_of_borrowing_one() -> None:
+    # E04: an attached runtime the owner started may answer without ever telling PPMA its model.
+    # "unstated" is a fact about this build; an empty string would read as a model with no name,
+    # and a name filled in from whatever is bound now would attribute an old pair to a new model.
+    assert EngineIdentity(provider="ollama").key == "ollama/unstated"
+    assert EngineIdentity(provider="ollama", model="").key == "ollama/unstated"
+
+
+def test_pairs_from_two_local_models_are_counted_apart() -> None:
+    # H10/E04: swapping the model leaves the old pairs as evidence about an engine that is no
+    # longer installed. Blending them into one number would be exactly the inheritance E04
+    # forbids, so each engine keeps its own row and the rows still account for every settled pair.
+    async def scenario() -> None:
+        store = ShadowPairs()
+        engines = (
+            EngineIdentity(provider="ollama", model="llama3.2:3b"),
+            EngineIdentity(provider="ollama", model="qwen3:4b", digest="f" * 64),
+        )
+        for index, engine in enumerate(engines):
+            agent = SlowAgent()
+            agent.release.set()
+            assert await store.offer(_pair(f"req-{index}", local_engine=engine), agent) == STORED
+            await store.idle()
+        counts = store.counts()
+        assert counts.by_local_model == {
+            "ollama/llama3.2:3b": 1,
+            f"ollama/qwen3:4b@{'f' * 12}": 1,
+        }
+        assert sum(counts.by_local_model.values()) == counts.settled == 2
+
+    asyncio.run(scenario())
+
+
+def test_a_pair_that_names_no_engine_is_its_own_row_not_spread_across_models() -> None:
+    # E04: a pair kept before this build stamped pairs says nothing about which model answered it.
+    # Counting it as unknown keeps the total honest; putting it in a model's row would credit that
+    # model with a sample it may not have produced.
+    async def scenario() -> None:
+        store = ShadowPairs()
+        engine = EngineIdentity(provider="ollama", model="qwen3:4b")
+        for request_id, named in (("req-1", None), ("req-2", engine)):
+            agent = SlowAgent()
+            agent.release.set()
+            assert await store.offer(_pair(request_id, local_engine=named), agent) == STORED
+            await store.idle()
+        counts = store.counts()
+        assert counts.by_local_model == {"ollama/qwen3:4b": 1, UNSTATED_ENGINE: 1}
+        assert sum(counts.by_local_model.values()) == counts.settled == 2
+
+    asyncio.run(scenario())
+
+
+def test_a_failed_run_stays_in_the_row_of_the_engine_that_broke() -> None:
+    # H05/E04: the worst rows of any comparison are the runs that never answered, so a failure is
+    # evidence about its engine rather than a gap in it. Counting only answered runs would make an
+    # engine that breaks half the time look sampled as often as one that never does.
+    async def scenario() -> None:
+        store = ShadowPairs()
+        engine = EngineIdentity(provider="ollama", model="llama3.2:3b")
+        agent = SlowAgent(error=RuntimeError("connection refused"))
+        agent.release.set()
+        assert await store.offer(_pair(local_engine=engine), agent) == STORED
+        await store.idle()
+        counts = store.counts()
+        assert (counts.answered, counts.failed) == (0, 1)
+        assert counts.by_local_model == {"ollama/llama3.2:3b": 1}
+
+    asyncio.run(scenario())
+
+
+def test_a_dropped_pair_takes_its_engine_row_with_it() -> None:
+    # H08/H10: the store is bounded, so a pair the bound throws away may not leave a row behind:
+    # that would attribute a sample to a model for evidence no longer held.
+    async def scenario() -> None:
+        store = ShadowPairs(limit=1)
+        for request_id, model in (("req-1", "llama3.2:3b"), ("req-2", "qwen3:4b")):
+            agent = SlowAgent()
+            agent.release.set()
+            pair = _pair(request_id, local_engine=EngineIdentity(provider="ollama", model=model))
+            assert await store.offer(pair, agent) == STORED
+            await store.idle()
+        counts = store.counts()
+        assert (counts.held, counts.dropped) == (1, 1)
+        assert counts.by_local_model == {"ollama/qwen3:4b": 1}
 
     asyncio.run(scenario())
