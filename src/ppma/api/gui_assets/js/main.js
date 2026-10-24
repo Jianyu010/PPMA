@@ -148,8 +148,8 @@ async function boot() {
     );
     sheet.dataset.page = page;
     document.body.classList.toggle("sheet-push", page === "knows"); // #1342: only knows moves the home
-    dock();
     sheet.hidden = false;
+    dock();
     scrim.hidden = false;
     requestAnimationFrame(() => document.body.classList.add("sheet-open"));
     disposePage = PAGES[page].render(body, { open: openSheet, notifications: Boolean(shell?.notifyCheck) }) ?? null;
@@ -164,6 +164,7 @@ async function boot() {
     document.body.classList.remove("sheet-open", "sheet-push");
     delete sheet.dataset.page;
     sheet.hidden = true;
+    dock();
     scrim.hidden = true;
     if (location.hash) history.replaceState(null, "", window.location.pathname + window.location.search);
     lastFocus?.focus?.();
@@ -177,8 +178,15 @@ async function boot() {
     if (!menu.hidden && !menu.contains(event.target)) toggleMenu(false);
   });
   scrim.addEventListener("click", closeSheet);
-  // Docked, the home beside the sheet stays usable, so the sheet is no modal (#885).
-  const dock = () => sheet.setAttribute("aria-modal", String(!DOCKED.matches));
+  // Docked, the home beside the sheet stays usable, so the sheet is no modal (#885). A settings
+  // sheet docks over the feed without moving it (#1342), so the covered feed is inert until the
+  // sheet closes, turns to knows or the window narrows; the orbit beside it stays live (#1346).
+  // The gear in the bottom-left corner is under every open sheet.
+  const dock = () => {
+    sheet.setAttribute("aria-modal", String(!DOCKED.matches));
+    feedRoot.inert = DOCKED.matches && !sheet.hidden && sheet.dataset.page !== "knows";
+    gear.inert = !sheet.hidden;
+  };
   // Narrowing makes an open sheet modal again; take focus off the dimmed home (#1203).
   const onDockChange = () => { dock(); if (!DOCKED.matches && !sheet.hidden && !sheet.contains(document.activeElement)) sheet.querySelector(".icon-btn")?.focus(); };
   DOCKED.addEventListener("change", onDockChange);
