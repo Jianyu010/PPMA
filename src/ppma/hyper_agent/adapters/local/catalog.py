@@ -179,13 +179,11 @@ def recommend(
     the runtime's own overheads add up to, so the chooser shows the footprint it is recommending
     rather than a publisher's figure for a window nobody named (D05).
     """
+    window = TRIAL_CONTEXT_TOKENS
+    slots = TRIAL_SLOTS
     priced = (
         candidate.model_copy(
-            update={
-                "trial_peak": estimate_peak(
-                    candidate, context_tokens=TRIAL_CONTEXT_TOKENS, slots=TRIAL_SLOTS
-                )
-            }
+            update={"trial_peak": estimate_peak(candidate, context_tokens=window, slots=slots)}
         )
         for candidate in sorted(catalog, key=_order)
         if fits(candidate, snapshot)
