@@ -45,7 +45,9 @@ def test_wide_window_docks_the_sheet_and_moves_the_home_right() -> None:
 
 def test_closing_the_sheet_restores_the_full_width_home() -> None:
     # The padding exists only while body has sheet-push, and closing removes that class.
-    assert re.findall(r"padding-left: var\(--sheet-w\)", STYLES) == ["padding-left: var(--sheet-w)"]
+    assert re.findall(r"\S+ #app \{ padding-left: var\(--sheet-w\)", STYLES) == [
+        "body.sheet-push #app { padding-left: var(--sheet-w)"
+    ]
     close = MAIN.split("function closeSheet()", 1)[1].split("\n  }\n", 1)[0]
     assert 'document.body.classList.remove("sheet-open", "sheet-push");' in close
 
@@ -95,3 +97,46 @@ def test_narrowing_with_a_sheet_open_moves_focus_into_it() -> None:
     assert "!sheet.hidden" in on_dock_change
     assert "sheet.contains(document.activeElement)" in on_dock_change
     assert 'sheet.querySelector(".icon-btn")?.focus()' in on_dock_change
+
+
+def test_the_knows_button_stays_beside_a_settings_sheet() -> None:
+    # #1346: the knows button sits in the titlebar under the fixed sheet; beside a settings sheet
+    # it moves past the sheet's edge, so What PPMA knows stays one click away. The selector
+    # outranks the macOS shell's `left: 80px`.
+    docked = _media("(min-width: 820px)")
+    assert (
+        "body.sheet-open:not(.sheet-push) .knows-btn { left: calc(var(--sheet-w) + 12px); }"
+        in docked
+    )
+
+
+def test_a_settings_sheet_leaves_every_orbit_bubble_in_view_on_a_stacked_home() -> None:
+    # #1346: up to 900px the home stacks and centres the orbit, which a settings sheet would
+    # half cover; the orbit side starts at the sheet's edge instead.
+    stacked = _media("(min-width: 820px) and (max-width: 900px)")
+    assert (
+        "body.sheet-open:not(.sheet-push) .orbit-side { padding-left: var(--sheet-w); }" in stacked
+    )
+
+
+def test_the_feed_under_a_docked_settings_sheet_is_inert() -> None:
+    # #1346: a docked sheet is not modal, so the feed it covers is inert while a settings page is
+    # docked; dock() recomputes it on open (after unhiding), on close and on a breakpoint change.
+    dock = MAIN.split("const dock = () => {", 1)[1].split("\n  };\n", 1)[0]
+    assert (
+        'feedRoot.inert = DOCKED.matches && !sheet.hidden && sheet.dataset.page !== "knows";'
+        in dock
+    )
+    assert "orbitRoot.inert" not in MAIN
+    # The gear sits in the bottom-left corner, under any open sheet.
+    assert "gear.inert = !sheet.hidden;" in dock
+    open_sheet = MAIN.split("function openSheet(page)", 1)[1].split("\n  }\n", 1)[0]
+    assert open_sheet.index("sheet.hidden = false;") < open_sheet.index("dock();")
+    close = MAIN.split("function closeSheet()", 1)[1].split("\n  }\n", 1)[0]
+    # Inert lifts before focus returns to where it was, which may be in the feed.
+    assert (
+        close.index("sheet.hidden = true;")
+        < close.index("dock();")
+        < close.index("lastFocus?.focus?.();")
+    )
+    assert "dock();" in MAIN.split("const onDockChange = ", 1)[1].split("\n", 1)[0]

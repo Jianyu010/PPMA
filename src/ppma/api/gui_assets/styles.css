@@ -551,6 +551,12 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
   #app { transition: padding-left 0.24s cubic-bezier(0.2, 0.8, 0.2, 1); }
   body.sheet-push #app { padding-left: var(--sheet-w); }
   body:not(.sheet-push) .sheet { box-shadow: 20px 0 60px -30px rgb(0 0 0 / 40%); }
+  /* #1346: the knows button stays clickable beside a settings sheet (main.js makes the covered feed inert). */
+  body.sheet-open:not(.sheet-push) .knows-btn { left: calc(var(--sheet-w) + 12px); }
+}
+/* #1346: on a stacked home a settings sheet would cover the orbit's left bubbles; centre it beside the sheet. */
+@media (min-width: 820px) and (max-width: 900px) {
+  body.sheet-open:not(.sheet-push) .orbit-side { padding-left: var(--sheet-w); }
 }
 /* The right pane is narrower than the window: stack the feed over the orbit until it fits both. */
 @media (min-width: 820px) and (max-width: 1440px) {
