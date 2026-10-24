@@ -217,8 +217,13 @@ def release_evidence(
     """No publishing; reject partial or stale real-platform evidence."""
     if not policy_approved:
         return Decision("BLOCKED", "#1283 / #1288 stable-release policy not approved")
-    if frozen.state != "PASS" or not _valid_sha(frozen.sha):
-        return Decision("BLOCKED", "candidate is not frozen")
+    if (
+        frozen.state != "PASS"
+        or not _valid_sha(frozen.sha)
+        or frozen.planned_ref != "biweekly/candidate"
+        or not _valid_digest(frozen.manifest_digest)
+    ):
+        return Decision("BLOCKED", "candidate is not frozen", frozen.sha)
     if release_parent_sha != frozen.sha or manifest_digest != frozen.manifest_digest:
         return Decision(
             "STALE", "release parent or inputs do not match frozen candidate", frozen.sha
@@ -233,7 +238,7 @@ def release_evidence(
         seen.add(rid)
         if row.get("sha") != frozen.sha or row.get("manifest_sha256") != manifest_digest:
             return Decision("STALE", "matrix evidence belongs to another candidate", frozen.sha)
-        if row.get("verified") is not True or row.get("artifact_sha256") is None:
+        if row.get("verified") is not True or not _valid_digest(row.get("artifact_sha256")):
             return Decision("BLOCKED", "unauthenticated or incomplete matrix row", frozen.sha)
         if row.get("result") == "FAIL":
             return Decision("FAIL", "mandatory matrix row failed", frozen.sha)
