@@ -65,6 +65,7 @@ from ppma.hyper_agent.ports.ask import (
     JsonShape,
     OptionsShape,
     TextShape,
+    ToolSpec,
 )
 from ppma.hyper_agent.ports.errors import (
     AnswerShapeError,
@@ -1277,6 +1278,20 @@ def test_the_size_estimate_covers_what_the_engine_reads() -> None:
     schema = {"type": "object", "title": "x" * 400}
     shaped = replace(empty, shape=JsonShape(schema=schema))
     assert request_tokens(shaped) == math.ceil(len(json.dumps(schema, sort_keys=True)) / 4)
+
+
+def test_the_size_estimate_counts_the_tools_a_request_carries() -> None:
+    """A tool's name, its description and the schema it hands over are text the engine reads.
+
+    Tools travel on a mission today, but the estimate is a property of the request rather than of
+    the task: leaving three strings out would undercount exactly the asks that carry the most
+    text, and an under-estimate hands the local engine a prompt it cuts — which it then answers
+    anyway, so nothing downstream can tell that answer from a good one (§20 R13).
+    """
+    empty = replace(_ask(), instructions="", question="")
+    tool = ToolSpec(name="lookup", description="look something up", schema={"type": "object"})
+    assert request_tokens(empty) == 0
+    assert request_tokens(replace(empty, tools=(tool,))) == 11
 
 
 def test_the_size_estimate_is_a_floor_that_leaves_attachments_out() -> None:

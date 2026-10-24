@@ -25,7 +25,7 @@ from typing import Any
 import pytest
 
 from ppma.hyper_agent.adapters.agents.shadow_pairs import ShadowPairs
-from ppma.hyper_agent.ports.ask import AskAnswer, AskRequest, JsonShape
+from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest, JsonShape
 from ppma.hyper_agent.ports.errors import TransientInferenceError
 from ppma.hyper_agent.ports.settings import (
     LocalEngineView,
@@ -327,6 +327,75 @@ def test_a_shadow_with_no_time_left_to_wait_for_is_not_asked_again_alongside() -
         return [len(api.seen), local.started]
 
     assert _run(scenario()) == [2, 1], "only the run already in flight was sent"
+
+
+class Unwaited:
+    """A store holding one unfinished run for the request, and refusing to be waited on.
+
+    ``settle`` is the only place a reply may wait on a shadow, so this double counts it: the point
+    of the test below is that the router does not reach it at all when the bound has no slice left
+    to wait in. Every other member is here only to satisfy the port.
+    """
+
+    def __init__(self, record: ShadowRecord) -> None:
+        self._record = record
+        self.settle_calls = 0
+
+    async def offer(self, pair: ShadowPair, agent: Agent) -> str:
+        raise AssertionError("the request already has its pair; nothing is offered")
+
+    def collected(self) -> int:
+        return 1
+
+    def note_skip(self, reason: str) -> None:
+        raise AssertionError(f"nothing was skipped: {reason}")
+
+    def shadow_for(self, request: AskRequest, *, policy_version: str) -> ShadowRecord | None:
+        return self._record
+
+    async def settle(self, record: ShadowRecord, *, timeout: float) -> ShadowRecord | None:
+        self.settle_calls += 1
+        return None
+
+    def promote(self, record: ShadowRecord) -> Usage:
+        raise AssertionError("a run that never settled cannot answer the reply")
+
+
+def test_a_shadow_with_no_slice_left_is_not_even_waited_on() -> None:
+    # R15 with the bound nearly spent: waiting on the unfinished run would eat the reserve the final
+    # answer needs, so the promotion is refused before the wait starts — and the local engine is
+    # still not asked the same question twice (§13 point 7). This is the other half of the in-flight
+    # case above: that one has a slice to wait in, this one has none.
+    async def scenario() -> tuple[list[int], int]:
+        api = NamedLeg("api", request_id="call-1", error=TransientInferenceError("the API is down"))
+        local = NamedLeg("local")
+        record = ShadowRecord(
+            pair=ShadowPair(
+                request_id="call-1",
+                task="converse.reply",
+                probability=1.0,
+                window="steady",
+                created_at=NOW,
+                request=_ask(),
+                policy_version=POLICY,
+            )
+        )
+        store = Unwaited(record)
+        view = _view().model_copy(
+            update={
+                "settings": _view().settings.model_copy(
+                    update={"interactive_deadline_seconds": 5.0}
+                )
+            }
+        )
+        router = _router(api, local, view, shadow=store)
+        with pytest.raises(TransientInferenceError):
+            await router.ask(_ask())
+        return [len(api.seen), len(local.seen)], store.settle_calls
+
+    sends, settle_calls = _run(scenario())
+    assert sends == [1, 0], "the pair is the local target already tried, so local is not asked"
+    assert settle_calls == 0, "no slice to wait in, so the wait is not even started"
 
 
 def test_settling_gives_up_on_a_run_that_outlives_its_slice_and_still_counts_it() -> None:
