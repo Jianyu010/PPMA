@@ -1,10 +1,12 @@
 """Whether a model's agreement so far is enough evidence to start with it (#773 §18.3, §10.3).
 
-The §20 cases this file carries by name: E04 (a profile belongs to one engine, so a changed model,
-quantization or digest starts a new one instead of inheriting the old score) and H10 (a repeated or
-retried pair is one case, and an old model's pairs never pollute a new profile). It also carries
-§18.3's worked example: 50 references, 43 supported, 2 unknown, one technical failure, and the
-three numbers that follow from them: 86%, a lower bound of 73.81%, and 96% judged coverage.
+The §20 cases this file carries by name: E04 (a profile belongs to one engine *and* one ask
+contract, so a changed model, quantization, digest, template, framing or schema starts a new one
+instead of inheriting the old score), A06 (a row belongs to one space, so two spaces' private
+samples are never mixed) and H10 (a repeated or retried pair is one case, and an old model's pairs
+never pollute a new profile). It also carries §18.3's worked example: 50 references, 43 supported,
+2 unknown, one technical failure, and the three numbers that follow from them: 86%, a lower bound
+of 73.81%, and 96% judged coverage.
 
 The point of these tests is that the numbers cannot flatter a model. A build with no rubric and no
 price version must report blockers rather than a score it cannot support, and the middle of the
@@ -13,12 +15,14 @@ dial must stay closed for a reason a reader can check, not because a constant ha
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
-from ppma.hyper_agent.adapters.agents import shadow_profile
+from ppma.hyper_agent.adapters.agents import contract, shadow_profile
+from ppma.hyper_agent.adapters.agents.contract import contract_key
 from ppma.hyper_agent.adapters.agents.shadow_pairs import UNSTATED_ENGINE
 from ppma.hyper_agent.adapters.agents.shadow_profile import (
     BLOCKER_COVERAGE_BELOW_FLOOR,
@@ -27,6 +31,7 @@ from ppma.hyper_agent.adapters.agents.shadow_profile import (
     BLOCKER_NO_COST_ESTIMATE,
     BLOCKER_TOO_FEW_REFERENCES,
     MIN_REFERENCES,
+    UNRECORDED_CONTRACT,
     EngineEvidence,
     has_reference,
     profiles,
@@ -49,10 +54,12 @@ QWEN = EngineIdentity(provider="ollama", model="qwen2.5:7b", digest="sha256:aaaa
 LLAMA = EngineIdentity(provider="ollama", model="llama3.2:3b", digest="sha256:ddddeeeeffff")
 
 
-def _request(shape: Any = None, *, space: str | None = None) -> AskRequest:
+def _request(
+    shape: Any = None, *, space: str | None = None, instructions: str = "reply"
+) -> AskRequest:
     return AskRequest(
         task="converse.reply",
-        instructions="reply",
+        instructions=instructions,
         question="which one?",
         shape=shape if shape is not None else TextShape(),
         budget=AskBudget(max_seconds=30),
@@ -60,27 +67,37 @@ def _request(shape: Any = None, *, space: str | None = None) -> AskRequest:
     )
 
 
+_DRAWN = object()
+"""The contract the router would record, for a pair built by hand below (§20 E04)."""
+
+
 def _pair(
     *,
     request_id: str = "req-1",
     shape: Any = None,
     space: str | None = None,
+    instructions: str = "reply",
     api_text: str | None = "an answer",
     api_json: Any = None,
     api_options: Any = None,
     local_engine: EngineIdentity | None = QWEN,
+    contract: Any = _DRAWN,
 ) -> ShadowPair:
+    request = _request(shape, space=space, instructions=instructions)
     return ShadowPair(
         request_id=request_id,
         task="converse.reply",
         probability=1.0,
         window="warmup",
         created_at=NOW,
-        request=_request(shape, space=space),
+        request=request,
         api_text=api_text,
         api_json=api_json,
         api_options=api_options,
         local_engine=local_engine,
+        # What the router stamps at the draw site, so a hand-built pair is as current as a drawn
+        # one unless a test is explicitly about an older or unrecorded contract.
+        contract=contract_key(request) if contract is _DRAWN else contract,
     )
 
 
@@ -89,10 +106,12 @@ def _record(
     request_id: str = "req-1",
     shape: Any = None,
     space: str | None = None,
+    instructions: str = "reply",
     api_text: str | None = "an answer",
     api_json: Any = None,
     api_options: Any = None,
     local_engine: EngineIdentity | None = QWEN,
+    contract: Any = _DRAWN,
     verdict: Verdict | None = None,
     failure: str | None = None,
 ) -> ShadowRecord:
@@ -101,10 +120,12 @@ def _record(
             request_id=request_id,
             shape=shape,
             space=space,
+            instructions=instructions,
             api_text=api_text,
             api_json=api_json,
             api_options=api_options,
             local_engine=local_engine,
+            contract=contract,
         ),
         local_text=None if failure is not None else "a local answer",
         failure=failure,
@@ -134,6 +155,22 @@ def _one(records: list[ShadowRecord], *, key: str | None = None) -> EngineEviden
     found = profiles(records)
     (wanted,) = [evidence for name, evidence in found.items() if key is None or name == key]
     return wanted
+
+
+CURRENT = contract_key(_request())
+"""The contract this build draws ``_request()`` under: the row a current pair lands in."""
+
+
+def _row(
+    space: str | None = None,
+    *,
+    contract: str | None = CURRENT,
+    engine: EngineIdentity | str = QWEN,
+) -> str:
+    """The name ``profiles`` gives a row, spelled the way §18.3 reports it (E04, A06)."""
+    key = engine if isinstance(engine, str) else engine.key
+    name = key if space is None else f"{space}/{key}"
+    return f"{name}#{contract or UNRECORDED_CONTRACT}"
 
 
 def test_the_worked_example_reports_the_three_numbers_it_publishes() -> None:
@@ -237,17 +274,19 @@ def test_each_engine_gets_its_own_profile() -> None:
             _agreed(request_id="req-3", local_engine=None),
         ]
     )
-    assert sorted(found) == sorted([QWEN.key, LLAMA.key, UNSTATED_ENGINE])
-    assert found[QWEN.key].equivalent == 1
-    assert found[LLAMA.key].differs == 1
-    assert found[UNSTATED_ENGINE].key == UNSTATED_ENGINE
+    assert sorted(found) == sorted(
+        [_row(engine=QWEN), _row(engine=LLAMA), _row(engine=UNSTATED_ENGINE)]
+    )
+    assert found[_row(engine=QWEN)].equivalent == 1
+    assert found[_row(engine=LLAMA)].differs == 1
+    assert found[_row(engine=UNSTATED_ENGINE)].key == UNSTATED_ENGINE
 
 
 def test_an_unnamed_engine_is_never_folded_into_a_named_one() -> None:
     """A pair that cannot say which model answered is unknown, not the bound one (E04)."""
     found = profiles([_agreed(local_engine=None), _agreed(request_id="req-2")])
-    assert found[UNSTATED_ENGINE].references == 1
-    assert found[QWEN.key].references == 1
+    assert found[_row(engine=UNSTATED_ENGINE)].references == 1
+    assert found[_row()].references == 1
 
 
 def test_a_quantization_change_starts_a_new_profile() -> None:
@@ -257,7 +296,7 @@ def test_a_quantization_change_starts_a_new_profile() -> None:
     )
     found = profiles([_agreed(local_engine=QWEN), _agreed(local_engine=requantized)])
     assert len(found) == 2
-    assert found[QWEN.key].references == 1
+    assert found[_row()].references == 1
 
 
 def test_every_missing_precondition_is_named() -> None:
@@ -361,8 +400,8 @@ def test_a_profile_is_one_space_of_one_engine() -> None:
     found = profiles(
         [_agreed(request_id="req-1", space="thesis"), _agreed(request_id="req-2", space="home")]
     )
-    assert sorted(found) == sorted([f"thesis/{QWEN.key}", f"home/{QWEN.key}"])
-    for key, space in ((f"thesis/{QWEN.key}", "thesis"), (f"home/{QWEN.key}", "home")):
+    assert sorted(found) == sorted([_row("thesis"), _row("home")])
+    for key, space in ((_row("thesis"), "thesis"), (_row("home"), "home")):
         assert found[key].references == 1
         assert found[key].space == space, "the space is carried on its own, not only in the key"
         assert found[key].key == QWEN.key, "the engine is still named, so E04 still applies"
@@ -371,10 +410,10 @@ def test_a_profile_is_one_space_of_one_engine() -> None:
 def test_a_pair_with_no_space_is_never_added_to_a_named_space() -> None:
     """A06: "no space stated" is a fact about the ask, not a wildcard that joins every space."""
     found = profiles([_agreed(request_id="req-1"), _agreed(request_id="req-2", space="thesis")])
-    assert sorted(found) == sorted([QWEN.key, f"thesis/{QWEN.key}"])
-    assert found[QWEN.key].space is None
-    assert found[QWEN.key].references == 1
-    assert found[f"thesis/{QWEN.key}"].references == 1
+    assert sorted(found) == sorted([_row(), _row("thesis")])
+    assert found[_row()].space is None
+    assert found[_row()].references == 1
+    assert found[_row("thesis")].references == 1
 
 
 def test_one_request_name_in_two_spaces_is_two_cases() -> None:
@@ -385,6 +424,87 @@ def test_one_request_name_in_two_spaces_is_two_cases() -> None:
             _differed(request_id="session-7", space="home"),
         ]
     )
-    assert found[f"thesis/{QWEN.key}"].equivalent == 1
-    assert found[f"home/{QWEN.key}"].differs == 1
+    assert found[_row("thesis")].equivalent == 1
+    assert found[_row("home")].differs == 1
     assert sum(item.references for item in found.values()) == 2
+
+
+def test_two_templates_over_the_same_bytes_are_two_profiles() -> None:
+    """E04's remaining half: the engine identity covers the model, not how it was asked.
+
+    Same installed bytes, same digest, same space — and the pairs were drawn under two different
+    templates. Read as one row, the agreement the owner earned with the old template would be the
+    evidence for starting the middle of the dial with the new one, which is exactly what §20 E04
+    forbids. Each row is named by its own contract, so the split is visible in the report.
+    """
+    current = _agreed(request_id="req-1")
+    recorded = "0123456789abcdef"
+    older = _agreed(request_id="req-2")
+    older = replace(older, pair=replace(older.pair, contract=recorded))
+
+    found = profiles([current, older])
+
+    assert sorted(found) == sorted([_row(), _row(contract=recorded)])
+    assert found[_row()].references == 1, "the current template's own sample only"
+    assert found[_row(contract=recorded)].references == 1
+    assert found[_row()].contract == CURRENT
+    assert found[_row(contract=recorded)].contract == recorded
+    for evidence in found.values():
+        assert evidence.key == QWEN.key, "the engine is one identity; only the contract splits it"
+
+
+def test_a_pair_from_another_framing_version_is_another_row() -> None:
+    """E04: a build that renders different bytes never reports its sample as the new one's.
+
+    Every pair stamped before a framing change carries the old digest, so it lands in the old row
+    without a migration step and without the report having to detect anything. The row that the
+    bumped build would draw today simply has no references until it has drawn some.
+    """
+    with pytest.MonkeyPatch.context() as bump:
+        bump.setattr(contract, "FRAMING_VERSION", contract.FRAMING_VERSION + 1)
+        later = contract_key(_request())
+    assert later != CURRENT
+
+    before = _agreed(request_id="req-1")
+    after = _agreed(request_id="req-2", contract=later)
+    found = profiles([before, after])
+
+    assert sorted(found) == sorted([_row(), _row(contract=later)])
+    assert found[_row()].references == 1
+    assert found[_row(contract=later)].contract == later
+
+
+def test_a_pair_with_no_recorded_contract_is_never_pooled_with_a_known_one() -> None:
+    """§18.3: an unknown version is not published, and here it is not pooled either.
+
+    A pair whose build recorded no contract cannot be shown to have been asked the way this build
+    asks, so it keeps its own ``#unrecorded`` row instead of borrowing a known template's standing.
+    The known row stays at one reference, so the sample a dial decision would read is the sample
+    that can actually be attributed.
+    """
+    found = profiles([_agreed(request_id="req-1"), _agreed(request_id="req-2", contract=None)])
+    assert sorted(found) == sorted([_row(), _row(contract=None)])
+    assert found[_row()].references == 1
+    assert found[_row(contract=None)].references == 1
+    assert found[_row(contract=None)].contract is None
+
+
+def test_two_turns_asked_the_same_way_still_pool_under_one_contract() -> None:
+    """The digest must not be so fine that no profile can ever be earned (E04, read the other way).
+
+    Two converse turns with different words and different request ids, asked through the same
+    template: one row of two references. If the owner's words were in the digest this would be two
+    rows of one, and §10.3 point 4's fifty references would never be reachable.
+    """
+    found = profiles(
+        [
+            _agreed(request_id="req-1"),
+            _differed(request_id="req-2"),
+            _agreed(request_id="req-3", instructions="reply\n\nAnswer in 简体中文."),
+        ]
+    )
+    assert found[_row()].references == 2, "the two English-framed turns are one contract"
+    other = [name for name in found if name != _row()]
+    assert len(other) == 1, "a different framing text is a different contract, and only that"
+    assert found[other[0]].references == 1
+    assert found[other[0]].contract != CURRENT

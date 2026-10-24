@@ -36,6 +36,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
+from ppma.hyper_agent.adapters.agents.contract import contract_key
 from ppma.hyper_agent.adapters.agents.latency import MIN_SPANS, LocalSpans
 from ppma.hyper_agent.adapters.agents.local_router import (
     BACKUP_SLICE_SECONDS,
@@ -1349,6 +1350,28 @@ def test_the_drawn_pair_names_both_engines_that_produced_it() -> None:
     ((pair, _),) = sink.offers
     assert pair.local_engine == EngineIdentity(provider="ollama", model="qwen3:4b")
     assert pair.api_engine == EngineIdentity(provider="api", model="api")
+
+
+def test_the_drawn_pair_records_the_contract_it_was_asked_under() -> None:
+    """§20 E04: the pair carries the template/framing/shape digest, not just the two models.
+
+    The engine identity says *which* model answered; it cannot say how the model was asked, so two
+    templates over the same installed bytes would otherwise be one profile. The pair stamps the
+    digest the build derives from its own frozen request, which is what lets a template, framing or
+    schema change retire the evidence that predates it.
+    """
+    api, local, sink = ApiLeg("api"), Leg("local"), Sink()
+    router = _router(api, local, _view(shadow=True), shadow=sink)
+    request = _ask()
+    _run(router, request)
+    ((pair, _),) = sink.offers
+    assert pair.contract == contract_key(request)
+    # The owner's words are not the contract: the same build asking a different question the same
+    # way is the same contract, or no evidence would ever pool across turns.
+    assert contract_key(replace(request, question="something else")) == pair.contract
+    # What the pair asked for is: a different task, instructions or shape is a different contract.
+    assert contract_key(replace(request, task="ingest.gate")) != pair.contract
+    assert contract_key(replace(request, instructions="reply tersely")) != pair.contract
 
 
 def test_the_local_identity_records_a_digest_only_when_this_build_chose_the_bytes() -> None:

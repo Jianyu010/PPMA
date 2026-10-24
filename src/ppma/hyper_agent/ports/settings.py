@@ -338,6 +338,14 @@ class ShadowEvidence(BaseModel):
     instead of leaving it inside a spelling, and ``None`` is "no space stated" rather than a space
     with that name.
     """
+    contract: str | None = None
+    """The ask contract this row was drawn under: framing version, task, instructions, shape (E04).
+
+    §18.3 keeps the contract version with every bucket, and this is the row's own: a digest, never
+    the instructions it was derived from, and ``None`` only for the row of pairs whose build
+    recorded none. Two templates over the same installed bytes are two rows, so the score of one
+    cannot be read as the other's.
+    """
     references: int = 0
     judged: int = 0
     equivalent: int = 0

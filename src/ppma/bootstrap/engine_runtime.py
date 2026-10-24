@@ -613,6 +613,7 @@ def _shadow_evidence(evidence: EngineEvidence) -> ShadowEvidence:
     return ShadowEvidence(
         key=evidence.key,
         space=evidence.space,
+        contract=evidence.contract,
         references=evidence.references,
         judged=evidence.judged,
         equivalent=evidence.equivalent,

@@ -123,6 +123,13 @@ class ShadowPair:
     optional because a pair is still worth keeping when one side's name is unknown, and a missing
     identity is recorded as unknown rather than filled in from whatever is bound now — the pair is
     about the engine that answered it, which may not be the one installed today.
+
+    ``contract`` is the digest of how this build asked (``contract.contract_key``): the framing
+    version, the task, the instructions and the answer shape, and never the owner's words.
+    ``local_engine`` covers the model and its quantization; this covers the prompt and the schema,
+    so §20 E04's "a changed template or schema retires the old profile" has something to read. A
+    pair whose contract is not the one this build would draw today is its own row in the profile,
+    and ``None`` is "the build that drew it recorded none" — stated rather than assumed current.
     """
 
     request_id: str
@@ -137,6 +144,7 @@ class ShadowPair:
     api_options: Mapping[str, float] | None = None
     local_engine: EngineIdentity | None = None
     api_engine: EngineIdentity | None = None
+    contract: str | None = None
 
 
 EQUIVALENT = "equivalent"

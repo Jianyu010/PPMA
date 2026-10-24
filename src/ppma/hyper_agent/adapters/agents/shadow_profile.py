@@ -25,6 +25,14 @@ from ppma.hyper_agent.ports.shadow import DIFFERS, EQUIVALENT, ShadowPair, Shado
 Z_95 = 1.96
 """Two-sided 95%, the interval §18.3 asks for; it is a fixed constant, not a tunable."""
 
+UNRECORDED_CONTRACT = "unrecorded"
+"""The contract a bucket is named for when the pair's build recorded none (§18.3, §20 E04).
+
+§18.3 refuses to publish a version it does not know, and the same reasoning applies to pooling one:
+a pair already in the store and a pair drawn today cannot be shown to have been asked the same way
+when the earlier one did not say. It keeps its own row rather than joining a known contract's.
+"""
+
 MIN_REFERENCES = 50
 """References a bucket needs before its agreement means anything (§10.3 point 4)."""
 
@@ -110,6 +118,13 @@ class EngineEvidence:
     wants the space on its own: ``None`` is a sample of no particular space, which is a different
     statement from "the space called unstated" and is never mixed with a named one.
     """
+    contract: str | None = None
+    """The ask contract these pairs were drawn under (``contract.contract_key``, §20 E04).
+
+    Beside ``key`` for the same reason as ``space``: §18.3 asks a report to keep the contract
+    version with every bucket, and the row's name spells it too. ``None`` is the row of pairs whose
+    build recorded none, which is its own row and never a known contract's.
+    """
     references: int = 0
     judged: int = 0
     equivalent: int = 0
@@ -169,7 +184,7 @@ class EngineEvidence:
 
 
 def profiles(records: Iterable[ShadowRecord]) -> dict[str, EngineEvidence]:
-    """Group settled pairs by the space they were drawn in and the engine that answered (§18.3).
+    """Group settled pairs by space, ask contract and engine — the three things that make one row.
 
     The key is the engine's own identity, so a model swap starts a new profile instead of adding to
     the old model's score (§20 E04, H10). A pair drawn before this build named its engines is
@@ -184,6 +199,18 @@ def profiles(records: Iterable[ShadowRecord]) -> dict[str, EngineEvidence]:
     row. A total across spaces is deliberately not offered here: the store's counters are where
     traffic is counted, and a profile that could be summed is exactly the mixture this forbids.
 
+    The contract is the third part of the row, and it is always spelled, never implied (§20 E04).
+    The engine identity covers the model and its quantized bytes; the contract covers how it was
+    asked — the framing version, task, instructions and answer shape (``contract.contract_key``) —
+    so two templates over the same installed bytes are two profiles rather than one. Every pair
+    carries the digest its own draw recorded, so an old template's sample does not need to be
+    detected at report time: it simply lands in its row, named ``space/engine#<contract>``. That is
+    what makes a template, framing or schema change retire the evidence that predates it, and a pair
+    whose build recorded none keeps its own ``#unrecorded`` row: §18.3 refuses a version nobody
+    knows, so an unknown contract is never pooled with a known one. A caller that has a request in
+    hand asks for this row with the same digest it would draw under, and a row it cannot name is
+    evidence it does not have.
+
     Only settled pairs are in the sample: a run still going has not said anything yet. Pairs whose
     API side is not a usable reference are not in it either, which is the one place where the
     denominator differs from the number of stored pairs.
@@ -195,29 +222,35 @@ def profiles(records: Iterable[ShadowRecord]) -> dict[str, EngineEvidence]:
     nothing here can leave it out without also leaving out pairs that were never promoted.
     """
     grouped: dict[str, dict[tuple[str | None, str], ShadowRecord]] = {}
-    spaces: dict[str, tuple[str, str | None]] = {}
+    rows: dict[str, tuple[str, str | None, str | None]] = {}
     for record in records:
         if not record.settled or not has_reference(record.pair):
             continue
         identity = record.pair.local_engine
         engine = identity.key if identity is not None else UNSTATED_ENGINE
         space = record.pair.request.space
-        bucket = engine if space is None else f"{space}/{engine}"
-        # The bucket names the space and the engine; the evidence inside still names the *engine*,
-        # because that is the identity §20 E04 is about and a space is a place, not a model.
-        spaces.setdefault(bucket, (engine, space))
+        contract = record.pair.contract
+        bucket = f"{engine}#{contract or UNRECORDED_CONTRACT}"
+        if space is not None:
+            bucket = f"{space}/{bucket}"
+        # The bucket names the space, the engine and the contract; the evidence inside still names
+        # the *engine*, because that is the identity §20 E04 is about, and a space is a place and a
+        # contract is a wording, not a model.
+        rows.setdefault(bucket, (engine, space, contract))
         # First pair per request wins: later retries of the same request are the same case. The
         # space is in this key as well, so one space's retry never stands in for the other's case.
         grouped.setdefault(bucket, {}).setdefault((space, record.pair.request_id), record)
 
     return {
-        bucket: _evidence(*spaces[bucket], list(cases.values()))
+        bucket: _evidence(*rows[bucket], list(cases.values()))
         for bucket, cases in sorted(grouped.items())
     }
 
 
-def _evidence(key: str, space: str | None, records: list[ShadowRecord]) -> EngineEvidence:
-    """Count one engine's settled pairs of one space into the buckets §18.3 names.
+def _evidence(
+    key: str, space: str | None, contract: str | None, records: list[ShadowRecord]
+) -> EngineEvidence:
+    """Count one engine's settled pairs of one space and contract into §18.3's buckets.
 
     A failure is a judged case and is checked first, because a run that failed has no verdict to
     read: §18.3 counts a technical failure as a known substitution failure, which is what keeps it
@@ -236,6 +269,7 @@ def _evidence(key: str, space: str | None, records: list[ShadowRecord]) -> Engin
     return EngineEvidence(
         key=key,
         space=space,
+        contract=contract,
         references=len(records),
         judged=equivalent + differs + failed,
         equivalent=equivalent,

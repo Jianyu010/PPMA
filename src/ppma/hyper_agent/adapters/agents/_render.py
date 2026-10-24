@@ -42,6 +42,19 @@ _TEXT_MIME_TYPES = frozenset({"application/json", "application/xml", "applicatio
 _IMAGE_MIME_PREFIX = "image/"
 _FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
 
+FRAMING_VERSION = 1
+"""The version of the framing this module renders, for the ask contract (§18.3, §20 E04).
+
+Bump it when an unchanged ``AskRequest`` would render different bytes than it did before: a
+literal here (``PICTURE_INSTRUCTION``, ``SHAPE_POINTER``, a section heading), the order or the
+wording of a section, or the shared preamble the Core puts in ``instructions``. A request already
+carries its task, its instructions and its shape, so those changes are visible in the contract
+digest ``contract.contract_key`` derives; this constant is for the part no request expresses.
+§20 E04 asks that a template change retire the old profile instead of inheriting its score, and a
+pair records the digest that folds this number in (``ShadowPair.contract``), so the bump is what
+moves every old pair into a row of its own.
+"""
+
 
 def is_text_attachment(attachment: Attachment) -> bool:
     """Whether an attachment's bytes can be shown inline as text."""

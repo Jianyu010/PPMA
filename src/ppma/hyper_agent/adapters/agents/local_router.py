@@ -45,6 +45,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 from ppma.hyper_agent.adapters.agents._media import TEXT, media_classes
+from ppma.hyper_agent.adapters.agents.contract import contract_key
 from ppma.hyper_agent.adapters.agents.dial import first_target
 from ppma.hyper_agent.adapters.agents.latency import LocalSpans
 from ppma.hyper_agent.adapters.agents.shadow_sampling import SkipReason, decide
@@ -534,6 +535,10 @@ class LocalRouterAgent:
             api_engine=EngineIdentity(
                 provider=answer.provenance.adapter, model=answer.provenance.model
             ),
+            # How this build asked, so a template, framing or schema change starts a new profile
+            # instead of inheriting this one's score (§20 E04). Derived from the frozen request,
+            # never from the owner's words: two turns asked the same way are one contract.
+            contract=contract_key(request),
         )
         try:
             await sink.offer(pair, local)
