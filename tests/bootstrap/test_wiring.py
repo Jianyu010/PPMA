@@ -1,19 +1,31 @@
 """``build()`` wiring: plug-in seeds across restarts, live retry, the agent, the defaults."""
 
+import asyncio
+import json
 import os
+from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi.testclient import TestClient
 
 import ppma.bootstrap as bootstrap
 from ppma.bootstrap import build
+from ppma.bootstrap.engine_runtime import EngineManager
 from ppma.core.plugins.records import PluginKind, plugin_key
 from ppma.core.records import SYSTEM_SPACE
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+from ppma.hyper_agent.adapters.agents.local_router import LocalRouterAgent
+from ppma.hyper_agent.adapters.agents.tally import TallyAgent
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
+from ppma.hyper_agent.ports.ask import AskAnswer, AskBudget, AskRequest, TextShape
+from ppma.hyper_agent.ports.settings import EngineUpdate
 from ppma.hyper_agent.ports.trust import TrustLevel
+from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 from ppma.runtime.lanes import DEFAULT_RETRY, RetryPolicy
+from tests.hyper_agent.test_engine_runtime import MemorySecrets
 
 GUIDE_KEY = plugin_key(PluginKind("guide"), "guide")
 
@@ -363,3 +375,171 @@ def test_the_mission_probe_runs_in_the_real_sandbox_with_the_home_closed(
         assert not (workspace / ".ppma-sandbox-probe").exists()
     finally:
         shutil.rmtree(data, ignore_errors=True)
+
+
+# --- a CLI or an A2A main is untouched while the feature is off (§20 I03) ------------------
+#
+# A configured deployment is the only place the router exists at all, and it wraps the runtime
+# agent. "Off" therefore does not mean the router is absent; it means the router is present and
+# must be transparent: the ask reaches the main engine once and as the caller made it
+# (delegation), the replay cassette still answers it (cache), and the slot keeps what identifies
+# it — a codex session mode and JiuwenSwarm's deployment attestation (#807). "Session" here is the
+# slot's saved mode: a conversation session belongs to the Core above this layer, and the tests
+# for it are the Core's own.
+
+_MAINS: tuple[tuple[str, EngineUpdate], ...] = (
+    ("claude-code", EngineUpdate(kind="claude-code")),
+    ("codex", EngineUpdate(kind="codex")),
+    (
+        "jiuwenswarm-a2a",
+        EngineUpdate(
+            kind="jiuwenswarm-a2a",
+            base_url="https://gateway.example.test",
+            a2a_attested=True,
+        ),
+    ),
+)
+
+
+class _CountingEngine:
+    """A stand-in engine for one slot: it answers, and it remembers what it was handed."""
+
+    def __init__(self, label: str) -> None:
+        self.label = label
+        self.seen: list[AskRequest] = []
+
+    @property
+    def name(self) -> str:
+        return self.label
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        self.seen.append(request)
+        return AskAnswer(
+            text="from the main engine",
+            json=None,
+            options=None,
+            calibrated=False,
+            provenance=ModelProvenance(adapter=self.label, model=self.label, at=datetime.now(UTC)),
+            usage=Usage(input_tokens=2, output_tokens=1),
+        )
+
+
+def _configured_main(tmp_path: Path, update: EngineUpdate) -> Path:
+    """Save ``update`` as the main slot the way the app does, and return the settings path."""
+    path = tmp_path / "engine-settings.json"
+    EngineManager(path=path, secrets=MemorySecrets()).update("main", update)
+    return path
+
+
+def _stand_in_for(monkeypatch: pytest.MonkeyPatch, engine: _CountingEngine) -> None:
+    """Every slot builds the stand-in, as a configured app builds the adapter it saved."""
+    monkeypatch.setattr(
+        EngineManager,
+        "_build",
+        lambda self, value, secret: engine if value["kind"] else None,
+    )
+
+
+def _asked() -> AskRequest:
+    """One interactive ask, stamped so that no clearance is what this tests."""
+    return AskRequest(
+        task="converse.reply@media",
+        instructions="Answer in one word.",
+        question="Which city is the capital of France?",
+        shape=TextShape(),
+        budget=AskBudget(max_seconds=30),
+        sensitivity=frozenset(),
+    )
+
+
+@pytest.mark.parametrize(("kind", "update"), _MAINS)
+def test_a_cli_or_a2a_main_answers_unchanged_with_the_feature_off(
+    kind: str, update: EngineUpdate, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """I03: the ask is delegated once, as made, and the slot keeps its identity and attestation."""
+    settings = _configured_main(tmp_path, update)
+    engine = _CountingEngine(kind)
+    _stand_in_for(monkeypatch, engine)
+    app = build(
+        "default",
+        agent="configured",
+        data_dir=tmp_path / "data",
+        engine_secrets=MemorySecrets(),
+        engine_settings_path=settings,
+    )
+
+    composed = app.state.core._events._asks._agent
+    assert isinstance(composed, TallyAgent)
+    assert isinstance(composed._inner, LocalRouterAgent), "the router is in the chain, switched off"
+
+    request = _asked()
+    answer = asyncio.run(composed.ask(request))
+
+    assert len(engine.seen) == 1, "one ask, one engine call: no shadow run and no second leg"
+    assert replace(engine.seen[0], budget=request.budget) == request, (
+        "routing reworded nothing; only the retry level below it narrows the remaining budget"
+    )
+    assert (answer.text, answer.provenance.adapter) == ("from the main engine", kind)
+
+    token = (tmp_path / "setup-token").read_text(encoding="ascii").strip()
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 1)) as client:
+        headers = {"X-PPMA-Setup-Token": token}
+        routing = client.get("/_local/routing", headers=headers).json()
+        assert routing["settings"]["enabled"] is False, "the shipped default: the feature is off"
+        assert routing["local"]["status"] == "not_installed", "and nothing local to route to"
+        slot = next(
+            view
+            for view in client.get("/_local/engines", headers=headers).json()
+            if view["slot"] == "main"
+        )
+
+    assert slot["kind"] == kind, "the backend the owner chose is still the backend in the slot"
+    assert slot["session"] == ("same" if kind == "codex" else None)
+    assert slot["a2a_attested"] is (kind == "jiuwenswarm-a2a")
+    if kind == "jiuwenswarm-a2a":
+        # #807: a delegated agent names its own model, and the feature must not invent one.
+        assert slot["model"] is None
+
+
+@pytest.mark.parametrize(("kind", "update"), _MAINS)
+def test_the_replay_cache_still_answers_with_the_feature_off(
+    kind: str, update: EngineUpdate, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """I03: the chain records one ask and replays it, so the cache survives the router."""
+    settings = _configured_main(tmp_path, update)
+    engine = _CountingEngine(kind)
+    _stand_in_for(monkeypatch, engine)
+    cassette = _cassette(tmp_path)
+    request = _asked()
+
+    recorded = build(
+        "default",
+        agent="configured",
+        data_dir=tmp_path / "recorded",
+        engine_secrets=MemorySecrets(),
+        engine_settings_path=settings,
+        inference="record",
+        cassette=cassette,
+    )
+    first = asyncio.run(recorded.state.core._events._asks._agent.ask(request))
+    assert (first.text, first.provenance.adapter) == ("from the main engine", f"record:{kind}")
+    assert len(engine.seen) == 1
+    assert len(json.loads(cassette.read_text(encoding="utf-8"))["records"]) == 1, (
+        "one ask in, one record out: the router did not add a call of its own"
+    )
+
+    replayed = build(
+        "default",
+        agent="configured",
+        data_dir=tmp_path / "replayed",
+        engine_secrets=MemorySecrets(),
+        engine_settings_path=settings,
+        inference="replay",
+        cassette=cassette,
+    )
+    replaying = replayed.state.core._events._asks._agent
+    assert isinstance(replaying._inner, LocalRouterAgent), "the router is in the replay chain too"
+    second = asyncio.run(replaying.ask(request))
+    assert second.text == first.text
+    assert second.provenance.adapter == f"replay:{kind}"
+    assert len(engine.seen) == 1, "a replay is answered from the cassette, never from the engine"
