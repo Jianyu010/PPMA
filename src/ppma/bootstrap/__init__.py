@@ -78,14 +78,15 @@ from ppma.core.views import Views
 from ppma.hyper_agent.adapters.agents.call_policy import CallPolicy, CallPolicyAgent
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
 from ppma.hyper_agent.adapters.agents.local_router import LocalRouterAgent
-from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
+from ppma.hyper_agent.adapters.agents.replay import ReplayAgent, local_request_key
 from ppma.hyper_agent.adapters.agents.tally import CallCap, CappedAgent, TallyAgent
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.harnesses.ask import AskHarness
 from ppma.hyper_agent.adapters.harnesses.roster import FallbackEngine, RosterHarness
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore
-from ppma.hyper_agent.ports.ask import DEFAULT_ASK_SECONDS, Agent
+from ppma.hyper_agent.ports.ask import DEFAULT_ASK_SECONDS, Agent, AskRequest
 from ppma.hyper_agent.ports.harness import Harness
+from ppma.hyper_agent.ports.settings import RoutingView
 from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
 from ppma.missions.sandbox import Sandbox
 from ppma.runtime.lanes import DEFAULT_RETRY, RetryPolicy
@@ -735,7 +736,7 @@ def build(
         # with no local model, the router delegates straight to the runtime agent.
         inner = LocalRouterAgent(
             inner,
-            lambda: manager.local_agent,
+            _local_leg(manager, store, inference),
             state=manager.routing,
             clock=_utcnow,
             stats=manager.switch_stats,
@@ -848,6 +849,69 @@ def _with_cassette(agent: Agent, store: CassetteStore | None, inference: str) ->
     if inference == "replay":
         return ReplayAgent(store, clock=_utcnow)
     return ReplayAgent(store, inner=agent, clock=_utcnow)
+
+
+def _local_leg(
+    manager: EngineManager, store: CassetteStore | None, inference: str
+) -> Callable[[], Agent | None]:
+    """The optional local engine as the router asks for it, behind the cassette (#773 A02).
+
+    Replay is the mode that promises no real network, and a bound local engine is a real network
+    peer however local it is: ``127.0.0.1`` is a socket, not a recording. So in ``replay`` the leg
+    is a cassette wrapper with **no inner agent at all** — a local answer that was never recorded
+    is a ``ReplayMiss``, and there is no live engine underneath it for a fallback to reach. In
+    ``record`` the bound engine is the inner agent, so a local answer is taken like any other and a
+    take made with the local leg in use can be replayed in both directions afterwards.
+
+    The wrapper is built per ask, around the engine that is bound at that moment: the binding can
+    change between two asks (attach, re-point, detach), and a wrapper holding yesterday's agent
+    would record against an engine that is no longer the one answering.
+
+    ``None`` still means "nothing is attached". The router's no-local branch and the shadow
+    store's "no engine" skip read the manager rather than this wrapper, so an install that never
+    added a local model behaves exactly as it did before #773.
+    """
+    if store is None or inference == "live":
+        return lambda: manager.local_agent
+
+    def local() -> Agent | None:
+        agent = manager.local_agent
+        if agent is None:
+            return None
+        # One ask freezes policy, binding and deadline (§8.1), and the router asks for this leg
+        # once per ask, so reading the view here names the engine that ask is about to use rather
+        # than one that merely happened to be bound when the process was wired.
+        key = _local_key(manager.routing())
+        if inference == "replay":
+            return ReplayAgent(store, clock=_utcnow, key=key)
+        return ReplayAgent(store, inner=agent, clock=_utcnow, key=key)
+
+    return local
+
+
+def _local_key(view: RoutingView) -> Callable[[AskRequest], str]:
+    """The local leg's key, frozen from the view of the ask it belongs to (#773 A01, A02).
+
+    The binding moves under a running process, so an identity captured at build time would name
+    yesterday's model. The view the router froze for this ask is the right moment: a re-point that
+    lands mid-ask cannot file an answer under an engine that did not give it, and the next ask
+    reads the view again and starts a new namespace.
+    """
+    provider = view.local.provider
+    model = view.local.model or ""
+    base_url = view.local.base_url or ""
+    policy_version = view.settings.policy_version
+
+    def key(request: AskRequest) -> str:
+        return local_request_key(
+            request,
+            provider=provider,
+            model=model,
+            base_url=base_url,
+            policy_version=policy_version,
+        )
+
+    return key
 
 
 def _tally(agent: Agent) -> Callable[[], Any] | None:
