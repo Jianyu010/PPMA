@@ -1011,6 +1011,55 @@ class Sink:
         return Usage()
 
 
+class Promoted(Sink):
+    """A store holding a settled local run for the ask: the §13 point 7 promotion.
+
+    ``Sink`` writes no records, so its asks cannot be promoted. This double has one, which is
+    the other way the local target answers a reply: the API leg fails and the run this same
+    request already made stands in.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.promotions: list[ShadowRecord] = []
+
+    def shadow_for(self, request: AskRequest, *, policy_version: str) -> ShadowRecord | None:
+        return ShadowRecord(
+            pair=ShadowPair(
+                request_id="req-1",
+                task=request.task,
+                probability=1.0,
+                window="warmup",
+                created_at=NOW,
+                request=request,
+                api_text="from api",
+                policy_version=policy_version,
+            ),
+            local_text="from the local",
+            local_provenance=ModelProvenance(adapter="local", model="local", at=NOW),
+            finished_at=NOW,
+        )
+
+    def promote(self, record: ShadowRecord) -> Usage:
+        self.promotions.append(record)
+        return Usage()
+
+
+def test_a_promoted_shadow_answer_is_never_calibrated() -> None:
+    # §20 Q11: a model's own confidence never becomes calibration. The promoted answer is
+    # rebuilt from the local run's words and provenance, and ``ShadowRecord`` has no calibrated
+    # field to carry a claim in, so the router stamps False on the way out (invariant 10).
+    api, local, sink = ApiLeg("api"), Leg("local"), Promoted()
+    api.error = TransientInferenceError("the API is down")
+    router = _router(api, local, _view(shadow=True), shadow=sink)
+    answer = _run(router)
+    assert answer.text == "from the local", "the promoted answer is the run's own words"
+    assert answer.provenance.adapter == "local", "its provenance names the engine that answered"
+    assert answer.calibrated is False, "no model's self-report becomes calibration"
+    assert not local.seen, "the promotion is the switch: the local leg is not asked again"
+    assert len(sink.promotions) == 1, "the run's spend is charged to the reply exactly once"
+
+
 def test_the_api_answer_is_also_offered_to_the_local_engine() -> None:
     # H01: the pair carries the frozen request itself, so the local leg is asked the same thing
     # rather than a question rebuilt from it. H03: the rate it was drawn at travels with it.
