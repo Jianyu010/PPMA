@@ -1,7 +1,7 @@
 # PPMA #1284 — report-only cadence evidence prototype
 
-This package contains `scripts/ci_cadence.py` and `tests/ci/test_ci_cadence.py`. It is a standalone
-**offline foundation**, **not** a PR or installed release workflow. It has no
+The repository contains `scripts/ci_cadence.py` and `tests/ci/test_ci_cadence.py` as a
+**report-only offline foundation**, not an installed release workflow. It has no
 network/model calls, GitHub token use, tag writes, or release authorization.
 
 ## Run
@@ -33,9 +33,8 @@ It must never let a PR artifact assert its own provenance.
 
 ## Integration plan
 
-1. Port the module and tests to `scripts/ci_cadence.py` and `tests/ci/` in a
-   branch cut from **current main**, after reviewing their compatibility with
-   ADR-0021, `ci_nightly_tag.py`, and `ci_release.py`.
+1. Keep the module and tests under `scripts/` and `tests/ci/` while checking
+   their compatibility with ADR-0021, `ci_nightly_tag.py` and `ci_release.py`.
 2. Build a read-only trusted Actions API adapter (server-run-id, attempt,
    completed time, full SHA, branch/ancestry, required job steps, conclusion,
    and artifact download/hash validation). Fail closed on pagination errors,
@@ -49,9 +48,9 @@ It must never let a PR artifact assert its own provenance.
 5. Freeze the biweekly candidate at the approved Tuesday cutoff, then connect
    #1288's physical-platform and manual sign-off evidence to the existing #527
    release PR. Do not re-point an existing candidate or bypass `merge-gate`.
-6. Run the full repository `make check`, push a draft PR, mark Ready only after
-   passing verification, respond to every OpenCode finding, and let Gate Queue
-   auto-merge after `merge-gate=success`.
+6. Run the full repository `make check` in GitHub Actions (explicitly authorized
+   for this PR instead of a local checkout), respond to every OpenCode finding,
+   and let Gate Queue auto-merge only after `merge-gate=success`.
 
 ## Deliberately not done
 
