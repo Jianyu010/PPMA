@@ -5,8 +5,10 @@ import tempfile
 import unittest
 from collections.abc import Callable
 from copy import deepcopy
+from datetime import UTC, datetime, tzinfo
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
+from unittest.mock import patch
 
 import pytest
 
@@ -297,6 +299,8 @@ class TestRegressionMetrics(unittest.TestCase):
             ),
             "project/" + "sk-" + "x" * 40,
             "openai" + "sk-" + "a" * 40,
+            "sk-" + "ant-api03-" + "a" * 48,
+            "sk-" + "or-v1-" + "b" * 48,
             "prefix" + "AK" + "IA" + "ABCDEFGHIJKLMNOP" + "TAIL",
         ):
             candidate = run(7)
@@ -381,16 +385,24 @@ class TestRegressionMetrics(unittest.TestCase):
         assert self._compare(very_late)["baseline_count"] == 0
 
     def test_reset_fast_candidate_clock_does_not_suppress_new_normal_runs(self) -> None:
+        class FrozenDatetime(datetime):
+            @classmethod
+            def now(cls, tz: tzinfo | None = None) -> Self:
+                return cls(2026, 10, 24, tzinfo=UTC)
+
         self._five()
         fast_candidate = run(7)
         fast_candidate["started_at"] = "2099-10-07T11:00:00Z"
         fast_candidate["finished_at"] = "2099-10-07T12:00:00Z"
-        reset(
-            self.history,
-            extract(fast_candidate, SHA)[0],
-            "restart after future-dated worker evidence",
-            "maintainer",
-        )
+        # The synthetic December runs must stay eligible even if CI executes
+        # after December 2026; never compare them against the real wall clock.
+        with patch("scripts.ci_regression_metrics.datetime", FrozenDatetime):
+            reset(
+                self.history,
+                extract(fast_candidate, SHA)[0],
+                "restart after future-dated worker evidence",
+                "maintainer",
+            )
         for i in range(8, 13):
             later = run(i)
             later["started_at"] = f"2026-12-{i:02}T11:00:00Z"
