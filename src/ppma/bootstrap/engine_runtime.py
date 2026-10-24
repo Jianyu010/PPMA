@@ -71,7 +71,7 @@ from ppma.hyper_agent.adapters.agents.llm_client import LLMClient, post_json_dir
 from ppma.hyper_agent.adapters.agents.local_router import LocalSends
 from ppma.hyper_agent.adapters.agents.ollama_runtime import OllamaRuntime
 from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
-from ppma.hyper_agent.adapters.agents.runtime import RuntimeAgent
+from ppma.hyper_agent.adapters.agents.runtime import RuntimeAgent, failure_reason
 from ppma.hyper_agent.adapters.agents.shadow_pairs import ShadowCounts, ShadowPairs
 from ppma.hyper_agent.adapters.agents.switch_stats import SwitchStats
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
@@ -200,6 +200,13 @@ def _model_ready(base_url: str, model: str, secret: str | None) -> tuple[bool, s
         return (True, None) if model in ids else (False, "Configured model not listed")
     except (OSError, ValueError, TypeError):
         return False, "Model discovery unreachable (use Test connection)"
+
+
+def _reported(kind: str | None, reason: str | None) -> str | None:
+    """A failure's detail in the engine's own words, when it gave any (#1345)."""
+    if reason is None:
+        return None
+    return f"{kind or 'The model'} reported: {reason}"
 
 
 def _connection_failure_detail(kind: str, platform: str, sandbox: str | None) -> str:
@@ -2329,10 +2336,15 @@ class EngineManager:
             return False, "JiuwenSwarm gateway unavailable"
         return True, f"JiuwenSwarm gateway {card.version or PINNED_VERSION} reachable"
 
-    def _record(self, slot: str, ok: bool) -> None:
+    def _record(self, slot: str, ok: bool, reason: str | None = None) -> None:
         with self._guard:
             self._status[slot] = "works" if ok else "failing"
-            self._detail[slot] = None if ok else "The last model request failed"
+            self._detail[slot] = (
+                None
+                if ok
+                else _reported(self._config[slot]["kind"], reason)
+                or "The last model request failed"
+            )
             self._request_failed[slot] = not ok
             self._cli_observation_id[slot] += 1
             if self._config[slot]["kind"] in CLI_KINDS:
@@ -2430,11 +2442,12 @@ class EngineManager:
             return self.views()
 
     @staticmethod
-    async def _connection_probe(selected: Agent) -> bool:
+    async def _connection_probe(selected: Agent) -> tuple[bool, str | None]:
         """Check that a bounded synthetic ask returns usable text, not a literal token.
 
         Real providers may prefix/format an OK reply, even when inference works.
-        The adapter already rejects CLI exit errors and malformed responses.
+        The adapter already rejects CLI exit errors and malformed responses. A failure comes
+        with the engine's own reason when it gave one (#1345).
         """
         request = AskRequest(
             task="hyper_agent.connection_test",
@@ -2447,9 +2460,9 @@ class EngineManager:
         )
         try:
             answer = await asyncio.wait_for(selected.ask(request), timeout=30)
-            return isinstance(answer.text, str) and bool(answer.text.strip())
-        except Exception:
-            return False
+            return isinstance(answer.text, str) and bool(answer.text.strip()), None
+        except Exception as exc:
+            return False, failure_reason(exc)
 
     def _saved_probe_key(self, slot: Slot, base_url: str) -> str | None:
         """Read one matching saved credential atomically with respect to settings writes."""
@@ -2495,7 +2508,7 @@ class EngineManager:
         if selected is None:
             raise ValueError("Select a model to test")
         # The same retry as any ask, so one 429 does not read as a broken engine (#852).
-        valid = await self._connection_probe(self.agent.retrying(selected))
+        valid, reason = await self._connection_probe(self.agent.retrying(selected))
         trust = self._trust(config)
         return EngineView(
             slot=slot,
@@ -2509,7 +2522,8 @@ class EngineManager:
             detail=(
                 None
                 if valid
-                else _connection_failure_detail(
+                else _reported(config["kind"], reason)
+                or _connection_failure_detail(
                     config["kind"], sys.platform, os.environ.get("PPMA_AGENT_SANDBOX")
                 )
             ),
@@ -2525,14 +2539,15 @@ class EngineManager:
             with self._guard:
                 return self._view(slot)
         # The same retry as any ask, so one 429 does not read as a broken engine (#852).
-        valid = await self._connection_probe(self.agent.retrying(selected))
+        valid, reason = await self._connection_probe(self.agent.retrying(selected))
         with self._guard:
             if self.agent.selected(slot) is selected:
                 self._status[slot] = "works" if valid else "failing"
                 self._detail[slot] = (
                     None
                     if valid
-                    else _connection_failure_detail(
+                    else _reported(self._config[slot]["kind"], reason)
+                    or _connection_failure_detail(
                         self._config[slot]["kind"],
                         sys.platform,
                         os.environ.get("PPMA_AGENT_SANDBOX"),
