@@ -1,0 +1,18 @@
+# The secret scan's own config, so one false positive can be named instead of the scan being
+# weakened. `useDefault` keeps every built-in rule and its patterns: this file adds one allowlist
+# and removes nothing, so a real credential in the same file is still reported (proved by hand
+# against gitleaks 8.30.1: a `sk-live-…` key beside this fragment is still a finding).
+#
+# What it names: gitleaks' `generic-api-key` rule reads a `keyword` followed by a value, and the
+# memory estimate in src/ppma/hyper_agent/adapters/local/catalog.py passes two constants on one
+# line — `context_tokens=TRIAL_CONTEXT_TOKENS, slots=TRIAL_SLOTS` — which the rule reads as the
+# keyword `TOKENS` with the value `TRIAL_SLOTS`. There is no credential in it: both are integer
+# constants of the peak formula (§20 D05). The allowlist is that exact fragment, not a path, not
+# a rule and not a pattern, so it can only ever hide this one arithmetic-looking string.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "PPMA: a local-model memory estimate names two integer constants, not a credential"
+regexTarget = "match"
+regexes = ['''TRIAL_CONTEXT_TOKENS, slots=TRIAL_SLOTS''']

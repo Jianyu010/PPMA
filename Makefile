@@ -64,7 +64,7 @@ hygiene: ## Tier 1: PR rules for the current branch's PR (needs gh): linked issu
 	python3 scripts/ci_hygiene.py --from-gh
 
 secrets: ## Tier 1: scan this branch's commits for secrets (needs gitleaks)
-	gitleaks git --no-banner --redact --exit-code 1 --log-opts="--no-merges origin/main..HEAD"
+	gitleaks git --config .gitleaks.toml --no-banner --redact --exit-code 1 --log-opts="--no-merges origin/main..HEAD"
 
 nightly: check ## Tier 5 locally: tier 1 on main (the soak and the live tests: `make soak`, `make live`)
 

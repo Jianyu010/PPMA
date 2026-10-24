@@ -76,6 +76,8 @@ jobs:
           python3 scripts/ci_api.py pr-added
           --pr "${{ github.event.pull_request.number }}" --out "$RUNNER_TEMP/added"
 
+      # `--config` names the checked-in allowlist, which keeps every default rule and hides one
+      # arithmetic-looking string; see .gitleaks.toml for what and why.
       - name: Secrets in the PR's commits (gitleaks)
         if: ${{ !cancelled() && steps.added.outcome == 'success' }}
-        run: gitleaks dir --no-banner --redact --exit-code 1 "$RUNNER_TEMP/added"
+        run: gitleaks dir --config .gitleaks.toml --no-banner --redact --exit-code 1 "$RUNNER_TEMP/added"
