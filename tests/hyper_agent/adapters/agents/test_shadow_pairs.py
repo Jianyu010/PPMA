@@ -2,7 +2,9 @@
 
 The §20 cases this file carries: H01 (the frozen request, by identity), H02 (never waited for, never
 queued), H03 (counts, including why nothing was drawn), H05 (a failure is not an empty answer), H08
-(bounded, expired, cancelled, and no words in a log), H10 (one request id, one pair).
+(bounded, expired, cancelled, and no words in a log), H10 (one request id, one pair), and S04 (a
+pair keeps the labels it was drawn with, so a private one is refused rather than sent out
+relabelled as a comparison).
 
 The store is the only place a shadow run exists. Its tests are therefore about the three ways a
 shadow could hurt the reply it shadows — waiting for it, queueing behind it, keeping it for ever —
@@ -13,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -24,6 +27,7 @@ from ppma.hyper_agent.adapters.agents.shadow_pairs import (
     STORED,
     ShadowPairs,
 )
+from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.ports.ask import (
     Agent,
     AskAnswer,
@@ -32,6 +36,7 @@ from ppma.hyper_agent.ports.ask import (
     TextShape,
 )
 from ppma.hyper_agent.ports.shadow import ShadowPair
+from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
 NOW = datetime(2026, 10, 24, 9, 0, tzinfo=UTC)
@@ -47,14 +52,20 @@ def _request(question: str = "hello") -> AskRequest:
     )
 
 
-def _pair(request_id: str = "req-1", *, at: datetime = NOW, question: str = "hello") -> ShadowPair:
+def _pair(
+    request_id: str = "req-1",
+    *,
+    at: datetime = NOW,
+    question: str = "hello",
+    request: AskRequest | None = None,
+) -> ShadowPair:
     return ShadowPair(
         request_id=request_id,
         task="converse.reply",
         probability=1.0,
         window="warmup",
         created_at=at,
-        request=_request(question),
+        request=_request(question) if request is None else request,
         api_text="from the api",
     )
 
@@ -120,6 +131,45 @@ def test_a_drawn_pair_is_kept_with_the_exact_request_the_api_saw() -> None:
         assert record.pair is pair
         assert record.local_text == "from the local"
         assert record.settled
+
+    asyncio.run(scenario())
+
+
+def test_a_private_pair_is_refused_rather_than_sent_out_as_a_comparison() -> None:
+    # S04: the local leg is the pair's own request, so the labels the request was drawn with are
+    # what the engine's clearance is checked against — never a name like "comparison" or
+    # "diagnostic" that would let the same words out under a softer one. A refused pair settles as
+    # a failure, not as an answer, and nothing reaches the engine behind the check.
+    async def scenario() -> None:
+        inner = SlowAgent()
+        # Released up front: the refusal must happen before the agent is asked, so if a relabelled
+        # request ever reached it the run would answer and the assertions below would say so
+        # instead of hanging on a wait this test never ends.
+        inner.release.set()
+        store = ShadowPairs()
+        private = replace(_request("what did I spend?"), sensitivity=frozenset({"financial"}))
+        pair = _pair(request=private)
+        cloud = ClearedAgent(inner, EngineTrust.of(TrustLevel.CLOUD))
+        assert await store.offer(pair, cloud) == STORED
+        await store.idle()
+        (record,) = store.records()
+        assert record.failure == "NotClearedError"
+        assert record.local_text is None
+        assert inner.seen == [], "a refused shadow never reaches the engine"
+        assert record.pair.request is private, "the pair keeps the request it was drawn with"
+        assert record.pair.request.sensitivity == frozenset({"financial"})
+        assert store.counts().answered == 0
+
+        # The same request with an engine that may see financial data is asked normally, and what
+        # it is asked is that same frozen value — the labels are what decided, not the store.
+        allowed = SlowAgent()
+        local = ClearedAgent(allowed, EngineTrust.of(TrustLevel.LOCAL))
+        allowed.release.set()
+        second = _pair("req-2", request=private)
+        assert await store.offer(second, local) == STORED
+        await store.idle()
+        assert allowed.seen == [private]
+        assert allowed.seen[0] is private
 
     asyncio.run(scenario())
 

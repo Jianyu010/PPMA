@@ -1,4 +1,9 @@
-"""``ClearedAgent``: a request the engine is not cleared for is refused unsent (ADR-0033)."""
+"""``ClearedAgent``: a request the engine is not cleared for is refused unsent (ADR-0033).
+
+§20 S03 is the fail-closed half of that check: an outer "general" stamp cannot declassify context,
+an attachment or a history message that carries (or omits) its own labels, and unknown content
+counts as every sensitive label rather than as the outer request's word for it.
+"""
 
 import asyncio
 from dataclasses import replace
@@ -81,7 +86,7 @@ def test_general_and_cleared_labels_go_through_and_the_name_is_the_engines() -> 
 def test_explicit_general_stamp_cannot_override_nested_sensitive_labels(
     extra: dict[str, Any],
 ) -> None:
-    """The Core's underspecified union must never declassify nested material."""
+    """S03: the Core's underspecified union must never declassify nested material."""
     engine = FakeAgent({"ingest.extract": "ok"})
     agent = ClearedAgent(engine, EngineTrust.of(TrustLevel.CLOUD))
     request = replace(_request(frozenset({"general"})), **extra)
@@ -91,6 +96,7 @@ def test_explicit_general_stamp_cannot_override_nested_sensitive_labels(
 
 
 def test_unstamped_nested_content_fails_closed_without_request_stamp() -> None:
+    """S03: unknown nested content is the full sensitive union, not "general" by default."""
     engine = FakeAgent({"ingest.extract": "ok"})
     agent = ClearedAgent(engine, EngineTrust.of(TrustLevel.CLOUD))
     request = replace(
@@ -104,6 +110,7 @@ def test_unstamped_nested_content_fails_closed_without_request_stamp() -> None:
 
 
 def test_request_general_stamp_does_not_clear_unstamped_nested_content() -> None:
+    """S03: a block that does not say what it holds is not made general by the request's stamp."""
     engine = FakeAgent({"ingest.extract": "ok"})
     agent = ClearedAgent(engine, EngineTrust.of(TrustLevel.CLOUD))
     request = replace(
@@ -151,6 +158,7 @@ def test_a_history_message_the_engine_is_not_cleared_for_is_refused_unsent() -> 
 
 
 def test_an_unstamped_history_message_counts_as_every_sensitive_label() -> None:
+    """S03: an unstamped history message counts as every sensitive label, like context does."""
     engine = FakeAgent({"ingest.extract": "ok"})
     agent = ClearedAgent(engine, EngineTrust.of(TrustLevel.APPROVED_CLOUD))
     request = replace(_request(frozenset({"general"})), history=(HistoryMessage("user", "x"),))
