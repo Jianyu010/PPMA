@@ -183,6 +183,19 @@ def _attempt_result(
         return "BLOCKED", "invalid_invariant_evidence", False
     if type(attempt.predicates_passed) is not bool:
         return "BLOCKED", "invalid_predicate_evidence", False
+    if any(
+        type(value) is not int
+        for value in (
+            attempt.calls_budget,
+            attempt.model_calls,
+            attempt.input_tokens,
+            attempt.output_tokens,
+        )
+    ) or any(
+        isinstance(value, bool) or not isinstance(value, (int, float))
+        for value in (attempt.cost_usd, attempt.cost_budget_usd, attempt.wall_seconds)
+    ):
+        return "BLOCKED", "invalid_numeric_evidence", False
     # A recorded hard failure is still a failure if another artifact is lost.
     # In particular an incomplete transcript must not downgrade FAIL to BLOCKED.
     if (

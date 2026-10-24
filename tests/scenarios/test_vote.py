@@ -162,6 +162,8 @@ class CaseVoteTests(unittest.TestCase):
         for malformed in (
             replace(attempt(1), predicates_passed=cast(Any, "false")),
             replace(attempt(1), model_calls=0, calls_budget=cast(Any, True)),
+            replace(attempt(1), model_calls=cast(Any, "3")),
+            replace(attempt(1), cost_usd=cast(Any, "0.1")),
             replace(attempt(1), seed=cast(Any, True)),
             replace(attempt(1), retry=cast(Any, True)),
         ):
