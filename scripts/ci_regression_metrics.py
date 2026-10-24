@@ -25,7 +25,18 @@ SHA_RE = re.compile(r"[0-9a-f]{40}\Z")
 HASH_RE = re.compile(r"[0-9a-f]{64}\Z")
 CASE_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*\Z")
 IDENTIFIER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./:+@() -]{0,127}\Z")
-SECRET_RE = re.compile(r"(?:sk-|gh[pousr]_|github_pat_|AIza)[A-Za-z0-9_-]{8,}", re.I)
+# Require token boundaries and realistic lengths: ``task-model-v2`` contains an
+# internal ``sk-`` substring, but it is not an API key. Check several common
+# credential families before publishing any attacker-controlled identifier.
+SECRET_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:"
+    r"sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|"
+    r"github_pat_[A-Za-z0-9_]{20,}|AIza[A-Za-z0-9_-]{20,}|"
+    r"xox[baprs]-[A-Za-z0-9-]{20,}|AKIA[0-9A-Z]{16}|"
+    r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
+    r")(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
 REQUIRED = ("model_calls", "input_tokens", "output_tokens", "wall_seconds")
 OPTIONAL = (
     "cache_read_tokens",
@@ -84,7 +95,7 @@ def _timestamp(value: Any) -> datetime:
     if not isinstance(value, str):
         raise MetricsError("missing UTC timestamp")
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(value)
     except ValueError as exc:
         raise MetricsError("invalid timestamp") from exc
     if parsed.utcoffset() != UTC.utcoffset(None):
@@ -130,9 +141,19 @@ def _read_json(path: Path) -> dict[str, Any]:
     def reject_nonfinite(value: str) -> None:
         raise ValueError(f"invalid JSON number {value}")
 
+    def finite_float(value: str) -> float:
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError("non-finite JSON number")
+        return number
+
     try:
-        data = json.loads(path.read_text(encoding="utf-8"), parse_constant=reject_nonfinite)
-    except (OSError, UnicodeError, ValueError) as exc:
+        data = json.loads(
+            path.read_text(encoding="utf-8"),
+            parse_constant=reject_nonfinite,
+            parse_float=finite_float,
+        )
+    except (OSError, UnicodeError, ValueError, RecursionError) as exc:
         raise MetricsError("unreadable JSON artifact") from exc
     if not isinstance(data, dict):
         raise MetricsError("expected JSON object")
@@ -342,13 +363,20 @@ def _load_history(history: Path) -> list[dict[str, Any]]:
 
 def _reset_cutoff(history: Path, key: dict[str, Any]) -> datetime | None:
     cutoffs: list[datetime] = []
-    for file in (history / "resets").glob(f"{_digest(key)}-*.json"):
+    key_digest = _digest(key)
+    for file in (history / "resets").glob(f"{key_digest}-*.json"):
         data = _read_json(file)
-        if data.get("format") != FORMAT or data.get("key") != key:
+        if (
+            data.get("format") != FORMAT
+            or data.get("key") != key
+            or file.name != f"{key_digest}-{_digest(data)}.json"
+        ):
             raise MetricsError("tampered reset audit")
         _nonempty(data.get("reason"), "reset reason")
         _nonempty(data.get("actor"), "reset actor")
-        cutoffs.append(_timestamp(data.get("created_at")))
+        _timestamp(data.get("created_at"))  # audit metadata, never the evidence cutoff
+        # Old reset markers have no cutoff_at; retain their original semantics.
+        cutoffs.append(_timestamp(data.get("cutoff_at", data["created_at"])))
     return max(cutoffs) if cutoffs else None
 
 
@@ -359,7 +387,16 @@ def reset(history: Path, record: dict[str, Any], reason: str, actor: str) -> str
         raise MetricsError("reset requires a specific reason (at least 12 characters)")
     key = record["key"]
     stamp = datetime.now(UTC).isoformat()
-    data = {"format": FORMAT, "key": key, "created_at": stamp, "reason": reason, "actor": actor}
+    # Runner clocks and the collector clock can differ by hours or years.
+    # Anchor eligibility to the trusted candidate evidence timeline instead.
+    data = {
+        "format": FORMAT,
+        "key": key,
+        "created_at": stamp,
+        "cutoff_at": _timestamp(record["finished_at"]).isoformat(),
+        "reason": reason,
+        "actor": actor,
+    }
     name = f"{_digest(key)}-{_digest(data)}.json"
     _write_once(history / "resets" / name, data)
     return name
@@ -469,11 +506,15 @@ def markdown_summary(report: dict[str, Any]) -> str:
     lines = [
         f"## {report['case_id']} — {report['state']}",
         "",
-        f"Candidate SHA: `{report['candidate']['sha']}`; "
-        f"case hash: `{report['key']['case_hash']}`; "
-        f"cost model: `{report['key']['cost_model_revision'] or 'unreported'}`.",
-        f"Eligible preceding runs: {report['baseline_count']}/5. "
-        "Policy: advisory, never a release gate (#1283).",
+        (
+            f"Candidate SHA: `{report['candidate']['sha']}`; "
+            f"case hash: `{report['key']['case_hash']}`; "
+            f"cost model: `{report['key']['cost_model_revision'] or 'unreported'}`."
+        ),
+        (
+            f"Eligible preceding runs: {report['baseline_count']}/5. "
+            "Policy: advisory, never a release gate (#1283)."
+        ),
         "",
     ]
     if report["state"] == "NO_BASELINE":
