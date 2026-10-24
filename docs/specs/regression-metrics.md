@@ -1,0 +1,121 @@
+# Cross-run release metric baselines (#1287)
+
+Status: **offline comparison implemented; release-gate integration not enabled.** The scenario
+runner is #1285; cadence wiring and artifact collection are #1284/#1288. Objective limits remain
+**advisory** until the owner decides #1283. See the portable policy at
+`docs/standards/release-and-regression-testing.md` §4 and the runner contract at
+`docs/specs/regression-scenarios.md` §5.4/§7.3.
+
+## Evidence contract, version 1
+
+`scripts/ci_regression_metrics.py` consumes the scenario runner's `run.json`. The runner should
+write `schema_version: 1`, the full 40-character lowercase `sha`, `run_id`, UTC `started_at` and
+`finished_at`, `platform`, `backend`, `agent`, `model`, `judge: {model, rubric_version}` (values
+may be null), and `environment: {id, os_version, architecture, runner_class}`. The environment ID
+denotes a **comparable runner image/profile**, not a unique physical machine; the other three
+environment fields are also in the baseline key to guard against an ID not being updated. An
+optional `cost_model: {revision}` names the price table whenever a repeat reports cost.
+
+Each `scenarios[]` element names `id`, `verdict` and `cases[]`. Each case names `id`,
+`case_hash` (64-character SHA-256 from #1285), `status`, `verdict` and nonempty `attempts[]`.
+Each passing attempt has a 1-based `repeat`, `verdict: PASS` and `metrics` with these units:
+
+| Metric | Unit | Required? |
+|---|---|---|
+| `model_calls` | count | yes |
+| `input_tokens`, `output_tokens` | provider-reported count | yes |
+| `wall_seconds` | case wall time | yes |
+| `cache_read_tokens`, `cache_write_tokens` | provider-reported count | nullable |
+| `cost_usd` | USD, revision of price table required when known | nullable |
+| `capture_seconds`, `first_token_seconds`, `complete_seconds` | seconds | nullable |
+| `accuracy_score` | 0–1 pinned-judge score | nullable |
+| `peak_rss_bytes`, `rss_growth_bytes` | bytes, signed for growth | nullable |
+| `cpu_active_seconds`, `cpu_idle_seconds` | seconds | nullable |
+
+The four required names are reused from `tests/soak/metrics.py` wherever possible; additional
+measurements are nullable until the runner instruments them. Do not compute total tokens by
+adding cache-read to input tokens: provider input totals may already include cache hits. Unknown
+cost is **null**, not zero; non-finite, negative (except signed RSS growth), booleans masquerading
+as numbers and incomplete repeats are rejected.
+
+The runner's `case_hash` must change when a case's semantic YAML, scenario goal/invariants or
+fixtures change (#1295), but need not change for an owner/title/status edit. The comparator does
+not compute hashes from raw fixtures; it requires and checks the upstream hash's shape.
+
+## Use (offline, zero paid calls)
+
+```bash
+# From the repository root, with a completed scenario run.json and a trusted tested commit SHA:
+python scripts/ci_regression_metrics.py ingest --history exported-metrics \
+  --run artifacts/run.json --expected-sha FULL_40_CHARACTER_SHA
+
+# Combine downloaded artifacts in the same history directory; duplicates are idempotent.
+# On a later candidate, compare one case to its five preceding eligible runs:
+python scripts/ci_regression_metrics.py compare --history exported-metrics \
+  --run candidate/run.json --expected-sha FULL_40_CHARACTER_SHA \
+  --case core-confidence/respond-once \
+  --out candidate/baseline-report.json --markdown-out candidate/baseline-summary.md
+
+# Never delete history to "fix" a baseline. A maintainer records why it starts anew:
+python scripts/ci_regression_metrics.py reset --history exported-metrics \
+  --run candidate/run.json --expected-sha FULL_40_CHARACTER_SHA \
+  --case core-confidence/respond-once --actor maintainer \
+  --reason "runner image and cost model recalibrated"
+```
+
+The eight standard identity dimensions are case ID/hash, platform, backend, agent, model and
+judge model/rubric; the tool *also* pins image/environment and cost-model revisions. Green `run`
+and scenario and case verdicts are mandatory; only `active` cases train baselines. For each
+distinct run the tool first finds the median of its completed repeats, then takes the **last five
+earlier green eligible run medians**. Fewer than five is `NO_BASELINE`, not `PASS`. The candidate
+median of three repeats is compared to the median of those five, with signed deltas, percent,
+range, median absolute deviation (MAD), sample count, and a compact Markdown report. One nightly
+repeat is retained as evidence but is not a substitute for the weekly/biweekly three-repeat
+measurement. Failed/stale/probation/incomplete evidence never seeds the baseline.
+
+The proposed 5% boundary is strict (`>5%`); `>20%` gives `CRITICAL` for calibrated metrics.
+Upward token/cost/latency moves and downward accuracy moves warn. **Downward token movement also
+warns**, because it can mean a truncated answer. Improved latency/accuracy do not warn. Latency
+with historical MAD exceeding 5% of its median is `NOISY`, pending independent calibration.
+Resource counters are `UNCALIBRATED` until measured limits exist. All statuses are informational:
+none may set the release or PR merge gate without #1283's explicit decision. LLM-generated soft
+findings from #594 are not deterministic metric breaches.
+
+## Portable history, provenance and retention
+
+An ingest writes only numeric, allowlisted `records/<identity-digest>.json` under the explicit
+`--history` directory, independent of runner-local `$HOME`. These records contain neither
+prompts, ledger, answers, logs, image paths nor credentials. Each has a canonical SHA-256 payload
+digest and a logical identity; a second runner reimporting the same result gets one logical run,
+while conflicting or corrupted copies fail closed. The check detects tampering/corruption **of
+stored evidence**, not a malicious author who can forge both content and digest. Production
+collectors must additionally verify the GitHub Actions run ID, its trusted `head_sha` and origin
+before ingestion; passing `--expected-sha` is mandatory and must come from that trusted source.
+
+For cross-run portability, when #1285 publishes `run.json`, a cadence job should ingest it
+against `github.sha`, publish **only** the sanitized `records/*.json` and Markdown/JSON summary as
+`regression-metrics-<run-id>-<attempt>` through `actions/upload-artifact`, with a 30-day retention
+(reuse #900's synthetic-data artifact policy). The next cadence downloads those matching
+artifacts from the Actions API, validates their associated workflow SHA, then combines them into
+an explicit artifact history directory. Consumers do not depend on one runner's filesystem.
+Do not publish full `run.json` or a cassette merely because this tool is safe: those have their
+own synthetic-data classification, and the output of this tool alone is publishable.
+
+History is append-only; `reset` creates an audited reset marker with actor, UTC date, key and
+specific reason. Old records stay available. The 30-day artifact retention means a durable
+cross-run store or export is required before older entries expire; without it a case may correctly
+return `NO_BASELINE` until five new green runs accumulate.
+
+## Outstanding for Issue closure
+
+- #1285 must implement the executable runner and emit versioned `run.json` including the
+  comparable environment and nullable metrics (with a long-session history case for RSS growth).
+- #1284 must publish/retrieve the sanitized portable history with verified Actions provenance,
+  retention-aware durable copies and a trend link on each scenario's release report.
+- #1283 must decide, by ADR, which objective calibrated metrics may block a stable release;
+  until then comparisons remain advisory and PR CI stays offline.
+
+The standalone negative coverage is `tests/test_ci_regression_metrics.py`. It covers five-run
+minimum, three-repeat outliers, thresholds, noise, both token directions, missing/non-finite
+usage, model/backend/spec/env mismatches, stale SHA, tampering, run deduplication and no private
+prompt leak.
