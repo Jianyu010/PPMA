@@ -275,7 +275,7 @@ class TestRegressionMetrics(unittest.TestCase):
             self._compare(run(7))
 
     def test_untrusted_identity_cannot_inject_text_or_secrets_in_report(self) -> None:
-        for malicious in ("model|prompt", "foo\nsecret", "sk-abcdefghijklmnopqrstuvwxyz"):
+        for malicious in ("model|prompt", "foo\nsecret", "sk-" + "x" * 40):
             candidate = run(7)
             candidate["model"] = malicious
             with pytest.raises(MetricsError, match="unsafe"):
@@ -295,7 +295,9 @@ class TestRegressionMetrics(unittest.TestCase):
             ".".join(
                 ("eyJ" + "hbGciOiJIUzI1NiJ9", "eyJ" + "zdWIiOiJkYXRhIn0", "signature1234567890")
             ),
-            "project/" + "sk-" + "abcdefghijklmnopqrstuvwxyz",
+            "project/" + "sk-" + "x" * 40,
+            "openai" + "sk-" + "a" * 40,
+            "prefix" + "AK" + "IA" + "ABCDEFGHIJKLMNOP" + "TAIL",
         ):
             candidate = run(7)
             candidate["model"] = credential
@@ -344,6 +346,39 @@ class TestRegressionMetrics(unittest.TestCase):
         assert compare(self.history, selected)["baseline_count"] == 5
         reset(self.history, selected, "restart after calibrated scenario update", "maintainer")
         assert compare(self.history, selected)["state"] == "NO_BASELINE"
+
+    def test_reset_lagging_candidate_clock_cannot_preserve_existing_history(self) -> None:
+        self._five()
+        old = run(7)
+        old["started_at"] = "2026-09-30T11:00:00Z"
+        old["finished_at"] = "2026-09-30T12:00:00Z"
+        reset(
+            self.history,
+            extract(old, SHA)[0],
+            "restart after slow-clock executor migration",
+            "maintainer",
+        )
+        later = run(8)
+        later["started_at"] = "2026-12-08T11:00:00Z"
+        later["finished_at"] = "2026-12-08T12:00:00Z"
+        assert self._compare(later)["baseline_count"] == 0
+
+    def test_reset_excludes_preexisting_fast_clock_history_by_identity(self) -> None:
+        for i in range(1, 6):
+            fast = run(i)
+            fast["started_at"] = f"2099-10-{i:02}T11:00:00Z"
+            fast["finished_at"] = f"2099-10-{i:02}T12:00:00Z"
+            self._ingest(fast)
+        reset(
+            self.history,
+            extract(run(7), SHA)[0],
+            "restart after future-clock executor migration",
+            "maintainer",
+        )
+        very_late = run(8)
+        very_late["started_at"] = "2100-10-08T11:00:00Z"
+        very_late["finished_at"] = "2100-10-08T12:00:00Z"
+        assert self._compare(very_late)["baseline_count"] == 0
 
     def test_baseline_reset_requires_audit_reason_and_preserves_history(self) -> None:
         self._five()
