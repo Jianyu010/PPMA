@@ -554,6 +554,47 @@ def test_no_time_left_fails_explicitly_without_calling_anyone() -> None:
     assert not local.seen
 
 
+class Hangs(Leg):
+    """A leg that is still waiting when the owner cancels the reply."""
+
+    def __init__(self, label: str) -> None:
+        super().__init__(label)
+        self.waiting = asyncio.Event()
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        if self.error is not None:
+            return await super().ask(request)
+        self.seen.append(request)
+        self.waiting.set()
+        await asyncio.Event().wait()
+        raise AssertionError("a cancelled attempt never returns an answer")
+
+
+def test_a_cancelled_reply_starts_no_second_call_and_is_not_remembered() -> None:
+    # §20 B10: the owner cancelling is not a failure the other target may survive. Folded into the
+    # switch it would ask the local engine — a new call for a reply nobody is waiting for — and
+    # publish its answer. And because nothing was tried, the next ask of the same words still
+    # switches normally rather than being told the local target was already spent.
+
+    async def scenario() -> tuple[Hangs, Leg, str | None]:
+        api, local = Hangs("api"), Leg("local")
+        router = _router(api, local, _view(strictness=100, seconds=30.0), clock=Clock())
+        reply = asyncio.create_task(router.ask(_ask()))
+        await asyncio.wait_for(api.waiting.wait(), 1.0)
+        reply.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reply
+        assert not local.seen, "a cancelled reply starts no new call (§20 B10)"
+        api.error = TransientInferenceError("the API is down")
+        again = await router.ask(_ask())
+        return api, local, again.text
+
+    api, local, text = asyncio.run(scenario())
+    assert len(api.seen) == 2, "the first target was asked once in each phase"
+    assert text == "from local", "the next ask still switches: nothing about the cancel was kept"
+    assert len(local.seen) == 1
+
+
 @pytest.mark.parametrize(
     ("remaining", "first", "backup"),
     [
