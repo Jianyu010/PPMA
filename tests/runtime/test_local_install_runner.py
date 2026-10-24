@@ -4,6 +4,11 @@ The runner is where the record meets the machine, so these tests hold it to the 
 make: nothing is claimed that was not proved, every failure is a recorded reason, and a stop the
 owner asked for is not an error. No socket is opened and nothing is downloaded: the runtime port is
 the seam, and a stand-in answers for it.
+
+The §20 case this file carries by name: D07 (the candidate the owner chose is pinned by its manifest
+digest, so drift cannot substitute — when a tag now resolves to other bytes, verification fails with
+a recorded reason rather than accepting them as the model that was chosen, and a same-tag model
+already in the store is not mistaken for the owner's own copy).
 """
 
 from __future__ import annotations
