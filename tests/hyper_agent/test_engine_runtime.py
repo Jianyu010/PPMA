@@ -27,7 +27,7 @@ from ppma.hyper_agent.ports.ask import (
     OptionsShape,
     TextShape,
 )
-from ppma.hyper_agent.ports.errors import EngineUnavailableError
+from ppma.hyper_agent.ports.errors import EngineUnavailableError, ProviderUnavailableError
 from ppma.hyper_agent.ports.settings import EngineUpdate, Kind, Slot
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
@@ -117,8 +117,8 @@ async def test_model_discovery_cannot_clear_generation_failure(
     manager._record("main", False)
     assert (await manager.refresh_health())[0].status == "failing"
 
-    async def success(selected: Agent) -> bool:
-        return True
+    async def success(selected: Agent) -> tuple[bool, str | None]:
+        return True, None
 
     monkeypatch.setattr(EngineManager, "_connection_probe", staticmethod(success))
     assert (await manager.test("main")).status == "works"
@@ -201,7 +201,7 @@ async def test_connection_test_accepts_real_response_not_only_literal_ok(
             return replace(await super().ask(request), text=reply)
 
     manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
-    assert await manager._connection_probe(FlexibleReply("cli")) is expected
+    assert (await manager._connection_probe(FlexibleReply("cli")))[0] is expected
 
 
 @pytest.mark.anyio
@@ -2092,5 +2092,50 @@ def test_saving_codex_again_retires_the_replaced_agents_sessions(tmp_path: Path)
     assert built[0]._sessions is None
 
 
-async def _never_probe(selected: object) -> bool:
-    return False
+async def _never_probe(selected: object) -> tuple[bool, str | None]:
+    return False, None
+
+
+class _LimitedAgent(ReplyAgent):
+    """A CLI engine whose provider refuses every turn and says why (#1345)."""
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        error = ProviderUnavailableError("codex: provider reported failure: usage limit")
+        error.reason = "You've hit your usage limit. Try again at 9:00."
+        raise error
+
+
+@pytest.mark.anyio
+async def test_failing_cli_engine_says_why(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#1345: a failed ask and Test show the CLI's own reason, not a generic disconnect."""
+    from ppma.bootstrap import engine_runtime
+
+    monkeypatch.setattr(engine_runtime, "_cli_ready", lambda kind, hidden: (True, None))
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(
+        manager, "_build", lambda value, secret: _LimitedAgent("codex") if value["kind"] else None
+    )
+    manager.update("main", EngineUpdate(kind="codex"))
+    expected = "codex reported: You've hit your usage limit. Try again at 9:00."
+
+    with caplog.at_level(logging.WARNING), pytest.raises(EngineUnavailableError) as raised:
+        await manager.agent.ask(_ask())
+    assert raised.value.reason == "You've hit your usage limit. Try again at 9:00."
+    view = manager.views()[0]
+    assert (view.status, view.detail) == ("failing", expected)
+    assert "You've hit your usage limit" in caplog.text
+
+    tested = await manager.test("main")
+    assert (tested.status, tested.detail) == ("failing", expected)
+    probed = await manager.probe("main", EngineUpdate(kind="codex", model="other"))
+    assert (probed.status, probed.detail) == ("failing", expected)
+
+
+@pytest.mark.anyio
+async def test_failing_engine_without_a_reason_keeps_the_generic_detail(tmp_path: Path) -> None:
+    """#1345: with no reason from the engine, the detail stays what it was."""
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    manager._record("main", False)
+    assert manager.views()[0].detail == "The last model request failed"

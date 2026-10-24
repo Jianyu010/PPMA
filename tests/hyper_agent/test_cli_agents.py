@@ -10,6 +10,7 @@ from typing import Literal
 
 import pytest
 
+from ppma.hyper_agent.adapters.agents._reason import MAX_REASON_CHARS
 from ppma.hyper_agent.adapters.agents._subprocess import CompletedRun, Invocation
 from ppma.hyper_agent.adapters.agents.cli_agents import (
     MAX_CLI_ANSWER_CHARS,
@@ -17,6 +18,7 @@ from ppma.hyper_agent.adapters.agents.cli_agents import (
     parse_events,
 )
 from ppma.hyper_agent.ports import AskBudget, AskRequest, PermanentInferenceError, TextShape
+from ppma.hyper_agent.ports.errors import ProviderUnavailableError
 
 
 def _request() -> AskRequest:
@@ -1006,3 +1008,86 @@ def test_concurrent_first_asks_share_one_fallback_root(
     with ThreadPoolExecutor(8) as pool:
         roots = set(pool.map(lambda _: cli_agents._default_workdir_root(), range(32)))
     assert len(roots) == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("kind", "event"),
+    [
+        (
+            "codex",
+            {"type": "turn.failed", "error": {"message": "You've hit your usage limit."}},
+        ),
+        ("codex", {"type": "error", "message": "You've hit your usage limit."}),
+        (
+            "opencode",
+            {"type": "error", "error": {"data": {"message": "You've hit your usage limit."}}},
+        ),
+    ],
+)
+async def test_cli_failure_keeps_the_cli_reason(
+    kind: Literal["codex", "opencode"], event: dict[str, object]
+) -> None:
+    """#1345: a CLI's failure event says why; the error keeps it for the owner and the log."""
+
+    async def fake_runner(call: Invocation) -> CompletedRun:
+        return _streamed(call, json.dumps(event).encode())
+
+    agent = CliAgent(
+        kind,
+        clock=lambda: datetime.now(UTC),
+        hidden=(),
+        run=fake_runner,
+        sandbox=lambda argv, hidden, *, environ: tuple(argv),
+    )
+    with pytest.raises(ProviderUnavailableError) as raised:
+        await agent.ask(_request())
+    assert raised.value.reason == "You've hit your usage limit."
+
+
+@pytest.mark.anyio
+async def test_cli_failure_reason_is_redacted_and_bounded() -> None:
+    """#1345: a provider error may echo a credential; the reason never carries one."""
+    # Assembled at run time, so no credential-shaped literal sits in the source (gitleaks).
+    fake_key = "-".join(("sk", "live", "1234567890abcdef"))
+    message = f"401 Unauthorized: Bearer abc.def api_key={fake_key} " + "x " * 400
+
+    async def fake_runner(call: Invocation) -> CompletedRun:
+        line = {"type": "turn.failed", "error": {"message": message}}
+        return _streamed(call, json.dumps(line).encode())
+
+    agent = CliAgent(
+        "codex",
+        clock=lambda: datetime.now(UTC),
+        hidden=(),
+        run=fake_runner,
+        sandbox=lambda argv, hidden, *, environ: tuple(argv),
+    )
+    with pytest.raises(ProviderUnavailableError) as raised:
+        await agent.ask(_request())
+    reason = raised.value.reason
+    assert reason is not None
+    assert "abc.def" not in reason
+    assert "sk-live" not in reason
+    assert reason.startswith("401 Unauthorized: Bearer [redacted] api_key=[redacted]")
+    assert len(reason) <= MAX_REASON_CHARS
+    assert "sk-live" not in str(raised.value)
+
+
+@pytest.mark.anyio
+async def test_cli_nonzero_exit_reason_is_its_last_stderr_line() -> None:
+    """#1345: a CLI that exits without a failure event explains itself on stderr."""
+
+    async def fake_runner(call: Invocation) -> CompletedRun:
+        return CompletedRun(1, b"", b"warming up\nError: not logged in\n\n")
+
+    agent = CliAgent(
+        "codex",
+        clock=lambda: datetime.now(UTC),
+        hidden=(),
+        run=fake_runner,
+        sandbox=lambda argv, hidden, *, environ: tuple(argv),
+    )
+    with pytest.raises(ProviderUnavailableError) as raised:
+        await agent.ask(_request())
+    assert raised.value.reason == "Error: not logged in"
