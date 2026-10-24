@@ -32,6 +32,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
+from ppma.hyper_agent.adapters.agents.dial import first_target
 from ppma.hyper_agent.adapters.agents.shadow_sampling import SkipReason, decide
 from ppma.hyper_agent.adapters.agents.switch_stats import SwitchStats, reason_for
 from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest, JsonShape, OptionsShape
@@ -341,14 +342,17 @@ class LocalRouterAgent:
         The two ends are fixed by §10.3 step 3: ``0`` prefers the local model, ``100`` the API, and
         each end lets the other answer a failure. The middle is *not* a half-way house: step 4 lets
         ``1``-``99`` prefer the local model only when a matching profile has enough evidence **and**
-        the whole foreground path's cost is known. §13's behaviour table repeats the conservative
-        half: with no sufficient profile, the normal middle position picks the API before the call,
-        and only the local-first end may try the local model first. Neither condition can hold yet:
-        there is no profile store (E04) and no price version (B14), so every middle position takes
-        the documented conservative path and starts with the API while the shadow keeps collecting
-        the evidence that would one day move it (#773 R13). Guessing a midpoint instead would be
-        inventing a rule the handoff does not state, and it would quietly prefer the local model on
-        dial settings nobody has evidence for.
+        the whole foreground path can be priced, and only when ``J_local < J_api`` on the figures
+        that profile supplies. ``dial.first_target`` is that rule, transcribed, and this method asks
+        it rather than restating it; §13's behaviour table says the same about the conservative
+        half: with no sufficient profile the normal middle position picks the API before the call.
+
+        Every middle position takes the conservative path today, and the reason is now stated by the
+        code that would otherwise decide: no profile is handed in, because a sufficient one needs
+        frozen anchors and a rubric this build does not have (§20 E04), and no price version exists
+        (§20 B14), so the formula answers "API first" on both counts. Guessing a midpoint instead
+        would be inventing a rule the handoff does not state, and it would quietly prefer the local
+        model on dial settings nobody has evidence for.
 
         A peer that is not configured is not a target (§20 R11): with no main engine there is
         nothing to fall back to, so an API-first order would spend the first slice on an engine
@@ -361,6 +365,14 @@ class LocalRouterAgent:
             return (("local", local),)
         if view.settings.strictness == 0:
             return (("local", local), ("api", api))
+        # Step 3's other end, and step 4's comparison for the positions between them. This build
+        # hands in neither a sufficient profile nor a price version, so the formula answers "API
+        # first" and names which of the two it is missing; when both exist the order changes here
+        # with no rule rewritten.
+        if 1 <= view.settings.strictness <= 99:
+            choice = first_target(view.settings.strictness, evidence=None, forecast=None)
+            if choice.target == "local":
+                return (("local", local), ("api", api))
         return (("api", api), ("local", local))
 
     def _record(

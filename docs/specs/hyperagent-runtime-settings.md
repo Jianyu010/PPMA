@@ -184,6 +184,20 @@ collecting the evidence that could one day move it — the same conservative pat
 for an explicit reason rather than by falling off the end of a threshold. The middle is still a
 preference and not a veto: one failure switches to the local engine, exactly as at 100.
 
+**The comparison is a formula, and a tie starts with the API.** §10.3's pseudocode is transcribed
+rather than paraphrased (`hyper_agent/adapters/agents/dial.py`): `lambda(s) = s / (100 - s)`,
+`r_local = max(1 - agreement_lower_bound, 1 - anchor_lower_bound)`, and two `J` values that each
+price the *whole foreground path* — the expected fallback and the amortised comparison included, not
+just the first call — with the owner's waiting weighted at 0.25 of the 30-second bound. The local
+model is asked first only when `eligible_local` holds and `J_local < J_api`; equal cost starts with
+the API, because a tie is not evidence for the local model. Both bounds are Wilson lower bounds and
+the worse one is used, so a large agreement sample cannot average away an anchor failure (§10.2).
+These constants are versioned engineering initial values, not measured advantages, and nothing here
+promises outcomes are monotonic: with candidates, profile, health, price and input fixed, raising
+the dial only raises the local risk penalty, so the set of positions that start local can shrink but
+never grow. A profile reports "no cost estimate" because nothing inside it can price a call; the
+forecast supplies the money, so the rule does not wait on a flag that pricing could never set.
+
 **Only an availability failure pays for a second target.** A timeout, a transport error and a
 clearance refusal are worth the one switch, because the other engine could genuinely answer. A
 budget refusal is not: money, tokens and the ask's own time are the owner's policy, so
