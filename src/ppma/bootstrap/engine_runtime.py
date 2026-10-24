@@ -603,6 +603,7 @@ def _shadow_coverage(counts: ShadowCounts, evidence: dict[str, EngineEvidence]) 
         uncomparable=counts.uncomparable,
         verdict_reasons=dict(counts.verdict_reasons),
         by_local_model=dict(counts.by_local_model),
+        by_space=dict(counts.by_space),
         profiles={key: _shadow_evidence(item) for key, item in evidence.items()},
     )
 
@@ -611,6 +612,7 @@ def _shadow_evidence(evidence: EngineEvidence) -> ShadowEvidence:
     """One engine's §18.3 profile, with the share and the bound recomputed rather than stored."""
     return ShadowEvidence(
         key=evidence.key,
+        space=evidence.space,
         references=evidence.references,
         judged=evidence.judged,
         equivalent=evidence.equivalent,

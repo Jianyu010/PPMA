@@ -176,6 +176,17 @@ class AskRequest:
     """The caller has already put the shape instruction (``shape_instruction`` of ``shape``) in
     ``instructions``, so the rendered body closes with a short pointer to it instead of repeating
     it (ADR-0041 Amendment 1, #1009)."""
+    space: str | None = None
+    """The space this ask belongs to, when its caller has one (§20 A06, §18.3).
+
+    A converse turn happens in one of the owner's spaces, and a pair drawn from that turn is a
+    private sample of it: §18.3 says samples of different users/spaces are by default not mixed, so
+    the shadow store and its profile keep one space's pairs out of another's count. This is routing
+    metadata no adapter renders, and it is deliberately *not* part of the replay key
+    (``ask_request_key``): folding a space into that key would invalidate every recorded answer for
+    a fact the model never saw. ``None`` means the caller named none — a mission dispatch, a trim
+    pass — which is stated rather than guessed, and a pair with no space only ever matches an ask
+    that has none either."""
 
 
 @dataclass(frozen=True, slots=True)

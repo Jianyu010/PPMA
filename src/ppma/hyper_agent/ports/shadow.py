@@ -112,6 +112,12 @@ class ShadowPair:
     running or finished shadow stand in as the API's one backup when it is the *same* version,
     input and labels, and a policy change is exactly the case where it is not.
 
+    The pair's space is the one its frozen ``request`` names (§20 A06). A turn happens in one of the
+    owner's spaces and its pair is that space's private sample, so §18.3's "different users/spaces
+    are by default not mixed" is a rule about which pairs may be matched, promoted or counted
+    together. Reading it from the request rather than copying it onto the pair is what keeps the two
+    from ever disagreeing, and a pair drawn before the space existed is a pair with none.
+
     ``local_engine`` and ``api_engine`` say which two models produced the answers, so a sample can
     be attributed to an engine rather than to "the local model" in general (H10, §20 E04). Both are
     optional because a pair is still worth keeping when one side's name is unknown, and a missing

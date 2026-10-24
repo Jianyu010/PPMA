@@ -272,6 +272,28 @@ async def test_the_converse_reply_is_bounded_from_when_the_turn_arrived(tmp_path
 
 
 @pytest.mark.anyio
+async def test_a_converse_reply_names_the_space_it_was_asked_in(tmp_path: Path) -> None:
+    """#773 §20 A06 (§18.3): the turn's space rides on the ask, so its pair is that space's sample.
+
+    Nothing renders the field — it is routing metadata, not prompt material — but it is the only
+    way the shadow store and its profile can keep one space's private samples out of another's,
+    which §18.3 requires. A turn in a second space names the second space, not the first, and a
+    turn in the same space keeps naming it.
+    """
+    built = helpers.build_runtime(tmp_path)
+    await built.runtime.start()
+    try:
+        for space in (_SPACE, "space2", _SPACE):
+            request = ConverseRequest(app="notes", text="hello")
+            async for _ in built.runtime.converse(space, request):
+                pass
+        spaces = [r.space for r in built.agent.requests if r.task == "converse.reply"]
+        assert spaces == [_SPACE, "space2", _SPACE]
+    finally:
+        await built.runtime.stop()
+
+
+@pytest.mark.anyio
 async def test_converse_without_correlation_id_threads_one_through_the_turn(
     tmp_path: Path,
 ) -> None:

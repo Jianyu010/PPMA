@@ -264,6 +264,31 @@ def test_a_question_with_other_words_is_not_served_by_the_pair() -> None:
     assert _run(scenario()) == [2, 2], "another question is asked, not answered from the pair"
 
 
+def test_a_pair_answers_the_space_it_was_drawn_in_and_no_other() -> None:
+    # A06 (§18.3 "different users/spaces are by default not mixed"): a pair is a private sample of
+    # the space its turn happened in. An API failure on a turn in another space is not served by
+    # it — that turn's question goes to the local engine as the ordinary backup — while the space
+    # the run was made in still promotes it instead of sending the same question twice.
+    async def scenario() -> tuple[list[str], list[int], int]:
+        api = NamedLeg("api", request_id="call-1")
+        local = NamedLeg("local", usage=Usage(input_tokens=7, output_tokens=3))
+        store = ShadowPairs(clock=Clock())
+        router = _router(api, local, _view(), shadow=store)
+        thesis = replace(_ask(), space="thesis")
+        await router.ask(thesis)
+        await store.idle()
+        api.error = TransientInferenceError("the API is down")
+        elsewhere = await router.ask(replace(_ask(), space="home"))
+        again = await router.ask(thesis)
+        adapters = [elsewhere.provenance.adapter, again.provenance.adapter]
+        return adapters, [len(api.seen), len(local.seen)], store.counts().promoted
+
+    adapters, sends, promoted = _run(scenario())
+    assert adapters == ["local", "local"]
+    assert sends == [3, 2], "the other space asked local; the same space reused its own run"
+    assert promoted == 1, "one promotion, in the space that made the run"
+
+
 def test_an_unshadowed_request_still_asks_local_as_the_backup() -> None:
     # The promotion path must not replace the ordinary switch: with no pair at all, local is tried.
     async def scenario() -> tuple[AskAnswer, list[int]]:

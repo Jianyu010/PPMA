@@ -7,8 +7,10 @@ that names the engine which answered it, so a swapped model starts its own row),
 that broke spent an unknown amount, never a free one), B08 (a settled run's spend is counted late
 and on its own), S04 (a pair keeps the labels it was drawn with, so a private one is refused
 rather than sent out relabelled as a comparison), Q02 (a structured answer is compared rather than
-discarded as a failure), and Q05 (a pair nothing can judge is a verdict with a reason, never a
-positive example: an answered run carries `uncomparable` instead of entering `equivalent`).
+discarded as a failure), Q05 (a pair nothing can judge is a verdict with a reason, never a
+positive example: an answered run carries `uncomparable` instead of entering `equivalent`), and A06
+(a pair belongs to the space it was drawn in: two spaces that name their requests the same way are
+two cases, and one space's pair is never an answer in another).
 
 The store is the only place a shadow run exists. Its tests are therefore about the three ways a
 shadow could hurt the reply it shadows — waiting for it, queueing behind it, keeping it for ever —
@@ -25,6 +27,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from ppma.hyper_agent.adapters.agents.replay import ask_request_key
 from ppma.hyper_agent.adapters.agents.shadow_pairs import (
     BUSY,
     CLOSED,
@@ -766,3 +769,78 @@ def test_a_dropped_pair_takes_its_engine_row_with_it() -> None:
         assert counts.by_local_model == {"ollama/qwen3:4b": 1}
 
     asyncio.run(scenario())
+
+
+def test_two_spaces_that_name_a_request_the_same_way_are_two_cases() -> None:
+    # A06: an adapter names a request by its session, and a session outlives the space a turn
+    # happened in. Keying a pair by that name alone would make the second space's request a
+    # duplicate of the first's and drop it — one space's case counted twice and the other's never —
+    # so the space is part of what makes two pairs one case (§18.3, H10).
+    async def scenario() -> None:
+        store = ShadowPairs()
+        for space in ("thesis", "home"):
+            agent = SlowAgent()
+            agent.release.set()
+            pair = _pair("session-7", request=replace(_request(), space=space))
+            assert await store.offer(pair, agent) == STORED
+            await store.idle()
+        counts = store.counts()
+        assert counts.duplicates == 0, "a reused request name is not a duplicate across spaces"
+        assert counts.by_space == {"home": 1, "thesis": 1}
+        assert sum(counts.by_space.values()) == counts.settled == 2
+
+        # Within one space the old rule still holds: the same request twice is one pair, and the
+        # deduplication now says which space it was a repeat in.
+        agent = SlowAgent()
+        agent.release.set()
+        again = _pair("session-7", request=replace(_request(), space="home"))
+        assert await store.offer(again, agent) == DUPLICATE
+        assert store.counts().duplicates == 1
+
+    asyncio.run(scenario())
+
+
+def test_a_pair_answers_only_the_space_it_was_drawn_in() -> None:
+    # A06, §18.3: a turn's pair is that space's private sample. Two spaces can produce the very
+    # same request — an empty surface and the same words is a real case — and the pair from one of
+    # them is not an answer to the other's ask, so promotion never finds it there.
+    async def scenario() -> tuple[bool, bool, bool]:
+        store = ShadowPairs()
+        agent = SlowAgent()
+        agent.release.set()
+        pair = _pair("req-1", request=replace(_request(), space="thesis"))
+        assert await store.offer(pair, agent) == STORED
+        await store.idle()
+        other = store.shadow_for(replace(_request(), space="home"), policy_version="")
+        same = store.shadow_for(replace(_request(), space="thesis"), policy_version="")
+        unstated = store.shadow_for(_request(), policy_version="")
+        return other is not None, same is not None, unstated is not None
+
+    in_the_other_space, in_its_own_space, with_no_space = asyncio.run(scenario())
+    assert (in_the_other_space, in_its_own_space, with_no_space) == (False, True, False)
+
+
+def test_a_pair_with_no_space_is_not_a_named_spaces_sample() -> None:
+    # A06: "no space stated" is a fact about the ask, not a wildcard. A pair drawn from an ask that
+    # named none may only answer another ask that named none, or a reply in the first space that
+    # does name itself would publish words collected somewhere else.
+    async def scenario() -> tuple[bool, bool]:
+        store = ShadowPairs()
+        agent = SlowAgent()
+        agent.release.set()
+        assert await store.offer(_pair("req-1", request=_request()), agent) == STORED
+        await store.idle()
+        named = store.shadow_for(replace(_request(), space="thesis"), policy_version="")
+        unnamed = store.shadow_for(_request(), policy_version="")
+        return named is not None, unnamed is not None
+
+    found_in_a_named_space, found_by_an_unnamed_ask = asyncio.run(scenario())
+    assert (found_in_a_named_space, found_by_an_unnamed_ask) == (False, True)
+
+
+def test_the_space_is_not_part_of_the_replay_key() -> None:
+    # A06: the space is routing metadata, not prompt material. If it were folded into the replay
+    # key, every recorded answer for those words would stop matching — a cassette identity is about
+    # what the model was asked, and the model is never told the space (see ``AskRequest.space``).
+    stated = replace(_request(), space="thesis")
+    assert ask_request_key(stated) == ask_request_key(_request())

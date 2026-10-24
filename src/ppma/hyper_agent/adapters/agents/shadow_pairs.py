@@ -21,6 +21,11 @@ task names (H08), so a log or a crash dump is not a copy of the owner's traffic.
 second pair (H10), because two records of one request would weigh twice in any average computed
 from them.
 
+*A pair belongs to one space.* §18.3 says private samples of different users/spaces are by default
+not mixed, so a pair is keyed by the space it was drawn in as well as by its id (§20 A06). Two
+spaces whose adapter reuses one session name are two cases rather than one duplicate, and a pair
+drawn in one space is never matched to an ask in another, however identical the two requests read.
+
 *An answer already on its way is the backup.* A shadow is normally the owner's invisible second
 opinion, but §13 point 7 gives it one more job: when the API is tried first and fails, the local run
 already going — or already finished — for the same request is the qualified backup, so it is
@@ -85,6 +90,31 @@ counted as unknown rather than attributed to whichever model happens to be bound
 reads the number.
 """
 
+UNSTATED_SPACE = "unstated"
+"""The row a pair with no stated space is counted under, and the space of an ask that names none.
+
+Spelled like :data:`UNSTATED_ENGINE` for the same reason: a count that silently merged the pairs
+whose space nobody named into the pairs of a real space would describe neither, so the unknown ones
+get their own row rather than being attributed to whichever space is read first.
+"""
+
+
+PairKey = tuple[str | None, str]
+"""A pair's identity here: the space it was drawn in, then the request's own id (§20 A06)."""
+
+
+def pair_key(pair: ShadowPair) -> PairKey:
+    """What makes two pairs one case: the space it was drawn in and the request's id (§20 A06).
+
+    The id alone is not enough. An adapter names a request by its own session, and a session is
+    reused across the owner's spaces: two spaces asking the same thing in one session would
+    otherwise collapse into a single record, which counts one space's case twice and the other's not
+    at all. Including the space keeps "one pair per request" (H10) a rule about a request *in a
+    place*, and keeps the two spaces' private samples apart (§18.3). ``None`` is a space nobody
+    named, and it only ever matches another ``None``.
+    """
+    return (pair.request.space, pair.request_id)
+
 
 @dataclass(frozen=True, slots=True)
 class ShadowCounts:
@@ -142,6 +172,24 @@ class ShadowCounts:
     count would be exactly that inheritance. A pair whose model name is unknown is its own row
     (``provider/unstated``) rather than being spread across the models that happen to be known.
     """
+    by_space: dict[str, int]
+    """Settled pairs per space, keyed by the space's name, or ``unstated`` (§20 A06, §18.3).
+
+    §18.3 keeps one bucket of counts per sample and forbids mixing the private samples of different
+    users/spaces, so a reader can see how much of a total came from one space without the pairs of
+    another being added in. A total is still reported above — it counts traffic, which the store
+    really does hold — but no per-space number is ever derived from a sum that includes another
+    space's pairs.
+    """
+
+
+def _by_space(settled: list[ShadowRecord]) -> dict[str, int]:
+    """How many settled pairs were drawn in each space, ``unstated`` for none (§20 A06)."""
+    counts: dict[str, int] = {}
+    for record in settled:
+        key = record.pair.request.space or UNSTATED_SPACE
+        counts[key] = counts.get(key, 0) + 1
+    return dict(sorted(counts.items()))
 
 
 def _by_local_model(settled: list[ShadowRecord]) -> dict[str, int]:
@@ -179,7 +227,7 @@ class ShadowPairs:
         self._ttl = timedelta(seconds=ttl_seconds)
         self._clock = clock
         self._records: list[ShadowRecord] = []
-        self._ids: set[str] = set()
+        self._ids: set[PairKey] = set()
         self._busy = False
         self._closed = False
         self._task: asyncio.Task[None] | None = None
@@ -198,9 +246,9 @@ class ShadowPairs:
         self._skips: dict[str, int] = {}
         # One event per held pair, set when the run settles: the only way a promoted shadow can be
         # waited for, and it is per record so a second pair never releases the first (H02).
-        self._events: dict[str, asyncio.Event] = {}
+        self._events: dict[PairKey, asyncio.Event] = {}
         # Pairs a reply already used, so the same spend is never charged twice (line 452).
-        self._promoted_ids: set[str] = set()
+        self._promoted_ids: set[PairKey] = set()
         self._promoted = 0
         self._promoted_input = 0
         self._promoted_output = 0
@@ -249,6 +297,7 @@ class ShadowPairs:
             uncomparable=sum(1 for verdict in verdicts if verdict.name == UNCOMPARABLE),
             verdict_reasons=dict(sorted(reasons.items())),
             by_local_model=_by_local_model(settled),
+            by_space=_by_space(settled),
             promoted=self._promoted,
             promoted_input_tokens=self._promoted_input,
             promoted_output_tokens=self._promoted_output,
@@ -271,6 +320,12 @@ class ShadowPairs:
         carries a new deadline and must still find the run the first attempt started. The policy
         version is compared too, because a pair drawn under another policy is a different ask.
 
+        The space is compared as well, and it comes first in the thinking even though it comes last
+        in the code: a turn in one of the owner's spaces is that space's private sample, and §18.3
+        forbids mixing different spaces' private samples by default. Two spaces can produce the same
+        content key — an empty surface and the same words is a real case — and a pair from one of
+        them is not an answer to the other's ask, so it is never found here (§20 A06).
+
         When several pairs match, the one that answered is preferred, then one still running, and a
         failed one last: a failure is only read as "the local target was already tried" when there
         is nothing better for the same question.
@@ -281,6 +336,7 @@ class ShadowPairs:
             record
             for record in self._records
             if record.pair.policy_version == policy_version
+            and record.pair.request.space == request.space
             and ask_request_key(record.pair.request) == wanted
         ]
         answered = [
@@ -294,10 +350,10 @@ class ShadowPairs:
                 return max(group, key=lambda record: record.pair.created_at)
         return None
 
-    def _current(self, request_id: str) -> ShadowRecord | None:
-        """The record this store holds for one id right now, settled or not."""
+    def _current(self, key: PairKey) -> ShadowRecord | None:
+        """The record this store holds for one pair identity right now, settled or not."""
         for record in self._records:
-            if record.pair.request_id == request_id:
+            if pair_key(record.pair) == key:
                 return record
         return None
 
@@ -314,7 +370,8 @@ class ShadowPairs:
         if self._closed:
             self._closed_skips += 1
             return CLOSED
-        if pair.request_id in self._ids:
+        key = pair_key(pair)
+        if key in self._ids:
             self._duplicates += 1
             return DUPLICATE
         if self._busy:
@@ -322,11 +379,11 @@ class ShadowPairs:
             return BUSY
         record = ShadowRecord(pair=pair)
         self._records.append(record)
-        self._ids.add(pair.request_id)
+        self._ids.add(key)
         self._trim()
         self._busy = True
         self._stored += 1
-        self._events[pair.request_id] = asyncio.Event()
+        self._events[key] = asyncio.Event()
         self._task = asyncio.get_running_loop().create_task(self._run(record, agent))
         # The id and the task only: a pair's words are the owner's and never reach a log (H08).
         logger.debug("shadow: started %s for task %s", pair.request_id, pair.task)
@@ -354,7 +411,8 @@ class ShadowPairs:
         """Wait up to ``timeout`` for a pending run, and answer with it if it settled (§13.7)."""
         if record.settled:
             return record
-        event = self._events.get(record.pair.request_id)
+        key = pair_key(record.pair)
+        event = self._events.get(key)
         if event is None:
             # The pair was dropped or cancelled before the reply arrived: nothing is coming for it.
             return None
@@ -364,15 +422,15 @@ class ShadowPairs:
             # Still running: its spend stays counted, and the caller must not send the question a
             # second time while that run is alive (H02, §13 point 7).
             return None
-        return self._current(record.pair.request_id)
+        return self._current(key)
 
     def promote(self, record: ShadowRecord) -> Usage:
         """Hand a settled record to the reply using it, and charge its spend exactly once."""
-        request_id = record.pair.request_id
+        key = pair_key(record.pair)
         usage = record.local_usage
-        if not record.settled or request_id in self._promoted_ids:
+        if not record.settled or key in self._promoted_ids:
             return Usage()
-        self._promoted_ids.add(request_id)
+        self._promoted_ids.add(key)
         self._promoted += 1
         if usage is None:
             # The run reported nothing, so the reply reports nothing it does not know (§20 B07).
@@ -477,15 +535,15 @@ class ShadowPairs:
         promote this run must learn that it finished, and a pair dropped by the limit or the day
         since the wait began would otherwise leave it waiting for the whole slice.
         """
-        self._release(record.pair.request_id)
+        self._release(pair_key(record.pair))
         for index, held in enumerate(self._records):
             if held is record:
                 self._records[index] = settled
                 return
 
-    def _release(self, request_id: str) -> None:
+    def _release(self, key: PairKey) -> None:
         """Wake whoever is waiting for this pair, and forget the event."""
-        event = self._events.pop(request_id, None)
+        event = self._events.pop(key, None)
         if event is not None:
             event.set()
 
@@ -493,8 +551,8 @@ class ShadowPairs:
         """Drop the oldest pairs beyond the limit, counting each one so a report can say so."""
         while len(self._records) > self._limit:
             dropped = self._records.pop(0)
-            self._ids.discard(dropped.pair.request_id)
-            self._events.pop(dropped.pair.request_id, None)
+            self._ids.discard(pair_key(dropped.pair))
+            self._events.pop(pair_key(dropped.pair), None)
             self._dropped += 1
         # A record that is gone can never be promoted again, so the set of promoted ids is bounded
         # by the pairs held rather than by the number of promotions this process has ever done.
@@ -508,11 +566,11 @@ class ShadowPairs:
         oldest = self._clock() - self._ttl
         kept = [record for record in self._records if record.pair.created_at >= oldest]
         if len(kept) != len(self._records):
-            self._ids = {record.pair.request_id for record in kept}
+            self._ids = {pair_key(record.pair) for record in kept}
             self._events = {
-                record.pair.request_id: event
+                pair_key(record.pair): event
                 for record in kept
-                if (event := self._events.get(record.pair.request_id)) is not None
+                if (event := self._events.get(pair_key(record.pair))) is not None
             }
             self._records = kept
             self._promoted_ids &= self._ids

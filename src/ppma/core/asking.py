@@ -498,12 +498,19 @@ class Asks:
         context: Sequence[ContextBlock] = (),
         budget: AskBudget = DEFAULT_BUDGET,
         deadline: datetime | None = None,
+        space: str | None = None,
     ) -> tuple[str, AskAnswer]:
         """Ask for free text (``converse.reply``); the text and the raw answer.
 
         ``deadline`` is the absolute instant the answer is no longer wanted (#773 §15): an
         interactive reply passes the bound it inherited from the request's arrival, so a queued
         turn never gets a fresh one.
+
+        ``space`` is the space the turn happened in: routing metadata, not prompt material. No
+        adapter renders it and it is not part of the replay key, but a shadow pair drawn from this
+        reply is that space's private sample, and §18.3 forbids mixing the samples of different
+        spaces — the store and the profile can only keep them apart if they were told which space
+        this was (§20 A06). ``None`` means the caller has no space to name, never a guess.
         """
         request = AskRequest(
             task=task,
@@ -514,6 +521,7 @@ class Asks:
             budget=budget,
             deadline=deadline,
             sensitivity=self._sensitivity,
+            space=space,
         )
         answer = await self._ask(request)
         return answer.text or "", answer

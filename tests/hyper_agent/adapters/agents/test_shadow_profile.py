@@ -49,13 +49,14 @@ QWEN = EngineIdentity(provider="ollama", model="qwen2.5:7b", digest="sha256:aaaa
 LLAMA = EngineIdentity(provider="ollama", model="llama3.2:3b", digest="sha256:ddddeeeeffff")
 
 
-def _request(shape: Any = None) -> AskRequest:
+def _request(shape: Any = None, *, space: str | None = None) -> AskRequest:
     return AskRequest(
         task="converse.reply",
         instructions="reply",
         question="which one?",
         shape=shape if shape is not None else TextShape(),
         budget=AskBudget(max_seconds=30),
+        space=space,
     )
 
 
@@ -63,6 +64,7 @@ def _pair(
     *,
     request_id: str = "req-1",
     shape: Any = None,
+    space: str | None = None,
     api_text: str | None = "an answer",
     api_json: Any = None,
     api_options: Any = None,
@@ -74,7 +76,7 @@ def _pair(
         probability=1.0,
         window="warmup",
         created_at=NOW,
-        request=_request(shape),
+        request=_request(shape, space=space),
         api_text=api_text,
         api_json=api_json,
         api_options=api_options,
@@ -86,6 +88,7 @@ def _record(
     *,
     request_id: str = "req-1",
     shape: Any = None,
+    space: str | None = None,
     api_text: str | None = "an answer",
     api_json: Any = None,
     api_options: Any = None,
@@ -97,6 +100,7 @@ def _record(
         pair=_pair(
             request_id=request_id,
             shape=shape,
+            space=space,
             api_text=api_text,
             api_json=api_json,
             api_options=api_options,
@@ -345,3 +349,42 @@ def test_a_bound_refuses_more_successes_than_trials() -> None:
     """An impossible count is a bug in the caller, not a number to be clamped."""
     with pytest.raises(ValueError, match="between zero and trials"):
         wilson_lower(4, 3)
+
+
+def test_a_profile_is_one_space_of_one_engine() -> None:
+    """A06, §18.3: two spaces' private samples are not mixed, so one engine gets one row per space.
+
+    The two spaces here asked the very same words — an empty surface and the same turn is a real
+    case — and the local model gave the same answer in both. Pooled, that would be one row of two
+    references, and a dial opened on it would be opening on evidence from somewhere else.
+    """
+    found = profiles(
+        [_agreed(request_id="req-1", space="thesis"), _agreed(request_id="req-2", space="home")]
+    )
+    assert sorted(found) == sorted([f"thesis/{QWEN.key}", f"home/{QWEN.key}"])
+    for key, space in ((f"thesis/{QWEN.key}", "thesis"), (f"home/{QWEN.key}", "home")):
+        assert found[key].references == 1
+        assert found[key].space == space, "the space is carried on its own, not only in the key"
+        assert found[key].key == QWEN.key, "the engine is still named, so E04 still applies"
+
+
+def test_a_pair_with_no_space_is_never_added_to_a_named_space() -> None:
+    """A06: "no space stated" is a fact about the ask, not a wildcard that joins every space."""
+    found = profiles([_agreed(request_id="req-1"), _agreed(request_id="req-2", space="thesis")])
+    assert sorted(found) == sorted([QWEN.key, f"thesis/{QWEN.key}"])
+    assert found[QWEN.key].space is None
+    assert found[QWEN.key].references == 1
+    assert found[f"thesis/{QWEN.key}"].references == 1
+
+
+def test_one_request_name_in_two_spaces_is_two_cases() -> None:
+    """A06, H10: dedup is about a request *in a place*, so two spaces' cases never merge."""
+    found = profiles(
+        [
+            _agreed(request_id="session-7", space="thesis"),
+            _differed(request_id="session-7", space="home"),
+        ]
+    )
+    assert found[f"thesis/{QWEN.key}"].equivalent == 1
+    assert found[f"home/{QWEN.key}"].differs == 1
+    assert sum(item.references for item in found.values()) == 2

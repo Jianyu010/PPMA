@@ -330,6 +330,14 @@ class ShadowEvidence(BaseModel):
 
     key: str
     """Provider, model and digest: a re-quantized or swapped engine starts a new profile (E04)."""
+    space: str | None = None
+    """The space this row's pairs were drawn in, or ``None`` when nobody named one (§20 A06).
+
+    §18.3 says the private samples of different users/spaces are by default not mixed, so the
+    profiles of one space are never added to another's. A card can show the space beside the key
+    instead of leaving it inside a spelling, and ``None`` is "no space stated" rather than a space
+    with that name.
+    """
     references: int = 0
     judged: int = 0
     equivalent: int = 0
@@ -435,12 +443,21 @@ class ShadowCoverage(BaseModel):
     for a model the owner has since replaced stays that model's evidence. Two rows are two models;
     one row is one model, however many times the owner re-points the binding at it.
     """
+    by_space: dict[str, int] = Field(default_factory=dict)
+    """Settled pairs per space, under the space's own name, or ``unstated`` (§20 A06, §18.3).
+
+    §18.3 keeps one bucket per sample and forbids mixing the private samples of different
+    users/spaces, so the count of one space is readable without another's pairs being added in. A
+    space is a place a turn happened, not a label or an engine: two spaces that both talk to the
+    same model are still two rows.
+    """
     profiles: dict[str, ShadowEvidence] = Field(default_factory=dict)
-    """One evidence profile per local engine, keyed the same way as ``by_local_model`` (E04).
+    """One evidence profile per space and local engine, keyed ``space/engine`` (E04, A06).
 
     Counts and their derived share, never a stored score: the runtime recomputes both from the
     traceable pairs on every read, so a report cannot drift from the records underneath it (§18.3).
-    Empty is a fact too: it says no model has settled a comparable pair yet.
+    Empty is a fact too: it says no model has settled a comparable pair yet. A pair whose space
+    nobody named keeps the engine's own key, so it is never added to a named space's row.
     """
 
 

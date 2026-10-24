@@ -103,6 +103,13 @@ class EngineEvidence:
     """
 
     key: str
+    space: str | None = None
+    """The space these pairs were drawn in, or ``None`` when nobody named one (§20 A06).
+
+    Carried beside ``key`` because the key spells the space into a display string and a report also
+    wants the space on its own: ``None`` is a sample of no particular space, which is a different
+    statement from "the space called unstated" and is never mixed with a named one.
+    """
     references: int = 0
     judged: int = 0
     equivalent: int = 0
@@ -162,35 +169,55 @@ class EngineEvidence:
 
 
 def profiles(records: Iterable[ShadowRecord]) -> dict[str, EngineEvidence]:
-    """Group settled pairs by the engine that answered them and count what they support (§18.3).
+    """Group settled pairs by the space they were drawn in and the engine that answered (§18.3).
 
     The key is the engine's own identity, so a model swap starts a new profile instead of adding to
     the old model's score (§20 E04, H10). A pair drawn before this build named its engines is
     counted under ``unstated`` and never under whichever model is bound when the report is read.
 
+    The space is part of the bucket too (§20 A06). §18.3 says the private samples of different
+    users/spaces are by default not mixed, and a profile is what §10.3 point 4 would read to decide
+    whether the middle of the dial may start with the local model: one number pooled across the
+    owner's spaces would let a space with easy, formal questions open a dial for a space full of
+    private, hard ones. So a stated space gets its own row per engine, spelled ``space/engine``, and
+    pairs whose space nobody named keep the engine's own key and are never added to a named space's
+    row. A total across spaces is deliberately not offered here: the store's counters are where
+    traffic is counted, and a profile that could be summed is exactly the mixture this forbids.
+
     Only settled pairs are in the sample: a run still going has not said anything yet. Pairs whose
     API side is not a usable reference are not in it either, which is the one place where the
     denominator differs from the number of stored pairs.
 
-    Pairs are deduplicated by request, because a retried or re-offered request is one case and not
-    two samples (§20 H10). A promoted run is counted like any other: promotion says which answer a
-    reply published, and this build does not mark it on the record, so nothing here can leave it
-    out without also leaving out pairs that were never promoted.
+    Pairs are deduplicated by request *within a space*, because a retried or re-offered request is
+    one case and not two samples (§20 H10). Two spaces that name their requests the same way are
+    still two cases, because they are two different turns. A promoted run is counted like any other:
+    promotion says which answer a reply published, and this build does not mark it on the record, so
+    nothing here can leave it out without also leaving out pairs that were never promoted.
     """
-    grouped: dict[str, dict[str, ShadowRecord]] = {}
+    grouped: dict[str, dict[tuple[str | None, str], ShadowRecord]] = {}
+    spaces: dict[str, tuple[str, str | None]] = {}
     for record in records:
         if not record.settled or not has_reference(record.pair):
             continue
         identity = record.pair.local_engine
-        key = identity.key if identity is not None else UNSTATED_ENGINE
-        # First pair per request wins: later retries of the same request are the same case.
-        grouped.setdefault(key, {}).setdefault(record.pair.request_id, record)
+        engine = identity.key if identity is not None else UNSTATED_ENGINE
+        space = record.pair.request.space
+        bucket = engine if space is None else f"{space}/{engine}"
+        # The bucket names the space and the engine; the evidence inside still names the *engine*,
+        # because that is the identity §20 E04 is about and a space is a place, not a model.
+        spaces.setdefault(bucket, (engine, space))
+        # First pair per request wins: later retries of the same request are the same case. The
+        # space is in this key as well, so one space's retry never stands in for the other's case.
+        grouped.setdefault(bucket, {}).setdefault((space, record.pair.request_id), record)
 
-    return {key: _evidence(key, list(cases.values())) for key, cases in sorted(grouped.items())}
+    return {
+        bucket: _evidence(*spaces[bucket], list(cases.values()))
+        for bucket, cases in sorted(grouped.items())
+    }
 
 
-def _evidence(key: str, records: list[ShadowRecord]) -> EngineEvidence:
-    """Count one engine's settled pairs into the buckets §18.3 names.
+def _evidence(key: str, space: str | None, records: list[ShadowRecord]) -> EngineEvidence:
+    """Count one engine's settled pairs of one space into the buckets §18.3 names.
 
     A failure is a judged case and is checked first, because a run that failed has no verdict to
     read: §18.3 counts a technical failure as a known substitution failure, which is what keeps it
@@ -208,6 +235,7 @@ def _evidence(key: str, records: list[ShadowRecord]) -> EngineEvidence:
             unjudged += 1
     return EngineEvidence(
         key=key,
+        space=space,
         references=len(records),
         judged=equivalent + differs + failed,
         equivalent=equivalent,

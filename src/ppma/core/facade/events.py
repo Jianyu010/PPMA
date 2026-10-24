@@ -1029,6 +1029,10 @@ class Events:
                     text_block("TURN", request.text),
                 ],
                 deadline=deadline,
+                # The space the turn happened in: the reply is that space's private sample, and a
+                # shadow pair drawn from it may only ever be matched, promoted or counted there
+                # (#773 §18.3, §20 A06). Metadata only: no adapter renders it.
+                space=space,
             )
             # What it cost and which agent wrote it, like every decision (#367, #368).
             basis.extend(Cost().plus(answer).refs())

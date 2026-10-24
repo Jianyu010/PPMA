@@ -340,6 +340,12 @@ def test_the_status_models_have_nowhere_to_put_a_prompt() -> None:
         # one, so a count beside it adds no disclosure - and without it a sample collected from a
         # model the owner has since swapped would be read as evidence about the new one (H10, E04).
         "by_local_model",
+        # How many settled pairs came from each space (§20 A06). A space is a place the owner's
+        # turn happened in, whose name the GUI already shows in its own switcher — not a request, a
+        # question, a label or an answer. It is here because §18.3 forbids mixing the private
+        # samples of different spaces, and a count that cannot be read per space would hide that
+        # mixture inside a total rather than disclose anything.
+        "by_space",
         # The part of that spend a reply used, so a promoted shadow is charged once and not twice
         # (line 452). Counts and token counts only: no field here names the request it answered.
         "promoted",
