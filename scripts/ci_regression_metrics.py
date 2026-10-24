@@ -29,7 +29,9 @@ IDENTIFIER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./:+@() -]{0,127}\Z")
 # credentials directly concatenated to other words. A short ``sk-model-v2``
 # substring in a benign model ID is not an API key.
 SECRET_RE = re.compile(
-    r"(?:sk-(?:[A-Za-z0-9_]{32,}|(?:proj|svcacct|admin)-[A-Za-z0-9_-]{24,})|"
+    r"(?:sk-(?:[A-Za-z0-9_]{32,}|"
+    r"(?:proj|svcacct|admin|ant-api[0-9]{2}|or-v[0-9]+)-[A-Za-z0-9_-]{24,}|"
+    r"(?:[A-Za-z0-9]+-)*[A-Za-z0-9]{32,})|"
     r"gh[pousr]_[A-Za-z0-9]{20,}|"
     r"github_pat_[A-Za-z0-9_]{20,}|AIza[A-Za-z0-9_-]{20,}|"
     r"xox[baprs]-[A-Za-z0-9-]{20,}|AKIA[0-9A-Z]{16}|"
