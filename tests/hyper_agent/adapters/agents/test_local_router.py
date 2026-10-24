@@ -30,6 +30,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
 from ppma.hyper_agent.adapters.agents.local_router import (
     BACKUP_SLICE_SECONDS,
     FINALIZE_RESERVE_SECONDS,
@@ -60,6 +61,7 @@ from ppma.hyper_agent.ports.errors import (
     AttachmentError,
     BudgetExhaustedError,
     NotClearedError,
+    PermanentInferenceError,
     ProviderUnavailableError,
     TransientInferenceError,
 )
@@ -194,8 +196,8 @@ def _run(router: LocalRouterAgent, request: AskRequest | None = None) -> AskAnsw
 
 
 def _router(
-    api: Leg,
-    local: Leg | None,
+    api: Agent,
+    local: Agent | None,
     view: RoutingView,
     *,
     clock: Clock | None = None,
@@ -825,7 +827,7 @@ def test_the_api_is_not_asked_about_a_label_it_may_not_see_even_when_it_goes_fir
     inner = Leg("api")
     api = _uncleared_api(inner)
     local = Leg("local", error=TransientInferenceError("the model is not loaded"))
-    router = _router(api, local, _view(strictness=100))  # type: ignore[arg-type]
+    router = _router(api, local, _view(strictness=100))
 
     with pytest.raises(TransientInferenceError):
         _run(router, _ask(sensitivity=frozenset({"health"})))
@@ -839,7 +841,7 @@ def test_a_local_failure_does_not_open_the_api_to_a_label_it_may_not_see() -> No
     inner = Leg("api")
     api = _uncleared_api(inner)
     local = Leg("local", error=TransientInferenceError("connection refused"))
-    router = _router(api, local, _view(strictness=0))  # type: ignore[arg-type]
+    router = _router(api, local, _view(strictness=0))
 
     with pytest.raises(NotClearedError):
         _run(router, _ask(sensitivity=frozenset({"health"})))
@@ -1173,3 +1175,68 @@ def test_the_size_estimate_is_a_floor_that_leaves_attachments_out() -> None:
         attachments=(Attachment(name="a.txt", mime_type="text/plain", data=b"x" * 40_000),),
     )
     assert request_tokens(attached) == 1
+
+
+# --- one retry level per call (B06): the switch is the retry, never a second one -----------
+
+
+class Flaky(Leg):
+    """A leg that fails transiently a fixed number of times, counting every physical ask."""
+
+    def __init__(self, label: str, *, failures: int) -> None:
+        super().__init__(label)
+        self.failures = failures
+        self.attempts = 0
+        self.requests: list[AskRequest] = []
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        self.attempts += 1
+        self.requests.append(request)
+        if self.attempts <= self.failures:
+            raise TransientInferenceError(f"{self.label} is having a moment")
+        return await super().ask(request)
+
+
+async def _no_sleep(seconds: float) -> None:
+    """Backoff without the wait: the retry level is what is under test, not the delay."""
+
+
+def test_a_leg_that_re_sends_is_one_reply_and_no_extra_switch() -> None:
+    # B06: the retry level belongs to the engine call (ADR-0028 §6). A leg that re-sends twice
+    # before answering is still one reply, one counted ask and no switch — and the second physical
+    # ask is the *same frozen request*, so a counter that saw two sends is not counting two asks.
+    inner = Flaky("api", failures=1)
+    api = CallPolicyAgent(inner, clock=lambda: NOW, sleep=_no_sleep)
+    local = Leg("local")
+    stats = SwitchStats()
+    router = _router(api, local, _view(strictness=100), stats=stats)
+    answer = _run(router)
+    assert answer.provenance.adapter == "api"
+    assert (inner.attempts, local.seen) == (2, []), "two physical asks, and local untouched"
+    first, second = inner.requests
+    # The re-send asks the same question: only the time left in the slice may narrow, which is what
+    # keeps a retry from becoming a different (smaller) ask than the one the router froze.
+    assert (second.task, second.question, second.instructions, second.shape) == (
+        first.task,
+        first.question,
+        first.instructions,
+        first.shape,
+    )
+    counts = stats.snapshot()
+    assert (counts.asks, counts.answered_api, counts.switched) == (1, 1, 0)
+    assert counts.reasons == {}, "a re-send that worked is not a switch reason"
+
+
+def test_a_permanent_failure_is_neither_re_sent_nor_switched() -> None:
+    # B06/R09: a permanent error is an answer, not a blip — so it is not re-sent, and it is not a
+    # reason to try the other engine either: a request one engine refused on its merits would be
+    # refused by the other for the same reason, and the switch would hide a real defect.
+    inner = Flaky("api", failures=0)
+    inner.error = PermanentInferenceError("the model is retired")
+    api = CallPolicyAgent(inner, clock=lambda: NOW, sleep=_no_sleep)
+    local = Leg("local")
+    router = _router(api, local, _view(strictness=100), stats=SwitchStats())
+    with pytest.raises(PermanentInferenceError):
+        _run(router)
+    assert inner.attempts == 1, "a permanent failure is never re-sent"
+    assert local.seen == [], "and it never becomes the other engine's question"
