@@ -372,6 +372,16 @@ class RoutingView(BaseModel):
     settings: RoutingSettings
     local: LocalEngineView
     api_ready: bool
+    """Whether the ``main`` slot is configured — not whether an HTTP LLM API answers.
+
+    The name is the older vocabulary of a slot that was always an API. A ``main`` slot can now be
+    an OpenAI-compatible API, a CLI (``claude-code``, ``codex``, ``opencode``) or the JiuwenSwarm
+    gateway, and all of them answer a converse ask, so this is "a main target exists". What it
+    gates is the GUI's "no engine is configured" message, never a claim that the peer speaks
+    HTTP or holds a model name. The local engine is not a candidate: ``Kind`` has no local
+    member, so the local model can never be reported as this peer (#773 E03).
+    """
+
     migration_required: bool = False
     """A saved older feature config waits for the owner's explicit save (A09)."""
     legacy_policy_version: str | None = None

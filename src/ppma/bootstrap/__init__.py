@@ -861,6 +861,11 @@ def _engine_ready(manager: EngineManager) -> bool:
     A local model is optional, so readiness is "either target is usable": an install with only
     the API configured is ready, and so is one with only a working local model. Emptiness is the
     only not-ready answer, which keeps the connection light honest when the owner drops the API.
+
+    "API" here is ``RoutingView.api_ready``, which means the ``main`` slot is configured — and the
+    main slot may be a CLI or the JiuwenSwarm gateway as well as an HTTP API. Readiness therefore
+    never claims an HTTP peer answers, and the local engine is never the candidate it names
+    (#773 E03).
     """
     return manager.routing().api_ready or manager.local_agent is not None
 

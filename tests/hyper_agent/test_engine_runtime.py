@@ -713,6 +713,30 @@ def test_cli_kinds_are_accepted_by_config_and_excluded_from_system1(
 
 
 @pytest.mark.parametrize("kind", ["claude-code", "codex", "opencode"])
+def test_a_cli_main_cannot_be_given_an_api_url(tmp_path: Path, kind: Kind) -> None:
+    """#773 E03: a CLI answers through its own login, so PPMA never gives it an API URL.
+
+    The CLI backends are the mains that most look like an API — they answer converse asks and
+    take a model name — so "a CLI is not an LLM API" has to hold at the write path, not only in
+    a UI string (§7).
+    """
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    with pytest.raises(ValueError, match="local login"):
+        manager.update("main", EngineUpdate(kind=kind, base_url="https://api.example.test/v1"))
+    # The refused save leaves the slot unconfigured rather than half-configured.
+    assert manager.views()[0].kind is None
+
+
+@pytest.mark.parametrize("kind", ["claude-code", "codex", "opencode"])
+def test_a_cli_main_cannot_be_given_an_api_key(tmp_path: Path, kind: Kind) -> None:
+    """#773 E03: a CLI holds no stored secret here, so a saved key is refused, not silently kept."""
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    with pytest.raises(ValueError, match="local login"):
+        manager.update("main", EngineUpdate(kind=kind, api_key="sk-not-a-real-key"))
+    assert manager.views()[0].kind is None
+
+
+@pytest.mark.parametrize("kind", ["claude-code", "codex", "opencode"])
 def test_cli_model_choice_survives_restart_and_reaches_invocation(
     tmp_path: Path, kind: Kind
 ) -> None:

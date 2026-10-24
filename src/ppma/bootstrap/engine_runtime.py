@@ -1446,7 +1446,11 @@ class EngineManager:
         return counts.model_copy(update={"shadow": _shadow_coverage(self.shadow_pairs.counts())})
 
     def routing(self) -> RoutingView:
-        """The saved preference, the local engine and whether an API target is usable (§9)."""
+        """The saved preference, the local engine and whether a main target is configured (§9).
+
+        ``api_ready`` reads "some ``main`` slot answers", not "an HTTP API answers": a CLI or the
+        JiuwenSwarm gateway fills it too, and neither is dressed as an LLM API (#773 E03).
+        """
         with self._guard:
             return RoutingView(
                 settings=self._routing.model_copy(),
