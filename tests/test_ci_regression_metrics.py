@@ -184,6 +184,19 @@ class TestRegressionMetrics(unittest.TestCase):
         candidate["judge"]["rubric_version"] = "rubric-2"
         assert self._compare(candidate)["state"] == "NO_BASELINE"
 
+    def test_case_level_baseline_key_must_agree_with_run_header(self) -> None:
+        candidate = run(1)
+        candidate["scenarios"][0]["cases"][0]["baseline_key"] = {
+            "platform": "linux",
+            "backend": "other-backend",
+            "agent": "openai",
+            "model": "fixed-model",
+            "judge_model": "fixed-judge",
+            "rubric_version": "rubric-1",
+        }
+        with pytest.raises(MetricsError, match="baseline_key"):
+            extract(candidate, SHA)
+
     def test_failed_probation_and_incomplete_evidence_never_enter_history(self) -> None:
         assert self._ingest(run(1, verdict="FAIL"))["eligible"] == 0
         candidate = run(2)

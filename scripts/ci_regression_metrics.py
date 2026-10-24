@@ -209,6 +209,22 @@ def extract(run: dict[str, Any], expected_sha: str) -> list[dict[str, Any]]:
             seen_cases.add(case_id)
             if case.get("verdict") != "PASS" or case.get("status") != "active":
                 continue  # Probation, quarantine and failures are not baseline evidence.
+            declared_key = case.get("baseline_key")
+            if declared_key is not None and (
+                not isinstance(declared_key, dict)
+                or any(
+                    declared_key.get(field) != key_common[field]
+                    for field in (
+                        "platform",
+                        "backend",
+                        "agent",
+                        "model",
+                        "judge_model",
+                        "rubric_version",
+                    )
+                )
+            ):
+                raise MetricsError("case baseline_key disagrees with run identity")
             case_hash = case.get("case_hash")
             if not isinstance(case_hash, str) or not HASH_RE.fullmatch(case_hash):
                 raise MetricsError("case_hash must be SHA-256 of executable case and fixtures")
