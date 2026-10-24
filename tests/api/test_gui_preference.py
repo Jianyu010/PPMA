@@ -111,17 +111,37 @@ STUB = r"""
   class StubNode {
     constructor(tag) {
       this.tagName = tag; this.children = []; this.attrs = {}; this.events = {};
-      this.className = ""; this.dataset = {}; this.textContent = "";
+      this.className = ""; this.dataset = {}; this.textContent = ""; this.parent = null;
       this.style = { setProperty: (key, value) => { this.attrs["style:" + key] = value; } };
       this.classList = { toggle: () => {} };
     }
     setAttribute(key, value) { this.attrs[key] = value; }
     addEventListener(name, cb) { (this.events[name] ??= []).push(cb); }
-    append(child) { this.children.push(child); }
+    append(child) { this.children.push(child); if (child) child.parent = this; }
     replaceChildren() { this.children = []; }
-    closest() { return null; }
-    querySelector() { return null; }
-    querySelectorAll() { return []; }
+    // The tree matters as much as the nodes: a thumb that follows itself looks up the card around
+    // it (`closest`) and rewrites the ends and the summary beside it, so the stub answers both
+    // lookups a browser would. Until the drag path had a test, nothing ever called them.
+    closest(selector) {
+      const name = selector.replace(/^\./, "");
+      for (let node = this; node; node = node.parent) {
+        if (String(node.className).split(/\s+/).includes(name)) return node;
+      }
+      return null;
+    }
+    querySelectorAll(selector) {
+      const attr = selector.replace(/^\[|\]$/g, "");
+      return walk(this).filter((node) => node !== this && attr in node.attrs);
+    }
+    querySelector(selector) {
+      const [head, tag] = selector.split(/\s+/);
+      const attr = head.replace(/^\[|\]$/g, "");
+      for (const root of walk(this).filter((node) => attr in node.attrs)) {
+        const found = walk(root).find((node) => node !== root && node.tagName === tag);
+        if (found) return found;
+      }
+      return null;
+    }
   }
   class StubText extends StubNode { constructor(text) { super("#text"); this.text = text; } }
   globalThis.window = {
@@ -252,6 +272,116 @@ def test_the_card_saves_the_whole_number_and_the_switch() -> None:
     ]
     # The local model's state is a technical fact, in the owner's words.
     assert answer["state"] == "Local model Installed by PPMA: Connected, answering as qwen3:4b."
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to render the card")
+def test_the_dial_is_a_native_control_a_keyboard_and_a_reader_can_use() -> None:
+    """#773 §20 A07: the keys and the announcement are the browser's, not PPMA's own.
+
+    A07 asks that the dial be usable from the keyboard and readable by a screen reader, and that
+    moving it stay a draft until the saved value comes back. The row recorded the second half and
+    said the first was inherited rather than tested: the thumb is a native range, so it answers
+    arrows, Home and End without a handler, and it carries its own announced value — but nothing
+    checked either claim, and nothing checked the draft at all. The eager-follow path
+    (``oninput`` ⇒ ``followEnds``) had no test: its only reason to exist is the comment above it,
+    that rebuilding the input mid-drag would end the drag and lose the ``change`` that saves.
+
+    So this drives the two events a browser sends for one key press: ``input`` while the thumb
+    moves and one ``change`` when it stops. Nothing is saved while only ``input`` has arrived, the
+    ended value is shown and announced as it moves, and the single ``change`` saves one integer —
+    the same path a pointer drag takes, because a keyboard user must not need a second one.
+    """
+    module = (ASSET / "local.js").as_uri()
+    script = f"""
+      {STUB}
+      const {{ localCard }} = await import({json.dumps(module)});
+      const view = {{
+        settings: {{ enabled: true, strictness: 100, policy_version: "dual-fallback-v1" }},
+        local: {{ deployment_mode: "none", status: "not_installed" }},
+        api_ready: true,
+      }};
+      const changes = [];
+      const card = localCard(view, {{ onChange: (change) => changes.push(change) }});
+      const nodes = walk(card);
+      const range = nodes.find((node) => node.attrs.type === "range");
+      const ends = nodes.filter((node) => "data-preference-end" in node.attrs);
+      const summary = nodes.find((node) => "data-preference-summary" in node.attrs);
+      const strong = walk(summary).find((node) => node.tagName === "strong");
+      const shown = () => ({{
+        spoken: range.attrs["aria-valuetext"],
+        fill: range.attrs["style:--fill"],
+        end: strong.textContent,
+      }});
+      const before = shown();
+      // One key press on a range: `input` while the thumb moves, one `change` when it settles.
+      range.value = "0";
+      range.events.input[0]({{ target: range }});
+      const moving = shown();
+      const savedWhileMoving = changes.length;
+      range.events.change[0]({{ target: range }});
+      const settled = changes.slice();
+
+      const busyCard = localCard(
+        {{ ...view, settings: {{ ...view.settings, strictness: 0 }} }},
+        {{ busy: true }},
+      );
+      const busyNodes = walk(busyCard);
+      const busyRange = busyNodes.find((node) => node.attrs.type === "range");
+      const busyEnds = busyNodes.filter((node) => "data-preference-end" in node.attrs);
+
+      console.log(JSON.stringify({{
+        control: {{
+          tag: range.tagName,
+          type: range.attrs.type,
+          min: range.attrs.min,
+          max: range.attrs.max,
+          step: range.attrs.step,
+          keyHandlers: Object.keys(range.events).filter((name) => name.startsWith("key")),
+          disabledWhenIdle: "disabled" in range.attrs,
+          label: range.attrs["aria-label"],
+          ends: ends.map((node) => [node.tagName, node.attrs.type, "click" in node.events]),
+        }},
+        before,
+        moving,
+        savedWhileMoving,
+        settled,
+        busy: {{ thumb: "disabled" in busyRange.attrs,
+                 ends: busyEnds.map((node) => "disabled" in node.attrs) }},
+      }}));
+    """
+    answer = _run_node(script)
+
+    # The control the browser already knows how to work from a keyboard: a whole-number range.
+    assert answer["control"] == {
+        "tag": "input",
+        "type": "range",
+        "min": "0",
+        "max": "100",
+        "step": "1",
+        # No key handler of PPMA's own, so arrows, Home and End stay the browser's behaviour.
+        "keyHandlers": [],
+        "disabledWhenIdle": False,
+        "label": "Which engine PPMA tries first",
+        # Both ends are buttons, so Tab plus Enter reaches what a pointer can click.
+        "ends": [["button", "button", True], ["button", "button", True]],
+    }
+
+    # A screen reader hears the end the thumb asks for, never the bare number.
+    assert answer["before"]["spoken"] == "API first"
+
+    # Moving the thumb is a draft: the ends and the announcement follow it, and nothing is saved.
+    assert answer["moving"] == {
+        "spoken": "Local first",
+        "fill": "0%",
+        "end": "Local first. ",
+    }
+    assert answer["savedWhileMoving"] == 0, "a thumb that moves is not a setting yet"
+
+    # The one `change` a key press ends with saves one integer — the pointer's path, not a second.
+    assert answer["settled"] == [{"strictness": 0}]
+
+    # While a save is in flight the dial is off for the keyboard too: no second move is queued.
+    assert answer["busy"] == {"thumb": True, "ends": [True, True]}
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node to render the card")
