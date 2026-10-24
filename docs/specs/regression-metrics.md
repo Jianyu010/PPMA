@@ -89,7 +89,9 @@ An ingest writes only numeric, allowlisted `records/<identity-digest>.json` unde
 prompts, ledger, answers, logs or image paths; identifiers are length-/character-allowlisted,
 and common provider tokens (including AWS, Slack and JWT shapes) are rejected before publishing.
 The common-token matcher checks realistic lengths, including tokens attached directly to a
-word prefix; short `task-model-v2`-style identifiers remain valid. This is defense in depth,
+word prefix; long hyphenated `task-model-2026-10-24-experimental-v2`-style identifiers
+remain valid. Key-like `sk-` tails without word separators and known scoped prefixes
+(`sk-proj-`, `sk-svcacct-`, `sk-admin-`) remain rejected. This is defense in depth,
 **not** exhaustive detection of every proprietary credential format;
 upstream runners must keep secrets out of identifiers. Each record has a canonical SHA-256 payload
 digest and a logical identity; a second runner reimporting the same result gets one logical run,
@@ -109,10 +111,12 @@ own synthetic-data classification, and the output of this tool alone is publisha
 
 History is append-only; `reset` creates an audited reset marker with actor, UTC date, key and
 specific reason. The marker filename verifies the canonical payload SHA-256 on read. The
-**eligibility cutoff** uses the later of the selected run's `finished_at` and the reset command's
-UTC timestamp, so a lagging runner cannot make the reset ineffective. A bounded, integrity-checked
-snapshot of the identities already in history excludes those records even if a runner clock was
-far ahead of the collector. Old markers without the new snapshot or `cutoff_at` remain readable
+**eligibility cutoff** uses only the reset command's trusted UTC `created_at`, never the
+selected runner's potentially far-future or lagging `finished_at`. The latter remains
+in `cutoff_at` for audit/backward compatibility, but cannot block future normal-clock runs.
+A bounded, integrity-checked snapshot of existing record identities excludes those records
+even if their runner clocks were far ahead of the collector. The selected reset candidate's
+identity is excluded too, including if its artifact is imported after reset. Old markers without the new snapshot or `cutoff_at` remain readable
 with their original UTC `created_at` semantics. Late-imported artifacts that were *not* in the
 snapshot still require trusted Actions provenance and release-history aggregation (#1284) before
 they can count as definitive cross-run evidence. Old records stay available. Non-finite JSON
