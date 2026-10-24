@@ -58,8 +58,7 @@ def week(**changes: Any) -> dict[str, Any]:
 
 def pins() -> dict[str, str]:
     return {
-        field: D
-        for field in ("fixtures", "scenarios", "dependencies", "backend", "model", "judge")
+        field: D for field in ("fixtures", "scenarios", "dependencies", "backend", "model", "judge")
     }
 
 
@@ -148,11 +147,14 @@ class WeeklyTests(unittest.TestCase):
         self.green = nightly(night(), sha=A)
 
     def assess(
-        self, receipt: dict[str, Any] | None = None,
+        self,
+        receipt: dict[str, Any] | None = None,
         night_decision: Decision | None = None,
     ) -> Decision:
         return weekly(
-            receipt or week(), sha=A, night=night_decision or self.green,
+            receipt or week(),
+            sha=A,
+            night=night_decision or self.green,
             checkpoint_date="2026-10-24",
         )
 
@@ -223,13 +225,19 @@ class CandidateTests(unittest.TestCase):
 
 class ReleaseTests(unittest.TestCase):
     def assess(
-        self, *, frozen_decision: Decision | None = None, parent: str = A,
-        manifest: str | None = None, rows: list[dict[str, Any]] | None = None,
-        manual: dict[str, Any] | None = None, approved: bool = True,
+        self,
+        *,
+        frozen_decision: Decision | None = None,
+        parent: str = A,
+        manifest: str | None = None,
+        rows: list[dict[str, Any]] | None = None,
+        manual: dict[str, Any] | None = None,
+        approved: bool = True,
     ) -> Decision:
         proof = frozen_decision or frozen()
         return release_evidence(
-            frozen=proof, release_parent_sha=parent,
+            frozen=proof,
+            release_parent_sha=parent,
             manifest_digest=manifest if manifest is not None else (proof.manifest_digest or ""),
             required_rows=rows if rows is not None else [row()],
             manual_signoff=manual if manual is not None else signoff(),
