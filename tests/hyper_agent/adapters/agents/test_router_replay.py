@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
@@ -42,6 +42,7 @@ from ppma.hyper_agent.ports.ask import (
     AskRequest,
     TextShape,
 )
+from ppma.hyper_agent.ports.errors import TransientInferenceError
 from ppma.hyper_agent.ports.settings import (
     LocalEngineView,
     RoutingSettings,
@@ -267,3 +268,94 @@ def test_an_untaped_comparison_leg_fails_as_a_miss_and_costs_nothing(tmp_path: P
     assert record.local_text is None
     assert store.counts().answered == 0
     assert local_engine.calls == 0
+
+
+class Api:
+    """The API stand-in: it names the request id a pair is drawn by, and it can start failing."""
+
+    def __init__(self, *, request_id: str = "call-1") -> None:
+        self.seen: list[AskRequest] = []
+        self.error: BaseException | None = None
+        self._request_id = request_id
+
+    @property
+    def name(self) -> str:
+        return "api"
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        self.seen.append(request)
+        if self.error is not None:
+            raise self.error
+        return AskAnswer(
+            text="the api said this",
+            json=None,
+            options=None,
+            calibrated=False,
+            provenance=ModelProvenance(
+                adapter="api", model="api", at=NOW, request_id=self._request_id
+            ),
+            usage=Usage(input_tokens=1, output_tokens=1),
+        )
+
+
+class Taped:
+    """A cassette stand-in that counts what was asked of it, so "one send" is a number.
+
+    The engine behind the tape is the one ``_replay`` installed, and it fails the test if replay
+    ever reaches it — so "no live local call" is not inferred from a log line.
+    """
+
+    def __init__(self, replay: ReplayAgent) -> None:
+        self.reads: list[AskRequest] = []
+        self._replay = replay
+
+    @property
+    def name(self) -> str:
+        return "local"
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        self.reads.append(request)
+        return await self._replay.ask(request)
+
+
+def test_a_promoted_turn_answers_from_the_local_tape_with_no_engine_reached(
+    tmp_path: Path,
+) -> None:
+    """A02: promotion *under replay*, which is the half this row still called unproven.
+
+    The question the row left open was "which recording answered a promoted turn — the local pair's
+    own, which in replay mode is a cassette read, or nothing at all — nor that a promoted turn made
+    no live call". The answer is the pair's own recording, and it is one tape read: the local leg is
+    wrapped in a cassette, so the shadow's single ask of it is a replay, the promoted turn hands
+    back that same settled answer instead of asking again, and the engine behind the tape is never
+    reached. Nothing here is a live network call: the API side is a stand-in whose second attempt
+    fails transiently, which is the one condition promotion exists for (§13 point 7).
+
+    Replay cannot produce this pair on its own — a recorded answer carries no request id, so §18
+    draws nothing (the test above pins that) — which is exactly why the pair is offered here by a
+    turn the stand-in answered, and only then does replay answer it.
+    """
+    _tape(tmp_path / "local.json", "the local said this")
+    replay, local_engine = _replay(tmp_path / "local.json")
+    local = Taped(replay)
+    api = Api()
+    store = ShadowPairs()
+
+    async def scenario() -> tuple[AskAnswer, AskAnswer, ShadowPairs]:
+        router = _router(api, local, strictness=100, shadow=store)
+        request = _request()
+        first = await router.ask(request)
+        await store.idle()
+        api.error = TransientInferenceError("the API is down")
+        # A retry carries a new deadline for the same words: the bound is not part of the identity.
+        retry = replace(request, deadline=NOW + timedelta(seconds=20))
+        return first, await router.ask(retry), store
+
+    first, promoted, store = asyncio.run(scenario())
+    assert first.provenance.adapter == "api"
+    assert promoted.text == "the local said this", "the answer is the local leg's own recording"
+    assert promoted.provenance.adapter == "replay:fake", "the promoted answer is the replayed one"
+    assert len(local.reads) == 1, "the tape was read once, by the shadow; not again by the reply"
+    assert len(api.seen) == 2, "the API was asked twice: the answered turn and its failed retry"
+    assert local_engine.calls == 0, "no engine behind the tape was reached"
+    assert store.counts().promoted == 1, "one physical run, charged to the reply"
