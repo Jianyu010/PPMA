@@ -2151,7 +2151,11 @@ async def _never_probe(selected: object) -> tuple[bool, str | None]:
 class _LimitedAgent(ReplyAgent):
     """A CLI engine whose provider refuses every turn and says why (#1345)."""
 
+    limited = True
+
     async def ask(self, request: AskRequest) -> AskAnswer:
+        if not self.limited:
+            return await super().ask(request)
         error = ProviderUnavailableError("codex: provider reported failure: usage limit")
         error.reason = "You've hit your usage limit. Try again at 9:00."
         raise error
@@ -2191,3 +2195,50 @@ async def test_failing_engine_without_a_reason_keeps_the_generic_detail(tmp_path
     manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
     manager._record("main", False)
     assert manager.views()[0].detail == "The last model request failed"
+
+
+@pytest.mark.anyio
+async def test_login_probe_keeps_a_failure_the_cli_explained(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1354: a logged-in CLI does not clear a usage-limit failure; a successful ask does."""
+    from ppma.bootstrap import engine_runtime
+
+    monkeypatch.setattr(engine_runtime, "_cli_ready", lambda kind, hidden: (True, None))
+    monkeypatch.setattr(engine_runtime, "HEALTH_INTERVAL", 0.0)
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    agent = _LimitedAgent("codex")
+    monkeypatch.setattr(manager, "_build", lambda value, secret: agent if value["kind"] else None)
+    manager.update("main", EngineUpdate(kind="codex"))
+    expected = "codex reported: You've hit your usage limit. Try again at 9:00."
+
+    with pytest.raises(EngineUnavailableError):
+        await manager.agent.ask(_ask())
+    probed = (await manager.refresh_health())[0]
+    assert (probed.status, probed.detail) == ("failing", expected)
+
+    agent.limited = False
+    await manager.agent.ask(_ask())
+    recovered = (await manager.refresh_health())[0]
+    assert (recovered.status, recovered.detail) == ("works", None)
+
+
+@pytest.mark.anyio
+async def test_login_probe_recovers_a_failure_without_a_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1354 keeps #536: a failure the CLI did not explain recovers on a logged-in probe."""
+    from ppma.bootstrap import engine_runtime
+
+    monkeypatch.setattr(engine_runtime, "_cli_ready", lambda kind, hidden: (True, None))
+    monkeypatch.setattr(engine_runtime, "HEALTH_INTERVAL", 0.0)
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(
+        manager, "_build", lambda value, secret: ReplyAgent("codex") if value["kind"] else None
+    )
+    manager.update("main", EngineUpdate(kind="codex"))
+    manager._record("main", False)
+    assert manager.views()[0].status == "failing"
+
+    recovered = (await manager.refresh_health())[0]
+    assert (recovered.status, recovered.detail) == ("works", None)

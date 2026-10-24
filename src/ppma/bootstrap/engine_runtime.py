@@ -673,6 +673,8 @@ class EngineManager:
         # Reject a readiness response started before a newer model call/test.
         self._cli_observation_id: dict[str, int] = {slot: 0 for slot in SLOTS}
         self._request_failed: dict[str, bool] = {slot: False for slot in SLOTS}
+        # A CLI failure in the engine's own words: a login probe cannot clear it (#1354).
+        self._failure_reported: dict[str, bool] = {slot: False for slot in SLOTS}
         # The dispatch roster's check-ins (#855): {CLI kind or openai slot id: checked in}.
         # Only these booleans are persisted; no credential ever is.
         self._dispatch: dict[str, bool] = {}
@@ -1278,6 +1280,7 @@ class EngineManager:
                 self._last_health[slot] = 0.0
                 self._cli_verified[slot] = None
                 self._request_failed[slot] = False
+                self._failure_reported[slot] = False
                 self._cli_observation_id[slot] += 1
                 previous = self.agent.selected(slot)
                 self.agent.replace(slot, replacement)
@@ -1345,6 +1348,7 @@ class EngineManager:
                 or "The last model request failed"
             )
             self._request_failed[slot] = not ok
+            self._failure_reported[slot] = not ok and reason is not None
             self._cli_observation_id[slot] += 1
             if self._config[slot]["kind"] in CLI_KINDS:
                 self._cli_verified[slot] = ok
@@ -1406,6 +1410,11 @@ class EngineManager:
                     or reason == "No authenticated opencode provider"
                 )
                 if verified is not None and not result[0] and not revoked:
+                    self._last_health[slot] = time.monotonic()
+                    return
+                if result[0] and self._failure_reported[slot]:
+                    # Still logged in says nothing about quota or an outage: a failure the
+                    # CLI explained stays until a real ask or Test succeeds (#1354).
                     self._last_health[slot] = time.monotonic()
                     return
                 if (verified is False and result[0]) or revoked:
@@ -1553,6 +1562,7 @@ class EngineManager:
                     )
                 )
                 self._request_failed[slot] = not valid
+                self._failure_reported[slot] = not valid and reason is not None
                 self._cli_observation_id[slot] += 1
                 if self._config[slot]["kind"] in CLI_KINDS:
                     self._cli_verified[slot] = valid
