@@ -98,7 +98,7 @@ class _Leg:
 
 
 def _interactive_ask() -> AskRequest:
-    """One interactive reply, the task the shadow is allowed to sample (``SHADOW_TASKS``)."""
+    """One interactive reply, the only task this build dials (``INTERACTIVE_TASKS``)."""
     return AskRequest(
         task="converse.reply",
         instructions="Answer in one word.",

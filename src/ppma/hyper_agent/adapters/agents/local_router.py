@@ -29,6 +29,11 @@ is only ever based on sends this process observed (``latency.py``), so a fresh i
 nothing, and an unknown window or an unknown set of media classes never filters anything either — a
 guess is not evidence.
 
+Only the interactive reply is routed or measured at all (§12, §17.5). Every other ask — a mission
+dispatch, a command decision, a background ingest — is handed to the chain below with its own
+engine, trust, deadline and budget untouched, because a mission that already ran on an engine must
+not be replayed on another one and no background ask may meet a 15-second interactive slice.
+
 With routing off, or with no local engine bound, the ask goes straight to the API leg: no extra
 call, no shortened deadline, no changed provenance. An install that never attaches a local model
 behaves exactly as it did before this module existed.
@@ -58,6 +63,7 @@ from ppma.hyper_agent.ports.errors import (
 )
 from ppma.hyper_agent.ports.settings import RouteTarget, RoutingView, SwitchReason
 from ppma.hyper_agent.ports.shadow import EngineIdentity, ShadowPair, ShadowSink
+from ppma.hyper_agent.ports.tasks import Task
 
 logger = logging.getLogger(__name__)
 
@@ -86,14 +92,33 @@ class _Promotion:
     already_tried: bool = False
 
 
-SHADOW_TASKS: tuple[str, ...] = ("converse.reply",)
-"""The tasks this build shadows: the interactive reply, whose answer is free text.
+INTERACTIVE_TASKS: tuple[str, ...] = (Task.CONVERSE_REPLY.value,)
+"""The one ask this module dials and samples: the interactive reply (§11).
 
-Widening this is a quality decision rather than a plumbing one. A task whose answer has its own
+Widening this is two decisions, and both are refused here. As a *routing* decision, §12 opens by
+scoping the switch algorithm to asks with no external tool effects, and §17.5 names the case that
+is not one: ``mission.run`` is handed back to the existing mission delegate with its own trust and
+bounds rather than replayed through this chain, so the local model never silently becomes a mission
+executor and a mission that already ran on an engine is never run again somewhere else. The bound
+is the second half of that: §12 point 1 puts the absolute deadline on the *interactive* entry, so a
+mission budgeted for minutes must not meet a 15-second first slice, and a background ingest keeps
+its own deadline for the same reason. As a *quality* decision, a task whose answer has its own
 contract (a command decision, a dispatch) can only be shadowed once a comparison knows what
-"correct" means for it, which is the quality slice's job (D4); until then a mission or tool task is
-never re-run for a sample (H04).
+"correct" means for it, which is the quality slice's job (D4); until then such a task is never
+re-run for a sample either (H04).
 """
+
+
+def _is_interactive(task: str) -> bool:
+    """Whether ``task`` is an interactive reply, in either spelling the runtime puts on an ask.
+
+    A request carrying a picture is stamped ``<task>@<media>`` (``hyper_agent/ports/tasks.py``), and
+    that is still the user waiting for one reply, so it is dialled like the plain form; the media
+    itself is weighed where it belongs, by the window and media checks that skip a pair the local
+    model could not read (R13).
+    """
+    return task.partition("@")[0] in INTERACTIVE_TASKS
+
 
 SHADOW_SKIP_SWITCHED_OFF = "switched-off"
 """The owner has the shadow switch off, so nothing was drawn (H03)."""
@@ -471,12 +496,12 @@ class LocalRouterAgent:
         owner's switch, whether an engine is attached, and how many pairs already exist — and then
         gets out of the way. A request without a stable id is not shadowed at all, because a pair
         that cannot be deduplicated would weigh twice in any average computed from it (H10).
+
+        Only the interactive reply reaches here: :meth:`ask` hands every other task to the chain
+        below untouched and counts the skip itself (§17.5, H04).
         """
         sink = self._shadow
         if sink is None:
-            return
-        if request.task not in SHADOW_TASKS:
-            sink.note_skip(SHADOW_SKIP_OTHER_TASK)
             return
         local = self._local()
         request_id = answer.provenance.request_id
@@ -613,6 +638,16 @@ class LocalRouterAgent:
             answer = await self._inner.ask(request)
             self._note_routing_off()
             return answer
+        if not _is_interactive(request.task):
+            # §17.5: a mission is a command that already ran somewhere, so a chat preference does
+            # not replay it on another engine, and its own trust, deadline and budget travel with
+            # it; a background ingest keeps its deadline for the same reason (§12 point 1 bounds
+            # the interactive entry, not every ask). The chain below answers exactly as it did
+            # before this module existed, and the only thing recorded is why no pair was drawn
+            # (§18, H04).
+            if self._shadow is not None:
+                self._shadow.note_skip(SHADOW_SKIP_OTHER_TASK)
+            return await self._inner.ask(request)
         local = self._local()
         api = self._api_peer()
         if local is None:

@@ -1024,6 +1024,19 @@ def test_a_task_the_comparison_cannot_read_is_not_shadowed() -> None:
     assert sink.skips == ["other-task"]
 
 
+def test_a_pictured_reply_is_the_same_interactive_ask_for_the_dial() -> None:
+    # I04, §12: the runtime stamps a request that carries a picture "<task>@<media>", and that is
+    # still one user waiting for one reply. The dial chooses its engine like the plain form, and
+    # nothing is recorded as a task the comparison cannot read.
+    api, local, sink = ApiLeg("api"), Leg("local"), Sink()
+    router = _router(api, local, _view(strictness=0), shadow=sink)
+    request = replace(_ask(), task="converse.reply@media")
+    answer = _run(router, request)
+    assert answer.provenance.adapter == "local", "local-first dials local for a pictured reply too"
+    assert [seen.task for seen in local.seen] == ["converse.reply@media"], "by the same route key"
+    assert sink.skips == [], "a pictured reply is not the other-task skip"
+
+
 def test_a_request_without_an_id_is_not_shadowed() -> None:
     # H10: a pair that cannot be deduplicated would weigh twice in any average built from it, so
     # a request this build cannot name is not shadowed at all.
