@@ -250,6 +250,20 @@ class ReleaseTests(unittest.TestCase):
     def test_unapproved_release_stays_blocked(self) -> None:
         assert self.assess(approved=False).state == "BLOCKED"
 
+    def test_weekly_proof_is_not_a_frozen_candidate(self) -> None:
+        nightly_proof = nightly(night(), sha=A)
+        weekly_proof = weekly(
+            week(), sha=A, night=nightly_proof, checkpoint_date="2026-10-24"
+        )
+        assert weekly_proof.state == "PASS"
+        assert self.assess(frozen_decision=weekly_proof).state == "BLOCKED"
+
+    def test_missing_frozen_manifest_digest_is_blocked(self) -> None:
+        proof = frozen()
+        assert self.assess(
+            frozen_decision=Decision("PASS", proof.reason, A, "biweekly/candidate", "not-a-digest")
+        ).state == "BLOCKED"
+
     def test_release_parent_sha_mismatch(self) -> None:
         assert self.assess(parent=B).state == "STALE"
 
@@ -259,6 +273,11 @@ class ReleaseTests(unittest.TestCase):
     def test_required_rows_must_exist_and_be_unique(self) -> None:
         assert self.assess(rows=[]).state == "BLOCKED"
         assert self.assess(rows=[row(), row()]).state == "BLOCKED"
+
+    def test_missing_or_malformed_matrix_artifact_digest_is_blocked(self) -> None:
+        for value in (None, "", "abc", 0, False, "a" * 63):
+            with self.subTest(artifact_sha256=value):
+                assert self.assess(rows=[row(artifact_sha256=value)]).state == "BLOCKED"
 
     def test_missing_real_desktop(self) -> None:
         assert self.assess(rows=[row(real_desktop=False)]).state == "BLOCKED"
