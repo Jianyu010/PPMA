@@ -156,7 +156,7 @@ def render_scenario(
                     "verdict": verdict,
                     "reason": None if reason is None else (_reason(reason) or "invalid_evidence"),
                     "hard_failure": hard_failure,
-                    "pin": asdict(attempt.pin) if isinstance(attempt.pin, EvidencePin) else None,
+                    "pin": asdict(expected_pin) if attempt.pin == expected_pin else None,
                     "seed": _metric(attempt.seed),
                     "response_metadata": {
                         key: value
