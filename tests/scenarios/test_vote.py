@@ -525,6 +525,47 @@ class CaseVoteTests(unittest.TestCase):
                 unknown_reason = replace(excluded, reason=None)
                 assert scenario((good, unknown_reason), tier="weekly").verdict == "BLOCKED"
 
+    def test_decisive_counted_failure_precedes_excluded_integrity_block(self) -> None:
+        """A known failed quality vote cannot be downgraded to BLOCKED."""
+        for tier in ("nightly", "weekly", "biweekly"):
+            with self.subTest(tier=tier):
+                failed = vote_case(case("failed", (False,)), PIN, tier=tier, today=TODAY)
+                corrupt = replace(
+                    case("corrupt", (True,), status="probation"),
+                    attempts=(replace(attempt(1), transcript_digest=""),),
+                )
+                excluded = vote_case(corrupt, PIN, tier=tier, today=TODAY)
+                assert not excluded.counted
+                result = scenario((failed, excluded), tier=tier)
+                assert result.verdict == "FAIL"
+                assert result.blocked == 1
+                assert result.triage_required
+
+        failed_a = vote_case(case("a", (False,)), PIN, tier="biweekly", today=TODAY)
+        failed_b = vote_case(case("b", (False,)), PIN, tier="biweekly", today=TODAY)
+        incomplete = replace(case("c", (True,)), attempts=())
+        pending = vote_case(incomplete, PIN, tier="biweekly", today=TODAY)
+        assert pending.counted
+        assert pending.verdict == "BLOCKED"
+        assert scenario((failed_a, failed_b, pending), tier="biweekly").verdict == "FAIL"
+
+    def test_missing_selected_case_might_rescue_vote_but_not_nightly(self) -> None:
+        """Unknown selected evidence is a possible pass, not an invented failure."""
+        failed = vote_case(case("failed", (False,)), PIN, tier="weekly", today=TODAY)
+        report = vote_scenario(
+            (failed,),
+            tier="weekly",
+            expected_case_ids=("failed", "missing"),
+        )
+        assert report.verdict == "BLOCKED"
+        nightly = vote_case(case("failed", (False,)), PIN, tier="nightly", today=TODAY)
+        report = vote_scenario(
+            (nightly,),
+            tier="nightly",
+            expected_case_ids=("failed", "missing"),
+        )
+        assert report.verdict == "FAIL"
+
     def test_benign_exclusions_stay_non_blocking_but_hard_failure_wins(self) -> None:
         """Retired/probation/unexpired quarantine exclusions do not veto a valid PASS."""
         good = vote_case(case("healthy", (True,)), PIN, tier="weekly", today=TODAY)
