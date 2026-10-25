@@ -59,6 +59,22 @@ def _positive_int(value: Any) -> bool:
     return type(value) is int and value > 0
 
 
+def _completed_nightly_identity(run: Any, *, run_id: int, attempt: int, sha: str) -> bool:
+    """Check every identity field again after a race-prone evidence read."""
+    return (
+        isinstance(run, Mapping)
+        and _positive_int(run.get("id"))
+        and run["id"] == run_id
+        and run.get("run_attempt") == attempt
+        and run.get("head_sha") == sha
+        and run.get("head_branch") == "main"
+        and run.get("path") == _NIGHTLY_PATH
+        and run.get("event") in ("schedule", "workflow_dispatch")
+        and run.get("status") == "completed"
+        and run.get("conclusion") == "success"
+    )
+
+
 def _job_state(job: Mapping[str, Any], proof_step: str | None) -> str:
     """A job's green conclusion is insufficient if the real proof step was skipped."""
     if job.get("status") != "completed":
@@ -129,13 +145,8 @@ def nightly_from_actions(gh: Any, *, run_id: int, sha: str) -> Decision:
             states[key] = _job_state(job, _PROOF_STEPS.get(key))
         # A concurrent rerun invalidates earlier green proof, even mid-collection.
         latest = gh.call("GET", f"/actions/runs/{run_id}")
-        if (
-            not isinstance(latest, Mapping)
-            or latest.get("run_attempt") != attempt
-            or latest.get("status") != "completed"
-            or latest.get("conclusion") != "success"
-        ):
-            return Decision("BLOCKED", "Nightly rerun raced with evidence collection", sha)
+        if not _completed_nightly_identity(latest, run_id=run_id, attempt=attempt, sha=sha):
+            return Decision("BLOCKED", "Nightly rerun or identity changed during collection", sha)
         receipt = {
             "sha": sha,
             "verified": True,
@@ -172,16 +183,7 @@ def artifact_from_actions(
         return Decision("BLOCKED", "invalid artifact request or oversized archive", sha)
     try:
         run = gh.call("GET", f"/actions/runs/{run_id}")
-        if (
-            not isinstance(run, Mapping)
-            or not _positive_int(run.get("id"))
-            or run["id"] != run_id
-            or run.get("run_attempt") != attempt
-            or run.get("head_sha") != sha
-            or run.get("path") != _NIGHTLY_PATH
-            or run.get("status") != "completed"
-            or run.get("conclusion") != "success"
-        ):
+        if not _completed_nightly_identity(run, run_id=run_id, attempt=attempt, sha=sha):
             return Decision("BLOCKED", "artifact does not match latest completed Nightly", sha)
         artifacts = gh.pages(f"/actions/runs/{run_id}/artifacts", key="artifacts", limit=100)
         if not isinstance(artifacts, list):
@@ -237,13 +239,8 @@ def artifact_from_actions(
                     if len(stream.read(_MAX_UNCOMPRESSED + 1)) != info.file_size:
                         return Decision("BLOCKED", "artifact member truncated", sha)
         latest = gh.call("GET", f"/actions/runs/{run_id}")
-        if (
-            not isinstance(latest, Mapping)
-            or latest.get("run_attempt") != attempt
-            or latest.get("status") != "completed"
-            or latest.get("conclusion") != "success"
-        ):
-            return Decision("BLOCKED", "Nightly rerun raced with artifact verification", sha)
+        if not _completed_nightly_identity(latest, run_id=run_id, attempt=attempt, sha=sha):
+            return Decision("BLOCKED", "Nightly rerun or identity changed during artifact verification", sha)
         return Decision(
             "PASS",
             "authenticated Actions artifact ZIP bytes verified",
