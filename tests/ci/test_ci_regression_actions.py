@@ -7,12 +7,12 @@ import io
 import json
 import tempfile
 import unittest
-
-import pytest
 import zipfile
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 from scripts.ci_regression_actions import collect
 from scripts.ci_regression_metrics import (
