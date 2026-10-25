@@ -304,7 +304,6 @@ class TestActionsMetricsImport(unittest.TestCase):
         assert gh.calls == 3
         assert not list((self.history / "records").glob("*.json"))
 
-
     def test_concurrent_import_cannot_pass_a_record_that_is_rolled_back(self) -> None:
         gh, archive = self._fixture()
         entered = Event()
