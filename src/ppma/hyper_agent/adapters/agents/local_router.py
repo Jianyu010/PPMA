@@ -50,6 +50,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 from ppma.hyper_agent.adapters.agents._media import TEXT, media_classes
+from ppma.hyper_agent.adapters.agents._render import is_picture
 from ppma.hyper_agent.adapters.agents.contract import contract_key
 from ppma.hyper_agent.adapters.agents.dial import first_target
 from ppma.hyper_agent.adapters.agents.latency import LocalSpans
@@ -299,6 +300,22 @@ _DENSE_PUNCTUATION_SHARE = 10
 _ASTRAL_TOKENS = 3
 """What one character outside the BMP costs: an emoji measured 2.36 tokens against the flat rule."""
 
+_PICTURE_TOKENS = 730
+"""What one attached picture costs the engine, measured rather than assumed (§20 R13).
+
+Measured 2026-10-25 on this build's runtime (Ollama 0.32.4, ``moondream:1.8b``, the daemon's own
+4096 window, no ``options`` and no ``num_ctx``) through the body ``OpenAIAgent`` builds: the same
+text alone priced 62 prompt tokens, and one picture above it priced 730 -- at 11 022, 377 160 and
+1 578 094 bytes (64x64, 512x512, 2048x2048 PNG) all three, so the charge is per picture and is
+neither the file's size nor the picture's pixels. Two pictures priced 1 460, exactly twice one, so
+the charge adds up per attachment.
+
+It is one engine's number for one model's encoder, which is the honest limit of it: a model whose
+encoder tiles a large picture into several crops charges more for the same file, and this constant
+would then underprice it. What that leaves is a floor for that model rather than for all of them --
+strictly better than pricing the picture at nothing, which is what this check did before.
+"""
+
 
 def _dense(text: str, characters: int) -> bool:
     """Whether this text is one of the shapes the engine charges more than four characters a token.
@@ -377,6 +394,19 @@ def request_tokens(request: AskRequest) -> int:
     this is a floor rather than a ceiling (§20 R13).
     """
     return sum(_text_tokens(text) for text in _read_text(request))
+
+
+def _picture_tokens(request: AskRequest) -> int:
+    """What the pictures travelling with this ask cost, at the charge measured per picture.
+
+    Pictures only. A text attachment is read inline and stays the floor :func:`request_tokens`
+    documents; a PDF never reaches a local engine, because :meth:`LocalRouterAgent._lacking_media`
+    refuses one for every model whose entry does not declare it and no entry does. A picture the
+    adapter ends up describing rather than sending — one past ``IMAGE_BUDGET`` bytes, or a type a
+    chat endpoint does not take as an image part — is still priced here, which errs toward the API
+    rather than toward a cut prompt.
+    """
+    return _PICTURE_TOKENS * sum(1 for attachment in request.attachments if is_picture(attachment))
 
 
 def _local_identity(view: RoutingView) -> EngineIdentity:
@@ -549,9 +579,20 @@ class LocalRouterAgent:
         never answered a probe, an attach, a record written before either number was kept — and an
         unknown size never blocks anything: a guess is not evidence, and treating one as a limit
         would silently stop using a local model that reads perfectly well.
+
+        A picture the ask carries is weighed here rather than in :func:`request_tokens`, because the
+        text estimate is a floor by design and the two questions are different: how much *text* the
+        engine reads, against how much the whole ask really occupies. Leaving pictures out of this
+        comparison was a hole rather than a rounding: one picture is 730 tokens — 36% of the 2050 a
+        4096 window leaves — so an ask carrying two pictures and 600 tokens of text passed the check
+        at 600 against 2050 and arrived at 2060, which the engine cuts in the middle and answers
+        anyway (§20 R13). :func:`_picture_tokens` is only added for pictures, so an ask with no
+        picture is compared exactly as before.
         """
         room = view.local.context_room
-        return room is not None and request_tokens(request) > room
+        if room is None:
+            return False
+        return request_tokens(request) + _picture_tokens(request) > room
 
     def _lacking_media(self, request: AskRequest, view: RoutingView) -> str | None:
         """The media class this ask carries that the local model does not read (§20 R13).
@@ -754,7 +795,7 @@ class LocalRouterAgent:
             logger.info(
                 "routing: %s needs ~%d tokens and the local engine takes %d; the API answers",
                 request.task,
-                request_tokens(request),
+                request_tokens(request) + _picture_tokens(request),
                 view.local.context_room,
             )
             dropped = "too-large"

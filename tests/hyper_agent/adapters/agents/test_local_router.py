@@ -47,6 +47,7 @@ from ppma.hyper_agent.adapters.agents.local_router import (
     LocalRouterAgent,
     LocalSends,
     _local_identity,
+    _picture_tokens,
     attempt_seconds,
     request_tokens,
 )
@@ -1375,6 +1376,85 @@ def test_the_room_is_a_ceiling_so_an_ask_that_exactly_fills_it_fits() -> None:
         request,
     )
     assert over.provenance.adapter == "api"
+
+
+def test_one_picture_is_priced_at_what_the_engine_charged_for_it() -> None:
+    """The number is a measurement, so it is pinned: 730 prompt tokens, per picture (§20 R13).
+
+    Measured 2026-10-25 on this build's runtime (Ollama 0.32.4, ``moondream:1.8b``, a served 4096
+    window, the body ``OpenAIAgent`` builds): the same text alone priced 62 tokens and one picture
+    above it priced 730, at 64x64, 512x512 and 2048x2048 alike — so the charge is not the file's
+    size and not the picture's pixels — and two pictures priced 1 460. Change this number and the
+    window check changes with it, which is why it is asserted here rather than only in a docstring.
+    """
+    assert _picture_tokens(_with_file()) == 730
+    assert _picture_tokens(_ask()) == 0
+    assert _picture_tokens(_with_file("text/plain")) == 0
+
+
+def test_a_picture_is_weighed_against_the_room_the_engine_really_takes() -> None:
+    """R13: text that fits and a picture that does not is an ask the engine cuts in the middle.
+
+    The text estimate is a floor and stays one; this comparison is the whole ask, which is why the
+    picture is added here instead of inside :func:`request_tokens`. One picture is 730 tokens — 36%
+    of the 2050 a 4096 window leaves — so the band this closes is not a rounding error.
+    """
+    api, local, stats = ApiLeg("api"), Leg("local"), SwitchStats()
+    request = _with_file()
+    picture_room = request_tokens(request) + _picture_tokens(request)
+    router = _router(
+        api, local, _view(strictness=0, window=8192, room=picture_room - 1), stats=stats
+    )
+    answer = _run(router, request)
+    assert (answer.provenance.adapter, local.seen) == ("api", [])
+    assert stats.snapshot().reasons == {"too-large": 1}
+
+
+def test_a_picture_that_fits_with_its_charge_is_still_asked_locally() -> None:
+    """The charge is added, not a refusal: an ask the engine can really read is still local."""
+    api, local = ApiLeg("api"), Leg("local")
+    request = _with_file()
+    picture_room = request_tokens(request) + _picture_tokens(request)
+    router = _router(api, local, _view(strictness=0, window=8192, room=picture_room))
+    answer = _run(router, request)
+    assert (answer.provenance.adapter, answer.text) == ("local", "from local")
+    assert api.seen == []
+
+
+def test_every_picture_is_charged_again() -> None:
+    """Two pictures measured twice one, so an ask carrying two occupies two charges of the room."""
+    two = replace(
+        _ask(),
+        attachments=(
+            Attachment(name="a", mime_type="image/png", data=b"\x89PNG\r\n"),
+            Attachment(name="b", mime_type="image/jpeg", data=b"\xff\xd8\xff"),
+        ),
+    )
+    assert _picture_tokens(two) == 1460
+    api, local = ApiLeg("api"), Leg("local")
+    exact = request_tokens(two) + _picture_tokens(two)
+    fits = _run(_router(api, local, _view(strictness=0, window=8192, room=exact)), two)
+    assert fits.provenance.adapter == "local"
+    over = _run(
+        _router(ApiLeg("api"), Leg("local"), _view(strictness=0, window=8192, room=exact - 1)), two
+    )
+    assert over.provenance.adapter == "api"
+
+
+def test_a_text_attachment_is_not_charged_as_a_picture() -> None:
+    """A text file is read inline and stays the floor the estimate documents, not a picture."""
+    api, local = ApiLeg("api"), Leg("local")
+    request = _with_file("text/plain")
+    router = _router(api, local, _view(strictness=0, window=8192, room=request_tokens(request)))
+    assert _run(router, request).provenance.adapter == "local"
+
+
+def test_an_unmeasured_room_still_never_filters_a_picture_ask() -> None:
+    """No established room is still no limit, picture or not: a guess is not evidence."""
+    api, local = ApiLeg("api"), Leg("local")
+    router = _router(api, local, _view(strictness=0, window=8192, room=None))
+    answer = _run(router, _with_file())
+    assert (answer.provenance.adapter, answer.text) == ("local", "from local")
 
 
 def test_an_unmeasured_room_leaves_the_window_in_charge() -> None:
