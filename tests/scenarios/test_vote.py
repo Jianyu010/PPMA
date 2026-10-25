@@ -496,7 +496,6 @@ class CaseVoteTests(unittest.TestCase):
         assert report.missing_cases == ("b", "c")
         assert report.blocked == 2
 
-
     def test_non_counted_corrupt_or_stale_case_blocks_sibling_pass(self) -> None:
         """A healthy case cannot conceal excluded but corrupt case evidence."""
         good = vote_case(case("healthy", (True, True, True)), PIN, tier="weekly", today=TODAY)
@@ -521,12 +520,10 @@ class CaseVoteTests(unittest.TestCase):
                 assert not excluded.counted
                 assert excluded.verdict in ("BLOCKED", "STALE")
                 result = scenario((good, excluded), tier="weekly")
-                assert (result.verdict, result.passed, result.counted, result.blocked) == (
-                    "BLOCKED", 1, 1, 1
-                )
-                assert scenario((good, replace(excluded, reason=None)), tier="weekly").verdict == (
-                    "BLOCKED"
-                )
+                assert result.verdict == "BLOCKED"
+                assert (result.passed, result.counted, result.blocked) == (1, 1, 1)
+                unknown_reason = replace(excluded, reason=None)
+                assert scenario((good, unknown_reason), tier="weekly").verdict == "BLOCKED"
 
     def test_benign_exclusions_stay_non_blocking_but_hard_failure_wins(self) -> None:
         """Retired/probation/unexpired quarantine exclusions do not veto a valid PASS."""
