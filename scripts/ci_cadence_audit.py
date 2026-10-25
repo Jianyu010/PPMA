@@ -183,13 +183,32 @@ def audit(gh: Any, download: Callable[[int], bytes]) -> dict[str, Any]:
                     "artifact_sha256": digests,
                 }
                 break
-            except (OSError, ValueError, TypeError, KeyError, RuntimeError, http.client.HTTPException, zipfile.BadZipFile, zipfile.LargeZipFile, EOFError, NotImplementedError, OverflowError) as exc:
+            except (
+                OSError,
+                ValueError,
+                TypeError,
+                KeyError,
+                RuntimeError,
+                http.client.HTTPException,
+                zipfile.BadZipFile,
+                zipfile.LargeZipFile,
+                EOFError,
+                NotImplementedError,
+                OverflowError,
+            ) as exc:
                 if index == 0:
                     result["latest_observed"]["reason"] = (
                         f"Nightly proof collection unavailable ({type(exc).__name__})"
                     )
                 continue
-    except (OSError, ValueError, TypeError, KeyError, RuntimeError, http.client.HTTPException) as exc:
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        RuntimeError,
+        http.client.HTTPException,
+    ) as exc:
         result["latest_proven_nightly"] = {
             "state": "BLOCKED",
             "reason": f"authenticated audit unavailable ({type(exc).__name__})",
