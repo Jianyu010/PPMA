@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import socket
 import unittest
-from typing import Any
+from typing import Any, cast
 from unittest.mock import patch
 
 from scripts.ci_cadence import (
@@ -218,7 +218,10 @@ class CandidateTests(unittest.TestCase):
         assert len(result.manifest_digest or "") == 64
 
     def test_policy_unapproved_blocks(self) -> None:
-        assert frozen(policy_approved=False).state == "BLOCKED"
+        with patch.object(socket.socket, "connect", side_effect=AssertionError("network touched")):
+            for value in (False, None, 0, 1, "false", [], {}):
+                with self.subTest(policy=value):
+                    assert frozen(policy_approved=value).state == "BLOCKED"
 
     def test_cutoff_rejects_late_nightly(self) -> None:
         assert frozen(nightly_completed_at="2026-10-24T10:00:00Z").state == "STALE"
@@ -296,7 +299,11 @@ class ReleaseTests(unittest.TestCase):
         assert self.assess().state == "PASS"
 
     def test_unapproved_release_stays_blocked(self) -> None:
-        assert self.assess(approved=False).state == "BLOCKED"
+        with patch.object(socket.socket, "connect", side_effect=AssertionError("network touched")):
+            for value in (False, None, 0, 1, "false", [], {}):
+                with self.subTest(policy=value):
+                    # Deliberately feed malformed external approval values.
+                    assert self.assess(approved=cast(bool, value)).state == "BLOCKED"
 
     def test_weekly_proof_is_not_a_frozen_candidate(self) -> None:
         nightly_proof = nightly(night(), sha=A)
