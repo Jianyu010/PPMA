@@ -27,16 +27,28 @@ validates *all* ZIP members and their semantic metric envelopes before any
 history write. Unexpected files, symlinks, traversal, duplicate members,
 invalid numeric values, private fields, changed SHA/run identity, and digest
 mismatches fail closed. A second runner importing the same record is idempotent;
-a conflicting identity cannot overwrite existing evidence. A failed multi-record
-write or detected post-write rerun rolls back files newly created by that import,
-without deleting pre-existing duplicates. Missing credentials return a bounded
-`BLOCKED` error instead of an uncaught traceback. These checks are best-effort
-failure recovery, **not a transactional history snapshot**: process termination,
-rollback I/O failure, external readers during a write, or a rerun beginning after
-the final check can still require an operator to quarantine and revalidate
-history. Do not use this incremental importer as a stable-release gate. The content digest
-is not a cryptographic attestation by itself; **the authenticated Actions
-origin and trusted workflow publisher are necessary**.
+a conflicting identity cannot overwrite existing evidence. Importers sharing the same portable history serialize collision preflight,
+publication, final rerun check and rollback via an atomic directory lock
+(`.import-lock`, bounded wait). Before writing, an `.import-incomplete` marker
+is created; it is removed only after a successful import or complete rollback.
+The baseline reader rejects any history retaining this marker. Rollback attempts
+*every* newly inserted file even when an unlink fails; on incomplete cleanup it
+leaves the marker and reports `BLOCKED`, preserving the original failure as its
+exception cause. Pre-existing duplicate records are never rolled back. Missing
+credentials return a bounded `BLOCKED` error instead of an uncaught traceback.
+
+**Recovery:** If `.import-incomplete` remains, stop all writers, inspect the
+history and the source run/attempt, quarantine any partial records and audit the
+remediation before removing the marker. An abandoned `.import-lock` (e.g., killed
+process) also blocks importers: verify no writer is alive and inspect the
+history/marker before removing that lock directory. Never automatically clear
+an abandoned lock or a quarantine marker. These measures fail closed for normal
+imports and baseline reads but are **not transactional snapshot isolation**:
+external readers that do not use the baseline reader, direct `ingest` writers,
+filesystem tampering and a rerun beginning after the final API check still need
+operational controls. Do not use this incremental importer as a stable-release
+gate. The content digest is not a cryptographic attestation by itself; **the
+authenticated Actions origin and trusted workflow publisher are necessary**.
 
 ## One-run import (only after the trusted producer exists)
 
@@ -63,7 +75,8 @@ environment and cost revisions are comparable.
 `tests/ci/test_ci_regression_actions.py` exercises two-runner dedupe, five
 synthetic comparable runs, wrong workflow/SHA/origin, expiry, wrong digest,
 missing/ambiguous artifacts, hostile ZIP members, forged history, run-ID
-mismatch, write rollback, a late concurrent rerun and missing CLI credentials.
+mismatch, write rollback, a late concurrent rerun, concurrent importers,
+failed rollback quarantine, marker refusal and missing CLI credentials.
 **All fixtures are synthetic** and involve
 no real model calls or live Actions network access.
 
