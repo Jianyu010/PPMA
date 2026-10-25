@@ -12,8 +12,8 @@ import unittest
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from threading import Event
 from pathlib import Path
+from threading import Event
 from typing import Any
 from unittest.mock import patch
 
@@ -318,7 +318,7 @@ class TestActionsMetricsImport(unittest.TestCase):
             nonlocal first_call
             if first_call:
                 first_call = False
-                result = original(path, data)
+                original(path, data)
                 entered.set()
                 assert release.wait(5), "synthetic first importer was not released"
                 raise OSError("synthetic post-publish failure")
