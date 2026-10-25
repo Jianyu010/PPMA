@@ -114,9 +114,9 @@ class CadenceAuditTests(unittest.TestCase):
         """A malformed newest listing entry must never become an older PASS."""
         original_pages = self.gh.pages
 
-        def malformed(path: str, key: str, limit: int) -> list[dict[str, Any]]:
+        def malformed(path: str, key: str, limit: int) -> list[Any]:
             if key == "workflow_runs":
-                return [None, self.gh.run]  # type: ignore[list-item]
+                return [None, self.gh.run]
             return original_pages(path, key=key, limit=limit)
 
         with (
@@ -136,9 +136,9 @@ class CadenceAuditTests(unittest.TestCase):
     def test_only_malformed_run_is_not_reported_as_no_run(self) -> None:
         original_pages = self.gh.pages
 
-        def malformed(path: str, key: str, limit: int) -> list[dict[str, Any]]:
+        def malformed(path: str, key: str, limit: int) -> list[Any]:
             if key == "workflow_runs":
-                return [None]  # type: ignore[list-item]
+                return [None]
             return original_pages(path, key=key, limit=limit)
 
         with patch.object(self.gh, "pages", side_effect=malformed):
