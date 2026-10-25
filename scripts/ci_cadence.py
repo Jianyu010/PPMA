@@ -183,8 +183,9 @@ def freeze_candidate(
     nightly_completed_at: str,
     existing_sha: str | None,
     policy_approved: bool,
+    existing_manifest_digest: str | None = None,
 ) -> Decision:
-    """Report-only Tuesday freeze. Existing frozen SHA cannot change."""
+    """Report-only Tuesday freeze; existing SHA, pins and cutoff are immutable."""
     if not policy_approved:
         return Decision("BLOCKED", "#1283 candidate-freeze policy not approved", sha)
     if not _valid_sha(sha) or night.state != "PASS" or night.sha != sha:
@@ -207,6 +208,13 @@ def freeze_candidate(
         separators=(",", ":"),
     )
     digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    # A frozen candidate is its SHA *and* the complete pinned environment/cutoff.
+    # Reusing the same SHA with changed fixtures or backend is not idempotent.
+    # A missing old digest is unknown provenance, never permission to replace it.
+    if existing_sha is None and existing_manifest_digest is not None:
+        return Decision("BLOCKED", "orphaned candidate pin digest", sha)
+    if existing_sha is not None and existing_manifest_digest != digest:
+        return Decision("BLOCKED", "frozen candidate pins or cutoff differ", sha)
     return Decision(
         "PASS", "frozen candidate can be recorded, not released", sha, "biweekly/candidate", digest
     )
