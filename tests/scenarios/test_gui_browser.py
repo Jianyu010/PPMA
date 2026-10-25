@@ -819,12 +819,9 @@ def test_direct_file_cli_uses_strict_schema_from_other_working_dir(tmp_path: Pat
     assert "duplicate YAML key" in payload["error"]
 
 
-
 @pytest.mark.skipif(os.name != "posix", reason="POSIX process groups only")
 @pytest.mark.parametrize("error", [ProcessLookupError, PermissionError])
-def test_failed_group_term_kills_only_owned_child(
-    monkeypatch: Any, error: type[OSError]
-) -> None:
+def test_failed_group_term_kills_only_owned_child(monkeypatch: Any, error: type[OSError]) -> None:
     """F5: a failed group SIGTERM must not leak the Popen child."""
     from tests.scenarios import gui_browser
 
@@ -853,9 +850,7 @@ def test_failed_group_term_kills_only_owned_child(
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX process groups only")
-def test_failed_group_and_child_kill_do_not_mask_original_error(
-    monkeypatch: Any,
-) -> None:
+def test_failed_group_and_child_kill_do_not_mask_original_error(monkeypatch: Any) -> None:
     """F5: cleanup failure is bounded even when the child cannot be killed."""
     from tests.scenarios import gui_browser
 
