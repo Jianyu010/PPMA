@@ -425,15 +425,23 @@ def main(
         title, body, base = _from_event(os.environ["GITHUB_EVENT_PATH"])
     else:
         parser.error("give --title/--body, --from-gh, or run in a pull_request workflow")
-    if args.from_gh and scenario_context is None:
-        # Local make hygiene must run the advisory rules as well. Issue labels
-        # and approval are unknown without the API adapter; never infer success.
+    local_without_api = args.from_gh and scenario_context is None
+    if local_without_api:
+        # gh pr view lacks complete commit messages, issue labels and approval
+        # provenance. Do not certify an enforce-mode PR from partial metadata.
         scenario_context = ScenarioPolicyContext(
             repository=os.environ.get("GITHUB_REPOSITORY", "Jianyu010/PPMA"),
             issue_labels={},
             protected_sources=(title,),
         )
     report = check(title, body, changed_files(base), scenario_context=scenario_context)
+    if local_without_api and scenario_context is not None:
+        _policy_problem(
+            report,
+            "local --from-gh lacks complete commit, issue-label and approval metadata; "
+            "use scripts/ci_api.py hygiene --pr N for authoritative validation.",
+            scenario_context.mode,
+        )
     in_ci = os.environ.get("GITHUB_ACTIONS") == "true"
     for warning in report.warnings:
         print(f"::warning title=PR hygiene::{warning}" if in_ci else f"hygiene: warning: {warning}")
