@@ -7,6 +7,8 @@ import io
 import json
 import tempfile
 import unittest
+
+import pytest
 import zipfile
 from copy import deepcopy
 from pathlib import Path
@@ -132,7 +134,8 @@ class FakeGitHub:
 
     def pages(self, path: str, *, key: str, limit: int) -> list[dict[str, Any]]:
         assert path == f"/actions/runs/{self.run['id']}/artifacts"
-        assert key == "artifacts" and limit > 0
+        assert key == "artifacts"
+        assert limit > 0
         return deepcopy(self.items)
 
 
@@ -162,21 +165,21 @@ class TestActionsMetricsImport(unittest.TestCase):
         gh, archive = self._fixture()
         first = self._collect(1, gh, archive)
         second = self._collect(1, FakeGitHub(1, archive), archive)
-        self.assertEqual((first["inserted"], second["duplicate"]), (1, 1))
+        assert (first["inserted"], second["duplicate"]) == (1, 1)
         files = list((self.history / "records").glob("*.json"))
-        self.assertEqual(len(files), 1)
-        self.assertNotIn("prompt", files[0].read_text())
-        self.assertEqual(first["mode"], "advisory")
+        assert len(files) == 1
+        assert "prompt" not in files[0].read_text()
+        assert first["mode"] == "advisory"
 
     def test_five_distinct_authenticated_runs_feed_comparable_baseline(self) -> None:
         for number in range(1, 6):
             gh, archive = self._fixture(number)
-            self.assertEqual(self._collect(number, gh, archive)["inserted"], 1)
+            assert self._collect(number, gh, archive)["inserted"] == 1
         candidate = extract(synthetic_run(6), SHA)[0]
         report = compare(self.history, candidate)
-        self.assertEqual(report["baseline_count"], 5)
-        self.assertEqual(report["metrics"]["input_tokens"]["baseline"]["median"], 100)
-        self.assertTrue(report["policy"].startswith("ADVISORY"))
+        assert report["baseline_count"] == 5
+        assert report["metrics"]["input_tokens"]["baseline"]["median"] == 100
+        assert report["policy"].startswith("ADVISORY")
 
     def test_wrong_sha_workflow_or_expired_artifact_never_writes(self) -> None:
         for mutation in ("sha", "workflow", "expired", "digest", "origin"):
@@ -192,33 +195,33 @@ class TestActionsMetricsImport(unittest.TestCase):
                     gh.items[0]["digest"] = "sha256:" + "0" * 64
                 else:
                     gh.items[0]["workflow_run"]["head_sha"] = "c" * 40
-                with self.assertRaises(MetricsError):
+                with pytest.raises(MetricsError):
                     self._collect(1, gh, archive)
-                self.assertFalse((self.history / "records").exists())
+                assert not (self.history / "records").exists()
 
     def test_rerun_attempt_race_blocks_before_publishing(self) -> None:
         gh, archive = self._fixture()
         gh.rerun = True
-        with self.assertRaisesRegex(MetricsError, "raced"):
+        with pytest.raises(MetricsError, match="raced"):
             self._collect(1, gh, archive)
-        self.assertFalse((self.history / "records").exists())
+        assert not (self.history / "records").exists()
 
     def test_missing_or_ambiguous_artifact_is_blocked(self) -> None:
         for duplicate in (False, True):
             gh, archive = self._fixture()
             gh.items = gh.items + gh.items if duplicate else []
-            with self.assertRaises(MetricsError):
+            with pytest.raises(MetricsError):
                 self._collect(1, gh, archive)
-        self.assertFalse((self.history / "records").exists())
+        assert not (self.history / "records").exists()
 
     def test_zip_traversal_and_private_member_fail_before_any_write(self) -> None:
         name, payload = record_member(1)
         for malicious in ("../secret.json", "records/../private.json", "prompt.txt"):
             with self.subTest(malicious=malicious):
                 archive = zip_members({name: payload, malicious: b"private"})
-                with self.assertRaises(MetricsError):
+                with pytest.raises(MetricsError):
                     self._collect(1, FakeGitHub(1, archive), archive)
-        self.assertFalse((self.history / "records").exists())
+        assert not (self.history / "records").exists()
 
     def test_rehashed_forged_record_is_not_accepted_as_provenance(self) -> None:
         name, payload = record_member(1)
@@ -226,9 +229,9 @@ class TestActionsMetricsImport(unittest.TestCase):
         envelope["record"]["samples"]["input_tokens"][0] = 900
         envelope["digest"] = _digest(envelope["record"])
         archive = zip_members({name: json.dumps(envelope).encode()})
-        with self.assertRaises(MetricsError):
+        with pytest.raises(MetricsError):
             self._collect(1, FakeGitHub(1, archive), archive)
-        self.assertFalse((self.history / "records").exists())
+        assert not (self.history / "records").exists()
 
     def test_actions_run_id_must_bind_every_record(self) -> None:
         record = extract(synthetic_run(1), SHA)[0]
@@ -236,9 +239,9 @@ class TestActionsMetricsImport(unittest.TestCase):
         archive = zip_members(
             {f"records/{_identity(record)}.json": json.dumps(_envelope(record)).encode()}
         )
-        with self.assertRaisesRegex(MetricsError, "not bound"):
+        with pytest.raises(MetricsError, match="not bound"):
             self._collect(1, FakeGitHub(1, archive), archive)
-        self.assertFalse((self.history / "records").exists())
+        assert not (self.history / "records").exists()
 
     def test_private_record_fields_cannot_be_published(self) -> None:
         name, payload = record_member(1)
@@ -246,6 +249,6 @@ class TestActionsMetricsImport(unittest.TestCase):
         envelope["record"]["private_user_prompt"] = "private"
         envelope["digest"] = _digest(envelope["record"])
         archive = zip_members({name: json.dumps(envelope).encode()})
-        with self.assertRaises(MetricsError):
+        with pytest.raises(MetricsError):
             self._collect(1, FakeGitHub(1, archive), archive)
-        self.assertFalse((self.history / "records").exists())
+        assert not (self.history / "records").exists()
