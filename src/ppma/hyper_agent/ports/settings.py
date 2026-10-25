@@ -265,6 +265,23 @@ class LocalEngineView(BaseModel):
     With neither, this is ``None`` — a record written before the window was kept, a daemon that
     would not say, or a record for another model — which the router must not read as "small".
     """
+    context_room_tokens: int | None = None
+    """How many tokens of prompt the engine really takes, measured once at install (§20 R13).
+
+    A window is not a room: a daemon loads the context it is told to and keeps a slice back for the
+    answer, so a prompt at the window's size is cut in the middle and answered as if nothing had
+    been lost. Measured on this build's runtime, a 4096 window took 2050 prompt tokens and an 8192
+    window
+    4098; the reserve is a property of the load, nothing publishes it, and the delivered ask path
+    carries no ``options``, so PPMA can only measure it by asking for too much and reading back what
+    it was charged. It is kept beside the window rather than replacing it because they answer
+    different questions — what the engine claims, and what it did.
+
+    ``None`` is "not established", never "zero": a daemon that would not answer the probe, a model
+    loaded with a larger window than the install was verified against (so nothing was cut), or a
+    record written before this was measured. Read :attr:`context_room` rather than this field, so a
+    record that has no measurement still holds an ask against the window.
+    """
     media: tuple[str, ...] | None = None
     """The media classes the bound local model reads, when this build's catalog is where it came
     from (§20 R13).
@@ -301,6 +318,27 @@ class LocalEngineView(BaseModel):
     unstated rather than as zero.
     """
 
+    @property
+    def context_room(self) -> int | None:
+        """The number of tokens of prompt to hold a local ask against (§20 R13).
+
+        The measured room where there is one, bounded by the window this view has established: the
+        room was measured against a particular load, and a daemon that has since been restarted with
+        a smaller window cannot read more than that window. The window itself when no room was
+        measured, which is exactly what the router did before there was a room to read.
+
+        ``None`` means this build has established neither, and the router must not read it as
+        "small" — the engine is used, with the risk §12 names, rather than refused on a number
+        nobody has.
+        """
+        room = self.context_room_tokens
+        window = self.context_tokens
+        if room is None:
+            return window
+        if window is None:
+            return room
+        return min(room, window)
+
 
 RouteTarget = Literal["local", "api"]
 """Which engine an attempt used, or would be tried first."""
@@ -314,19 +352,24 @@ SwitchReason = Literal[
     "too-large",
     "too-slow",
     "no-media",
+    "text-dropped",
 ]
-"""Why the engine that was tried first did not answer (#773 §16).
+"""Why the reply did not use the engine that was tried first (#773 §16).
 
 Kept to the causes the router can actually tell apart: a timeout, a transport error, a clearance
-refusal, a spent bound, anything else that failed in a way the other engine could survive, and three
+refusal, a spent bound, anything else that failed in a way the other engine could survive, and four
 causes that are not failures at all. ``too-large`` is a request whose own size exceeds the window
 the local engine reads, so it is never sent there to be cut (§20 R13); ``too-slow`` is a local leg
 whose own measured answers take longer than one attempt's slice, so it is not started at all and the
 owner does not wait out a bound that cannot be met (§20 B12, §10.3 step 2); ``no-media`` is a
 request carrying an image or a PDF for a model whose catalog entry says it reads neither, so the
-attachment would be dropped or the call refused at the engine (§20 R13). "Naming which one
-happened" is what makes a switch explainable; the labels, prompts and answers that caused it are
-never part of this.
+attachment would be dropped or the call refused at the engine (§20 R13); ``text-dropped`` is a
+request carrying more inline text than one chat message may show, which the adapter answers by
+putting a note where the file was, so the engine would be asked about a file it is never given
+(§20 R13). The last is not a claim that the API reads the file — the API leg renders the same note
+when it shares the adapter — and the promise is the narrower, exact one: the local engine is never
+the one asked a question it cannot see. "Naming which one happened" is what makes a switch
+explainable; the labels, prompts and answers that caused it are never part of this.
 """
 
 
@@ -391,6 +434,28 @@ class ShadowEvidence(BaseModel):
     blockers: tuple[str, ...] = ()
     sufficient: bool = False
     """Whether every precondition holds; false for every model today, by design (#773)."""
+    draw_rates: tuple[tuple[float, str, int], ...] = ()
+    """The rate each case was drawn at, with its window, counting cases (§18.3, §20 H09).
+
+    §18.3 asks a report to state the sampling ratio beside the share, and this is it: one
+    ``(probability, window, count)`` per rate this row was actually drawn under, highest rate
+    first. The rate is the one the sampler answered at the draw (§10.3) and the window says whether
+    that was the warmup or the steady rate, so the two are reported apart rather than pooled.
+
+    It is reported and never divided by. §18.3's last paragraph permits the ratio and refuses the
+    extrapolation: these pairs are the asks the API answered first and the draw then said yes to,
+    so the sample over-represents the hard ones by construction, and no rate restores the easy asks
+    nobody sampled. A share of traffic quality needs a local-first audit sample, which this build
+    does not take; a reader must not read these numbers as one.
+    """
+    unrated: int = 0
+    """Cases whose own record carries no usable draw rate, so no ratio can be stated for them.
+
+    Counted rather than dropped, so a sample cannot look cleaner than it is: a stored pair with a
+    rate of zero (nothing at no chance is ever drawn) or above one (not a probability) lands here
+    instead of in ``draw_rates``. The live path always stamps what ``decide`` answered, so this is
+    expected to catch hand-built and older records rather than current traffic.
+    """
 
 
 class ShadowCoverage(BaseModel):
@@ -497,8 +562,9 @@ class ShadowCoverage(BaseModel):
 class RoutingCounts(BaseModel):
     """How routing actually answered, counted since this process started (#773 §16).
 
-    Counts only: which engine was tried first, which one answered, how often that meant a switch,
-    and why the first one failed. No request id, task text, label, prompt or answer is kept, so
+    Counts only: which engine was tried first, which one answered, how often the other one answered
+    instead, how often the local model was passed over before it was asked at all, and the reason
+    kept for the latest of those. No request id, task text, label, prompt or answer is kept, so
     these numbers can be shown to the owner and cannot leak what was asked. They are read live,
     never persisted: a restart starts from zero, and nothing here is used to decide routing.
     """
@@ -512,14 +578,48 @@ class RoutingCounts(BaseModel):
     answered_api: int = 0
     answered_local: int = 0
     switched: int = 0
-    """Answered by the second target after the first one failed."""
+    """Answered by other than the dial's first target — after a failure, or after a step-2 filter.
+
+    A filter removes the local leg from the order before anything is sent, so an ask it dropped and
+    the API then answered is counted here too. This counts the replies that came from the other
+    engine, never the failures: ``not_asked`` says how many of this process's asks were dropped
+    before the local model could be tried at all.
+    """
+    not_asked: int = 0
+    """Asks where a step-2 filter kept the local model from being asked at all (§20 R13, B12).
+
+    One of ``too-large``, ``no-media``, ``text-dropped`` or ``too-slow`` removed the local leg
+    before anything was sent, so nothing was tried and nothing failed. Counted whatever answered
+    afterwards — the API, or nobody — because "the local model was never asked" is true either way.
+    This needs a count of its own: when the API then fails, that failure is what ``reasons``
+    records, and the filter that came first is no longer visible in that counter.
+    """
     failed: int = 0
     """No target answered: every switchable attempt failed, or the bound left no slice."""
     reasons: dict[str, int] = Field(default_factory=dict)
-    """Switch reasons by name; a reason is counted once per switch attempt."""
+    """Reason names, each counted once per ask that recorded one: a failure, or a step-2 filter."""
     last_reason: SwitchReason | None = None
-    """Why the most recent failed attempt ended; ``None`` until one has failed."""
+    """Why the local model was last passed over, or the failure that ended the first attempt.
+
+    A step-2 filter sets this too, on an ask the local model was never handed and the API answered,
+    so it means "why this reply did not use the local model", not "what broke"; ``None`` until one
+    is recorded.
+    """
     last_at: datetime | None = None
+    last_latency_ms: int | None = None
+    """How long the last routed ask took, in whole milliseconds: the reply's own latency (§16).
+
+    Measured from the moment the router started its first attempt to the answer, or to the last
+    failure — the same origin ``interactive_deadline_seconds`` counts from, so the number can be
+    read against the bound it had to stay inside. What it is not: a model time, a time to first
+    token, or a separation of the engine's own queueing from the network. The filters that ran
+    before the first send and the shadow comparison offered after the answer are outside it, since
+    neither is part of what the owner waited for.
+
+    ``None`` until a routed ask has happened, and never a zero standing in for "not measured": the
+    field describes the last ask, so an ask that could not be timed clears it rather than leaving
+    an older duration beside a newer ``last_at``.
+    """
     shadow: ShadowCoverage = Field(default_factory=ShadowCoverage)
     """What shadow learning did, kept beside the routing counts because it is read the same way."""
 

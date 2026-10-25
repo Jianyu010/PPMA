@@ -1011,6 +1011,7 @@ def test_routing_diagnostics_starts_empty_and_is_not_cached(client: TestClient) 
     assert body["reasons"] == {}
     assert body["last_reason"] is None
     assert body["last_at"] is None
+    assert body["last_latency_ms"] is None, "no reply yet, so there is no duration to report"
     # H03/H05: the shadow block is part of the same answer, and it starts as a readable zero.
     assert body["shadow"]["stored"] == 0
     assert body["shadow"]["held"] == 0
@@ -1029,7 +1030,7 @@ def test_the_manager_reports_the_counts_the_router_recorded(
 ) -> None:
     """The counters the router writes are the ones the owner reads: one object, one story."""
     manager = _manager(tmp_path / "engines.json", monkeypatch)
-    manager.switch_stats.record(first="local", answered="api", reason="timeout")
+    manager.switch_stats.record(first="local", answered="api", reason="timeout", latency_ms=2400)
     counts = manager.routing_counts()
     assert counts.asks == 1
     assert counts.first_local == 1
@@ -1037,6 +1038,7 @@ def test_the_manager_reports_the_counts_the_router_recorded(
     assert counts.switched == 1
     assert counts.reasons == {"timeout": 1}
     assert counts.last_reason == "timeout"
+    assert counts.last_latency_ms == 2400, "the duration the router measured reaches the owner"
 
 
 def test_the_diagnostics_say_why_no_shadow_pairs_exist(
@@ -1055,7 +1057,12 @@ def test_the_diagnostics_say_why_no_shadow_pairs_exist(
 def test_the_diagnostics_carry_what_a_shadow_run_spent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """B08: a comparison's spend is part of the counts the owner reads, not only its coverage."""
+    """B08: a comparison's spend is part of the counts the owner reads, not only its coverage.
+
+    The same run pins H09's last hop: the rate the pair was drawn at is on the record, and the
+    report hands it on unchanged. A field that stopped between the store and the diagnostics route
+    would leave §18.3's sampling ratio published on paper only.
+    """
 
     class Counting:
         """A local engine that answers at once and reports a spend a reader can check."""
@@ -1105,6 +1112,10 @@ def test_the_diagnostics_carry_what_a_shadow_run_spent(
     assert (shadow.costed, shadow.uncosted) == (1, 0)
     # Non-vacuous: the same run is what the coverage counts, so the spend is not a stray number.
     assert (shadow.answered, shadow.settled) == (1, 1)
+    # H09: and the rate the pair was drawn at reaches the report beside the share it explains.
+    (profile,) = shadow.profiles.values()
+    assert profile.draw_rates == ((1.0, "warmup", 1),)
+    assert profile.unrated == 0
 
 
 def test_put_routing_saves_the_dial(client: TestClient) -> None:
@@ -1293,7 +1304,13 @@ def test_reading_candidates_installs_nothing(client: TestClient) -> None:
 GIB = 1024**3
 
 
-def _fixed_machine(monkeypatch: pytest.MonkeyPatch, *, memory: int = 16 * GIB) -> HardwareSnapshot:
+def _fixed_machine(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    memory: int = 16 * GIB,
+    free: int = 100 * GIB,
+    pressure: str = "unknown",
+) -> HardwareSnapshot:
     """Patch the probe so a choice is made against a named machine, not the test box."""
     snapshot = HardwareSnapshot(
         snapshot_id="snap-fixed",
@@ -1301,8 +1318,9 @@ def _fixed_machine(monkeypatch: pytest.MonkeyPatch, *, memory: int = 16 * GIB) -
         machine="arm64",
         cpu_count=10,
         memory_bytes=memory,
-        free_disk_bytes=100 * GIB,
+        free_disk_bytes=free,
         accelerator="apple-silicon",
+        memory_pressure=pressure,
     )
     monkeypatch.setattr("ppma.bootstrap.engine_runtime.probe_hardware", lambda: snapshot)
     return snapshot
@@ -1418,6 +1436,92 @@ def test_a_disk_that_no_longer_holds_the_download_says_by_how_much(
     assert "1.0 GB" in detail
     assert "not a candidate" not in detail
     assert client.get("/_local/routing/local/install").json() == []
+
+
+def test_a_volume_that_cannot_be_read_says_so_rather_than_naming_a_shortfall(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``0`` free is the unreadable sentinel, so it must not be reported as a full disk.
+
+    The refusal is right — no download is promised to fit a volume nobody read — but "0.0 GB is
+    free, so free some space" would send the owner hunting for room that may be there in plenty
+    (§8.5 安装卷剩余空间). What happened is that the reading failed, and that is what it says.
+    """
+    _disk_moving(monkeypatch, 0)
+    response = client.post(
+        "/_local/routing/local/install",
+        json={"catalog_id": "qwen3-8b", "snapshot_id": "snap-fixed", "idempotency_key": "click-1"},
+    )
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert "could not read the free space" in detail
+    assert "4.9 GB" in detail
+    assert "0.0 GB" not in detail
+    assert "free some space" not in detail
+    assert "not a candidate" not in detail
+    assert client.get("/_local/routing/local/install").json() == []
+
+
+def test_a_model_withheld_by_tight_memory_says_so_instead_of_denying_it(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The machine can hold this model; it is only busy right now (§8.5 line 210).
+
+    Pressure is weather: it can turn tight between drawing the chooser and pressing the button, and
+    the list then withholds the heavier sizes without the machine having changed. "Not a candidate
+    this machine can install" would be false — the same model is offered again the moment the
+    pressure clears — so the refusal names the pressure that withheld it.
+    """
+    _fixed_machine(monkeypatch, pressure="tight")
+    response = client.put(
+        "/_local/routing/local/selection",
+        json={"catalog_id": "qwen3-4b", "snapshot_id": "snap-fixed"},
+    )
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert "memory is tight" in detail
+    assert "not a candidate" not in detail
+    assert client.get("/_local/routing").json()["local"]["catalog_selection"] is None
+
+
+def test_a_machine_that_will_not_report_its_memory_says_so(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``memory_bytes == 0`` is an unread reading, not a machine that is too small.
+
+    Nothing is offered on such a machine, so the choice cannot be honoured; what the owner needs to
+    know is that the reading failed, which is the same sentence the empty list carries.
+    """
+    _fixed_machine(monkeypatch, memory=0)
+    response = client.put(
+        "/_local/routing/local/selection",
+        json={"catalog_id": "qwen3-4b", "snapshot_id": "snap-fixed"},
+    )
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert "could not read how much memory" in detail
+    assert "0.0 GB" not in detail
+    assert "not a candidate" not in detail
+
+
+def test_a_machine_too_small_for_the_model_does_not_blame_the_volume(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two readings failed at once, and the sentence must not name the wrong one.
+
+    A three-gigabyte machine cannot hold this model with an unreadable volume *and* a readable one,
+    so "0.0 GB is free, free some space" would send the owner after room that would not help.
+    """
+    _fixed_machine(monkeypatch, memory=3 * GIB, free=0)
+    response = client.put(
+        "/_local/routing/local/selection",
+        json={"catalog_id": "qwen3-8b", "snapshot_id": "snap-fixed"},
+    )
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert "is free" not in detail
+    assert "could not read the free space" not in detail
+    assert "not a candidate" in detail
 
 
 def test_a_window_whose_cache_does_not_fit_is_refused_when_it_is_chosen(
@@ -1536,6 +1640,7 @@ class _FakeRuntime:
         base_url: str = "http://127.0.0.1:11434",
         media: tuple[str, ...] | None = None,
         window: int | None = None,
+        room: int | None = None,
     ) -> None:
         self._digest = digest if digest is not None else (PINNED.digest or "")
         # What each model resolves to; a bare ``digest`` keeps answering for every model, which is
@@ -1547,11 +1652,13 @@ class _FakeRuntime:
         self._base_url = base_url
         self._media = media
         self._window = window
+        self._room = room
         self._held: list[PulledModel] = []
         self.pulls: list[str] = []
         self.probes: list[str] = []
         self.media_asks: list[str] = []
         self.window_asks: list[str] = []
+        self.room_asks: list[tuple[str, int]] = []
 
     provider = "ollama"
 
@@ -1601,6 +1708,11 @@ class _FakeRuntime:
         """The window the fake daemon is serving; ``None`` when the test does not say (§20 R13)."""
         self.window_asks.append(model)
         return self._window
+
+    def context_room(self, model: str, window: int) -> int | None:
+        """The room the fake daemon accepts at ``window``; ``None`` for "not established" (R13)."""
+        self.room_asks.append((model, window))
+        return self._room
 
     def remove(self, model: str) -> None:
         self._held = [held for held in self._held if held.model != model]
@@ -2374,14 +2486,16 @@ def _ready_job(
     runtime_version: str | None = None,
     managed: bool = True,
     window_measured: int | None = None,
+    context_room_measured: int | None = None,
 ) -> InstallJob:
     """An install record that finished ready, naming a runtime PPMA launched when asked to.
 
     ``managed=False`` is the reused case (D11): the service was already answering, so this install
     started nothing and its record holds no handle. ``runtime_version`` is written at the phase
     that reads it (E04), so a record for a job that never got that far keeps ``None``.
-    ``window_measured`` is what the daemon said it had loaded, written while the job still walked
-    because that is the only phase the record accepts it in (R13).
+    ``window_measured`` is what the daemon said it had loaded and ``context_room_measured`` what it
+    turned out to charge for a prompt, both written while the job still walked because that is the
+    only phase the record accepts them in (R13).
     """
     job = jobs.start(
         InstallRequest(
@@ -2399,6 +2513,8 @@ def _ready_job(
         jobs.record_runtime_version(job.job_id, runtime_version)
     if window_measured is not None:
         jobs.record_window_measured(job.job_id, window_measured)
+    if context_room_measured is not None:
+        jobs.record_context_room_measured(job.job_id, context_room_measured)
     if managed:
         jobs.record_managed(
             job.job_id,
@@ -2573,6 +2689,112 @@ def test_a_measured_window_above_the_request_does_not_widen_it(
     manager.attach_local(_attach(model="qwen3:4b"))
     _ready_job(manager.install_jobs, model="qwen3:4b", context_tokens=8192, window_measured=32768)
     assert manager.routing().local.context_tokens == 8192
+
+
+def test_the_view_reports_the_room_the_engine_really_takes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R13: a window the daemon loaded is not the room it leaves for a prompt.
+
+    Measured on this build's runtime at about half the window, with the excess cut in the middle and
+    answered anyway, so the router has to hold its ask against the room or the local engine answers
+    a truncated question as if it were whole (§12).
+    """
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    manager.attach_local(_attach(model="qwen3:4b"))
+    _ready_job(
+        manager.install_jobs,
+        model="qwen3:4b",
+        context_tokens=16384,
+        window_measured=4096,
+        context_room_measured=2050,
+    )
+    view = manager.routing().local
+    assert view.context_tokens == 4096, "the window is still what the daemon loaded"
+    assert view.context_room_tokens == 2050
+    assert view.context_room == 2050, "and the room is what the router holds an ask against"
+
+
+def test_a_room_is_never_wider_than_the_window_the_view_established(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The room was measured against one load; a restart with less cannot read more than that."""
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    manager.attach_local(_attach(model="qwen3:4b"))
+    _ready_job(
+        manager.install_jobs,
+        model="qwen3:4b",
+        context_tokens=2048,
+        window_measured=4096,
+        context_room_measured=2050,
+    )
+    view = manager.routing().local
+    assert view.context_tokens == 2048
+    assert view.context_room == 2048, "the smaller of the two facts is the one the engine enforces"
+
+
+def test_a_reused_runtime_still_reports_its_room(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unlike the window (D11): a room is what the engine charged, whoever started it."""
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    manager.attach_local(_attach(model="qwen3:4b"))
+    _ready_job(
+        manager.install_jobs,
+        model="qwen3:4b",
+        context_tokens=16384,
+        managed=False,
+        window_measured=4096,
+        context_room_measured=2050,
+    )
+    view = manager.routing().local
+    assert view.context_room == 2050
+
+
+def test_no_room_leaves_the_window_in_charge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A record written before the room was measured holds its ask against the window (D15)."""
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    manager.attach_local(_attach(model="qwen3:4b"))
+    _ready_job(manager.install_jobs, model="qwen3:4b", context_tokens=16384, window_measured=4096)
+    view = manager.routing().local
+    assert view.context_room_tokens is None
+    assert view.context_room == 4096, "which is what the router did before there was a room"
+
+
+def test_a_room_is_a_limit_even_where_no_window_was_ever_established(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reused daemon has no window PPMA chose (D11), but it told us what it charged (R13)."""
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    manager.attach_local(_attach(model="qwen3:4b"))
+    _ready_job(
+        manager.install_jobs,
+        model="qwen3:4b",
+        context_tokens=16384,
+        managed=False,
+        context_room_measured=2050,
+    )
+    view = manager.routing().local
+    assert view.context_tokens is None, "PPMA never launched this daemon, so it chose no window"
+    assert view.context_room == 2050, "but the engine said what it takes, and that is a room"
+
+
+def test_a_record_for_another_model_does_not_size_the_bound_one_by_its_room(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A leftover record is a fact about that model, not about the one now bound."""
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    manager.attach_local(_attach(model="qwen3:4b"))
+    _ready_job(
+        manager.install_jobs,
+        model="qwen3:8b",
+        context_tokens=16384,
+        window_measured=4096,
+        context_room_measured=2050,
+    )
+    assert manager.routing().local.context_room is None
 
 
 def test_a_reused_runtime_reports_the_window_it_was_measured_at(

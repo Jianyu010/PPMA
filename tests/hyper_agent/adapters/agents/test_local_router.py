@@ -43,10 +43,14 @@ from ppma.hyper_agent.adapters.agents.local_router import (
     FINALIZE_RESERVE_SECONDS,
     FIRST_SLICE_SECONDS,
     SHADOW_SKIP_NO_MEDIA,
+    SHADOW_SKIP_TEXT_DROPPED,
     SHADOW_SKIP_TOO_LARGE,
     LocalRouterAgent,
     LocalSends,
+    _ask_tokens,
+    _inline_text_tokens,
     _local_identity,
+    _picture_tokens,
     attempt_seconds,
     request_tokens,
 )
@@ -183,6 +187,7 @@ def _view(
     shadow_rate: float = 1.0,
     api_ready: bool = True,
     window: int | None = None,
+    room: int | None = None,
     media: tuple[str, ...] | None = None,
     runtime: str | None = None,
 ) -> RoutingView:
@@ -201,6 +206,7 @@ def _view(
             base_url="http://127.0.0.1:11434/v1" if local else None,
             model="qwen3:4b" if local else None,
             context_tokens=window,
+            context_room_tokens=room,
             media=media,
             runtime_version=runtime,
         ),
@@ -851,6 +857,61 @@ def test_both_targets_failing_is_counted_as_one_failed_ask() -> None:
     assert counts.answered_local == 0
 
 
+def test_how_long_the_reply_took_is_counted_with_the_answer() -> None:
+    """§16 asks for the reply's own duration: what the owner waited for, not one leg's timer."""
+    clock = Clock()
+    stats = SwitchStats(clock=clock)
+    local = Spends("local", clock=clock, seconds=2.5)
+    _run(_router(Leg("api"), local, _view(strictness=0), clock=clock, stats=stats))
+    counts = stats.snapshot()
+    assert counts.last_latency_ms == 2500
+    assert counts.last_at == clock.now, "the duration and the timestamp describe the same instant"
+
+
+def test_the_duration_covers_both_legs_and_is_not_the_first_one() -> None:
+    """A switch is one reply: the number has to be the whole ask, not the attempt that failed."""
+    stats = SwitchStats()
+    clock = Clock()
+    local = Spends("local", clock=clock, seconds=3.0, error=TimeoutError("local is slow"))
+    api = Spends("api", clock=clock, seconds=1.5)
+    _run(_router(api, local, _view(strictness=0), clock=clock, stats=stats))
+    assert stats.snapshot().last_latency_ms == 4500
+
+
+def test_a_promoted_answer_is_timed_like_any_other_reply() -> None:
+    """§13 point 7 is the other way a local reply happens, and it spends the owner's time too."""
+    clock = Clock()
+    stats = SwitchStats(clock=clock)
+    api = Spends("api", clock=clock, seconds=4.0, error=TransientInferenceError("api is down"))
+    router = _router(
+        api,
+        Leg("local"),
+        _view(strictness=100, shadow=True),
+        clock=clock,
+        stats=stats,
+        shadow=Promoted(),
+    )
+    answer = _run(router)
+    assert answer.provenance is not None
+    assert answer.provenance.adapter == "local"
+    counts = stats.snapshot()
+    assert (counts.answered_local, counts.switched) == (1, 1)
+    assert counts.last_latency_ms == 4000
+
+
+def test_a_reply_that_never_came_is_timed_too() -> None:
+    """The last of the three record sites: a failed ask still spent the owner's time."""
+    stats = SwitchStats()
+    clock = Clock()
+    local = Spends("local", clock=clock, seconds=2.0, error=TimeoutError("local is slow"))
+    api = Leg("api", error=TransientInferenceError("api is down"))
+    with pytest.raises(TransientInferenceError):
+        _run(_router(api, local, _view(strictness=0), clock=clock, stats=stats))
+    counts = stats.snapshot()
+    assert counts.last_latency_ms == 2000
+    assert counts.reasons == {"error": 1}, "one reason per ask: the failure that ended it"
+
+
 def test_no_time_left_is_counted_as_out_of_time() -> None:
     """Nothing was called, so the reason has to say that rather than blaming an engine."""
     stats = SwitchStats()
@@ -1345,6 +1406,243 @@ def test_the_window_is_a_ceiling_so_an_ask_that_exactly_fills_it_fits() -> None:
     assert over.provenance.adapter == "api"
 
 
+def test_an_ask_that_fits_the_window_but_not_the_room_goes_to_the_api() -> None:
+    """R13: the room is what the engine enforces, and it is about half the window it reports.
+
+    This is the case the window check could not see: a 4K-token ask against an 8192 window looks
+    comfortable and is twice the 4098 the runtime was measured to take, so the local leg would have
+    answered the first half of the question.
+    """
+    api, local, stats = ApiLeg("api"), Leg("local"), SwitchStats()
+    router = _router(api, local, _view(strictness=0, window=8192, room=2048), stats=stats)
+    answer = _run(router, _long_ask(4000))
+    assert (answer.provenance.adapter, answer.text) == ("api", "from api")
+    assert local.seen == [], "the request was never handed over to be cut"
+    assert stats.snapshot().reasons == {"too-large": 1}
+
+
+def test_the_room_is_a_ceiling_so_an_ask_that_exactly_fills_it_fits() -> None:
+    """The guard is "bigger than", never "as big as": an ask at the measured room is read whole."""
+    request = _ask()
+    exact = request_tokens(request)
+    fits = _run(
+        _router(ApiLeg("api"), Leg("local"), _view(strictness=0, window=8192, room=exact)), request
+    )
+    assert fits.provenance.adapter == "local"
+    over = _run(
+        _router(ApiLeg("api"), Leg("local"), _view(strictness=0, window=8192, room=exact - 1)),
+        request,
+    )
+    assert over.provenance.adapter == "api"
+
+
+def test_one_picture_is_priced_at_what_the_engine_charged_for_it() -> None:
+    """The number is a measurement, so it is pinned: 730 prompt tokens, per picture (§20 R13).
+
+    Measured 2026-10-25 on this build's runtime (Ollama 0.32.4, ``moondream:1.8b``, a served 4096
+    window, the body ``OpenAIAgent`` builds): the same text alone priced 62 tokens and one picture
+    above it priced 730, at 64x64, 512x512 and 2048x2048 alike — so the charge is not the file's
+    size and not the picture's pixels — and two pictures priced 1 460. Change this number and the
+    window check changes with it, which is why it is asserted here rather than only in a docstring.
+    """
+    assert _picture_tokens(_with_file()) == 730
+    assert _picture_tokens(_ask()) == 0
+    assert _picture_tokens(_with_file("text/plain")) == 0
+
+
+def test_a_picture_is_weighed_against_the_room_the_engine_really_takes() -> None:
+    """R13: text that fits and a picture that does not is an ask the engine cuts in the middle.
+
+    The text estimate is a floor and stays one; this comparison is the whole ask, which is why the
+    picture is added here instead of inside :func:`request_tokens`. One picture is 730 tokens — 36%
+    of the 2050 a 4096 window leaves — so the band this closes is not a rounding error.
+    """
+    api, local, stats = ApiLeg("api"), Leg("local"), SwitchStats()
+    request = _with_file()
+    picture_room = request_tokens(request) + _picture_tokens(request)
+    router = _router(
+        api, local, _view(strictness=0, window=8192, room=picture_room - 1), stats=stats
+    )
+    answer = _run(router, request)
+    assert (answer.provenance.adapter, local.seen) == ("api", [])
+    assert stats.snapshot().reasons == {"too-large": 1}
+
+
+def test_a_picture_that_fits_with_its_charge_is_still_asked_locally() -> None:
+    """The charge is added, not a refusal: an ask the engine can really read is still local."""
+    api, local = ApiLeg("api"), Leg("local")
+    request = _with_file()
+    picture_room = request_tokens(request) + _picture_tokens(request)
+    router = _router(api, local, _view(strictness=0, window=8192, room=picture_room))
+    answer = _run(router, request)
+    assert (answer.provenance.adapter, answer.text) == ("local", "from local")
+    assert api.seen == []
+
+
+def test_every_picture_is_charged_again() -> None:
+    """Two pictures measured twice one, so an ask carrying two occupies two charges of the room."""
+    two = replace(
+        _ask(),
+        attachments=(
+            Attachment(name="a", mime_type="image/png", data=b"\x89PNG\r\n"),
+            Attachment(name="b", mime_type="image/jpeg", data=b"\xff\xd8\xff"),
+        ),
+    )
+    assert _picture_tokens(two) == 1460
+    api, local = ApiLeg("api"), Leg("local")
+    exact = request_tokens(two) + _picture_tokens(two)
+    fits = _run(_router(api, local, _view(strictness=0, window=8192, room=exact)), two)
+    assert fits.provenance.adapter == "local"
+    over = _run(
+        _router(ApiLeg("api"), Leg("local"), _view(strictness=0, window=8192, room=exact - 1)), two
+    )
+    assert over.provenance.adapter == "api"
+
+
+def test_a_text_attachment_is_not_charged_as_a_picture() -> None:
+    """A text file is charged at its own characters, not at the per-picture price.
+
+    This test used to read "a text file is read inline and stays the floor the estimate documents,
+    not a picture" and set ``room=request_tokens(request)``, which passed only because a text
+    attachment was priced at nothing at all: the assertion was that the room the prompt text alone
+    fills is a room the prompt text plus a file still fits. Round 89 measured that belief — an ask
+    carrying 256 KiB of text priced 23 tokens and reached the engine as 262 280 characters, which it
+    cut — so the room is now the whole ask. What stays true, and is what this test pins, is that the
+    charge is :func:`_inline_text_tokens` and never :func:`_picture_tokens`.
+    """
+    api, local = ApiLeg("api"), Leg("local")
+    request = _with_file("text/plain")
+    assert _picture_tokens(request) == 0, "a text file is not priced at 730 a picture"
+    assert _inline_text_tokens(request) > 0, "and it is not free either: it is read inline"
+    exact = _ask_tokens(request)
+    fits = _run(_router(api, local, _view(strictness=0, window=8192, room=exact)), request)
+    assert (fits.provenance.adapter, fits.text) == ("local", "from local")
+    over = _run(
+        _router(ApiLeg("api"), Leg("local"), _view(strictness=0, window=8192, room=exact - 1)),
+        request,
+    )
+    assert over.provenance.adapter == "api"
+
+
+def test_an_unmeasured_room_still_never_filters_a_picture_ask() -> None:
+    """No established room is still no limit, picture or not: a guess is not evidence."""
+    api, local = ApiLeg("api"), Leg("local")
+    router = _router(api, local, _view(strictness=0, window=8192, room=None))
+    answer = _run(router, _with_file())
+    assert (answer.provenance.adapter, answer.text) == ("local", "from local")
+
+
+def test_an_unmeasured_room_leaves_the_window_in_charge() -> None:
+    """No probe was read, so the ask is held against the window — what the router did before."""
+    api, local = ApiLeg("api"), Leg("local")
+    router = _router(api, local, _view(strictness=0, window=8192, room=None))
+    assert _run(router, _long_ask(2000)).provenance.adapter == "local"
+    smaller = _router(ApiLeg("api"), Leg("local"), _view(strictness=0, window=1024, room=None))
+    assert _run(smaller, _long_ask(4000)).provenance.adapter == "api"
+
+
+def test_a_text_file_is_priced_at_what_its_own_characters_cost() -> None:
+    """A text file is priced from its characters, at the rate the engine was measured to charge.
+
+    Measured 2026-10-25 on this build's runtime (Ollama 0.32.4, ``llama3.2:3b``, the served 4096
+    window, the body ``OpenAIAgent`` builds, read from ``usage.prompt_tokens``): the same ask with a
+    text file of 2 000, 4 000 and 6 000 characters priced 23 tokens by ``request_tokens`` — the
+    estimate does not move with the file at all — and 495, 922 and 1 348 by the engine. The rate is
+    426 tokens per 2 000 characters, so the flat four characters a token the estimate already uses
+    is the right price for this text and slightly generous against it.
+    """
+    assert request_tokens(_with_text(8_000)) == 4, "the estimate is the floor and stays one"
+    assert _inline_text_tokens(_with_text(2_000)) == 500
+    assert _inline_text_tokens(_with_text(8_000)) == 2_000
+    assert _ask_tokens(_with_text(8_000)) == 2_004
+
+
+def test_a_text_file_is_weighed_against_the_room_the_engine_really_takes() -> None:
+    """R13: the ask that priced 23 tokens and arrived as 262 280 characters is the whole point.
+
+    ``_within_text_budget`` lets one message carry 256 KiB of text, which is at least 65 536 tokens
+    by this module's own price and 36 times the 2050 a 4096 window leaves. The routing outcome is
+    asserted first, because that is the defect; the arithmetic that let it happen is written after
+    it: the prompt text alone fits this room with room to spare, which is why the engine was handed
+    a prompt it cut in the middle and answered anyway.
+    """
+    api, local, stats = ApiLeg("api"), Leg("local"), SwitchStats()
+    request = _with_text(262_144)
+    router = _router(api, local, _view(strictness=0, window=8192, room=2050), stats=stats)
+    answer = _run(router, request)
+    assert (answer.provenance.adapter, answer.text) == ("api", "from api")
+    assert local.seen == [], "the request was never handed over to be cut"
+    assert stats.snapshot().reasons == {"too-large": 1}
+    assert request_tokens(request) <= 2050 < _ask_tokens(request)
+    assert _ask_tokens(request) == 65_540
+
+
+def test_a_text_file_that_fits_with_its_charge_is_still_asked_locally() -> None:
+    """The charge is added, not a refusal: a text file the room holds is still read locally."""
+    api, local = ApiLeg("api"), Leg("local")
+    request = _with_text(4_000)
+    exact = _ask_tokens(request)
+    fits = _run(_router(api, local, _view(strictness=0, window=8192, room=exact)), request)
+    assert (fits.provenance.adapter, fits.text) == ("local", "from local")
+    assert api.seen == []
+    over = _run(
+        _router(ApiLeg("api"), Leg("local"), _view(strictness=0, window=8192, room=exact - 1)),
+        request,
+    )
+    assert over.provenance.adapter == "api"
+
+
+def test_a_text_file_past_the_budget_is_priced_as_the_note_the_adapter_shows() -> None:
+    """Past ``TEXT_BUDGET`` the adapter sends a note instead of the file, so the note is the price.
+
+    Pricing the whole attachment would be the wrong number even though it errs the same way: the
+    engine is not sent 1 MiB, it is sent a sentence saying the file was not shown. What the ask
+    really costs the engine is that sentence, and the engine answers a question about a file it was
+    never given — a different failure, and not this check's to fix.
+    """
+    at_budget = _with_text(262_144)
+    past_budget = _with_text(4 * 262_144)
+    assert _inline_text_tokens(past_budget) < 100
+    assert _inline_text_tokens(past_budget) < _inline_text_tokens(at_budget)
+    assert _ask_tokens(past_budget) < _ask_tokens(at_budget)
+
+
+def test_a_picture_is_not_priced_as_inline_text() -> None:
+    """The two charges are different facts, so neither may count the other's attachment."""
+    assert _inline_text_tokens(_with_file()) == 0
+    assert _picture_tokens(_with_text(4_000)) == 0
+
+
+def test_a_text_file_shown_as_a_reference_is_not_priced() -> None:
+    """A ``uri`` is rendered as that reference and never inlined, so there are no characters to pay
+    for: pricing it would hand the API an ask the local engine reads in full."""
+    api, local = ApiLeg("api"), Leg("local")
+    request = replace(
+        _ask(),
+        attachments=(
+            Attachment(name="notes.txt", mime_type="text/plain", uri="file:///tmp/notes.txt"),
+        ),
+    )
+    assert _inline_text_tokens(request) == 0
+    assert _ask_tokens(request) == request_tokens(request)
+    exact = _ask_tokens(request)
+    fits = _run(_router(api, local, _view(strictness=0, window=8192, room=exact)), request)
+    assert (fits.provenance.adapter, fits.text) == ("local", "from local")
+
+
+def test_an_unmeasured_room_still_never_filters_a_text_ask() -> None:
+    """No established room is still no limit, text file or not: a guess is not evidence.
+
+    The window has to be unknown as well for the room to be the only guard in play — an unmeasured
+    room leaves the window in charge (the test of that name above), and this ask's 65 536 tokens do
+    not fit an 8192 one. What this pins is that the room's absence alone refuses nothing.
+    """
+    api, local = ApiLeg("api"), Leg("local")
+    router = _router(api, local, _view(strictness=0, window=None, room=None))
+    answer = _run(router, _with_text(262_144))
+    assert (answer.provenance.adapter, answer.text) == ("local", "from local")
+
+
 def test_an_unknown_window_never_blocks_the_local_engine() -> None:
     """A runtime PPMA did not start has no window PPMA knows, and a guess is not a limit."""
     api, local = ApiLeg("api"), Leg("local")
@@ -1417,7 +1715,34 @@ def test_the_size_estimate_covers_what_the_engine_reads() -> None:
     assert request_tokens(replace(empty, shape=OptionsShape(options=("abcd", "efgh")))) == 2
     schema = {"type": "object", "title": "x" * 400}
     shaped = replace(empty, shape=JsonShape(schema=schema))
-    assert request_tokens(shaped) == math.ceil(len(json.dumps(schema, sort_keys=True)) / 4)
+    text = json.dumps(schema, sort_keys=True)
+    assert request_tokens(shaped) == len(text)
+
+
+def test_the_size_estimate_prices_a_shape_at_what_the_engine_charges_it() -> None:
+    """Prose keeps its four characters a token; the shapes the engine charges more are repriced.
+
+    Measured 2026-10-25 against the engine's own ``prompt_tokens``: prose came out at 1.12x the
+    flat estimate, Chinese 1.18x and Python source 1.11x, while punctuation-heavy text needed
+    1.61x, JSON 1.43x, tables and numbers 2.59x, ids 2.57x, emoji 2.26x and base64 blobs 2.97x.
+    A single ratio cannot cover both ends, so a dense shape is priced about a token a character and
+    prose is left where it was — the cost of the spread falls on the shapes that caused it. The
+    numbers below are the rule, not the measurement: each dense sample is charged at least its own
+    length, which is above every ratio measured, and the prose sample is charged exactly as before.
+    """
+    empty = replace(_ask(), instructions="", question="")
+    prose = ("the committee met and argued about the bridge for three hours " * 20)[:1000]
+    assert request_tokens(replace(empty, question=prose)) == math.ceil(len(prose) / 4)
+    dense = {
+        "json": json.dumps({"events": [{"id": f"evt_{n:03d}"} for n in range(40)]}),
+        "ids": "".join(f"{n:08x}-{n:04x} " for n in range(80)),
+        "base64": "QWxsIHdvcmsgYW5kIG5vIHBsYXkgbWFrZXMgSmFjayBhIGR1bGwgYm95" * 6,
+    }
+    for name, sample in dense.items():
+        priced = request_tokens(replace(empty, question=sample))
+        assert priced >= len(sample), f"{name} priced {priced} for {len(sample)} characters"
+    emoji = "\U0001f600" * 100
+    assert request_tokens(replace(empty, question=emoji)) == 300
 
 
 def test_the_size_estimate_counts_the_tools_a_request_carries() -> None:
@@ -1431,7 +1756,9 @@ def test_the_size_estimate_counts_the_tools_a_request_carries() -> None:
     empty = replace(_ask(), instructions="", question="")
     tool = ToolSpec(name="lookup", description="look something up", schema={"type": "object"})
     assert request_tokens(empty) == 0
-    assert request_tokens(replace(empty, tools=(tool,))) == 11
+    # Each string is priced on its own and the prices are added, so three short pieces round up
+    # three times: name 2, description 5, schema 5.
+    assert request_tokens(replace(empty, tools=(tool,))) == 12
 
 
 def test_the_size_estimate_is_a_floor_that_leaves_attachments_out() -> None:
@@ -1589,9 +1916,15 @@ def test_the_local_identity_records_a_digest_only_when_this_build_chose_the_byte
 # --- a leg too slow for one slice is not started (B12) ------------------------------------
 
 
-def _slow_spans(seconds: float = 40.0) -> LocalSpans:
-    """A window that has already seen enough slow local answers to speak about the leg."""
-    spans = LocalSpans()
+def _slow_spans(seconds: float = 40.0, *, view: RoutingView | None = None) -> LocalSpans:
+    """A window that has already seen enough slow local answers to speak about the leg.
+
+    Attributed to the engine ``_view`` binds by default, because a span is a measurement of one
+    engine: the router empties a window that belongs to another one (§20 E04). The runtime build is
+    part of that attribution, so it is taken from the same view rather than left unnamed.
+    """
+    source = view if view is not None else _view(strictness=0)
+    spans = LocalSpans(identity=_local_identity(source), build=source.local.runtime_version)
     for _ in range(MIN_SPANS):
         spans.record(seconds)
     return spans
@@ -1675,6 +2008,109 @@ def test_a_local_send_is_timed_even_when_it_fails() -> None:
     assert spans.over_slice(FIRST_SLICE_SECONDS) is False  # one sample is below the floor
 
 
+# --- a window belongs to one engine (E04) ---------------------------------------------------
+#
+# A span is a measurement of one model on one build, so it must not decide for the model that
+# replaces it. The window carried no identity at all until this round: a p95 measured on
+# qwen3:8b went on filtering qwen3:0.6b after the owner swapped them, and the local leg was
+# never even asked, so nothing could correct it.
+
+
+class _Switchable:
+    """A router state a test can change between asks, the way the owner's settings change."""
+
+    def __init__(self, view: RoutingView) -> None:
+        self.view = view
+
+
+def _router_over(
+    api: Agent, local: Agent, state: _Switchable, *, spans: LocalSpans
+) -> LocalRouterAgent:
+    """A router whose view the test can replace, which ``_router`` cannot express."""
+    return LocalRouterAgent(
+        api,
+        lambda: local,
+        state=lambda: state.view,
+        clock=Clock(),
+        spans=spans,
+    )
+
+
+def _for_model(view: RoutingView, model: str) -> RoutingView:
+    """The same view bound to another model, which is what a swap in the app produces."""
+    return view.model_copy(update={"local": view.local.model_copy(update={"model": model})})
+
+
+def test_a_swapped_in_model_is_not_judged_by_the_one_it_replaced() -> None:
+    """E04: the old model's p95 lapses with the model; the new engine starts unmeasured.
+
+    The owner swaps a slow model for a fast one and the fast one has to be tried. Without the
+    identity the router keeps the old window, drops the local leg before any send, and the count
+    reads "too-slow" about an engine this build has never measured - the one direction B12 says is
+    wrong, since a filter that reads "unknown" as "too slow" takes the local model from exactly the
+    owner who just chose it.
+    """
+    slow, fast = _view(strictness=0), _for_model(_view(strictness=0), "qwen3:0.6b")
+    api, local = Leg("api"), Leg("local")
+    spans = _slow_spans()
+    state = _Switchable(slow)
+    router = _router_over(api, local, state, spans=spans)
+
+    assert _run(router).text == "from api", "the slow engine is filtered"
+    assert local.seen == []
+
+    state.view = fast
+    assert _run(router).text == "from local", "the model that replaced it is measured on its own"
+    assert spans.values() == (0.0,), "the old engine's samples are gone; only this send is timed"
+    assert spans.identity is not None
+    assert spans.identity.model == "qwen3:0.6b"
+
+
+def test_a_runtime_upgrade_starts_the_window_on_the_new_build() -> None:
+    """E04 counts the runtime beside the model: the old build's window does not decide for it."""
+    before, after = _view(strictness=0, runtime="0.32.4"), _view(strictness=0, runtime="0.34.0")
+    api, local = Leg("api"), Leg("local")
+    spans = _slow_spans(view=before)
+    state = _Switchable(before)
+    router = _router_over(api, local, state, spans=spans)
+
+    assert _run(router).text == "from api", "the slow build is filtered"
+    assert local.seen == []
+
+    state.view = after
+    assert _run(router).text == "from local", "the upgraded runtime is measured on its own"
+    assert spans.build == "0.34.0"
+
+
+def test_the_window_is_not_emptied_while_the_engine_is_the_same() -> None:
+    """The filter keeps working across asks: same engine, same window, still filtered."""
+    view = _view(strictness=0)
+    api, local = Leg("api"), Leg("local")
+    spans = _slow_spans()
+    router = _router_over(api, local, _Switchable(view), spans=spans)
+    for _ in range(3):
+        assert _run(router).text == "from api"
+    assert len(spans) == MIN_SPANS, "the same engine's window is kept"
+    assert spans.over_slice(FIRST_SLICE_SECONDS) is True
+
+
+def test_a_tripped_window_is_not_aged_by_the_asks_it_filters() -> None:
+    """The limit the docstring states: while the filter holds, no send arrives to age the window.
+
+    A leg that recovers is therefore only seen to recover when something asks it - another engine
+    identity, a restart, or a caller that reads the window - and this test pins that shape instead
+    of claiming a clock this build does not keep.
+    """
+    api, local = Leg("api"), Leg("local")
+    spans = _slow_spans()
+    router = _router_over(api, local, _Switchable(_view(strictness=0)), spans=spans)
+    before = spans.values()
+    for _ in range(5):
+        assert _run(router).text == "from api"
+    assert local.seen == [], "a filtered leg is never sent, so it is never timed"
+    assert spans.values() == before, "and the window it was filtered on does not move"
+
+
 # --- media the local model does not read goes to the API (R13) ------------------------------
 #
 # §20 R13's fourth state: an ask carrying an image or a PDF for a model whose reviewed entry does
@@ -1690,6 +2126,20 @@ def _with_file(mime: str = "image/png") -> AskRequest:
     return replace(
         _ask(),
         attachments=(Attachment(name="page", mime_type=mime, data=b"\x89PNG\r\n"),),
+    )
+
+
+def _with_text(characters: int) -> AskRequest:
+    """An ask carrying one text file of ``characters`` characters, written as prose.
+
+    Prose so the price is the flat four characters a token :func:`_text_tokens` charges it, which
+    is the rate the measurement below was taken at; a blob with no spaces would price differently.
+    """
+    line = "the quick brown fox jumps over the lazy dog "
+    text = (line * (characters // len(line) + 1))[:characters]
+    return replace(
+        _ask(),
+        attachments=(Attachment(name="notes.txt", mime_type="text/plain", data=text.encode()),),
     )
 
 
@@ -1770,4 +2220,139 @@ def test_a_picture_is_not_drawn_into_a_shadow_a_text_only_model_cannot_answer() 
     answer = _run(router, _with_file())
     assert (answer.provenance.adapter, answer.text) == ("api", "from api")
     assert sink.skips == [SHADOW_SKIP_NO_MEDIA]
+    assert local.seen == []
+
+
+# --- text past one message's budget is not the file either (R13) -----------------------------
+#
+# The window check prices what the adapter *sends*, and past TEXT_BUDGET that is a note. So the ask
+# looks cheap rather than oversized - 45 tokens for a 1 MiB file - passes every window, and the
+# engine answers a question about a file it was never given. The note is the honest thing to show
+# and the wrong thing to answer, so the same drop the window performs is performed here on its own
+# reason: the local engine is never the one asked a question it cannot see.
+
+
+def test_a_text_file_past_the_budget_is_not_answered_as_a_note() -> None:
+    """R13: the priced ask fits, so only this filter stops the note from being answered.
+
+    ``room=8192`` is the point of the test: ``_ask_tokens`` for the 1 MiB attachment is 45 tokens,
+    well inside it, so the window check cannot be what routes this ask. The file is carried whole
+    to the middle tier — nothing is trimmed to fit — and the local engine is not asked at all.
+    """
+    api, local, stats = ApiLeg("api"), Leg("local"), SwitchStats()
+    router = _router(api, local, _view(strictness=0, room=8192), stats=stats)
+    request = _with_text(4 * 262_144)
+    answer = _run(router, request)
+    assert _ask_tokens(request) < 8192, "the note is cheap, which is why the window lets it through"
+    assert (answer.provenance.adapter, answer.text) == ("api", "from api")
+    assert local.seen == [], "the local engine is not asked about a note"
+    assert api.seen[0].attachments[0].data == request.attachments[0].data
+    counts = stats.snapshot()
+    # As with the window and the media class: the preference is untouched and the first target is
+    # still the local one, it just cannot be shown this ask. The reason is its own.
+    assert (counts.first_local, counts.answered_api, counts.switched) == (1, 1, 1)
+    assert counts.reasons == {"text-dropped": 1}
+    assert counts.last_reason == "text-dropped"
+    assert counts.not_asked == 1, "the local leg was never sent the ask, and the count says so"
+
+
+def test_a_filter_is_counted_even_when_the_api_then_fails() -> None:
+    """The reason list cannot answer it: the API's failure is what gets recorded, not the filter."""
+    api = Leg("api", error=TransientInferenceError("api is down"))
+    local, stats = Leg("local"), SwitchStats()
+    router = _router(api, local, _view(strictness=0, room=8192), stats=stats)
+    with pytest.raises(TransientInferenceError, match="api is down"):
+        _run(router, _with_text(4 * 262_144))
+    assert local.seen == [], "the filter fires before anything is sent to the local engine"
+    counts = stats.snapshot()
+    assert (counts.failed, counts.switched, counts.not_asked) == (1, 0, 1)
+    assert counts.reasons == {"error": 1}, "only the API's failure is left in the reason list"
+    assert counts.last_reason == "error"
+
+
+def test_a_local_failure_is_not_counted_as_an_ask_it_was_not_given() -> None:
+    """The ordinary switch: the local engine was asked and did not answer, so nothing is a skip."""
+    api = ApiLeg("api")
+    local, stats = Leg("local", error=TransientInferenceError("local is down")), SwitchStats()
+    router = _router(api, local, _view(strictness=0), stats=stats)
+    answer = _run(router)
+    assert (answer.provenance.adapter, answer.text) == ("api", "from api")
+    counts = stats.snapshot()
+    assert (counts.switched, counts.not_asked) == (1, 0)
+
+
+def test_a_skipped_local_leg_is_counted_at_the_api_first_end_too() -> None:
+    """The count is not a share of ``switched``: at 100 the API answers first and it still rises."""
+    api, local, stats = ApiLeg("api"), Leg("local"), SwitchStats()
+    router = _router(api, local, _view(strictness=100, room=8192), stats=stats)
+    answer = _run(router, _with_text(4 * 262_144))
+    assert (answer.provenance.adapter, local.seen) == ("api", [])
+    counts = stats.snapshot()
+    assert (counts.first_api, counts.answered_api, counts.switched) == (1, 1, 0)
+    assert counts.not_asked == 1, "the local leg was skipped although the API was first anyway"
+
+
+def test_a_text_file_within_the_budget_still_reaches_the_local_engine() -> None:
+    """The filter is the budget, not the file: 4 KiB is shown whole, so local still answers."""
+    api, local, stats = ApiLeg("api"), Leg("local"), SwitchStats()
+    router = _router(api, local, _view(strictness=0, room=8192), stats=stats)
+    answer = _run(router, _with_text(4 * 1024))
+    assert (answer.provenance.adapter, answer.text) == ("local", "from local")
+    assert api.seen == []
+    assert stats.snapshot().reasons == {}
+
+
+def test_the_budget_is_what_one_message_shows_in_total() -> None:
+    """Two files that each fit still drop: ``TEXT_BUDGET`` is one message, not one attachment.
+
+    Each 200 KiB file is inside the window (51 200 tokens against a room of 60 000) and inside the
+    budget on its own; together they are past it, so the second is the note and the ask is the
+    first file plus a sentence. The single-file run beside it shows the drop is the total and not
+    the size of either file.
+    """
+    line = "the quick brown fox jumps over the lazy dog "
+    text = (line * (200 * 1024 // len(line) + 1))[: 200 * 1024]
+    one = Attachment(name="a.txt", mime_type="text/plain", data=text.encode())
+    pair = (one, replace(one, name="b.txt"))
+    api, local = ApiLeg("api"), Leg("local")
+    router = _router(api, local, _view(strictness=0, room=60_000))
+    alone = _run(router, replace(_ask(), attachments=(one,)))
+    assert (alone.provenance.adapter, api.seen) == ("local", [])
+    answer = _run(router, replace(_ask(), attachments=pair))
+    assert (answer.provenance.adapter, len(local.seen)) == ("api", 1)
+
+
+def test_a_text_file_past_the_budget_is_still_asked_with_no_api_peer() -> None:
+    """With nowhere to hand the ask the local target stays: refusing to answer is worse (R13).
+
+    Every step-2 filter keeps this rule, and it is what makes the drop a routing decision rather
+    than a refusal: the engine may answer the note badly, but the owner gets an answer.
+    """
+    api, local = Leg("api"), Leg("local")
+    router = _router(api, local, _view(strictness=0, room=8192), peer=lambda: None)
+    answer = _run(router, _with_text(4 * 262_144))
+    assert (answer.provenance.adapter, answer.text) == ("local", "from local")
+    assert api.seen == []
+
+
+def test_a_text_file_past_the_budget_is_not_drawn_into_a_shadow() -> None:
+    """The pair would ask local the same frozen request, so its half would be about a note (R13)."""
+    api, local, sink = ApiLeg("api"), Leg("local"), Sink()
+    router = _router(api, local, _view(room=8192, shadow=True), shadow=sink)
+    answer = _run(router, _with_text(4 * 262_144))
+    assert (answer.provenance.adapter, answer.text) == ("api", "from api")
+    assert sink.skips == [SHADOW_SKIP_TEXT_DROPPED]
+    assert local.seen == []
+
+
+def test_a_failure_after_the_drop_does_not_put_the_local_engine_back() -> None:
+    """Removing local is the window's own decision: the other target gets its one try (§20 R07).
+
+    The rejected question is not revived, so a dropped ask whose API answers with an outage fails
+    with that outage rather than being handed to the engine that would be reading a note.
+    """
+    api, local = Leg("api", error=TransientInferenceError("down")), Leg("local")
+    router = _router(api, local, _view(strictness=0, room=8192))
+    with pytest.raises(TransientInferenceError):
+        _run(router, _with_text(4 * 262_144))
     assert local.seen == []

@@ -227,6 +227,22 @@ class InstallJobs:
             self._require_walking(job)
             return self._store(job.model_copy(update={"window_measured": window}))
 
+    def record_context_room_measured(self, job_id: str, room: int) -> InstallJob:
+        """Keep how many prompt tokens the runtime really took, beside its window (§20 R13).
+
+        A window is what the daemon loaded; the room is what it charged for a prompt, and the second
+        is smaller by a reserve nobody publishes — half, measured on this build's runtime. Recorded
+        apart from ``window_measured`` so a record says both what the engine claimed and what it
+        did, and so an install whose probe could not be read keeps the window it had rather than
+        being written with a room nobody established.
+        """
+        if room <= 0:
+            raise ValueError("a measured room must be a positive token count")
+        with self._lock:
+            job = self._require(job_id)
+            self._require_walking(job)
+            return self._store(job.model_copy(update={"context_room_measured": room}))
+
     def record_benchmark(self, job_id: str, profile: BenchmarkProfile) -> InstallJob:
         """Keep what the install test measured, and the one number the attach flow reports from it.
 

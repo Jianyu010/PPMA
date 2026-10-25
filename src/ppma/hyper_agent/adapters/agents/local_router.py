@@ -18,16 +18,18 @@ background — and it is also why a shadow that has already failed is not re-run
 counts as tried.
 
 Before the dial picks anything, §10.3 step 2 removes candidates that capability, the window or the
-deadline rule out. All three are visible here: a request bigger than the window the local engine
+deadline rule out. All four are visible here: a request bigger than the window the local engine
 reads is never sent there to be cut (§20 R13, ``too-large``); an ask carrying an image or a PDF for
 a model whose reviewed entry does not cover every class it carries goes to the API with the
-attachment intact (§20 R13, ``no-media``); and a local leg whose own measured answers take longer
-than one attempt's slice is never started (§20 B12, ``too-slow``). All three are about the candidate
-rather than the dial, so they hold at either end of it, and each is recorded with its reason so a
-reader can tell "the preference changed" from "the preference could not be honoured". The last one
-is only ever based on sends this process observed (``latency.py``), so a fresh install filters
-nothing, and an unknown window or an unknown set of media classes never filters anything either — a
-guess is not evidence.
+attachment intact (§20 R13, ``no-media``); an ask carrying more inline text than one chat message
+shows is not sent to an engine that would be asked about a note instead of the file (§20 R13,
+``text-dropped``); and a local leg whose own measured answers take longer than one attempt's slice
+is never started (§20 B12, ``too-slow``). All four are about the candidate rather than the dial, so
+they hold at either end of it, and each is recorded with its reason so a reader can tell "the
+preference changed" from "the preference could not be honoured". The last one is only ever based on
+sends this process observed (``latency.py``), so a fresh install filters nothing, and an unknown
+window, an unknown set of media classes or a file the router cannot read never filters anything
+either — a guess is not evidence.
 
 Only the interactive reply is routed or measured at all (§12, §17.5). Every other ask — a mission
 dispatch, a command decision, a background ingest — is handed to the chain below with its own
@@ -50,9 +52,11 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 from ppma.hyper_agent.adapters.agents._media import TEXT, media_classes
+from ppma.hyper_agent.adapters.agents._render import is_picture, is_text_attachment
 from ppma.hyper_agent.adapters.agents.contract import contract_key
 from ppma.hyper_agent.adapters.agents.dial import first_target
 from ppma.hyper_agent.adapters.agents.latency import LocalSpans
+from ppma.hyper_agent.adapters.agents.openai_compat import _within_text_budget
 from ppma.hyper_agent.adapters.agents.shadow_sampling import SkipReason, decide
 from ppma.hyper_agent.adapters.agents.switch_stats import SwitchStats, reason_for
 from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest, JsonShape, OptionsShape
@@ -152,6 +156,15 @@ SHADOW_SKIP_NO_MEDIA = "no-media"
 Counted apart from ``too-large`` for the same reason: the pair would not show what the model can do
 with the question, it would show what it does without the picture. A model whose classes are
 unknown is not counted here, because unknown is not a refusal.
+"""
+
+SHADOW_SKIP_TEXT_DROPPED = "text-dropped"
+"""The ask's text is past one message's budget, so the pair would be about a note, not the file.
+
+Counted apart from ``too-large`` because the two are different limits: a window is how much the
+model reads, and this is how much one chat message may show. Past that budget the adapter puts a
+note where the file was, so the local half would answer a question about a file it was never given —
+a comparison with a different question (§20 R13).
 """
 
 _SKIP_KEYS: dict[SkipReason, str] = {
@@ -285,24 +298,172 @@ def _json(value: object) -> str:
     return json.dumps(value, sort_keys=True, default=str)
 
 
+_DENSE_CHARS = 200
+"""Below this many characters a text is priced flat rather than classified.
+
+A short text cannot fill a window, and the statistics a classifier reads mean nothing on a
+paragraph's worth of characters: a four-character id has no spaces and is not therefore dense. The
+threshold is where a text first becomes long enough for the question to have an answer.
+"""
+
+_DENSE_PUNCTUATION_SHARE = 10
+"""Percent of ASCII punctuation above which a text is priced a token a character (§20 R13)."""
+
+_ASTRAL_TOKENS = 3
+"""What one character outside the BMP costs: an emoji measured 2.36 tokens against the flat rule."""
+
+_PICTURE_TOKENS = 730
+"""What one attached picture costs the engine, measured rather than assumed (§20 R13).
+
+Measured 2026-10-25 on this build's runtime (Ollama 0.32.4, ``moondream:1.8b``, the daemon's own
+4096 window, no ``options`` and no ``num_ctx``) through the body ``OpenAIAgent`` builds: the same
+text alone priced 62 prompt tokens, and one picture above it priced 730 -- at 11 022, 377 160 and
+1 578 094 bytes (64x64, 512x512, 2048x2048 PNG) all three, so the charge is per picture and is
+neither the file's size nor the picture's pixels. Two pictures priced 1 460, exactly twice one, so
+the charge adds up per attachment.
+
+It is one engine's number for one model's encoder, which is the honest limit of it: a model whose
+encoder tiles a large picture into several crops charges more for the same file, and this constant
+would then underprice it. What that leaves is a floor for that model rather than for all of them --
+strictly better than pricing the picture at nothing, which is what this check did before.
+"""
+
+
+def _dense(text: str, characters: int) -> bool:
+    """Whether this text is one of the shapes the engine charges more than four characters a token.
+
+    Measured 2026-10-25 against the engine's own ``prompt_tokens``, in this build's request shape:
+    English prose came out 1.12x the flat estimate, Chinese 1.18x and Python source 1.11x, so those
+    three are sound at four ASCII characters a token and keep that price. Punctuation-heavy text
+    needed 1.61x, JSON 1.43x, numbers and tables 2.59x, uuid-like ids 2.57x, emoji 2.26x, mixed
+    CJK+ASCII 1.59x and base64-like blobs 2.97x; round 75 measured the same direction on ten shapes
+    of its own (base64 2.88x, tables 2.46x). One ratio cannot cover that spread without charging
+    prose three times its room, so the shapes are told apart by cheap statistics and the dense ones
+    are priced at the bound the record names: about a token a character.
+
+    The thresholds are fitted to those twenty measurements, which makes them a fit and not a
+    validation: a shape carrying prose's statistics that the engine still charges more than four
+    characters a token would be missed. What the rule buys is narrower and real — the seven shapes
+    measured under-counting stop being under-counted, and the three measured sound keep their price.
+    """
+    if characters < _DENSE_CHARS:
+        return False
+    if text.count(" ") * 10 < characters:
+        return True
+    digits = 0
+    punctuation = 0
+    for character in text:
+        if character.isascii():
+            if character.isdigit():
+                digits += 1
+            elif not character.isalnum() and character != " ":
+                punctuation += 1
+    many_digits = digits * 100 > characters * 15
+    many_mark = punctuation * 100 > characters * _DENSE_PUNCTUATION_SHARE
+    return many_digits or many_mark
+
+
+def _text_tokens(text: str) -> int:
+    """One string's price: the flat rule, or the dense bound when the text is one of those shapes.
+
+    An emoji is priced at three tokens whatever the text's statistics say, because that is what
+    the engine charged for it: a mixed sample of astral emoji, one BMP emoji and spaces needed
+    2.36 tokens a character against the one-token rule, and the charge belongs to the character
+    rather than to the text, so a short emoji-only ask is priced the same way a long one is.
+    """
+    characters = len(text)
+    if characters == 0:
+        return 0
+    wide = 0
+    astral = 0
+    for character in text:
+        if not character.isascii():
+            wide += 1
+            if ord(character) > 0xFFFF:
+                astral += 1
+    astral_tokens = _ASTRAL_TOKENS * astral
+    rest = characters - astral
+    wide_rest = wide - astral
+    if _dense(text, characters):
+        return rest + astral_tokens
+    return math.ceil((rest - wide_rest) / 4) + wide_rest + astral_tokens
+
+
 def request_tokens(request: AskRequest) -> int:
     """A cautious size estimate for one ask, in tokens, from what the engine will read.
 
-    Four ASCII characters to a token, and one token per non-ASCII character. The Core's slices
-    count ``chars / 4`` (``core.surface.render.estimate_tokens``), which is right in English and
-    far too small in Chinese, where a character costs about a token; this adapter may not import
-    the Core, and copying the ratio that does not hold would be worse than counting again. Sizing
-    from the generous side is deliberate: an over-estimate sends one ask to the API that local could
-    have read, while an under-estimate hands the local engine a prompt it cuts — and a cut prompt
-    answers confidently, so nothing downstream can tell it from a good answer (§20 R13).
+    Four ASCII characters to a token and one token per non-ASCII character, which is sound for
+    prose and for Chinese (measured 1.12x and 1.18x of the engine's own count). Text that is not
+    prose is priced differently, because the engine charges it differently: :func:`_dense` prices
+    punctuation-heavy text, JSON, tables and numbers, ids, emoji and base64-like blobs at about a
+    token a character, and the price of an emoji is three tokens rather than one. The
+    Core's slices count ``chars / 4`` (``core.surface.render.estimate_tokens``), which is right in
+    English and far too small in Chinese; this adapter may not import the Core, and copying the
+    ratio that does not hold would be worse than counting again. Sizing from the generous side is
+    deliberate: an over-estimate sends one ask to the API that local could have read, while an
+    under-estimate hands the local engine a prompt it cuts — and a cut prompt answers confidently,
+    so nothing downstream can tell it from a good answer (§20 R13). Attachments stay out of it, so
+    this is a floor rather than a ceiling (§20 R13).
     """
-    characters = 0
-    wide = 0
-    for text in _read_text(request):
-        characters += len(text)
-        if not text.isascii():
-            wide += sum(1 for character in text if not character.isascii())
-    return math.ceil((characters - wide) / 4) + wide
+    return sum(_text_tokens(text) for text in _read_text(request))
+
+
+def _picture_tokens(request: AskRequest) -> int:
+    """What the pictures travelling with this ask cost, at the charge measured per picture.
+
+    Pictures only: a text file is priced by :func:`_inline_text_tokens` at its own characters,
+    which is a different measurement of a different thing. The old wording here said a text
+    attachment "is read inline and stays the floor :func:`request_tokens` documents", which read
+    the floor as covering inline text too — it does not, and round 89 prices it. A PDF never
+    reaches a local engine, because :meth:`LocalRouterAgent._lacking_media` refuses one for every
+    model whose entry does not declare it and no entry does. A picture the adapter ends up
+    describing rather than sending — one past ``IMAGE_BUDGET`` bytes, or a type a chat endpoint does
+    not take as an image part — is still priced here, which errs toward the API rather than toward
+    a cut prompt.
+    """
+    return _PICTURE_TOKENS * sum(1 for attachment in request.attachments if is_picture(attachment))
+
+
+def _inline_text_tokens(request: AskRequest) -> int:
+    """What the text files travelling with this ask cost, at the price their own characters carry.
+
+    A chat adapter shows a text attachment inline, and this is the one attachment the estimate
+    could have read: :func:`request_tokens` leaves attachments out for a reason that holds for
+    bytes and not for characters — "a byte count divided by four would be a number about nothing"
+    — so a text file was left out of the window check by an argument that never applied to it.
+    That made it the same hole as a picture's, and a wider one: ``_within_text_budget`` lets one
+    message carry 256 KiB of text, which is at least 65 536 tokens by this module's own price,
+    against a room of about 2050 — 32 times the largest ask the engine was measured to read whole.
+
+    Measured 2026-10-25 on this build's runtime (Ollama 0.32.4, ``llama3.2:3b``, the served 4096
+    window, the body ``OpenAIAgent`` builds, read from ``usage.prompt_tokens``): an ask carrying a
+    text file of 2 000, 4 000 and 6 000 characters was priced 23 tokens by :func:`request_tokens`
+    and 495, 922 and 1 348 by the engine; at 262 144 characters — exactly the budget — it still
+    priced 23 and arrived as 262 280 characters, which the engine evaluated to 2050 and cut, then
+    answered as if the rest had been read.
+
+    The price is :func:`_text_tokens`, the same one the prompt text is charged, applied to the
+    bytes :func:`_within_text_budget` actually leaves shown, so the note that replaces an
+    over-budget file is priced as the note rather than as the file. A text attachment carrying a
+    ``uri`` is shown as that reference and never inlined, so it costs nothing here.
+    """
+    priced = 0
+    for attachment in _within_text_budget(request).attachments:
+        if attachment.uri is not None or not is_text_attachment(attachment):
+            continue
+        priced += _text_tokens((attachment.data or b"").decode("utf-8", errors="replace"))
+    return priced
+
+
+def _ask_tokens(request: AskRequest) -> int:
+    """The whole ask as the window check weighs it: its text, its pictures, its text files.
+
+    Three measurements rather than one, because they are three different facts:
+    :func:`request_tokens` prices the prompt text and is a floor by design,
+    :func:`_picture_tokens` prices a picture at the charge the engine was measured to make for one,
+    and :func:`_inline_text_tokens` prices a text file at what its own characters cost.
+    """
+    return request_tokens(request) + _picture_tokens(request) + _inline_text_tokens(request)
 
 
 def _local_identity(view: RoutingView) -> EngineIdentity:
@@ -428,20 +589,37 @@ class LocalRouterAgent:
                 return (("local", local), ("api", api))
         return (("api", api), ("local", local))
 
+    def _since(self, started: datetime) -> int:
+        """Whole milliseconds from ``started`` to now, never negative — the reply's own time."""
+        return max(0, int((self._clock() - started).total_seconds() * 1000))
+
     def _record(
-        self, first: Target, answered: Target | None, reason: SwitchReason | None = None
+        self,
+        first: Target,
+        answered: Target | None,
+        reason: SwitchReason | None = None,
+        *,
+        not_asked: bool = False,
+        latency_ms: int | None = None,
     ) -> None:
-        """Count one routed ask, if a counter was wired (#773 §16)."""
+        """Count one routed ask and how long it took, if a counter was wired (#773 §16)."""
         if self._stats is not None:
-            self._stats.record(first=first, answered=answered, reason=reason)
+            self._stats.record(
+                first=first,
+                answered=answered,
+                reason=reason,
+                not_asked=not_asked,
+                latency_ms=latency_ms,
+            )
 
     async def _send(self, target: Target, agent: Agent, request: AskRequest) -> AskAnswer:
         """Ask one target, timing a local send and counting it so an uninstall can wait (§8.2, D15).
 
         The timing is this process's own observation of the local leg: start and end come from the
         router's clock, and a failed or timed-out send is recorded too, because "it hit the slice"
-        is exactly the answer that matters for §20 B12. The API leg is not timed: its slice is a
-        constant here and nothing filters on it.
+        is exactly the answer that matters for §20 B12. This is the local leg's own duration, read
+        by the B12 filter; an API leg is not timed here, and §16's reply duration is measured once
+        around the whole ask in ``ask`` rather than out of these.
         """
         if target != "local":
             return await agent.ask(request)
@@ -461,14 +639,41 @@ class LocalRouterAgent:
         return index + 1 < len(order) and order[index + 1][0] == "local"
 
     def _over_window(self, request: AskRequest, view: RoutingView) -> bool:
-        """Whether this ask is bigger than the window the local engine reads (§20 R13).
+        """Whether this ask is bigger than the room the local engine really takes (§20 R13).
 
-        ``None`` is "PPMA did not choose this engine's window" — a runtime the owner started, or an
-        attach — and an unknown size never blocks anything: a guess is not evidence, and treating
-        one as a limit would silently stop using a local model that reads perfectly well.
+        Read through :attr:`LocalEngineView.context_room`, which is the measured room when the
+        install established one and the window it had otherwise. The two are different facts and
+        the smaller
+        is the one the engine enforces: a daemon charges a reserve of about half its window for the
+        answer and cuts a longer prompt in the middle, silently, so an ask that fits the window can
+        still arrive halved (§12). Holding the ask against the window alone was this check's old
+        reading, and it is the reason a 6K ask fit a 4K daemon's arithmetic.
+
+        ``None`` is "PPMA did not establish this engine's room" — a runtime the owner started that
+        never answered a probe, an attach, a record written before either number was kept — and an
+        unknown size never blocks anything: a guess is not evidence, and treating one as a limit
+        would silently stop using a local model that reads perfectly well.
+
+        A picture the ask carries is weighed here rather than in :func:`request_tokens`, because the
+        text estimate is a floor by design and the two questions are different: how much *text* the
+        engine reads, against how much the whole ask really occupies. Leaving pictures out of this
+        comparison was a hole rather than a rounding: one picture is 730 tokens — 36% of the 2050 a
+        4096 window leaves — so an ask carrying two pictures and 600 tokens of text passed the check
+        at 600 against 2050 and arrived at 2060, which the engine cuts in the middle and answers
+        anyway (§20 R13). :func:`_picture_tokens` is only added for pictures, so an ask with no
+        picture is compared exactly as before.
+
+        A text file is weighed for the same reason and by :func:`_inline_text_tokens`, because
+        "attachments are bytes rather than characters" justified leaving out a picture and never
+        applied to text: the same measurement found an ask carrying a 256 KiB text file — the whole
+        of ``_within_text_budget`` — priced at 23 tokens and arriving at the engine as 262 280
+        characters, which it cut at 2050 and answered. :func:`_ask_tokens` is the sum of the three
+        charges; an ask with no attachment is compared exactly as it was.
         """
-        room = view.local.context_tokens
-        return room is not None and request_tokens(request) > room
+        room = view.local.context_room
+        if room is None:
+            return False
+        return _ask_tokens(request) > room
 
     def _lacking_media(self, request: AskRequest, view: RoutingView) -> str | None:
         """The media class this ask carries that the local model does not read (§20 R13).
@@ -486,6 +691,34 @@ class LocalRouterAgent:
             return None
         missing = sorted(wanted - set(declared))
         return missing[0] if missing else None
+
+    def _drops_text(self, request: AskRequest) -> bool:
+        """Whether the adapter would put a note where a text file is (§20 R13).
+
+        :func:`_within_text_budget` is the adapter's own rule — one chat message shows at most
+        ``TEXT_BUDGET`` bytes of inline text, and a file past it is replaced by a note — so this
+        check calls that function instead of restating it: a change to the budget is never a change
+        this check cannot see, because what the adapter keeps is exactly what is compared here.
+
+        Without the check the ask looks *cheap* rather than oversized: the note is 19 tokens where
+        the file was 65 540, so :func:`_ask_tokens` passes the window and the engine is asked about
+        a note, then answers — the failure the window check exists to prevent, arriving through the
+        one door it does not read.
+
+        A text attachment named by a ``uri`` is not read here, because the adapter resolves
+        attachments before it applies the budget and the router holds no resolver. A file this
+        check cannot see is not refused on a guess, which is the same blindness — and the same
+        reason for it — that :func:`_inline_text_tokens` has: the router prices what the ask
+        already carries, never what it would have to read.
+
+        The cap is the local leg's own: a chat adapter applies it, and the CLI legs apply it too,
+        so dropping the target is only ever removing an ask this engine would have seen as a note.
+        An adapter that stopped applying it would make this drop unnecessary and not wrong, since
+        the whole file would then be what the ask carries and :func:`_inline_text_tokens` would
+        price it — the window check decides that case by itself.
+        """
+        shown = _within_text_budget(request).attachments
+        return tuple(a.data for a in shown) != tuple(a.data for a in request.attachments)
 
     async def _maybe_shadow(
         self, request: AskRequest, answer: AskAnswer, view: RoutingView
@@ -518,6 +751,12 @@ class LocalRouterAgent:
             # Same reasoning as the window: a pair would send the picture to a model that cannot
             # read it, and the local half would then be an answer to a smaller question.
             sink.note_skip(SHADOW_SKIP_NO_MEDIA)
+            return
+        if self._drops_text(request):
+            # And the same again for text past one message's budget: the pair would ask local a
+            # question whose file the adapter replaced with a note, so the local half would answer
+            # about a file it was never given (§20 R13).
+            sink.note_skip(SHADOW_SKIP_TEXT_DROPPED)
             return
         if not request_id:
             sink.note_skip(SHADOW_SKIP_UNNAMED)
@@ -659,6 +898,12 @@ class LocalRouterAgent:
             await self._maybe_shadow(request, answer, view)
             return answer
         order = self._order(view, local, api)
+        # The window is this engine's, so a swap starts it empty rather than judging the new model
+        # by the old one's sends (§20 E04). The runtime's build is part of the same change: a window
+        # measured under the old one is a measurement of software that is no longer answering. Said
+        # here, once routing is committed to two engines, so the feature-off and non-interactive
+        # paths above stay exactly as they were (§17.1).
+        self._spans.retarget(_local_identity(view), view.local.runtime_version)
         first = order[0][0]
         dropped: SwitchReason | None = None
         if api is not None and self._over_window(request, view):
@@ -669,10 +914,10 @@ class LocalRouterAgent:
             # API peer there is nowhere to hand the ask, so the local target stays: refusing to
             # answer would be worse than the local engine's own refusal of an oversized prompt.
             logger.info(
-                "routing: %s needs ~%d tokens and the local window is %d; the API answers",
+                "routing: %s needs ~%d tokens and the local engine takes %d; the API answers",
                 request.task,
-                request_tokens(request),
-                view.local.context_tokens,
+                _ask_tokens(request),
+                view.local.context_room,
             )
             dropped = "too-large"
             order = tuple(entry for entry in order if entry[0] != "local")
@@ -692,6 +937,22 @@ class LocalRouterAgent:
             )
             dropped = "no-media"
             order = tuple(entry for entry in order if entry[0] != "local")
+        if api is not None and dropped is None and self._drops_text(request):
+            # §20 R13's fifth state, and the one the window check cannot reach: past TEXT_BUDGET the
+            # adapter replaces a text file with a note, so the priced ask is 19 tokens where the
+            # file was 65 540 and fits — the engine would be asked about a file it was never given,
+            # and the router would publish that as the reply. Nothing is trimmed to fit and no
+            # label is dropped; the middle tier answers instead. This is not a promise that the API
+            # reads the file, since its own leg renders the same note when it shares the adapter:
+            # the promise is that the local engine is never the one asked a question it cannot see.
+            # With no API peer the local target stays, for the reason the window check gives — an
+            # answer with a caveat is better than no answer at all.
+            logger.info(
+                "routing: %s carries more text than one message shows; the API answers",
+                request.task,
+            )
+            dropped = "text-dropped"
+            order = tuple(entry for entry in order if entry[0] != "local")
         if api is not None and dropped is None and self._spans.over_slice(FIRST_SLICE_SECONDS):
             # §10.3 step 2's deadline filter, and the reason it is here rather than in step 4: a
             # local leg whose own answers take longer than one attempt's slice cannot answer inside
@@ -699,7 +960,8 @@ class LocalRouterAgent:
             # then switch - the "consider a backup only after the bound" behaviour §20 B12 forbids.
             # The rule is about the candidate, not the dial: it holds at 0 too, because step 2
             # filters before step 3 applies a preference. Nothing is known about a fresh install,
-            # so this cannot fire until the leg has actually been sent something (latency.py).
+            # and nothing is known about a model the owner has just swapped in, so this cannot fire
+            # until this engine has actually been sent something (latency.py).
             logger.info(
                 "routing: the local leg's own answers take longer than %.0fs; the API answers",
                 FIRST_SLICE_SECONDS,
@@ -743,7 +1005,7 @@ class LocalRouterAgent:
                             "routing: the local shadow answered %s after the API failed",
                             request.task,
                         )
-                        self._record(first, "local", reasons[0])
+                        self._record(first, "local", reasons[0], latency_ms=self._since(started))
                         return promotion.answer
                     if promotion is not None and promotion.already_tried:
                         logger.info(
@@ -754,15 +1016,30 @@ class LocalRouterAgent:
                 continue
             if index:
                 logger.info("routing: %s answered %s after one switch", target, request.task)
-            # A switch is counted with the failure that caused it, so the reason belongs to the
-            # target that did not answer rather than to the one that did.
-            self._record(first, target, reasons[0] if reasons else None)
+            # The reason belongs to the engine that did not answer, not to the one that did — and
+            # `reasons[0]` is the step-2 filter when there was one, which is why this is recorded
+            # even on the first attempt: nothing failed, the local model was never handed the ask.
+            # That filter is counted as a skip as well, since the reason above says which filter
+            # only while the API went on to answer; the count says it either way.
+            self._record(
+                first,
+                target,
+                reasons[0] if reasons else None,
+                not_asked=dropped is not None,
+                latency_ms=self._since(started),
+            )
             if target == "api":
                 # The API answered: this is the request a shadow may also ask the local engine.
                 # Offered, never awaited — the owner's reply does not wait for a comparison (H02).
                 await self._maybe_shadow(request, answer, view)
             return answer
-        self._record(first, None, reasons[-1] if reasons else "out-of-time")
+        self._record(
+            first,
+            None,
+            reasons[-1] if reasons else "out-of-time",
+            not_asked=dropped is not None,
+            latency_ms=self._since(started),
+        )
         if last is not None:
             raise last
         raise BudgetExhaustedError("the interactive reply deadline left no time to try an engine")

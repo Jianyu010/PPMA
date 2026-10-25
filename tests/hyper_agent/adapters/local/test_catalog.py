@@ -11,8 +11,14 @@ from ppma.hyper_agent.adapters.local.catalog import (
     CATALOG_REVISION,
     MAX_OFFERED,
     MEMORY_HEADROOM,
+    SHORT_DISK,
+    TIGHT_MEMORY,
+    TOO_LARGE_MEMORY,
+    UNREAD_DISK,
+    UNREAD_MEMORY,
     fits,
     recommend,
+    withheld,
 )
 from ppma.hyper_agent.adapters.local.peak import memory_requirement
 from ppma.hyper_agent.ports.local_install import Candidate, HardwareSnapshot
@@ -26,6 +32,7 @@ def _machine(
     memory: int = 16 * GIB,
     free: int = 100 * GIB,
     accelerator: str = "apple-silicon",
+    pressure: str = "unknown",
 ) -> HardwareSnapshot:
     return HardwareSnapshot(
         snapshot_id="snap-1",
@@ -35,6 +42,7 @@ def _machine(
         memory_bytes=memory,
         free_disk_bytes=free,
         accelerator=accelerator,
+        memory_pressure=pressure,
     )
 
 
@@ -185,3 +193,119 @@ def test_a_small_file_at_a_wide_window_is_refused_rather_than_offered() -> None:
     assert fits(llama, machine)
     assert not fits(llama, machine, context_tokens=131_072)
     assert memory_requirement(llama) < memory_requirement(llama, context_tokens=131_072)
+
+
+def test_memory_that_is_tight_right_now_offers_only_the_lightweight_model() -> None:
+    """§8.5 line 210: a machine short of memory gets the light model and the API, nothing heavier.
+
+    The machine is the same one that is offered all three sizes when pressure is normal, so the
+    narrow answer comes from the pressure reading alone and not from memory or disk.
+    """
+    assert len(recommend(_machine()).candidates) == 3
+    tight = recommend(_machine(pressure="tight"))
+    assert [candidate.tier for candidate in tight.candidates] == ["lightweight"]
+    assert tight.api_only is False
+    assert tight.note is None
+
+
+def test_an_unread_pressure_withholds_nothing() -> None:
+    """A platform that will not report its pressure keeps the answer it gave before the field.
+
+    ``unknown`` is a reading this build could not take, not a machine that is short of memory.
+    """
+    unread = recommend(_machine(pressure="unknown"))
+    normal = recommend(_machine(pressure="normal"))
+    assert unread.candidates == normal.candidates
+    assert (unread.api_only, unread.note) == (normal.api_only, normal.note)
+
+
+def test_tight_memory_with_nowhere_to_put_the_light_model_is_api_only_with_a_reason() -> None:
+    offered = recommend(_machine(pressure="tight", free=1 * GIB))
+    assert offered.candidates == ()
+    assert offered.api_only is True
+    assert offered.note is not None
+    assert "tight" in offered.note.lower()
+    assert "\n" not in offered.note
+
+
+def test_pressure_narrows_the_offer_without_changing_whether_a_model_fits() -> None:
+    """``fits`` stays a question about the machine; pressure only decides what may be shown.
+
+    Keeping the two apart is what lets a saved choice still be checked against the hardware it was
+    made on, instead of disappearing because the owner was busy in another app at the time.
+    """
+    tight = _machine(pressure="tight")
+    assert all(fits(candidate, tight) for candidate in CATALOG)
+    assert len(recommend(tight).candidates) == 1
+
+
+def _tier(name: str) -> Candidate:
+    return next(candidate for candidate in CATALOG if candidate.tier == name)
+
+
+def test_every_rule_that_withholds_a_candidate_has_its_own_name() -> None:
+    """One vocabulary for "why not", so a refusal can name the reading that withheld it.
+
+    The confirm step asks this instead of deriving the rules a second time (``#773`` D1): an
+    unnameable reason would reach the owner as "not a candidate this machine can install", which
+    is false for a model the machine can hold and is only busy right now.
+    """
+    balanced = _tier("balanced")
+    assert withheld(balanced, _machine()) is None
+    assert withheld(balanced, _machine(pressure="tight")) == TIGHT_MEMORY
+    assert withheld(balanced, _machine(memory=0)) == UNREAD_MEMORY
+    assert withheld(balanced, _machine(memory=4 * GIB)) == TOO_LARGE_MEMORY
+    assert withheld(balanced, _machine(free=0)) == UNREAD_DISK
+    assert withheld(balanced, _machine(free=1 * GIB)) == SHORT_DISK
+
+
+def test_the_lightest_tier_is_not_withheld_by_pressure() -> None:
+    """§8.5 line 210 narrows the offer to one model; it does not empty it."""
+    assert withheld(_tier("lightweight"), _machine(pressure="tight")) is None
+
+
+def test_a_failed_memory_reading_is_named_before_a_failed_disk_one() -> None:
+    """Two readings can fail at once, and the sentence names the one the note names first.
+
+    An unread volume is named before a merely short one so that "free some space" is never said
+    about a volume nobody read; a machine that cannot hold the model at all is named before both,
+    because freeing space would not help it.
+    """
+    balanced = _tier("balanced")
+    assert withheld(balanced, _machine(memory=0, free=0)) == UNREAD_MEMORY
+    assert withheld(balanced, _machine(memory=4 * GIB, free=0)) == TOO_LARGE_MEMORY
+
+
+def test_a_volume_that_cannot_be_read_is_not_reported_as_a_full_one() -> None:
+    """``free_disk_bytes == 0`` is the unreadable sentinel, and the sentence has to say so.
+
+    The refusal is the same one a full disk earns — nothing is offered, because nothing is promised
+    to fit a volume nobody read — but "no reviewed model fits the free space and memory this
+    machine reports" would send the owner hunting for room that may be there in plenty (§8.5
+    安装卷剩余空间).
+    """
+    offered = recommend(_machine(free=0))
+    assert offered.candidates == ()
+    assert offered.api_only is True
+    assert offered.note is not None
+    assert "does not report the free space" in offered.note
+    assert "free some space" not in offered.note
+    assert "\n" not in offered.note
+
+
+def test_a_disk_that_was_read_and_is_merely_short_keeps_the_old_sentence() -> None:
+    """The new branch must not swallow the case it was carved out of: a readable, short volume."""
+    short = recommend(_machine(free=1))
+    unread = recommend(_machine(free=0))
+    assert short.api_only is True
+    assert unread.api_only is True
+    assert short.note != unread.note
+    assert short.note is not None
+    assert "does not report" not in short.note
+    assert short.note == "No reviewed model fits the free space and memory this machine reports."
+
+
+def test_an_unread_volume_still_refuses_rather_than_guessing_it_fits() -> None:
+    """Saying why is not the same as letting the download through: the answer stays "no promise"."""
+    unread = _machine(free=0)
+    assert not any(fits(candidate, unread) for candidate in CATALOG)

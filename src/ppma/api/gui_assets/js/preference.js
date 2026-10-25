@@ -34,24 +34,56 @@ export function preferredEngine(position) {
 // ---------------------------------------------------------------- what routing actually did (#773 §16)
 //
 // The counters PPMA answers at /_local/routing/diagnostics describe what happened since this PPMA
-// started: how many replies were answered, how many came from the local model, how many switched
-// after the first engine failed, how many got nothing, and why the last failure happened. They are
-// counts, so the line never says which reply, and they reset with the process, so the line says
-// "since PPMA started" rather than pretending to be a lifetime record.
+// started: how many replies were answered, how many came from the local model, how many were
+// answered without asking it at all, how many the other engine answered after the first did not,
+// how many got nothing, and why the last reply did not use the local model. They are counts, so the
+// line never says which reply, and they reset with the process, so the line says "since PPMA
+// started" rather than pretending to be a lifetime record.
 //
 // Pure on purpose: no DOM, no i18n import, no network. Each item is a key plus its variables, and
 // the card asks `t()` for the words — so a test can check which lines appear for a given count
 // without a stub page.
 
-/** Why the first engine gave up, in words: never a machine name and never a quality verdict. */
+/**
+ * Why an engine that was actually asked gave up, in words: never a machine name, never a verdict.
+ * Only the five transport causes. A filter that kept the local model from being asked at all is not
+ * a failure and lives below, because calling one a failure would turn a deliberate routing
+ * decision into a broken engine (§16).
+ */
 export const FAILURE_WORDS = {
   timeout: "no answer in time",
   unreachable: "could not be reached",
   "not-cleared": "was not cleared to answer",
   "out-of-time": "ran out of time",
   error: "returned an error",
-  "too-large": "was too long for the local model to read whole",
 };
+
+/**
+ * Why the local model was never asked, as whole sentences of their own (§20 R13, §10.3 step 2).
+ *
+ * These four are decided before anything is sent, so none is a failure and none is worded as one.
+ * Each is recorded only when the API then answered — the local model was dropped from the order,
+ * not tried and broken — so every sentence here is true as written.
+ */
+export const FILTER_WORDS = {
+  "too-large": "The local model was not asked: the ask is bigger than the window it reads.",
+  "no-media": "The local model was not asked: it does not read this kind of file.",
+  "too-slow": "The local model was not asked: its own answers take longer than one attempt.",
+  "text-dropped": "The local model was not asked: the text is longer than one message shows.",
+};
+
+/**
+ * The one sentence for a recorded reason, as the whole key `t()` looks up.
+ *
+ * A filter gets a sentence of its own rather than "Last failure:", which would claim an engine
+ * broke when the router decided not to ask it. A name this build does not know is still named, and
+ * named as unknown: guessing which of the two it is would be the same claim in the other direction.
+ */
+export function reasonSentence(reason) {
+  if (Object.hasOwn(FILTER_WORDS, reason)) return FILTER_WORDS[reason];
+  if (Object.hasOwn(FAILURE_WORDS, reason)) return `Last failure: ${FAILURE_WORDS[reason]}.`;
+  return `Unknown routing reason: ${reason}.`;
+}
 
 /** A counter as a whole number at or above zero, or null when it is not one. */
 function count(value) {
@@ -67,9 +99,21 @@ function count(value) {
 export function activityItems(counts) {
   const asks = count(counts?.asks);
   if (asks === null || asks < 1) return [];
-  const items = [{ key: "Since PPMA started: {n} replies answered.", vars: { n: asks } }];
+  // The count is every ask the router handled with routing engaged, answered or not: `record` puts
+  // each one in exactly one of three outcomes, so this number is `answered_local + answered_api +
+  // failed`, and the "of them" in the lines below refers to this set. Naming it "replies answered"
+  // claimed an answer for an ask that got none, one line under the sentence that says so — and
+  // "1 replies answered" was not a sentence either. Count then verb is true at every n.
+  const items = [{ key: "Since PPMA started: {n} went through routing.", vars: { n: asks } }];
   const local = count(counts?.answered_local);
   if (local) items.push({ key: "The local model answered {n} of them.", vars: { n: local } });
+  const notAsked = count(counts?.not_asked);
+  if (notAsked) {
+    // A step-2 filter took the local leg out of the order before anything was sent, so nothing was
+    // tried and nothing failed. Counted on a line of its own, because `switched` beside it would
+    // otherwise let a careful router read as a broken local engine (§16, §20 R13).
+    items.push({ key: "The local model was not asked for {n} of them.", vars: { n: notAsked } });
+  }
   const switched = count(counts?.switched);
   if (switched) {
     items.push({ key: "{n} switched to the other engine.", vars: { n: switched } });
@@ -79,9 +123,18 @@ export function activityItems(counts) {
   const reason = counts?.last_reason;
   if (typeof reason === "string" && reason !== "") {
     // The whole sentence is the key, so the reason is translated with it: a placeholder holding
-    // English would slip past the catalog. A reason this build does not know is shown as PPMA's
-    // own word for it rather than hidden — a name is honest, an omitted failure is not.
-    items.push({ key: `Last failure: ${FAILURE_WORDS[reason] ?? reason}.`, vars: {} });
+    // English would slip past the catalog. Which sentence it is matters — a filter that kept the
+    // local model from being asked is described as that, never as a failure (reasonSentence).
+    items.push({ key: reasonSentence(reason), vars: {} });
+  }
+  const elapsed = counts?.last_latency_ms;
+  if (typeof elapsed === "number" && elapsed >= 0) {
+    // §16's full reply latency, as this router could see it: from its first send to the answer or
+    // the last failure, so it reads against the bound it had to stay inside. Seconds with one
+    // decimal — whole milliseconds are unreadable on a card, and whole seconds would show a fast
+    // local reply as "0 s". It is a duration, not a count, so it carries no "of them", and it is
+    // said of the last *ask* whatever its outcome: one that failed took that long to fail.
+    items.push({ key: "The last ask took {n} s.", vars: { n: (elapsed / 1000).toFixed(1) } });
   }
   return items;
 }

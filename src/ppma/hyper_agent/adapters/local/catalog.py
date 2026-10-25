@@ -48,6 +48,27 @@ A model whose guidance exceeds this is not offered: the figures are the publishe
 weights, and the window, the prompt and the rest of the app need the remainder.
 """
 
+_LIGHTEST = "lightweight"
+"""The only tier a machine short of memory may be offered (§8.5 line 210)."""
+
+_PRESSURE_TIGHT = "tight"
+"""The ``memory_pressure`` reading that narrows the offer; ``unknown`` deliberately does not."""
+
+UNREAD_MEMORY = "unread-memory"
+"""The machine did not say how much memory it has, so no candidate can be sized against it."""
+
+TOO_LARGE_MEMORY = "too-large-memory"
+"""The machine said, and this candidate at this window still does not fit inside it."""
+
+UNREAD_DISK = "unread-disk"
+"""The volume did not answer, so no download is promised to fit the room it may or may not have."""
+
+SHORT_DISK = "short-disk"
+"""The volume answered and this download is larger than the room left on it."""
+
+TIGHT_MEMORY = "tight-memory"
+"""Memory is short right now, so only the lightest tier is offered until it clears (§8.5 210)."""
+
 _GIB = 1024**3
 
 # Where every figure below comes from, so a later build can tell what was observed from what was
@@ -141,6 +162,40 @@ def _order(candidate: Candidate) -> tuple[int, int, str]:
     return (_TIERS[candidate.tier], candidate.memory_bytes, candidate.model)
 
 
+def withheld(
+    candidate: Candidate,
+    snapshot: HardwareSnapshot,
+    *,
+    context_tokens: int = TRIAL_CONTEXT_TOKENS,
+    slots: int = TRIAL_SLOTS,
+) -> str | None:
+    """Which rule keeps this candidate off the list right now, or ``None`` when it is on it.
+
+    One decision with two readers: :func:`recommend` builds the list with it, and the confirm step
+    asks it again to say *why* a choice is not on the list. Answering both from one function is the
+    point — the sentence an owner reads then names the same reading the list applied, so a refusal
+    cannot contradict the note under an empty list or deny a model the machine can hold.
+
+    Where several rules apply the first one named here wins, and the order is
+    :func:`_no_candidates_note`'s: memory before disk, and unread before merely short, because an
+    unread volume is the larger promise to break. Pressure comes last and narrows only what may be
+    *offered*: :func:`fits` asks this same question and ignores that answer, because whether a
+    machine can hold a model is a fact about the machine and not about this minute.
+    """
+    if snapshot.memory_bytes <= 0:
+        return UNREAD_MEMORY
+    needed = memory_requirement(candidate, context_tokens=context_tokens, slots=slots)
+    if needed > snapshot.memory_bytes * MEMORY_HEADROOM:
+        return TOO_LARGE_MEMORY
+    if snapshot.free_disk_bytes <= 0:
+        return UNREAD_DISK
+    if disk_shortfall(candidate, snapshot):
+        return SHORT_DISK
+    if snapshot.memory_pressure == _PRESSURE_TIGHT and candidate.tier != _LIGHTEST:
+        return TIGHT_MEMORY
+    return None
+
+
 def fits(
     candidate: Candidate,
     snapshot: HardwareSnapshot,
@@ -155,13 +210,14 @@ def fits(
     before anything can be started. The memory figure is :func:`memory_requirement`, so a small
     file at a window that needs a large cache is refused here rather than at the first long prompt
     (D05) — and a candidate whose geometry is unknown is weighed by the publisher's guidance alone.
+
+    Pressure is deliberately not consulted: a machine busy with another app can still hold this
+    model, and a saved choice is checked against the hardware it was made on.
     """
-    if snapshot.memory_bytes <= 0:
-        return False
-    needed = memory_requirement(candidate, context_tokens=context_tokens, slots=slots)
-    if needed > snapshot.memory_bytes * MEMORY_HEADROOM:
-        return False
-    return candidate.download_bytes <= snapshot.free_disk_bytes
+    return withheld(candidate, snapshot, context_tokens=context_tokens, slots=slots) in {
+        None,
+        TIGHT_MEMORY,
+    }
 
 
 def recommend(
@@ -173,7 +229,9 @@ def recommend(
     """The candidates worth offering this machine, at most ``limit`` of them.
 
     An empty answer is a normal outcome, not an error: the app keeps working on the API alone and
-    ``note`` says why in one sentence, without a stack trace or a demand to free disk.
+    ``note`` says why in one sentence, without a stack trace or a demand to free disk. Memory that
+    is tight right now narrows the offer to the lightweight model (:func:`withheld`); it never
+    widens it, so a snapshot written before that field existed is offered what it was before.
 
     Every offer carries ``trial_peak``: what the model's weights, its cache at the trial window and
     the runtime's own overheads add up to, so the chooser shows the footprint it is recommending
@@ -186,7 +244,7 @@ def recommend(
             update={"trial_peak": estimate_peak(candidate, context_tokens=window, slots=slots)}
         )
         for candidate in sorted(catalog, key=_order)
-        if fits(candidate, snapshot)
+        if withheld(candidate, snapshot) is None
     )
     offered = tuple(priced)[:limit]
     return CandidateList(
@@ -218,4 +276,16 @@ def _no_candidates_note(snapshot: HardwareSnapshot) -> str:
         return "This system does not report its memory, so no local model can be sized safely."
     if snapshot.memory_bytes < 4 * _GIB:
         return "This machine has too little memory for the models this build reviewed."
+    if snapshot.free_disk_bytes <= 0:
+        # ``0`` is the unreadable sentinel rather than a full disk, so the sentence must not
+        # send the owner looking for space that may be there in plenty (§8.5's 安装卷剩余空间).
+        return (
+            "This system does not report the free space on the volume a model would land on, so no "
+            "download is promised to fit it."
+        )
+    if snapshot.memory_pressure == _PRESSURE_TIGHT:
+        return (
+            "Memory is tight right now, so only the lightweight model is offered, and it does not "
+            "fit this machine's free space."
+        )
     return "No reviewed model fits the free space and memory this machine reports."

@@ -166,12 +166,31 @@ target rather than the second half of a pair that cannot exist.
 
 **Two legs, two recordings.** Record and replay keep both legs of an ask in one cassette, so each
 leg names itself in its key: the local leg by provider, model, endpoint and policy version, the API
-leg by the main slot's adapter, model, endpoint and policy version (§20 A01). An engine change on
-either side starts a new namespace — a take recorded from an `openai` main is not replayed as a
-`claude-code` main's answer, and one local model's answer is not another's. The dial is deliberately
-in neither key: the preference decides which leg is asked first, not what an engine answers, so
-moving it must not invalidate a recording. An install that hands no cassette in keeps the plain
-request key, which is what the legacy System-1 path has always used.
+leg by the main slot's adapter, model, endpoint and policy version (§20 A01). While the feature is
+on, an engine change on either side starts a new namespace — a take recorded from an `openai` main
+is not replayed as a `claude-code` main's answer, and one local model's answer is not another's. The
+dial is deliberately in neither key: the preference decides which leg is asked first, not what an
+engine answers, so moving it must not invalidate a recording.
+
+**The router is above the tape, so replay runs it again.** The cassette sits inside each leg, not
+around the router, and the tally only reports it: a replayed ask reads the dial as it stands now,
+asks the leg that dial prefers, and looks for *that* leg's record. A take recorded at 0 and
+replayed at 100 therefore asks the API leg and raises `ReplayMiss` instead of serving the local
+answer, unless the same take also recorded the API leg for that request; replaying at 0 from the
+same file still answers `replay:local`. That is the shape the handoff asks for (§17: record/replay
+per engine leg, with the slider and the technical route re-enacted in HyperAgent, not replayed), and
+it is pinned at the composition root, not only on hand-built legs
+(`tests/bootstrap/test_local_leg_replay.py`). The consequence is honest but sharp: a take is only
+complete for the dial it was recorded under, and a route no engine ever answered under that dial
+cannot be replayed at all.
+
+**The engine namespace is the router's, not the cassette's.** With routing off the chain keeps the
+plain request key the legacy System-1 path has always used, because §17.1 requires feature-off to
+keep an existing cassette's identity. So the two per-leg namespaces above exist only while the
+router runs: an install with the feature off that re-points its main slot still finds the previous
+engine's record under the plain key and serves it as `replay:<adapter>`. That residue is the price
+of not rewriting the identity of every agent on the system; it is named in the handoff's finding A01
+rather than hidden, and an install that wants the stricter identity has routing on.
 
 **The middle waits for evidence.** The two ends are fixed; positions 1–99 are not a linear split
 of them. §10.3 step 4 lets a middle position prefer the local model only when a matching profile
@@ -200,23 +219,30 @@ forecast supplies the money, so the rule does not wait on a flag that pricing co
 
 **A candidate that cannot meet the deadline is dropped before the dial is asked.** §10.3 step 2
 removes what capability, the full window, clearance, health or the deadline rules out, and only then
-do steps 3 and 4 pick a first target. Three of those filters are visible in the router: a request
+do steps 3 and 4 pick a first target. Four of those filters are visible in the router: a request
 bigger than the window the local engine reads is never sent there to be cut (§20 R13, `too-large`),
 an ask carrying a file whose class the model's reviewed entry does not include goes to the API with
-the file intact (§20 R13, `no-media`), and a local leg whose own measured answers outrun one
-attempt's slice is never started (§20 B12, `too-slow`). The last one is what stops an interactive
-reply from spending its first slice to rediscover what the previous sends already showed: a leg that
-cannot answer in 15 seconds cannot use a slice, so the API answers at once instead of the owner
-waiting out a bound that cannot be met. All three filters are about the candidate rather than the
-dial, so they hold at 0 as well, and each is recorded with its reason so the counts distinguish
-"the dial changed" from "the preference could not be honoured". The measurement is the foreground
+the file intact (§20 R13, `no-media`), an ask carrying more inline text than one message shows goes
+to the API rather than to an engine that would be asked about a note in the file's place (§20 R13,
+`text-dropped`), and a local leg whose own measured answers outrun one attempt's slice is never
+started (§20 B12, `too-slow`). The last one is what stops an interactive reply from spending its
+first slice to rediscover what the previous sends already showed: a leg that cannot answer in 15
+seconds cannot use a slice, so the API answers at once instead of the owner waiting out a bound that
+cannot be met. All four filters are about the candidate rather than the dial, so they hold at 0 as
+well, and each is recorded with its reason so the counts distinguish "the dial changed" from "the
+preference could not be honoured". The measurement is the foreground
 send itself (`latency.py`), which means a cold start is inside the first span rather than excluded
 as a warm-up; the window is bounded and every percentile is a nearest-rank one, so each number
 reported is a duration some send actually took. Below a small minimum of observations the filter
 claims nothing, so a fresh install - or one slow answer during a model swap - cannot take the local
-model away from the owner who just attached it. Memory pressure is not covered: this build reads no
-RAM or swap figure, so nothing here claims to notice it, and the local leg's own p95 is the only
-latency signal that exists.
+model away from the owner who just attached it. The window is one engine's: it carries the identity
+its samples were measured on - the model, the pinned digest when this build chose the bytes, and the
+serving runtime's build - and starts empty when any of those changes, so the p95 a slow model earned
+cannot go on filtering the model that replaced it, and neither can the p95 an older runtime earned
+(§20 E04, which lists runtime beside model and quantization; the rule §18.3 applies to pairs,
+applied here to the one window that had no identity to check against). Memory pressure is not
+covered: this build reads no RAM or swap figure, so nothing here claims to notice it, and the local
+leg's own p95 is the only latency signal that exists.
 
 **A file the local model does not read keeps its file and changes engine.** The capability half of
 §10.3 step 2 is the media class: `media_classes` names every class a request's attachments belong to
@@ -233,6 +259,17 @@ model the owner already held and a record for a different model all answer "not 
 model brought by the owner keeps being asked with pictures; only a declared set can filter anything.
 The shadow sampler applies the same rule, counting `no-media` beside `too-large`, because a pair
 would otherwise compare an answer to the text alone.
+
+**A text file past one message's budget is not read either.** `TEXT_BUDGET` bounds what one chat
+message shows, and the adapter that applies it puts a note where the file was, so the ask that
+reaches an engine is a question about a note. That ask is cheap — 45 tokens where the file was
+65 540 — which is why the window check cannot refuse it and why it needs a reason of its own: past
+that budget the local target is dropped (`text-dropped`) and the middle tier answers, with the
+attachment carried whole. The claim is exactly that the local engine is never asked a question it
+cannot see, and not that the API reads the file: an API leg sharing the adapter shows the same note,
+so raising the budget is a separate decision (§20 R13). The shadow sampler counts it apart from
+`too-large` too, because a pair would compare two answers to a question neither engine was shown the
+file for.
 
 **Only an availability failure pays for a second target.** A timeout, a transport error and a
 clearance refusal are worth the one switch, because the other engine could genuinely answer. A
@@ -460,10 +497,11 @@ not what routing saved (§20 B07, B08, B13).
 reports, per process, how many asks the router saw, which engine was tried first, which one
 answered, how many switched and how many failed, with the transport reasons in their own bucket
 (`timeout`, `unreachable`, `not-cleared`, `out-of-time`, `error`) and the time of the last one, and
-with the three step-2 filters in buckets of their own as well (`too-large` for a request past the
-window, `no-media` for a file class the model does not declare, `too-slow` for a measured leg that
-cannot answer inside one slice), because a filter that looks like a failure would make an
-over-cautious router indistinguishable from a broken engine. It holds integers and a timestamp and
+with the four step-2 filters in buckets of their own as well (`too-large` for a request past the
+window, `no-media` for a file class the model does not declare, `text-dropped` for an ask whose text
+one message cannot show, `too-slow` for a measured leg that cannot answer inside one slice), because
+a filter that looks like a failure would make an over-cautious router indistinguishable from a
+broken engine. It holds integers and a timestamp and
 nothing else — no request ids, labels, prompts or answers — because a diagnostic is what tells a
 future report whether a switch happened at all and what the verdict and source were (handoff §16),
 not a place to store what the owner said. The counts are process-local and describe, they never
@@ -518,15 +556,40 @@ the dial still starts with the API, and the report changes what a reader can che
 reply does.
 
 **The card says what routing did, not only what it is set to do.** Under the dial, *What PPMA
-did* turns the diagnostics counters into sentences: how many replies were answered since this PPMA
-started, how many of them the local model answered, how many switched after the first engine
-failed, how many got no answer at all, and why the last failure happened (no answer in time, could
-not be reached, was not cleared to answer, ran out of time, returned an error). It reads as a
-record of the process, so it says "since PPMA started" rather than implying a lifetime total, and
-it appears only once a routed reply has happened: before that, or when the counts cannot be read,
-the card shows no line at all instead of a row of zeroes it cannot vouch for. A reason this build
-does not recognize is named rather than hidden. The line never says which reply, what was asked or
-what was answered, because the counters carry none of that.
+did* turns the diagnostics counters into sentences: how many asks went through routing since this
+PPMA started, how many of them the local model answered, how many the local model was not asked
+about, how many the other engine answered, how many got no answer at all, why the last failure
+happened (no answer in time, could not be reached, was not cleared to answer, ran out of time,
+returned an error), and, in a sentence of their own, why the local model was passed over before
+it was asked at all (an ask past the window it reads, a file class it does not declare, text one
+message cannot show, a measured leg too slow for one slice). The first of those counts asks and
+not answers: `record` files every routed ask under exactly one of three outcomes, so the number is
+`answered_local + answered_api + failed`, and an ask that got no answer at all still went through
+routing. Every "of them" in the sentences after it refers to that set. The two kinds never share a
+sentence: a filter reported as *Last failure:* would show an over-cautious router as a broken
+engine, the distinction the counters already keep above. One consequence is worth knowing when
+reading the line: *switched* counts an ask the local model was never given, because its counter
+is "answered by other than the dial's first target" and a filter removes that target before the
+bound starts — the filter's own sentence is what says why. Those asks are counted separately as
+well, "the local model was not asked for *n* of them", because the reason list cannot answer how
+many there were: when the API then fails, the failure is the reason that gets recorded and the
+filter before it leaves no trace in that counter. One of the card's lines is not a count: *the
+last ask took n s* is §16's full reply duration, from the router's first send to the answer or to
+the last failure — the same instant the interactive bound counts from, so the number can be read
+against the bound it had to stay inside. It is about the last ask whatever its outcome, since one
+that got no answer still took that long to fail, and for that reason it carries no "of them". It
+is neither a model time nor a time to first token: the engine's own queueing is inside it, while
+the filters that ran before the first send and the shadow comparison offered after the answer are
+outside, because neither is part of what the owner waited for. It is written in seconds with one
+decimal — whole milliseconds are unreadable on a card, and whole seconds would show a fast local
+reply as "0 s". It reads as a record of the process, so it says "since PPMA started" rather than
+implying a lifetime total, and it appears only once a routed ask has happened: before that, or
+when the counts cannot be read, the card shows no line at all instead of a row of zeroes it cannot
+vouch for. The duration line appears the same way, and only once a reply has been timed: an ask
+whose time was not measured clears the field rather than leaving an older reply's duration beside
+a newer timestamp. A reason this build does not recognize is named rather than hidden, in a
+sentence that claims neither kind, because which one it is cannot be known here. The line never says which reply, what was asked or what was answered, because the
+counters carry none of that.
 
 **An install is a record with a strict walk, not a request.** `runtime/local_install.py` keeps
 the persisted job: `preparing_runtime → downloading → verifying → starting → benchmarking →

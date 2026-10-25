@@ -41,9 +41,10 @@ class HardwareSnapshot(BaseModel):
 
     ``snapshot_id`` names the machine, not its current weather: it is derived from the identity
     fields (platform, machine, CPU count, memory, accelerator), so two readings of an unchanged
-    machine agree and a real change gets a new id. Free disk is outside it — it moves on its own
-    while the chooser is open — and is re-checked against the chosen download at the moment of the
-    choice instead (§8.5, "重新核对磁盘/兼容性").
+    machine agree and a real change gets a new id. Free disk and memory pressure are outside it —
+    both move on their own while the chooser is open — and are read at the moment they are used
+    instead: disk against the chosen download (§8.5, "重新核对磁盘/兼容性"), pressure against what
+    may be offered right now (§8.5 line 210).
     """
 
     snapshot_id: str = Field(min_length=1)
@@ -56,10 +57,25 @@ class HardwareSnapshot(BaseModel):
     """Total physical memory; ``0`` when the platform will not say, which filters out everything
     that needs a memory promise rather than guessing one."""
     free_disk_bytes: int = Field(ge=0)
-    """Free space on the volume a model would be written to."""
+    """Free space on the volume a model would be written to; ``0`` when it could not be read.
+
+    ``0`` is the unreadable sentinel, not a full disk: the probe answers it rather than raising when
+    ``disk_usage`` refuses the volume (not mounted, denied by a sandbox), and no real volume reports
+    exactly zero bytes free (§8.5's 安装卷剩余空间). A reader must therefore say the space could not
+    be read, rather than that there is none, because the second is a claim about the machine that
+    nothing measured."""
     accelerator: Literal["apple-silicon", "cuda", "cpu", "unknown"]
     """What the platform *reports*, never what it was measured to do. ``unknown`` is honest and
     still allowed: it only withholds accelerator-specific candidates."""
+    memory_pressure: Literal["normal", "tight", "unknown"] = "unknown"
+    """Whether memory is short *right now*, which is weather rather than identity (§8.5 line 206).
+
+    ``tight`` is the machine's own judgement where the platform gives one (macOS's pressure level)
+    or free memory below the reserve §8.5 line 208 names; ``unknown`` is what a platform this build
+    cannot ask reports, and it withholds nothing. Defaulting to ``unknown`` keeps every reading
+    written before this field existed — and every caller that only names a machine — behaving
+    exactly as it did.
+    """
 
 
 class Candidate(BaseModel):
@@ -284,6 +300,20 @@ class InstallJob(BaseModel):
     ``None`` is "not measured": no answer from the daemon, an older record, or a runtime that only
     describes what it is serving and no longer had this model loaded. It is never "zero", and a
     caller keeps the requested ``context_tokens`` when it is absent.
+    """
+    context_room_measured: int | None = Field(default=None, ge=1)
+    """How many tokens of prompt the runtime really accepts once the window is set aside (R13).
+
+    Kept apart from ``window_measured`` because the two are different facts and only one of them is
+    published anywhere: the window is what the daemon says it loaded, and the room is what it turned
+    out to charge for a prompt — measured on this build's runtime at 2050 prompt tokens behind a
+    4096 window and 4098 behind an 8192 one, with everything above it cut in the middle and answered
+    as if nothing had been lost. The router holds an ask against this number when it is known, since
+    it is the number the engine actually enforces.
+
+    ``None`` is "not established", never "zero": no synthetic probe could be read, the model was
+    loaded with a *larger* window than the install was verified against (so nothing was cut), or the
+    record predates this field. A caller then falls back to the window, which is what it had before.
     """
     runtime_version: str | None = None
     """The serving runtime's own version at the moment this install probed it; ``None``: not known.

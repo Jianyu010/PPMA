@@ -143,6 +143,32 @@ class LocalRuntime(Protocol):
         """
         ...
 
+    def context_room(self, model: str, window: int) -> int | None:
+        """How many tokens of prompt this runtime really accepts at ``window``, measured (§20 R13).
+
+        A window is not a room. A daemon advertises the context it loaded and then keeps a slice of
+        it back for the answer, so a prompt at the window's size is cut in the middle: measured on
+        this build's runtime, a 4096 window took 2050 prompt tokens and a 8192 window took 4098, cut
+        silently, with the truncated prompt evaluated and answered as if nothing had been lost. That
+        is the failure §20 R13 exists to prevent, and no advertised number states it — the reserve
+        is a property of the load, of the runtime's version, and of an argument PPMA may not even
+        send (the ask path carries no ``options``), so it cannot be read off anything.
+
+        It can be measured, which is what this method is for: send one prompt far larger than
+        ``window`` and read back how many tokens the runtime actually evaluated. A cut prompt
+        reports the room rather than its own size, so the number that comes back is the room.
+        ``window`` sizes the probe (its prompt is a fixed multiple of it), which is why the caller
+        passes the window it believes it has: a window that is overstated is corrected here, and a
+        probe that was not cut at all establishes nothing rather than guessing.
+
+        ``None`` is "this runtime did not say", and it covers a daemon that answers nothing usable
+        and the case where the answer came back smaller than the prompt could possibly have been —
+        the same "not known" the rest of this port keeps, which never blocks an ask and never
+        widens a window. A daemon that refuses the probe raises, like every other call here, and it
+        is the caller's judgement that a missing room is not a failed install.
+        """
+        ...
+
     def measure(self, model: str, ask: SyntheticAsk) -> Measurement:
         """Run one synthetic check and report what it took, on PPMA's clock (§8.4, D13).
 

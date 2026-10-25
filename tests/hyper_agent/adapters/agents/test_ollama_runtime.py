@@ -279,6 +279,92 @@ def test_a_window_question_with_a_blank_tag_opens_no_socket() -> None:
     assert opened == []
 
 
+def _probe_body(opened: list[FakeConnection], index: int = 0) -> dict[str, object]:
+    """The body of the synthetic call the client sent, decoded."""
+    method, path, body = opened[index].calls[0]
+    assert (method, path) == ("POST", "/api/generate")
+    assert body is not None
+    decoded = json.loads(body)
+    assert isinstance(decoded, dict)
+    return decoded
+
+
+def test_the_room_a_window_leaves_is_measured_by_asking_for_more_than_it() -> None:
+    """§20 R13: half of a 4096 window, which is what this runtime was measured to charge."""
+    runtime, opened = _runtime(_json_response({"prompt_eval_count": 2050, "response": "a"}))
+    assert runtime.context_room("qwen3:0.6b", 4096) == 2050
+    body = _probe_body(opened)
+    assert body["model"] == "qwen3:0.6b"
+    assert body["stream"] is False
+    assert body["think"] is False, "a model left to deliberate would spend the probe's budget"
+    assert body["options"] == {"num_predict": 1}
+    prompt = body["prompt"]
+    assert isinstance(prompt, str)
+    assert len(prompt) >= 4096 * 8, "the probe has to be too big for any room below the window"
+    assert opened[0].closed
+
+
+def test_an_overstated_window_is_corrected_by_what_the_runtime_charged() -> None:
+    """The §12 case: a daemon at its 4K default under a catalogued 40K cuts to its own room."""
+    runtime, opened = _runtime(_json_response({"prompt_eval_count": 2050, "response": "a"}))
+    assert runtime.context_room("qwen3:0.6b", 40000) == 2050
+    prompt = _probe_body(opened)["prompt"]
+    assert isinstance(prompt, str)
+    assert len(prompt) >= 40000 * 8, "sized from the window the caller believed it had"
+
+
+@pytest.mark.parametrize("counted", [4096, 4097, 8192])
+def test_a_prompt_that_came_back_whole_establishes_no_room(counted: int) -> None:
+    """A count at or above the window means nothing was hidden, so there is no room to report."""
+    runtime, _ = _runtime(_json_response({"prompt_eval_count": counted, "response": "a"}))
+    assert runtime.context_room("qwen3:0.6b", 4096) is None
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"response": "a"},
+        {"prompt_eval_count": 0, "response": "a"},
+        {"prompt_eval_count": -3, "response": "a"},
+        {"prompt_eval_count": "2050", "response": "a"},
+        {"prompt_eval_count": True, "response": "a"},
+    ],
+)
+def test_a_room_the_daemon_did_not_give_is_not_established(answer: dict[str, object]) -> None:
+    """``None`` is "not measured", never a room of zero and never a room inferred from nothing."""
+    runtime, _ = _runtime(_json_response(answer))
+    assert runtime.context_room("qwen3:0.6b", 4096) is None
+
+
+def test_a_room_probe_the_daemon_refuses_in_its_body_raises() -> None:
+    """A 200 that carries ``error`` is a refusal with a reason, and the reason is worth logging."""
+    runtime, _ = _runtime(_json_response({"error": "input length exceeds available context"}))
+    with pytest.raises(LocalRuntimeError, match="exceeds available context"):
+        runtime.context_room("qwen3:0.6b", 4096)
+
+
+def test_a_refused_room_probe_raises_so_the_caller_can_swallow_it() -> None:
+    """The install probe ignores this, but a daemon that answered HTTP 500 is not a measurement."""
+    runtime, _ = _runtime(FakeResponse(status=500, body=b'{"error": "too long"}'))
+    with pytest.raises(LocalRuntimeError, match="HTTP 500"):
+        runtime.context_room("qwen3:0.6b", 4096)
+
+
+@pytest.mark.parametrize("window", [0, -1])
+def test_a_room_probe_for_a_window_that_is_not_a_window_opens_no_socket(window: int) -> None:
+    runtime, opened = _runtime()
+    with pytest.raises(ValueError, match="window"):
+        runtime.context_room("qwen3:0.6b", window)
+    assert opened == []
+
+
+def test_a_room_probe_with_a_blank_tag_opens_no_socket() -> None:
+    runtime, opened = _runtime()
+    with pytest.raises(ValueError, match="blank"):
+        runtime.context_room("  ", 4096)
+    assert opened == []
+
+
 def test_a_pull_streams_progress_and_answers_what_the_tag_resolved_to() -> None:
     runtime, opened = _runtime(
         _events(

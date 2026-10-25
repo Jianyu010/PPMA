@@ -305,10 +305,16 @@ def test_the_status_models_have_nowhere_to_put_a_prompt() -> None:
         "answered_api",
         "answered_local",
         "switched",
+        # One integer: how many asks a step-2 filter kept from the local model at all. A count, so
+        # it says nothing about what was asked (§16, §20 R13).
+        "not_asked",
         "failed",
         "reasons",
         "last_reason",
         "last_at",
+        # One duration: how long the last routed ask took, in whole milliseconds (§16). A number
+        # about this process's own waiting, so it names nothing that was asked.
+        "last_latency_ms",
         "shadow",
     }
     assert set(ShadowCoverage.model_fields) == {

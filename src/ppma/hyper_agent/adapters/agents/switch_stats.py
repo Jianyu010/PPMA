@@ -3,9 +3,10 @@
 The router switches engines, and a switch that leaves no trace is indistinguishable from a
 routing bug: the owner cannot tell "the API was down, the local model answered" from "everything
 is fine". These counters are that trace, and they are deliberately poor in information — which
-engine was tried first, which one answered, how often the second one had to, and why the first
-failed. No request id, task text, label, prompt or answer is stored, so the numbers are safe to
-show and cannot reconstruct what was asked.
+engine was tried first, which one answered, how often the other one had to answer instead, how
+often the local model was passed over before it was asked at all, and the reason kept for the
+latest of those. No request id, task text, label, prompt or answer is stored, so the numbers are
+safe to show and cannot reconstruct what was asked.
 
 They are process-local and never persisted: a restart starts from zero, and nothing here feeds a
 routing decision — this is a mirror of what happened, not a policy input. The lock is a short
@@ -51,10 +52,12 @@ class SwitchStats:
         self._first: Counter[str] = Counter()
         self._answered: Counter[str] = Counter()
         self._switched = 0
+        self._not_asked = 0
         self._failed = 0
         self._reasons: Counter[str] = Counter()
         self._last_reason: SwitchReason | None = None
         self._last_at: datetime | None = None
+        self._last_latency_ms: int | None = None
 
     def record(
         self,
@@ -62,15 +65,33 @@ class SwitchStats:
         first: RouteTarget,
         answered: RouteTarget | None,
         reason: SwitchReason | None = None,
+        not_asked: bool = False,
+        latency_ms: int | None = None,
     ) -> None:
         """Count one ask: ``first`` was tried first, ``answered`` answered (``None``: nobody).
 
-        ``reason`` is the failure that made the first target unusable — set whenever the ask
-        moved to the other target or ended without an answer, and never for a first-target answer.
+        ``reason`` says why the ask did not go to the local model: the failure that ended the first
+        attempt, or one of the step-2 filters that kept the local model from being asked at all
+        (§20 R13). A filter is recorded although nothing failed: ``first`` is the dial's target
+        rather than the engine that was tried, the local one is dropped from the order before the
+        bound starts, and the API answering it therefore counts as a switch.
+
+        ``not_asked`` says a filter is what dropped it. It is an argument of its own rather than
+        something read off ``reason`` because the two part company when the API then fails: the
+        failure is what ``reason`` records, and the filter before it would leave no trace at all.
+
+        ``latency_ms`` is how long this ask took, in whole milliseconds, between the moment the
+        router started its first attempt and this record - the reply's own latency, measured
+        against the same origin as the bound it had to stay inside (§16). ``None`` means the
+        caller did not measure it. It is written on every ask rather than only when a value
+        arrives: the field describes the last ask, so an untimed one has to clear it instead of
+        leaving the previous reply's duration beside a newer ``last_at``.
         """
         with self._lock:
             self._asks += 1
             self._first[first] += 1
+            if not_asked:
+                self._not_asked += 1
             if answered is None:
                 self._failed += 1
             else:
@@ -81,6 +102,7 @@ class SwitchStats:
                 self._reasons[reason] += 1
                 self._last_reason = reason
             self._last_at = self._clock()
+            self._last_latency_ms = latency_ms
 
     def snapshot(self) -> RoutingCounts:
         """A consistent copy of the counts, named the way the API and the GUI read them."""
@@ -92,8 +114,10 @@ class SwitchStats:
                 answered_api=self._answered["api"],
                 answered_local=self._answered["local"],
                 switched=self._switched,
+                not_asked=self._not_asked,
                 failed=self._failed,
                 reasons=dict(self._reasons),
                 last_reason=self._last_reason,
                 last_at=self._last_at,
+                last_latency_ms=self._last_latency_ms,
             )

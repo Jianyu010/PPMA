@@ -8,11 +8,12 @@ read from the sources, and its arithmetic and its behaviour run under ``node`` w
 import json
 import shutil
 import subprocess
-from typing import Any, cast
+from typing import Any, cast, get_args
 
 import pytest
 
 from ppma.api.gui import ASSETS
+from ppma.hyper_agent.ports.settings import SwitchReason
 
 ASSET = ASSETS / "js"
 
@@ -416,7 +417,7 @@ def test_the_counts_become_sentences_in_order() -> None:
       const dial = await import({json.dumps(module)});
       const full = dial.activityItems({{
         asks: 4, first_api: 3, first_local: 1, answered_api: 2, answered_local: 2,
-        switched: 2, failed: 0, reasons: {{ timeout: 2 }}, last_reason: "timeout",
+        switched: 2, not_asked: 1, failed: 0, reasons: {{ timeout: 2 }}, last_reason: "timeout",
       }});
       console.log(JSON.stringify({{
         full: full.map((item) => [item.key, item.vars]),
@@ -426,28 +427,104 @@ def test_the_counts_become_sentences_in_order() -> None:
           .map((item) => [item.key, item.vars]),
         unknown: dial.activityItems({{ asks: 1, last_reason: "something-new" }})
           .map((item) => [item.key, item.vars]),
+        skipped: dial.activityItems({{ asks: 2, first_local: 2, answered_api: 2, switched: 2,
+          not_asked: 2, failed: 0, reasons: {{ "text-dropped": 2 }}, last_reason: "text-dropped" }})
+          .map((item) => [item.key, item.vars]),
+        filtered_failure: dial.activityItems({{ asks: 1, first_local: 1, answered_api: 0,
+          switched: 0, not_asked: 1, failed: 1, reasons: {{ error: 1 }}, last_reason: "error" }})
+          .map((item) => [item.key, item.vars]),
+        timed: dial.activityItems({{ asks: 1, answered_local: 1, last_latency_ms: 2400 }})
+          .map((item) => [item.key, item.vars]),
       }}));
     """
     answer = _run_node(script)
     assert answer["full"] == [
-        ["Since PPMA started: {n} replies answered.", {"n": 4}],
+        ["Since PPMA started: {n} went through routing.", {"n": 4}],
         ["The local model answered {n} of them.", {"n": 2}],
+        ["The local model was not asked for {n} of them.", {"n": 1}],
         ["{n} switched to the other engine.", {"n": 2}],
         ["Last failure: no answer in time.", {}],
+    ], "no duration was reported, so the card claims none"
+    # §16's full reply duration: the last ask's own time, said after the reason and in seconds,
+    # because a duration is not a count and "0 s" would be a lie about a fast local reply.
+    assert answer["timed"] == [
+        ["Since PPMA started: {n} went through routing.", {"n": 1}],
+        ["The local model answered {n} of them.", {"n": 1}],
+        ["The last ask took {n} s.", {"n": "2.4"}],
     ]
     # No routed reply yet, or no readable counts: no line at all, rather than a row of zeroes.
     assert answer["quiet"] == []
     assert answer["missing"] == []
     assert answer["unanswered"] == [
-        ["Since PPMA started: {n} replies answered.", {"n": 1}],
+        ["Since PPMA started: {n} went through routing.", {"n": 1}],
         ["{n} got no answer from either engine.", {"n": 1}],
         ["Last failure: returned an error.", {}],
     ]
-    # A reason this build does not know is named, never hidden.
+    # A reason this build does not know is named, never hidden — and it is not called a failure
+    # either, because whether it was one cannot be known from a name this build cannot read.
     assert answer["unknown"] == [
-        ["Since PPMA started: {n} replies answered.", {"n": 1}],
-        ["Last failure: something-new.", {}],
+        ["Since PPMA started: {n} went through routing.", {"n": 1}],
+        ["Unknown routing reason: something-new.", {}],
     ]
+    # The counts a filter really produces: `first` is the dial's target, so the API answering it is
+    # a switch and nothing failed, and the local model was never handed the ask — the line says
+    # that rather than "Last failure" (§16, §20 R13).
+    assert answer["skipped"] == [
+        ["Since PPMA started: {n} went through routing.", {"n": 2}],
+        ["The local model was not asked for {n} of them.", {"n": 2}],
+        ["{n} switched to the other engine.", {"n": 2}],
+        ["The local model was not asked: the text is longer than one message shows.", {}],
+    ]
+    # The case no reason list could report: a filter dropped the local leg and the API then failed,
+    # so the reason recorded is the failure. The skip is still true and is still counted.
+    assert answer["filtered_failure"] == [
+        ["Since PPMA started: {n} went through routing.", {"n": 1}],
+        ["The local model was not asked for {n} of them.", {"n": 1}],
+        ["{n} got no answer from either engine.", {"n": 1}],
+        ["Last failure: returned an error.", {}],
+    ]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to check the counts' lines")
+def test_the_first_line_counts_asks_and_not_answers() -> None:
+    """#773 §16: an ask nobody answered is still one that went through routing.
+
+    ``record`` files every routed ask under exactly one of ``answered_local``, ``answered_api`` and
+    ``failed``, so ``asks`` is those three added up. The line that counts them therefore cannot say
+    "replies answered": with one answer and one ask that got none it would report two replies, and
+    the sentence below it would report no answer for one of the same two asks.
+    """
+    module = (ASSET / "preference.js").as_uri()
+    script = f"""
+      const dial = await import({json.dumps(module)});
+      const render = (counts) => dial.activityItems(counts)
+        .map((item) => Object.entries(item.vars).reduce(
+          (line, pair) => line.split("{{" + pair[0] + "}}").join(String(pair[1])), item.key));
+      console.log(JSON.stringify({{
+        mixed: render({{ asks: 2, answered_local: 1, failed: 1, reasons: {{ error: 1 }},
+          last_reason: "error" }}),
+        one: render({{ asks: 1, answered_api: 1 }}),
+        unanswered: render({{ asks: 1, failed: 1, last_reason: "error" }}),
+      }}));
+    """
+    answer = _run_node(script)
+    # Two asks, one answered: the first line says two, and a later line says one got no answer.
+    # Both are true of the same set, which is what every "of them" below refers to.
+    assert answer["mixed"] == [
+        "Since PPMA started: 2 went through routing.",
+        "The local model answered 1 of them.",
+        "1 got no answer from either engine.",
+        "Last failure: returned an error.",
+    ]
+    # Count before verb, so one ask needs no plural noun to disagree with it.
+    assert answer["one"] == ["Since PPMA started: 1 went through routing."]
+    # Nothing of this ask was answered, and no line here says it was.
+    assert answer["unanswered"] == [
+        "Since PPMA started: 1 went through routing.",
+        "1 got no answer from either engine.",
+        "Last failure: returned an error.",
+    ]
+    assert not any("answered" in line for line in answer["unanswered"])
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node to render the card")
@@ -468,23 +545,95 @@ def test_the_card_shows_what_routing_did_beside_the_dial() -> None:
       }} }});
       const quiet = localCard(view, {{ diagnostics: {{ asks: 0 }} }});
       const unread = localCard(view, {{}});
+      const skipped = localCard(view, {{ diagnostics: {{
+        asks: 2, first_local: 2, answered_api: 2, switched: 2, failed: 0,
+        reasons: {{ "too-large": 2 }}, last_reason: "too-large",
+      }} }});
       const block = (card) => {{
         const node = walk(card).find((item) => "data-routing-activity" in item.attrs);
         return node ? text(node) : null;
       }};
       console.log(JSON.stringify({{
         shown: block(counting), quiet: block(quiet), unread: block(unread),
+        skipped: block(skipped),
       }}));
     """
     answer = _run_node(script)
     assert answer["shown"] == (
-        "What PPMA did Since PPMA started: 3 replies answered. "
+        "What PPMA did Since PPMA started: 3 went through routing. "
         "The local model answered 2 of them. "
         "2 switched to the other engine. "
         "Last failure: was not cleared to answer."
     )
     assert answer["quiet"] is None
     assert answer["unread"] is None
+    # The card itself must read the filter sentence as a decision, not as a failure: this is the
+    # line an owner sees when the ask was too big for the local window and the API answered it,
+    # with no engine broken anywhere in the story.
+    assert answer["skipped"] == (
+        "What PPMA did Since PPMA started: 2 went through routing. "
+        "2 switched to the other engine. "
+        "The local model was not asked: the ask is bigger than the window it reads."
+    )
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to read the reason's words")
+def test_every_switch_reason_has_words_and_only_a_failure_is_called_one() -> None:
+    """#773 §16: all nine reasons are worded, in the two buckets the counters already keep."""
+    module = (ASSET / "preference.js").as_uri()
+    script = f"""
+      const dial = await import({json.dumps(module)});
+      const names = [...Object.keys(dial.FAILURE_WORDS), ...Object.keys(dial.FILTER_WORDS)];
+      console.log(JSON.stringify({{
+        failures: Object.keys(dial.FAILURE_WORDS).sort(),
+        filters: Object.keys(dial.FILTER_WORDS).sort(),
+        sentences: Object.fromEntries(names.map((name) => [name, dial.reasonSentence(name)])),
+      }}));
+    """
+    answer = _run_node(script)
+    # The port is the list to keep up with: a tenth reason added there fails here, not in the card.
+    assert set(answer["failures"]) | set(answer["filters"]) == set(get_args(SwitchReason))
+    # §16's own split — five transport causes, four step-2 filters — and no name in both buckets.
+    assert answer["failures"] == ["error", "not-cleared", "out-of-time", "timeout", "unreachable"]
+    assert answer["filters"] == ["no-media", "text-dropped", "too-large", "too-slow"]
+    for name, sentence in answer["sentences"].items():
+        assert sentence.endswith("."), name
+        # A filter is a decision taken before anything is sent, so only a failure may say so.
+        assert sentence.startswith("Last failure: ") == (name in answer["failures"]), name
+    # No machine spelling reaches the owner: the four filter names are hyphenated and never appear
+    # as themselves in any sentence, their own included ("was too long for the local model" was).
+    for sentence in answer["sentences"].values():
+        assert not any(name in sentence for name in answer["filters"]), sentence
+    # Nine reasons, nine sentences: two that read alike would hide one of them behind the other.
+    assert len(set(answer["sentences"].values())) == 9
+
+
+def test_the_skipped_local_model_is_explained_in_chinese() -> None:
+    """#946: the four filter sentences are translated, and the failure wording of one is gone."""
+    zh = (ASSET / "i18n" / "zh.js").read_text(encoding="utf-8")
+    pairs = [
+        (
+            "The local model was not asked: the ask is bigger than the window it reads.",
+            "没有交给本地模型：这条问题超过了它能读入的窗口。",  # noqa: RUF001
+        ),
+        (
+            "The local model was not asked: it does not read this kind of file.",
+            "没有交给本地模型：这种文件它读不了。",  # noqa: RUF001
+        ),
+        (
+            "The local model was not asked: its own answers take longer than one attempt.",
+            "没有交给本地模型：它自己的回答比一次尝试能等的时间还长。",  # noqa: RUF001
+        ),
+        (
+            "The local model was not asked: the text is longer than one message shows.",
+            "没有交给本地模型：文本比一条消息能显示的更长。",  # noqa: RUF001
+        ),
+    ]
+    for key, value in pairs:
+        assert f'"{key}": "{value}"' in zh, key
+    # `too-large` used to be worded as a failure here; a filter is not one, so that entry is gone
+    # rather than left beside the sentence that replaced it.
+    assert "Last failure: was too long for the local model to read whole." not in zh
 
 
 def test_the_page_reads_the_counts_and_never_caches_them() -> None:
@@ -508,9 +657,12 @@ def test_the_counts_line_speaks_the_owners_language() -> None:
     zh = (ASSET / "i18n" / "zh.js").read_text(encoding="utf-8")
     for text in (
         '"What PPMA did"',
-        '"自本次启动以来，已回答 {n} 条。"',  # noqa: RUF001
+        '"自本次启动以来，路由处理了 {n} 条。"',  # noqa: RUF001
         '"其中 {n} 条由本地模型回答。"',
-        '"有 {n} 条在失败后改用了另一个模型。"',
+        '"其中 {n} 条没有交给本地模型。"',
+        # Nothing here says "after a failure": a switch the counters record may be a filter that
+        # kept the local model from being asked at all, and that is not a failure (§16).
+        '"有 {n} 条由另一个模型回答。"',
         '"有 {n} 条两个模型都没能回答。"',
         # The fullwidth punctuation is the wording, not a typo.
         "最近一次失败：没有及时回答。",  # noqa: RUF001

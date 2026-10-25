@@ -88,9 +88,13 @@ from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_http import (
 from ppma.hyper_agent.adapters.harnesses.roster import Candidate
 from ppma.hyper_agent.adapters.local.catalog import (
     MEMORY_HEADROOM,
-    disk_shortfall,
+    SHORT_DISK,
+    TIGHT_MEMORY,
+    UNREAD_DISK,
+    UNREAD_MEMORY,
     entry,
     recommend,
+    withheld,
 )
 from ppma.hyper_agent.adapters.local.hardware import probe as probe_hardware
 from ppma.hyper_agent.adapters.local.peak import memory_requirement
@@ -628,6 +632,8 @@ def _shadow_evidence(evidence: EngineEvidence) -> ShadowEvidence:
         lower_bound=evidence.lower_bound,
         blockers=evidence.blockers(),
         sufficient=evidence.sufficient(),
+        draw_rates=evidence.draw_rates,
+        unrated=evidence.unrated,
     )
 
 
@@ -1483,6 +1489,7 @@ class EngineManager:
             catalog_selection=self._local_selection,
             installed_model=installed.model if installed is not None else None,
             context_tokens=self._bound_window(installed),
+            context_room_tokens=self._bound_context_room(installed),
             media=self._bound_media(installed),
             runtime_version=self._bound_runtime_version(installed),
             removable=installed is not None and installed.already_present is False,
@@ -1522,6 +1529,33 @@ class EngineManager:
         if chosen is None:
             return measured
         return min(chosen, measured)
+
+    def _bound_context_room(self, installed: InstallJob | None) -> int | None:
+        """How much prompt the bound local engine really takes, when the install measured it (R13).
+
+        The window above is what the engine claims; this is what it was charged and cut to, and only
+        a measurement can say it — the reserve between the two is a property of the load that no
+        daemon publishes and that the delivered ask path cannot ask about, carrying no ``options``.
+        Measured on this build's runtime at 2050 prompt tokens behind a 4096 window and 4098 behind
+        an 8192 one, with the excess cut in the middle: an ask held against the window alone is an
+        ask already over the room (§12).
+
+        Like the media classes and unlike the window it does not depend on who started the daemon.
+        A window from ``context_tokens`` is a fact about a launch PPMA performed, so it is withheld
+        for a service the owner started; a room is a fact about the engine that answered a synthetic
+        prompt, and the install measured it whether or not PPMA launched anything. What it does
+        require is that the record names the model bound now, so a leftover record for a swapped
+        model cannot speak for the new one.
+
+        ``None`` is "not established" — no probe was read, the model was loaded with a larger
+        window than the install was verified against, or the record predates the field — and the
+        router then holds its ask against the window, which is what it did before there was a room.
+        """
+        if installed is None:
+            return None
+        if installed.model != (self._local_binding or {}).get("model"):
+            return None
+        return installed.context_room_measured
 
     def _bound_runtime_version(self, installed: InstallJob | None) -> str | None:
         """The runtime build the bound model's install was proved against (§20 E04).
@@ -1916,9 +1950,14 @@ class EngineManager:
     def _offered_candidate(self, offered: CandidateList, catalog_id: str) -> InstallCandidate:
         """The candidate this machine still offers, or a reason the choice cannot be honoured.
 
-        A candidate that fits the machine but no longer fits the disk gets its own sentence, with
-        the two numbers, rather than the same "not a candidate" as an install this hardware could
-        never hold: the owner can act on a shortfall and cannot act on a mystery.
+        Each way the list can withhold a candidate gets the sentence the owner can act on, rather
+        than the same "not a candidate" for every one of them: the reason is read from
+        :func:`withheld`, the function that built the list, so the refusal names the reading that
+        withheld it and cannot disagree with the note under an empty list. A download that no
+        longer fits keeps its two numbers; a volume nobody could read keeps its own sentence,
+        because "0 GB is free, free some space" would send the owner looking for room that may be
+        there in plenty; and memory that is tight right now says so, instead of denying a model
+        this machine can hold until the pressure clears.
         """
         chosen = next(
             (candidate for candidate in offered.candidates if candidate.catalog_id == catalog_id),
@@ -1927,8 +1966,28 @@ class EngineManager:
         if chosen is not None:
             return chosen
         known = entry(catalog_id)
-        short = disk_shortfall(known, offered.snapshot) if known is not None else 0
-        if known is not None and short:
+        if known is None:
+            raise ValueError(f"{catalog_id} is not a candidate this machine can install")
+        reason = withheld(known, offered.snapshot)
+        if reason == UNREAD_MEMORY:
+            raise ValueError(
+                f"{known.model} cannot be sized: this build could not read how much memory this "
+                "machine has, so it cannot say whether the model fits. Read the candidates again "
+                "once the machine reports its memory"
+            )
+        if reason == UNREAD_DISK:
+            raise ValueError(
+                f"{known.model} was not offered: this build could not read the free space on the "
+                f"volume the {_gib(known.download_bytes)} GB download would land on, so it cannot "
+                "say whether it fits. Read the candidates again once that volume answers"
+            )
+        if reason == TIGHT_MEMORY:
+            raise ValueError(
+                f"{known.model} is not offered while memory is tight: only the lightweight model "
+                "is offered until the pressure clears, so choose the lighter model or read the "
+                "candidates again later"
+            )
+        if reason == SHORT_DISK:
             raise ValueError(
                 f"{known.model} no longer fits: the download needs "
                 f"{_gib(known.download_bytes)} GB and {_gib(offered.snapshot.free_disk_bytes)} GB "
