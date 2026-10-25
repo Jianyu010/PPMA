@@ -235,7 +235,42 @@ class CandidateTests(unittest.TestCase):
         assert frozen().manifest_digest != frozen(manifest=alternative).manifest_digest
 
     def test_freeze_deterministic(self) -> None:
-        assert frozen() == frozen(existing_sha=A)
+        first = frozen()
+        assert first == frozen(
+            existing_sha=A, existing_manifest_digest=first.manifest_digest
+        )
+
+    def test_same_sha_without_authenticated_old_pins_is_blocked(self) -> None:
+        assert frozen(existing_sha=A).state == "BLOCKED"
+        assert frozen(existing_manifest_digest=D).state == "BLOCKED"
+
+    def test_same_sha_changed_pins_or_cutoff_cannot_rewrite_candidate(self) -> None:
+        first = frozen()
+        altered = pins()
+        altered["backend"] = E
+        with patch.object(socket.socket, "connect", side_effect=AssertionError("network touched")):
+            assert (
+                frozen(
+                    existing_sha=A,
+                    existing_manifest_digest=first.manifest_digest,
+                    manifest=altered,
+                ).state
+                == "BLOCKED"
+            )
+            assert (
+                frozen(
+                    existing_sha=A,
+                    existing_manifest_digest=first.manifest_digest,
+                    cutoff_at="2026-10-24T08:59:00Z",
+                ).state
+                == "BLOCKED"
+            )
+            assert (
+                frozen(
+                    existing_sha=A, existing_manifest_digest=first.manifest_digest
+                )
+                == first
+            )
 
     def test_equivalent_utc_cutoff_spelling_has_one_manifest_digest(self) -> None:
         for cutoff in ("2026-10-24T09:00:00+00:00", "2026-10-24T09:00:00.000Z"):
