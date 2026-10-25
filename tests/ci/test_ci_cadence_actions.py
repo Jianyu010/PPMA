@@ -113,9 +113,7 @@ class ActionsTests(unittest.TestCase):
     def test_final_refresh_attempt_identity_is_strict_integer(self) -> None:
         run = dict(self.gh.run, run_attempt=1)
         with patch.object(socket.socket, "connect", side_effect=AssertionError("network")):
-            assert ci_cadence_actions._completed_nightly_identity(
-                run, run_id=RUN, attempt=1, sha=A
-            )
+            assert ci_cadence_actions._completed_nightly_identity(run, run_id=RUN, attempt=1, sha=A)
             for invalid in (True, 1.0, "1", None):
                 with self.subTest(attempt=invalid):
                     run["run_attempt"] = invalid
