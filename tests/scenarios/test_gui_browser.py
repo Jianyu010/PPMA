@@ -899,14 +899,26 @@ def test_valid_gui_click_cli_preserves_step_shape(monkeypatch: Any, tmp_path: Pa
     source.write_text(json.dumps(case), encoding="utf-8")
     received: list[dict[str, Any]] = []
 
-    def fake_run(_origin: str, validated: dict[str, Any], _out: Path, **_kwargs: Any) -> dict[str, Any]:
+    def fake_run(
+        _origin: str, validated: dict[str, Any], _out: Path, **_kwargs: Any
+    ) -> dict[str, Any]:
         received.append(validated)
         return {"status": "PASS"}
 
     monkeypatch.setattr(gui_browser, "run", fake_run)
-    assert gui_browser.main(
-        ["--base-url", "http://127.0.0.1:8765", "--case", str(source), "--out", str(tmp_path / "out")]
-    ) == 0
+    assert (
+        gui_browser.main(
+            [
+                "--base-url",
+                "http://127.0.0.1:8765",
+                "--case",
+                str(source),
+                "--out",
+                str(tmp_path / "out"),
+            ]
+        )
+        == 0
+    )
     assert received[0]["steps"] == case["steps"]
     assert "value" not in received[0]["steps"][0]["gui"]
 
