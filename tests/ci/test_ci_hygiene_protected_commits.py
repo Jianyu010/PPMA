@@ -45,9 +45,7 @@ class FakeApi:
 
 
 @pytest.mark.parametrize("keyword", ["Closes", "Fixes", "Resolves"])
-def test_commit_closing_reservoir_is_hard_error(
-    keyword: str, capsys: Any
-) -> None:
+def test_commit_closing_reservoir_is_hard_error(keyword: str, capsys: Any) -> None:
     assert hygiene(FakeApi(message=f"{keyword} #1370"), 99) == 1
     assert "Protected scenario reservoir #1370" in capsys.readouterr().out
 
@@ -57,9 +55,7 @@ def test_title_closing_reservoir_is_hard_error(capsys: Any) -> None:
     assert "Protected scenario reservoir #1370" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize(
-    "message", ["Refs #1370", "Part of #1370", "Closes other/repo#1370"]
-)
+@pytest.mark.parametrize("message", ["Refs #1370", "Part of #1370", "Closes other/repo#1370"])
 def test_nonclosing_keywords_allowed(message: str, capsys: Any) -> None:
     assert hygiene(FakeApi(message=message), 99) == 0
     assert "Protected scenario reservoir #1370" not in capsys.readouterr().out
