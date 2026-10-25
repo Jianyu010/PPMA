@@ -20,6 +20,7 @@ gateway cannot enforce is ignored rather than represented as enforced.
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any
@@ -67,11 +68,13 @@ class JiuwenSwarmAgent:
         transport: LazyA2AHttpTransport | Callable[[Mapping[str, Any]], Awaitable[object]],
         *,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        monotonic: Callable[[], float] = time.monotonic,
         new_id: Callable[[], str] = lambda: uuid4().hex,
         model: str | None = None,
     ) -> None:
         self._transport = transport
         self._clock = clock
+        self._monotonic = monotonic
         self._new_id = new_id
         self._model = model
 
@@ -94,22 +97,29 @@ class JiuwenSwarmAgent:
             refusal.calls = 0
             raise refusal
         prompt = render_prompt(request)
-        timeout = (
+        wall_seconds = (
             request.budget.max_seconds
             if request.budget.max_seconds is not None
             else DEFAULT_ASK_SECONDS
         )
-        if request.deadline is not None:
-            remaining = (request.deadline - self._clock()).total_seconds()
+        started = self._monotonic()
+
+        def remaining_timeout() -> float:
+            # The deadline is shared by both shape attempts, never renewed on re-ask.
+            remaining = wall_seconds - (self._monotonic() - started)
+            if request.deadline is not None:
+                remaining = min(remaining, (request.deadline - self._clock()).total_seconds())
             if remaining <= 0:
                 error = PermanentInferenceError(
-                    f"jiuwenswarm-a2a task={request.task}: deadline already passed"
+                    f"jiuwenswarm-a2a task={request.task}: deadline or wall budget exhausted"
                 )
                 error.calls = 0
                 raise error
-            timeout = min(timeout, remaining)
+            return remaining
 
         async def call(reask: Any) -> RawAnswer:
+            # Refuse before allocating a second identity if the first reply used the budget.
+            remaining_timeout()
             text = prompt
             if reask is not None:
                 text = (
@@ -130,8 +140,10 @@ class JiuwenSwarmAgent:
             context_id = f"ppma-{request_id}"
             payload = build_message(text, request_id, context_id)
             encode_request(payload, limit=MAX_ASK_BYTES)
+            # Encoding itself takes time; re-check immediately before the physical POST.
+            remaining = remaining_timeout()
             try:
-                response = await asyncio.wait_for(self._transport(payload), timeout=timeout)
+                response = await asyncio.wait_for(self._transport(payload), timeout=remaining)
             except A2AEgressError as exc:
                 if exc.calls == 0:
                     raise

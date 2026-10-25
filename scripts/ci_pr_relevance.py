@@ -104,8 +104,11 @@ def _relevance_reason(body: str) -> str:
     return ""
 
 
-def _ai_attestation(gh: Reader, pull: dict[str, Any]) -> tuple[str, str, str] | None:
-    """``(verdict, submitted_at, reason)`` of the newest usable AI relevance review.
+def _ai_attestation(gh: Reader, pull: dict[str, Any]) -> tuple[str, str, str, str] | None:
+    """``(verdict, run start, reason, submitted_at)`` of the newest decided AI verdict.
+
+    The run start is the checkpoint a `current` verdict stands for; the submission is when the
+    verdict existed, which a maintainer label must postdate to override a `stale` one.
 
     The review must be posted by the review bot for this head, carry the relevance marker, and
     have come from a successful ``pull_request_target`` run of main's review workflow while that
@@ -123,7 +126,7 @@ def _ai_attestation(gh: Reader, pull: dict[str, Any]) -> tuple[str, str, str] | 
         )
     except (urllib.error.URLError, TimeoutError, ValueError, KeyError, TypeError):
         return None
-    candidates: list[tuple[str, str, str]] = []
+    candidates: list[tuple[str, str, str, str]] = []
     for review in reviews:
         if not isinstance(review, dict) or (review.get("user") or {}).get("login") != AI_AUTHOR:
             continue
@@ -131,17 +134,23 @@ def _ai_attestation(gh: Reader, pull: dict[str, Any]) -> tuple[str, str, str] | 
         found = RELEVANCE.findall(body)
         if sha not in REVIEW_MARKER.findall(body) or not found:
             continue
+        verdict = found[-1][0]
+        if verdict == "unknown":
+            continue  # no judgement: it neither attests nor hides an earlier `stale`
         at = str(review.get("submitted_at") or "")
-        produced = any(
-            run.get("event") == "pull_request_target"
+        started = [
+            str(run.get("run_started_at") or "")
+            for run in runs
+            if run.get("event") == "pull_request_target"
             and run.get("head_sha") == sha
             and run.get("conclusion") == "success"
             and str(run.get("run_started_at") or "") <= at <= str(run.get("updated_at") or "")
-            for run in runs
-        )
-        if produced:
-            candidates.append((found[-1][0], at, _relevance_reason(body)))
-    return max(candidates, key=lambda c: c[1]) if candidates else None
+        ]
+        if started:
+            # The verdict covers what the reviewer read, which was after its run started: the
+            # run's start, not the review's submission, is the checkpoint it can stand for.
+            candidates.append((verdict, max(started), _relevance_reason(body), at))
+    return max(candidates, key=lambda c: c[3]) if candidates else None
 
 
 def checkpoint(gh: Reader, pull: dict[str, Any], history: MergeHistory | None = None) -> str:
@@ -377,7 +386,9 @@ def relevance_problems(
         return [f"relevance attestation evidence unavailable: {type(exc).__name__}"]
     ai = _ai_attestation(gh, pull)
     current = ai[1] if ai and ai[0] == "current" else ""
-    if ai and ai[0] == "stale" and ai[1] > max(created, review_at):
+    # A label overrides a stale verdict only once the verdict exists: its submission, not the
+    # run start, else a label added while the re-check ran would cancel the verdict it awaited.
+    if ai and ai[0] == "stale" and ai[3] > max(created, review_at):
         return [_stale_problem(ai[2])]
     if review_at:
         # A label from a previous head is not a reusable authorization for new code. An AI

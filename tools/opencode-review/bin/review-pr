@@ -486,6 +486,11 @@ def relevance_context(gh: GitHub, pr: dict, files: list[dict], since: str) -> di
         body = issue.get("body") or ""
         issues.append({"number": number, "title": issue.get("title") or "",
                        "state": issue.get("state") or "unknown", "depth": depth,
+                       "labels": [str((l or {}).get("name") or "") for l in issue.get("labels") or []
+                                  if isinstance(l, dict)][:30],
+                       "milestone": str((issue.get("milestone") or {}).get("title") or ""),
+                       "assignees": [str((a or {}).get("login") or "")
+                                     for a in issue.get("assignees") or [] if isinstance(a, dict)][:10],
                        "body": body[:MAX_ISSUE_BODY]})
         deps, foreign = declared_dependencies(body, gh.repo)
         if foreign or (deps and depth >= MAX_ISSUE_DEPTH):
@@ -550,6 +555,11 @@ def relevance_section(relevance: dict, begin: str, end: str) -> list[str]:
     for issue in issues:
         via = " (a declared dependency)" if issue.get("depth") else ""
         out.append(f"### #{issue['number']} {issue['title']} (state: {issue['state']}){via}")
+        meta = [f"labels: {', '.join(issue['labels'])}" if issue.get("labels") else "",
+                f"milestone: {issue['milestone']}" if issue.get("milestone") else "",
+                f"assignees: {', '.join(issue['assignees'])}" if issue.get("assignees") else ""]
+        if any(meta):
+            out.append("; ".join(m for m in meta if m))
         out.append(issue.get("body") or "(no body)")
     out.append(end)
     return out
@@ -653,6 +663,9 @@ def build_bundle(pr: dict, files: list[dict], contexts: dict[str, str],
         out += followup_section(followup, begin, end)
         delta = followup.get("delta")
     out += ["", "## Diff (each line prefixed with its NEW-file line number; '-' lines have none)"]
+    if not files and not batch:
+        out.append("(none: every changed file is binary, a pure rename or a mode change; judge the "
+                   "PR on its metadata and the files listed under Not included)")
     if delta is not None:
         out.append("Lines starting with `*` changed since the last reviewed commit.")
     for f in files:
@@ -1645,6 +1658,11 @@ def review_pr(gh: GitHub, pr_num: int, force: bool, home: Path, model: str, base
     if followup:
         meta_tokens += est_tokens("\n".join(followup_section(followup, "", "")))
     batches, valid_lines, skipped = plan_batches(gh, files, sha, meta_tokens)
+    if not batches and files and all(not f.get("patch") and f.get("changes") == 0 for f in files):
+        # Binary, rename or mode changes only (#1419): nothing textual is left out, so the PR is
+        # judged on its metadata and file list and gets a verdict like any other. A text diff
+        # GitHub would not inline has no patch too, but its `changes` count lines: no verdict.
+        batches = [([], {})]
     if followup and state:
         # A forced re-review of the reviewed commit looks at the whole diff again.
         if state["sha"] != sha:

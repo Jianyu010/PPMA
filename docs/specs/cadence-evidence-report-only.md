@@ -11,9 +11,9 @@ python3 -m pytest -q tests/ci/test_ci_cadence.py
 python3 -m py_compile scripts/ci_cadence.py tests/ci/test_ci_cadence.py
 ```
 
-As of 2026-10-24, all **36** isolated negative/positive tests pass. This is
-not `make check`: the private PPMA repository could not be authenticated for
-a full local checkout in this environment.
+As of 2026-10-25, **44** focused offline tests pass. This is not `make check`:
+the private PPMA repository could not be authenticated for a full local
+checkout in this environment, and the full CI gate still must run remotely.
 
 ## Pure decisions
 
@@ -30,6 +30,13 @@ it is never permission to create a tag or publish a release. In particular, a
 caller must authenticate every `verified=True` flag from the trusted GitHub
 Actions API and independently check artifact SHA-256 against downloaded bytes.
 It must never let a PR artifact assert its own provenance.
+
+The report-only validator rejects boolean run/attempt IDs, malformed matrix
+rows or sign-offs, and matrix rows with an absent/non-boolean native-GUI
+requirement. A required GUI row cannot substitute headless proof. Equivalent
+UTC cutoff representations produce the same candidate manifest digest. These
+checks harden OpenCode F3–F6 from merged PR #1369, but are not a substitute for
+trusted Actions provenance or owner policy approval.
 
 ## Integration plan
 
@@ -60,3 +67,4 @@ It must never let a PR artifact assert its own provenance.
   and P1–P4 remain pending, apart from the already-approved version tags.
 - No complete `make check` or physical Windows/macOS acceptance.
 - Therefore **Issue #1284 must remain open**.
+

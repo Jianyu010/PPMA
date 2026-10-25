@@ -1,0 +1,1 @@
+- 2026-10-25 — **#1284 report-only cadence proofs reject malformed evidence**: boolean GitHub run identities, absent native-GUI requirements, and non-mapping matrix/sign-off records block safely; equivalent UTC candidate cutoffs hash identically. Release gates remain unchanged pending #1283.

@@ -14,7 +14,8 @@ concurrency:
 
 permissions:
   contents: read
-  pull-requests: read # the PR's files and commits through the API (scripts/ci_api.py)
+  pull-requests: read # the PR's files, reviews and commits through the API
+  issues: read # labels on locally closed issues; no issue mutation
 
 jobs:
   hygiene:
