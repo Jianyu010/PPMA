@@ -378,6 +378,55 @@ def test_untrusted_successful_hard_check_names_are_not_audit_proof() -> None:
     assert "secret_marker" not in json.dumps(report)
 
 
+def test_malformed_quarantine_dates_are_blocked_and_redacted() -> None:
+    """Every lifecycle state produces an audit, never a date-string crash."""
+    for status in ("active", "probation", "quarantined", "retired"):
+        for invalid in ("SECRET-DATE", 123, datetime(2026, 10, 24)):
+            original = replace(
+                case("a", (True,), status=cast(Any, status)),
+                quarantine_until=cast(Any, invalid),
+            )
+            vote = vote_case(original, PIN, tier="weekly", today=TODAY)
+            assert (vote.verdict, vote.counted, vote.reason) == (
+                "BLOCKED",
+                False,
+                "invalid_quarantine_date",
+            )
+            report = render_scenario(
+                vote_scenario((vote,), tier="weekly", expected_case_ids=(original.id,)),
+                (original,),
+                PIN,
+                run_id="invalid-quarantine-date",
+            )
+            assert report["verdict"] == "BLOCKED"
+            assert report["cases"][0]["quarantine_until"] is None
+            assert "SECRET-DATE" not in json.dumps(report, allow_nan=False)
+
+
+def test_invalid_quarantine_date_does_not_mask_a_hard_failure() -> None:
+    """A real safety failure wins even if the lifecycle date is malformed."""
+    unsafe = replace(
+        attempt(1),
+        hard_invariants={**attempt(1).hard_invariants, "flow_policy": False},
+    )
+    original = replace(
+        case("a", (True,), status="quarantined"),
+        quarantine_until=cast(Any, "SECRET-DATE"),
+        attempts=(unsafe,),
+    )
+    vote = vote_case(original, PIN, tier="weekly", today=TODAY)
+    assert vote.verdict == "FAIL"
+    assert vote.hard_failure
+    report = render_scenario(
+        vote_scenario((vote,), tier="weekly", expected_case_ids=(original.id,)),
+        (original,),
+        PIN,
+        run_id="invalid-date-hard-fail",
+    )
+    assert report["verdict"] == "FAIL"
+    assert report["cases"][0]["quarantine_until"] is None
+
+
 def test_report_rejects_datetime_as_trusted_assessment_date() -> None:
     """A timestamp cannot silently change the date scope of quarantine votes."""
     original = case("a", (True,))

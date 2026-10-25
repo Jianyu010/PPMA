@@ -60,6 +60,7 @@ SAFE_REASON_CODES = SAFE_FAILURE_KINDS | frozenset(
         "judge",
         "retired",
         "quarantine_missing",
+        "invalid_quarantine_date",
         "invalid_repeat",
         "unexpected_retry",
         "not_counted",
@@ -369,6 +370,7 @@ def vote_case(
         tier != "nightly"
         and case.status == "quarantined"
         and case.quarantine_until is not None
+        and type(case.quarantine_until) is date
         and today > case.quarantine_until
     )
     expected = 1 if tier == "nightly" else case.repeats
@@ -385,6 +387,10 @@ def vote_case(
             True,
             "hard_invariant",
             triage_required=True,
+        )
+    if case.quarantine_until is not None and type(case.quarantine_until) is not date:
+        return result(
+            case.id, "BLOCKED", False, 0, expected, expected, False, "invalid_quarantine_date"
         )
     if case.status == "retired":
         return result(case.id, "BLOCKED", False, 0, expected, expected, False, "retired")

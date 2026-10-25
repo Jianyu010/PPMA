@@ -193,7 +193,9 @@ def render_scenario(
                 "status": case.status,
                 "differs_by": case.differs_by,
                 "quarantine_until": (
-                    case.quarantine_until.isoformat() if case.quarantine_until else None
+                    case.quarantine_until.isoformat()
+                    if type(case.quarantine_until) is date
+                    else None
                 ),
                 "verdict": vote.verdict,
                 "reason": _reason(vote.reason),
