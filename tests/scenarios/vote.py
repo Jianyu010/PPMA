@@ -315,6 +315,17 @@ def _attempt_result(
         return "STALE", "evidence_pin", False
     if not required <= attempt.hard_invariants.keys() or not _valid_metrics(attempt):
         return "BLOCKED", "partial_evidence", False
+    # Already-proved predicate/provider FAIL must survive corrupt optional judge data.
+    # Keep the trusted evidence pin and hard-invariant checks above this boundary.
+    if attempt.failure_kind is not None:
+        if (
+            not isinstance(attempt.failure_kind, str)
+            or attempt.failure_kind not in SAFE_FAILURE_KINDS
+        ):
+            return "BLOCKED", "invalid_failure_kind", False
+        return "FAIL", attempt.failure_kind, False
+    if not attempt.predicates_passed:
+        return "FAIL", "predicate", False
     if pin.judge_model:
         if not isinstance(attempt.judge, JudgeEvidence):
             return "BLOCKED", "judge_missing", False
@@ -328,15 +339,6 @@ def _attempt_result(
             return "STALE", "judge_pin", False
     elif attempt.judge is not None:
         return "STALE", "unexpected_judge", False
-    if attempt.failure_kind is not None:
-        if (
-            not isinstance(attempt.failure_kind, str)
-            or attempt.failure_kind not in SAFE_FAILURE_KINDS
-        ):
-            return "BLOCKED", "invalid_failure_kind", False
-        return "FAIL", attempt.failure_kind, False
-    if not attempt.predicates_passed:
-        return "FAIL", "predicate", False
     if attempt.judge is not None and not attempt.judge.passed:
         return "FAIL", "judge", False
     return "PASS", None, False
