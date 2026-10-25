@@ -371,6 +371,8 @@ def hygiene(
     closing = ci_hygiene.closing_issues(body, api.repo)
     for source in (pr_info.get("title") or "", *commit_messages):
         closing.update(ci_hygiene.closing_issues(source, api.repo))
+    # The protected reservoir is an unconditional error; no label lookup is needed.
+    closing.discard(ci_hygiene.PROTECTED_RESERVOIR_ISSUE)
     issue_labels, approved = metadata.gather(
         api,
         closing=closing,
