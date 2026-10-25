@@ -360,8 +360,7 @@ def check(
     # The protected index is never closable, including local CLI runs without API metadata.
     if scenario_context is None:
         if PROTECTED_RESERVOIR_ISSUE in (
-            closing_issues(body, "Jianyu010/PPMA")
-            | closing_issues(title, "Jianyu010/PPMA")
+            closing_issues(body, "Jianyu010/PPMA") | closing_issues(title, "Jianyu010/PPMA")
         ):
             report.errors.append(
                 f"Protected scenario reservoir #{PROTECTED_RESERVOIR_ISSUE} must never be closed."
