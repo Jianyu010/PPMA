@@ -36,7 +36,11 @@ The four required names are reused from `tests/soak/metrics.py` wherever possibl
 measurements are nullable until the runner instruments them. Do not compute total tokens by
 adding cache-read to input tokens: provider input totals may already include cache hits. Unknown
 cost is **null**, not zero; non-finite, negative (except signed RSS growth), booleans masquerading
-as numbers and incomplete repeats are rejected.
+as numbers and incomplete repeats are rejected. **Finite input is not sufficient to guarantee
+finite derived values:** even-repeat medians use overflow-safe averaging; a delta, percentage or
+MAD that cannot be represented as a finite number returns a bounded evidence error instead of
+emitting Infinity/NaN or a corrupted JSON report. Synthetic offline negatives exercise all
+three overflow paths; no live model traffic is needed.
 
 The runner's `case_hash` must change when a case's semantic YAML, scenario goal/invariants or
 fixtures change (#1295), but need not change for an owner/title/status edit. The comparator does
