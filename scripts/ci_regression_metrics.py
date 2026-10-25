@@ -583,7 +583,7 @@ def compare(history: Path, candidate: dict[str, Any]) -> dict[str, Any]:
         if base == 0:
             percent = 0.0 if delta == 0 else None
         else:
-            percent = _finite_computed(100 * delta / base)
+            percent = _finite_computed(delta / base * 100)
         spread = _variability(numeric)
         sample = _variability([float(x) for x in candidate["samples"][name] if x is not None])
         noisy = name in LATENCY_METRICS and (
