@@ -435,7 +435,6 @@ class CaseVoteTests(unittest.TestCase):
                 assert result.verdict == "BLOCKED"
                 assert result.reason == "partial_evidence"
 
-
     def test_trusted_rubric_threshold_rejects_forged_zero_score_pass(self) -> None:
         """A forged PASS cannot lower the trusted rubric threshold to zero."""
         rubric = Rubric(("required fact",), (), 0.8)
