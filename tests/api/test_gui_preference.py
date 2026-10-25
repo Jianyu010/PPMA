@@ -120,6 +120,16 @@ STUB = r"""
     addEventListener(name, cb) { (this.events[name] ??= []).push(cb); }
     append(child) { this.children.push(child); if (child) child.parent = this; }
     replaceChildren() { this.children = []; }
+    // A browser's `textContent` replaces the node's children, and the follow path leans on that:
+    // `followEnds` rewrites the sentence beside the thumb without a redraw. Stored as a plain
+    // field, the stub kept reporting the words the card was first built with, so the one thing a
+    // description must do — change with the value — could not be seen.
+    get textContent() { return this.children.map((child) => child.text ?? "").join(""); }
+    set textContent(value) {
+      this.children = [];
+      if (value === "" || value === undefined || value === null) return;
+      this.append(new StubText(String(value)));
+    }
     // The tree matters as much as the nodes: a thumb that follows itself looks up the card around
     // it (`closest`) and rewrites the ends and the summary beside it, so the stub answers both
     // lookups a browser would. Until the drag path had a test, nothing ever called them.
@@ -383,6 +393,71 @@ def test_the_dial_is_a_native_control_a_keyboard_and_a_reader_can_use() -> None:
 
     # While a save is in flight the dial is off for the keyboard too: no second move is queued.
     assert answer["busy"] == {"thumb": True, "ends": [True, True]}
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to render the card")
+def test_a_reader_reaches_the_sentence_that_says_what_happens_when_the_engine_fails() -> None:
+    """#773 §20 A07: the sentence beside the thumb is announced with it, and only the new half.
+
+    The dial announces its value — "API first" — and says nothing about what follows when that
+    engine fails, which is the point of the preference. The sentence that says it sits in the
+    ``<p>`` under the thumb, so until now only someone browsing the page could read it: a reader
+    who tabbed to the control heard the label, the value, and then nothing. Two other ways were
+    rejected before this one — a live region (``role="status"``) would read the whole sentence
+    again on every arrow key, and folding the sentence into ``aria-valuetext`` would turn every
+    value into a paragraph. A description is read once, when the control takes focus.
+
+    So this checks that the reference resolves and that what it carries is the consequence alone:
+    the end's name is already the value, and hearing it twice is the noise the other two designs
+    were rejected for. It moves the thumb afterwards because the same node has to stay the one the
+    description names — ``followEnds`` rewrites the text without a redraw, so a description bound
+    to a stale node would keep announcing the old direction.
+    """
+    module = (ASSET / "local.js").as_uri()
+    script = f"""
+      {STUB}
+      const {{ localCard }} = await import({json.dumps(module)});
+      const card = localCard(
+        {{
+          settings: {{ enabled: true, strictness: 100, policy_version: "dual-fallback-v1" }},
+          local: {{ deployment_mode: "none", status: "not_installed" }},
+          api_ready: true,
+        }},
+        {{}},
+      );
+      const nodes = walk(card);
+      const range = nodes.find((node) => node.attrs.type === "range");
+      const summary = nodes.find((node) => "data-preference-summary" in node.attrs);
+      // A reader follows the reference by id, so a name that resolves to nothing is the defect.
+      const described = () =>
+        nodes.find((node) => node.attrs.id === range.attrs["aria-describedby"]);
+      const read = () => ({{
+        value: range.attrs["aria-valuetext"],
+        id: range.attrs["aria-describedby"],
+        described: described() ? text(described()) : null,
+      }});
+      const api = read();
+      range.value = "0";
+      range.events.input[0]({{ target: range }});
+      const moved = read();
+      console.log(JSON.stringify({{ api, moved, live: "role" in summary.attrs }}));
+    """
+    answer = _run_node(script)
+    api, moved = answer["api"], answer["moved"]
+
+    # The value names the end; the description names what happens when that end fails.
+    assert api["value"] == "API first"
+    assert api["id"] == "engine-preference-help"
+    assert api["described"] == "If the API engine fails, PPMA goes to the local model."
+
+    # A thumb that moves keeps the same described node, and the description turns with it.
+    assert moved["id"] == api["id"]
+    assert moved["value"] == "Local first"
+    assert moved["described"] == "If the local model fails, PPMA goes to the API engine."
+    assert "Local first" not in moved["described"]
+
+    # Not a live region: the sentence is read once on focus, not again on every arrow key.
+    assert answer["live"] is False
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node to render the card")
