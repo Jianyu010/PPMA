@@ -398,6 +398,91 @@ class TestActionsMetricsImport(unittest.TestCase):
             self._collect(1, gh, archive)
         assert not (self.history / "records").exists()
 
+
+    def test_reader_waits_for_rollback_before_loading_baseline(self) -> None:
+        gh, archive = self._fixture()
+        gh.rerun = True
+        gh.rerun_after_call = 2
+        published = Event()
+        release = Event()
+        reader_finished = Event()
+        original = _write_once
+
+        def pause_after_publish(path: Path, data: dict[str, Any]) -> bool:
+            inserted = original(path, data)
+            published.set()
+            assert release.wait(5), "synthetic writer was not released"
+            return inserted
+
+        def read_baseline() -> dict[str, Any]:
+            try:
+                return compare(self.history, extract(synthetic_run(2), SHA)[0])
+            finally:
+                reader_finished.set()
+
+        with (
+            patch.object(actions, "_write_once", side_effect=pause_after_publish),
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            writer = pool.submit(self._collect, 1, gh, archive)
+            assert published.wait(5)
+            reader = pool.submit(read_baseline)
+            try:
+                assert not reader_finished.wait(0.15)
+            finally:
+                release.set()
+            with pytest.raises(MetricsError, match="raced"):
+                writer.result(timeout=5)
+            report = reader.result(timeout=5)
+
+        assert report["baseline_count"] == 0
+        assert not list((self.history / "records").glob("*.json"))
+        assert not (self.history / ".import-incomplete").exists()
+
+    def test_failed_publish_never_deletes_foreign_conflicting_record(self) -> None:
+        gh, archive = self._fixture()
+        original = _write_once
+
+        def foreign_writer(path: Path, data: dict[str, Any]) -> bool:
+            foreign = deepcopy(data)
+            foreign["record"]["samples"]["input_tokens"] = [200.0] * 3
+            foreign["record"]["medians"]["input_tokens"] = 200.0
+            foreign["digest"] = _digest(foreign["record"])
+            original(path, foreign)
+            raise OSError("synthetic foreign writer collision")
+
+        with (
+            patch.object(actions, "_write_once", side_effect=foreign_writer),
+            pytest.raises(MetricsError, match="unavailable"),
+        ):
+            self._collect(1, gh, archive)
+
+        files = list((self.history / "records").glob("*.json"))
+        assert len(files) == 1
+        assert json.loads(files[0].read_text())["record"]["medians"]["input_tokens"] == 200
+        assert not (self.history / ".import-incomplete").exists()
+
+    def test_already_missing_rollback_record_is_not_quarantined(self) -> None:
+        gh, archive = self._fixture()
+        gh.rerun = True
+        gh.rerun_after_call = 2
+        original = _write_once
+
+        def vanish_after_publish(path: Path, data: dict[str, Any]) -> bool:
+            inserted = original(path, data)
+            path.unlink()
+            return inserted
+
+        with (
+            patch.object(actions, "_write_once", side_effect=vanish_after_publish),
+            pytest.raises(MetricsError, match="raced"),
+        ):
+            self._collect(1, gh, archive)
+
+        assert not (self.history / ".import-incomplete").exists()
+        assert not list((self.history / "records").glob("*.json"))
+        assert compare(self.history, extract(synthetic_run(2), SHA)[0])["state"] == "NO_BASELINE"
+
     def test_missing_cli_credentials_is_bounded_blocked_not_traceback(self) -> None:
         argv = [
             "ci_regression_actions.py",
