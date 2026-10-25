@@ -215,6 +215,42 @@ class CadenceAuditTests(unittest.TestCase):
         assert report["latest_observed"]["state"] == "BLOCKED"
         assert "rerun or state changed" in report["latest_observed"]["reason"]
 
+    def test_final_audit_refresh_rejects_identity_drift(self) -> None:
+        """An audit's last API refresh must still match the exact source run."""
+        for key, value in (
+            ("id", 13),
+            ("head_sha", "b" * 40),
+            ("head_branch", "develop"),
+            ("event", "push"),
+            ("path", ".github/workflows/ci.yml"),
+        ):
+            with self.subTest(field=key):
+                self.gh = FakeGH()
+                original = self.gh.call
+                reads = 0
+
+                def changed(method: str, path: str) -> dict[str, Any]:
+                    nonlocal reads
+                    response = original(method, path)
+                    if path == "/actions/runs/12":
+                        reads += 1
+                        if reads == 7:
+                            return {**response, key: value}
+                    return response
+
+                with (
+                    patch.object(self.gh, "call", side_effect=changed),
+                    patch.object(
+                        socket.socket, "connect", side_effect=AssertionError("network forbidden")
+                    ),
+                ):
+                    report = audit(self.gh, self.gh.download)
+                assert reads == 7
+                assert report["latest_observed"]["state"] == "BLOCKED"
+                assert report["latest_proven_nightly"]["state"] == "BLOCKED"
+                assert report["stable_release"]["state"] == "BLOCKED"
+                assert "rerun or state changed" in report["latest_observed"]["reason"]
+
     def test_api_and_download_outages_do_not_pass(self) -> None:
         def outage(_identifier: int) -> bytes:
             raise OSError("auth unavailable")
