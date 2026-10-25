@@ -313,11 +313,12 @@ def _stop_server_process(process: subprocess.Popen[bytes]) -> None:
         # Never signal that PGID after reaping: the ID may be recycled.
         if getattr(process, "returncode", None) is not None:
             return
+        term_sent = True
         try:
             os.killpg(pid, signal.SIGTERM)
         except OSError:
-            pass  # Teardown must not replace the original browser failure.
-        else:
+            term_sent = False  # Do not replace the original browser failure.
+        if term_sent:
             # Do not reap the leader before the final group sweep: its zombie
             # reserves the PGID even if TERM exits it while children remain.
             time.sleep(0.1)
