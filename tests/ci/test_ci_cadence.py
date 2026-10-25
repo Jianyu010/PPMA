@@ -316,8 +316,8 @@ class ReleaseTests(unittest.TestCase):
         assert self.assess(rows=[optional_headless]).state == "PASS"
 
     def test_malformed_matrix_or_signoff_blocks_instead_of_raising(self) -> None:
-        for invalid_value in (None, "row", [], 1):
-            invalid: Any = invalid_value
+        invalids: list[Any] = [None, "row", [], 1]
+        for invalid in invalids:
             with self.subTest(invalid=invalid):
                 assert self.assess(rows=[invalid]).state == "BLOCKED"
                 if invalid is None:
