@@ -10,7 +10,9 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from threading import Event
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -301,6 +303,101 @@ class TestActionsMetricsImport(unittest.TestCase):
             self._collect(1, gh, archive)
         assert gh.calls == 3
         assert not list((self.history / "records").glob("*.json"))
+
+
+    def test_concurrent_import_cannot_pass_a_record_that_is_rolled_back(self) -> None:
+        gh, archive = self._fixture()
+        entered = Event()
+        release = Event()
+        second_started = Event()
+        second_wrote = Event()
+        original = _write_once
+        first_call = True
+
+        def fail_first_after_publish(path: Path, data: dict[str, Any]) -> bool:
+            nonlocal first_call
+            if first_call:
+                first_call = False
+                result = original(path, data)
+                entered.set()
+                assert release.wait(5), "synthetic first importer was not released"
+                raise OSError("synthetic post-publish failure")
+            second_wrote.set()
+            return original(path, data)
+
+        def second_import() -> dict[str, Any]:
+            second_started.set()
+            return self._collect(1, FakeGitHub(1, archive), archive)
+
+        with (
+            patch.object(actions, "_write_once", side_effect=fail_first_after_publish),
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            first = pool.submit(self._collect, 1, gh, archive)
+            assert entered.wait(5)
+            second = pool.submit(second_import)
+            try:
+                assert second_started.wait(5)
+                # The second importer must not reach a write or duplicate check
+                # while the first has an uncommitted, rollback-eligible record.
+                assert not second_wrote.wait(0.15)
+            finally:
+                release.set()
+            with pytest.raises(MetricsError, match="unavailable"):
+                first.result(timeout=5)
+            result = second.result(timeout=5)
+
+        assert second_wrote.is_set()
+        assert result["inserted"] == 1
+        assert result["duplicate"] == 0
+        assert len(list((self.history / "records").glob("*.json"))) == 1
+        assert not (self.history / ".import-incomplete").exists()
+
+    def test_failed_unlink_continues_rollback_and_quarantines_baseline(self) -> None:
+        run = synthetic_run(1)
+        other = deepcopy(run["scenarios"][0]["cases"][0])
+        other["id"] = "respond-twice"
+        run["scenarios"][0]["cases"].append(other)
+        records = extract(run, SHA)
+        archive = zip_members(
+            {
+                f"records/{_identity(record)}.json": json.dumps(_envelope(record)).encode()
+                for record in records
+            }
+        )
+        gh = FakeGitHub(1, archive)
+        gh.rerun = True
+        gh.rerun_after_call = 2
+        original_unlink = Path.unlink
+        failures = 0
+
+        def fail_one_record_unlink(path: Path, missing_ok: bool = False) -> None:
+            nonlocal failures
+            if path.parent == self.history / "records" and failures == 0:
+                failures += 1
+                raise OSError("synthetic permission error")
+            original_unlink(path, missing_ok=missing_ok)
+
+        with (
+            patch.object(Path, "unlink", new=fail_one_record_unlink),
+            pytest.raises(MetricsError, match="rollback incomplete") as error,
+        ):
+            self._collect(1, gh, archive)
+        assert isinstance(error.value.__cause__, MetricsError)
+        assert failures == 1
+        assert len(list((self.history / "records").glob("*.json"))) == 1
+        assert (self.history / ".import-incomplete").exists()
+        assert not (self.history / ".import-lock").exists()
+        with pytest.raises(MetricsError, match="incomplete import"):
+            compare(self.history, extract(synthetic_run(2), SHA)[0])
+
+    def test_existing_quarantine_marker_blocks_a_new_import(self) -> None:
+        gh, archive = self._fixture()
+        self.history.mkdir()
+        (self.history / ".import-incomplete").touch()
+        with pytest.raises(MetricsError, match="incomplete metric history import"):
+            self._collect(1, gh, archive)
+        assert not (self.history / "records").exists()
 
     def test_missing_cli_credentials_is_bounded_blocked_not_traceback(self) -> None:
         argv = [
