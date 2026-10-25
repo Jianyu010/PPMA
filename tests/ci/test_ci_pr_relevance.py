@@ -547,3 +547,21 @@ def test_a_newer_unknown_verdict_does_not_hide_a_stale_one() -> None:
     ]
     gh.review_runs["a" * 40] = [ai_run()]
     assert is_stale_verdict(relevance_problems(gh, pr())[0])
+
+
+def test_a_label_added_while_the_stale_re_check_ran_does_not_override_it() -> None:
+    # #1422 F1: the verdict's submission, not its run's start, is what a label must postdate.
+    gh = FakeGitHub()
+    gh.issues[17] = {"created_at": OPENED}
+    gh.reviews[23] = [ai_review("stale", reason="#55 already does this")]
+    gh.review_runs["a" * 40] = [ai_run()]  # started 2026-10-18T23:00, review at AI_AT
+    gh.events[23] = [
+        {
+            "event": "labeled",
+            "created_at": "2026-10-18T23:30:00Z",
+            "label": {"name": ATTEST},
+            "actor": {"login": "maintainer"},
+        }
+    ]
+    gh.committed = "2026-10-18T00:00:00Z"
+    assert is_stale_verdict(relevance_problems(gh, pr(attested=True))[0])

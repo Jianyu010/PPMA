@@ -104,8 +104,11 @@ def _relevance_reason(body: str) -> str:
     return ""
 
 
-def _ai_attestation(gh: Reader, pull: dict[str, Any]) -> tuple[str, str, str] | None:
-    """``(verdict, run start, reason)`` of the newest usable AI relevance verdict (never unknown).
+def _ai_attestation(gh: Reader, pull: dict[str, Any]) -> tuple[str, str, str, str] | None:
+    """``(verdict, run start, reason, submitted_at)`` of the newest decided AI verdict.
+
+    The run start is the checkpoint a `current` verdict stands for; the submission is when the
+    verdict existed, which a maintainer label must postdate to override a `stale` one.
 
     The review must be posted by the review bot for this head, carry the relevance marker, and
     have come from a successful ``pull_request_target`` run of main's review workflow while that
@@ -147,8 +150,7 @@ def _ai_attestation(gh: Reader, pull: dict[str, Any]) -> tuple[str, str, str] | 
             # The verdict covers what the reviewer read, which was after its run started: the
             # run's start, not the review's submission, is the checkpoint it can stand for.
             candidates.append((verdict, max(started), _relevance_reason(body), at))
-    newest = max(candidates, key=lambda c: c[3]) if candidates else None
-    return newest[:3] if newest else None
+    return max(candidates, key=lambda c: c[3]) if candidates else None
 
 
 def checkpoint(gh: Reader, pull: dict[str, Any], history: MergeHistory | None = None) -> str:
@@ -384,7 +386,9 @@ def relevance_problems(
         return [f"relevance attestation evidence unavailable: {type(exc).__name__}"]
     ai = _ai_attestation(gh, pull)
     current = ai[1] if ai and ai[0] == "current" else ""
-    if ai and ai[0] == "stale" and ai[1] > max(created, review_at):
+    # A label overrides a stale verdict only once the verdict exists: its submission, not the
+    # run start, else a label added while the re-check ran would cancel the verdict it awaited.
+    if ai and ai[0] == "stale" and ai[3] > max(created, review_at):
         return [_stale_problem(ai[2])]
     if review_at:
         # A label from a previous head is not a reusable authorization for new code. An AI
