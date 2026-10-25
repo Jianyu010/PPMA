@@ -342,8 +342,6 @@ def test_fake_readiness_refuses_http_redirect_even_with_ledger_shaped_body(
         pytest.fail("a redirect cannot satisfy readiness")
 
 
-
-
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux /proc socket identity")
 def test_fake_listener_identity_requires_own_socket_inode(tmp_path: Path) -> None:
     """F1: a foreign or absent listener cannot be mistaken for the child."""
@@ -354,9 +352,9 @@ def test_fake_listener_identity_requires_own_socket_inode(tmp_path: Path) -> Non
     fd.mkdir(parents=True)
     (fd / "3").symlink_to("socket:[54321]")
     (tmp_path / "net" / "tcp").write_text(
-        "sl local_address rem_address st tx_queue tr_queue retrnsmt uid timeout inode\\n"
+        "sl local_address rem_address st tx_queue tr_queue retrnsmt uid timeout inode\n"
         "0: 0100007F:2233 00000000:0000 0A 00000000:00000000 "
-        "00:00000000 00000000 1000 0 54321\\n",
+        "00:00000000 00000000 1000 0 54321\n",
         encoding="ascii",
     )
     assert _listener_owned_by_child(43210, 0x2233, proc_root=tmp_path)
