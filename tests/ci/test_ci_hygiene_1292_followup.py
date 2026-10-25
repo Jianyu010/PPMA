@@ -132,3 +132,23 @@ def test_api_reads_labels_for_commit_only_feature_close(
 def test_api_rejects_reservoir_close_from_commit() -> None:
     api = _ReadOnlyApi("Fixes #1370")
     assert ci_api.hygiene(api, 7) == 1
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [("report-only", 0), ("enforce", 1)],
+)
+def test_local_from_gh_cannot_certify_missing_api_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    mode: str,
+    expected: int,
+) -> None:
+    from scripts import ci_hygiene
+
+    monkeypatch.setattr(ci_hygiene, "_from_gh", lambda: (TITLE, BODY, "origin/main"))
+    monkeypatch.setattr(ci_hygiene, "changed_files", lambda _base: [])
+    monkeypatch.setattr(ci_hygiene, "SCENARIO_POLICY_MODE", mode)
+    assert ci_hygiene.main(["--from-gh"]) == expected
+    output = capsys.readouterr().out
+    assert "lacks complete commit, issue-label and approval metadata" in output
