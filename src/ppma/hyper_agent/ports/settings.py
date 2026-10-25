@@ -581,9 +581,14 @@ class RoutingCounts(BaseModel):
     failed: int = 0
     """No target answered: every switchable attempt failed, or the bound left no slice."""
     reasons: dict[str, int] = Field(default_factory=dict)
-    """Switch reasons by name; a reason is counted once per switch attempt."""
+    """Reason names, each counted once per ask that recorded one: a failure, or a step-2 filter."""
     last_reason: SwitchReason | None = None
-    """Why the most recent failed attempt ended; ``None`` until one has failed."""
+    """Why the local model was last passed over, or the failure that ended the first attempt.
+
+    A step-2 filter sets this too, on an ask the local model was never handed and the API answered,
+    so it means "why this reply did not use the local model", not "what broke"; ``None`` until one
+    is recorded.
+    """
     last_at: datetime | None = None
     shadow: ShadowCoverage = Field(default_factory=ShadowCoverage)
     """What shadow learning did, kept beside the routing counts because it is read the same way."""

@@ -65,8 +65,11 @@ class SwitchStats:
     ) -> None:
         """Count one ask: ``first`` was tried first, ``answered`` answered (``None``: nobody).
 
-        ``reason`` is the failure that made the first target unusable — set whenever the ask
-        moved to the other target or ended without an answer, and never for a first-target answer.
+        ``reason`` says why the ask did not go to the local model: the failure that ended the first
+        attempt, or one of the step-2 filters that kept the local model from being asked at all
+        (§20 R13). A filter is recorded although nothing failed: ``first`` is the dial's target
+        rather than the engine that was tried, the local one is dropped from the order before the
+        bound starts, and the API answering it therefore counts as a switch.
         """
         with self._lock:
             self._asks += 1

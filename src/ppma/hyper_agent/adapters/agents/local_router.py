@@ -992,8 +992,9 @@ class LocalRouterAgent:
                 continue
             if index:
                 logger.info("routing: %s answered %s after one switch", target, request.task)
-            # A switch is counted with the failure that caused it, so the reason belongs to the
-            # target that did not answer rather than to the one that did.
+            # The reason belongs to the engine that did not answer, not to the one that did — and
+            # `reasons[0]` is the step-2 filter when there was one, which is why this is recorded
+            # even on the first attempt: nothing failed, the local model was never handed the ask.
             self._record(first, target, reasons[0] if reasons else None)
             if target == "api":
                 # The API answered: this is the request a shadow may also ask the local engine.
