@@ -33,7 +33,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Protocol
 
 TAG_PREFIX = "contracts-v"
 OPENAPI_PATH = "contracts/generated/openapi.json"
@@ -298,8 +298,24 @@ def pr_added(api: Api, pr: int, out: Path) -> None:
     print(f"ci_api: PR #{pr}: {len(wanted)} non-merge commit(s), {files} file(s) with added lines")
 
 
+class HygieneReadApi(Protocol):
+    """Read-only API contract required by PR hygiene, including in-memory test fakes."""
+
+    repo: str
+
+    def json(self, path: str) -> Any:
+        """Get PR or issue metadata."""
+
+        ...
+
+    def pages(self, path: str) -> list[Any]:
+        """Get the complete PR file or review list."""
+
+        ...
+
+
 def hygiene(
-    api: Api,
+    api: HygieneReadApi,
     pr: int,
     *,
     expected_head_sha: str | None = None,
