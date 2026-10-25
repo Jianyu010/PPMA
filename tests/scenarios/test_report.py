@@ -22,6 +22,7 @@ from tests.scenarios.vote import (
     Case,
     EvidencePin,
     ScenarioVote,
+    Tier,
     vote_case,
     vote_scenario,
 )
@@ -36,8 +37,9 @@ def render_scenario(
     expected_case_ids: Sequence[str] | None = None,
     required_invariants: frozenset[str] = DEFAULT_HARD_INVARIANTS,
     assessed_on: date = TODAY,
+    tier: Tier | None = None,
 ) -> dict[str, Any]:
-    """Tests supply independent manifest, invariant set and date as runner inputs."""
+    """Tests supply trusted runner inputs; default tier only for existing fixtures."""
     manifest = tuple(case.id for case in cases) if expected_case_ids is None else expected_case_ids
     return render_trusted_scenario(
         result,
@@ -47,6 +49,7 @@ def render_scenario(
         expected_case_ids=manifest,
         required_invariants=required_invariants,
         assessed_on=assessed_on,
+        tier=result.tier if tier is None else tier,
     )
 
 
@@ -292,6 +295,44 @@ def test_report_cannot_advance_quarantine_assessment_date() -> None:
             run_id="forged-date",
             assessed_on=TODAY,
         )
+
+
+def test_report_cannot_downgrade_biweekly_vote_to_weekly_pass() -> None:
+    """A stored weekly PASS cannot impersonate a scheduled biweekly FAIL."""
+    originals = (
+        case("a", (True, True, True)),
+        case("b", (False, False, False)),
+        case("c", (False, False, False)),
+    )
+    votes = tuple(vote_case(item, PIN, tier="biweekly", today=TODAY) for item in originals)
+    selected = tuple(item.id for item in originals)
+    truthful = vote_scenario(votes, tier="biweekly", expected_case_ids=selected)
+    forged = vote_scenario(votes, tier="weekly", expected_case_ids=selected)
+    assert truthful.verdict == "FAIL"
+    assert forged.verdict == "PASS"
+    with pytest.raises(ValueError, match="trusted tier"):
+        render_scenario(
+            forged,
+            originals,
+            PIN,
+            run_id="forged-tier",
+            expected_case_ids=selected,
+            tier="biweekly",
+        )
+
+
+def test_quarantine_decisions_have_serialized_audit_dates() -> None:
+    """A reader of run.json can verify why quarantine excluded a case."""
+    quarantined = replace(
+        case("quarantined", (True, True, True), status="quarantined"),
+        quarantine_until=TODAY,
+    )
+    vote = vote_case(quarantined, PIN, tier="weekly", today=TODAY)
+    summary = vote_scenario((vote,), tier="weekly", expected_case_ids=(quarantined.id,))
+    report = render_scenario(summary, (quarantined,), PIN, run_id="quarantine-audit")
+    assert report["assessed_on"] == TODAY.isoformat()
+    assert report["cases"][0]["quarantine_until"] == TODAY.isoformat()
+    assert report["cases"][0]["counted"] is False
 
 
 def test_report_failure_reasons_never_echo_exception_content() -> None:
