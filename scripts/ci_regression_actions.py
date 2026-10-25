@@ -14,8 +14,10 @@ import json
 import os
 import re
 import tempfile
+import time
 import zipfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +38,28 @@ _WORKFLOW = ".github/workflows/nightly.yml"
 _MAX_ZIP = 32 * 1024 * 1024
 _MAX_UNCOMPRESSED = 32 * 1024 * 1024
 _MAX_RECORDS = 256
+
+
+@contextmanager
+def _history_lock(history: Path) -> Iterator[None]:
+    """Serialize importers across processes; abandoned locks fail closed."""
+    history.mkdir(parents=True, exist_ok=True)
+    if history.is_symlink() or (history / "records").is_symlink():
+        raise MetricsError("unsafe metric history path")
+    lock = history / ".import-lock"
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            lock.mkdir()
+            break
+        except FileExistsError as exc:
+            if time.monotonic() >= deadline:
+                raise MetricsError("history import lock held or abandoned; inspect history") from exc
+            time.sleep(0.05)
+    try:
+        yield
+    finally:
+        lock.rmdir()
 
 
 def collect(
@@ -154,42 +178,69 @@ def collect(
                 for record in records
             ):
                 raise MetricsError("metric record is not bound to this Actions run/attempt")
-            latest = gh.call("GET", f"/actions/runs/{run_id}")
-            if (
-                not isinstance(latest, Mapping)
-                or latest.get("run_attempt") != attempt
-                or latest.get("head_sha") != expected_sha
-                or latest.get("status") != "completed"
-                or latest.get("conclusion") != "success"
-            ):
-                raise MetricsError("Actions rerun raced with metrics collection")
-            # Preflight every collision before publishing any new record.
-            for record in records:
-                destination = history / "records" / f"{_identity(record)}.json"
-                if destination.exists() and _read_json(destination) != _envelope(record):
-                    raise MetricsError("conflicting metric history identity")
-            # Roll back this batch on I/O failure or an Actions rerun.
-            # Existing duplicate records must never be removed.
-            inserted_paths: list[Path] = []
-            try:
+            # The lock covers collision preflight, publish, recheck and rollback.
+            # It prevents another importer from trusting a soon-to-be-rolled-back file.
+            with _history_lock(history):
+                marker = history / ".import-incomplete"
+                if marker.exists():
+                    raise MetricsError("incomplete metric history import; quarantine and inspect")
+                latest = gh.call("GET", f"/actions/runs/{run_id}")
+                if (
+                    not isinstance(latest, Mapping)
+                    or latest.get("run_attempt") != attempt
+                    or latest.get("head_sha") != expected_sha
+                    or latest.get("status") != "completed"
+                    or latest.get("conclusion") != "success"
+                ):
+                    raise MetricsError("Actions rerun raced with metrics collection")
+                # Preflight every collision before publishing any new record.
                 for record in records:
                     destination = history / "records" / f"{_identity(record)}.json"
-                    if _write_once(destination, _envelope(record)):
-                        inserted_paths.append(destination)
-                after = gh.call("GET", f"/actions/runs/{run_id}")
-                if (
-                    not isinstance(after, Mapping)
-                    or after.get("run_attempt") != attempt
-                    or after.get("head_sha") != expected_sha
-                    or after.get("status") != "completed"
-                    or after.get("conclusion") != "success"
-                ):
-                    raise MetricsError("Actions rerun raced with metrics publication")
-            except BaseException:
-                for destination in reversed(inserted_paths):
-                    destination.unlink()
-                raise
-            inserted = len(inserted_paths)
+                    if destination.exists() and _read_json(destination) != _envelope(record):
+                        raise MetricsError("conflicting metric history identity")
+                # The marker survives process termination or failed rollback, so
+                # compare refuses to consume a potentially partial history.
+                marker.touch(exist_ok=False)
+                inserted_paths: list[Path] = []
+                try:
+                    for record in records:
+                        destination = history / "records" / f"{_identity(record)}.json"
+                        existed = destination.exists()
+                        try:
+                            if _write_once(destination, _envelope(record)):
+                                inserted_paths.append(destination)
+                        except BaseException:
+                            # _write_once can publish via hardlink then fail to
+                            # remove its temporary file before returning.
+                            if not existed and destination.exists():
+                                inserted_paths.append(destination)
+                            raise
+                    after = gh.call("GET", f"/actions/runs/{run_id}")
+                    if (
+                        not isinstance(after, Mapping)
+                        or after.get("run_attempt") != attempt
+                        or after.get("head_sha") != expected_sha
+                        or after.get("status") != "completed"
+                        or after.get("conclusion") != "success"
+                    ):
+                        raise MetricsError("Actions rerun raced with metrics publication")
+                except BaseException as error:
+                    rollback_failed = False
+                    for destination in reversed(inserted_paths):
+                        try:
+                            destination.unlink()
+                        except OSError:
+                            rollback_failed = True
+                    if rollback_failed:
+                        # Leave marker: no subsequent baseline may consume this
+                        # history until the failed batch is quarantined.
+                        raise MetricsError(
+                            "metric rollback incomplete; history quarantined for inspection"
+                        ) from error
+                    marker.unlink()
+                    raise
+                marker.unlink()
+                inserted = len(inserted_paths)
         return {
             "state": "PASS",
             "sha": expected_sha,
