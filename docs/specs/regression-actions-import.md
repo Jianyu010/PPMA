@@ -27,15 +27,23 @@ validates *all* ZIP members and their semantic metric envelopes before any
 history write. Unexpected files, symlinks, traversal, duplicate members,
 invalid numeric values, private fields, changed SHA/run identity, and digest
 mismatches fail closed. A second runner importing the same record is idempotent;
-a conflicting identity cannot overwrite existing evidence. Importers sharing the same portable history serialize collision preflight,
-publication, final rerun check and rollback via an atomic directory lock
-(`.import-lock`, bounded wait). Before writing, an `.import-incomplete` marker
+a conflicting identity cannot overwrite existing evidence. The Actions importer,
+direct offline `ingest`, and baseline readers now share one portable-history
+atomic directory lock (`.import-lock`, 60-second bounded wait). Readers take
+a consistent snapshot and cannot consume records from an importer that later
+rolls back. The lock spans the authenticated final run/attempt rechecks, so a
+busy timeout means **a writer may still be alive**, not an abandoned lock.
+Non-cooperating external filesystem writers are outside this guarantee. Before writing, an `.import-incomplete` marker
 is created; it is removed only after a successful import or complete rollback.
 The baseline reader rejects any history retaining this marker. Rollback attempts
 *every* newly inserted file even when an unlink fails; on incomplete cleanup it
 leaves the marker and reports `BLOCKED`, preserving the original failure as its
-exception cause. Pre-existing duplicate records are never rolled back. Missing
-credentials return a bounded `BLOCKED` error instead of an uncaught traceback.
+exception cause. Pre-existing duplicate records are never rolled back. If a write fails
+after publishing, rollback only considers a new destination whose envelope
+still matches this import's expected bytes; a conflicting foreign writer's
+record must not be deleted. Already-absent records or markers do not falsely
+quarantine the history. Missing credentials return a bounded `BLOCKED` error
+instead of an uncaught traceback.
 
 **Recovery:** If `.import-incomplete` remains, stop all writers, inspect the
 history and the source run/attempt, quarantine any partial records and audit the
@@ -44,9 +52,12 @@ process) also blocks importers: verify no writer is alive and inspect the
 history/marker before removing that lock directory. Never automatically clear
 an abandoned lock or a quarantine marker. These measures fail closed for normal
 imports and baseline reads but are **not transactional snapshot isolation**:
-external readers that do not use the baseline reader, direct `ingest` writers,
-filesystem tampering and a rerun beginning after the final API check still need
-operational controls. Do not use this incremental importer as a stable-release
+external readers/writers that bypass the shared lock, direct calls to the
+low-level `_write_once` primitive, filesystem tampering, process crashes,
+and a rerun beginning after the final API check still need operational
+controls. Direct offline multi-record `ingest` is not a transactional batch;
+its reader lock prevents transient observation, but operators must inspect
+a failed ingest before trusting the affected history. Do not use this incremental importer as a stable-release
 gate. The content digest is not a cryptographic attestation by itself; **the
 authenticated Actions origin and trusted workflow publisher are necessary**.
 
@@ -76,7 +87,9 @@ environment and cost revisions are comparable.
 synthetic comparable runs, wrong workflow/SHA/origin, expiry, wrong digest,
 missing/ambiguous artifacts, hostile ZIP members, forged history, run-ID
 mismatch, write rollback, a late concurrent rerun, concurrent importers,
-failed rollback quarantine, marker refusal and missing CLI credentials.
+failed rollback quarantine, reader-vs-rollback concurrency, foreign writer
+ownership, already-missing rollback records, marker refusal and missing CLI
+credentials.
 **All fixtures are synthetic** and involve
 no real model calls or live Actions network access.
 
