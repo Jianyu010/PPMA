@@ -630,7 +630,10 @@ def test_group_term_error_is_not_replaced_by_teardown(monkeypatch: Any) -> None:
         def wait(self, *, timeout: int) -> int:
             return 0
 
-    monkeypatch.setattr(os, "killpg", lambda *_args: (_ for _ in ()).throw(PermissionError()))
+    def denied_group(_pid: int, _sig: int) -> None:
+        raise PermissionError("simulated signal denial")
+
+    monkeypatch.setattr(os, "killpg", denied_group)
     gui_browser._stop_server_process(cast(subprocess.Popen[bytes], Process()))
 
 
