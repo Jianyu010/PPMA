@@ -45,6 +45,8 @@ record must not be deleted. Already-absent records or markers do not falsely
 quarantine the history. Missing credentials return a bounded `BLOCKED` error
 instead of an uncaught traceback.
 
+Both metrics CLI and Actions collector CLI now surface a bounded lock-release diagnostic alongside the primary failure (rather than relying on invisible Python exception notes). A suspected abandoned `.import-lock` still requires operator inspection before recovery.
+
 **Recovery:** If `.import-incomplete` remains, stop all writers, inspect the
 history and the source run/attempt, quarantine any partial records and audit the
 remediation before removing the marker. An abandoned `.import-lock` (e.g., killed

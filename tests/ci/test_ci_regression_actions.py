@@ -503,3 +503,37 @@ class TestActionsMetricsImport(unittest.TestCase):
         assert error.value.code == 1
         assert stderr.getvalue().startswith("BLOCKED: GITHUB_REPOSITORY")
         assert "Traceback" not in stderr.getvalue()
+
+    def test_cli_surfaces_lock_cleanup_note_without_traceback(self) -> None:
+        failure = MetricsError("authenticated artifact rejected")
+        failure.add_note("metric history lock release failed (PermissionError)")
+        stderr = io.StringIO()
+        with (
+            patch.dict(
+                os.environ,
+                {"GITHUB_REPOSITORY": "synthetic/repo", "GITHUB_TOKEN": "fake-token"},
+            ),
+            patch.object(
+                sys,
+                "argv",
+                [
+                    "ci_regression_actions.py",
+                    "--run-id",
+                    "1",
+                    "--expected-sha",
+                    SHA,
+                    "--history",
+                    str(self.history),
+                ],
+            ),
+            patch.object(sys, "stderr", stderr),
+            patch.object(actions, "collect", side_effect=failure),
+            pytest.raises(SystemExit) as caught,
+        ):
+            actions.main()
+        assert caught.value.code == 1
+        output = stderr.getvalue()
+        assert "BLOCKED: authenticated artifact rejected" in output
+        assert "metric history lock release failed" in output
+        assert "inspect the lock before retrying" in output
+        assert "Traceback" not in output

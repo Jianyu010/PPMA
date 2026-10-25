@@ -1,6 +1,8 @@
 """Strict offline negative coverage for release metric baselines (#1287)."""
 
+import io
 import json
+import sys
 import tempfile
 import unittest
 from collections.abc import Callable
@@ -16,6 +18,7 @@ from scripts.ci_regression_metrics import (
     MetricsError,
     _digest,
     _history_lock,
+    main as metrics_main,
     compare,
     extract,
     ingest,
@@ -109,10 +112,12 @@ class TestRegressionMetrics(unittest.TestCase):
 
     def test_lock_release_failure_preserves_primary_error(self) -> None:
         # The cleanup failure must not replace the real import/compare failure.
-        with patch.object(Path, "rmdir", side_effect=PermissionError("synthetic release failure")):
-            with pytest.raises(MetricsError, match="original evidence failure") as caught:
-                with _history_lock(self.history):
-                    raise MetricsError("original evidence failure")
+        with (
+            patch.object(Path, "rmdir", side_effect=PermissionError("synthetic release failure")),
+            pytest.raises(MetricsError, match="original evidence failure") as caught,
+        ):
+            with _history_lock(self.history):
+                raise MetricsError("original evidence failure")
         assert any(
             "metric history lock release failed" in note
             for note in getattr(caught.value, "__notes__", [])
@@ -120,10 +125,37 @@ class TestRegressionMetrics(unittest.TestCase):
 
     def test_lock_release_failure_after_success_fails_closed(self) -> None:
         # A lock that cannot be released is not proof of a safe committed state.
-        with patch.object(Path, "rmdir", side_effect=PermissionError("synthetic release failure")):
-            with pytest.raises(MetricsError, match="metric history lock release failed"):
-                with _history_lock(self.history):
-                    pass
+        with (
+            patch.object(Path, "rmdir", side_effect=PermissionError("synthetic release failure")),
+            pytest.raises(MetricsError, match="metric history lock release failed"),
+        ):
+            with _history_lock(self.history):
+                pass
+
+    def test_cli_surfaces_lock_cleanup_note_and_preserves_error(self) -> None:
+        failure = MetricsError("original evidence failure")
+        failure.add_note("metric history lock release failed (PermissionError)")
+        stderr = io.StringIO()
+        with (
+            patch("scripts.ci_regression_metrics.ingest", side_effect=failure),
+            patch.object(sys, "stderr", stderr),
+        ):
+            code = metrics_main(
+                [
+                    "ingest",
+                    "--history",
+                    str(self.history),
+                    "--run",
+                    str(self.path / "synthetic-run.json"),
+                    "--expected-sha",
+                    SHA,
+                ]
+            )
+        assert code == 2
+        output = stderr.getvalue()
+        assert "original evidence failure" in output
+        assert "metric history lock release failed" in output
+        assert "inspect the lock before retrying" in output
 
     def _five(self) -> None:
         for i in range(1, 6):

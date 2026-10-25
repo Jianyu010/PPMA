@@ -23,6 +23,7 @@ from scripts.ci_cadence_actions import _ZIP_READ_ERRORS
 from scripts.ci_regression_metrics import (
     MetricsError,
     _envelope,
+    _format_metrics_error,
     _history_lock,
     _identity,
     _load_history,
@@ -262,7 +263,7 @@ def main() -> int:
             history=args.history,
         )
     except MetricsError as exc:
-        parser.exit(1, f"BLOCKED: {exc}\n")
+        parser.exit(1, f"BLOCKED: {_format_metrics_error(exc)}\n")
     except Exception:
         # Avoid leaking token values or raw API response bodies in tracebacks.
         parser.exit(1, "BLOCKED: authenticated Actions metric evidence unavailable\n")

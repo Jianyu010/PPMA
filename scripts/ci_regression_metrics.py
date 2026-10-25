@@ -92,6 +92,17 @@ class MetricsError(ValueError):
     """Invalid, incomparable, or suspicious metric evidence."""
 
 
+def _format_metrics_error(exc: BaseException) -> str:
+    """Expose safe lock-cleanup diagnostics without masking the first failure."""
+    message = str(exc)
+    if any(
+        str(note).startswith("metric history lock release failed")
+        for note in getattr(exc, "__notes__", ())
+    ):
+        message += " [metric history lock release failed; inspect the lock before retrying]"
+    return message
+
+
 @contextmanager
 def _history_lock(history: Path) -> Iterator[None]:
     """Serialize portable history readers and writers across processes.
@@ -837,7 +848,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(result, sort_keys=True, allow_nan=False))
         return 0
     except (MetricsError, KeyError, TypeError, OverflowError, OSError) as exc:
-        print(f"metrics: invalid evidence ({exc})", file=sys.stderr)
+        print(f"metrics: invalid evidence ({_format_metrics_error(exc)})", file=sys.stderr)
         return 2
 
 
