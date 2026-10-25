@@ -106,6 +106,8 @@ class _ReadOnlyApi:
         if path == "/issues/42":
             self.issues_read.append(path)
             return {"labels": [{"name": "type/feature"}]}
+        if path == "/issues/1370":
+            return {"labels": [{"name": "type/test"}]}
         raise AssertionError(f"unexpected API read: {path}")
 
     def pages(self, path: str) -> list[Any]:
