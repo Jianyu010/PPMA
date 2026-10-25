@@ -179,7 +179,9 @@ def test_stale_and_unordered_ledger_rows_fail_even_if_api_ignores_after(
         {"head": 10, "first": 1, "entries": [new, older]},
         {"head": 8, "first": 1, "entries": [new]},
     ):
-        def fake_read(origin: str, path: str, *, response: dict[str, Any] = invalid) -> dict[str, Any]:
+        def fake_read(
+            origin: str, path: str, *, response: dict[str, Any] = invalid
+        ) -> dict[str, Any]:
             assert "after=7" in path
             return response
 
@@ -271,7 +273,10 @@ def test_isolated_fake_server_exiting_early_is_not_pass(monkeypatch: Any) -> Non
             return 3
 
     monkeypatch.setattr(gui_browser.subprocess, "Popen", lambda *a, **k: Exited())
-    with pytest.raises(GuiCaseError, match="exited before becoming ready"), gui_browser.isolated_fake_server(startup_seconds=0.5):
+    with (
+        pytest.raises(GuiCaseError, match="exited before becoming ready"),
+        gui_browser.isolated_fake_server(startup_seconds=0.5),
+    ):
         pytest.fail("a failed backend cannot yield an origin")
 
 
@@ -316,7 +321,10 @@ def test_fake_readiness_refuses_http_redirect_even_with_ledger_shaped_body(
     monkeypatch.setattr(gui_browser.subprocess, "Popen", lambda *a, **k: Process())
     monkeypatch.setattr(gui_browser.http.client, "HTTPConnection", Connection)
     monkeypatch.setattr(gui_browser.time, "sleep", lambda _: None)
-    with pytest.raises(GuiCaseError, match="did not become ready"), gui_browser.isolated_fake_server(startup_seconds=0.01):
+    with (
+        pytest.raises(GuiCaseError, match="did not become ready"),
+        gui_browser.isolated_fake_server(startup_seconds=0.01),
+    ):
         pytest.fail("a redirect cannot satisfy readiness")
 
 
