@@ -1,6 +1,7 @@
 """Codex Core asks in one resumed session per partition (#1199); no real model requests."""
 
 import json
+import logging
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -11,11 +12,16 @@ import pytest
 from ppma.common.space import ASK_SPACE
 from ppma.hyper_agent.adapters.agents import _codex_session, cli_agents
 from ppma.hyper_agent.adapters.agents._codex_session import (
+    BUSY,
     NEW_ASK,
+    NO_SESSION,
+    RESUMED,
     CodexSession,
     SessionPolicy,
+    SessionStore,
     resumed_turn,
     sections,
+    session_key,
 )
 from ppma.hyper_agent.adapters.agents._subprocess import CompletedRun, Invocation
 from ppma.hyper_agent.adapters.agents.cli_agents import CliAgent
@@ -527,10 +533,11 @@ async def test_an_unreported_input_count_is_not_a_compaction(tmp_path: Path) -> 
 
 @pytest.mark.anyio
 async def test_a_compaction_with_no_time_left_keeps_its_answer(
-    tmp_path: Path, codex_home: Path
+    tmp_path: Path, codex_home: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Review F3: with the ask's time spent, the compacted turn's answer stands rather than a
-    failure; the session still retires."""
+    failure; the session still retires. No fresh start is logged for it (#1381 F1)."""
+    caplog.set_level(logging.INFO, logger=cli_agents.__name__)
     now = [datetime(2026, 10, 22, 12, tzinfo=UTC)]
     codex = FakeCodex()
     agent = CliAgent(
@@ -556,6 +563,7 @@ async def test_a_compaction_with_no_time_left_keeps_its_answer(
     assert ["resume" in call.argv for call in codex.calls] == [False, True]
     assert not old.exists()
     assert len(agent._sessions or ()) == 0
+    assert [why for _, _, why in _starts(caplog)] == ["none", "resumed"]
 
 
 @pytest.mark.anyio
@@ -692,3 +700,96 @@ async def test_a_split_without_a_session_is_the_requests_fault(
     with pytest.raises(BudgetExhaustedError, match="named no session"):
         await agent.ask(_request())
     assert len(codex.calls) == 1
+
+
+def _starts(caplog: pytest.LogCaptureFixture) -> list[tuple[str, str, str]]:
+    """``(task, start, reason)`` of every ``codex session`` log line, in order (#1380)."""
+    found = []
+    for message in caplog.messages:
+        if message.startswith("codex session "):
+            fields = dict(part.split("=", 1) for part in message.split()[2:])
+            found.append((fields["task"], fields["start"], fields["reason"]))
+    return found
+
+
+@pytest.mark.anyio
+async def test_every_ask_logs_whether_it_resumed_and_why_not(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#1380: each restart is attributed to the rule that caused it."""
+    caplog.set_level(logging.INFO, logger=cli_agents.__name__)
+    codex = FakeCodex()
+    agent = _agent(codex, tmp_path)
+    await agent.ask(_request())
+    await agent.ask(_request(_surface('{"id": "e1", "text": "a"}')))
+    await agent.ask(_request(BASE.replace("entry", "rebased entry")))
+    codex.compact_next = True
+    await agent.ask(_request(BASE.replace("entry", "rebased entry")))
+    j = "ingest.jurisdiction"
+    assert _starts(caplog) == [
+        (j, "fresh", "none"),
+        (j, "resume", "resumed"),
+        (j, "fresh", "delta"),
+        (j, "resume", "resumed"),
+        (j, "fresh", "compacted"),
+    ]
+    assert "entry" not in caplog.text, "names only, never prompt text"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("policy", "reason"),
+    [
+        (SessionPolicy(idle_seconds=0.0), "idle"),
+        (SessionPolicy(max_turns=1), "max_turns"),
+        (SessionPolicy(growth_ratio=0.0), "growth"),
+    ],
+)
+async def test_an_expired_session_logs_its_expiry(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, policy: SessionPolicy, reason: str
+) -> None:
+    caplog.set_level(logging.INFO, logger=cli_agents.__name__)
+    codex = FakeCodex()
+    agent = _agent(codex, tmp_path, policy=policy)
+    for _ in range(3):
+        await agent.ask(_request())
+    starts = [(start, why) for _, start, why in _starts(caplog)]
+    assert starts[0] == ("fresh", "none")
+    assert ("fresh", reason) in starts[1:]
+
+
+@pytest.mark.anyio
+async def test_a_turn_too_long_for_codex_logs_too_large(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A resumed turn whose new lines are a small share of the prompt but over one turn's limit
+    starts fresh (split) and says so."""
+    caplog.set_level(logging.INFO, logger=cli_agents.__name__)
+    monkeypatch.setattr(cli_agents, "MAX_INPUT_CHARS", 6000)
+    monkeypatch.setattr(_codex_session, "PART_CHARS", 5000)
+    codex = FakeCodex()
+    agent = _agent(codex, tmp_path)
+    await agent.ask(_request())
+    tail = [f'{{"id": "n{i}", "text": "new {i}"}}' for i in range(250)]
+    await agent.ask(_request(_surface(*tail)))
+    assert [why for _, _, why in _starts(caplog)] == ["none", "too_large"]
+
+
+def test_a_partition_another_ask_holds_is_busy_until_released(tmp_path: Path) -> None:
+    """#1380: a concurrent ask of the same partition starts fresh because the session is out."""
+    store = SessionStore()
+    key = session_key("me", tmp_path, None, _request())
+    session = CodexSession(thread_id="t1", shown={}, base_tokens=10, last_tokens=10, used_at=0.0)
+    store.keep(key, session)
+
+    first = store.take(key, 1.0)
+    second = store.take(key, 1.0)
+    assert first == (session, RESUMED)
+    assert second == (None, BUSY)
+    store.release(key)
+    store.keep(key, session)
+    store.release(key)
+    assert store.take(key, 1.0) == (session, RESUMED)
+    store.release(key)
+    assert store.take(key, 1.0) == (None, NO_SESSION)
+    store.release(key)

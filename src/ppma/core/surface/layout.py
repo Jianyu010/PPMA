@@ -24,7 +24,8 @@ loop cannot interleave inside it.
 """
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from ppma.core.surface.challenges import challenges
@@ -53,6 +54,33 @@ PRICE_RATIO = 10.0
 (GPT-6 Luna $0.10 / $0.01 per million), about 50 for DeepSeek ($0.15 / $0.003)."""
 
 Work = Mapping[str, Sequence[OpenWorkItem]]
+
+APPENDED = "appended"
+FIRST = "first"
+IDLE = "idle"
+LEFT = "left"
+SETTLED = "settled"
+COSTLY = "costly"
+LONG_LOG = "long_log"
+"""What a render did (#1380): appended to the changes log (``APPENDED``, perhaps nothing), or
+rebased because there was no base (``FIRST``: a new layout or a restart), the last render was
+idle past ``idle_rebase`` (``IDLE``, an evicted layout included), an entry shown left the
+surface (``LEFT``), open work a shown line carried settled (``SETTLED``), the log had cost one
+rebase (``COSTLY``) or outgrew the base (``LONG_LOG``)."""
+
+
+@dataclass(frozen=True, slots=True)
+class LayoutRender:
+    """One render of a layout, for an observer: names and sizes only, never entry text."""
+
+    label: str
+    task: str
+    reason: str
+    appended: int
+    """Lines this render added to the changes log (0 on a rebase)."""
+    log_lines: int
+    """Lines in the changes log after this render."""
+    base_tokens: int
 
 
 def _list(lines: Sequence[str]) -> str:
@@ -107,6 +135,9 @@ class StableSurface:
         self.last_render_at: datetime | None = None
         self.idle_rebase = idle_rebase
         self.price_ratio = price_ratio
+        self.last_reason = FIRST
+        """What the last render did: ``APPENDED`` or why it rebased (#1380)."""
+        self.last_appended = 0
 
     def render(self, entries: Sequence[Entry], open_work: Work, now: datetime) -> str:
         """The surface as the model reads it: the base, then what changed since, append-only.
@@ -123,15 +154,22 @@ class StableSurface:
             for entry in ordered
         }
         work = {entry_id: _work_keys(open_work.get(entry_id, ())) for entry_id in current}
-        idle = self.last_render_at is None or now - self.last_render_at > self.idle_rebase
-        if idle or self._uncovered(current, work):
-            return self._rebase(current, now, work)
+        if self.last_render_at is None:
+            return self._rebase(current, now, work, FIRST)
+        if now - self.last_render_at > self.idle_rebase:
+            return self._rebase(current, now, work, IDLE)
+        uncovered = self._uncovered(current, work)
+        if uncovered is not None:
+            return self._rebase(current, now, work, uncovered)
         appended = self._appended(current)
         section = self._section(self.log + appended)
         size = estimate_tokens(section)
-        costly = self.carried + size >= self.price_ratio * self.base_tokens
-        if section and (costly or size > self.base_tokens):
-            return self._rebase(current, now, work)
+        if section and self.carried + size >= self.price_ratio * self.base_tokens:
+            return self._rebase(current, now, work, COSTLY)
+        if section and size > self.base_tokens:
+            return self._rebase(current, now, work, LONG_LOG)
+        self.last_reason = APPENDED
+        self.last_appended = len(appended)
         self.log.extend(appended)
         for line in appended:
             entry_id = json.loads(line)["id"]
@@ -153,23 +191,28 @@ class StableSurface:
 
     def _uncovered(
         self, current: Mapping[str, str], work: Mapping[str, frozenset[tuple[str, str]]]
-    ) -> bool:
+    ) -> str | None:
         """Whether something already sent is no longer covered by an ask's sensitivity labels,
         which count only what is on the surface now (ADR-0033): an entry shown in the base **or
-        the log** left the surface (#1056 F5, F6), or a shown line carried open work, with its
-        answering app's information, that has since settled (#1056 F7). Either one rebases."""
-        return any(
-            entry_id not in current or not shown <= work[entry_id]
-            for entry_id, shown in self.shown_work.items()
-        )
+        the log** left the surface (``LEFT``, #1056 F5, F6), or a shown line carried open work,
+        with its answering app's information, that has since settled (``SETTLED``, #1056 F7).
+        Either one rebases; ``None`` when neither happened."""
+        if any(entry_id not in current for entry_id in self.shown_work):
+            return LEFT
+        if any(not shown <= work[entry_id] for entry_id, shown in self.shown_work.items()):
+            return SETTLED
+        return None
 
     def _rebase(
         self,
         current: Mapping[str, str],
         now: datetime,
         work: Mapping[str, frozenset[tuple[str, str]]],
+        reason: str,
     ) -> str:
         """base := current; the log is cleared; the output is the plain rendering."""
+        self.last_reason = reason
+        self.last_appended = 0
         plain = _list(list(current.values()))
         self.base_lines = dict(current)
         self.base_order = list(current)
@@ -203,12 +246,16 @@ class SurfaceLayouts:
         idle_rebase: timedelta = IDLE_REBASE,
         price_ratio: float = PRICE_RATIO,
         max_layouts: int = MAX_LAYOUTS,
+        observer: Callable[[LayoutRender], None] | None = None,
     ) -> None:
         # Insertion order is recency: a render moves its key to the end.
         self._surfaces: dict[tuple[str, str, str], StableSurface] = {}
         self._idle_rebase = idle_rebase
         self._price_ratio = price_ratio
         self._max_layouts = max_layouts
+        self._observer = observer
+        # Layouts dropped as idle, so their next first render reports IDLE, not FIRST (#1380).
+        self._evicted: set[tuple[str, str, str]] = set()
 
     def surface(self, space: str, label: str, task: str) -> StableSurface:
         """The layout of ``(space, label, task)``, created on first use."""
@@ -230,6 +277,9 @@ class SurfaceLayouts:
             last = layout.last_render_at
             if last is not None and now - last > self._idle_rebase:
                 del self._surfaces[key]
+                if len(self._evicted) >= self._max_layouts:
+                    self._evicted.clear()
+                self._evicted.add(key)
 
     def render(
         self,
@@ -241,6 +291,24 @@ class SurfaceLayouts:
         *,
         task: str,
     ) -> str:
-        """``StableSurface.render`` of ``(space, label, task)``."""
+        """``StableSurface.render`` of ``(space, label, task)``, told to the observer."""
         self._evict(now)
-        return self.surface(space, label, task).render(entries, open_work, now)
+        layout = self.surface(space, label, task)
+        text = layout.render(entries, open_work, now)
+        key = (space, label, task)
+        if key in self._evicted:
+            self._evicted.discard(key)
+            if layout.last_reason == FIRST:
+                layout.last_reason = IDLE
+        if self._observer is not None:
+            self._observer(
+                LayoutRender(
+                    label=label,
+                    task=task,
+                    reason=layout.last_reason,
+                    appended=layout.last_appended,
+                    log_lines=len(layout.log),
+                    base_tokens=layout.base_tokens,
+                )
+            )
+        return text

@@ -347,6 +347,16 @@ message ID or exception message is logged by these diagnostics. Together with
 `/_local/status` activity timings, this distinguishes lane queueing, model wall time and
 the remaining commit/delivery interval without changing inference, retries or persisted state.
 
+**Cache-reset attribution (#1380).** Two more no-prompt log lines say why a full-surface ask
+paid for its prompt again. Each Codex Core ask on a session logs `codex session task=…
+start=resume|fresh reason=…`, where the reason is one of `resumed`, `none` (no session kept),
+`busy` (another ask of the same partition holds it), `idle`, `max_turns`, `growth`, `delta`
+(the surface rebased), `too_large` or `compacted`. Each stable-layout render logs `surface
+layout render task=… label=… reason=… appended=… log_lines=… base_tokens=…`, where the reason
+is `appended` or the rebase cause: `first`, `idle`, `left` (an entry left the surface),
+`settled` (answered open work settled), `costly` (rent or buy) or `long_log`. `core.surface`
+stays pure: `SurfaceLayouts` hands a `LayoutRender` to an observer, and bootstrap logs it.
+
 ### Epistemic Core — `src/ppma/core/` (built; `{surface,plugins,skeleton,ingestor,commander,v0}/`)
 
 The Core rebuilt around one idea (spec `docs/specs/epistemic-core-v0.md`, PPMA#256/#281): **the

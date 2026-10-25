@@ -14,10 +14,18 @@ import pytest
 
 from ppma.core.surface.entry import Entries, Entry, EventSource, Link, LinkKind, Origin
 from ppma.core.surface.layout import (
+    APPENDED,
+    COSTLY,
+    FIRST,
+    IDLE,
     IDLE_REBASE,
+    LEFT,
+    LONG_LOG,
     SEPARATOR,
+    SETTLED,
     SURFACE_EXTERNAL,
     SURFACE_INTERNAL,
+    LayoutRender,
     StableSurface,
     SurfaceLayouts,
 )
@@ -513,3 +521,66 @@ def test_the_registry_drops_idle_layouts_and_keeps_a_cap() -> None:
     assert len(layouts) == 2
     layouts.render("s9", SURFACE_EXTERNAL, sides, {}, _at(0) + IDLE_REBASE * 2, task=J)
     assert len(layouts) == 1
+
+
+def test_every_render_names_what_it_did() -> None:
+    # #1380: the log attributes each cache reset to its rebase reason.
+    from ppma.core.surface.render import OpenWorkItem
+
+    entries = _entries()
+    layout = StableSurface()
+    _render(layout, entries, minute=0)
+    assert (layout.last_reason, layout.last_appended) == (FIRST, 0)
+    _render(layout, entries, minute=1)
+    assert (layout.last_reason, layout.last_appended) == (APPENDED, 0)
+    set_confidence(entries, core_actor(when=_at(2)), "e02", 0.95)
+    _render(layout, entries, minute=2)
+    assert (layout.last_reason, layout.last_appended) == (APPENDED, 1)
+    retire(entries, core_actor(when=_at(3)), "e03", "settled")
+    _render(layout, entries, minute=3)
+    assert (layout.last_reason, layout.last_appended) == (LEFT, 0)
+    layout.render(_sides(entries)[0], {}, _at(3) + IDLE_REBASE + timedelta(minutes=1))
+    assert layout.last_reason == IDLE
+
+    answered = OpenWorkItem(
+        kind="command", id="c1", title="Book", status="answered", answer={"a": 1}, since=_at(0)
+    )
+    settling = StableSurface()
+    settling.render(_sides(entries)[0], {"e02": [answered]}, _at(0))
+    settling.render(_sides(entries)[0], {}, _at(1))
+    assert settling.last_reason == SETTLED
+
+    small = _entries(("e1", "e2"))
+    long_log = StableSurface()
+    long_log.render(_sides(small)[0], {}, _at(0))
+    small["e1"] = small["e1"].model_copy(
+        update={"claim": small["e1"].claim.model_copy(update={"text": "noise " * 400})}
+    )
+    long_log.render(_sides(small)[0], {}, _at(1))
+    assert long_log.last_reason == LONG_LOG
+
+    costly = StableSurface(price_ratio=2.0)
+    _render(costly, entries, minute=0)
+    set_confidence(entries, core_actor(when=_at(1)), "e05", 0.9)
+    reasons = [(_render(costly, entries, minute=m), costly.last_reason)[1] for m in range(1, 60)]
+    assert COSTLY in reasons
+    assert reasons[: reasons.index(COSTLY)] == [APPENDED] * reasons.index(COSTLY)
+
+
+def test_the_registry_tells_its_observer_and_an_evicted_layout_reports_idle() -> None:
+    seen: list[LayoutRender] = []
+    layouts = SurfaceLayouts(observer=seen.append)
+    entries = _entries()
+    sides = _sides(entries)[0]
+    layouts.render("s1", SURFACE_EXTERNAL, sides, {}, _at(0), task=J)
+    set_confidence(entries, core_actor(when=_at(1)), "e02", 0.95)
+    layouts.render("s1", SURFACE_EXTERNAL, _sides(entries)[0], {}, _at(1), task=J)
+    # Idle past ``idle_rebase``: the registry drops the layout; its next render says why.
+    layouts.render("s1", SURFACE_EXTERNAL, _sides(entries)[0], {}, _at(1) + IDLE_REBASE * 2, task=J)
+
+    assert [(r.label, r.task, r.reason, r.appended, r.log_lines) for r in seen] == [
+        (SURFACE_EXTERNAL, J, FIRST, 0, 0),
+        (SURFACE_EXTERNAL, J, APPENDED, 1, 1),
+        (SURFACE_EXTERNAL, J, IDLE, 0, 0),
+    ]
+    assert all(r.base_tokens > 0 for r in seen)
