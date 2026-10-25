@@ -54,7 +54,7 @@ def _history_lock(history: Path) -> Iterator[None]:
             break
         except FileExistsError as exc:
             if time.monotonic() >= deadline:
-                raise MetricsError("history import lock held or abandoned; inspect history") from exc
+                raise MetricsError("history import locked or abandoned; inspect history") from exc
             time.sleep(0.05)
     try:
         yield
