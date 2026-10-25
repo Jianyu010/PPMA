@@ -235,7 +235,8 @@ async def test_jiuwenswarm_test_waits_for_agent_card_before_one_bounded_ask(
 
     assert result.status == "works"
     assert events == ["card", "card", "ask"]
-    assert budgets and budgets[0] > 30
+    assert len(budgets) == 1
+    assert budgets[0] > 30
 
 
 @pytest.mark.anyio
