@@ -208,13 +208,14 @@ class ReservoirTests(unittest.TestCase):
         assert cases[0][1] != cases[1][1]
 
     def test_malformed_step_or_predicate_is_validation_error(self) -> None:
-        for override in (
+        invalid_inputs: tuple[dict[str, Any], ...] = (
             {"steps": [None]},
             {"steps": ["request"]},
             {"steps": [{}]},
             {"predicates": [42]},
             {"predicates": [{"ledger": None}]},
-        ):
+        )
+        for override in invalid_inputs:
             with self.subTest(override=override):
                 self._broken_case(**override)
                 with pytest.raises(ValidationProblem):
