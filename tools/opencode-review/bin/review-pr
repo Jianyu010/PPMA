@@ -486,6 +486,11 @@ def relevance_context(gh: GitHub, pr: dict, files: list[dict], since: str) -> di
         body = issue.get("body") or ""
         issues.append({"number": number, "title": issue.get("title") or "",
                        "state": issue.get("state") or "unknown", "depth": depth,
+                       "labels": [str((l or {}).get("name") or "") for l in issue.get("labels") or []
+                                  if isinstance(l, dict)][:30],
+                       "milestone": str((issue.get("milestone") or {}).get("title") or ""),
+                       "assignees": [str((a or {}).get("login") or "")
+                                     for a in issue.get("assignees") or [] if isinstance(a, dict)][:10],
                        "body": body[:MAX_ISSUE_BODY]})
         deps, foreign = declared_dependencies(body, gh.repo)
         if foreign or (deps and depth >= MAX_ISSUE_DEPTH):
@@ -550,6 +555,11 @@ def relevance_section(relevance: dict, begin: str, end: str) -> list[str]:
     for issue in issues:
         via = " (a declared dependency)" if issue.get("depth") else ""
         out.append(f"### #{issue['number']} {issue['title']} (state: {issue['state']}){via}")
+        meta = [f"labels: {', '.join(issue['labels'])}" if issue.get("labels") else "",
+                f"milestone: {issue['milestone']}" if issue.get("milestone") else "",
+                f"assignees: {', '.join(issue['assignees'])}" if issue.get("assignees") else ""]
+        if any(meta):
+            out.append("; ".join(m for m in meta if m))
         out.append(issue.get("body") or "(no body)")
     out.append(end)
     return out

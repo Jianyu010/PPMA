@@ -230,6 +230,11 @@ class Context(unittest.TestCase):
         ctx = rp.relevance_context(Linked(), {"body": "Closes o/r#1. Part of other/repo#2"}, [],
                                    SINCE)
         self.assertEqual([i["number"] for i in ctx["issues"]], [1, 8, 9, 10])
+        # The Issue metadata the gate watches (labels, milestone, assignees) reaches the model.
+        bundle = "\n".join(rp.relevance_section(
+            {**ctx, "issues": [{**ctx["issues"][0], "labels": ["type/bug"], "milestone": "M3",
+                                "assignees": ["dev"]}]}, "B", "E"))
+        self.assertIn("labels: type/bug; milestone: M3; assignees: dev", bundle)
         self.assertTrue(ctx["complete"])
         ctx = rp.relevance_context(Linked(), {"body": "Refs #11"}, [], SINCE)
         self.assertFalse(ctx["complete"])  # an external dependency the gate cannot verify
