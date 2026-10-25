@@ -476,6 +476,13 @@ overrides a hard invariant or a predicate (#1286).
 | weekly | every selected `active` case, plus `quarantined` ones past `until` | at least one counted case passes; the pass rate is reported and trended | none |
 | biweekly | as weekly, on every platform and backend row (#1288) | at least 2/3 of counted cases pass, per row; and every **counted manual case** for that platform **and backend row** has a current `PASS` sign-off | none |
 
+In offline stochastic case aggregation, benign exclusions (`retired` and `not_counted`)
+do not veto a counted sibling PASS. An excluded case with BLOCKED or STALE
+integrity evidence for any other reason **blocks the scenario**, even if a
+counted sibling passed; a known hard-invariant failure still forces FAIL.
+This integrity rule does not promote subjective model-judge votes into
+release authority (#1283).
+
 Manual cases follow the same lifecycle (§10): only `active` ones, and `quarantined` ones past
 `until`, are counted manual cases. `retired` ones are not selected; `probation` and quarantined ones
 are run and signed off where testers have time but never block. A manual case leaves probation
