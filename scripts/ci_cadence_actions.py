@@ -65,7 +65,8 @@ def _completed_nightly_identity(run: Any, *, run_id: int, attempt: int, sha: str
         isinstance(run, Mapping)
         and _positive_int(run.get("id"))
         and run["id"] == run_id
-        and run.get("run_attempt") == attempt
+        and _positive_int(run.get("run_attempt"))
+        and run["run_attempt"] == attempt
         and run.get("head_sha") == sha
         and run.get("head_branch") == "main"
         and run.get("path") == _NIGHTLY_PATH
