@@ -80,6 +80,10 @@ KEY_FIELDS = (
 )
 MAX_BYTES = 2_000_000
 MAX_RESET_IDENTITIES = 20_000
+MAX_STORED_REPEATS = 1000
+RECORD_FIELDS = frozenset(
+    ("format", "run_id", "sha", "finished_at", "key", "repeat_count", "medians", "samples")
+)
 
 
 class MetricsError(ValueError):
@@ -228,7 +232,11 @@ def extract(run: dict[str, Any], expected_sha: str) -> list[dict[str, Any]]:
             if not isinstance(case, dict):
                 raise MetricsError("invalid case")
             case_id = f"{scenario_id}/{_nonempty(case.get('id'), 'case.id')}"
-            if not CASE_RE.fullmatch(case_id) or case_id in seen_cases:
+            if (
+                not CASE_RE.fullmatch(case_id)
+                or SECRET_RE.search(case_id)
+                or case_id in seen_cases
+            ):
                 raise MetricsError("invalid or duplicate case identity")
             seen_cases.add(case_id)
             if case.get("verdict") != "PASS" or case.get("status") != "active":
@@ -342,24 +350,90 @@ def ingest(history: Path, run_file: Path, expected_sha: str) -> dict[str, int]:
     return {"eligible": len(records), "inserted": inserted, "duplicate": len(records) - inserted}
 
 
+def _validate_stored_record(record: Any) -> None:
+    """Validate a portable record independently of its self-reported digest.
+
+    A digest catches accidental damage, but an imported archive may have a
+    consistently rewritten payload and digest. Never let arbitrary JSON,
+    unvalidated numbers or private fields pass through the history reader.
+    Actions provenance is a separate requirement at the collection boundary.
+    """
+    if not isinstance(record, dict) or record.keys() != RECORD_FIELDS:
+        raise MetricsError("invalid historical record fields")
+    if type(record["format"]) is not int or record["format"] != FORMAT:
+        raise MetricsError("invalid historical record format")
+    _identifier(record["run_id"], "historical run_id")
+    _checked_sha(record["sha"])
+    _timestamp(record["finished_at"])
+    key = record["key"]
+    if not isinstance(key, dict) or key.keys() != set(KEY_FIELDS):
+        raise MetricsError("historical schema or baseline key drift")
+    if (
+        not isinstance(key["case_id"], str)
+        or not CASE_RE.fullmatch(key["case_id"])
+        or SECRET_RE.search(key["case_id"])
+    ):
+        raise MetricsError("invalid historical case_id")
+    if not isinstance(key["case_hash"], str) or not HASH_RE.fullmatch(key["case_hash"]):
+        raise MetricsError("invalid historical case_hash")
+    for field in KEY_FIELDS:
+        if field in ("case_id", "case_hash"):
+            continue
+        value = key[field]
+        if value is None and field in ("judge_model", "rubric_version", "cost_model_revision"):
+            continue
+        _identifier(value, f"historical {field}")
+    count = record["repeat_count"]
+    if type(count) is not int or not 1 <= count <= MAX_STORED_REPEATS:
+        raise MetricsError("invalid historical repeat count")
+    samples, medians = record["samples"], record["medians"]
+    if (
+        not isinstance(samples, dict)
+        or samples.keys() != set(METRICS)
+        or not isinstance(medians, dict)
+        or not medians.keys() <= set(METRICS)
+    ):
+        raise MetricsError("invalid historical metric names")
+    expected: dict[str, float | None] = {}
+    for name in METRICS:
+        series = samples[name]
+        if not isinstance(series, list) or len(series) != count:
+            raise MetricsError("historical metric sample count mismatch")
+        valid = [_metric(value, name) for value in series]
+        if name in REQUIRED and any(value is None for value in valid):
+            raise MetricsError("missing required historical metric")
+        if name == "cost_usd" and any(value is not None for value in valid):
+            if key["cost_model_revision"] is None:
+                raise MetricsError("historical cost needs cost model revision")
+        observed = [value for value in valid if value is not None]
+        if observed:
+            expected[name] = statistics.median(observed) if len(observed) == count else None
+    if medians.keys() != expected.keys():
+        raise MetricsError("historical medians missing or extra metrics")
+    for name, value in expected.items():
+        if value is None:
+            if medians[name] is not None:
+                raise MetricsError("historical partial metric median forged")
+        elif _metric(medians[name], name) != value:
+            raise MetricsError("historical metric median disagrees with samples")
+
+
 def _load_history(history: Path) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     for file in sorted((history / "records").glob("*.json")):
         envelope = _read_json(file)
         record = envelope.get("record")
-        if not isinstance(record, dict) or envelope.get("format") != FORMAT:
+        if (
+            not isinstance(record, dict)
+            or type(envelope.get("format")) is not int
+            or envelope["format"] != FORMAT
+        ):
             raise MetricsError("invalid historical envelope")
+        if record.keys() != RECORD_FIELDS:
+            raise MetricsError("invalid historical record fields")
         if envelope.get("digest") != _digest(record) or file.stem != _identity(record):
             raise MetricsError("historical metric artifact integrity mismatch")
-        key = record.get("key")
-        if (
-            record.get("format") != FORMAT
-            or not isinstance(key, dict)
-            or key.keys() != set(KEY_FIELDS)
-        ):
-            raise MetricsError("historical schema or baseline key drift")
-        _timestamp(record.get("finished_at"))
-        _checked_sha(record.get("sha"))
+        _validate_stored_record(record)
         records.append(record)
     return records
 
