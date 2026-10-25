@@ -41,6 +41,11 @@ def _valid_digest(value: Any) -> bool:
     return isinstance(value, str) and bool(DIGEST.fullmatch(value))
 
 
+def _positive_int(value: Any) -> bool:
+    """JSON booleans are not valid GitHub run or attempt IDs."""
+    return type(value) is int and value > 0
+
+
 def _time(value: Any) -> datetime | None:
     if not isinstance(value, str):
         return None
@@ -60,9 +65,9 @@ def _sha_and_provenance(receipt: Mapping[str, Any], sha: str) -> Decision | None
         return Decision("STALE", "evidence does not match candidate SHA", sha)
     if receipt.get("verified") is not True:
         return Decision("BLOCKED", "trusted API provenance is absent", sha)
-    if not isinstance(receipt.get("run_id"), int) or receipt["run_id"] <= 0:
+    if not _positive_int(receipt.get("run_id")):
         return Decision("BLOCKED", "run ID missing or invalid", sha)
-    if not isinstance(receipt.get("attempt"), int) or receipt["attempt"] <= 0:
+    if not _positive_int(receipt.get("attempt")):
         return Decision("BLOCKED", "run attempt missing or invalid", sha)
     if _time(receipt.get("completed_at")) is None:
         return Decision("BLOCKED", "UTC completion time missing", sha)
@@ -99,7 +104,7 @@ def newest_nightly(receipts: Sequence[Mapping[str, Any]], *, sha: str) -> Decisi
     if not candidates:
         return Decision("BLOCKED", "no Nightly receipt for candidate", sha)
     if any(
-        not isinstance(r.get("run_id"), int) or not isinstance(r.get("attempt"), int)
+        not _positive_int(r.get("run_id")) or not _positive_int(r.get("attempt"))
         for r in candidates
     ):
         return Decision("BLOCKED", "incomplete Nightly attempt identity", sha)
@@ -132,10 +137,12 @@ def weekly(
         datetime.strptime(checkpoint_date, "%Y-%m-%d")
     except ValueError:
         return Decision("BLOCKED", "non-calendar checkpoint date", sha)
-    if receipt.get("nightly_run_id") != receipt.get("verified_nightly_run_id"):
-        return Decision("BLOCKED", "source Nightly API identity not verified", sha)
-    if not isinstance(receipt.get("nightly_run_id"), int) or receipt["nightly_run_id"] <= 0:
+    if not _positive_int(receipt.get("nightly_run_id")) or not _positive_int(
+        receipt.get("verified_nightly_run_id")
+    ):
         return Decision("BLOCKED", "missing Nightly run ID", sha)
+    if receipt["nightly_run_id"] != receipt["verified_nightly_run_id"]:
+        return Decision("BLOCKED", "source Nightly API identity not verified", sha)
     if not _valid_digest(receipt.get("artifact_sha256")) or not _valid_digest(
         receipt.get("manifest_sha256")
     ):
@@ -195,7 +202,7 @@ def freeze_candidate(
     ):
         return Decision("BLOCKED", "candidate inputs incomplete or unpinned", sha)
     payload = json.dumps(
-        {"sha": sha, "cutoff": cutoff_at, "pins": manifest},
+        {"sha": sha, "cutoff": cutoff.isoformat(), "pins": manifest},
         sort_keys=True,
         separators=(",", ":"),
     )
@@ -232,6 +239,8 @@ def release_evidence(
         return Decision("BLOCKED", "mandatory matrix missing", frozen.sha)
     seen: set[str] = set()
     for row in required_rows:
+        if not isinstance(row, Mapping):
+            return Decision("BLOCKED", "invalid matrix row", frozen.sha)
         rid = row.get("id")
         if not isinstance(rid, str) or not rid or rid in seen:
             return Decision("BLOCKED", "duplicate or invalid matrix row", frozen.sha)
@@ -244,9 +253,11 @@ def release_evidence(
             return Decision("FAIL", "mandatory matrix row failed", frozen.sha)
         if row.get("result") != "PASS":
             return Decision("BLOCKED", "mandatory matrix row not PASS", frozen.sha)
-        if row.get("native_gui_required") and row.get("real_desktop") is not True:
+        if type(row.get("native_gui_required")) is not bool:
+            return Decision("BLOCKED", "native GUI requirement is unspecified", frozen.sha)
+        if row["native_gui_required"] and row.get("real_desktop") is not True:
             return Decision("BLOCKED", "headless substitute for required native GUI", frozen.sha)
-    if not manual_signoff or manual_signoff.get("verified") is not True:
+    if not isinstance(manual_signoff, Mapping) or manual_signoff.get("verified") is not True:
         return Decision("BLOCKED", "authenticated manual sign-off missing", frozen.sha)
     if (
         manual_signoff.get("sha") != frozen.sha
@@ -262,3 +273,4 @@ def release_evidence(
         "candidate evidence complete; existing authorized release path still required",
         frozen.sha,
     )
+

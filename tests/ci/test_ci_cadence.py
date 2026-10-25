@@ -130,6 +130,14 @@ class NightlyTests(unittest.TestCase):
         wrong_zone = night(completed_at="2026-10-24T08:00:00+08:00")
         assert nightly(wrong_zone, sha=A).state == "BLOCKED"
 
+    def test_boolean_run_identity_is_not_an_integer(self) -> None:
+        for field in ("run_id", "attempt"):
+            for value in (True, False):
+                with self.subTest(field=field, value=value):
+                    receipt = night(**{field: value})
+                    assert nightly(receipt, sha=A).state == "BLOCKED"
+                    assert newest_nightly([receipt], sha=A).state == "BLOCKED"
+
     def test_failed_later_retry_wins(self) -> None:
         retry = night(attempt=2, steps={"check": "success", "soak": "failure", "live": "success"})
         assert newest_nightly([night(), retry], sha=A).state == "FAIL"
@@ -171,6 +179,12 @@ class WeeklyTests(unittest.TestCase):
 
     def test_source_nightly_identity(self) -> None:
         assert self.assess(week(verified_nightly_run_id=9)).state == "BLOCKED"
+
+    def test_boolean_nightly_ids_are_not_provenance(self) -> None:
+        for field in ("nightly_run_id", "verified_nightly_run_id"):
+            with self.subTest(field=field):
+                assert self.assess(week(**{field: True})).state == "BLOCKED"
+        assert self.assess(week(nightly_run_id=True, verified_nightly_run_id=True)).state == "BLOCKED"
 
     def test_scenario_not_run(self) -> None:
         skipped = week(steps={"scenarios": "skipped", "soak": "success", "live": "success"})
@@ -221,6 +235,11 @@ class CandidateTests(unittest.TestCase):
 
     def test_freeze_deterministic(self) -> None:
         assert frozen() == frozen(existing_sha=A)
+
+    def test_equivalent_utc_cutoff_spelling_has_one_manifest_digest(self) -> None:
+        for cutoff in ("2026-10-24T09:00:00+00:00", "2026-10-24T09:00:00.000Z"):
+            with self.subTest(cutoff=cutoff):
+                assert frozen().manifest_digest == frozen(cutoff_at=cutoff).manifest_digest
 
 
 class ReleaseTests(unittest.TestCase):
@@ -285,6 +304,37 @@ class ReleaseTests(unittest.TestCase):
     def test_missing_real_desktop(self) -> None:
         assert self.assess(rows=[row(real_desktop=False)]).state == "BLOCKED"
 
+    def test_missing_or_non_boolean_native_gui_requirement(self) -> None:
+        for value in (None, 0, 1, "false", "true"):
+            with self.subTest(value=value):
+                assert self.assess(rows=[row(native_gui_required=value)]).state == "BLOCKED"
+        missing = row()
+        del missing["native_gui_required"]
+        assert self.assess(rows=[missing]).state == "BLOCKED"
+        optional_headless = row(native_gui_required=False, real_desktop=False)
+        assert self.assess(rows=[optional_headless]).state == "PASS"
+
+    def test_malformed_matrix_or_signoff_blocks_instead_of_raising(self) -> None:
+        for invalid_value in (None, "row", [], 1):
+            invalid: Any = invalid_value
+            with self.subTest(invalid=invalid):
+                assert self.assess(rows=[invalid]).state == "BLOCKED"
+                if invalid is None:
+                    proof = frozen()
+                    assert (
+                        release_evidence(
+                            frozen=proof,
+                            release_parent_sha=A,
+                            manifest_digest=proof.manifest_digest or "",
+                            required_rows=[row()],
+                            manual_signoff=None,
+                            policy_approved=True,
+                        ).state
+                        == "BLOCKED"
+                    )
+                else:
+                    assert self.assess(manual=invalid).state == "BLOCKED"
+
     def test_row_wrong_sha_or_not_executed(self) -> None:
         assert self.assess(rows=[row(sha=B)]).state == "STALE"
         assert self.assess(rows=[row(result="NOT_RUN")]).state == "BLOCKED"
@@ -311,3 +361,4 @@ class ReleaseTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
