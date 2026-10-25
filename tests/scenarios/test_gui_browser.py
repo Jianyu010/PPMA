@@ -264,6 +264,7 @@ def test_isolated_fake_server_uses_sanitized_env_and_always_stops(monkeypatch: A
     monkeypatch.setenv("PPMA_OWNER_TOKEN", "should-never-inherit")
     monkeypatch.setattr(subprocess, "Popen", launch)
     monkeypatch.setattr(http.client, "HTTPConnection", Connection)
+    monkeypatch.setattr(gui_browser, "_listener_owned_by_child", lambda _pid, _port: True)
     with gui_browser.isolated_fake_server() as origin:
         assert origin.startswith("http://127.0.0.1:")
     assert processes[-1].stopped
@@ -339,6 +340,77 @@ def test_fake_readiness_refuses_http_redirect_even_with_ledger_shaped_body(
         gui_browser.isolated_fake_server(startup_seconds=0.01),
     ):
         pytest.fail("a redirect cannot satisfy readiness")
+
+
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux /proc socket identity")
+def test_fake_listener_identity_requires_own_socket_inode(tmp_path: Path) -> None:
+    """F1: a foreign or absent listener cannot be mistaken for the child."""
+    from tests.scenarios.gui_browser import _listener_owned_by_child
+
+    (tmp_path / "net").mkdir()
+    fd = tmp_path / "43210" / "fd"
+    fd.mkdir(parents=True)
+    (fd / "3").symlink_to("socket:[54321]")
+    (tmp_path / "net" / "tcp").write_text(
+        "sl local_address rem_address st tx_queue tr_queue retrnsmt uid timeout inode\\n"
+        "0: 0100007F:2233 00000000:0000 0A 00000000:00000000 "
+        "00:00000000 00000000 1000 0 54321\\n",
+        encoding="ascii",
+    )
+    assert _listener_owned_by_child(43210, 0x2233, proc_root=tmp_path)
+    assert not _listener_owned_by_child(43210, 0x2234, proc_root=tmp_path)
+    assert not _listener_owned_by_child(43211, 0x2233, proc_root=tmp_path)
+    assert not _listener_owned_by_child(0, 0x2233, proc_root=tmp_path)
+    (fd / "3").unlink()
+    (fd / "3").symlink_to("socket:[99999]")
+    assert not _listener_owned_by_child(43210, 0x2233, proc_root=tmp_path)
+
+
+def test_ledger_shaped_foreign_listener_is_rejected(monkeypatch: Any) -> None:
+    """F1: valid-looking readiness data does not prove the launched process owns it."""
+    from tests.scenarios import gui_browser
+
+    class Process:
+        stopped = False
+
+        def poll(self) -> int | None:
+            return 0 if self.stopped else None
+
+        def terminate(self) -> None:
+            self.stopped = True
+
+        def wait(self, *, timeout: int) -> int:
+            return 0
+
+    class Response:
+        status = 200
+
+        def read(self, *_args: Any) -> bytes:
+            return b'{"head": 0, "entries": []}'
+
+    class Connection:
+        def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        def request(self, *_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        def getresponse(self) -> Response:
+            return Response()
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(subprocess, "Popen", lambda *_args, **_kwargs: Process())
+    monkeypatch.setattr(http.client, "HTTPConnection", Connection)
+    monkeypatch.setattr(gui_browser, "_listener_owned_by_child", lambda _pid, _port: False)
+    with (
+        pytest.raises(GuiCaseError, match="not owned by spawned fake PPMA"),
+        gui_browser.isolated_fake_server(startup_seconds=2),
+    ):
+        pytest.fail("a foreign listener must never be accepted as fake PPMA")
 
 
 def test_owner_api_uses_direct_loopback_socket_and_never_redirects(
