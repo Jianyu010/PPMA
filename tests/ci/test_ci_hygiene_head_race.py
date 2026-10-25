@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Any
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from scripts.ci_api import ApiError, hygiene
 from scripts import ci_api
+from scripts.ci_api import ApiError, hygiene
 
 
 class RacingApi:
@@ -128,7 +128,8 @@ def test_consistent_multi_file_list_passes(capsys: Any) -> None:
 
 
 @pytest.mark.parametrize(
-    "event_number,base_sha,expected", [
+    ("event_number", "base_sha", "expected"),
+    [
         (99, "baseabc", 0),
         (99, "stale-base", 1),
         (98, "baseabc", 1),

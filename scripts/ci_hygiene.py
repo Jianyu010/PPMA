@@ -223,8 +223,8 @@ def _retirement_problems(
         if not _checked_in_regular_file(root, file):
             _policy_problem(
                 report,
-                f"{path}: changed scenario YAML is absent from the checked-out tree or is a symlink; "
-                "verify the PR head and changed-file metadata match.",
+                f"{path}: changed scenario YAML is absent from the checked-out tree "
+                "or is a symlink; verify the PR head and changed-file metadata match.",
                 mode,
             )
             continue

@@ -1,6 +1,9 @@
 """Offline tests for feature-case path proof and absent-tree fail-closed behavior."""
+
 from pathlib import Path
+
 import pytest
+
 from scripts.ci_hygiene import ScenarioPolicyContext, check
 
 CTX = ScenarioPolicyContext(repository="Jianyu010/PPMA", issue_labels={42: {"type/feature"}})
@@ -8,8 +11,16 @@ CASE = "tests/scenarios/feature-one/cases/safe-case/case.yaml"
 SCENARIO = "tests/scenarios/feature-one/scenario.yaml"
 FIXTURE = "tests/scenarios/feature-one/cases/safe-case/fixtures/payload.json"
 
+
 def result(root: Path, path: str):
-    return check("ci(hygiene): guard", "Closes #42\nUse cases: updated feature-one/safe-case", [path], root, scenario_context=CTX)
+    return check(
+        "ci(hygiene): guard",
+        "Closes #42\nUse cases: updated feature-one/safe-case",
+        [path],
+        root,
+        scenario_context=CTX,
+    )
+
 
 def test_scenario_only_does_not_count_as_case(tmp_path: Path):
     path = tmp_path / SCENARIO
@@ -17,8 +28,10 @@ def test_scenario_only_does_not_count_as_case(tmp_path: Path):
     path.write_text("status: active\n")
     assert any("Closing feature" in w for w in result(tmp_path, SCENARIO).warnings)
 
+
 def test_missing_case_path_does_not_count(tmp_path: Path):
     assert any("Closing feature" in w for w in result(tmp_path, CASE).warnings)
+
 
 def test_real_case_counts(tmp_path: Path):
     path = tmp_path / CASE
@@ -26,11 +39,13 @@ def test_real_case_counts(tmp_path: Path):
     path.write_text("status: active\n")
     assert not result(tmp_path, CASE).warnings
 
+
 def test_retired_case_does_not_count(tmp_path: Path):
     path = tmp_path / CASE
     path.parent.mkdir(parents=True)
     path.write_text("status: retired\nretired_reason: replaced\n")
     assert any("Closing feature" in w for w in result(tmp_path, CASE).warnings)
+
 
 def test_fixture_only_counts_when_declared_by_active_case(tmp_path: Path):
     path = tmp_path / FIXTURE
@@ -47,8 +62,10 @@ def test_fixture_only_counts_when_declared_by_active_case(tmp_path: Path):
     "tests/scenarios/feature-one/cases/safe-case/../other/case.yaml",
     "tests/scenarios/feature-one/cases/safe-case/fixtures/../../../../../../secret",
 ])
+
 def test_traversal_path_never_counts(tmp_path: Path, path: str):
     assert any("Closing feature" in w for w in result(tmp_path, path).warnings)
+
 
 
 def test_missing_changed_scenario_yaml_is_reported(tmp_path: Path):
@@ -65,12 +82,14 @@ def test_missing_changed_scenario_yaml_is_reported(tmp_path: Path):
     assert any("absent from the checked-out tree" in w for w in r.warnings)
 
 
+
 def test_unvalidated_manual_case_md_does_not_satisfy_feature(tmp_path: Path):
     manual = "tests/scenarios/feature-one/cases/safe-case/case.md"
     path = tmp_path / manual
     path.parent.mkdir(parents=True)
     path.write_text("---\nid: safe-case\nstatus: active\n---\n")
     assert any("Closing feature" in w for w in result(tmp_path, manual).warnings)
+
 
 
 def test_symlink_case_yaml_does_not_count(tmp_path: Path):
@@ -80,6 +99,7 @@ def test_symlink_case_yaml_does_not_count(tmp_path: Path):
     case.parent.mkdir(parents=True)
     case.symlink_to(external)
     assert any("Closing feature" in w for w in result(tmp_path, CASE).warnings)
+
 
 
 def test_symlink_fixture_does_not_count(tmp_path: Path):
@@ -94,6 +114,7 @@ def test_symlink_fixture_does_not_count(tmp_path: Path):
     assert any("Closing feature" in w for w in result(tmp_path, FIXTURE).warnings)
 
 
+
 def test_symlinked_case_directory_inside_repo_does_not_count(tmp_path: Path):
     real = tmp_path / "other-case"
     real.mkdir()
@@ -102,6 +123,7 @@ def test_symlinked_case_directory_inside_repo_does_not_count(tmp_path: Path):
     case.parent.parent.mkdir(parents=True)
     case.parent.symlink_to(real, target_is_directory=True)
     assert any("Closing feature" in w for w in result(tmp_path, CASE).warnings)
+
 
 
 def test_symlink_retirement_yaml_warns_without_following_link(tmp_path: Path):
@@ -114,6 +136,7 @@ def test_symlink_retirement_yaml_warns_without_following_link(tmp_path: Path):
     assert any("or is a symlink" in w for w in r.warnings)
 
 
+
 def test_unreferenced_fixture_does_not_satisfy_feature(tmp_path: Path):
     case = tmp_path / CASE
     case.parent.mkdir(parents=True)
@@ -122,6 +145,7 @@ def test_unreferenced_fixture_does_not_satisfy_feature(tmp_path: Path):
     fixture.parent.mkdir()
     fixture.write_text("{}", encoding="utf-8")
     assert any("Closing feature" in w for w in result(tmp_path, FIXTURE).warnings)
+
 
 
 def test_block_list_declared_fixture_counts(tmp_path: Path):
@@ -134,6 +158,7 @@ def test_block_list_declared_fixture_counts(tmp_path: Path):
     fixture.parent.mkdir()
     fixture.write_text("{}", encoding="utf-8")
     assert not result(tmp_path, FIXTURE).warnings
+
 
 
 def test_fixture_mentioned_only_in_comment_does_not_count(tmp_path: Path):

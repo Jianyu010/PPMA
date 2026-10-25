@@ -58,7 +58,7 @@ def get(api: FakeApi, *, need_approval: bool = True) -> tuple[dict[int, set[str]
     )
 
 
-@pytest.mark.parametrize("actor,kind,role,sha,expected", [
+@pytest.mark.parametrize(("actor", "kind", "role", "sha", "expected"), [
     ("Jianyu010", "User", "write", "abc", True),
     ("maintainer", "User", "maintain", "abc", True),
     ("maintainer", "User", "admin", "abc", True),

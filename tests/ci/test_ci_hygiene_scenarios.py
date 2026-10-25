@@ -73,7 +73,8 @@ def test_feature_close_with_real_case_change_passes(tmp_path: Path, path: str) -
     if path != CASE:
         target.write_text("synthetic fixture\n", encoding="utf-8")
     r = report("Closes #42\n" + COVERAGE, [path], tmp_path, feature=True)
-    assert not r.errors and not r.warnings
+    assert not r.errors
+    assert not r.warnings
 
 
 def test_scenario_metadata_only_does_not_count_as_case(tmp_path: Path) -> None:
@@ -87,7 +88,11 @@ def test_scenario_metadata_only_does_not_count_as_case(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "path",
-    ["tests/scenarios/README.md", "tests/scenarios/schema.py", "docs/specs/regression-scenarios.md"],
+    [
+        "tests/scenarios/README.md",
+        "tests/scenarios/schema.py",
+        "docs/specs/regression-scenarios.md",
+    ],
 )
 def test_docs_or_validator_change_cannot_satisfy_feature(tmp_path: Path, path: str) -> None:
     assert any(
@@ -98,7 +103,8 @@ def test_docs_or_validator_change_cannot_satisfy_feature(tmp_path: Path, path: s
 
 def test_feature_part_of_exempt_but_declares_use_cases(tmp_path: Path) -> None:
     r = report("Part of #42\n" + DECLARATION, ["src/ppma/x.py"], tmp_path, feature=True)
-    assert not r.errors and not r.warnings
+    assert not r.errors
+    assert not r.warnings
 
 
 def test_feature_exception_requires_nonplaceholder_reason_and_maintainer_approval(
@@ -118,7 +124,8 @@ def test_feature_exception_requires_nonplaceholder_reason_and_maintainer_approva
     r = report(
         base + "Only a documentation clarification", [], tmp_path, feature=True, approved=True
     )
-    assert not r.errors and not r.warnings
+    assert not r.errors
+    assert not r.warnings
 
 
 def test_bug_without_declaration_warns_and_with_declaration_passes(tmp_path: Path) -> None:
