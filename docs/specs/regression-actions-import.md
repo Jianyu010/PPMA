@@ -58,6 +58,12 @@ and a rerun beginning after the final API check still need operational
 controls. Direct offline multi-record `ingest` now preflights collisions, marks the
 history incomplete, and rolls back its own published records after a failed
 batch; incomplete cleanup keeps the quarantine marker and blocks comparisons.
+A lock-release error no longer masks a primary validation, rollback or
+cancellation failure: the original exception is preserved and annotated with
+the cleanup failure. If the protected operation itself succeeded but releasing
+its exclusive lock fails, the caller still receives a bounded failure instead
+of a false PASS, because ownership of the history lock is uncertain. Operators
+must inspect the lock and marker before retrying; neither is silently cleared.
 Missing histories are read as `NO_BASELINE` without creating a directory.
 A read-only history that cannot acquire the shared lock fails with a bounded
 `MetricsError` rather than attempting an unsafe unlocked snapshot; export
