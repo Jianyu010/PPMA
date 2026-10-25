@@ -12,8 +12,8 @@ import unittest
 import zipfile
 from copy import deepcopy
 from pathlib import Path
-from unittest.mock import patch
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -285,9 +285,11 @@ class TestActionsMetricsImport(unittest.TestCase):
                 raise OSError("synthetic disk failure")
             return original(path, data)
 
-        with patch.object(actions, "_write_once", side_effect=fail_second):
-            with pytest.raises(MetricsError, match="unavailable"):
-                self._collect(1, gh, archive)
+        with (
+            patch.object(actions, "_write_once", side_effect=fail_second),
+            pytest.raises(MetricsError, match="unavailable"),
+        ):
+            self._collect(1, gh, archive)
         assert not list((self.history / "records").glob("*.json"))
 
     def test_rerun_after_publication_rolls_back_batch(self) -> None:
@@ -305,10 +307,13 @@ class TestActionsMetricsImport(unittest.TestCase):
             "--expected-sha", SHA, "--history", str(self.history),
         ]
         stderr = io.StringIO()
-        with patch.dict(os.environ, {}, clear=True), patch.object(sys, "argv", argv):
-            with patch.object(sys, "stderr", stderr):
-                with pytest.raises(SystemExit) as error:
-                    actions.main()
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch.object(sys, "argv", argv),
+            patch.object(sys, "stderr", stderr),
+            pytest.raises(SystemExit) as error,
+        ):
+            actions.main()
         assert error.value.code == 1
         assert stderr.getvalue().startswith("BLOCKED: GITHUB_REPOSITORY")
         assert "Traceback" not in stderr.getvalue()
