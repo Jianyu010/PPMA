@@ -236,9 +236,7 @@ class CandidateTests(unittest.TestCase):
 
     def test_freeze_deterministic(self) -> None:
         first = frozen()
-        assert first == frozen(
-            existing_sha=A, existing_manifest_digest=first.manifest_digest
-        )
+        assert first == frozen(existing_sha=A, existing_manifest_digest=first.manifest_digest)
 
     def test_same_sha_without_authenticated_old_pins_is_blocked(self) -> None:
         assert frozen(existing_sha=A).state == "BLOCKED"
@@ -265,12 +263,7 @@ class CandidateTests(unittest.TestCase):
                 ).state
                 == "BLOCKED"
             )
-            assert (
-                frozen(
-                    existing_sha=A, existing_manifest_digest=first.manifest_digest
-                )
-                == first
-            )
+            assert frozen(existing_sha=A, existing_manifest_digest=first.manifest_digest) == first
 
     def test_equivalent_utc_cutoff_spelling_has_one_manifest_digest(self) -> None:
         for cutoff in ("2026-10-24T09:00:00+00:00", "2026-10-24T09:00:00.000Z"):
