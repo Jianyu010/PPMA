@@ -45,7 +45,8 @@ _ZIP_READ_ERRORS = (
     zlib.error,
     zipfile.BadZipFile,
     zipfile.LargeZipFile,
-) + _LZMA_ERRORS
+    *_LZMA_ERRORS,
+)
 
 
 def _positive_int(value: Any) -> bool:
