@@ -124,9 +124,15 @@ def audit(gh: Any, download: Callable[[int], bytes]) -> dict[str, Any]:
             try:
                 night = nightly_from_actions(gh, run_id=run_id, sha=sha)
                 if index == 0:
+                    # A green job receipt is not yet a green observation: both
+                    # ZIPs and the final attempt must still be authenticated.
                     result["latest_observed"] = {
-                        "state": night.state,
-                        "reason": night.reason,
+                        "state": "BLOCKED" if night.state == "PASS" else night.state,
+                        "reason": (
+                            "Nightly artifact proof incomplete"
+                            if night.state == "PASS"
+                            else night.reason
+                        ),
                         "run_id": run_id,
                         "attempt": attempt,
                         "sha": sha,
@@ -164,6 +170,10 @@ def audit(gh: Any, download: Callable[[int], bytes]) -> dict[str, Any]:
                         break
                     digests[kind] = proof.manifest_digest
                 if len(digests) != 2:
+                    if index == 0:
+                        result["latest_observed"]["reason"] = (
+                            "Nightly artifacts missing, expired or invalid"
+                        )
                     continue
                 # A concurrent rerun must not leave an old successful attempt as latest.
                 refreshed = gh.call("GET", f"/actions/runs/{run_id}")
@@ -174,7 +184,16 @@ def audit(gh: Any, download: Callable[[int], bytes]) -> dict[str, Any]:
                     or refreshed.get("conclusion") != "success"
                     or refreshed.get("head_sha") != sha
                 ):
+                    if index == 0:
+                        result["latest_observed"]["reason"] = (
+                            "Nightly rerun or state changed during artifact verification"
+                        )
                     continue
+                if index == 0:
+                    result["latest_observed"]["state"] = "PASS"
+                    result["latest_observed"]["reason"] = (
+                        "complete authenticated Nightly and artifact proof"
+                    )
                 result["latest_proven_nightly"] = {
                     "state": "PASS",
                     "sha": sha,
@@ -197,6 +216,7 @@ def audit(gh: Any, download: Callable[[int], bytes]) -> dict[str, Any]:
                 OverflowError,
             ) as exc:
                 if index == 0:
+                    result["latest_observed"]["state"] = "BLOCKED"
                     result["latest_observed"]["reason"] = (
                         f"Nightly proof collection unavailable ({type(exc).__name__})"
                     )
@@ -228,6 +248,10 @@ def summary(report: Mapping[str, Any]) -> str:
         f"- Latest observed Nightly: {latest['state']}",
         f"- Latest proven Nightly: {night['state']}",
     ]
+    if latest["state"] != "PASS":
+        lines.append(f"- Latest observed reason: {latest['reason']}")
+    if night["state"] != "PASS":
+        lines.append(f"- Latest proven reason: {night['reason']}")
     if night["state"] == "PASS":
         lines += [
             f"- SHA: {night['sha']}",
