@@ -1,6 +1,6 @@
-# Browser GUI checks — implementation prototype (#1293)
+# Browser GUI checks — report-only foundation (#1293)
 
-This is an **unmerged implementation proposal**, not evidence that GUI coverage is live.
+The browser-driver foundation merged in PR #1417; GUI coverage is **not yet live**.
 It complements the canonical `docs/specs/regression-scenarios.md` and the #1285 reservoir.
 
 ## Execution contract
@@ -10,6 +10,14 @@ process on `127.0.0.1:<random-port>` with a private HOME and stripped model cred
 The fake profile is in-memory; no persistent data directory is used. The browser
 runner must never connect to an existing personal instance. Browser automation is
 report-only until #1283's owner-approved policy, and it does not modify `merge-gate`.
+On POSIX, teardown signals the launched process group with SIGTERM and,
+before reaping the session leader, SIGKILLs remaining descendants; the unreaped
+leader keeps the PGID reserved against reuse. If an earlier readiness poll
+already reaped the leader, teardown deliberately does not signal that PGID,
+which might now belong to another process. This conservative fallback may
+leave orphaned descendants and must be accounted for in runner isolation;
+it is not a substitute for F1's separate instance-identity and port-collision
+proof. If process-group SIGTERM fails (for example ESRCH after the child moves to another group), teardown attempts `Popen.kill()` on the **owned child only** and waits for it; it must never escalate against an unverified PGID. Permission errors and bounded reap timeouts do not replace the original GUI error, but a failed child kill is not proof that the child exited. Offline regression tests cover both ESRCH and PermissionError. Cleanup errors must not overwrite the original browser failure.
 
 `gui:` supports only `action: click|fill|expect`, `role`, and a **complete accessible
 name**. `fill` additionally needs `value` and a `textbox` role. `name` may be a
@@ -30,6 +38,17 @@ that **each** returned ledger row has a strictly increasing cursor greater
 than the pre-action baseline and no greater than the server head; an ignored
 `after` parameter or a restarted server therefore fails closed. Failed cases save `result.json`
 and, when a page exists, `failure.png` under the case results directory.
+
+The standalone CLI uses the canonical strict YAML loader and `Case` schema
+validator. Duplicate YAML keys, unknown fields, malformed steps and missing
+required predicates fail before the fake backend launches. Valid click/expect
+steps retain their input shape after validation (no synthesized `value: null`);
+an offline CLI regression verifies this without launching a browser. Startup
+failures remove stale screenshots. Oversized readiness responses fail immediately,
+without retrying until the startup deadline. Non-POSIX teardown also tolerates
+races where `terminate()`, `kill()` or the final reap raises, so cleanup cannot
+replace the original browser error. A failed signal is not evidence of successful
+cleanup; the isolated runner still needs real process-lifecycle E2E.
 
 ## Dependency and runner provisioning still required
 
@@ -65,6 +84,8 @@ Settings/Privacy/Backup and export/Apps/Engines control inventory, in both
 languages. Do not treat the synthetic request-box case as full main-path
 coverage. Electron and native question windows remain manual under #1288.
 The full CI (`make check`) and Gate Queue must pass before closing #1293.
+PR #1417 passed CI, hygiene, OpenCode Review and `merge-gate` before its
+automatic merge; that is evidence for the foundation only, not GUI E2E.
 
 ## Evidence level (2026-10-25)
 
@@ -76,3 +97,5 @@ An attempted localhost HTTP GUI run was rejected by this sandboxed browser
 (`ERR_BLOCKED_BY_ADMINISTRATOR`); it does not establish a product failure.
 The dedicated Linux `ppma-gate` E2E and a deliberate broken-route negative
 remain mandatory for promotion to `automated` and for closing #1293.
+The F5/F8/F9/F10 follow-up adds offline negative tests, but it needs its own
+full `make check` and Gate Queue before being called merged.

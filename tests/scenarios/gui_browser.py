@@ -12,13 +12,14 @@ import http.client
 import json
 import os
 import re
+import signal
 import socket
 import subprocess
 import sys
 import tempfile
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from importlib import import_module
 from pathlib import Path
 from typing import Any, cast
@@ -300,6 +301,55 @@ def run(
     return outcome
 
 
+def _stop_server_process(process: subprocess.Popen[bytes]) -> None:
+    """Stop the disposable server session, including surviving child processes.
+
+    start_new_session=True makes the child PID its POSIX process-group ID.
+    Never signal the caller's own process group.
+    """
+    pid = getattr(process, "pid", None)
+    if os.name == "posix" and isinstance(pid, int) and pid > 0:
+        # poll()/wait() reap the session leader and release its PID/PGID.
+        # Never signal that PGID after reaping: the ID may be recycled.
+        if getattr(process, "returncode", None) is not None:
+            return
+        term_sent = True
+        try:
+            os.killpg(pid, signal.SIGTERM)
+        except OSError:
+            term_sent = False  # Do not replace the original browser failure.
+        if term_sent:
+            # Do not reap the leader before the final group sweep: its zombie
+            # reserves the PGID even if TERM exits it while children remain.
+            time.sleep(0.1)
+            with suppress(OSError):
+                os.killpg(pid, signal.SIGKILL)
+        else:
+            # The child may have left its original process group (setsid).
+            # Kill only the known Popen child; never signal an unowned PGID.
+            with suppress(OSError):
+                process.kill()
+        with suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=5)
+        return
+
+    # Non-POSIX and test doubles without a session PID. The child can exit
+    # between poll and terminate; teardown must preserve the first GUI error.
+    if process.poll() is None:
+        with suppress(OSError):
+            process.terminate()
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        with suppress(OSError):
+            process.kill()
+        # A stubborn process must not mask the original GUI failure.
+        with suppress(OSError, subprocess.TimeoutExpired):
+            process.wait(timeout=5)
+    except OSError:
+        pass
+
+
 @contextmanager
 def isolated_fake_server(*, startup_seconds: float = 20.0) -> Iterator[str]:
     """Boot a disposable fake PPMA backend; never touch the user's live server.
@@ -386,6 +436,8 @@ def isolated_fake_server(*, startup_seconds: float = 20.0) -> Iterator[str]:
                         and not isinstance(payload["head"], bool)
                         and isinstance(payload.get("entries"), list)
                     )
+                except GuiCaseError:
+                    raise  # A semantic safety violation must not be retried.
                 except (OSError, ValueError, TimeoutError, http.client.HTTPException):
                     pass
                 finally:
@@ -399,13 +451,7 @@ def isolated_fake_server(*, startup_seconds: float = 20.0) -> Iterator[str]:
                 time.sleep(0.1)
             raise GuiCaseError("isolated fake PPMA did not become ready before timeout")
         finally:
-            if process.poll() is None:
-                process.terminate()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=5)
+            _stop_server_process(process)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -423,12 +469,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--language", choices=("en", "zh"), default="en")
     parser.add_argument("--chromium", default=os.environ.get("PPMA_GUI_CHROMIUM"))
     args = parser.parse_args(argv)
-    import yaml  # type: ignore[import-untyped]  # The scenario dev toolchain supplies PyYAML.
 
     try:
-        case: Any = yaml.safe_load(args.case.read_text(encoding="utf-8"))
-        if not isinstance(case, dict):
-            raise GuiCaseError("case YAML must be a mapping")
+        args.out.mkdir(parents=True, exist_ok=True)
+        (args.out / "failure.png").unlink(missing_ok=True)
+        # Running this file directly sets sys.path[0] to tests/scenarios,
+        # so add the checked-out repository root for canonical schema imports.
+        if not __package__:
+            sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        # Both module and file CLI forms must validate through the reservoir.
+        from tests.scenarios.schema import Case, _read_yaml
+
+        # Preserve user-specified GUI step shape, without synthesized None values.
+        case = Case.model_validate(_read_yaml(args.case)).model_dump(mode="json", exclude_none=True)
         if args.spawn_fake:
             with isolated_fake_server() as origin:
                 result = run(
