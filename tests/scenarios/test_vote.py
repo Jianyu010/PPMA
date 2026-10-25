@@ -554,7 +554,8 @@ class CaseVoteTests(unittest.TestCase):
             attempts=(unsafe,),
         )
         excluded = vote_case(bad, PIN, tier="weekly", today=TODAY)
-        assert not excluded.counted and excluded.hard_failure
+        assert not excluded.counted
+        assert excluded.hard_failure
         assert scenario((good, excluded), tier="weekly").verdict == "FAIL"
 
 
