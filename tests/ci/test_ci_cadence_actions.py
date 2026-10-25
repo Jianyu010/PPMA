@@ -160,6 +160,72 @@ class ActionsTests(unittest.TestCase):
         with patch.object(self.gh, "call", side_effect=race):
             assert nightly_from_actions(self.gh, run_id=RUN, sha=A).state == "BLOCKED"
 
+    def test_nightly_final_identity_drift_blocks(self) -> None:
+        """A green run/attempt with changed SHA, event or branch is not proof."""
+        for key, value in (
+            ("id", RUN + 1),
+            ("head_sha", B),
+            ("head_branch", "other"),
+            ("event", "push"),
+            ("path", ".github/workflows/ci.yml"),
+        ):
+            with self.subTest(field=key):
+                self.gh = FakeGitHub()
+                original = self.gh.call
+                reads = 0
+
+                def changed(method: str, path: str) -> dict[str, Any]:
+                    nonlocal reads
+                    response = original(method, path)
+                    if path == f"/actions/runs/{RUN}":
+                        reads += 1
+                        if reads == 2:
+                            return {**response, key: value}
+                    return response
+
+                with (
+                    patch.object(self.gh, "call", side_effect=changed),
+                    patch.object(
+                        socket.socket, "connect", side_effect=AssertionError("network forbidden")
+                    ),
+                ):
+                    assert nightly_from_actions(self.gh, run_id=RUN, sha=A).state == "BLOCKED"
+                assert reads == 2
+
+    def test_artifact_final_identity_drift_blocks(self) -> None:
+        """A ZIP digest cannot outvote a changed server run identity."""
+        for key, value in (
+            ("id", RUN + 1),
+            ("head_sha", B),
+            ("head_branch", "other"),
+            ("event", "push"),
+            ("path", ".github/workflows/ci.yml"),
+        ):
+            with self.subTest(field=key):
+                self.gh = FakeGitHub()
+                blob = zipped()
+                self.register_artifact(blob)
+                original = self.gh.call
+                reads = 0
+
+                def changed(method: str, path: str) -> dict[str, Any]:
+                    nonlocal reads
+                    response = original(method, path)
+                    if path == f"/actions/runs/{RUN}":
+                        reads += 1
+                        if reads == 2:
+                            return {**response, key: value}
+                    return response
+
+                with (
+                    patch.object(self.gh, "call", side_effect=changed),
+                    patch.object(
+                        socket.socket, "connect", side_effect=AssertionError("network forbidden")
+                    ),
+                ):
+                    assert self.assess_artifact(blob) == "BLOCKED"
+                assert reads == 2
+
     def test_api_outage_fail_closed(self) -> None:
         self.gh.fail = True
         assert nightly_from_actions(self.gh, run_id=RUN, sha=A).state == "BLOCKED"
