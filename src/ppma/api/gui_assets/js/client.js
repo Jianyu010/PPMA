@@ -208,8 +208,8 @@ export const intakeFilters = {
 // Kind         "claude-code" | "codex" | "opencode" | "openai"
 //              (#325 serves claude-code and openai; codex and opencode arrive with #292 and are
 //               refused with a 422 until then, which the page shows in plain words)
-// DispatchAgentView { id, kind, available, checked_in, detail, workspace }   (#855)
-// DispatchCheckIn   { checked_in }
+// DispatchAgentView { id, kind, available, checked_in, detail, workspace, trust, cleared, trust_source, model }
+// DispatchCheckIn   { checked_in, authorization?: { trust, cleared }, model?: string | null }
 
 export const engines = {
   list: (signal) => live("engines", () => call("GET", "/_local/engines", undefined, { signal }), preview.engines.list, PROBE),

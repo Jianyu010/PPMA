@@ -650,5 +650,17 @@ export default {
   "PPMA reads {what} again from now on.": "从现在起 PPMA 会重新读取{what}。",
   "PPMA did not confirm this stop in time. It may or may not have landed; the filters are read again now.": "PPMA 没能及时确认这次停止。它可能已经生效，也可能没有；现在会重新读取过滤规则。",
   "PPMA did not answer in time": "PPMA 没有及时回应",
-  "Nothing from {name} is held back.": "{name} 的事件都没有被挡下。"
+  "Nothing from {name} is held back.": "{name} 的事件都没有被挡下。",
+  "Data permissions": "数据权限",
+  "Personal data": "个人信息",
+  "Financial data": "财务信息",
+  "Health data": "健康信息",
+  "Authorized data: {labels}": "已授权数据：{labels}",
+  "General data only; tasks requiring sensitive data cannot use this engine.": "仅限普通数据；需要敏感数据的任务无法使用此引擎。",
+  "Only authorize data you allow this engine's provider to receive. Checking in an engine does not grant data permissions.": "请只授权你允许此引擎服务商接收的数据。勾选派发引擎不会自动授予数据权限。",
+  "Save data permissions": "保存数据权限",
+  "Data permissions saved.": "数据权限已保存。",
+  "Mission model (optional)": "任务模型（可选）",
+  "For custom gateways, enter an allowed model ID. Leaving this blank lets PPMA choose a model for each task.": "使用自定义网关时，请填写网关允许的模型 ID。留空时由 PPMA 按任务选择模型。",
+  "Save execution settings": "保存执行设置"
 };

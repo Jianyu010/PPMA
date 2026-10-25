@@ -403,6 +403,20 @@ class RosterHarness:
                         )
                     else:
                         ability = "no checked-in engine qualifies; fallback tools are unspecified"
+                    missing = sorted(
+                        {
+                            label
+                            for item in candidates
+                            if item.checked_in and item.available
+                            for label in item.trust.missing(labels)
+                        }
+                    )
+                    if missing:
+                        ability += (
+                            "; checked-in engines need data authorization for "
+                            + ", ".join(missing)
+                            + " in Dispatch agents > Data permissions"
+                        )
                 elif not picked.workspace or picked.kind == "openai":
                     ability = "can research and draft only; no file editing or commands"
                 elif picked.kind == "claude-code":
@@ -421,7 +435,15 @@ class RosterHarness:
             levels.append(f"{difficulty}: {description}")
         return (
             f"{'; '.join(levels)}. "
+            "These are current runtime capabilities; historical capability failures do not "
+            "override this live roster. "
             "Mission selection rechecks sensitivity and availability at dispatch. "
+            "When file editing is available, a mission can create a new file from supplied "
+            "context and return it as a task artifact. The host copies returned files into "
+            "PPMA's persistent artifact store for Core review before cleaning up the workspace. "
+            "Saving a task artifact does not require a repository checkout, a file-writing "
+            "app connector, or access to the owner's folders. Saving to an arbitrary owner "
+            "folder is a separate capability and is not implied. "
             "Mission workspaces start empty: no repository checkout, GitHub credentials "
             "or access to the owner's files is implied. "
             "A mission's result is a proposal for Core review."

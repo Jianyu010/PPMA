@@ -699,6 +699,9 @@ async def test_decide_capabilities_follow_check_in_and_are_vendor_free() -> None
     files_only = await harness.capabilities(frozenset({"general"}))
     assert "easy: can read and edit files; no command execution" in files_only
     assert "hard: can read and edit files; no command execution" in files_only
+    assert "persistent artifact store" in files_only
+    assert "historical capability failures" in files_only
+    assert "does not require a repository checkout" in files_only
 
     source.candidates = [_cli("opencode")]
     shell = await harness.capabilities(frozenset({"general"}))
