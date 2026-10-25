@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import lzma
 import ntpath
 import re
 import struct
@@ -233,6 +234,7 @@ def artifact_from_actions(
         OverflowError,
         struct.error,
         zlib.error,
+        lzma.LZMAError,
         zipfile.BadZipFile,
         zipfile.LargeZipFile,
     ) as exc:

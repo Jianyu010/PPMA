@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import lzma
 import socket
 import struct
 import unittest
@@ -244,6 +245,7 @@ class ActionsTests(unittest.TestCase):
             RuntimeError("encrypted"),
             struct.error("malformed header"),
             zlib.error("bad compressed bytes"),
+            lzma.LZMAError("corrupt ZIP_LZMA compressed bytes"),
             EOFError("short read"),
         )
         for error in errors:
@@ -252,6 +254,14 @@ class ActionsTests(unittest.TestCase):
                 patch.object(zipfile.ZipFile, "open", side_effect=error),
             ):
                 assert self.assess_artifact(blob) == "BLOCKED"
+
+    def test_valid_zip_lzma_member_still_passes(self) -> None:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_LZMA) as archive:
+            archive.writestr("proof/summary.json", b'{"synthetic":true}')
+        blob = buf.getvalue()
+        self.register_artifact(blob)
+        assert self.assess_artifact(blob) == "PASS"
 
     def test_safe_nonempty_nested_artifact_still_passes(self) -> None:
         blob = zip_members(
