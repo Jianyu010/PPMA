@@ -48,6 +48,7 @@ class RacingApi:
                     else self.second_reported_files
                 ),
                 "body": "Closes #42" if self.calls == 1 else self.second_body,
+                "commits": 0,
                 "head": {"sha": "abc" if self.calls == 1 else self.second_head},
                 "base": {"ref": "main", "sha": "baseabc" if self.calls == 1 else self.second_base},
             }
@@ -56,6 +57,8 @@ class RacingApi:
         raise AssertionError(path)
 
     def pages(self, path: str) -> list[dict[str, Any]]:
+        if path == "/pulls/99/commits":
+            return []
         if path == "/pulls/99/files":
             return [
                 {"filename": f"src/ppma/example{i}.py", "status": "modified"}

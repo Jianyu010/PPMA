@@ -14,6 +14,12 @@ coverage floors, unreasoned retirement/quarantine and the nightly cap including 
 Changing a semantic case field or the bytes of a declared fixture changes `case_hash`. Editing
 titles and lifecycle labels does not. Cases refer only to committed **synthetic** data: never add
 real user mail, calendars, health records, auth tokens, provider transcripts or private cassettes.
+The offline validator also checks that an `entrypoint` names an existing repository-local Python
+file and a statically declared function selector (`path/to/file.py::run` or
+`path/to/file.py::Class::run`); it parses syntax but never imports or runs that function.
+Two sibling cases that differ only by ID, title, tier, budget, a claimed `differs_by` label, or
+renamed identical fixture bytes are rejected as duplicates. The public `case_hash` still includes
+stable identity and fixture paths for run evidence.
 
 Each initial seed is deliberately marked `implementation: documented`, despite linking the existing
 test assets it was inspired by with `source_tests`. The links establish a reproducible starting
@@ -31,7 +37,8 @@ vote behavior belong to #1286/#1284. Manual `case.md`/sign-off and distillation 
 headless GUI execution belongs to #1293; the feature-PR gate belongs to #1292, in report-only mode
 until #1283 approves the policy. Existing `make soak`, `make live`, and their strict proofs stay on.
 
-The pinned, never-closing index is #1370. Generate it from `index` on a known main SHA;
-the issue itself must never be closed by PR keywords. #1285 is the completed implementation
-tracker, not the protected index. PR hygiene enforces the #1370 guard immediately and reports
-feature-case coverage/declaration findings as warnings until #1283 D2 is decided.
+The pinned, never-closing scenario index is **Issue #1370**; generate its contents from
+`index` on a known main SHA. Never close it with PR body, title or commit-message keywords.
+#1285 is the completed implementation issue, **not** the permanent index. PR hygiene
+hard-fails closing #1370 from day one and reports feature-case declarations as warnings
+until the owner decides #1283 D2.

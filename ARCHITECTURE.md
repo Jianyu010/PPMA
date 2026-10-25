@@ -347,6 +347,19 @@ message ID or exception message is logged by these diagnostics. Together with
 `/_local/status` activity timings, this distinguishes lane queueing, model wall time and
 the remaining commit/delivery interval without changing inference, retries or persisted state.
 
+**Cache-reset attribution (#1380).** Two more no-prompt log lines say why a full-surface ask
+paid for its prompt again. Each Codex Core ask on a session logs `codex session task=…
+start=resume|fresh reason=… slot=…`, where the reason is one of `resumed`, `none` (no session
+kept), `busy` (another ask of the same task holds its session or its slot 0), `idle` (expired,
+or swept as idle by another partition's ask), `max_turns`, `growth`, `delta` (the surface
+rebased), `too_large` or `compacted`. A Core CLI ask runs in a stable cwd slot (#951), and a
+codex session belongs to its slot; session-mode codex asks take the lowest free slot of **their
+task's own** directory (#1399), so another task's ask never pushes one off its warm session. Each stable-layout render logs `surface
+layout render task=… label=… reason=… appended=… log_lines=… base_tokens=…`, where the reason
+is `appended` or the rebase cause: `first`, `idle`, `left` (an entry left the surface),
+`settled` (answered open work settled), `costly` (rent or buy) or `long_log`. `core.surface`
+stays pure: `SurfaceLayouts` hands a `LayoutRender` to an observer, and bootstrap logs it.
+
 ### Epistemic Core — `src/ppma/core/` (built; `{surface,plugins,skeleton,ingestor,commander,v0}/`)
 
 The Core rebuilt around one idea (spec `docs/specs/epistemic-core-v0.md`, PPMA#256/#281): **the
@@ -842,12 +855,14 @@ gate and jurisdiction see both. Rendering shows id, category, claim, key data, o
 tier, `until`, links, open work, evidence count and times, **never the replicas** (spec §14 rule 6).
 A task that reads a full surface renders it through the stable, append-only layout
 (`core/surface/layout.py`, #677): per `(space, surface, task)`, the remembered base verbatim, then an append-only log of the lines
-that changed since under a fixed separator (a later line for an id wins). It rebases to the plain
-rendering when a shown entry left the surface or its shown answered open work settled (the ask's labels
-must cover every line), when idle,
-when the log outgrows the base, or once re-sending the log has cost one
-rebase at `PPMA_CACHE_PRICE_RATIO` (rent or buy), so a provider's token-prefix cache holds
-across asks. The gate's slice and a
+that changed since under a fixed separator (a later line for an id wins). An entry that left
+the surface, by any path, appends a removal marker and keeps its old line in the base (#1387);
+every stable-layout ask counts the ids the layout still carries (`SurfaceLayouts.held`) in its
+labels, so each line it sends stays covered (ADR-0033). It rebases to the plain rendering when a
+departed line showed an answered command or dispatch, or a shown answered open work settled,
+when idle, when the log outgrows the base, when departed lines pass `FLUSH_SHARE` of it, or once
+re-sending the log and those lines has cost one rebase at `PPMA_CACHE_PRICE_RATIO` (rent or
+buy), so a provider's token-prefix cache holds across asks. The gate's slice and a
 sliced trim are partial views and always render plain.
 
 **The only memory rules** are nine primitives in pure code (`core/surface/primitives.py`):

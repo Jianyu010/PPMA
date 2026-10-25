@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import re
@@ -219,27 +220,85 @@ def _within(root: Path, source: Path, name: str) -> Path:
     return candidate
 
 
-def case_hash(scenario: Scenario, case: Case, fixtures: list[Path], root: Path) -> str:
-    """Hash semantic fields, including fixture content, not lifecycle/review metadata."""
+def _entrypoint_file(repository_root: Path, entrypoint: str) -> Path:
+    """Verify a Python entrypoint's checked-in file, without importing or executing it."""
+    path, separator, selector = entrypoint.partition("::")
+    if (
+        not separator
+        or not path.endswith(".py")
+        or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*(?:::[A-Za-z_][A-Za-z_0-9]*)*", selector)
+    ):
+        raise ValidationProblem(f"invalid Python entrypoint: {entrypoint!r}")
+    source = _within(repository_root, repository_root, path)
+    try:
+        nodes = ast.parse(source.read_text(encoding="utf-8"), filename=str(source)).body
+    except (OSError, UnicodeError, SyntaxError) as exc:
+        raise ValidationProblem(f"invalid Python entrypoint source: {entrypoint!r}: {exc}") from exc
+    parts = selector.split("::")
+    for depth, name in enumerate(parts):
+        matched = next(
+            (
+                node
+                for node in nodes
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                and node.name == name
+            ),
+            None,
+        )
+        if matched is None:
+            raise ValidationProblem(f"missing Python entrypoint selector: {entrypoint!r}")
+        if depth < len(parts) - 1:
+            if not isinstance(matched, ast.ClassDef):
+                raise ValidationProblem(f"non-class entrypoint selector: {entrypoint!r}")
+            nodes = matched.body
+        elif not isinstance(matched, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            raise ValidationProblem(f"entrypoint must select a function: {entrypoint!r}")
+    return source
+
+
+def _semantic_hash(
+    scenario: Scenario,
+    case: Case,
+    fixtures: list[Path],
+    root: Path,
+    *,
+    without_identity: bool,
+) -> str:
+    """Use a separate identity-free fingerprint for distinct-case validation."""
     scenario_part = {"goal": scenario.goal, "hard_invariants": scenario.hard_invariants}
-    case_part = case.model_dump(
-        mode="json",
-        exclude={
-            "title",
-            "status",
-            "quarantine",
-            "retired_reason",
-            "implementation",
-            "source_tests",
-        },
-    )
+    ignored = {
+        "title",
+        "status",
+        "quarantine",
+        "retired_reason",
+        "implementation",
+        "source_tests",
+    }
+    if without_identity:
+        # A second case is not independent merely because its label, cadence,
+        # declared difference kind, fixture name, or budget was changed.
+        ignored.update({"id", "tier", "differs_by", "budget", "fixtures"})
+    case_part = case.model_dump(mode="json", exclude=ignored)
     digest = hashlib.sha256(
         json.dumps([scenario_part, case_part], sort_keys=True, separators=(",", ":")).encode()
     )
-    for path in sorted(fixtures):
-        digest.update(path.relative_to(root.resolve()).as_posix().encode())
-        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    if without_identity:
+        # Renaming an otherwise identical checked-in fixture cannot manufacture
+        # a new independent case. Sort digests to ignore declaration order.
+        fixture_digests = sorted(hashlib.sha256(path.read_bytes()).digest() for path in fixtures)
+        for fixture_digest in fixture_digests:
+            digest.update(fixture_digest)
+    else:
+        # Existing identity-bound public case hashes must remain byte-for-byte stable.
+        for path in sorted(fixtures):
+            digest.update(path.relative_to(root.resolve()).as_posix().encode())
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
     return digest.hexdigest()
+
+
+def case_hash(scenario: Scenario, case: Case, fixtures: list[Path], root: Path) -> str:
+    """Hash semantic fields and fixtures with the case's stable identity."""
+    return _semantic_hash(scenario, case, fixtures, root, without_identity=False)
 
 
 def load_reservoir(root: Path) -> list[tuple[Scenario, list[tuple[Case, str]]]]:
@@ -268,10 +327,13 @@ def load_reservoir(root: Path) -> list[tuple[Scenario, list[tuple[Case, str]]]]:
                 for name in case.source_tests:
                     # Relative paths from the repository root, never from the case directory.
                     _within(root.parent.parent, root.parent.parent, name)
+                if case.entrypoint is not None:
+                    _entrypoint_file(root.parent.parent, case.entrypoint)
                 digest = case_hash(scenario, case, assets, root)
-                if digest in hashes:
+                fingerprint = _semantic_hash(scenario, case, assets, root, without_identity=True)
+                if fingerprint in hashes:
                     raise ValidationProblem(f"{identity}: same semantic hash as a sibling case")
-                hashes.add(digest)
+                hashes.add(fingerprint)
                 entries.append((case, digest))
                 if (
                     scenario.status != "retired"

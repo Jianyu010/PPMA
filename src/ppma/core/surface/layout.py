@@ -11,12 +11,15 @@ on every ask.
 
 The changes section is a log: lines are only ever appended, and a later line for an id
 replaces every earlier one, so a second change to the same entry does not rewrite the section
-either. The base rebases to the current surface (byte-identical to ``render_surface``) when
-there is no base yet, when an entry left the surface (its line must not outlive the labels that
-cover it), when the last render is older than ``idle_rebase`` (the provider cache is
-cold anyway, so a rebase costs nothing), or when re-sending the log has cost as much as one
-rebase (see :class:`StableSurface`). :class:`SurfaceLayouts` holds one layout per
-``(space, label)`` for a whole Core.
+either. An entry that left the surface, whatever took it off, gets a removal marker in the
+log (``{"id": …, "removed": true}``, #1387) while its old line stays in the cached base: an
+ask's labels count every id the layout still carries (:meth:`SurfaceLayouts.held`), so that line
+stays covered (ADR-0033). The base rebases to the current surface (byte-identical to
+``render_surface``) when there is no base yet, when a departed line carried an answer, when the
+last render is older than ``idle_rebase`` (the provider cache is cold anyway, so a rebase costs
+nothing), when re-sending the log and the dead lines has cost as much as one rebase, or when the
+dead lines pass ``FLUSH_SHARE`` of the base (see :class:`StableSurface`). :class:`SurfaceLayouts`
+holds one layout per ``(space, label, task)`` for a whole Core.
 
 Pure like the rest of ``core.surface``: entries and open work in, text out, no I/O and no clock
 of its own (``now`` is passed in). Rendering is synchronous, so concurrent asks on one event
@@ -24,7 +27,8 @@ loop cannot interleave inside it.
 """
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from ppma.core.surface.challenges import challenges
@@ -33,7 +37,7 @@ from ppma.core.surface.render import OpenWorkItem, entry_line, estimate_tokens
 
 SEPARATOR = (
     "CHANGED SINCE THE LIST ABOVE (a line here replaces every earlier line with the same id, "
-    "above or in this list):"
+    'above or in this list; a line with "removed": true means that entry left the surface):'
 )
 """The one fixed line between the base list and the changes list (prompts doc, #677)."""
 
@@ -52,7 +56,46 @@ PRICE_RATIO = 10.0
 """A provider's price of an uncached input token over a cached one: about 10 for OpenAI
 (GPT-6 Luna $0.10 / $0.01 per million), about 50 for DeepSeek ($0.15 / $0.003)."""
 
+FLUSH_SHARE = 0.25
+"""Once the lines of departed entries pass this share of the base's tokens, the base rebases
+(``FLUSH``): every ask reads them at the cached price, and the model reads past them (#1387)."""
+
 Work = Mapping[str, Sequence[OpenWorkItem]]
+
+APPENDED = "appended"
+FIRST = "first"
+IDLE = "idle"
+LEFT = "left"
+SETTLED = "settled"
+COSTLY = "costly"
+LONG_LOG = "long_log"
+FLUSH = "flush"
+"""What a render did (#1380): appended to the changes log (``APPENDED``, perhaps nothing, perhaps
+removal markers), or rebased because there was no base (``FIRST``: a new layout or a restart),
+the last render was idle past ``idle_rebase`` (``IDLE``, an evicted layout included), an entry
+that left the surface had carried an answer (``LEFT``), open work a shown line carried settled
+(``SETTLED``), the log and the dead lines had cost one rebase (``COSTLY``), the log outgrew the
+base (``LONG_LOG``) or the dead lines passed ``FLUSH_SHARE`` of it (``FLUSH``, #1387)."""
+
+
+def removal_marker(entry_id: str) -> str:
+    """The changes-log line saying ``entry_id`` left the surface: it replaces the entry's earlier
+    lines, as any later line for an id does (#1387)."""
+    return json.dumps({"id": entry_id, "removed": True})
+
+
+@dataclass(frozen=True, slots=True)
+class LayoutRender:
+    """One render of a layout, for an observer: names and sizes only, never entry text."""
+
+    label: str
+    task: str
+    reason: str
+    appended: int
+    """Lines this render added to the changes log (0 on a rebase)."""
+    log_lines: int
+    """Lines in the changes log after this render."""
+    base_tokens: int
 
 
 def _list(lines: Sequence[str]) -> str:
@@ -76,19 +119,25 @@ class StableSurface:
     The state is the base at base time (``base_lines`` with ``base_order`` and its
     ``base_tokens``), the changes log (``log``: lines only ever appended, a later line for an id
     replacing every earlier one), the line each id shows now (``shown``: its last log line, else
-    its base line), the hit-priced tokens the log has cost so far (``carried``) and when the
-    surface last rendered (``last_render_at``).
+    its base line, or its removal marker), the departed ids whose old lines the base or log
+    still holds with their tokens (``dead``), the hit-priced tokens the log and the dead lines
+    have cost so far (``carried``) and when the surface last rendered (``last_render_at``).
 
     **When to rebase (rent or buy).** Every ask re-sends the whole log, at the cached price on
     top of the base; a rebase sends everything once at the uncached price. So the base rebases
-    once the log's accumulated cost reaches one rebase: ``carried + log >= price_ratio * base``,
-    in cached-token units. For a log that grows by about the same amount per ask this is the
-    cost-optimal point, a log of ``sqrt(2 * price_ratio * base * growth)``; it also never pays
+    once the log's accumulated cost reaches one rebase: ``carried + log + dead >= price_ratio *
+    base``, in cached-token units. For a log that grows by about the same amount per ask this is
+    the cost-optimal point, a log of ``sqrt(2 * price_ratio * base * growth)``; it also never pays
     more than twice the optimum however the asks arrive. The log may also not outgrow the base
-    (a context guard), and an idle surface rebases for free. Anything already sent that an ask's
-    sensitivity labels no longer cover rebases at once (ADR-0033): an entry shown in the base or
-    the log that left the surface, or open work a shown line carried that has since settled
-    (#1056 F5-F7).
+    (a context guard), the dead lines may not pass ``FLUSH_SHARE`` of it, and an idle surface
+    rebases for free.
+
+    **Departures (#1387).** An entry that left the surface, by any path, appends its removal
+    marker; its old line stays where the base or log has it. The ask's labels keep covering that
+    line because every stable-layout ask counts the ids :meth:`held` names, departed ones
+    included (ADR-0033). What the labels cannot keep covering rebases at once: a departed line
+    that showed an answered command or dispatch (its answer is counted as open work, which has
+    settled), and open work a shown line carried that has since settled (#1056 F5-F7).
     """
 
     def __init__(
@@ -103,10 +152,14 @@ class StableSurface:
         self.log: list[str] = []
         self.shown: dict[str, str] = {}
         self.shown_work: dict[str, frozenset[tuple[str, str]]] = {}
+        self.dead: dict[str, int] = {}
         self.carried = 0
         self.last_render_at: datetime | None = None
         self.idle_rebase = idle_rebase
         self.price_ratio = price_ratio
+        self.last_reason = FIRST
+        """What the last render did: ``APPENDED`` or why it rebased (#1380)."""
+        self.last_appended = 0
 
     def render(self, entries: Sequence[Entry], open_work: Work, now: datetime) -> str:
         """The surface as the model reads it: the base, then what changed since, append-only.
@@ -123,27 +176,53 @@ class StableSurface:
             for entry in ordered
         }
         work = {entry_id: _work_keys(open_work.get(entry_id, ())) for entry_id in current}
-        idle = self.last_render_at is None or now - self.last_render_at > self.idle_rebase
-        if idle or self._uncovered(current, work):
-            return self._rebase(current, now, work)
+        if self.last_render_at is None:
+            return self._rebase(current, now, work, FIRST)
+        if now - self.last_render_at > self.idle_rebase:
+            return self._rebase(current, now, work, IDLE)
+        uncovered = self._uncovered(current, work)
+        if uncovered is not None:
+            return self._rebase(current, now, work, uncovered)
+        departed = [entry_id for entry_id in self.shown_work if entry_id not in current]
         appended = self._appended(current)
-        section = self._section(self.log + appended)
+        markers = [removal_marker(entry_id) for entry_id in departed]
+        section = self._section(self.log + appended + markers)
         size = estimate_tokens(section)
-        costly = self.carried + size >= self.price_ratio * self.base_tokens
-        if section and (costly or size > self.base_tokens):
-            return self._rebase(current, now, work)
-        self.log.extend(appended)
+        # Dead lines carried on: the earlier departures still gone, then this render's own.
+        dead = {gone: tokens for gone, tokens in self.dead.items() if gone not in current}
+        dead.update((entry_id, estimate_tokens(self.shown[entry_id])) for entry_id in departed)
+        dead_tokens = sum(dead.values())
+        if dead_tokens > FLUSH_SHARE * self.base_tokens:
+            return self._rebase(current, now, work, FLUSH)
+        if section and self.carried + size + dead_tokens >= self.price_ratio * self.base_tokens:
+            return self._rebase(current, now, work, COSTLY)
+        if section and size > self.base_tokens:
+            return self._rebase(current, now, work, LONG_LOG)
+        self.last_reason = APPENDED
+        self.last_appended = len(appended) + len(markers)
+        self.log.extend(appended + markers)
         for line in appended:
             entry_id = json.loads(line)["id"]
             self.shown[entry_id] = line
             self.shown_work[entry_id] = work[entry_id]
-        self.carried += size
+        for entry_id, line in zip(departed, markers, strict=True):
+            self.shown[entry_id] = line
+            del self.shown_work[entry_id]
+        self.dead = dead
+        self.carried += size + dead_tokens
         self.last_render_at = now
         return _list([self.base_lines[entry_id] for entry_id in self.base_order]) + section
 
+    def held(self) -> frozenset[str]:
+        """Every id whose line the next render may still carry: the base's, the log's and the
+        departed ones whose old lines stay until a rebase (#1387). An ask's labels count them all,
+        so nothing it carries is uncovered (ADR-0033); a superset of what it sends is safe."""
+        return frozenset(self.shown)
+
     def _appended(self, current: Mapping[str, str]) -> list[str]:
         """The lines this render adds to the log: each id whose line differs from what it
-        shows now, in creation order. (An id that left the surface rebased instead.)"""
+        shows now, in creation order; an id back after a removal marker appends again. (An id
+        that left the surface gets a marker after these.)"""
         return [line for entry_id, line in current.items() if self.shown.get(entry_id) != line]
 
     @staticmethod
@@ -153,23 +232,32 @@ class StableSurface:
 
     def _uncovered(
         self, current: Mapping[str, str], work: Mapping[str, frozenset[tuple[str, str]]]
-    ) -> bool:
-        """Whether something already sent is no longer covered by an ask's sensitivity labels,
-        which count only what is on the surface now (ADR-0033): an entry shown in the base **or
-        the log** left the surface (#1056 F5, F6), or a shown line carried open work, with its
-        answering app's information, that has since settled (#1056 F7). Either one rebases."""
-        return any(
-            entry_id not in current or not shown <= work[entry_id]
+    ) -> str | None:
+        """Whether something already sent is no longer covered by an ask's sensitivity labels
+        (ADR-0033): an entry shown in the base **or the log** whose line carried an answered
+        command or dispatch left the surface (``LEFT``, #1056 F5, F6), or a shown line carried
+        open work, with its answering app's information, that has since settled (``SETTLED``,
+        #1056 F7). Either one rebases; ``None`` when neither happened. Any other departure keeps
+        the base: the ask's labels still count the departed id (``held``, #1387)."""
+        if any(entry_id not in current and shown for entry_id, shown in self.shown_work.items()):
+            return LEFT
+        if any(
+            entry_id in current and not shown <= work[entry_id]
             for entry_id, shown in self.shown_work.items()
-        )
+        ):
+            return SETTLED
+        return None
 
     def _rebase(
         self,
         current: Mapping[str, str],
         now: datetime,
         work: Mapping[str, frozenset[tuple[str, str]]],
+        reason: str,
     ) -> str:
         """base := current; the log is cleared; the output is the plain rendering."""
+        self.last_reason = reason
+        self.last_appended = 0
         plain = _list(list(current.values()))
         self.base_lines = dict(current)
         self.base_order = list(current)
@@ -177,6 +265,7 @@ class StableSurface:
         self.log = []
         self.shown = dict(current)
         self.shown_work = dict(work)
+        self.dead = {}
         self.carried = 0
         self.last_render_at = now
         return plain
@@ -203,12 +292,17 @@ class SurfaceLayouts:
         idle_rebase: timedelta = IDLE_REBASE,
         price_ratio: float = PRICE_RATIO,
         max_layouts: int = MAX_LAYOUTS,
+        observer: Callable[[LayoutRender], None] | None = None,
     ) -> None:
         # Insertion order is recency: a render moves its key to the end.
         self._surfaces: dict[tuple[str, str, str], StableSurface] = {}
         self._idle_rebase = idle_rebase
         self._price_ratio = price_ratio
         self._max_layouts = max_layouts
+        self._observer = observer
+        # Layouts dropped as idle, oldest first, so their next first render reports IDLE, not
+        # FIRST (#1380); past ``max_layouts`` the oldest marker goes (#1382 F4).
+        self._evicted: dict[tuple[str, str, str], None] = {}
 
     def surface(self, space: str, label: str, task: str) -> StableSurface:
         """The layout of ``(space, label, task)``, created on first use."""
@@ -221,6 +315,13 @@ class SurfaceLayouts:
             del self._surfaces[next(iter(self._surfaces))]
         return found
 
+    def held(self, space: str, label: str, task: str) -> frozenset[str]:
+        """The ids ``(space, label, task)``'s next render may still carry (``StableSurface.held``),
+        departed ones included; empty when there is no layout. Read before rendering, without
+        creating or touching one, so a caller can stamp the ask's labels first (#1387)."""
+        found = self._surfaces.get((space, label, task))
+        return found.held() if found is not None else frozenset()
+
     def __len__(self) -> int:
         return len(self._surfaces)
 
@@ -230,6 +331,9 @@ class SurfaceLayouts:
             last = layout.last_render_at
             if last is not None and now - last > self._idle_rebase:
                 del self._surfaces[key]
+                self._evicted[key] = None
+                while len(self._evicted) > self._max_layouts:
+                    del self._evicted[next(iter(self._evicted))]
 
     def render(
         self,
@@ -241,6 +345,24 @@ class SurfaceLayouts:
         *,
         task: str,
     ) -> str:
-        """``StableSurface.render`` of ``(space, label, task)``."""
+        """``StableSurface.render`` of ``(space, label, task)``, told to the observer."""
         self._evict(now)
-        return self.surface(space, label, task).render(entries, open_work, now)
+        layout = self.surface(space, label, task)
+        text = layout.render(entries, open_work, now)
+        key = (space, label, task)
+        if key in self._evicted:
+            del self._evicted[key]
+            if layout.last_reason == FIRST:
+                layout.last_reason = IDLE
+        if self._observer is not None:
+            self._observer(
+                LayoutRender(
+                    label=label,
+                    task=task,
+                    reason=layout.last_reason,
+                    appended=layout.last_appended,
+                    log_lines=len(layout.log),
+                    base_tokens=layout.base_tokens,
+                )
+            )
+        return text

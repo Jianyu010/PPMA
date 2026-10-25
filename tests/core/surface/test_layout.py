@@ -14,12 +14,22 @@ import pytest
 
 from ppma.core.surface.entry import Entries, Entry, EventSource, Link, LinkKind, Origin
 from ppma.core.surface.layout import (
+    APPENDED,
+    COSTLY,
+    FIRST,
+    FLUSH,
+    IDLE,
     IDLE_REBASE,
+    LEFT,
+    LONG_LOG,
     SEPARATOR,
+    SETTLED,
     SURFACE_EXTERNAL,
     SURFACE_INTERNAL,
+    LayoutRender,
     StableSurface,
     SurfaceLayouts,
+    removal_marker,
 )
 from ppma.core.surface.primitives import Actor, retire, set_confidence
 from ppma.core.surface.render import entry_line, render_surface, split
@@ -133,22 +143,26 @@ def test_a_new_entry_appends_after_the_separator_without_touching_the_base() -> 
     assert entry_line(entries["e99"]) in changes
 
 
-def test_an_entry_that_left_the_surface_rebases_so_its_line_is_never_sent() -> None:
-    # #1056 F5: the ask's sensitivity labels cover only the entries on the surface now
-    # (ADR-0033), so a departed entry's base line must not survive: a departure rebases.
+def test_an_entry_that_left_the_surface_appends_a_removal_marker_and_keeps_the_base() -> None:
+    # #1387: a departure no longer rebases (it reset every task's cached prompt, #1380). The old
+    # line stays in the base, a marker replaces it, and ``held`` still names the id, so the
+    # ask's labels keep covering that line (ADR-0033, #1056 F5).
     entries = _entries()
     layout = StableSurface()
-    _render(layout, entries, minute=0)
-    gone = entry_line(entries["e03"])
+    first = _render(layout, entries, minute=0)
     set_confidence(entries, core_actor(when=_at(1)), "e02", 0.95)
     assert SEPARATOR in _render(layout, entries, minute=1)
 
     retire(entries, core_actor(when=_at(2)), "e03", "settled")
     third = _render(layout, entries, minute=2)
 
-    assert third == render_surface(_sides(entries)[0], {})
-    assert gone not in third
-    assert '"e03"' not in third
+    base, changes = _changes_of(third)
+    assert base == first
+    assert changes.endswith(f"{removal_marker('e03')}\n]")
+    assert entry_line(entries["e02"]) in changes
+    assert layout.last_reason == APPENDED
+    assert "e03" in layout.held()
+    assert _render(layout, entries, minute=3) == third, "a marker is sent once, then held"
 
 
 def test_a_record_challenged_by_a_correction_appends_its_mark_and_keeps_the_base() -> None:
@@ -440,8 +454,8 @@ def test_the_system_helpers_read_ids_as_the_prompt_says() -> None:
     assert external_ids(request) == ["e1", "e2", "e3"]  # type: ignore[arg-type]  # duck-typed
 
 
-def test_an_entry_first_shown_in_the_log_that_leaves_rebases_too() -> None:
-    # #1056 F6: departures are checked over everything shown, the log included.
+def test_an_entry_first_shown_in_the_log_that_leaves_gets_a_marker_too() -> None:
+    # #1056 F6: departures are checked over everything shown, the log included (#1387).
     entries = _entries()
     layout = StableSurface()
     _render(layout, entries, minute=0)
@@ -453,8 +467,9 @@ def test_an_entry_first_shown_in_the_log_that_leaves_rebases_too() -> None:
     retire(entries, core_actor(when=_at(2)), "e99", "settled")
     third = _render(layout, entries, minute=2)
 
-    assert third == render_surface(_sides(entries)[0], {})
-    assert '"e99"' not in third
+    assert third.startswith(second.removesuffix("\n]"))  # the log only grew at its end
+    assert third.endswith(f"{removal_marker('e99')}\n]")
+    assert "e99" in layout.held()
 
 
 def test_open_work_that_settled_rebases_so_its_answer_is_never_resent() -> None:
@@ -513,3 +528,149 @@ def test_the_registry_drops_idle_layouts_and_keeps_a_cap() -> None:
     assert len(layouts) == 2
     layouts.render("s9", SURFACE_EXTERNAL, sides, {}, _at(0) + IDLE_REBASE * 2, task=J)
     assert len(layouts) == 1
+
+
+def test_every_render_names_what_it_did() -> None:
+    # #1380: the log attributes each cache reset to its rebase reason.
+    from ppma.core.surface.render import OpenWorkItem
+
+    entries = _entries()
+    layout = StableSurface()
+    _render(layout, entries, minute=0)
+    assert (layout.last_reason, layout.last_appended) == (FIRST, 0)
+    _render(layout, entries, minute=1)
+    assert (layout.last_reason, layout.last_appended) == (APPENDED, 0)
+    set_confidence(entries, core_actor(when=_at(2)), "e02", 0.95)
+    _render(layout, entries, minute=2)
+    assert (layout.last_reason, layout.last_appended) == (APPENDED, 1)
+    retire(entries, core_actor(when=_at(3)), "e03", "settled")
+    _render(layout, entries, minute=3)
+    assert (layout.last_reason, layout.last_appended) == (APPENDED, 1)  # the removal marker
+    layout.render(_sides(entries)[0], {}, _at(3) + IDLE_REBASE + timedelta(minutes=1))
+    assert layout.last_reason == IDLE
+
+    answered = OpenWorkItem(
+        kind="command", id="c1", title="Book", status="answered", answer={"a": 1}, since=_at(0)
+    )
+    settling = StableSurface()
+    settling.render(_sides(entries)[0], {"e02": [answered]}, _at(0))
+    settling.render(_sides(entries)[0], {}, _at(1))
+    assert settling.last_reason == SETTLED
+
+    small = _entries(("e1", "e2"))
+    long_log = StableSurface()
+    long_log.render(_sides(small)[0], {}, _at(0))
+    small["e1"] = small["e1"].model_copy(
+        update={"claim": small["e1"].claim.model_copy(update={"text": "noise " * 400})}
+    )
+    long_log.render(_sides(small)[0], {}, _at(1))
+    assert long_log.last_reason == LONG_LOG
+
+    costly = StableSurface(price_ratio=2.0)
+    _render(costly, entries, minute=0)
+    set_confidence(entries, core_actor(when=_at(1)), "e05", 0.9)
+    reasons = [(_render(costly, entries, minute=m), costly.last_reason)[1] for m in range(1, 60)]
+    assert COSTLY in reasons
+    assert reasons[: reasons.index(COSTLY)] == [APPENDED] * reasons.index(COSTLY)
+
+
+def test_the_registry_tells_its_observer_and_an_evicted_layout_reports_idle() -> None:
+    seen: list[LayoutRender] = []
+    layouts = SurfaceLayouts(observer=seen.append)
+    entries = _entries()
+    sides = _sides(entries)[0]
+    layouts.render("s1", SURFACE_EXTERNAL, sides, {}, _at(0), task=J)
+    set_confidence(entries, core_actor(when=_at(1)), "e02", 0.95)
+    layouts.render("s1", SURFACE_EXTERNAL, _sides(entries)[0], {}, _at(1), task=J)
+    # Idle past ``idle_rebase``: the registry drops the layout; its next render says why.
+    layouts.render("s1", SURFACE_EXTERNAL, _sides(entries)[0], {}, _at(1) + IDLE_REBASE * 2, task=J)
+
+    assert [(r.label, r.task, r.reason, r.appended, r.log_lines) for r in seen] == [
+        (SURFACE_EXTERNAL, J, FIRST, 0, 0),
+        (SURFACE_EXTERNAL, J, APPENDED, 1, 1),
+        (SURFACE_EXTERNAL, J, IDLE, 0, 0),
+    ]
+    assert all(r.base_tokens > 0 for r in seen)
+
+
+def test_a_departed_line_that_showed_an_answer_still_rebases() -> None:
+    # #1387: an answered command's labels are counted as open work, which settles when the entry
+    # leaves, so a line that showed the answer cannot stay in the base (#1056 F7).
+    from ppma.core.surface.render import OpenWorkItem
+
+    entries = _entries()
+    answered = OpenWorkItem(
+        kind="command", id="c1", title="Book", status="answered", answer={"a": 1}, since=_at(0)
+    )
+    layout = StableSurface()
+    layout.render(_sides(entries)[0], {"e02": [answered]}, _at(0))
+    retire(entries, core_actor(when=_at(1)), "e02", "settled")
+
+    after = layout.render(_sides(entries)[0], {}, _at(1))
+
+    assert after == render_surface(_sides(entries)[0], {})
+    assert layout.last_reason == LEFT
+    assert "e02" not in layout.held()
+
+
+def test_an_entry_back_after_its_marker_appends_its_line_again() -> None:
+    entries = _entries()
+    layout = StableSurface()
+    _render(layout, entries, minute=0)
+    kept = entries["e04"]
+    retire(entries, core_actor(when=_at(1)), "e04", "settled")
+    _render(layout, entries, minute=1)
+    entries["e04"] = kept  # back on the surface (say, above the threshold again)
+
+    back = _render(layout, entries, minute=2)
+
+    _, changes = _changes_of(back)
+    assert changes.index(removal_marker("e04")) < changes.index(entry_line(kept))
+    assert layout.dead == {}
+
+
+def test_dead_lines_past_the_flush_share_rebase() -> None:
+    # #1387: departed lines are read on every ask; past FLUSH_SHARE of the base they go at once.
+    entries = _entries()
+    layout = StableSurface(price_ratio=1000.0)
+    first = _render(layout, entries, minute=0)
+    reasons = []
+    for minute, entry_id in enumerate(IDS[:8], start=1):
+        retire(entries, core_actor(when=_at(minute)), entry_id, "settled")
+        _render(layout, entries, minute=minute)
+        reasons.append(layout.last_reason)
+
+    assert FLUSH in reasons
+    flushed = reasons.index(FLUSH)
+    assert reasons[:flushed] == [APPENDED] * flushed
+    assert flushed >= 3, "a few departures stay as markers before the flush"
+    assert first not in _render(layout, entries, minute=20)
+
+
+def test_the_registry_says_what_a_layout_holds_without_creating_one() -> None:
+    layouts = SurfaceLayouts()
+    entries = _entries()
+    assert layouts.held("s1", SURFACE_EXTERNAL, J) == frozenset()
+    assert len(layouts) == 0
+    layouts.render("s1", SURFACE_EXTERNAL, _sides(entries)[0], {}, _at(0), task=J)
+    retire(entries, core_actor(when=_at(1)), "e05", "settled")
+    layouts.render("s1", SURFACE_EXTERNAL, _sides(entries)[0], {}, _at(1), task=J)
+    assert layouts.held("s1", SURFACE_EXTERNAL, J) == frozenset(IDS)
+
+
+def test_evicted_markers_past_the_cap_drop_the_oldest_only() -> None:
+    # #1382 F4: the markers were cleared wholesale at the cap, so recent idle layouts said FIRST.
+    seen: list[LayoutRender] = []
+    layouts = SurfaceLayouts(max_layouts=2, observer=seen.append)
+    sides = _sides(_entries())[0]
+    # s1 and s2 go idle and are evicted (two markers, the cap); then s3 is evicted too.
+    for space in ("s1", "s2"):
+        layouts.render(space, SURFACE_EXTERNAL, sides, {}, _at(0), task=J)
+    layouts.render("s3", SURFACE_EXTERNAL, sides, {}, _at(0) + IDLE_REBASE * 3, task=J)
+    later = _at(0) + IDLE_REBASE * 9
+    layouts.render("s9", SURFACE_EXTERNAL, sides, {}, later, task=J)
+    seen.clear()
+    for space in ("s2", "s3", "s1"):
+        layouts.render(space, SURFACE_EXTERNAL, sides, {}, later, task=J)
+    # The newest two markers survive; only the oldest (s1) was dropped.
+    assert [render.reason for render in seen] == [IDLE, IDLE, FIRST]

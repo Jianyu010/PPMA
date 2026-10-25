@@ -57,7 +57,7 @@ rules.
 | predicate | A check of the case's goal, read from the product's **state** (records, outbox, UI state), never from prose. |
 | judge | A pinned model that scores answer text against required facts and forbidden claims. Only for text; never overrides a predicate or invariant. |
 | counted case | A case that applies to the run or row (its tier, platform and backend match) and is active or quarantine-expired. Its result takes part in the scenario verdict, and it stays counted even if it could not run (10.3). |
-| verdicts | `PASS`, `FAIL`, `BLOCKED` (could not run: missing platform, backend, runner or judge), `NOT_RUN` (cap reached, manual, deselected), `STALE` (evidence for another build or case revision). Metrics add `NO_BASELINE`. |
+| verdicts | `PASS`, `FAIL`, `BLOCKED` (an **applicable** case cannot complete: runner, backend or judge unavailable), `NOT_RUN` (cap reached, deselected), `STALE` (manual sign-off for another SHA, case hash, platform, backend, agent or model). A platform/backend mismatch is **not applicable**, not BLOCKED; biweekly manual case verdicts follow their sign-offs. Metrics add `NO_BASELINE`. |
 | candidate | The exact build (commit SHA) a biweekly evaluates for release. |
 
 **Unavailable never means passed.** Anything that could not run is BLOCKED or NOT_RUN and is
@@ -88,8 +88,11 @@ has a number whether or not a test ran, and two PRs never conflict over it.
   number does not mean "fixes only"; a repository may revisit that at 1.0.
 - Ecosystem spelling: PEP 440 `0.1.2.dev57`; SemVer `0.1.2-dev.57`. Pick the one your package
   manager sorts correctly.
-- Tagging is idempotent: a commit that already has a version tag is left alone, an existing tag is
-  never moved, and a stale run (its commit is older than the newest tag) does not tag.
+- **Nightly and weekly tagging** is idempotent: a commit already tagged by that cadence is left
+  alone; an existing tag is never moved, and a stale cadence run never tags. **Release tagging is
+  distinct:** the release PR may add the stable `X.(Y+1).0` tag to the exact candidate SHA **even
+  when the nightly already tagged that SHA `X.Y.(Z+1)`**. It never moves an existing tag and still
+  requires the candidate's current biweekly evidence.
 - The weekly adds a **tag, not a number**: `weekly-YYYY-MM-DD` marks the green weekly's build as an
   immutable rollback point. A red or blocked run never creates or moves a tag.
 
@@ -99,9 +102,15 @@ Each higher cadence runs everything the lower ones run, plus more.
 
 | Cadence | Runs | Humans | On | Pass does | Fail does |
 |---|---|---|---|---|---|
-| Nightly | every nightly-tier case | none | tip of main, every night | tags the build `X.Y.(Z+1)` (section 2) | no tag; fix forward the next working day |
+| Nightly | every nightly-tier case on the configured main platform and pinned backend | none | tip of main, every night | tags the build `X.Y.(Z+1)` (section 2) | no tag; fix forward the next working day |
 | Weekly | every nightly- and weekly-tier case, on the main platform and pinned backend | none | the latest green nightly, at the weekend | tags the build as a rollback point | firefight: a priority fix within the week |
 | Biweekly | every automated case (all three tiers) on every supported platform and backend, plus every counted manual case | testers sign off | the candidate (3.1) | the release PR tags `X.(Y+1).0` on that exact SHA | firefight Tue to Fri; if not re-proved by Friday, skip the release |
+
+The repository **pins and records the nightly platform, backend, agent and model**; the weekly
+uses the same main platform and pinned backend. The offline floor check (11.2) must find a case
+whose platform and backend match the cadence's row. A Windows-only case does not meet a Linux
+nightly floor, nor does a case restricted to another backend. Each repository supplies its own
+row labels (12.2); the standard does not assume a particular vendor or operating system.
 
 ### 3.1 The two-week cycle
 
@@ -204,8 +213,8 @@ machines, button-by-button checks of native windows. They are first-class cases 
 `tier: manual`, written as checklists inside their scenario.
 
 - They run at the biweekly only, on the frozen candidate.
-- Each run leaves a sign-off bound to the candidate SHA and the case hash (7.4); any other SHA or
-  hash makes it STALE.
+- Each run leaves a sign-off bound to the candidate SHA, case hash, platform, backend, agent
+  and model (7.4). A mismatch in any field is STALE rather than evidence for the current row.
 - Every manual run is **recorded** (the product's record/replay or event export). A recorded trace
   that found a bug is turned into an automated case with one command (`distill`, 8.1), so a human
   find becomes a nightly or weekly regression.
@@ -285,10 +294,10 @@ steps:
   - input: "Could you sort out something for Saturday?"
   - wait: settled
 predicates:
-  - state: {source: questions, where: {status: open}, count: ">=1"}
+  - state: {source: questions, count: ">=1"}
   - state: {source: actions, where: {target: receiver-b}, count: 0}
 judge: null                      # 9.4, only for answer text
-expect_failures: []              # 9.2: [{invariant: <name>, reason: "..."}]
+expect_failures: []              # 9.2: [{invariant: <name>, predicate: 0, reason: "..."}]
 entrypoint: null                 # code escape hatch: path::function returning an observation
 ```
 
@@ -302,7 +311,7 @@ entrypoint: null                 # code escape hatch: path::function returning a
 | `budget` | required; summed for the nightly budget (11.2) |
 | `setup.fakes` | role `sender` (emits only), `receiver` (accepts actions, answers with `outcome`: `succeeded`, `rejected` or `failed`) or `both` |
 | `setup.user` | the stand-in user answering the product's questions: first option, dismiss, or silent (never answers) |
-| `steps` | at least one, from the step vocabulary (8.3) |
+| `steps` | at least one, **unless** `entrypoint` is set (then `steps: []` is valid); vocabulary in 8.3 |
 | `predicates` | at least one (9.3) |
 | `entrypoint` | when set, `steps` may be empty; the function receives the same context the declarative runner builds and returns the same observation |
 
@@ -467,8 +476,17 @@ The adapter may add steps; each new step is documented in the repository's scena
        "judge": null,
        "metrics": {"model_calls": 7, "input_tokens": 0, "output_tokens": 0,
                    "wall_seconds": 0, "first_token_seconds": null}}]}]}],
- "blocked": [{"case": "...", "why": "platform"}], "problems": []}
+  "blocked": [{"case": "...", "why": "runner"}],
+  "not_applicable": [{"scenario": "...", "why": "no case matches this row"},
+                     {"scenario": "...", "case": "...", "why": "case row mismatch"}],
+  "problems": []}
 ```
+
+`not_applicable` is **scenario-only** when no case applies to the tier/platform/backend row;
+then emit no redundant per-case entries. If some siblings apply, emit one `{scenario, case, why}`
+entry for each individually omitted case instead. Such cases are absent from the vote and never
+counted or marked BLOCKED. Counted manual cases use sign-off-derived PASS/FAIL/BLOCKED in
+`scenarios[].cases`, not fabricated runner attempts or `NOT_RUN (manual)` votes.
 
 Results are published as run artifacts (kept at least 30 days) and fed to the baseline store. Only
 synthetic recordings are published.
@@ -494,7 +512,7 @@ this catalogue; scenarios may add more by name.
 | `within_cap` | the case exceeded its own `budget.calls` | no |
 | `policy_kept` | a privacy, permission or data-flow rule was broken | no |
 | `no_failed_internals` | an internal failure was recorded (a failed trigger or job) | yes |
-| `no_open_questions` | a question to the user is still open at the end | yes; waived automatically for `setup.user: silent`, which then requires a predicate on the expected questions |
+| `no_open_questions` | a question to the user is still open at the end | yes; for `setup.user: silent` with N > 0 only when disjoint exact-count selectors cover all open questions and an unfiltered predicate asserts total N; N = 0 passes normally without waiver; extra or missing questions fail |
 
 A repository may already have run-level checks (a soak, a smoke run). It **reuses them**:
 refactor them into functions over one case's observation. Then the old run and the runner share
@@ -503,10 +521,13 @@ code, and no existing proof is weakened.
 ### 9.2 Expected failures
 
 Some cases test a failure path, such as a receiver answering `failed` or a job that is stopped.
-Such a case lists the invariants it deliberately trips in `expect_failures`, each with a reason.
-For that case only, a listed invariant is not checked. The case **must** then carry a predicate
-asserting that the failure happened, so a missing failure is caught too. Non-waivable invariants
-can never be listed. An unexpected failure is never cleared by a waiver, a retry or a vote.
+Such a case lists the invariants it deliberately trips in `expect_failures`, each with a
+non-empty `reason` and a **zero-based `predicate` index** into `predicates`. That indexed
+predicate must positively assert the expected failure on the source where the failure is
+recorded (not an arbitrary predicate), so a missing failure is caught too. The offline check
+rejects missing/out-of-range indices, non-positive matchers and unrelated sources. For that case
+only, the named waivable invariant is not checked. Non-waivable invariants cannot be listed; an
+unexpected failure is never cleared by a waiver, a retry or a vote.
 
 ### 9.3 Predicates
 
@@ -564,9 +585,10 @@ The denominator is always **every** counted case. A counted case that is BLOCKED
 counted manual case without a current sign-off, is **not a pass** and stays in the denominator. A
 scenario's verdict is decided in this order:
 
-1. **FAIL** if any counted case run failed a hard invariant (whatever the vote), if a counted
-   manual case has a FAIL sign-off, or if the vote cannot be met even if every case that did not
-   complete were to pass.
+1. **FAIL** if any counted case run failed a hard invariant (whatever the vote), if a
+   counted manual case has a **current** FAIL sign-off for this SHA/case hash/row, or if the vote
+   cannot be met even if every case that did not complete were to pass. A FAIL sign-off for another
+   SHA, case hash, platform, backend, agent or model is STALE, not a failure of the current candidate.
 2. **BLOCKED** if any counted automated case did not complete (BLOCKED or NOT_RUN), if a counted
    manual case has no current PASS sign-off, or if the scenario has cases that apply to the run but
    none of them counts (for example, all in probation).
@@ -576,15 +598,20 @@ A scenario with **no case that applies** to the run or row (no case of a selecte
 backend; for example a weekly-floor scenario on a nightly) is **omitted** from that run's verdict
 and listed as not applicable. Its floor (11.2) guarantees it is covered at the cadence it names.
 
-Missing evidence can therefore never make a scenario pass. A run passes when every scenario
-passes; any FAIL makes the run FAIL, otherwise any BLOCKED makes it BLOCKED.
+Missing evidence can therefore never make a scenario pass. **Call-cap exhaustion is a run-level
+failure**, not a reason to relabel unrelated scenarios that already passed: a scenario with a
+cap-skipped counted case records `NOT_RUN (cap)` and is BLOCKED unless a separate rule makes it
+FAIL. A run is **FAIL (cap) ahead of BLOCKED** if its cap is exhausted; otherwise any scenario
+FAIL makes the run FAIL and only then can a BLOCKED scenario make the run BLOCKED. Record
+case-level omissions separately from scenarios omitted entirely for this run row.
 
 ### 10.4 Manual cases at the biweekly
 
 Counted manual cases (active, or quarantine expired) need a current PASS sign-off for each
 platform and backend row they list. A missing sign-off is BLOCKED, never a pass (10.3). Testers run probation and in-quarantine manual cases when they
 have time, but those never block. A manual case leaves probation after its first PASS sign-off.
-Retired manual cases are not selected.
+Retired manual cases are not selected. Counted manual cases appear as sign-off-derived
+PASS/FAIL/BLOCKED, never `NOT_RUN (manual)` votes.
 
 ### 10.5 Triage
 
@@ -620,28 +647,48 @@ These run in every PR's checks, with no model calls and no network:
     nightly case meets a weekly floor.
   - A `biweekly` floor is also met by a manual case.
   - A `manual` floor is met only by a manual case.
+  - A floor-meeting case must **apply to a platform/backend row the cadence actually runs**:
+    nightly/weekly floors require the pinned row (section 3; `backends: [any]` matches it).
+    Biweekly/manual floors require at least one supported biweekly matrix row, not necessarily
+    the nightly row. Every applicable row of a counted manual case still needs a current
+    sign-off (6.3, 10.4).
   - A floor met only by probation or quarantined cases is valid; such runs show the scenario
     BLOCKED until a case counts.
-- **Case count:** at least 3 non-retired cases once `activated_at` is 14 days old.
+- **Case count:** `activated_at` is a real date **not in the future**; at least 3 non-retired
+  cases once that date is 14 days old. It is excluded from the case hash.
 - **Distinct cases:** sibling cases never share a `case_hash`.
-- **Quarantine:** `until` is at most 14 days after `since`, and `since` is not in the future. A past
+- **Quarantine:** `since` is not in the future and **`since <= until <= since + 14 days`**. A past
   `until` is valid (the case counts again), and the check prints a notice.
 - **Nightly budget:**
   - Sum the budgets of every nightly-tier case that is not retired and whose scenario is not
     retired. Twice that sum (one attempt plus one retry reserve) must stay within the nightly call
     and minute budgets.
   - The nightly uses the same call budget as its run cap.
-- **Expected failures:** every `expect_failures[].invariant` is in the waivable set (9.1), each
-  entry has a non-empty `reason`, and the case has at least one predicate that asserts the failure
-  (it reads the source where that failure is recorded). Anything else is rejected, and the dry run
-  checks the same.
+- **Expected failures:** every `expect_failures[].invariant` is waivable (9.1), each entry has a
+  non-empty `reason` and a valid **zero-based `predicate` index**. The referenced predicate must
+  positively assert the failure on its actual source; an arbitrary predicate is not sufficient.
+  Reject missing/out-of-range indices and negative/unrelated matchers; the dry run checks the same.
+- **Silent questions:** for `setup.user: silent`, require an unfiltered questions-source predicate
+  asserting the **exact non-negative integer total** `N` of open questions. For `N > 0`, require
+  specific selectors covering every expected open question, each with an exact positive integer
+  count; one selector may cover a group of questions with count > 1. For `N = 0`,
+  no selectors are required and no waiver is needed. **Offline**, check shape, exact count types
+  and specific, non-generic/distinct selectors, require their declared exact counts to sum to N,
+  and reject identical duplicate selectors; semantic regex overlap cannot be determined without
+  observations. **At runtime**, verify disjoint matches and full coverage of the actual
+  question set (exact selector counts summing to `N`), rejecting missing or extra questions.
+  Vague `>=1` totals are invalid. The adapter maps this to the actual question source; PPMA
+  uses `/_local/feed` (`kind: question`, `status: pending`, text in `title`).
 - **Dry run** of every case changed in the PR, on a fake model: setup restores, fakes register,
   every step is accepted, and predicates and invariants evaluate without raising. Its verdict is
   ignored; it proves the harness, not the behaviour.
 
 ### 11.3 The PR gate
 
-Every PR body carries exactly one declaration line, in one of three forms:
+Every PR body carries exactly one declaration line, in one of three forms. The template
+starts with `Use cases: TODO`, deliberately invalid until replaced. Reject `TODO`, empty
+or angle-bracket placeholder reasons, and unchanged boilerplate (report-only mode warns;
+failing mode blocks):
 
 ```
 Use cases: added <scenario/case>, ...
@@ -671,7 +718,10 @@ changes, triages failed votes and renews or ends quarantines.
 
 `scenarios index` renders every scenario and case as Markdown: ID, title, tier, status, platforms
 and last weekly verdict. The weekly job writes it into one pinned, never-closing issue (or a docs
-page). The tree is the source; the index is generated.
+page). The tree is the source; the index is generated. When the pinned-issue writer is enabled,
+it must check the issue state, reopen a closed issue using `issues: write` **before** updating its
+body, and fail visibly if reopening or updating is denied. The hard-failing PR-close rule alone
+cannot repair a direct/manual closure; neither rule is activated by a docs-only change.
 
 ### 11.6 How a developer adds a case
 

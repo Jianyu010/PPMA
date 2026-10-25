@@ -348,6 +348,21 @@ def hygiene(
             f"hygiene: PR #{pr} changed-file list incomplete: "
             f"{len(files_info)} listed vs {reported_files!r} reported; rerun or split the PR"
         )
+    # GitHub also auto-closes issues from merged commit messages. Never scan
+    # a partial PR commit collection for the permanent #1370 reservoir.
+    commits_info = api.pages(f"/pulls/{pr}/commits")
+    reported_commits = pr_info.get("commits")
+    if type(reported_commits) is not int or len(commits_info) != reported_commits:
+        raise ApiError(
+            f"hygiene: PR #{pr} commit list incomplete: "
+            f"{len(commits_info)} listed vs {reported_commits!r} reported; split or rerun"
+        )
+    commit_messages: list[str] = []
+    for item in commits_info:
+        message = (item.get("commit") or {}).get("message")
+        if not isinstance(message, str):
+            raise ApiError(f"hygiene: PR #{pr} has a commit without a message")
+        commit_messages.append(message)
     statuses = {f["filename"]: f["status"] for f in files_info}
     for file in files_info:
         if file.get("status") == "renamed" and file.get("previous_filename"):
@@ -366,6 +381,7 @@ def hygiene(
     if (
         fresh["head"]["sha"] != head_sha
         or fresh.get("changed_files") != reported_files
+        or fresh.get("commits") != reported_commits
         or fresh["base"].get("sha") != pr_info["base"].get("sha")
         or fresh["base"]["ref"] != pr_info["base"]["ref"]
         or fresh.get("title") != pr_info.get("title")
@@ -379,6 +395,7 @@ def hygiene(
         issue_labels=issue_labels,
         changed_statuses=statuses,
         maintainer_approved=approved,
+        protected_sources=(pr_info.get("title") or "", *commit_messages),
     )
     ci_hygiene.changed_files = lambda _base: list(statuses)
     return int(

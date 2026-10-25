@@ -21,7 +21,7 @@ from ppma.core.commander.work import answer_sources
 from ppma.core.decisions import BasisRef
 from ppma.core.flow.labels import entry_sources
 from ppma.core.plugins.registry import PluginRegistry
-from ppma.core.surface.layout import SurfaceLayouts
+from ppma.core.surface.layout import SURFACE_EXTERNAL, SurfaceLayouts
 from ppma.hyper_agent.ports.errors import TransientInferenceError
 from ppma.storage.ports.read import StateReader
 
@@ -86,6 +86,9 @@ async def check(
     basis.extend(BasisRef("plugin", ref) for ref in space_view.plugin_refs)
     try:
         shown = {entry_id, *(e.entry_id for e in shown_entries)}
+        if whole and layouts is not None:
+            # The stable layout's departed entries keep their old lines in the base (#1387).
+            shown |= layouts.held(space, SURFACE_EXTERNAL, prompts.EXIT_TASK)
         # The entry itself is named first, so its labels still count for rule 13 though the
         # slice leaves it to ``ENTRY`` (#1187); the work about it is left to ``ENTRY`` too, and
         # its answers still count there: an answering app's own information. Only work hanging

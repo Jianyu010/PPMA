@@ -30,6 +30,17 @@ them verbatim to `docs/status-log.md` and deletes the files. The ten newest summ
 changes since the last night are in `docs/status/`. Each entry describes what was true on its
 date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-10-25 — **Since the last nightly** (138 changes, in `docs/status-log.md`): E2E evidence is
+  SHA-bound and budgeted, redacts secrets, and never closes Issues (#988). ADR-0045 sets
+  execution-policy defaults (#1031); send always asks (#1033); --agent-timeout sets per-ask limits
+  (#564). POST /_local/corrections gives Edit/That's wrong/Forget this (#1032); Settings→Privacy's
+  write-scope lets PPMA change chosen calendars (#1094). code coalesces a round into one report
+  (#1147); Codex Core asks resume per-task sessions, chunk over-limit prompts, and skip compaction
+  (#1199/#1261/#1238). Configure app lists and stops filters via POST /_local/filters/{id}/lift
+  (#1149); read-only EventKit items are not moved (#1092). make test uses -n 2 on Linux (#814).
+  Rolling devN builds count first-parent merges (#1337), nightly restarted (#1325), JiuwenSwarm A2A
+  engine (#807), dashboard (#1299), ADR-0046 per-app handles (#1319).
+
 - 2026-10-22 — **Since the last nightly** (52 changes, in `docs/status-log.md`): The PR relevance
   gate (#924, #1027) now waits twenty merges or linked Issue changes and lets main's OpenCode review
   re-judge; `pr/still-relevant` is an optional override. `PPMA_WORKERS` defaults on and
@@ -147,17 +158,6 @@ date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   extensible (ADR-0024): an unknown value reads as the enum's documented fallback, so adding a value
   is additive and `breaking.py` reports it as info. A demo drain barrier was added (gone with the
   demo since #113).
-
-- 2026-10-13 — **Since the last nightly** (16 changes, in `docs/status-log.md`): Real models behind
-  one OpenAI-compatible adapter (ADR-0022; the client is now
-  `hyper_agent/adapters/agents/llm_client.py`) with record/replay cassettes: the model proposes, the
-  Core gates, calibrates and commits. Still true from this day: a transient engine failure is
-  retried and a permanent one is recorded (`ppma.trigger_failed`, a NOOP decision);
-  `StatementOrigin.app` marks a record its owning app reported and is set only from a verified app,
-  never by a model; the Core itself pins a `user.correction` and acknowledges a `user.request`;
-  commands record the memory they relied on. Layered CI drafted (ADR-0021). The package layout
-  follows the component map (ADR-0023): `api/`, `runtime/`, `core/`, `missions/`, `storage/`,
-  `hyper_agent/`, `common/`, `bootstrap/`; `ARCHITECTURE.md` §2 has the system map.
 
 ## 3. Read before working
 
@@ -421,8 +421,8 @@ failure locally with the same target.
 |---|---|---|
 | hygiene: issue link | the PR body has no `Closes #n` / `Part of #n` | edit the PR body (re-runs only hygiene) |
 | hygiene: title | the title is not a Conventional Commit | edit the title |
-| hygiene: feature scenarios (#1292) | PR lacks exactly one valid `Use cases:` declaration, a feature-closing PR lacks a changed case or justified `not needed, because` plus current-HEAD maintainer approval, or a case is retired without a reason | declare added/updated scenario/case or give concrete waiver reason and obtain approval; **warning only** until #1283 D2; `make check` still enforces schema/floor |
-| hygiene: protected reservoir #1370 | PR body uses `Closes`/`Fixes`/`Resolves` on the permanent index | use `Refs #1370` or `Part of #1370`; **hard failure even in report-only mode** |
+| hygiene: feature scenarios (#1292) | PR lacks a valid `Use cases:` declaration, feature-closing case/approved exception, or retirement reason | add/update real case or explain waiver; **warning only** pending #1283 D2; `make check` still enforces floor |
+| hygiene: protected reservoir #1370 | PR body, title or commit message would close the permanent scenario index | replace closing keywords with `Refs #1370`/`Part of #1370`; **always hard-fail** |
 | hygiene: generated | `contracts/generated/` changed without `contracts/src/` | change the models, `make contracts` |
 | hygiene: secrets | gitleaks finds a secret in the PR's commits | remove it from history, rotate the secret |
 | `ready` removed | not a maintainer / draft / conflicts (or not computed yet) / tier 1 not green / new commits / title, body or base edited | nothing to do: the automatic route judges the PR; fix what it names and push |

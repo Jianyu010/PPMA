@@ -62,6 +62,9 @@ def gather(
     for review in sorted(
         reviews, key=lambda item: (item.get("submitted_at") or "", item.get("id") or 0)
     ):
+        # A later COMMENTED review does not revoke an earlier approval.
+        if review.get("state") not in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}:
+            continue
         user = review.get("user") or {}
         login = user.get("login")
         if isinstance(login, str) and login:

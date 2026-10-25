@@ -22,6 +22,7 @@ class FakeApi:
                 "title": "ci(hygiene): policy",
                 "body": self.body,
                 "changed_files": len(self.files),
+                "commits": 0,
                 "head": {"sha": "abc"},
                 "base": {"ref": "main", "sha": "baseabc"},
             }
@@ -32,6 +33,8 @@ class FakeApi:
     def pages(self, path: str) -> list[dict[str, Any]]:
         if path == "/pulls/99/files":
             return self.files
+        if path == "/pulls/99/commits":
+            return []
         if path == "/pulls/99/reviews":
             return []
         raise AssertionError(path)

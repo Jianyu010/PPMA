@@ -64,13 +64,15 @@ class ScenarioPolicyContext:
     changed_statuses: dict[str, str] = field(default_factory=dict)
     maintainer_approved: bool = False
     mode: str = SCENARIO_POLICY_MODE
+    # PR title and complete commit messages, bound to the current HEAD by ci_api.
+    protected_sources: tuple[str, ...] = ()
 
 
-def closing_issues(body: str, repository: str) -> set[int]:
+def closing_issues(body: str | None, repository: str) -> set[int]:
     """Only GitHub closing keywords targeting this repository are policy inputs."""
     return {
         int(m.group("issue"))
-        for m in CLOSING_REF.finditer(body)
+        for m in CLOSING_REF.finditer(body or "")
         if not m.group("repo") or m.group("repo").casefold() == repository.casefold()
     }
 
@@ -100,7 +102,8 @@ def _declared_fixture(case_yaml: str, relative_path: str) -> bool:
         match = re.fullmatch(r"fixtures:\s*(.*)", line)
         if not match:
             continue
-        value = match.group(1).strip()
+        # YAML flow lists may have trailing inline comments.
+        value = match.group(1).split(" #", 1)[0].strip()
         if value.startswith("[") and value.endswith("]"):
             return relative_path in {item.strip().strip("\"'") for item in value[1:-1].split(",")}
         if value:
@@ -156,16 +159,18 @@ def _reason_is_meaningful(reason: str) -> bool:
     """A template placeholder or generic waiver cannot count as a reviewed reason."""
     clean = reason.strip().strip("\"' .")
     folded = clean.casefold()
+    placeholders = {"todo", "tbd", "<reason>", "<concrete reason>", "...", "…"}
     return (
         len(clean) >= 8
-        and not any(token in folded for token in ("<", ">", "todo", "tbd", "replace", "...", "…"))
+        and folded not in placeholders
         and folded not in {"because", "not needed", "n/a", "none", "no tests"}
+        and not re.fullmatch(r"<(?:[^<>]+)>", clean)
     )
 
 
 def use_case_declaration(body: str) -> tuple[str | None, str | None]:
     """Parse exactly one canonical Use cases line, rejecting unfinished templates."""
-    matches = list(USE_CASES_LINE.finditer(body))
+    matches = list(USE_CASES_LINE.finditer(body or ""))
     if len(matches) != 1:
         return None, "PR body needs exactly one 'Use cases:' declaration (no duplicates)."
     value = matches[0].group(1).strip()
@@ -253,7 +258,10 @@ def check_scenarios(
     """
     report = Report()
     closing = closing_issues(body, context.repository)
-    if PROTECTED_RESERVOIR_ISSUE in closing:
+    if PROTECTED_RESERVOIR_ISSUE in closing or any(
+        PROTECTED_RESERVOIR_ISSUE in closing_issues(source, context.repository)
+        for source in context.protected_sources
+    ):
         report.errors.append(
             f"Protected scenario reservoir #{PROTECTED_RESERVOIR_ISSUE} must never be closed "
             "by PR keywords. Replace Closes/Fixes/Resolves with Refs/Part of."
@@ -315,7 +323,8 @@ def check(
 ) -> Report:
     """Apply every rule to one PR's title, body and changed paths."""
     report = Report()
-    if not ISSUE_LINK.search(body or ""):
+    body = body or ""
+    if not ISSUE_LINK.search(body):
         report.errors.append(
             "The PR body links no issue. Add `Closes #n` (or `Part of #n`): issue first, PR next."
         )
@@ -407,6 +416,13 @@ def main(
         title, body, base = _from_event(os.environ["GITHUB_EVENT_PATH"])
     else:
         parser.error("give --title/--body, --from-gh, or run in a pull_request workflow")
+    if args.from_gh and scenario_context is None:
+        # Local make hygiene must run the advisory rules as well. Issue labels
+        # and approval are unknown without the API adapter; never infer success.
+        scenario_context = ScenarioPolicyContext(
+            repository=os.environ.get("GITHUB_REPOSITORY", "Jianyu010/PPMA"),
+            issue_labels={},
+        )
     report = check(title, body, changed_files(base), scenario_context=scenario_context)
     in_ci = os.environ.get("GITHUB_ACTIONS") == "true"
     for warning in report.warnings:
