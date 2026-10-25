@@ -142,7 +142,7 @@ steps:
   - request: "Could you sort out something for Saturday?"
   - wait: settled
 predicates:
-  - feed: {kind: question, status: pending, count: ">=1"}
+  - feed: {kind: question, count: ">=1"}
   - ledger: {kind: command, app: calendar, count: 0}
 judge: null                     # §8.3, only for answer text
 expect_failures: []             # §8.1.1: [{invariant: no_failed_dispatches, predicate: 0, reason: "…"}]

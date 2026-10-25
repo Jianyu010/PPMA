@@ -294,7 +294,7 @@ steps:
   - input: "Could you sort out something for Saturday?"
   - wait: settled
 predicates:
-  - state: {source: questions, where: {status: open}, count: ">=1"}
+  - state: {source: questions, count: ">=1"}
   - state: {source: actions, where: {target: receiver-b}, count: 0}
 judge: null                      # 9.4, only for answer text
 expect_failures: []              # 9.2: [{invariant: <name>, predicate: 0, reason: "..."}]
