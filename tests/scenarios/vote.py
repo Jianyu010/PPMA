@@ -249,6 +249,11 @@ def _valid_judge_evidence(judge: JudgeEvidence) -> bool:
         for digest in (judge.prompt_digest, judge.answer_digest, judge.response_digest)
     ):
         return False
+    if any(
+        type(value) is not str or not value
+        for value in (judge.model, judge.rubric_version, judge.prompt_version)
+    ):
+        return False
     if (
         type(judge.missing_facts) is not tuple
         or type(judge.forbidden_found) is not tuple
@@ -313,14 +318,14 @@ def _attempt_result(
     if pin.judge_model:
         if not isinstance(attempt.judge, JudgeEvidence):
             return "BLOCKED", "judge_missing", False
+        if not _valid_judge_evidence(attempt.judge):
+            return "BLOCKED", "invalid_judge_evidence", False
         if (
             attempt.judge.model != pin.judge_model
             or attempt.judge.rubric_version != pin.rubric_version
             or attempt.judge.prompt_version != pin.judge_prompt_version
         ):
             return "STALE", "judge_pin", False
-        if not _valid_judge_evidence(attempt.judge):
-            return "BLOCKED", "invalid_judge_evidence", False
     elif attempt.judge is not None:
         return "STALE", "unexpected_judge", False
     if attempt.failure_kind is not None:
