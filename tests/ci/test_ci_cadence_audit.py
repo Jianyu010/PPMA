@@ -145,7 +145,7 @@ class CadenceAuditTests(unittest.TestCase):
         raced_report = audit(self.gh, raced)
         assert raced_report["latest_proven_nightly"]["state"] == "BLOCKED"
         assert raced_report["latest_observed"]["state"] == "BLOCKED"
-        assert "artifacts missing" in raced_report["latest_observed"]["reason"]
+        assert "rerun or state changed" in raced_report["latest_observed"]["reason"]
 
     def test_api_and_download_outages_do_not_pass(self) -> None:
         def outage(_identifier: int) -> bytes:
