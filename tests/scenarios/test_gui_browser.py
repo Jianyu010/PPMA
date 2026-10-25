@@ -594,9 +594,7 @@ def test_process_cleanup_without_group_uses_child_fallback() -> None:
     assert process.stopped
 
 
-def test_duplicate_yaml_keys_fail_before_browser_start(
-    monkeypatch: Any, tmp_path: Path
-) -> None:
+def test_duplicate_yaml_keys_fail_before_browser_start(monkeypatch: Any, tmp_path: Path) -> None:
     """F10: direct CLI cannot silently discard earlier steps or predicates."""
     from tests.scenarios import gui_browser
 
@@ -619,9 +617,7 @@ def test_duplicate_yaml_keys_fail_before_browser_start(
     assert "duplicate YAML key" in result["error"]
 
 
-def test_schema_invalid_gui_case_fails_before_start(
-    monkeypatch: Any, tmp_path: Path
-) -> None:
+def test_schema_invalid_gui_case_fails_before_start(monkeypatch: Any, tmp_path: Path) -> None:
     """F10: even unique-key YAML must pass the canonical case schema."""
     from tests.scenarios import gui_browser
 
@@ -695,7 +691,9 @@ def test_oversized_readiness_fails_immediately(monkeypatch: Any) -> None:
     monkeypatch.setattr(gui_browser, "_MAX_OWNER_RESPONSE", 16)
     monkeypatch.setattr(subprocess, "Popen", lambda *_args, **_kwargs: Process())
     monkeypatch.setattr(http.client, "HTTPConnection", Connection)
-    with pytest.raises(GuiCaseError, match="readiness response exceeded size limit"):
-        with gui_browser.isolated_fake_server(startup_seconds=2):
-            pytest.fail("oversized response must not become ready")
+    with (
+        pytest.raises(GuiCaseError, match="readiness response exceeded size limit"),
+        gui_browser.isolated_fake_server(startup_seconds=2),
+    ):
+        pytest.fail("oversized response must not become ready")
     assert requests == 1
