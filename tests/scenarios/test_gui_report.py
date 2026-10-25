@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -204,8 +205,7 @@ def test_unexercised_route_fault_is_never_reported_as_pass(
 
     browser = Browser()
     monkeypatch.setattr(
-        gui_browser, "import_module",
-        lambda _: type("Playwright", (), {"sync_playwright": lambda: browser})(),
+        gui_browser, "import_module", lambda _: SimpleNamespace(sync_playwright=lambda: browser)
     )
     monkeypatch.setattr(gui_browser, "_read_json", lambda *_args: {"head": 0})
     monkeypatch.setattr(gui_browser, "_check_ledger", lambda *_args, **_kwargs: None)
