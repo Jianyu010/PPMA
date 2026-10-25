@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+import math
+import re
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any, Literal
 
+from tests.scenarios.judge import JudgeEvidence
 from tests.scenarios.vote import (
     SAFE_RESPONSE_METADATA,
     Case,
@@ -17,6 +20,22 @@ from tests.scenarios.vote import (
 
 TriageVerdict = Literal["product_broke", "model_worse", "script_too_narrow", "infra"]
 TRIAGE_VERDICTS = frozenset({"product_broke", "model_worse", "script_too_narrow", "infra"})
+_HEX_DIGEST = re.compile(r"[0-9a-f]{64}\Z")
+_SAFE_REASON = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
+
+
+def _metric(value: object) -> int | float | None:
+    """Keep only finite, bounded numeric proof; redact malformed JSON values."""
+    if type(value) is int:
+        return value if 0 <= value <= 2**63 - 1 else None
+    if type(value) is float and math.isfinite(value) and value >= 0:
+        return value
+    return None
+
+
+def _reason(value: object) -> str | None:
+    """Never copy an arbitrary exception or transcript string into an audit."""
+    return value if isinstance(value, str) and _SAFE_REASON.fullmatch(value) else None
 
 
 @dataclass(frozen=True)
@@ -60,38 +79,65 @@ def render_scenario(
             verdict, reason, hard_failure = _attempt_result(
                 attempt, expected_pin, result.required_invariants
             )
+            metadata = attempt.response_metadata
+            invariants = attempt.hard_invariants
+            digest = attempt.transcript_digest
             attempts.append(
                 {
-                    "repeat": attempt.repeat,
-                    "retry": attempt.retry,
+                    "repeat": _metric(attempt.repeat),
+                    "retry": _metric(attempt.retry),
                     "verdict": verdict,
-                    "reason": reason,
+                    "reason": None if reason is None else (_reason(reason) or "invalid_evidence"),
                     "hard_failure": hard_failure,
-                    "pin": asdict(attempt.pin),
-                    "seed": attempt.seed,
+                    "pin": asdict(attempt.pin) if isinstance(attempt.pin, EvidencePin) else None,
+                    "seed": _metric(attempt.seed),
                     "response_metadata": {
                         key: value
-                        for key, value in attempt.response_metadata.items()
-                        if key in SAFE_RESPONSE_METADATA
+                        for key, value in (
+                            metadata.items() if isinstance(metadata, Mapping) else ()
+                        )
+                        if isinstance(key, str)
+                        and key in SAFE_RESPONSE_METADATA
                         and isinstance(value, str)
                         and len(value) <= 128
                     },
-                    "transcript_digest": attempt.transcript_digest,
-                    "hard_invariants": dict(attempt.hard_invariants),
-                    "predicates_passed": attempt.predicates_passed,
-                    "failure_kind": attempt.failure_kind,
+                    "transcript_digest": (
+                        digest
+                        if isinstance(digest, str) and _HEX_DIGEST.fullmatch(digest)
+                        else None
+                    ),
+                    "hard_invariants": {
+                        key: value
+                        for key, value in (
+                            invariants.items() if isinstance(invariants, Mapping) else ()
+                        )
+                        if isinstance(key, str)
+                        and key in result.required_invariants
+                        and type(value) is bool
+                    },
+                    "predicates_passed": (
+                        attempt.predicates_passed
+                        if type(attempt.predicates_passed) is bool
+                        else None
+                    ),
+                    "failure_kind": _reason(attempt.failure_kind),
                     "budget": {
-                        "calls": attempt.calls_budget,
-                        "cost_usd": attempt.cost_budget_usd,
+                        "calls": _metric(attempt.calls_budget),
+                        "cost_usd": _metric(attempt.cost_budget_usd),
                     },
                     "metrics": {
-                        "model_calls": attempt.model_calls,
-                        "input_tokens": attempt.input_tokens,
-                        "output_tokens": attempt.output_tokens,
-                        "wall_seconds": attempt.wall_seconds,
-                        "cost_usd": attempt.cost_usd,
+                        "model_calls": _metric(attempt.model_calls),
+                        "input_tokens": _metric(attempt.input_tokens),
+                        "output_tokens": _metric(attempt.output_tokens),
+                        "wall_seconds": _metric(attempt.wall_seconds),
+                        "cost_usd": _metric(attempt.cost_usd),
                     },
-                    "judge": asdict(attempt.judge) if attempt.judge else None,
+                    "judge": (
+                        asdict(attempt.judge)
+                        if isinstance(attempt.judge, JudgeEvidence)
+                        and _metric(attempt.judge.score) is not None
+                        else None
+                    ),
                 }
             )
         rows.append(

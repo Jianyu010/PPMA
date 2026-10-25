@@ -228,7 +228,7 @@ def _attempt_result(
     if not required <= attempt.hard_invariants.keys() or not _valid_metrics(attempt):
         return "BLOCKED", "partial_evidence", False
     if pin.judge_model:
-        if attempt.judge is None:
+        if not isinstance(attempt.judge, JudgeEvidence):
             return "BLOCKED", "judge_missing", False
         if (
             attempt.judge.model != pin.judge_model

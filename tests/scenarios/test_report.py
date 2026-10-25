@@ -98,18 +98,64 @@ def test_unsafe_response_metadata_never_leaks_into_report() -> None:
 
 
 def test_nonfinite_metrics_refuse_serialization() -> None:
-    """A JSON run cannot silently emit NaN metrics as if they were portable."""
+    """A malformed metric remains BLOCKED but the audit is still produced."""
     invalid = replace(attempt(1), wall_seconds=float("nan"))
     original = replace(case("a", (True,)), attempts=(invalid,))
     vote = vote_case(original, PIN, tier="weekly", today=TODAY)
     assert vote.verdict == "BLOCKED"
-    with pytest.raises(ValueError, match="Out of range float values"):
-        render_scenario(
+    report = render_scenario(
+        vote_scenario((vote,), tier="weekly", expected_case_ids=(original.id,)),
+        (original,),
+        PIN,
+        run_id="nan-metric",
+    )
+    assert report["verdict"] == "BLOCKED"
+    assert report["cases"][0]["attempts"][0]["metrics"]["wall_seconds"] is None
+    assert "NaN" not in json.dumps(report, allow_nan=False)
+
+
+def test_malformed_attempt_shapes_are_redacted_and_auditable() -> None:
+    """Every invalid JSON field is reported, never allowed to abort run.json."""
+    base = attempt(1)
+    malformed = (
+        replace(base, response_metadata=cast(Any, ["SECRET-METADATA"])),
+        replace(base, hard_invariants=cast(Any, ["SECRET-INVARIANT"])),
+        replace(base, pin=cast(Any, {"secret": "SECRET-PIN"})),
+        replace(base, transcript_digest=cast(Any, {"secret": "SECRET-DIGEST"})),
+        replace(base, input_tokens=cast(Any, "SECRET-TOKENS")),
+        replace(base, seed=cast(Any, {"secret": "SECRET-SEED"})),
+    )
+    for invalid in malformed:
+        original = replace(case("malformed", (True,)), attempts=(invalid,))
+        vote = vote_case(original, PIN, tier="weekly", today=TODAY)
+        assert vote.verdict in ("BLOCKED", "STALE")
+        report = render_scenario(
             vote_scenario((vote,), tier="weekly", expected_case_ids=(original.id,)),
             (original,),
             PIN,
-            run_id="nan-metric",
+            run_id="malformed",
         )
+        rendered = json.dumps(report, allow_nan=False)
+        assert "SECRET-" not in rendered
+        assert report["verdict"] == "BLOCKED"
+        assert report["cases"][0]["attempts"][0]["verdict"] in ("BLOCKED", "STALE")
+
+
+def test_malformed_judge_object_is_blocked_without_report_crash() -> None:
+    """A non-dataclass judge cannot crash asdict or be counted as evidence."""
+    pinned = replace(PIN, judge_model="judge-A", rubric_version="1.0.0")
+    invalid = replace(attempt(1), pin=pinned, judge=cast(Any, {"secret": "SECRET-JUDGE"}))
+    original = replace(case("judge", (True,)), attempts=(invalid,))
+    vote = vote_case(original, pinned, tier="weekly", today=TODAY)
+    assert vote.verdict == "BLOCKED"
+    report = render_scenario(
+        vote_scenario((vote,), tier="weekly", expected_case_ids=(original.id,)),
+        (original,),
+        pinned,
+        run_id="invalid-judge",
+    )
+    assert report["cases"][0]["attempts"][0]["judge"] is None
+    assert "SECRET-JUDGE" not in json.dumps(report, allow_nan=False)
 
 
 def test_failed_votes_emit_unclassified_human_triage_template() -> None:
