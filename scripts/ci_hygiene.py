@@ -160,6 +160,11 @@ def _reason_is_meaningful(reason: str) -> bool:
     clean = reason.strip().strip("\"' .")
     folded = clean.casefold()
     placeholders = {"todo", "tbd", "<reason>", "<concrete reason>", "...", "…"}
+    # Do not accept unfinished template tokens padded with explanatory text.
+    if re.search(r"<\s*(?:concrete\s+)?reason\s*>", clean, re.IGNORECASE):
+        return False
+    if re.match(r"^(?:todo|tbd)\b", clean, re.IGNORECASE):
+        return False
     return (
         len(clean) >= 8
         and folded not in placeholders
@@ -257,11 +262,12 @@ def check_scenarios(
     until the owner decides #1283 D2. Schema floor validation stays in ``make check``.
     """
     report = Report()
+    # A merge can close issues from the PR title or commit messages too.
+    # The API adapter provides the complete HEAD-bound source set.
     closing = closing_issues(body, context.repository)
-    if PROTECTED_RESERVOIR_ISSUE in closing or any(
-        PROTECTED_RESERVOIR_ISSUE in closing_issues(source, context.repository)
-        for source in context.protected_sources
-    ):
+    for source in context.protected_sources:
+        closing.update(closing_issues(source, context.repository))
+    if PROTECTED_RESERVOIR_ISSUE in closing:
         report.errors.append(
             f"Protected scenario reservoir #{PROTECTED_RESERVOIR_ISSUE} must never be closed "
             "by PR keywords. Replace Closes/Fixes/Resolves with Refs/Part of."
@@ -353,7 +359,10 @@ def check(
             report.warnings.append("contracts/src/ changed without docs/contract.md (§6 step 3).")
     # The protected index is never closable, including local CLI runs without API metadata.
     if scenario_context is None:
-        if PROTECTED_RESERVOIR_ISSUE in closing_issues(body, "Jianyu010/PPMA"):
+        if PROTECTED_RESERVOIR_ISSUE in (
+            closing_issues(body, "Jianyu010/PPMA")
+            | closing_issues(title, "Jianyu010/PPMA")
+        ):
             report.errors.append(
                 f"Protected scenario reservoir #{PROTECTED_RESERVOIR_ISSUE} must never be closed."
             )
@@ -422,6 +431,7 @@ def main(
         scenario_context = ScenarioPolicyContext(
             repository=os.environ.get("GITHUB_REPOSITORY", "Jianyu010/PPMA"),
             issue_labels={},
+            protected_sources=(title,),
         )
     report = check(title, body, changed_files(base), scenario_context=scenario_context)
     in_ci = os.environ.get("GITHUB_ACTIONS") == "true"
