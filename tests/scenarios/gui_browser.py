@@ -324,6 +324,11 @@ def _stop_server_process(process: subprocess.Popen[bytes]) -> None:
             time.sleep(0.1)
             with suppress(OSError):
                 os.killpg(pid, signal.SIGKILL)
+        else:
+            # The child may have left its original process group (setsid).
+            # Kill only the known Popen child; never signal an unowned PGID.
+            with suppress(OSError):
+                process.kill()
         with suppress(subprocess.TimeoutExpired):
             process.wait(timeout=5)
         return
