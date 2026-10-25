@@ -125,6 +125,18 @@ def _replay(path: Path) -> tuple[ReplayAgent, Engine]:
     return ReplayAgent(_store(path, "replay"), engine, clock=_clock), engine
 
 
+def _pairs() -> ShadowPairs:
+    """A pair store on this file's clock, so a pair stamped at ``NOW`` never ages out mid-test.
+
+    The store forgets a pair a day after it was drawn, and ``NOW`` is one fixed moment from
+    2026-10-24. Left on its default clock the store would compare that moment with the day the
+    suite happens to run: the file passed while the real date was still inside the following day,
+    then failed every run afterwards as the pairs expired between the shadow's ask and the
+    promotion that hands its answer back. ``test_shadow_pairs.py::_store`` documents the same trap.
+    """
+    return ShadowPairs(clock=_clock)
+
+
 def _view(*, strictness: int) -> RoutingView:
     return RoutingView(
         settings=RoutingSettings(
@@ -208,7 +220,7 @@ def test_a_replay_answer_draws_no_shadow_and_says_why(tmp_path: Path) -> None:
     local, local_engine = _replay(tmp_path / "local.json")
 
     async def scenario() -> tuple[AskAnswer, ShadowPairs]:
-        store = ShadowPairs()
+        store = _pairs()
         answer = await _router(api, local, strictness=100, shadow=store).ask(_request())
         await store.idle()
         return answer, store
@@ -237,7 +249,7 @@ def test_a_taped_comparison_leg_settles_from_its_cassette(tmp_path: Path) -> Non
     """A02: a shadow offered a request the local tape holds answers from it, not from an engine."""
     _tape(tmp_path / "local.json", "the local said this")
     local, local_engine = _replay(tmp_path / "local.json")
-    store = ShadowPairs()
+    store = _pairs()
 
     async def scenario() -> None:
         assert await store.offer(_pair(_request()), local) == STORED
@@ -255,7 +267,7 @@ def test_an_untaped_comparison_leg_fails_as_a_miss_and_costs_nothing(tmp_path: P
     """A03/H05: a shadow ask that is not on the tape settles as that failure, not as an answer."""
     _tape(tmp_path / "local.json", "the local said this")
     local, local_engine = _replay(tmp_path / "local.json")
-    store = ShadowPairs()
+    store = _pairs()
     unseen = replace(_request(), question="a question the tape never saw")
 
     async def scenario() -> None:
@@ -339,7 +351,7 @@ def test_a_promoted_turn_answers_from_the_local_tape_with_no_engine_reached(
     replay, local_engine = _replay(tmp_path / "local.json")
     local = Taped(replay)
     api = Api()
-    store = ShadowPairs()
+    store = _pairs()
 
     async def scenario() -> tuple[AskAnswer, AskAnswer, ShadowPairs]:
         router = _router(api, local, strictness=100, shadow=store)
