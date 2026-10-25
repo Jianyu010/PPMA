@@ -7,11 +7,13 @@ release. A PASS here concerns Nightly evidence only, never Weekly or Biweekly.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import re
 import urllib.parse
 import urllib.request
+import zipfile
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -36,9 +38,10 @@ class _PrivateRedirect(urllib.request.HTTPRedirectHandler):
         headers: Any,
         newurl: str,
     ) -> urllib.request.Request | None:
-        if urllib.parse.urlsplit(newurl).scheme != "https":
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        if urllib.parse.urlsplit(resolved).scheme != "https":
             raise ValueError("insecure artifact redirect")
-        result = super().redirect_request(req, fp, code, msg, headers, newurl)
+        result = super().redirect_request(req, fp, code, msg, headers, resolved)
         if result is not None:
             result.remove_header("Authorization")
         return result
@@ -110,66 +113,83 @@ def audit(gh: Any, download: Callable[[int], bytes]) -> dict[str, Any]:
                         "reason": "invalid run identity",
                     }
                 continue
-            night = nightly_from_actions(gh, run_id=run_id, sha=sha)
             if index == 0:
                 result["latest_observed"] = {
-                    "state": night.state,
-                    "reason": night.reason,
+                    "state": "BLOCKED",
+                    "reason": "Nightly proof collection incomplete",
                     "run_id": run_id,
                     "attempt": attempt,
                     "sha": sha,
                 }
-            if night.state != "PASS":
+            try:
+                night = nightly_from_actions(gh, run_id=run_id, sha=sha)
+                if index == 0:
+                    result["latest_observed"] = {
+                        "state": night.state,
+                        "reason": night.reason,
+                        "run_id": run_id,
+                        "attempt": attempt,
+                        "sha": sha,
+                    }
+                if night.state != "PASS":
+                    continue
+                artifacts = gh.pages(f"/actions/runs/{run_id}/artifacts", key="artifacts", limit=2)
+                if not isinstance(artifacts, list):
+                    raise ValueError("invalid artifact listing")
+                digests: dict[str, str] = {}
+                for kind in ("soak", "live"):
+                    wanted = f"{kind}-{run_id}-{attempt}"
+                    matches = [
+                        item
+                        for item in artifacts
+                        if isinstance(item, Mapping)
+                        and item.get("name") == wanted
+                        and item.get("expired") is False
+                    ]
+                    if len(matches) != 1:
+                        break
+                    artifact_id = matches[0].get("id")
+                    if type(artifact_id) is not int or artifact_id <= 0:
+                        break
+                    blob = download(artifact_id)
+                    proof = artifact_from_actions(
+                        gh,
+                        run_id=run_id,
+                        attempt=attempt,
+                        sha=sha,
+                        name=wanted,
+                        archive=blob,
+                    )
+                    if proof.state != "PASS" or proof.manifest_digest is None:
+                        break
+                    digests[kind] = proof.manifest_digest
+                if len(digests) != 2:
+                    continue
+                # A concurrent rerun must not leave an old successful attempt as latest.
+                refreshed = gh.call("GET", f"/actions/runs/{run_id}")
+                if (
+                    not isinstance(refreshed, Mapping)
+                    or refreshed.get("run_attempt") != attempt
+                    or refreshed.get("status") != "completed"
+                    or refreshed.get("conclusion") != "success"
+                    or refreshed.get("head_sha") != sha
+                ):
+                    continue
+                result["latest_proven_nightly"] = {
+                    "state": "PASS",
+                    "sha": sha,
+                    "run_id": run_id,
+                    "attempt": attempt,
+                    "artifact_sha256": digests,
+                }
+                break
+            except (OSError, ValueError, TypeError, KeyError, RuntimeError, http.client.HTTPException, zipfile.BadZipFile, zipfile.LargeZipFile, EOFError, NotImplementedError, OverflowError) as exc:
+                if index == 0:
+                    result["latest_observed"]["reason"] = (
+                        f"Nightly proof collection unavailable ({type(exc).__name__})"
+                    )
                 continue
-            artifacts = gh.pages(f"/actions/runs/{run_id}/artifacts", key="artifacts", limit=2)
-            if not isinstance(artifacts, list):
-                raise ValueError("invalid artifact listing")
-            digests: dict[str, str] = {}
-            for kind in ("soak", "live"):
-                wanted = f"{kind}-{run_id}-{attempt}"
-                matches = [
-                    item
-                    for item in artifacts
-                    if isinstance(item, Mapping) and item.get("name") == wanted
-                ]
-                if len(matches) != 1:
-                    break
-                artifact_id = matches[0].get("id")
-                if type(artifact_id) is not int or artifact_id <= 0:
-                    break
-                blob = download(artifact_id)
-                proof = artifact_from_actions(
-                    gh,
-                    run_id=run_id,
-                    attempt=attempt,
-                    sha=sha,
-                    name=wanted,
-                    archive=blob,
-                )
-                if proof.state != "PASS" or proof.manifest_digest is None:
-                    break
-                digests[kind] = proof.manifest_digest
-            if len(digests) != 2:
-                continue
-            # A concurrent rerun must not leave an old successful attempt as latest.
-            refreshed = gh.call("GET", f"/actions/runs/{run_id}")
-            if (
-                not isinstance(refreshed, Mapping)
-                or refreshed.get("run_attempt") != attempt
-                or refreshed.get("status") != "completed"
-                or refreshed.get("conclusion") != "success"
-                or refreshed.get("head_sha") != sha
-            ):
-                continue
-            result["latest_proven_nightly"] = {
-                "state": "PASS",
-                "sha": sha,
-                "run_id": run_id,
-                "attempt": attempt,
-                "artifact_sha256": digests,
-            }
-            break
-    except (OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, http.client.HTTPException) as exc:
         result["latest_proven_nightly"] = {
             "state": "BLOCKED",
             "reason": f"authenticated audit unavailable ({type(exc).__name__})",
