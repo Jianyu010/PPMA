@@ -74,6 +74,12 @@ def collect(
             or run.get("conclusion") != "success"
         ):
             raise MetricsError("run is not a completed trusted main Nightly on the requested SHA")
+        ancestry = gh.call("GET", f"/compare/{expected_sha}...main?per_page=1")
+        if not isinstance(ancestry, Mapping) or ancestry.get("status") not in (
+            "ahead",
+            "identical",
+        ):
+            raise MetricsError("Nightly SHA is not on current main ancestry")
         attempt = run.get("run_attempt")
         if type(attempt) is not int or attempt <= 0:
             raise MetricsError("missing Actions run attempt")
