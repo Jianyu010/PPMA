@@ -160,6 +160,11 @@ def _reason_is_meaningful(reason: str) -> bool:
     clean = reason.strip().strip("\"' .")
     folded = clean.casefold()
     placeholders = {"todo", "tbd", "<reason>", "<concrete reason>", "...", "…"}
+    # Do not accept unfinished template tokens padded with explanatory text.
+    if re.search(r"<\s*(?:concrete\s+)?reason\s*>", clean, re.IGNORECASE):
+        return False
+    if re.match(r"^(?:todo|tbd)\b", clean, re.IGNORECASE):
+        return False
     return (
         len(clean) >= 8
         and folded not in placeholders
@@ -257,11 +262,12 @@ def check_scenarios(
     until the owner decides #1283 D2. Schema floor validation stays in ``make check``.
     """
     report = Report()
+    # A merge can close issues from the PR title or commit messages too.
+    # The API adapter provides the complete HEAD-bound source set.
     closing = closing_issues(body, context.repository)
-    if PROTECTED_RESERVOIR_ISSUE in closing or any(
-        PROTECTED_RESERVOIR_ISSUE in closing_issues(source, context.repository)
-        for source in context.protected_sources
-    ):
+    for source in context.protected_sources:
+        closing.update(closing_issues(source, context.repository))
+    if PROTECTED_RESERVOIR_ISSUE in closing:
         report.errors.append(
             f"Protected scenario reservoir #{PROTECTED_RESERVOIR_ISSUE} must never be closed "
             "by PR keywords. Replace Closes/Fixes/Resolves with Refs/Part of."
@@ -353,7 +359,9 @@ def check(
             report.warnings.append("contracts/src/ changed without docs/contract.md (§6 step 3).")
     # The protected index is never closable, including local CLI runs without API metadata.
     if scenario_context is None:
-        if PROTECTED_RESERVOIR_ISSUE in closing_issues(body, "Jianyu010/PPMA"):
+        if PROTECTED_RESERVOIR_ISSUE in (
+            closing_issues(body, "Jianyu010/PPMA") | closing_issues(title, "Jianyu010/PPMA")
+        ):
             report.errors.append(
                 f"Protected scenario reservoir #{PROTECTED_RESERVOIR_ISSUE} must never be closed."
             )
@@ -416,14 +424,24 @@ def main(
         title, body, base = _from_event(os.environ["GITHUB_EVENT_PATH"])
     else:
         parser.error("give --title/--body, --from-gh, or run in a pull_request workflow")
-    if args.from_gh and scenario_context is None:
-        # Local make hygiene must run the advisory rules as well. Issue labels
-        # and approval are unknown without the API adapter; never infer success.
+    local_without_api = args.from_gh and scenario_context is None
+    if local_without_api:
+        # gh pr view lacks complete commit messages, issue labels and approval
+        # provenance. Do not certify an enforce-mode PR from partial metadata.
         scenario_context = ScenarioPolicyContext(
             repository=os.environ.get("GITHUB_REPOSITORY", "Jianyu010/PPMA"),
             issue_labels={},
+            protected_sources=(title,),
+            mode=SCENARIO_POLICY_MODE,
         )
     report = check(title, body, changed_files(base), scenario_context=scenario_context)
+    if local_without_api and scenario_context is not None:
+        _policy_problem(
+            report,
+            "local --from-gh lacks complete commit, issue-label and approval metadata; "
+            "use scripts/ci_api.py hygiene --pr N for authoritative validation.",
+            scenario_context.mode,
+        )
     in_ci = os.environ.get("GITHUB_ACTIONS") == "true"
     for warning in report.warnings:
         print(f"::warning title=PR hygiene::{warning}" if in_ci else f"hygiene: warning: {warning}")
