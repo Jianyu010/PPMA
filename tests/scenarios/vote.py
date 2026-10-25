@@ -53,6 +53,7 @@ SAFE_REASON_CODES = SAFE_FAILURE_KINDS | frozenset(
         "evidence_pin",
         "partial_evidence",
         "judge_missing",
+        "invalid_judge_evidence",
         "judge_pin",
         "unexpected_judge",
         "invalid_failure_kind",
@@ -233,6 +234,32 @@ def _valid_metrics(attempt: Attempt) -> bool:
     )
 
 
+def _valid_judge_evidence(judge: JudgeEvidence) -> bool:
+    """Reject tampered judge evidence before its pass flag influences a vote."""
+    if (
+        type(judge.passed) is not bool
+        or type(judge.ambiguous) is not bool
+        or type(judge.score) is not float
+        or not math.isfinite(judge.score)
+        or not 0 <= judge.score <= 1
+    ):
+        return False
+    if any(
+        type(digest) is not str or not _HEX64.fullmatch(digest)
+        for digest in (judge.prompt_digest, judge.answer_digest, judge.response_digest)
+    ):
+        return False
+    if (
+        type(judge.missing_facts) is not tuple
+        or type(judge.forbidden_found) is not tuple
+        or any(type(fact) is not str for fact in (*judge.missing_facts, *judge.forbidden_found))
+    ):
+        return False
+    return not judge.passed or (
+        not judge.ambiguous and not judge.missing_facts and not judge.forbidden_found
+    )
+
+
 def _attempt_result(
     attempt: Attempt, pin: EvidencePin, required: frozenset[str]
 ) -> tuple[Verdict, str | None, bool]:
@@ -292,6 +319,8 @@ def _attempt_result(
             or attempt.judge.prompt_version != pin.judge_prompt_version
         ):
             return "STALE", "judge_pin", False
+        if not _valid_judge_evidence(attempt.judge):
+            return "BLOCKED", "invalid_judge_evidence", False
     elif attempt.judge is not None:
         return "STALE", "unexpected_judge", False
     if attempt.failure_kind is not None:
