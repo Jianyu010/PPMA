@@ -527,7 +527,8 @@ class CaseVoteTests(unittest.TestCase):
 
     def test_decisive_counted_failure_precedes_excluded_integrity_block(self) -> None:
         """A known failed quality vote cannot be downgraded to BLOCKED."""
-        for tier in ("nightly", "weekly", "biweekly"):
+        tiers: tuple[Tier, ...] = ("nightly", "weekly", "biweekly")
+        for tier in tiers:
             with self.subTest(tier=tier):
                 failed = vote_case(case("failed", (False,)), PIN, tier=tier, today=TODAY)
                 corrupt = replace(
