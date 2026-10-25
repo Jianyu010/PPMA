@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import io
 import socket
 import unittest
 import urllib.request
 import zipfile
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
@@ -144,6 +146,113 @@ class CadenceAuditTests(unittest.TestCase):
         assert result["latest_proven_nightly"]["state"] == "BLOCKED"
         assert "auth unavailable" not in summary(result)
 
+    def two_runs(self) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Provide a second authenticated green run for fallback tests."""
+        newest = self.gh.run
+        older = {**newest, "id": 11, "head_sha": "b" * 40}
+        original_call = self.gh.call
+        original_pages = self.gh.pages
+        older_artifacts = [
+            {
+                **item,
+                "id": item["id"] + 100,
+                "name": item["name"].replace("-12-", "-11-"),
+                "workflow_run": {
+                    "id": 11,
+                    "head_sha": older["head_sha"],
+                    "head_branch": "main",
+                },
+            }
+            for item in self.gh.artifacts
+        ]
+
+        def call(method: str, path: str) -> dict[str, Any]:
+            if path == "/actions/runs/11":
+                return older
+            return original_call(method, path)
+
+        def pages(path: str, key: str, limit: int) -> list[dict[str, Any]]:
+            if key == "workflow_runs":
+                return [newest, older]
+            if key == "artifacts" and path == "/actions/runs/11/artifacts":
+                return older_artifacts
+            if key == "jobs" and path == "/actions/runs/11/attempts/2/jobs":
+                return [
+                    {**job, "run_id": 11}
+                    for job in original_pages(
+                        "/actions/runs/12/attempts/2/jobs", key="jobs", limit=limit
+                    )
+                ]
+            return original_pages(path, key=key, limit=limit)
+
+        self.gh.call = call  # type: ignore[method-assign]  # per-test API fake
+        self.gh.pages = pages  # type: ignore[method-assign]  # per-test API fake
+        return newest, older
+
+    def test_transient_newest_download_does_not_hide_older_proof(self) -> None:
+        newest, older = self.two_runs()
+
+        def download(identifier: int) -> bytes:
+            if identifier == 100:
+                raise OSError("synthetic 503")
+            return self.gh.blob
+
+        with patch.object(
+            socket.socket, "connect", side_effect=AssertionError("network forbidden")
+        ):
+            report = audit(self.gh, download)
+        assert report["latest_observed"]["run_id"] == newest["id"]
+        assert report["latest_proven_nightly"]["state"] == "PASS"
+        assert report["latest_proven_nightly"]["run_id"] == older["id"]
+        assert report["weekly_checkpoint"]["state"] == "BLOCKED"
+
+    def test_newest_http_exception_retains_observed_identity(self) -> None:
+        newest, older = self.two_runs()
+        original = self.gh.call
+
+        def broken_call(method: str, path: str) -> dict[str, Any]:
+            if path == "/actions/runs/12":
+                raise http.client.IncompleteRead(b"partial", 2)
+            return original(method, path)
+
+        self.gh.call = broken_call  # type: ignore[method-assign]  # per-test API fake
+        report = audit(self.gh, self.gh.download)
+        assert report["latest_observed"]["state"] == "BLOCKED"
+        assert report["latest_observed"]["run_id"] == newest["id"]
+        assert "IncompleteRead" in report["latest_observed"]["reason"]
+        assert report["latest_proven_nightly"]["run_id"] == older["id"]
+
+    def test_expired_newest_artifact_skips_to_older_proof(self) -> None:
+        _, older = self.two_runs()
+        self.gh.artifacts[0]["expired"] = True
+        report = audit(self.gh, self.gh.download)
+        assert report["latest_proven_nightly"]["run_id"] == older["id"]
+        assert self.gh.downloads == [200, 201]
+
+    def test_archive_exception_stays_redacted_and_falls_back(self) -> None:
+        _, older = self.two_runs()
+
+        def broken_archive(identifier: int) -> bytes:
+            if identifier == 100:
+                raise zipfile.BadZipFile("private artifact contents")
+            return self.gh.blob
+
+        report = audit(self.gh, broken_archive)
+        assert report["latest_proven_nightly"]["run_id"] == older["id"]
+        assert "private artifact contents" not in str(report)
+
+    def test_workflow_uses_trusted_import_root_and_no_token_argv(self) -> None:
+        workflow = (
+            Path(__file__).resolve().parents[2]
+            / ".github"
+            / "workflows"
+            / "cadence-evidence.yml"
+        ).read_text()
+        assert 'cd "$RUNNER_TEMP/cadence"' in workflow
+        assert "PYTHONSAFEPATH=1" in workflow
+        assert "curl -fsSL --config -" in workflow
+        assert '-H "Authorization: Bearer $GH_TOKEN"' not in workflow
+
     def test_signed_redirect_never_forwards_bearer(self) -> None:
         request = urllib.request.Request(
             "https://api.github.com/repos/a/b/actions/artifacts/1/zip",
@@ -155,6 +264,14 @@ class CadenceAuditTests(unittest.TestCase):
         )
         assert next_request is not None
         assert next_request.get_header("Authorization") is None
+        for location, expected in (
+            ("/signed", "https://api.github.com/signed"),
+            ("//cdn.example.test/signed", "https://cdn.example.test/signed"),
+        ):
+            redirected = redirect.redirect_request(request, None, 302, "Found", {}, location)
+            assert redirected is not None
+            assert redirected.full_url == expected
+            assert redirected.get_header("Authorization") is None
         with pytest.raises(ValueError, match="insecure artifact redirect"):
             redirect.redirect_request(
                 request, None, 302, "Found", {}, "http://unsafe.example.test/zip"
