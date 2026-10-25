@@ -5,8 +5,11 @@ from __future__ import annotations
 import hashlib
 import io
 import socket
+import struct
 import unittest
+import warnings
 import zipfile
+import zlib
 from typing import Any
 from unittest.mock import patch
 
@@ -70,6 +73,16 @@ def zipped(name: str = "summary.json") -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as archive:
         archive.writestr(name, '{"state":"PASS","synthetic":true}')
+    return buf.getvalue()
+
+def zip_members(entries: list[tuple[str, bytes]]) -> bytes:
+    """Create synthetic ZIPs, including ambiguous duplicate member names."""
+    buf = io.BytesIO()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        with zipfile.ZipFile(buf, "w") as archive:
+            for name, content in entries:
+                archive.writestr(name, content)
     return buf.getvalue()
 
 
@@ -175,6 +188,74 @@ class ActionsTests(unittest.TestCase):
         self.gh.artifacts.pop()
         self.gh.artifacts[0]["expired"] = True
         assert self.assess_artifact(blob) == "BLOCKED"
+
+    def register_artifact(self, blob: bytes) -> None:
+        """Only synthetic test bytes; metadata is intentionally mocked."""
+        self.gh.artifacts = [
+            {
+                "id": 99,
+                "name": "soak-12-2",
+                "expired": False,
+                "digest": "sha256:" + hashlib.sha256(blob).hexdigest(),
+                "workflow_run": {"id": RUN, "head_sha": A, "head_branch": "main"},
+            }
+        ]
+
+    def test_all_empty_and_malformed_zip_fail_closed(self) -> None:
+        for blob in (zip_members([("summary.json", b"")]), b"not a ZIP"):
+            with self.subTest(blob=blob[:12]):
+                self.register_artifact(blob)
+                assert self.assess_artifact(blob) == "BLOCKED"
+
+    def test_windows_and_nonportable_member_paths_fail_closed(self) -> None:
+        names = (
+            r"C:\\Windows\\file",
+            "C:relative",
+            r"\\\\host\\share\\file",
+            r"dir\\..\\escape",
+            "summary.json:stream",
+            "trailing.",
+            "trailing ",
+        )
+        for name in names:
+            with self.subTest(name=name):
+                blob = zip_members([(name, b"evidence")])
+                self.register_artifact(blob)
+                assert self.assess_artifact(blob) == "BLOCKED"
+
+    def test_duplicate_and_normalized_member_aliases_fail_closed(self) -> None:
+        variants = (
+            [("summary.json", b"first"), ("summary.json", b"second")],
+            [(r"dir\\summary.json", b"first"), ("dir/summary.json", b"second")],
+            [("SUMMARY.json", b"first"), ("summary.json", b"second")],
+        )
+        for entries in variants:
+            with self.subTest(entries=entries):
+                blob = zip_members(entries)
+                self.register_artifact(blob)
+                assert self.assess_artifact(blob) == "BLOCKED"
+
+    def test_zip_reader_errors_become_blocked_decisions(self) -> None:
+        blob = zipped()
+        self.register_artifact(blob)
+        errors = (
+            NotImplementedError("compression"),
+            RuntimeError("encrypted"),
+            struct.error("malformed header"),
+            zlib.error("bad compressed bytes"),
+            EOFError("short read"),
+        )
+        for error in errors:
+            with self.subTest(error=type(error).__name__):
+                with patch.object(zipfile.ZipFile, "open", side_effect=error):
+                    assert self.assess_artifact(blob) == "BLOCKED"
+
+    def test_safe_nonempty_nested_artifact_still_passes(self) -> None:
+        blob = zip_members(
+            [("proof/summary.json", b'{"synthetic":true}'), ("proof/run.log", b"ok")]
+        )
+        self.register_artifact(blob)
+        assert self.assess_artifact(blob) == "PASS"
 
     def test_zero_network(self) -> None:
         with patch.object(socket.socket, "connect", side_effect=AssertionError("network touched")):
