@@ -531,19 +531,24 @@ and its changed paths:
 
 | PR | Must |
 |---|---|
-| `Closes #n`, #n labelled `type/feature` | change something under `tests/scenarios/`, or carry `Scenarios: none, because <reason>` **and** a maintainer's approving review |
+| `Closes #n`, #n labelled `type/feature` | change a real case under `tests/scenarios/` and declare `Use cases: added/updated <scenario/case>`, or declare `Use cases: not needed, because <concrete reason>` **and** obtain a current-HEAD maintainer approving review |
 | `Part of #n` for a feature | nothing; only the closing PR delivers the case |
-| `type/bug`, `type/perf`, others | carry the template line `Use cases: added / updated / not needed because …` (declaration only) |
-| retires a case | the case has `retired_reason` (also checked by §11.1) |
+| `type/bug`, `type/perf`, others | carry exactly one `Use cases: added <scenario/case>`, `updated <scenario/case>` or `not needed, because <concrete reason>`; reject TODO, placeholders and duplicates (report-only) |
+| retires a case | retain its YAML with `status: retired` and `retired_reason`; the `check` command also rejects removing the last floor-tier case |
 
-The PR template gains:
+A fixture-only edit counts as an updated case only when the fixture is explicitly listed in that
+case's `fixtures` field. Stray files below `fixtures/` are not coverage evidence.
+
+The PR template gains the same single declaration token, deliberately set to invalid `TODO`
+until the author replaces it. Do not accept a second `Scenarios:` waiver token:
 
 ```markdown
-- [ ] Use cases (docs/specs/regression-scenarios.md): added / updated under `tests/scenarios/`, or not needed because …
+- [ ] Use cases: TODO  <!-- replace with added <scenario/case>, updated <scenario/case>, or not needed, because <reason> -->
 ```
 
-The rule is added in report-only mode (a `::warning::`) and switched to failing when the owner
-decides D2 (§13).
+The single-declaration/feature-case/retirement rules start **report-only** (`::warning::`); switching
+these to failure requires the owner's #1283 D2 decision. **Exception:** closing the protected
+index issue #1370 is always a hard hygiene failure, even while feature policy is report-only.
 
 ### 11.3 How a developer adds a case
 
@@ -559,9 +564,9 @@ decides D2 (§13).
 
 `python -m tests.scenarios index` renders every scenario and case (ID, title, tier, status,
 platforms, last verdict from the newest weekly `run.json` if given) as Markdown. The weekly
-workflow writes it into the body of one pinned, never-closing issue, labelled `type/test` and
-`area/ci`. The repo is the source of truth; nobody edits the issue body. `ci_hygiene.py`'s
-`scenarios` rule also fails a PR whose body would close that issue.
+workflow writes it into the body of the protected, never-closing issue **#1370**, labelled
+`type/test` and `area/ci`. The repo is the source of truth; nobody edits the issue body by hand.
+`ci_hygiene.py` always fails PRs whose closing keyword targets #1370, even before #1283 D2.
 
 ## 12. Families and seed scenarios
 

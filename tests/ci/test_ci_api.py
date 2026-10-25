@@ -247,12 +247,18 @@ def test_hygiene_uses_the_pr_files_from_the_api(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     event = tmp_path / "event.json"
-    pr = {"title": "feat(ci): x", "body": "Part of #1", "base": {"ref": "main"}}
+    pr = {
+        "title": "feat(ci): x",
+        "body": "Part of #1\nUse cases: not needed, because CI metadata only",
+        "head": {"sha": "abc"},
+        "base": {"ref": "main", "sha": "baseabc"},
+        "changed_files": 1,
+    }
     event.write_text(json.dumps({"pull_request": pr}))
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     files = [{"filename": "contracts/generated/openapi.json"}]
-    api = _FakeApi({"/pulls/7/files?per_page=100": files})
+    api = _FakeApi({"/pulls/7": pr, "/pulls/7/files?per_page=100": files})
     assert ci_api.hygiene(api, 7) == 1
     assert "contracts/generated/" in capsys.readouterr().out
 

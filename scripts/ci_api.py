@@ -10,9 +10,8 @@ Subcommands:
   (``merged.txt``), those pointing at it (``points_at.txt``) and the chosen base tag's
   ``contracts/generated/openapi.json`` (``<tag>.openapi.json``), for
   ``contracts/scripts/breaking.py --tags-dir DIR``;
-- ``hygiene --pr N``: ``scripts/ci_hygiene.py`` on the PR's changed paths from
-  ``pulls/N/files`` instead of ``git diff`` (ci_hygiene.py stays byte-identical with the suite's
-  copy, so it is not changed);
+- ``hygiene --pr N``: offline PR rules with API-sourced paths, issue labels and current-HEAD
+  maintainer approvals; never trusts PR body claims of issue type or review authority;
 - ``pr-added --pr N --out DIR``: the lines each non-merge commit of the PR adds, as
   ``DIR/<sha>/<path>``, for ``gitleaks dir`` (what ``gitleaks git --log-opts=--no-merges``
   scans: added lines, per commit, with their paths).
@@ -299,12 +298,77 @@ def pr_added(api: Api, pr: int, out: Path) -> None:
     print(f"ci_api: PR #{pr}: {len(wanted)} non-merge commit(s), {files} file(s) with added lines")
 
 
-def hygiene(api: Api, pr: int) -> int:
-    """Run ``ci_hygiene.main`` with the PR's changed paths from the API."""
+def hygiene(
+    api: Api,
+    pr: int,
+    *,
+    expected_head_sha: str | None = None,
+    expected_base_sha: str | None = None,
+    expected_base_ref: str | None = None,
+) -> int:
+    """Bind read-only PR metadata, changed files and reviews to one PR HEAD."""
     ci_hygiene = _load("scripts/ci_hygiene.py")
-    files = [f["filename"] for f in api.pages(f"/pulls/{pr}/files")]
-    ci_hygiene.changed_files = lambda _base: files  # its own copy; see the module docstring
-    return int(ci_hygiene.main([]))
+    metadata = _load("scripts/ci_hygiene_metadata.py")
+    # PR-files and PR-reviews endpoints do not accept a commit SHA. Bracket those reads
+    # with two PR snapshots, and refuse a mixed generation instead of certifying it.
+    pr_info = api.json(f"/pulls/{pr}")
+    head_sha = pr_info["head"]["sha"]
+    if expected_head_sha is not None and head_sha != expected_head_sha:
+        raise ApiError(
+            f"hygiene: PR #{pr} head differs from the workflow event; rerun on current HEAD"
+        )
+    # The checked-out workflow tree is a synthetic merge of the event HEAD and BASE.
+    # HEAD alone is insufficient: main can move while the PR head stays unchanged.
+    if expected_base_sha is not None and pr_info["base"].get("sha") != expected_base_sha:
+        raise ApiError(f"hygiene: PR #{pr} base differs from the workflow event; rerun")
+    if expected_base_ref is not None and pr_info["base"].get("ref") != expected_base_ref:
+        raise ApiError(f"hygiene: PR #{pr} target differs from the workflow event; rerun")
+    files_info = api.pages(f"/pulls/{pr}/files")
+    # GitHub caps PR file-list responses at 3,000 files. An incomplete list can hide
+    # a retired/deleted scenario and must never be treated as complete evidence.
+    reported_files = pr_info.get("changed_files")
+    if type(reported_files) is not int or len(files_info) != reported_files:
+        raise ApiError(
+            f"hygiene: PR #{pr} changed-file list incomplete: "
+            f"{len(files_info)} listed vs {reported_files!r} reported; rerun or split the PR"
+        )
+    statuses = {f["filename"]: f["status"] for f in files_info}
+    for file in files_info:
+        if file.get("status") == "renamed" and file.get("previous_filename"):
+            statuses[file["previous_filename"]] = "removed"
+    body = pr_info.get("body") or ""
+    closing = ci_hygiene.closing_issues(body, api.repo)
+    issue_labels, approved = metadata.gather(
+        api,
+        closing=closing,
+        pr=pr,
+        head_sha=head_sha,
+        need_approval=ci_hygiene.use_case_action(body) == "not needed",
+        api_error=ApiError,
+    )
+    fresh = api.json(f"/pulls/{pr}")
+    if (
+        fresh["head"]["sha"] != head_sha
+        or fresh.get("changed_files") != reported_files
+        or fresh["base"].get("sha") != pr_info["base"].get("sha")
+        or fresh["base"]["ref"] != pr_info["base"]["ref"]
+        or fresh.get("title") != pr_info.get("title")
+        or fresh.get("body") != pr_info.get("body")
+    ):
+        raise ApiError(
+            f"hygiene: PR #{pr} metadata changed during validation; rerun on current HEAD"
+        )
+    context = ci_hygiene.ScenarioPolicyContext(
+        repository=api.repo,
+        issue_labels=issue_labels,
+        changed_statuses=statuses,
+        maintainer_approved=approved,
+    )
+    ci_hygiene.changed_files = lambda _base: list(statuses)
+    return int(ci_hygiene.main(
+        ["--title", pr_info["title"], "--body", body, "--base", "origin/" + pr_info["base"]["ref"]],
+        scenario_context=context,
+    ))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -330,7 +394,31 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "contract-tags":
             contract_tags(api, args.head, args.out)
         elif args.cmd == "hygiene":
-            return hygiene(api, args.pr)
+            expected_head_sha = None
+            expected_base_sha = None
+            expected_base_ref = None
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                event_path = os.environ.get("GITHUB_EVENT_PATH")
+                if not event_path:
+                    raise ApiError("hygiene: missing PR event path in GitHub Actions")
+                event = json.loads(Path(event_path).read_text(encoding="utf-8"))
+                pr_event = event.get("pull_request") or {}
+                if (
+                    event.get("number") != args.pr
+                    or not pr_event.get("head", {}).get("sha")
+                    or not pr_event.get("base", {}).get("sha")
+                    or not pr_event.get("base", {}).get("ref")
+                ):
+                    raise ApiError(
+                        "hygiene: workflow event PR/head does not match requested PR"
+                    )
+                expected_head_sha = pr_event["head"]["sha"]
+                expected_base_sha = pr_event["base"]["sha"]
+                expected_base_ref = pr_event["base"]["ref"]
+            return hygiene(
+                api, args.pr, expected_head_sha=expected_head_sha,
+                expected_base_sha=expected_base_sha, expected_base_ref=expected_base_ref,
+            )
         else:
             pr_added(api, args.pr, args.out)
     except ApiError as exc:
