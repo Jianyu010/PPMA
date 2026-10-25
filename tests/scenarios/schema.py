@@ -261,9 +261,7 @@ def _semantic_hash(
     # identical cases look different. Keep the public case_hash unchanged.
     fixture_entries = sorted(zip(case.fixtures, fixtures, strict=True), key=lambda entry: entry[1])
     for logical_name, path in fixture_entries:
-        identity = (
-            logical_name if without_identity else path.relative_to(root.resolve()).as_posix()
-        )
+        identity = logical_name if without_identity else path.relative_to(root.resolve()).as_posix()
         digest.update(identity.encode())
         digest.update(hashlib.sha256(path.read_bytes()).digest())
     return digest.hexdigest()
@@ -303,9 +301,7 @@ def load_reservoir(root: Path) -> list[tuple[Scenario, list[tuple[Case, str]]]]:
                 if case.entrypoint is not None:
                     _entrypoint_file(root.parent.parent, case.entrypoint)
                 digest = case_hash(scenario, case, assets, root)
-                fingerprint = _semantic_hash(
-                    scenario, case, assets, root, without_identity=True
-                )
+                fingerprint = _semantic_hash(scenario, case, assets, root, without_identity=True)
                 if fingerprint in hashes:
                     raise ValidationProblem(f"{identity}: same semantic hash as a sibling case")
                 hashes.add(fingerprint)
