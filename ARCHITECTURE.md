@@ -852,12 +852,14 @@ gate and jurisdiction see both. Rendering shows id, category, claim, key data, o
 tier, `until`, links, open work, evidence count and times, **never the replicas** (spec §14 rule 6).
 A task that reads a full surface renders it through the stable, append-only layout
 (`core/surface/layout.py`, #677): per `(space, surface, task)`, the remembered base verbatim, then an append-only log of the lines
-that changed since under a fixed separator (a later line for an id wins). It rebases to the plain
-rendering when a shown entry left the surface or its shown answered open work settled (the ask's labels
-must cover every line), when idle,
-when the log outgrows the base, or once re-sending the log has cost one
-rebase at `PPMA_CACHE_PRICE_RATIO` (rent or buy), so a provider's token-prefix cache holds
-across asks. The gate's slice and a
+that changed since under a fixed separator (a later line for an id wins). An entry that left
+the surface, by any path, appends a removal marker and keeps its old line in the base (#1387);
+every stable-layout ask counts the ids the layout still carries (`SurfaceLayouts.held`) in its
+labels, so each line it sends stays covered (ADR-0033). It rebases to the plain rendering when a
+departed line showed an answered command or dispatch, or a shown answered open work settled,
+when idle, when the log outgrows the base, when departed lines pass `FLUSH_SHARE` of it, or once
+re-sending the log and those lines has cost one rebase at `PPMA_CACHE_PRICE_RATIO` (rent or
+buy), so a provider's token-prefix cache holds across asks. The gate's slice and a
 sliced trim are partial views and always render plain.
 
 **The only memory rules** are nine primitives in pure code (`core/surface/primitives.py`):
