@@ -653,6 +653,9 @@ def build_bundle(pr: dict, files: list[dict], contexts: dict[str, str],
         out += followup_section(followup, begin, end)
         delta = followup.get("delta")
     out += ["", "## Diff (each line prefixed with its NEW-file line number; '-' lines have none)"]
+    if not files and not batch:
+        out.append("(none: every changed file is binary, a pure rename or a mode change; judge the "
+                   "PR on its metadata and the files listed under Not included)")
     if delta is not None:
         out.append("Lines starting with `*` changed since the last reviewed commit.")
     for f in files:
@@ -1645,6 +1648,10 @@ def review_pr(gh: GitHub, pr_num: int, force: bool, home: Path, model: str, base
     if followup:
         meta_tokens += est_tokens("\n".join(followup_section(followup, "", "")))
     batches, valid_lines, skipped = plan_batches(gh, files, sha, meta_tokens)
+    if not batches and files and not any(f.get("patch") for f in files):
+        # Binary, rename or mode changes only (#1419): nothing textual is left out, so the PR is
+        # judged on its metadata and file list and gets a verdict like any other.
+        batches = [([], {})]
     if followup and state:
         # A forced re-review of the reviewed commit looks at the whole diff again.
         if state["sha"] != sha:

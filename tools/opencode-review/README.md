@@ -51,7 +51,10 @@ PR opened / pushed ──► GitHub Actions ──(runner long-poll, outbound HT
    with a clear `::error::` if they don't.
 4. It fetches `pulls/N/files` (patches) and the full new contents of changed text files
    through the API (budget: 160k characters of diff and 160k of context). Each diff line is
-   numbered with its new-file line.
+   numbered with its new-file line. A PR whose files are all binary, pure renames or mode
+   changes is still reviewed, on its title, description and file list, so it gets a verdict
+   and a relevance judgement (#1419). A PR with text left out for size gets a review with no
+   verdict line, because unexamined text must not read as clean to the gate.
 5. `opencode run --agent pr-reviewer` runs in an empty temp dir, with a scrubbed environment
    (no GitHub token), and the bundle on **stdin**. It makes up to 2 attempts. Do not use `--file`: opencode cuts
    large attachments (a ~100k-token bundle arrived as 17k tokens).
