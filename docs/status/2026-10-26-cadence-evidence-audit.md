@@ -4,9 +4,9 @@ A separate, scheduled/manual, *report-only* workflow now inspects a bounded
 window of authenticated Nightly runs, checks exact main SHA and check/soak/live
 job steps, downloads soak/live ZIPs, validates byte-level SHA-256 and safe members,
 and publishes a redacted run summary and JSON artifact. It drops bearer
-credentials on every artifact redirect and rejects insecure redirects. Offline
+credentials on every artifact redirect and rejects insecure redirects. The\nrunner imports only from its fetched trusted script directory and passes its\nGitHub bearer token to curl via stdin rather than exposing it in argv. Offline
 tests cover negative/green evidence, missing/tampered archives, concurrent
-reruns and zero-network behavior.
+reruns and zero-network behavior. Each failing run is isolated so a broken\nnewest artifact cannot hide an older independently proved Nightly; the latest\nobserved run remains visible with a redacted reason.
 
 This is **not** the full Weekly lane: it performs no new scenarios or live
 model calls. It cannot create weekly rollback tags, advance pointers, freeze a
