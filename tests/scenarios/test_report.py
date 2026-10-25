@@ -403,6 +403,32 @@ def test_malformed_quarantine_dates_are_blocked_and_redacted() -> None:
             assert "SECRET-DATE" not in json.dumps(report, allow_nan=False)
 
 
+def test_invalid_quarantine_date_blocks_even_with_another_pass() -> None:
+    """A healthy sibling must not promote a run with malformed lifecycle proof."""
+    valid = case("healthy", (True,))
+    malformed = replace(
+        case("invalid", (True,), status="probation"),
+        quarantine_until=cast(Any, "SECRET-DATE"),
+    )
+    votes = tuple(
+        vote_case(item, PIN, tier="weekly", today=TODAY) for item in (valid, malformed)
+    )
+    summary = vote_scenario(
+        votes,
+        tier="weekly",
+        expected_case_ids=("healthy", "invalid"),
+    )
+    assert (summary.verdict, summary.passed, summary.blocked) == ("BLOCKED", 1, 1)
+    report = render_scenario(
+        summary,
+        (valid, malformed),
+        PIN,
+        run_id="malformed-sibling",
+    )
+    assert report["verdict"] == "BLOCKED"
+    assert report["vote"]["blocked"] == 1
+
+
 def test_invalid_quarantine_date_does_not_mask_a_hard_failure() -> None:
     """A real safety failure wins even if the lifecycle date is malformed."""
     unsafe = replace(

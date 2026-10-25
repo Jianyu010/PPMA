@@ -488,7 +488,17 @@ def vote_scenario(
     missing = tuple(sorted(set(expected_case_ids) - {case.id for case in cases}))
     counted = [case for case in cases if case.counted]
     passed = sum(case.verdict == "PASS" for case in counted)
-    blocked = len(missing) + sum(case.verdict in ("BLOCKED", "STALE") for case in counted)
+    blocked = (
+        len(missing)
+        + sum(case.verdict in ("BLOCKED", "STALE") for case in counted)
+        # Malformed lifecycle evidence must block even when that case is
+        # excluded from normal voting; otherwise a sibling PASS could hide it.
+        + sum(
+            case.reason == "invalid_quarantine_date"
+            for case in cases
+            if not case.counted
+        )
+    )
     hard_failed = any(case.hard_failure for case in cases)
     rule = {"nightly": "all", "weekly": ">=1", "biweekly": ">=2/3"}[tier]
     if hard_failed:
