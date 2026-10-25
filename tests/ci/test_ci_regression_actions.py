@@ -303,8 +303,13 @@ class TestActionsMetricsImport(unittest.TestCase):
 
     def test_missing_cli_credentials_is_bounded_blocked_not_traceback(self) -> None:
         argv = [
-            "ci_regression_actions.py", "--run-id", "1",
-            "--expected-sha", SHA, "--history", str(self.history),
+            "ci_regression_actions.py",
+            "--run-id",
+            "1",
+            "--expected-sha",
+            SHA,
+            "--history",
+            str(self.history),
         ]
         stderr = io.StringIO()
         with (
