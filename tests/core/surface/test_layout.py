@@ -656,3 +656,21 @@ def test_the_registry_says_what_a_layout_holds_without_creating_one() -> None:
     retire(entries, core_actor(when=_at(1)), "e05", "settled")
     layouts.render("s1", SURFACE_EXTERNAL, _sides(entries)[0], {}, _at(1), task=J)
     assert layouts.held("s1", SURFACE_EXTERNAL, J) == frozenset(IDS)
+
+
+def test_evicted_markers_past_the_cap_drop_the_oldest_only() -> None:
+    # #1382 F4: the markers were cleared wholesale at the cap, so recent idle layouts said FIRST.
+    seen: list[LayoutRender] = []
+    layouts = SurfaceLayouts(max_layouts=2, observer=seen.append)
+    sides = _sides(_entries())[0]
+    # s1 and s2 go idle and are evicted (two markers, the cap); then s3 is evicted too.
+    for space in ("s1", "s2"):
+        layouts.render(space, SURFACE_EXTERNAL, sides, {}, _at(0), task=J)
+    layouts.render("s3", SURFACE_EXTERNAL, sides, {}, _at(0) + IDLE_REBASE * 3, task=J)
+    later = _at(0) + IDLE_REBASE * 9
+    layouts.render("s9", SURFACE_EXTERNAL, sides, {}, later, task=J)
+    seen.clear()
+    for space in ("s2", "s3", "s1"):
+        layouts.render(space, SURFACE_EXTERNAL, sides, {}, later, task=J)
+    # The newest two markers survive; only the oldest (s1) was dropped.
+    assert [render.reason for render in seen] == [IDLE, IDLE, FIRST]

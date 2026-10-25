@@ -23,9 +23,11 @@ from typing import Literal
 
 from ppma.common.space import ASK_SPACE
 from ppma.hyper_agent.adapters.agents._codex_session import (
+    BUSY,
     COMPACTED,
     DELTA,
     MAX_INPUT_CHARS,
+    NO_SESSION,
     RESUMED,
     TOO_LARGE,
     CodexSession,
@@ -477,14 +479,20 @@ class CliAgent:
         _empty_dir(workdir)
         return workdir
 
-    def _core_path(self) -> Path:
-        """Where this kind and model's Core asks run (the root is chosen once per agent)."""
+    def _core_path(self, task: str | None = None) -> Path:
+        """Where this kind and model's Core asks run (the root is chosen once per agent).
+
+        ``task`` gives the task its own base (#1399): a codex session belongs to its cwd slot,
+        and slots are taken lowest-free, so with one shared base any other task's ask on slot 0
+        pushed this task's next ask to a slot with no session, a fresh full-surface start."""
         if self._workdir_root is None:
             self._workdir_root = _default_workdir_root()
         model_id = self._model or ""
         # The readable slug alone collides for names such as "model/a" and "model_a".
         digest = hashlib.sha256(model_id.encode()).hexdigest()[:10]
         name = f"{self.kind}-{_workdir_slug(model_id)[:48]}-{digest}-{_instance_tag(self._hidden)}"
+        if task is not None:
+            name = f"{name}-{_workdir_slug(task)[:40]}"
         return self._workdir_root / name
 
     async def ask(self, request: AskRequest) -> AskAnswer:
@@ -517,7 +525,9 @@ class CliAgent:
             base = None
             index = None
         else:
-            base = await asyncio.to_thread(self._core_path)
+            # A session-mode codex ask keeps to its task's own slots (#1399).
+            per_task = self._sessions is not None and resumable(request)
+            base = await asyncio.to_thread(self._core_path, request.task if per_task else None)
             workdir, index = _acquire_core_slot(base)
         deferred_release = False
         try:
@@ -557,7 +567,8 @@ class CliAgent:
                 and space is not None
                 and resumable(request)
             ):
-                return await self._in_session(request, space, workdir, remaining)
+                assert index is not None
+                return await self._in_session(request, space, workdir, remaining, index)
             argv = self._wrapped(self._argv(request))
             prompt = render_prompt(request)
 
@@ -635,7 +646,12 @@ class CliAgent:
         return raw, events.thread_id, events.input.known() is not None
 
     async def _in_session(
-        self, request: AskRequest, space: str, workdir: Path, remaining: Callable[[], float]
+        self,
+        request: AskRequest,
+        space: str,
+        workdir: Path,
+        remaining: Callable[[], float],
+        slot: int = 0,
     ) -> AskAnswer:
         """``request`` answered in its partition's codex session, resumed or fresh (#1199).
 
@@ -654,9 +670,12 @@ class CliAgent:
         window = self._window
         key = session_key(space, workdir, self._model, request)
         current, reason = store.take(key, time.monotonic())
+        if reason == NO_SESSION and slot > 0:
+            # Its task's slot 0 is held by another ask of the task: an overlap (#1382 F2).
+            reason = BUSY
         try:
             return await self._in_partition(
-                request, workdir, remaining, store, key, current, reason, window
+                request, workdir, remaining, store, key, current, reason, window, slot
             )
         finally:
             store.release(key)
@@ -671,6 +690,7 @@ class CliAgent:
         current: CodexSession | None,
         reason: str,
         window: int | None,
+        slot: int = 0,
     ) -> AskAnswer:
         """``_in_session`` once its partition's session is taken (``current``, or ``None`` for
         ``reason``); logs whether the ask resumes and why not (#1380)."""
@@ -684,7 +704,7 @@ class CliAgent:
             if reason != RESUMED:
                 forget(current.thread_id)
                 current = turn = None
-        _log_session(request.task, current is not None, reason)
+        _log_session(request.task, current is not None, reason, slot)
 
         started: list[str] = []
 
@@ -806,7 +826,7 @@ class CliAgent:
                     # than turn it into a failure; the session is retired all the same (F3).
                     return replace(raw, usage=usage)
                 # Logged only once a fresh run follows, never for a kept answer (#1381 F1).
-                _log_session(request.task, False, COMPACTED)
+                _log_session(request.task, False, COMPACTED, slot)
                 again = await fresh(reask)
                 return replace(
                     again, usage=add_usage(usage, again.usage), calls=raw.calls + again.calls
@@ -830,9 +850,13 @@ class CliAgent:
         return answer
 
 
-def _log_session(task: str, resumed: bool, reason: str) -> None:
-    """One line per Core ask on a codex session: resumed, or fresh and why (#1380). Names and
-    the task only, never prompt text, so the log can attribute restarts (#677)."""
+def _log_session(task: str, resumed: bool, reason: str, slot: int) -> None:
+    """One line per Core ask on a codex session: resumed, or fresh and why (#1380), and its cwd
+    slot (#1399). Names and numbers only, never prompt text, so the log can attribute restarts."""
     logger.info(
-        "codex session task=%s start=%s reason=%s", task, "resume" if resumed else "fresh", reason
+        "codex session task=%s start=%s reason=%s slot=%d",
+        task,
+        "resume" if resumed else "fresh",
+        reason,
+        slot,
     )

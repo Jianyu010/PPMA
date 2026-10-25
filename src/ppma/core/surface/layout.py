@@ -300,8 +300,9 @@ class SurfaceLayouts:
         self._price_ratio = price_ratio
         self._max_layouts = max_layouts
         self._observer = observer
-        # Layouts dropped as idle, so their next first render reports IDLE, not FIRST (#1380).
-        self._evicted: set[tuple[str, str, str]] = set()
+        # Layouts dropped as idle, oldest first, so their next first render reports IDLE, not
+        # FIRST (#1380); past ``max_layouts`` the oldest marker goes (#1382 F4).
+        self._evicted: dict[tuple[str, str, str], None] = {}
 
     def surface(self, space: str, label: str, task: str) -> StableSurface:
         """The layout of ``(space, label, task)``, created on first use."""
@@ -330,9 +331,9 @@ class SurfaceLayouts:
             last = layout.last_render_at
             if last is not None and now - last > self._idle_rebase:
                 del self._surfaces[key]
-                if len(self._evicted) >= self._max_layouts:
-                    self._evicted.clear()
-                self._evicted.add(key)
+                self._evicted[key] = None
+                while len(self._evicted) > self._max_layouts:
+                    del self._evicted[next(iter(self._evicted))]
 
     def render(
         self,
@@ -350,7 +351,7 @@ class SurfaceLayouts:
         text = layout.render(entries, open_work, now)
         key = (space, label, task)
         if key in self._evicted:
-            self._evicted.discard(key)
+            del self._evicted[key]
             if layout.last_reason == FIRST:
                 layout.last_reason = IDLE
         if self._observer is not None:
