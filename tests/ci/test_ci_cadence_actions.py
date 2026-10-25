@@ -75,6 +75,7 @@ def zipped(name: str = "summary.json") -> bytes:
         archive.writestr(name, '{"state":"PASS","synthetic":true}')
     return buf.getvalue()
 
+
 def zip_members(entries: list[tuple[str, bytes]]) -> bytes:
     """Create synthetic ZIPs, including ambiguous duplicate member names."""
     buf = io.BytesIO()
