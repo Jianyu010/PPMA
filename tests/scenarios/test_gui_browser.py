@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import http.client
 import json
+import signal
 import subprocess
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -520,3 +521,181 @@ def test_invalid_case_yaml_writes_fail_artifact(tmp_path: Path, text: str) -> No
     result = json.loads((out / "result.json").read_text(encoding="utf-8"))
     assert result["status"] == "FAIL"
     assert "error" in result
+
+
+def test_process_group_cleanup_escalates_and_reaps_descendants(monkeypatch: Any) -> None:
+    """F5: TERM then KILL the whole group, even when the leader has exited."""
+    from tests.scenarios import gui_browser
+
+    sent: list[tuple[int, int]] = []
+
+    class Process:
+        pid = 43210
+
+        def __init__(self, *, timeout_once: bool) -> None:
+            self.timeout_once = timeout_once
+            self.wait_calls = 0
+
+        def wait(self, *, timeout: int) -> int:
+            assert timeout == 5
+            self.wait_calls += 1
+            if self.timeout_once and self.wait_calls == 1:
+                raise subprocess.TimeoutExpired("fake-ppma", timeout)
+            return 0
+
+        def poll(self) -> int:
+            return 0
+
+    monkeypatch.setattr(gui_browser.os, "killpg", lambda pid, sig: sent.append((pid, sig)))
+    for timeout_once in (False, True):
+        process = Process(timeout_once=timeout_once)
+        gui_browser._stop_server_process(cast(subprocess.Popen[bytes], process))
+        assert process.wait_calls == 2
+        assert sent[-2:] == [(43210, signal.SIGTERM), (43210, signal.SIGKILL)]
+
+
+def test_process_group_cleanup_handles_gone_group(monkeypatch: Any) -> None:
+    """F5: already-exited group does not make cleanup fail."""
+    from tests.scenarios import gui_browser
+
+    class Process:
+        pid = 43211
+
+        def wait(self, *, timeout: int) -> int:
+            assert timeout == 5
+            return 0
+
+    def missing_group(_pid: int, _signal: int) -> None:
+        raise ProcessLookupError
+
+    monkeypatch.setattr(gui_browser.os, "killpg", missing_group)
+    gui_browser._stop_server_process(cast(subprocess.Popen[bytes], Process()))
+
+
+def test_process_cleanup_without_group_uses_child_fallback() -> None:
+    """F5: legacy process doubles and non-POSIX launchers remain supported."""
+    from tests.scenarios import gui_browser
+
+    class Process:
+        stopped = False
+
+        def poll(self) -> int | None:
+            return 0 if self.stopped else None
+
+        def terminate(self) -> None:
+            self.stopped = True
+
+        def wait(self, *, timeout: int) -> int:
+            assert timeout == 5
+            return 0
+
+    process = Process()
+    gui_browser._stop_server_process(cast(subprocess.Popen[bytes], process))
+    assert process.stopped
+
+
+def test_duplicate_yaml_keys_fail_before_browser_start(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    """F10: direct CLI cannot silently discard earlier steps or predicates."""
+    from tests.scenarios import gui_browser
+
+    case = tmp_path / "case.yaml"
+    case.write_text(
+        "steps: [{gui: {action: click, role: button, name: Ask}}]\n"
+        "steps: [{gui: {action: click, role: button, name: Delete}}]\n"
+        "predicates: [{ledger: {kind: event, type: user.request, count: '>=1'}}]\n",
+        encoding="utf-8",
+    )
+
+    def should_not_start() -> Any:
+        pytest.fail("duplicate YAML must be rejected before spawning fake PPMA")
+
+    monkeypatch.setattr(gui_browser, "isolated_fake_server", should_not_start)
+    out = tmp_path / "result"
+    assert gui_browser.main(["--spawn-fake", "--case", str(case), "--out", str(out)]) == 1
+    result = json.loads((out / "result.json").read_text(encoding="utf-8"))
+    assert result["status"] == "FAIL"
+    assert "duplicate YAML key" in result["error"]
+
+
+def test_schema_invalid_gui_case_fails_before_start(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    """F10: even unique-key YAML must pass the canonical case schema."""
+    from tests.scenarios import gui_browser
+
+    case = tmp_path / "case.yaml"
+    case.write_text("steps: [{gui: {action: click, selector: '#ask'}}]\n", encoding="utf-8")
+    monkeypatch.setattr(
+        gui_browser,
+        "isolated_fake_server",
+        lambda: pytest.fail("invalid schema must be rejected before fake PPMA starts"),
+    )
+    out = tmp_path / "result"
+    assert gui_browser.main(["--spawn-fake", "--case", str(case), "--out", str(out)]) == 1
+    result = json.loads((out / "result.json").read_text(encoding="utf-8"))
+    assert result["status"] == "FAIL"
+    assert "error" in result
+
+
+def test_startup_failure_removes_stale_screenshot(tmp_path: Path) -> None:
+    """F9: a failed case load must not retain an unrelated failure screenshot."""
+    from tests.scenarios.gui_browser import main
+
+    out = tmp_path / "results"
+    out.mkdir()
+    (out / "failure.png").write_bytes(b"yesterday's screenshot")
+    case = tmp_path / "invalid.yaml"
+    case.write_text("[not a case mapping]", encoding="utf-8")
+    assert main(["--spawn-fake", "--case", str(case), "--out", str(out)]) == 1
+    assert not (out / "failure.png").exists()
+    assert json.loads((out / "result.json").read_text(encoding="utf-8"))["status"] == "FAIL"
+
+
+def test_oversized_readiness_fails_immediately(monkeypatch: Any) -> None:
+    """F8: oversize is a semantic safety error, not a transient retry."""
+    from tests.scenarios import gui_browser
+
+    requests = 0
+
+    class Process:
+        def __init__(self) -> None:
+            self.stopped = False
+
+        def poll(self) -> int | None:
+            return 0 if self.stopped else None
+
+        def terminate(self) -> None:
+            self.stopped = True
+
+        def wait(self, *, timeout: int) -> int:
+            return 0
+
+    class Response:
+        status = 200
+
+        def read(self, *_args: Any) -> bytes:
+            return b"x" * 17
+
+    class Connection:
+        def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        def request(self, *_args: Any, **_kwargs: Any) -> None:
+            nonlocal requests
+            requests += 1
+
+        def getresponse(self) -> Response:
+            return Response()
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(gui_browser, "_MAX_OWNER_RESPONSE", 16)
+    monkeypatch.setattr(subprocess, "Popen", lambda *_args, **_kwargs: Process())
+    monkeypatch.setattr(http.client, "HTTPConnection", Connection)
+    with pytest.raises(GuiCaseError, match="readiness response exceeded size limit"):
+        with gui_browser.isolated_fake_server(startup_seconds=2):
+            pytest.fail("oversized response must not become ready")
+    assert requests == 1
