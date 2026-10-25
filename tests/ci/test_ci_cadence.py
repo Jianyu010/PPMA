@@ -22,6 +22,7 @@ B = "b" * 40
 D = "d" * 64
 E = "e" * 64
 TIME = "2026-10-24T08:00:00+00:00"
+MALFORMED_APPROVALS: tuple[object, ...] = (False, None, 0, 1, "false", [], {})
 
 
 def night(**changes: Any) -> dict[str, Any]:
@@ -219,7 +220,7 @@ class CandidateTests(unittest.TestCase):
 
     def test_policy_unapproved_blocks(self) -> None:
         with patch.object(socket.socket, "connect", side_effect=AssertionError("network touched")):
-            for value in (False, None, 0, 1, "false", [], {}):
+            for value in MALFORMED_APPROVALS:
                 with self.subTest(policy=value):
                     assert frozen(policy_approved=value).state == "BLOCKED"
 
@@ -300,7 +301,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_unapproved_release_stays_blocked(self) -> None:
         with patch.object(socket.socket, "connect", side_effect=AssertionError("network touched")):
-            for value in (False, None, 0, 1, "false", [], {}):
+            for value in MALFORMED_APPROVALS:
                 with self.subTest(policy=value):
                     # Deliberately feed malformed external approval values.
                     assert self.assess(approved=cast(bool, value)).state == "BLOCKED"
