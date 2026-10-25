@@ -11,7 +11,6 @@ import sys
 import unittest
 import warnings
 import zipfile
-import zlib
 from typing import Any
 from unittest.mock import patch
 
@@ -25,6 +24,14 @@ except ImportError:
     pass
 else:
     _LZMA_ERROR = LZMAError
+
+_ZLIB_ERROR: type[Exception] | None = None
+try:
+    from zlib import error as ZlibError
+except ImportError:
+    pass
+else:
+    _ZLIB_ERROR = ZlibError
 
 A = "a" * 40
 B = "b" * 40
@@ -254,11 +261,12 @@ class ActionsTests(unittest.TestCase):
             NotImplementedError("compression"),
             RuntimeError("encrypted"),
             struct.error("malformed header"),
-            zlib.error("bad compressed bytes"),
             EOFError("short read"),
         ]
         if _LZMA_ERROR is not None:
             errors.append(_LZMA_ERROR("corrupt ZIP_LZMA compressed bytes"))
+        if _ZLIB_ERROR is not None:
+            errors.append(_ZLIB_ERROR("bad compressed bytes"))
         for error in errors:
             with (
                 self.subTest(error=type(error).__name__),
@@ -296,6 +304,32 @@ class ActionsTests(unittest.TestCase):
             == "PASS"
         )
         with patch.object(zipfile.ZipFile, "open", side_effect=RuntimeError("lzma unavailable")):
+            assert (
+                isolated.artifact_from_actions(
+                    self.gh, run_id=RUN, attempt=2, sha=A, name="soak-12-2", archive=blob
+                ).state
+                == "BLOCKED"
+            )
+
+    def test_import_without_optional_zlib_still_verifies_stored_zip(self) -> None:
+        spec = importlib.util.spec_from_file_location(
+            "_cadence_without_zlib", ci_cadence_actions.__file__
+        )
+        assert spec is not None
+        assert spec.loader is not None
+        isolated = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {"zlib": None}):
+            spec.loader.exec_module(isolated)
+        assert isolated._ZLIB_ERRORS == ()
+        blob = zipped()
+        self.register_artifact(blob)
+        assert (
+            isolated.artifact_from_actions(
+                self.gh, run_id=RUN, attempt=2, sha=A, name="soak-12-2", archive=blob
+            ).state
+            == "PASS"
+        )
+        with patch.object(zipfile.ZipFile, "open", side_effect=RuntimeError("zlib unavailable")):
             assert (
                 isolated.artifact_from_actions(
                     self.gh, run_id=RUN, attempt=2, sha=A, name="soak-12-2", archive=blob
