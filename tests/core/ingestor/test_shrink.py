@@ -44,6 +44,10 @@ def test_only_unlinked_unheld_old_episodes_leave_the_surface() -> None:
             )
         }
     )
+    app_owned = _last_seen(
+        entry("app-owned", category="episode", origin=Origin.APP, source_app="code"),
+        now - timedelta(days=40),
+    )
     open_work_entry = _last_seen(entry("open-work", category="episode"), now - timedelta(days=40))
     open_work_item = OpenWorkItem(
         kind="dispatch",
@@ -63,6 +67,7 @@ def test_only_unlinked_unheld_old_episodes_leave_the_surface() -> None:
                 outgoing,
                 inbound,
                 held,
+                app_owned,
                 open_work_entry,
             )
         },
@@ -85,6 +90,7 @@ def test_only_unlinked_unheld_old_episodes_leave_the_surface() -> None:
             "outgoing",
             "inbound",
             "held",
+            "app-owned",
             "open-work",
         )
     )

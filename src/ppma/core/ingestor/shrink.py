@@ -17,7 +17,7 @@ from datetime import datetime, timedelta
 
 from ppma.core.ingestor.surfaces import Surfaces
 from ppma.core.surface import primitives as prim
-from ppma.core.surface.entry import Entry, Tier
+from ppma.core.surface.entry import Entry, Origin, Tier
 from ppma.core.surface.render import OpenWorkItem
 
 REASON = (
@@ -51,6 +51,7 @@ def _stale_episode(
         not entry.active
         or entry.category != "episode"
         or entry.tier is not Tier.SITUATION
+        or entry.origin is Origin.APP
         or entry.times.last_seen > now - STALE_EPISODE_RETENTION
         or (entry.until is not None and entry.until > now)
         or entry.hold is not None
