@@ -83,7 +83,8 @@ class PointerTests(unittest.TestCase):
         assert self.plan(checkpoint_refs=filtered, current_pointer_sha=B).state == "PASS"
 
     def test_invalid_proof_object_is_blocked_without_throwing(self) -> None:
-        for proof in (None, {}, "invalid"):
+        invalid_proofs: tuple[object, ...] = (None, {}, "invalid")
+        for proof in invalid_proofs:
             with self.subTest(proof=proof):
                 assert self.plan(proof=proof).state == "BLOCKED"
                 assert self.plan(proof=proof, policy_approved=False).state == "BLOCKED"
