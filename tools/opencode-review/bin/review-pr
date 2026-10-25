@@ -1648,9 +1648,10 @@ def review_pr(gh: GitHub, pr_num: int, force: bool, home: Path, model: str, base
     if followup:
         meta_tokens += est_tokens("\n".join(followup_section(followup, "", "")))
     batches, valid_lines, skipped = plan_batches(gh, files, sha, meta_tokens)
-    if not batches and files and not any(f.get("patch") for f in files):
+    if not batches and files and all(not f.get("patch") and f.get("changes") == 0 for f in files):
         # Binary, rename or mode changes only (#1419): nothing textual is left out, so the PR is
-        # judged on its metadata and file list and gets a verdict like any other.
+        # judged on its metadata and file list and gets a verdict like any other. A text diff
+        # GitHub would not inline has no patch too, but its `changes` count lines: no verdict.
         batches = [([], {})]
     if followup and state:
         # A forced re-review of the reviewed commit looks at the whole diff again.

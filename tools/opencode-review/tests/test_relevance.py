@@ -362,6 +362,18 @@ class E2E(unittest.TestCase):
         lines = [line for line in gh.reviews[0]["body"].splitlines() if line.strip()]
         self.assertFalse(lines[1].startswith("**Verdict:"))
 
+    def test_a_text_diff_github_would_not_inline_gets_no_verdict(self):
+        # F1: the files API omits `patch` for an oversized text diff too; `changes` tells them apart.
+        gh = self.GH()
+        rp.run_opencode = lambda *a: self.fail("nothing reviewable was sent to the model")
+        gh.paginate = lambda path, limit=3000: (
+            [{"filename": "docs/deck.pdf", "status": "added", "changes": 0},
+             {"filename": "uv.lock", "status": "modified", "changes": 40000}]
+            if path.endswith("/files") else [])
+        rp.review_pr(gh, 7, False, Path("."), "m", "u")
+        lines = [line for line in gh.reviews[0]["body"].splitlines() if line.strip()]
+        self.assertFalse(lines[1].startswith("**Verdict:"))
+
 
 if __name__ == "__main__":
     unittest.main()
