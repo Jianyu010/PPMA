@@ -1072,7 +1072,7 @@ def test_non_linux_fake_launcher_explicitly_blocks_before_spawn(monkeypatch: Any
     """F1: unsupported platforms do not start a server they cannot verify."""
     from tests.scenarios import gui_browser
 
-    monkeypatch.setattr(gui_browser.sys, "platform", "darwin")
+    monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(
         subprocess,
         "Popen",
