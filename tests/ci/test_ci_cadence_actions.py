@@ -278,7 +278,8 @@ class ActionsTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location(
             "_cadence_without_lzma", ci_cadence_actions.__file__
         )
-        assert spec is not None and spec.loader is not None
+        assert spec is not None
+        assert spec.loader is not None
         isolated = importlib.util.module_from_spec(spec)
         with patch.dict(sys.modules, {"lzma": None}):
             spec.loader.exec_module(isolated)
