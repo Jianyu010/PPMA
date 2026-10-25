@@ -247,15 +247,15 @@ class ActionsTests(unittest.TestCase):
     def test_zip_reader_errors_become_blocked_decisions(self) -> None:
         blob = zipped()
         self.register_artifact(blob)
-        errors = (
+        errors: list[Exception] = [
             NotImplementedError("compression"),
             RuntimeError("encrypted"),
             struct.error("malformed header"),
             zlib.error("bad compressed bytes"),
             EOFError("short read"),
-        )
+        ]
         if lzma is not None:
-            errors += (lzma.LZMAError("corrupt ZIP_LZMA compressed bytes"),)
+            errors.append(lzma.LZMAError("corrupt ZIP_LZMA compressed bytes"))
         for error in errors:
             with (
                 self.subTest(error=type(error).__name__),
