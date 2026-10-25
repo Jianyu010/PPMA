@@ -39,9 +39,7 @@ def test_request_route_fault_only_blocks_local_submit(
     """A foreign origin never increments evidence for the broken-route fault."""
     route = _Route(url)
     denied = [0]
-    gui_browser._guard(
-        route, "http://127.0.0.1:8765", deny_request_route=block, denied_hits=denied
-    )
+    gui_browser._guard(route, "http://127.0.0.1:8765", deny_request_route=block, denied_hits=denied)
     assert route.action == action
     assert denied == [hits]
 
@@ -78,9 +76,7 @@ def test_bilingual_report_requires_both_languages_and_broken_route(tmp_path: Pat
         calls.append(argv)
         return _fake_driver(argv)
 
-    report = gui_report.run_report(
-        case, tmp_path / "out", chromium="/mock/chromium", driver=driver
-    )
+    report = gui_report.run_report(case, tmp_path / "out", chromium="/mock/chromium", driver=driver)
     assert report["status"] == "PASS"
     assert report["report_only"] is True
     assert report["release_evidence"] is False
@@ -96,9 +92,7 @@ def test_bilingual_report_requires_both_languages_and_broken_route(tmp_path: Pat
 
 
 @pytest.mark.parametrize("fault", ["no-intercept", "wrong-error", "false-pass", "missing-zh"])
-def test_bilingual_report_fails_closed_on_unproven_evidence(
-    tmp_path: Path, fault: str
-) -> None:
+def test_bilingual_report_fails_closed_on_unproven_evidence(tmp_path: Path, fault: str) -> None:
     def driver(argv: list[str]) -> int:
         result_dir = Path(argv[argv.index("--out") + 1])
         language = argv[argv.index("--language") + 1]
@@ -159,6 +153,7 @@ def test_unexercised_route_fault_is_never_reported_as_pass(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
     """A GUI change to a different endpoint cannot produce a false negative PASS."""
+
     class Browser:
         def __enter__(self) -> Browser:
             return self
@@ -213,9 +208,7 @@ def test_unexercised_route_fault_is_never_reported_as_pass(
         "steps": [{"gui": {"action": "click", "role": "button", "name": "Ask"}}],
         "predicates": [{"ledger": {"kind": "event", "type": "user.request", "count": ">=1"}}],
     }
-    result = gui_browser.run(
-        "http://127.0.0.1:8765", case, tmp_path, deny_request_route=True
-    )
+    result = gui_browser.run("http://127.0.0.1:8765", case, tmp_path, deny_request_route=True)
     assert result["status"] == "FAIL"
     assert result["denied_request_count"] == 0
     assert "never exercised" in result["error"]
