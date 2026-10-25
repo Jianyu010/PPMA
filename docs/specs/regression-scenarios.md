@@ -46,7 +46,7 @@ Non-goals: PR CI behaviour (it stays `make check` + `hygiene`, with no model cal
 | tier | the cheapest cadence that runs a case: `nightly`, `weekly`, `biweekly` or `manual` |
 | hard invariant | a property checked on every case run that no vote can override |
 | predicate | a check of the case's goal, read from PPMA's state (ledger, feed, apps), not from prose |
-| verdict | `PASS`, `FAIL`, `BLOCKED` (could not run: missing platform, backend or runner), `NOT_RUN`, `STALE` (evidence for another SHA or case revision) |
+| verdict | `PASS`, `FAIL`, `BLOCKED` (an **applicable** case cannot finish because its runner, backend or judge is unavailable), `NOT_RUN` (e.g. cap), `STALE` (sign-off for another SHA, case hash, platform, backend, agent or model). Platform/backend mismatch is **not applicable**, not BLOCKED (§7.1). |
 
 ## 3. Layout
 
@@ -465,7 +465,7 @@ overrides a hard invariant or a predicate (#1286).
 |---|---|---|---|
 | nightly | applicable `nightly`-tier cases, `active` plus quarantined ones past `until` | every counted case passes | a predicate or judge failure runs once more and the second attempt decides; hard-invariant failures are not retried (§7.2) |
 | weekly | every selected `active` case, plus `quarantined` ones past `until` | at least one counted case passes; the pass rate is reported and trended | none |
-| biweekly | as weekly, on every platform and backend row (#1288) | at least 2/3 of counted cases pass, per row; and every **counted manual case** for that platform has a current `PASS` sign-off | none |
+| biweekly | as weekly, on every platform and backend row (#1288) | at least 2/3 of counted cases pass, per row; and every **counted manual case** for that platform **and backend row** has a current `PASS` sign-off | none |
 
 Manual cases follow the same lifecycle (§10): only `active` ones, and `quarantined` ones past
 `until`, are counted manual cases. `retired` ones are not selected; `probation` and quarantined ones
@@ -477,8 +477,9 @@ All runs use this precedence: **FAIL** for a counted hard-invariant failure, a c
 scenario is BLOCKED); otherwise **BLOCKED** for a counted applicable case that could not complete,
 missing current manual sign-off, or a scenario with applicable cases but none counted; otherwise
 **PASS** if the vote is met. A scenario with no applicable case on the row is omitted and listed in
-`run.json.not_applicable`, not marked BLOCKED. Old-SHA/hash manual FAIL sign-offs are STALE, never
-current failures. No missing evidence counts as PASS.
+`run.json.not_applicable`, not marked BLOCKED. Manual FAIL sign-offs for a different SHA, case
+hash, platform, backend, agent or model are STALE, never current failures. No missing evidence
+counts as PASS.
 
 ### 9.1 Repeats
 
@@ -544,12 +545,16 @@ No model calls, no network (invariant 12):
    - `floor: manual` is met **only** by a manual case: an automated sibling never stands in for
      human coverage, so the last manual case of such a scenario cannot be retired.
 
-    The case meeting a floor must also **apply to the cadence's configured platform and backend**
-    (the initial nightly/weekly row is Linux + `openai-compat`, §1); a Windows-only or other-backend
-    case cannot meet the Linux nightly floor. A floor met only by probation or quarantined cases is
-    valid: those runs report the scenario `BLOCKED` until a case counts. Once `activated_at` is
-    14 days old, require at least three non-retired cases (#1286). Reject `activated_at` dates in
-    the future; do not infer activation from git history.
+    A floor-meeting case must apply to a **platform/backend row run by that cadence** (§1, §15):
+    - For `nightly` and `weekly` floors, match the pinned Linux + `openai-compat` row (or use
+      `backends: [any]`). A Windows-only or other-backend case cannot meet those floors.
+    - For `biweekly` and `manual` floors, match **at least one supported biweekly matrix row**;
+      the nightly Linux row is not required. Each applicable platform/backend row listed by a
+      counted manual case still needs its own current sign-off (§6, §9).
+    A floor met only by probation or quarantined cases is valid: applicable runs report the
+    scenario `BLOCKED` until a case counts. Once `activated_at` is 14 days old, require at
+    least three non-retired cases (#1286). Reject future `activated_at` dates; do not infer
+    activation from git history.
 5. Sibling cases do not share `case_hash`.
 6. `quarantine.until` is **on or after** `quarantine.since` and at most 14 days after it;
    `since` is not in the future. A past `until` is valid (§10: the case counts again); the check only prints a notice
@@ -587,10 +592,16 @@ and its changed paths:
 | `type/bug`, `type/perf`, others | declare exactly one `Use cases: added ...`, `Use cases: updated ...`, or `Use cases: not needed, because ...` (declaration only) |
 | retires a case | the case has `retired_reason` (also checked by §11.1) |
 
-The PR template gains:
+The PR template (`.github/pull_request_template.md`) uses the one declaration token:
 
 ```markdown
-- [ ] Use cases (docs/specs/regression-scenarios.md): added / updated under `tests/scenarios/`, or not needed because …
+- [ ] Use cases declaration completed (exactly one of the three forms below; see `docs/specs/regression-scenarios.md` §11.2).
+
+<!-- Replace TODO with exactly one of:
+     added <scenario/case>, updated <scenario/case>,
+     or not needed, because <concrete reason>.
+     TODO is intentionally invalid until edited. -->
+Use cases: TODO
 ```
 
 Every PR declares **exactly one** `Use cases:` line; the template, standard (§11.3) and

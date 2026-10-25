@@ -57,7 +57,7 @@ rules.
 | predicate | A check of the case's goal, read from the product's **state** (records, outbox, UI state), never from prose. |
 | judge | A pinned model that scores answer text against required facts and forbidden claims. Only for text; never overrides a predicate or invariant. |
 | counted case | A case that applies to the run or row (its tier, platform and backend match) and is active or quarantine-expired. Its result takes part in the scenario verdict, and it stays counted even if it could not run (10.3). |
-| verdicts | `PASS`, `FAIL`, `BLOCKED` (could not run: missing platform, backend, runner or judge), `NOT_RUN` (cap reached, manual, deselected), `STALE` (evidence for another build or case revision). Metrics add `NO_BASELINE`. |
+| verdicts | `PASS`, `FAIL`, `BLOCKED` (an **applicable** case cannot complete: runner, backend or judge unavailable), `NOT_RUN` (cap reached, deselected), `STALE` (manual sign-off for another SHA, case hash, platform, backend, agent or model). A platform/backend mismatch is **not applicable**, not BLOCKED; biweekly manual case verdicts follow their sign-offs. Metrics add `NO_BASELINE`. |
 | candidate | The exact build (commit SHA) a biweekly evaluates for release. |
 
 **Unavailable never means passed.** Anything that could not run is BLOCKED or NOT_RUN and is
@@ -213,8 +213,8 @@ machines, button-by-button checks of native windows. They are first-class cases 
 `tier: manual`, written as checklists inside their scenario.
 
 - They run at the biweekly only, on the frozen candidate.
-- Each run leaves a sign-off bound to the candidate SHA and the case hash (7.4); any other SHA or
-  hash makes it STALE.
+- Each run leaves a sign-off bound to the candidate SHA, case hash, platform, backend, agent
+  and model (7.4). A mismatch in any field is STALE rather than evidence for the current row.
 - Every manual run is **recorded** (the product's record/replay or event export). A recorded trace
   that found a bug is turned into an automated case with one command (`distill`, 8.1), so a human
   find becomes a nightly or weekly regression.
@@ -581,8 +581,8 @@ scenario's verdict is decided in this order:
 1. **FAIL** if the run exhausted its call cap (`FAIL (cap)`, including a case skipped at
    pre-admission), if any counted case run failed a hard invariant (whatever the vote), if a
    counted manual case has a **current** FAIL sign-off for this SHA/case hash/row, or if the vote
-   cannot be met even if every case that did not complete were to pass. A stale FAIL sign-off is
-   STALE, not a failure of the current candidate.
+   cannot be met even if every case that did not complete were to pass. A FAIL sign-off for another
+   SHA, case hash, platform, backend, agent or model is STALE, not a failure of the current candidate.
 2. **BLOCKED** if any counted automated case did not complete (BLOCKED or NOT_RUN), if a counted
    manual case has no current PASS sign-off, or if the scenario has cases that apply to the run but
    none of them counts (for example, all in probation).
@@ -637,8 +637,11 @@ These run in every PR's checks, with no model calls and no network:
     nightly case meets a weekly floor.
   - A `biweekly` floor is also met by a manual case.
   - A `manual` floor is met only by a manual case.
-  - A floor-meeting case must **apply to the cadence's pinned platform/backend row** (section 3),
-    not just match the tier; `backends: [any]` matches the pinned backend.
+  - A floor-meeting case must **apply to a platform/backend row the cadence actually runs**:
+    nightly/weekly floors require the pinned row (section 3; `backends: [any]` matches it).
+    Biweekly/manual floors require at least one supported biweekly matrix row, not necessarily
+    the nightly row. Every applicable row of a counted manual case still needs a current
+    sign-off (6.3, 10.4).
   - A floor met only by probation or quarantined cases is valid; such runs show the scenario
     BLOCKED until a case counts.
 - **Case count:** `activated_at` is a real date **not in the future**; at least 3 non-retired
