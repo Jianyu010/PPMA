@@ -1386,3 +1386,83 @@ def test_deleting_the_model_takes_two_clicks_and_says_what_it_costs() -> None:
     assert answer["foreignButton"] is False
     assert answer["foreignNote"] is True
     assert answer["empty"] is False
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to render the card")
+def test_the_card_says_when_no_api_engine_can_answer() -> None:
+    """§16's connection state: with no API engine saved, the card says why nothing answers.
+
+    Every other test of this card passes ``api_ready: true``, so the one branch that tells the
+    owner why PPMA is silent had never been rendered - and §16 asks the diagnostics to report the
+    connection state, which on this card means exactly this sentence. Both halves are asked,
+    because a hint shown on every card would satisfy the first one on its own and would be wrong in
+    the case that matters: a working install being told it cannot answer.
+    """
+    module = (ASSET / "local.js").as_uri()
+    script = f"""
+      {STUB}
+      const {{ localCard }} = await import({json.dumps(module)});
+      const seen = (view) => {{
+        const node = walk(localCard(view, {{}})).find((item) => "data-api-missing" in item.attrs);
+        return node ? text(node) : null;
+      }};
+      const base = {{
+        settings: {{ enabled: true, strictness: 0 }},
+        local: {{ deployment_mode: "none", status: "not_installed" }},
+      }};
+      console.log(JSON.stringify({{
+        missing: seen({{ ...base, api_ready: false }}),
+        ready: seen({{ ...base, api_ready: true }}),
+      }}));
+    """
+    answer = _run_node(script)
+    assert answer["missing"] == (
+        "No API engine is configured, so PPMA cannot answer until you save one above."
+    ), "an install with no API engine is told what is wrong and what to do"
+    assert answer["ready"] is None, "a connected install is not told it cannot answer"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to render the card")
+def test_a_preference_saved_by_an_older_ppma_is_shown_and_can_be_saved_again() -> None:
+    """§16's install state: a preference written by an older PPMA says so, and saves its meaning.
+
+    The note is not decoration. It is the only place the owner is told that the number in front of
+    them has been read in today's meaning rather than the one it was saved with, and the button
+    beside it is what makes that reading durable. What the button must save is today's meaning and
+    nothing else: an empty change. A button that sent the position the stale number happens to sit
+    at would rewrite a preference nobody chose, which is the defect this test is here to keep out.
+    """
+    module = (ASSET / "local.js").as_uri()
+    script = f"""
+      {STUB}
+      const {{ localCard }} = await import({json.dumps(module)});
+      const changes = [];
+      const base = {{
+        settings: {{ enabled: true, strictness: 20 }},
+        local: {{ deployment_mode: "none", status: "not_installed" }},
+        api_ready: true,
+      }};
+      const nodes = walk(localCard({{ ...base, migration_required: true }},
+        {{ onChange: (change) => changes.push(change) }}));
+      const note = nodes.find((node) => "data-routing-migration" in node.attrs);
+      const save = nodes.find((node) => "data-routing-save" in node.attrs);
+      save.events.click[0]();
+      const quiet = walk(localCard(base, {{}}))
+        .find((node) => "data-routing-migration" in node.attrs);
+      console.log(JSON.stringify({{
+        note: text(note),
+        label: text(save),
+        disabled: save.attrs.disabled ?? false,
+        changes,
+        quiet: quiet ? text(quiet) : null,
+      }}));
+    """
+    answer = _run_node(script)
+    assert "Saved by an older PPMA." in answer["note"]
+    assert "The preference is shown in today's meaning." in answer["note"]
+    assert answer["label"] == "Save this preference"
+    assert answer["disabled"] is False, "nothing is in flight, so the one way out is offered"
+    assert answer["changes"] == [{}], (
+        "the button saves today's meaning, not the position the stale number sits at"
+    )
+    assert answer["quiet"] is None, "a preference in today's shape is not shown a note"
