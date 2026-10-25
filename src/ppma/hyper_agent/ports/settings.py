@@ -354,7 +354,7 @@ SwitchReason = Literal[
     "no-media",
     "text-dropped",
 ]
-"""Why the engine that was tried first did not answer (#773 §16).
+"""Why the reply did not use the engine that was tried first (#773 §16).
 
 Kept to the causes the router can actually tell apart: a timeout, a transport error, a clearance
 refusal, a spent bound, anything else that failed in a way the other engine could survive, and four
@@ -562,8 +562,9 @@ class ShadowCoverage(BaseModel):
 class RoutingCounts(BaseModel):
     """How routing actually answered, counted since this process started (#773 §16).
 
-    Counts only: which engine was tried first, which one answered, how often that meant a switch,
-    and why the first one failed. No request id, task text, label, prompt or answer is kept, so
+    Counts only: which engine was tried first, which one answered, how often the other one answered
+    instead, how often the local model was passed over before it was asked at all, and the reason
+    kept for the latest of those. No request id, task text, label, prompt or answer is kept, so
     these numbers can be shown to the owner and cannot leak what was asked. They are read live,
     never persisted: a restart starts from zero, and nothing here is used to decide routing.
     """
@@ -577,7 +578,22 @@ class RoutingCounts(BaseModel):
     answered_api: int = 0
     answered_local: int = 0
     switched: int = 0
-    """Answered by the second target after the first one failed."""
+    """Answered by other than the dial's first target — after a failure, or after a step-2 filter.
+
+    A filter removes the local leg from the order before anything is sent, so an ask it dropped and
+    the API then answered is counted here too. This counts the replies that came from the other
+    engine, never the failures: ``not_asked`` says how many of this process's asks were dropped
+    before the local model could be tried at all.
+    """
+    not_asked: int = 0
+    """Asks where a step-2 filter kept the local model from being asked at all (§20 R13, B12).
+
+    One of ``too-large``, ``no-media``, ``text-dropped`` or ``too-slow`` removed the local leg
+    before anything was sent, so nothing was tried and nothing failed. Counted whatever answered
+    afterwards — the API, or nobody — because "the local model was never asked" is true either way.
+    This needs a count of its own: when the API then fails, that failure is what ``reasons``
+    records, and the filter that came first is no longer visible in that counter.
+    """
     failed: int = 0
     """No target answered: every switchable attempt failed, or the bound left no slice."""
     reasons: dict[str, int] = Field(default_factory=dict)

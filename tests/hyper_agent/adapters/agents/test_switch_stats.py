@@ -22,6 +22,7 @@ def test_a_fresh_process_counts_nothing() -> None:
     assert counts.answered_api == 0
     assert counts.answered_local == 0
     assert counts.switched == 0
+    assert counts.not_asked == 0
     assert counts.failed == 0
     assert counts.reasons == {}
     assert counts.last_at is None
@@ -120,3 +121,28 @@ def test_an_answer_from_the_first_target_does_not_clear_the_last_failure() -> No
     stats.record(first="local", answered="api", reason="timeout")
     stats.record(first="api", answered="api")
     assert stats.snapshot().last_reason == "timeout"
+
+
+def test_a_filter_is_counted_as_an_ask_the_local_model_was_not_given() -> None:
+    """R13: the local leg was dropped before it was sent anything, and the API answered."""
+    stats = _stats()
+    stats.record(first="local", answered="api", reason="too-large", not_asked=True)
+    counts = stats.snapshot()
+    assert (counts.switched, counts.not_asked, counts.failed) == (1, 1, 0)
+
+
+def test_a_filter_is_still_counted_when_the_api_then_failed() -> None:
+    """The count cannot be read off ``reasons``: the failure is what that counter keeps."""
+    stats = _stats()
+    stats.record(first="local", answered=None, reason="timeout", not_asked=True)
+    counts = stats.snapshot()
+    assert (counts.failed, counts.not_asked, counts.switched) == (1, 1, 0)
+    assert counts.reasons == {"timeout": 1}, "the filter before the failure is not in this counter"
+
+
+def test_a_local_failure_is_not_an_ask_the_local_model_was_not_given() -> None:
+    """A switch after a real attempt is the ordinary case, and it stays out of this count."""
+    stats = _stats()
+    stats.record(first="local", answered="api", reason="timeout")
+    counts = stats.snapshot()
+    assert (counts.switched, counts.not_asked) == (1, 0)

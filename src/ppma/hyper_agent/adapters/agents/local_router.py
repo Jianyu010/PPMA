@@ -590,11 +590,16 @@ class LocalRouterAgent:
         return (("api", api), ("local", local))
 
     def _record(
-        self, first: Target, answered: Target | None, reason: SwitchReason | None = None
+        self,
+        first: Target,
+        answered: Target | None,
+        reason: SwitchReason | None = None,
+        *,
+        not_asked: bool = False,
     ) -> None:
         """Count one routed ask, if a counter was wired (#773 §16)."""
         if self._stats is not None:
-            self._stats.record(first=first, answered=answered, reason=reason)
+            self._stats.record(first=first, answered=answered, reason=reason, not_asked=not_asked)
 
     async def _send(self, target: Target, agent: Agent, request: AskRequest) -> AskAnswer:
         """Ask one target, timing a local send and counting it so an uninstall can wait (§8.2, D15).
@@ -995,13 +1000,19 @@ class LocalRouterAgent:
             # The reason belongs to the engine that did not answer, not to the one that did — and
             # `reasons[0]` is the step-2 filter when there was one, which is why this is recorded
             # even on the first attempt: nothing failed, the local model was never handed the ask.
-            self._record(first, target, reasons[0] if reasons else None)
+            # That filter is counted as a skip as well, since the reason above says which filter
+            # only while the API went on to answer; the count says it either way.
+            self._record(
+                first, target, reasons[0] if reasons else None, not_asked=dropped is not None
+            )
             if target == "api":
                 # The API answered: this is the request a shadow may also ask the local engine.
                 # Offered, never awaited — the owner's reply does not wait for a comparison (H02).
                 await self._maybe_shadow(request, answer, view)
             return answer
-        self._record(first, None, reasons[-1] if reasons else "out-of-time")
+        self._record(
+            first, None, reasons[-1] if reasons else "out-of-time", not_asked=dropped is not None
+        )
         if last is not None:
             raise last
         raise BudgetExhaustedError("the interactive reply deadline left no time to try an engine")

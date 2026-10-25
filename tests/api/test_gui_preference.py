@@ -417,7 +417,7 @@ def test_the_counts_become_sentences_in_order() -> None:
       const dial = await import({json.dumps(module)});
       const full = dial.activityItems({{
         asks: 4, first_api: 3, first_local: 1, answered_api: 2, answered_local: 2,
-        switched: 2, failed: 0, reasons: {{ timeout: 2 }}, last_reason: "timeout",
+        switched: 2, not_asked: 1, failed: 0, reasons: {{ timeout: 2 }}, last_reason: "timeout",
       }});
       console.log(JSON.stringify({{
         full: full.map((item) => [item.key, item.vars]),
@@ -428,7 +428,10 @@ def test_the_counts_become_sentences_in_order() -> None:
         unknown: dial.activityItems({{ asks: 1, last_reason: "something-new" }})
           .map((item) => [item.key, item.vars]),
         skipped: dial.activityItems({{ asks: 2, first_local: 2, answered_api: 2, switched: 2,
-          failed: 0, reasons: {{ "text-dropped": 2 }}, last_reason: "text-dropped" }})
+          not_asked: 2, failed: 0, reasons: {{ "text-dropped": 2 }}, last_reason: "text-dropped" }})
+          .map((item) => [item.key, item.vars]),
+        filtered_failure: dial.activityItems({{ asks: 1, first_local: 1, answered_api: 0,
+          switched: 0, not_asked: 1, failed: 1, reasons: {{ error: 1 }}, last_reason: "error" }})
           .map((item) => [item.key, item.vars]),
       }}));
     """
@@ -436,6 +439,7 @@ def test_the_counts_become_sentences_in_order() -> None:
     assert answer["full"] == [
         ["Since PPMA started: {n} replies answered.", {"n": 4}],
         ["The local model answered {n} of them.", {"n": 2}],
+        ["The local model was not asked for {n} of them.", {"n": 1}],
         ["{n} switched to the other engine.", {"n": 2}],
         ["Last failure: no answer in time.", {}],
     ]
@@ -458,8 +462,17 @@ def test_the_counts_become_sentences_in_order() -> None:
     # that rather than "Last failure" (§16, §20 R13).
     assert answer["skipped"] == [
         ["Since PPMA started: {n} replies answered.", {"n": 2}],
+        ["The local model was not asked for {n} of them.", {"n": 2}],
         ["{n} switched to the other engine.", {"n": 2}],
         ["The local model was not asked: the text is longer than one message shows.", {}],
+    ]
+    # The case no reason list could report: a filter dropped the local leg and the API then failed,
+    # so the reason recorded is the failure. The skip is still true and is still counted.
+    assert answer["filtered_failure"] == [
+        ["Since PPMA started: {n} replies answered.", {"n": 1}],
+        ["The local model was not asked for {n} of them.", {"n": 1}],
+        ["{n} got no answer from either engine.", {"n": 1}],
+        ["Last failure: returned an error.", {}],
     ]
 
 
@@ -595,7 +608,10 @@ def test_the_counts_line_speaks_the_owners_language() -> None:
         '"What PPMA did"',
         '"自本次启动以来，已回答 {n} 条。"',  # noqa: RUF001
         '"其中 {n} 条由本地模型回答。"',
-        '"有 {n} 条在失败后改用了另一个模型。"',
+        '"其中 {n} 条没有交给本地模型。"',
+        # Nothing here says "after a failure": a switch the counters record may be a filter that
+        # kept the local model from being asked at all, and that is not a failure (§16).
+        '"有 {n} 条由另一个模型回答。"',
         '"有 {n} 条两个模型都没能回答。"',
         # The fullwidth punctuation is the wording, not a typo.
         "最近一次失败：没有及时回答。",  # noqa: RUF001

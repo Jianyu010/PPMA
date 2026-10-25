@@ -533,22 +533,26 @@ reply does.
 
 **The card says what routing did, not only what it is set to do.** Under the dial, *What PPMA
 did* turns the diagnostics counters into sentences: how many replies were answered since this PPMA
-started, how many of them the local model answered, how many the other engine answered, how many
-got no answer at all, why the last failure happened (no answer in time, could not be reached, was
-not cleared to answer, ran out of time, returned an error), and, in a sentence of their own, why
-the local model was passed over before it was asked at all (an ask past the window it reads, a file
-class it does not declare, text one message cannot show, a measured leg too slow for one slice). The
-two kinds never share a sentence: a filter reported as *Last failure:* would show an over-cautious
-router as a broken engine, the distinction the counters already keep above. One consequence is
-worth knowing when reading the line: *switched* counts an ask the local model was never given,
-because its counter is "answered by other than the dial's first target" and a filter removes that
-target before the bound starts — the filter's own sentence is what says why. It reads as a
-record of the process, so it says "since PPMA started" rather than implying a lifetime total, and
-it appears only once a routed reply has happened: before that, or when the counts cannot be read,
-the card shows no line at all instead of a row of zeroes it cannot vouch for. A reason this build
-does not recognize is named rather than hidden, in a sentence that claims neither kind, because
-which one it is cannot be known here. The line never says which reply, what was asked or
-what was answered, because the counters carry none of that.
+started, how many of them the local model answered, how many were answered without asking it at
+all, how many the other engine answered, how many got no answer at all, why the last failure
+happened (no answer in time, could not be reached, was not cleared to answer, ran out of time,
+returned an error), and, in a sentence of their own, why the local model was passed over before
+it was asked at all (an ask past the window it reads, a file class it does not declare, text one
+message cannot show, a measured leg too slow for one slice). The two kinds never share a
+sentence: a filter reported as *Last failure:* would show an over-cautious router as a broken
+engine, the distinction the counters already keep above. One consequence is worth knowing when
+reading the line: *switched* counts an ask the local model was never given, because its counter
+is "answered by other than the dial's first target" and a filter removes that target before the
+bound starts — the filter's own sentence is what says why. Those asks are counted separately as
+well, "the local model was not asked for *n* of them", because the reason list cannot answer how
+many there were: when the API then fails, the failure is the reason that gets recorded and the
+filter before it leaves no trace in that counter. It reads as a record of the process, so it says
+"since PPMA started" rather than implying a lifetime total, and it appears only once a routed
+reply has happened: before that, or when the counts cannot be read, the card shows no line at all
+instead of a row of zeroes it cannot vouch for. A reason this build does not recognize is named
+rather than hidden, in a sentence that claims neither kind, because which one it is cannot be
+known here. The line never says which reply, what was asked or what was answered, because the
+counters carry none of that.
 
 **An install is a record with a strict walk, not a request.** `runtime/local_install.py` keeps
 the persisted job: `preparing_runtime → downloading → verifying → starting → benchmarking →

@@ -3,9 +3,10 @@
 The router switches engines, and a switch that leaves no trace is indistinguishable from a
 routing bug: the owner cannot tell "the API was down, the local model answered" from "everything
 is fine". These counters are that trace, and they are deliberately poor in information — which
-engine was tried first, which one answered, how often the second one had to, and why the first
-failed. No request id, task text, label, prompt or answer is stored, so the numbers are safe to
-show and cannot reconstruct what was asked.
+engine was tried first, which one answered, how often the other one had to answer instead, how
+often the local model was passed over before it was asked at all, and the reason kept for the
+latest of those. No request id, task text, label, prompt or answer is stored, so the numbers are
+safe to show and cannot reconstruct what was asked.
 
 They are process-local and never persisted: a restart starts from zero, and nothing here feeds a
 routing decision — this is a mirror of what happened, not a policy input. The lock is a short
@@ -51,6 +52,7 @@ class SwitchStats:
         self._first: Counter[str] = Counter()
         self._answered: Counter[str] = Counter()
         self._switched = 0
+        self._not_asked = 0
         self._failed = 0
         self._reasons: Counter[str] = Counter()
         self._last_reason: SwitchReason | None = None
@@ -62,6 +64,7 @@ class SwitchStats:
         first: RouteTarget,
         answered: RouteTarget | None,
         reason: SwitchReason | None = None,
+        not_asked: bool = False,
     ) -> None:
         """Count one ask: ``first`` was tried first, ``answered`` answered (``None``: nobody).
 
@@ -70,10 +73,16 @@ class SwitchStats:
         (§20 R13). A filter is recorded although nothing failed: ``first`` is the dial's target
         rather than the engine that was tried, the local one is dropped from the order before the
         bound starts, and the API answering it therefore counts as a switch.
+
+        ``not_asked`` says a filter is what dropped it. It is an argument of its own rather than
+        something read off ``reason`` because the two part company when the API then fails: the
+        failure is what ``reason`` records, and the filter before it would leave no trace at all.
         """
         with self._lock:
             self._asks += 1
             self._first[first] += 1
+            if not_asked:
+                self._not_asked += 1
             if answered is None:
                 self._failed += 1
             else:
@@ -95,6 +104,7 @@ class SwitchStats:
                 answered_api=self._answered["api"],
                 answered_local=self._answered["local"],
                 switched=self._switched,
+                not_asked=self._not_asked,
                 failed=self._failed,
                 reasons=dict(self._reasons),
                 last_reason=self._last_reason,

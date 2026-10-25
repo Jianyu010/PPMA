@@ -2089,6 +2089,43 @@ def test_a_text_file_past_the_budget_is_not_answered_as_a_note() -> None:
     assert (counts.first_local, counts.answered_api, counts.switched) == (1, 1, 1)
     assert counts.reasons == {"text-dropped": 1}
     assert counts.last_reason == "text-dropped"
+    assert counts.not_asked == 1, "the local leg was never sent the ask, and the count says so"
+
+
+def test_a_filter_is_counted_even_when_the_api_then_fails() -> None:
+    """The reason list cannot answer it: the API's failure is what gets recorded, not the filter."""
+    api = Leg("api", error=TransientInferenceError("api is down"))
+    local, stats = Leg("local"), SwitchStats()
+    router = _router(api, local, _view(strictness=0, room=8192), stats=stats)
+    with pytest.raises(TransientInferenceError, match="api is down"):
+        _run(router, _with_text(4 * 262_144))
+    assert local.seen == [], "the filter fires before anything is sent to the local engine"
+    counts = stats.snapshot()
+    assert (counts.failed, counts.switched, counts.not_asked) == (1, 0, 1)
+    assert counts.reasons == {"error": 1}, "only the API's failure is left in the reason list"
+    assert counts.last_reason == "error"
+
+
+def test_a_local_failure_is_not_counted_as_an_ask_it_was_not_given() -> None:
+    """The ordinary switch: the local engine was asked and did not answer, so nothing is a skip."""
+    api = ApiLeg("api")
+    local, stats = Leg("local", error=TransientInferenceError("local is down")), SwitchStats()
+    router = _router(api, local, _view(strictness=0), stats=stats)
+    answer = _run(router)
+    assert (answer.provenance.adapter, answer.text) == ("api", "from api")
+    counts = stats.snapshot()
+    assert (counts.switched, counts.not_asked) == (1, 0)
+
+
+def test_a_skipped_local_leg_is_counted_at_the_api_first_end_too() -> None:
+    """The count is not a share of ``switched``: at 100 the API answers first and it still rises."""
+    api, local, stats = ApiLeg("api"), Leg("local"), SwitchStats()
+    router = _router(api, local, _view(strictness=100, room=8192), stats=stats)
+    answer = _run(router, _with_text(4 * 262_144))
+    assert (answer.provenance.adapter, local.seen) == ("api", [])
+    counts = stats.snapshot()
+    assert (counts.first_api, counts.answered_api, counts.switched) == (1, 1, 0)
+    assert counts.not_asked == 1, "the local leg was skipped although the API was first anyway"
 
 
 def test_a_text_file_within_the_budget_still_reaches_the_local_engine() -> None:

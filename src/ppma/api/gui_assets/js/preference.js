@@ -34,10 +34,11 @@ export function preferredEngine(position) {
 // ---------------------------------------------------------------- what routing actually did (#773 §16)
 //
 // The counters PPMA answers at /_local/routing/diagnostics describe what happened since this PPMA
-// started: how many replies were answered, how many came from the local model, how many switched
-// after the first engine failed, how many got nothing, and why the last reply did not use the
-// local model. They are counts, so the line never says which reply, and they reset with the
-// process, so the line says "since PPMA started" rather than pretending to be a lifetime record.
+// started: how many replies were answered, how many came from the local model, how many were
+// answered without asking it at all, how many the other engine answered after the first did not,
+// how many got nothing, and why the last reply did not use the local model. They are counts, so the
+// line never says which reply, and they reset with the process, so the line says "since PPMA
+// started" rather than pretending to be a lifetime record.
 //
 // Pure on purpose: no DOM, no i18n import, no network. Each item is a key plus its variables, and
 // the card asks `t()` for the words — so a test can check which lines appear for a given count
@@ -101,6 +102,13 @@ export function activityItems(counts) {
   const items = [{ key: "Since PPMA started: {n} replies answered.", vars: { n: asks } }];
   const local = count(counts?.answered_local);
   if (local) items.push({ key: "The local model answered {n} of them.", vars: { n: local } });
+  const notAsked = count(counts?.not_asked);
+  if (notAsked) {
+    // A step-2 filter took the local leg out of the order before anything was sent, so nothing was
+    // tried and nothing failed. Counted on a line of its own, because `switched` beside it would
+    // otherwise let a careful router read as a broken local engine (§16, §20 R13).
+    items.push({ key: "The local model was not asked for {n} of them.", vars: { n: notAsked } });
+  }
   const switched = count(counts?.switched);
   if (switched) {
     items.push({ key: "{n} switched to the other engine.", vars: { n: switched } });

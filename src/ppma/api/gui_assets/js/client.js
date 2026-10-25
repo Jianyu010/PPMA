@@ -295,8 +295,8 @@ export const preference = {
     }
     return call("PUT", "/_local/routing", change);
   },
-  // RoutingCounts { asks, first_api, first_local, answered_api, answered_local, switched, failed,
-  //                 reasons: {reason: n}, last_reason, last_at }
+  // RoutingCounts { asks, first_api, first_local, answered_api, answered_local, switched,
+  //                 not_asked, failed, reasons: {reason: n}, last_reason, last_at }
   //
   // Counts of what routing did since this PPMA started: integers and one timestamp, no request id,
   // label, prompt or answer. They describe and never decide, so a failed read is answered with
