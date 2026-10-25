@@ -244,5 +244,9 @@ def artifact_from_actions(
             sha,
             manifest_digest=match.group(1),
         )
-    except _ZIP_READ_ERRORS as exc:
+    except Exception as exc:
+        # A dynamically built exception tuple is not valid mypy except syntax.
+        # Propagate unrelated programmer errors; only expected decoder/API errors block.
+        if not isinstance(exc, _ZIP_READ_ERRORS):
+            raise
         return Decision("BLOCKED", f"artifact verification unavailable ({type(exc).__name__})", sha)
