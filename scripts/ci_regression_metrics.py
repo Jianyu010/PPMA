@@ -232,11 +232,7 @@ def extract(run: dict[str, Any], expected_sha: str) -> list[dict[str, Any]]:
             if not isinstance(case, dict):
                 raise MetricsError("invalid case")
             case_id = f"{scenario_id}/{_nonempty(case.get('id'), 'case.id')}"
-            if (
-                not CASE_RE.fullmatch(case_id)
-                or SECRET_RE.search(case_id)
-                or case_id in seen_cases
-            ):
+            if not CASE_RE.fullmatch(case_id) or SECRET_RE.search(case_id) or case_id in seen_cases:
                 raise MetricsError("invalid or duplicate case identity")
             seen_cases.add(case_id)
             if case.get("verdict") != "PASS" or case.get("status") != "active":
