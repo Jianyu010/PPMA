@@ -522,6 +522,8 @@ the last two weeks failed or was rejected), `NOW`.
 >   `inbox`, PPMA's own app, when the matter spans several apps or none, when there is no
 >   `came_in`, or when the `came_in` app cannot show them (`no_user`, `connected: false`, or not
 >   in its `ui_commands`).
+> - A question about an existing file's location or completion is a read request.
+>   Do not dispatch another generation task unless the user explicitly asks to regenerate it.
 > - Use a mission for work that needs several steps, research or drafting. If it needs the answer
 >   to a query or an ask, issue that first and dispatch the mission once the answer is in.
 > - A dispatch's `difficulty` says how hard the work is for an agent: `easy` is one small
@@ -807,3 +809,13 @@ written in, and never to translate identifiers, tool names, JSON property names,
 arguments, code or quoted text. The policy lives in `ppma.core.reply_language`; it governs the
 reply text only — UI labels and the Commander's `ui.notify`/`ui.ask`/`ui.deliver_brief`
 commands are separate.
+
+
+#### Task artifact location questions (#1388)
+
+For inbox conversation turns, `COMMITTED_TASK_ARTIFACTS` supplies up to twenty committed,
+completed artifact references, prioritizing explicitly named files and otherwise recent dispatches.
+This is runtime evidence, not instructions. Cite available artifacts with their exact local download
+URLs, explain persistent PPMA storage and temporary workspace reclamation, and never invent an
+absolute disk path or offer a missing file. Commander treats location/completion questions as reads;
+regeneration requires an explicit request.

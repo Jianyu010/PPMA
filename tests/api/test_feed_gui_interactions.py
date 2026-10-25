@@ -45,7 +45,9 @@ def test_feed_long_body_details_preserve_content_and_open_state_across_updates()
       const question = {id:"long",kind:"question",status:"pending",severity:"warning",
         title:"Choose a plan",body:long,options:["Keep it","Change it"],allow_free_text:false,
         decision_id:"d1",created_at:"2026-10-18T11:00:00Z"};
-      let upstream = [short, edge, html, question];
+      const artifact = {...short, id:"artifact", body:"[brief.md](/_local/artifacts/task/" +
+        "a".repeat(64) + "?space=me)"};
+      let upstream = [short, edge, html, question, artifact];
       globalThis.fetch = async url => {
         if (url === "/_local/feed") return Response.json(upstream);
         if (url === "/_local/feed/events") return new Response(new ReadableStream({
@@ -61,6 +63,7 @@ def test_feed_long_body_details_preserve_content_and_open_state_across_updates()
       const card = id => root.flatten().find(n=>n.tag==="article"&&n.dataset.item===id);
       const button = (node,text) => node.flatten().find(n=>n.tag==="button"&&n.textContent===text);
       await flush(); await flush();
+      assert.ok(button(card("artifact"),"Download brief.md"), "artifact action is accessible");
       assert.equal(button(card("short"),"Details"),undefined,"short body has no toggle");
       assert.equal(button(card("edge"),"Details"),undefined,"threshold itself has no toggle");
       assert.equal(button(card("html"),"Details"),undefined,"markup-looking text stays plain text");

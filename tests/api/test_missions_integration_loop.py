@@ -17,6 +17,7 @@ from ppma.hyper_agent.ports.harness import (
     DispatchResult,
 )
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
+from ppma_contracts.converse import ConverseRequest
 from tests.api import helpers
 from tests.api import system_helpers as v0
 
@@ -103,7 +104,16 @@ async def _control(app: Any, task: dict[str, Any], operation: str, **extra: Any)
 @pytest.mark.anyio
 async def test_default_path_executes_and_reviews_the_real_missions_peer(tmp_path: Path) -> None:
     harness = ControlledHarness()
-    async with v0.v0_backend(tmp_path, _agent()) as app:
+    agent = _agent()
+
+    def artifact_reply(request: AskRequest) -> str:
+        rows = json.loads(v0.block(request, "COMMITTED_TASK_ARTIFACTS"))
+        assert rows[0]["available"] is True
+        assert rows[0]["name"] == "brief.md"
+        return f"Saved in PPMA: [brief.md]({rows[0]['download_url']})"
+
+    agent._script["converse.reply"] = artifact_reply
+    async with v0.v0_backend(tmp_path, agent) as app:
         task = await _start(app, harness)
         attempts = await v0.records(app, "mission_attempts/")
         attempt_id = task["binding"]["attempt_id"]
@@ -128,6 +138,29 @@ async def test_default_path_executes_and_reviews_the_real_missions_peer(tmp_path
         assert stored is not None
         assert b"deadline" in stored
         assert not await v0.records(app, "mission_resource_locks/")
+        artifacts = await app.state.views.artifacts.recent(v0.SPACE, "brief.md")
+        url = artifacts[0]["download_url"]
+        download = await helpers.request(app, "GET", url, headers=v0.AUTH)
+        assert download.status == 200
+        assert download.body == stored
+        unauthorized = await helpers.request(app, "GET", url)
+        assert unauthorized.status == 401
+        assert download.header("content-type") == "application/octet-stream"
+        assert download.header("x-content-type-options") == "nosniff"
+        wrong_space = await helpers.request(
+            app, "GET", url.replace(f"space={v0.SPACE}", "space=other"), headers=v0.AUTH
+        )
+        assert wrong_space.status == 404
+        status, _, frames = await helpers.read_sse(
+            app,
+            "POST",
+            f"/v0/spaces/{v0.SPACE}/converse",
+            headers={**v0.AUTH, **v0.JSON},
+            body=helpers.json_body(ConverseRequest(app="inbox", text="Where is brief.md saved?")),
+        )
+        assert status == 200
+        assert url in "".join(frame.data for frame in frames)
+        assert len(harness.envelopes) == 1
 
         # Keep a real committed PPMA trace beside pytest's retained temp data for manual review.
         snapshot = {
@@ -170,6 +203,11 @@ async def test_default_path_executes_and_reviews_the_real_missions_peer(tmp_path
             encoding="utf-8",
         )
         (tmp_path / "ppma-export.zip").write_bytes(export.body)
+
+    async with v0.v0_backend(tmp_path, _agent()) as restored:
+        download = await helpers.request(restored, "GET", url, headers=v0.AUTH)
+        assert download.status == 200
+        assert download.body == stored
 
 
 @pytest.mark.anyio

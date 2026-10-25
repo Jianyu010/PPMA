@@ -90,6 +90,7 @@ from ppma.core.workers.lifecycle import WORKER_IDLE
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.storage.ports.read import (
     EventLedgerReader,
+    FileReader,
     FileRef,
     LedgerEntry,
     StateReader,
@@ -160,6 +161,7 @@ class EpistemicCore:
         plugins: Sequence[PluginSeed] = (),
         fast_events: bool = False,
         default_zone: str = "UTC",
+        files: FileReader | None = None,
     ) -> None:
         self._committer = committer
         self._state = state
@@ -195,6 +197,7 @@ class EpistemicCore:
             lock=self._ingest_lock,
             reads=reads,
             fast=fast_events,
+            files=files,
         )
         self._wake = Wake(commit, commander, ids=ids, ledger=ledger)
         self._flows = Flows(commit, ids=ids)

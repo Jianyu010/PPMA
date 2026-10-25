@@ -631,3 +631,14 @@ and future `expires_at`; route requests still undergo the Core's subset proof. U
 confirmed paused attempt; tool scope may only narrow. Engine/model overrides are explicitly
 unsupported by this backend. See [local testing](plans/missions-integration-testing.md).
 The public `/v0` app contract and generated schemas are unchanged.
+
+
+### Local task artifact retrieval
+
+The PPMA owner's GUI can retrieve a completed task artifact at
+`GET /_local/artifacts/{dispatch_id}/{file_id}?space=me`. This local route is outside the
+published north contract and requires loopback plus owner authentication. It returns an
+attachment with `application/octet-stream`, `nosniff` and `no-store`, or 404 when the dispatch
+is not completed, the artifact is not committed to that dispatch, or its bytes are unavailable
+in that space. Paths on the owner's filesystem are not accepted. Request-box answers can cite
+these links; the GUI downloads them with the owner header and never puts credentials in a URL.
