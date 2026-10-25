@@ -207,6 +207,17 @@ def _guard(
         route.abort("blockedbyclient")
 
 
+def _finalize_request_route_fault(outcome: dict[str, Any], denied_hits: int) -> None:
+    """A route fault is FAIL even if the GUI/ledger otherwise returned PASS."""
+    outcome["denied_request_count"] = denied_hits
+    if denied_hits == 0:
+        outcome["status"] = "FAIL"
+        outcome.setdefault("error", "request-route fault was never exercised")
+    elif outcome["status"] == "PASS":
+        outcome["status"] = "FAIL"
+        outcome["error"] = "denied request route unexpectedly passed ledger assertions"
+
+
 def run(
     base_url: str,
     case: dict[str, Any],
@@ -297,6 +308,10 @@ def run(
                 outcome["error"] = f"{type(original_error).__name__}: {original_error}"
                 raise
             finally:
+                # Make the *final* denial verdict before capturing screenshots or
+                # closing Chromium; post-close page.screenshot is unreliable.
+                if deny_request_route:
+                    _finalize_request_route_fault(outcome, denied_hits[0])
                 if page is not None and outcome["status"] != "PASS":
                     try:
                         page.screenshot(path=str(output_dir / "failure.png"), full_page=True)
@@ -320,15 +335,9 @@ def run(
                 page.screenshot(path=str(output_dir / "failure.png"), full_page=True)
             except Exception as screenshot_error:
                 outcome["screenshot_error"] = str(screenshot_error)
-    if deny_request_route:
-        # A FAIL without a real intercepted request is not proof of a broken GUI route.
-        outcome["denied_request_count"] = denied_hits[0]
-        if denied_hits[0] == 0:
-            outcome["status"] = "FAIL"
-            outcome.setdefault("error", "request-route fault was never exercised")
-        elif outcome["status"] == "PASS":
-            outcome["status"] = "FAIL"
-            outcome["error"] = "denied request route unexpectedly passed ledger assertions"
+    # Browser launch can fail before entering the inner try/finally.
+    if deny_request_route and "denied_request_count" not in outcome:
+        _finalize_request_route_fault(outcome, denied_hits[0])
     (output_dir / "result.json").write_text(
         json.dumps(outcome, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
