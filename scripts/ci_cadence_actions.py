@@ -12,7 +12,6 @@ import ntpath
 import re
 import struct
 import zipfile
-import zlib
 from collections.abc import Mapping
 from typing import Any
 
@@ -24,6 +23,13 @@ except ImportError:  # CPython may be built without the optional _lzma extension
     _LZMA_ERRORS: tuple[type[Exception], ...] = ()
 else:
     _LZMA_ERRORS = (lzma.LZMAError,)
+
+try:
+    import zlib
+except ImportError:  # Stored ZIP members remain readable without _zlib.
+    _ZLIB_ERRORS: tuple[type[Exception], ...] = ()
+else:
+    _ZLIB_ERRORS = (zlib.error,)
 
 _SHA = re.compile(r"[0-9a-f]{40}\Z")
 _DIGEST = re.compile(r"sha256:([0-9a-f]{64})\Z")
@@ -42,9 +48,9 @@ _ZIP_READ_ERRORS: tuple[type[BaseException], ...] = (
     RuntimeError,
     OverflowError,
     struct.error,
-    zlib.error,
     zipfile.BadZipFile,
     zipfile.LargeZipFile,
+    *_ZLIB_ERRORS,
     *_LZMA_ERRORS,
 )
 
