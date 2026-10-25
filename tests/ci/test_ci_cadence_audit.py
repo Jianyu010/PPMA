@@ -243,10 +243,7 @@ class CadenceAuditTests(unittest.TestCase):
 
     def test_workflow_uses_trusted_import_root_and_no_token_argv(self) -> None:
         workflow = (
-            Path(__file__).resolve().parents[2]
-            / ".github"
-            / "workflows"
-            / "cadence-evidence.yml"
+            Path(__file__).resolve().parents[2] / ".github" / "workflows" / "cadence-evidence.yml"
         ).read_text()
         assert 'cd "$RUNNER_TEMP/cadence"' in workflow
         assert "PYTHONSAFEPATH=1" in workflow
