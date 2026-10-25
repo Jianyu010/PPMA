@@ -10,6 +10,7 @@ import unittest
 import urllib.request
 import zipfile
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 from unittest.mock import patch
 
@@ -232,7 +233,7 @@ class CadenceAuditTests(unittest.TestCase):
                 def changed(
                     method: str,
                     path: str,
-                    _original: Any = original,
+                    _original: Callable[[str, str], dict[str, Any]] = original,
                     _key: str = key,
                     _value: Any = value,
                 ) -> dict[str, Any]:
