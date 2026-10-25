@@ -174,13 +174,19 @@ class ActionsTests(unittest.TestCase):
                 original = self.gh.call
                 reads = 0
 
-                def changed(method: str, path: str) -> dict[str, Any]:
+                def changed(
+                    method: str,
+                    path: str,
+                    _original: Any = original,
+                    _key: str = key,
+                    _value: Any = value,
+                ) -> dict[str, Any]:
                     nonlocal reads
-                    response = original(method, path)
+                    response = _original(method, path)
                     if path == f"/actions/runs/{RUN}":
                         reads += 1
                         if reads == 2:
-                            return {**response, key: value}
+                            return {**response, _key: _value}
                     return response
 
                 with (
@@ -208,13 +214,19 @@ class ActionsTests(unittest.TestCase):
                 original = self.gh.call
                 reads = 0
 
-                def changed(method: str, path: str) -> dict[str, Any]:
+                def changed(
+                    method: str,
+                    path: str,
+                    _original: Any = original,
+                    _key: str = key,
+                    _value: Any = value,
+                ) -> dict[str, Any]:
                     nonlocal reads
-                    response = original(method, path)
+                    response = _original(method, path)
                     if path == f"/actions/runs/{RUN}":
                         reads += 1
                         if reads == 2:
-                            return {**response, key: value}
+                            return {**response, _key: _value}
                     return response
 
                 with (
