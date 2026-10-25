@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import hashlib
 import io
-import lzma
 import ntpath
 import re
 import struct
@@ -19,6 +18,13 @@ from typing import Any
 
 from scripts.ci_cadence import Decision, nightly
 
+try:
+    import lzma
+except ImportError:  # CPython may be built without the optional _lzma extension.
+    _LZMA_ERRORS: tuple[type[Exception], ...] = ()
+else:
+    _LZMA_ERRORS = (lzma.LZMAError,)
+
 _SHA = re.compile(r"[0-9a-f]{40}\Z")
 _DIGEST = re.compile(r"sha256:([0-9a-f]{64})\Z")
 _NIGHTLY_PATH = ".github/workflows/nightly.yml"
@@ -26,6 +32,20 @@ _REQUIRED_JOBS = {"check": "check / check", "soak": "soak", "live": "live"}
 _PROOF_STEPS = {"soak": "Soak night (make soak)", "live": "Live tests (make live)"}
 _MAX_ZIP = 32 * 1024 * 1024
 _MAX_UNCOMPRESSED = 64 * 1024 * 1024
+_ZIP_READ_ERRORS = (
+    KeyError,
+    ValueError,
+    TypeError,
+    OSError,
+    EOFError,
+    NotImplementedError,
+    RuntimeError,
+    OverflowError,
+    struct.error,
+    zlib.error,
+    zipfile.BadZipFile,
+    zipfile.LargeZipFile,
+) + _LZMA_ERRORS
 
 
 def _positive_int(value: Any) -> bool:
@@ -223,19 +243,5 @@ def artifact_from_actions(
             sha,
             manifest_digest=match.group(1),
         )
-    except (
-        KeyError,
-        ValueError,
-        TypeError,
-        OSError,
-        EOFError,
-        NotImplementedError,
-        RuntimeError,
-        OverflowError,
-        struct.error,
-        zlib.error,
-        lzma.LZMAError,
-        zipfile.BadZipFile,
-        zipfile.LargeZipFile,
-    ) as exc:
+    except _ZIP_READ_ERRORS as exc:
         return Decision("BLOCKED", f"artifact verification unavailable ({type(exc).__name__})", sha)
