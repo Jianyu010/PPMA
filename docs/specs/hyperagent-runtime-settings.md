@@ -235,9 +235,14 @@ send itself (`latency.py`), which means a cold start is inside the first span ra
 as a warm-up; the window is bounded and every percentile is a nearest-rank one, so each number
 reported is a duration some send actually took. Below a small minimum of observations the filter
 claims nothing, so a fresh install - or one slow answer during a model swap - cannot take the local
-model away from the owner who just attached it. Memory pressure is not covered: this build reads no
-RAM or swap figure, so nothing here claims to notice it, and the local leg's own p95 is the only
-latency signal that exists.
+model away from the owner who just attached it. The window is one engine's: it carries the identity
+its samples were measured on - the model, the pinned digest when this build chose the bytes, and the
+serving runtime's build - and starts empty when any of those changes, so the p95 a slow model earned
+cannot go on filtering the model that replaced it, and neither can the p95 an older runtime earned
+(§20 E04, which lists runtime beside model and quantization; the rule §18.3 applies to pairs,
+applied here to the one window that had no identity to check against). Memory pressure is not
+covered: this build reads no RAM or swap figure, so nothing here claims to notice it, and the local
+leg's own p95 is the only latency signal that exists.
 
 **A file the local model does not read keeps its file and changes engine.** The capability half of
 §10.3 step 2 is the media class: `media_classes` names every class a request's attachments belong to

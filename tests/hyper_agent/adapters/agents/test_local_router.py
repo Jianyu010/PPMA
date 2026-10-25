@@ -1916,9 +1916,15 @@ def test_the_local_identity_records_a_digest_only_when_this_build_chose_the_byte
 # --- a leg too slow for one slice is not started (B12) ------------------------------------
 
 
-def _slow_spans(seconds: float = 40.0) -> LocalSpans:
-    """A window that has already seen enough slow local answers to speak about the leg."""
-    spans = LocalSpans()
+def _slow_spans(seconds: float = 40.0, *, view: RoutingView | None = None) -> LocalSpans:
+    """A window that has already seen enough slow local answers to speak about the leg.
+
+    Attributed to the engine ``_view`` binds by default, because a span is a measurement of one
+    engine: the router empties a window that belongs to another one (§20 E04). The runtime build is
+    part of that attribution, so it is taken from the same view rather than left unnamed.
+    """
+    source = view if view is not None else _view(strictness=0)
+    spans = LocalSpans(identity=_local_identity(source), build=source.local.runtime_version)
     for _ in range(MIN_SPANS):
         spans.record(seconds)
     return spans
@@ -2000,6 +2006,109 @@ def test_a_local_send_is_timed_even_when_it_fails() -> None:
     assert len(spans) == 1
     assert spans.values()[0] > FIRST_SLICE_SECONDS
     assert spans.over_slice(FIRST_SLICE_SECONDS) is False  # one sample is below the floor
+
+
+# --- a window belongs to one engine (E04) ---------------------------------------------------
+#
+# A span is a measurement of one model on one build, so it must not decide for the model that
+# replaces it. The window carried no identity at all until this round: a p95 measured on
+# qwen3:8b went on filtering qwen3:0.6b after the owner swapped them, and the local leg was
+# never even asked, so nothing could correct it.
+
+
+class _Switchable:
+    """A router state a test can change between asks, the way the owner's settings change."""
+
+    def __init__(self, view: RoutingView) -> None:
+        self.view = view
+
+
+def _router_over(
+    api: Agent, local: Agent, state: _Switchable, *, spans: LocalSpans
+) -> LocalRouterAgent:
+    """A router whose view the test can replace, which ``_router`` cannot express."""
+    return LocalRouterAgent(
+        api,
+        lambda: local,
+        state=lambda: state.view,
+        clock=Clock(),
+        spans=spans,
+    )
+
+
+def _for_model(view: RoutingView, model: str) -> RoutingView:
+    """The same view bound to another model, which is what a swap in the app produces."""
+    return view.model_copy(update={"local": view.local.model_copy(update={"model": model})})
+
+
+def test_a_swapped_in_model_is_not_judged_by_the_one_it_replaced() -> None:
+    """E04: the old model's p95 lapses with the model; the new engine starts unmeasured.
+
+    The owner swaps a slow model for a fast one and the fast one has to be tried. Without the
+    identity the router keeps the old window, drops the local leg before any send, and the count
+    reads "too-slow" about an engine this build has never measured - the one direction B12 says is
+    wrong, since a filter that reads "unknown" as "too slow" takes the local model from exactly the
+    owner who just chose it.
+    """
+    slow, fast = _view(strictness=0), _for_model(_view(strictness=0), "qwen3:0.6b")
+    api, local = Leg("api"), Leg("local")
+    spans = _slow_spans()
+    state = _Switchable(slow)
+    router = _router_over(api, local, state, spans=spans)
+
+    assert _run(router).text == "from api", "the slow engine is filtered"
+    assert local.seen == []
+
+    state.view = fast
+    assert _run(router).text == "from local", "the model that replaced it is measured on its own"
+    assert spans.values() == (0.0,), "the old engine's samples are gone; only this send is timed"
+    assert spans.identity is not None
+    assert spans.identity.model == "qwen3:0.6b"
+
+
+def test_a_runtime_upgrade_starts_the_window_on_the_new_build() -> None:
+    """E04 counts the runtime beside the model: the old build's window does not decide for it."""
+    before, after = _view(strictness=0, runtime="0.32.4"), _view(strictness=0, runtime="0.34.0")
+    api, local = Leg("api"), Leg("local")
+    spans = _slow_spans(view=before)
+    state = _Switchable(before)
+    router = _router_over(api, local, state, spans=spans)
+
+    assert _run(router).text == "from api", "the slow build is filtered"
+    assert local.seen == []
+
+    state.view = after
+    assert _run(router).text == "from local", "the upgraded runtime is measured on its own"
+    assert spans.build == "0.34.0"
+
+
+def test_the_window_is_not_emptied_while_the_engine_is_the_same() -> None:
+    """The filter keeps working across asks: same engine, same window, still filtered."""
+    view = _view(strictness=0)
+    api, local = Leg("api"), Leg("local")
+    spans = _slow_spans()
+    router = _router_over(api, local, _Switchable(view), spans=spans)
+    for _ in range(3):
+        assert _run(router).text == "from api"
+    assert len(spans) == MIN_SPANS, "the same engine's window is kept"
+    assert spans.over_slice(FIRST_SLICE_SECONDS) is True
+
+
+def test_a_tripped_window_is_not_aged_by_the_asks_it_filters() -> None:
+    """The limit the docstring states: while the filter holds, no send arrives to age the window.
+
+    A leg that recovers is therefore only seen to recover when something asks it - another engine
+    identity, a restart, or a caller that reads the window - and this test pins that shape instead
+    of claiming a clock this build does not keep.
+    """
+    api, local = Leg("api"), Leg("local")
+    spans = _slow_spans()
+    router = _router_over(api, local, _Switchable(_view(strictness=0)), spans=spans)
+    before = spans.values()
+    for _ in range(5):
+        assert _run(router).text == "from api"
+    assert local.seen == [], "a filtered leg is never sent, so it is never timed"
+    assert spans.values() == before, "and the window it was filtered on does not move"
 
 
 # --- media the local model does not read goes to the API (R13) ------------------------------

@@ -15,10 +15,19 @@ included rather than being excluded as a warm-up oddity - a cold start is exactl
 as a latency signal (§10.1), and hiding it would make the forecast optimistic in the one case that
 hurts most.
 
-Two limits keep the answer honest:
+Three limits keep the answer honest:
 
-* A window, so a machine that was slow last week stops deciding today. Nothing is persisted; this is
-  a running observation of this process, and a restart forgets it.
+* A window, so a machine that was slow last week stops deciding today - for as long as the window
+  keeps being fed. Nothing is persisted; this is a running observation of this process, and a
+  restart forgets it. Note what the window cannot do on its own: while the filter is keeping the
+  local leg out, no local send happens, so no sample arrives to age the old ones out. The window is
+  what makes a *recovering* leg visible again once something asks it, not a clock that expires.
+* One engine. A span is a measurement of one model on one build, so the window carries the
+  :class:`EngineIdentity` and runtime build its samples were taken on and starts empty when either
+  changes (§20 E04: a profile lapses and never inherits another model's score, and the case lists
+  runtime beside model and quantization). Without this the p95 of a slow model went on filtering the
+  fast one that replaced it, which is the same mistake §18.3 refuses for pairs, made in the one
+  place that had no identity to check.
 * A minimum sample count. One slow answer, or one timeout during a model swap, is not evidence about
   the engine, so below ``MIN_SPANS`` the filter makes no claim at all and the dial's order stands.
 
@@ -32,6 +41,8 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Iterable, Sequence
+
+from ppma.hyper_agent.ports.shadow import EngineIdentity
 
 SPAN_WINDOW = 32
 """How many recent local sends one process remembers; older ones fall out of the window."""
@@ -84,13 +95,62 @@ def over_slice(spans: Iterable[float], ceiling: float, *, minimum: int = MIN_SPA
 
 
 class LocalSpans:
-    """A bounded, in-memory record of how long this process's local sends took."""
+    """A bounded, in-memory record of how long one engine's local sends took.
 
-    def __init__(self, window: int = SPAN_WINDOW) -> None:
+    The window belongs to an engine, because a duration is evidence about that engine rather than
+    about local models in general: both the :class:`EngineIdentity` (provider, model, and the pinned
+    digest when this build chose the bytes) and the serving runtime's build, which §20 E04 counts as
+    part of the same change. ``identity`` is ``None`` until someone says which engine the samples
+    belong to; :meth:`retarget` says so, and empties the window when the answer changes, since
+    samples that cannot be attributed to this engine must not decide for it.
+    """
+
+    def __init__(
+        self,
+        window: int = SPAN_WINDOW,
+        *,
+        identity: EngineIdentity | None = None,
+        build: str | None = None,
+    ) -> None:
         if window < 1:
             raise ValueError("the span window holds at least one observation")
         self._window = window
         self._spans: deque[float] = deque(maxlen=window)
+        self._identity = identity
+        self._build = build
+
+    @property
+    def identity(self) -> EngineIdentity | None:
+        """The engine these samples were measured on, when that is known."""
+        return self._identity
+
+    @property
+    def build(self) -> str | None:
+        """The serving runtime's build these samples were measured under, when known.
+
+        ``None`` is "not known" rather than "unchanged": an attached runtime the owner started
+        leaves no build on the record, and an install that later names one is a change, because the
+        window cannot show the leg is the same under a build it was never told about.
+        """
+        return self._build
+
+    def retarget(self, identity: EngineIdentity, build: str | None = None) -> bool:
+        """Say which engine the window is about, emptying it when that engine has changed.
+
+        ``build`` is the serving runtime's build, so a runtime upgrade over the same weights empties
+        the window too: §20 E04 lists runtime beside model and quantization, and a window left from
+        another build would be a measurement of software that is no longer answering. Returns
+        whether it was emptied. A window that already holds samples and belongs to no engine is
+        emptied as well: a duration nobody can attribute is not evidence about the engine asking
+        now, which is the direction that keeps the filter from condemning a model it never measured.
+        """
+        if self._identity == identity and self._build == build:
+            return False
+        emptied = bool(self._spans)
+        self._spans.clear()
+        self._identity = identity
+        self._build = build
+        return emptied
 
     def record(self, seconds: float) -> None:
         """Keep one send's duration; a negative value is a clock that moved backwards, not a span.

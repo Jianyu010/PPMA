@@ -898,6 +898,12 @@ class LocalRouterAgent:
             await self._maybe_shadow(request, answer, view)
             return answer
         order = self._order(view, local, api)
+        # The window is this engine's, so a swap starts it empty rather than judging the new model
+        # by the old one's sends (§20 E04). The runtime's build is part of the same change: a window
+        # measured under the old one is a measurement of software that is no longer answering. Said
+        # here, once routing is committed to two engines, so the feature-off and non-interactive
+        # paths above stay exactly as they were (§17.1).
+        self._spans.retarget(_local_identity(view), view.local.runtime_version)
         first = order[0][0]
         dropped: SwitchReason | None = None
         if api is not None and self._over_window(request, view):
@@ -954,7 +960,8 @@ class LocalRouterAgent:
             # then switch - the "consider a backup only after the bound" behaviour §20 B12 forbids.
             # The rule is about the candidate, not the dial: it holds at 0 too, because step 2
             # filters before step 3 applies a preference. Nothing is known about a fresh install,
-            # so this cannot fire until the leg has actually been sent something (latency.py).
+            # and nothing is known about a model the owner has just swapped in, so this cannot fire
+            # until this engine has actually been sent something (latency.py).
             logger.info(
                 "routing: the local leg's own answers take longer than %.0fs; the API answers",
                 FIRST_SLICE_SECONDS,
