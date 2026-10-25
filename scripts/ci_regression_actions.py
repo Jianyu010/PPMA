@@ -14,10 +14,8 @@ import json
 import os
 import re
 import tempfile
-import time
 import zipfile
-from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +23,7 @@ from scripts.ci_cadence_actions import _ZIP_READ_ERRORS
 from scripts.ci_regression_metrics import (
     MetricsError,
     _envelope,
+    _history_lock,
     _identity,
     _load_history,
     _read_json,
@@ -38,28 +37,6 @@ _WORKFLOW = ".github/workflows/nightly.yml"
 _MAX_ZIP = 32 * 1024 * 1024
 _MAX_UNCOMPRESSED = 32 * 1024 * 1024
 _MAX_RECORDS = 256
-
-
-@contextmanager
-def _history_lock(history: Path) -> Iterator[None]:
-    """Serialize importers across processes; abandoned locks fail closed."""
-    history.mkdir(parents=True, exist_ok=True)
-    if history.is_symlink() or (history / "records").is_symlink():
-        raise MetricsError("unsafe metric history path")
-    lock = history / ".import-lock"
-    deadline = time.monotonic() + 5
-    while True:
-        try:
-            lock.mkdir()
-            break
-        except FileExistsError as exc:
-            if time.monotonic() >= deadline:
-                raise MetricsError("history import locked or abandoned; inspect history") from exc
-            time.sleep(0.05)
-    try:
-        yield
-    finally:
-        lock.rmdir()
 
 
 def collect(
@@ -212,7 +189,11 @@ def collect(
                         except BaseException:
                             # _write_once can publish via hardlink then fail to
                             # remove its temporary file before returning.
-                            if not existed and destination.exists():
+                            if (
+                                not existed
+                                and destination.exists()
+                                and _read_json(destination) == _envelope(record)
+                            ):
                                 inserted_paths.append(destination)
                             raise
                     after = gh.call("GET", f"/actions/runs/{run_id}")
@@ -228,7 +209,7 @@ def collect(
                     rollback_failed = False
                     for destination in reversed(inserted_paths):
                         try:
-                            destination.unlink()
+                            destination.unlink(missing_ok=True)
                         except OSError:
                             rollback_failed = True
                     if rollback_failed:
@@ -237,9 +218,9 @@ def collect(
                         raise MetricsError(
                             "metric rollback incomplete; history quarantined for inspection"
                         ) from error
-                    marker.unlink()
+                    marker.unlink(missing_ok=True)
                     raise
-                marker.unlink()
+                marker.unlink(missing_ok=True)
                 inserted = len(inserted_paths)
         return {
             "state": "PASS",
