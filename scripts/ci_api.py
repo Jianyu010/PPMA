@@ -369,6 +369,8 @@ def hygiene(
             statuses[file["previous_filename"]] = "removed"
     body = pr_info.get("body") or ""
     closing = ci_hygiene.closing_issues(body, api.repo)
+    for source in (pr_info.get("title") or "", *commit_messages):
+        closing.update(ci_hygiene.closing_issues(source, api.repo))
     issue_labels, approved = metadata.gather(
         api,
         closing=closing,
