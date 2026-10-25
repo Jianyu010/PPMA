@@ -585,9 +585,7 @@ def test_reaped_leader_never_signals_recycled_process_group(monkeypatch: Any) ->
         pid = 43213
         returncode = 1
 
-    monkeypatch.setattr(
-        os, "killpg", lambda *_args: pytest.fail("reaped PGID may be recycled")
-    )
+    monkeypatch.setattr(os, "killpg", lambda *_args: pytest.fail("reaped PGID may be recycled"))
     gui_browser._stop_server_process(cast(subprocess.Popen[bytes], Process()))
 
 
@@ -819,3 +817,60 @@ def test_direct_file_cli_uses_strict_schema_from_other_working_dir(tmp_path: Pat
     payload = json.loads((out / "result.json").read_text(encoding="utf-8"))
     assert payload["status"] == "FAIL"
     assert "duplicate YAML key" in payload["error"]
+
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process groups only")
+@pytest.mark.parametrize("error", [ProcessLookupError, PermissionError])
+def test_failed_group_term_kills_only_owned_child(
+    monkeypatch: Any, error: type[OSError]
+) -> None:
+    """F5: a failed group SIGTERM must not leak the Popen child."""
+    from tests.scenarios import gui_browser
+
+    events: list[str] = []
+
+    class Process:
+        pid = 43216
+        returncode = None
+
+        def kill(self) -> None:
+            events.append("child-kill")
+
+        def wait(self, *, timeout: int) -> int:
+            assert timeout == 5
+            events.append("wait")
+            return 0
+
+    def fail_group(_pid: int, sig: int) -> None:
+        assert sig == signal.SIGTERM  # Never risk SIGKILL on an unowned PGID.
+        events.append("term-error")
+        raise error("simulated group signalling failure")
+
+    monkeypatch.setattr(os, "killpg", fail_group)
+    gui_browser._stop_server_process(cast(subprocess.Popen[bytes], Process()))
+    assert events == ["term-error", "child-kill", "wait"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process groups only")
+def test_failed_group_and_child_kill_do_not_mask_original_error(
+    monkeypatch: Any,
+) -> None:
+    """F5: cleanup failure is bounded even when the child cannot be killed."""
+    from tests.scenarios import gui_browser
+
+    class Process:
+        pid = 43217
+        returncode = None
+
+        def kill(self) -> None:
+            raise PermissionError("simulated child kill failure")
+
+        def wait(self, *, timeout: int) -> int:
+            raise subprocess.TimeoutExpired("fake-ppma", timeout)
+
+    def fail_group(_pid: int, _sig: int) -> None:
+        raise PermissionError("simulated group signal failure")
+
+    monkeypatch.setattr(os, "killpg", fail_group)
+    gui_browser._stop_server_process(cast(subprocess.Popen[bytes], Process()))
