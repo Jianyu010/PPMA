@@ -87,9 +87,7 @@ def collect(
         items = gh.pages(f"/actions/runs/{run_id}/artifacts", key="artifacts", limit=100)
         if not isinstance(items, list):
             raise MetricsError("incomplete Actions artifact listing")
-        matches = [
-            item for item in items if isinstance(item, Mapping) and item.get("name") == name
-        ]
+        matches = [item for item in items if isinstance(item, Mapping) and item.get("name") == name]
         if len(matches) != 1:
             raise MetricsError("missing or ambiguous regression metrics artifact")
         artifact = matches[0]
@@ -152,8 +150,7 @@ def collect(
                 raise
             records = _load_history(staged)
             if any(
-                record["sha"] != expected_sha
-                or record["run_id"] != f"actions-{run_id}-{attempt}"
+                record["sha"] != expected_sha or record["run_id"] != f"actions-{run_id}-{attempt}"
                 for record in records
             ):
                 raise MetricsError("metric record is not bound to this Actions run/attempt")
@@ -172,9 +169,7 @@ def collect(
                 if destination.exists() and _read_json(destination) != _envelope(record):
                     raise MetricsError("conflicting metric history identity")
             inserted = sum(
-                _write_once(
-                    history / "records" / f"{_identity(record)}.json", _envelope(record)
-                )
+                _write_once(history / "records" / f"{_identity(record)}.json", _envelope(record))
                 for record in records
             )
         return {
