@@ -13,7 +13,7 @@ import re
 import struct
 import zipfile
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, cast
 
 from scripts.ci_cadence import Decision, nightly
 
@@ -145,7 +145,7 @@ def nightly_from_actions(gh: Any, *, run_id: int, sha: str) -> Decision:
             states[key] = _job_state(job, _PROOF_STEPS.get(key))
         # A concurrent rerun invalidates earlier green proof, even mid-collection.
         latest = gh.call("GET", f"/actions/runs/{run_id}")
-        if not _completed_nightly_identity(latest, run_id=run_id, attempt=attempt, sha=sha):
+        if not _completed_nightly_identity(latest, run_id=run_id, attempt=cast(int, attempt), sha=sha):
             return Decision("BLOCKED", "Nightly rerun or identity changed during collection", sha)
         receipt = {
             "sha": sha,
