@@ -30,7 +30,7 @@ from ppma.core.expiry import ExpiryPolicy
 from ppma.core.facade import EpistemicCore, PluginSeed
 from ppma.core.ingestor.ingestor import Ingestor
 from ppma.core.plugins.registry import PluginRegistry
-from ppma.core.surface.layout import PRICE_RATIO, SurfaceLayouts
+from ppma.core.surface.layout import PRICE_RATIO, LayoutRender, SurfaceLayouts
 from ppma.core.surface.size import DEFAULT_TRIM_THRESHOLD
 from ppma.core.views import Views
 from ppma.core.workers.settings import (
@@ -562,7 +562,7 @@ def wire_core(
     """
     registry = PluginRegistry(state)
     policy = expiry or ExpiryPolicy()
-    layouts = SurfaceLayouts(price_ratio=cache_price_ratio)
+    layouts = SurfaceLayouts(price_ratio=cache_price_ratio, observer=_log_layout_render)
     ingestor = Ingestor(
         state,
         agent,
@@ -643,3 +643,17 @@ def load_plugin_dir(directory: Path) -> list[PluginSeed]:
             )
         )
     return found
+
+
+def _log_layout_render(render: LayoutRender) -> None:
+    """One line per stable-layout render: appended or why it rebased (#1380). Names and sizes
+    only, never entry text, so the log can attribute cache resets (#677)."""
+    logger.info(
+        "surface layout render task=%s label=%s reason=%s appended=%d log_lines=%d base_tokens=%d",
+        render.task,
+        render.label,
+        render.reason,
+        render.appended,
+        render.log_lines,
+        render.base_tokens,
+    )

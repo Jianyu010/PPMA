@@ -7,6 +7,7 @@ import atexit
 import contextlib
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -22,8 +23,13 @@ from typing import Literal
 
 from ppma.common.space import ASK_SPACE
 from ppma.hyper_agent.adapters.agents._codex_session import (
+    COMPACTED,
+    DELTA,
     MAX_INPUT_CHARS,
+    RESUMED,
+    TOO_LARGE,
     CodexSession,
+    SessionKey,
     SessionPolicy,
     SessionStore,
     compacted,
@@ -71,6 +77,8 @@ from ppma.hyper_agent.ports.errors import BudgetExhaustedError, ProviderUnavaila
 
 CliKind = Literal["codex", "opencode"]
 
+
+logger = logging.getLogger(__name__)
 
 MAX_CLI_ANSWER_CHARS = 1024 * 1024
 MAX_CLI_ANSWER_EVENTS = 100_000
@@ -645,19 +653,38 @@ class CliAgent:
             self._window = await asyncio.to_thread(max_context_window, self._model or None)
         window = self._window
         key = session_key(space, workdir, self._model, request)
-        current = store.take(key, time.monotonic())
+        current, reason = store.take(key, time.monotonic())
+        try:
+            return await self._in_partition(
+                request, workdir, remaining, store, key, current, reason, window
+            )
+        finally:
+            store.release(key)
+
+    async def _in_partition(
+        self,
+        request: AskRequest,
+        workdir: Path,
+        remaining: Callable[[], float],
+        store: SessionStore,
+        key: SessionKey,
+        current: CodexSession | None,
+        reason: str,
+        window: int | None,
+    ) -> AskAnswer:
+        """``_in_session`` once its partition's session is taken (``current``, or ``None`` for
+        ``reason``); logs whether the ask resumes and why not (#1380)."""
         prompt = render_prompt(request)
         turn = resumed_turn(request, current.shown) if current is not None else None
-        if (
-            current is not None
-            and turn is not None
-            and (
-                turn.new_chars >= store.policy.delta_ratio * len(prompt)
-                or len(turn.text) > MAX_INPUT_CHARS
-            )
-        ):
-            forget(current.thread_id)
-            current = turn = None
+        if current is not None and turn is not None:
+            if turn.new_chars >= store.policy.delta_ratio * len(prompt):
+                reason = DELTA
+            elif len(turn.text) > MAX_INPUT_CHARS:
+                reason = TOO_LARGE
+            if reason != RESUMED:
+                forget(current.thread_id)
+                current = turn = None
+        _log_session(request.task, current is not None, reason)
 
         started: list[str] = []
 
@@ -772,6 +799,7 @@ class CliAgent:
                 # A session's input only grows; less means codex compacted it (#1199).
                 forget(current.thread_id)
                 current = None
+                _log_session(request.task, False, COMPACTED)
                 try:
                     remaining()
                 except TransientInferenceError:
@@ -799,3 +827,11 @@ class CliAgent:
         if current is not None:
             store.keep(key, current)
         return answer
+
+
+def _log_session(task: str, resumed: bool, reason: str) -> None:
+    """One line per Core ask on a codex session: resumed, or fresh and why (#1380). Names and
+    the task only, never prompt text, so the log can attribute restarts (#677)."""
+    logger.info(
+        "codex session task=%s start=%s reason=%s", task, "resume" if resumed else "fresh", reason
+    )
