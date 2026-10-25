@@ -32,12 +32,15 @@ def test_gui_step_is_validated_by_the_real_reservoir() -> None:
     assert case.steps[0]["gui"]["action"] == "click"
 
 
-@pytest.mark.parametrize("step", [
-    {"action": "click", "selector": "#ask", "name": "Ask"},
-    {"action": "click", "role": "button", "name": ""},
-    {"action": "fill", "role": "button", "name": "Ask", "value": "hello"},
-    {"action": "click", "role": "button", "name": {"en": "Ask"}},
-])
+@pytest.mark.parametrize(
+    "step",
+    [
+        {"action": "click", "selector": "#ask", "name": "Ask"},
+        {"action": "click", "role": "button", "name": ""},
+        {"action": "fill", "role": "button", "name": "Ask", "value": "hello"},
+        {"action": "click", "role": "button", "name": {"en": "Ask"}},
+    ],
+)
 def test_gui_step_cannot_bypass_schema(step: dict[str, object]) -> None:
     data = deepcopy(_case())
     data["steps"] = [{"gui": step}]

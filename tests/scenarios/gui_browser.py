@@ -73,9 +73,7 @@ def validate_gui_step(step: Any) -> dict[str, Any]:
         names = list(name.values())
     else:
         names = [name]
-    if any(
-        not isinstance(value, str) or not value.strip() or len(value) > 180 for value in names
-    ):
+    if any(not isinstance(value, str) or not value.strip() or len(value) > 180 for value in names):
         raise GuiCaseError("GUI step requires a nonempty accessible name")
     if action == "fill":
         if role != "textbox" or not isinstance(step.get("value"), str):
@@ -101,7 +99,11 @@ def _perform(page: Any, step: dict[str, Any], *, language: str = "en") -> None:
 
 
 def _local_json(
-    origin: str, method: str, path: str, *, payload: dict[str, Any] | None = None,
+    origin: str,
+    method: str,
+    path: str,
+    *,
+    payload: dict[str, Any] | None = None,
     timeout: float = 10.0,
 ) -> dict[str, Any]:
     """Read an owner-only local route via a direct socket, never browser/proxy routing.
@@ -165,11 +167,7 @@ def _check_ledger(origin: str, spec: Any, *, after: int = 0) -> None:
     previous = after
     for row in entries:
         cursor = row.get("cursor") if isinstance(row, dict) else None
-        if (
-            not isinstance(cursor, int)
-            or isinstance(cursor, bool)
-            or not previous < cursor <= head
-        ):
+        if not isinstance(cursor, int) or isinstance(cursor, bool) or not previous < cursor <= head:
             raise GuiCaseError("ledger evidence is stale, unordered, or beyond head")
         previous = cursor
     found = sum(
@@ -210,6 +208,8 @@ def run(
     if language not in ("en", "zh"):
         raise GuiCaseError("language must be en or zh")
     output_dir.mkdir(parents=True, exist_ok=True)
+    # A successful rerun must not inherit an earlier attempt's failure artifact.
+    (output_dir / "failure.png").unlink(missing_ok=True)
     outcome: dict[str, Any] = {"status": "FAIL", "language": language}
     page: Any | None = None
     try:
@@ -253,7 +253,10 @@ def run(
                         _perform(page, step["gui"], language=language)
                     elif step == {"wait": "settled"}:
                         _local_json(
-                            origin, "POST", "/_local/settle", payload={"timeout": 30},
+                            origin,
+                            "POST",
+                            "/_local/settle",
+                            payload={"timeout": 30},
                             timeout=35.0,
                         )
                     else:
@@ -263,15 +266,31 @@ def run(
                         raise GuiCaseError("GUI runner currently supports ledger predicates only")
                     _check_ledger(origin, predicate["ledger"], after=cursor)
                 outcome["status"] = "PASS"
+            except Exception as original_error:
+                # Preserve the first failure if cleanup raises a second exception.
+                outcome["error"] = f"{type(original_error).__name__}: {original_error}"
+                raise
             finally:
                 if page is not None and outcome["status"] != "PASS":
                     try:
                         page.screenshot(path=str(output_dir / "failure.png"), full_page=True)
                     except Exception as screenshot_error:
                         outcome["screenshot_error"] = str(screenshot_error)
-                browser.close()
+                try:
+                    browser.close()
+                except Exception as cleanup_error:
+                    outcome["status"] = "FAIL"
+                    outcome.setdefault(
+                        "error", f"{type(cleanup_error).__name__}: {cleanup_error}"
+                    )
+                    if page is not None and not (output_dir / "failure.png").exists():
+                        try:
+                            page.screenshot(path=str(output_dir / "failure.png"), full_page=True)
+                        except Exception as screenshot_error:
+                            outcome["screenshot_error"] = str(screenshot_error)
     except Exception as exc:
-        outcome["error"] = f"{type(exc).__name__}: {exc}"
+        outcome["status"] = "FAIL"
+        outcome.setdefault("error", f"{type(exc).__name__}: {exc}")
         if page is not None and not (output_dir / "failure.png").exists():
             try:
                 page.screenshot(path=str(output_dir / "failure.png"), full_page=True)
@@ -281,7 +300,6 @@ def run(
         json.dumps(outcome, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
     return outcome
-
 
 
 @contextmanager
@@ -301,8 +319,15 @@ def isolated_fake_server(*, startup_seconds: float = 20.0) -> Iterator[str]:
             port = sock.getsockname()[1]
         origin = f"http://127.0.0.1:{port}"
         allowed = {
-            "PATH", "PYTHONPATH", "VIRTUAL_ENV", "LD_LIBRARY_PATH",
-            "LANG", "LC_ALL", "SYSTEMROOT", "WINDIR", "TMPDIR",
+            "PATH",
+            "PYTHONPATH",
+            "VIRTUAL_ENV",
+            "LD_LIBRARY_PATH",
+            "LANG",
+            "LC_ALL",
+            "SYSTEMROOT",
+            "WINDIR",
+            "TMPDIR",
         }
         env = {key: value for key, value in os.environ.items() if key in allowed}
         env.update(
@@ -313,13 +338,28 @@ def isolated_fake_server(*, startup_seconds: float = 20.0) -> Iterator[str]:
             PYTHONDONTWRITEBYTECODE="1",
         )
         command = [
-            sys.executable, "-m", "ppma.cli", "serve", "--profile", "fake",
-            "--agent", "fake", "--auth", "dev", "--host", "127.0.0.1",
-            "--port", str(port),
+            sys.executable,
+            "-m",
+            "ppma.cli",
+            "serve",
+            "--profile",
+            "fake",
+            "--agent",
+            "fake",
+            "--auth",
+            "dev",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
         ]
         process = subprocess.Popen(
-            command, env=env, cwd=str(root), stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, start_new_session=True,
+            command,
+            env=env,
+            cwd=str(root),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
         )
         try:
             deadline = time.monotonic() + startup_seconds
@@ -332,11 +372,15 @@ def isolated_fake_server(*, startup_seconds: float = 20.0) -> Iterator[str]:
                 ready = False
                 try:
                     connection.request(
-                        "GET", "/_local/ledger?space=me&after=0&limit=1",
+                        "GET",
+                        "/_local/ledger?space=me&after=0&limit=1",
                         headers={"Authorization": "Bearer dev"},
                     )
                     response = connection.getresponse()
-                    payload = json.load(response)
+                    data = response.read(_MAX_OWNER_RESPONSE + 1)
+                    if len(data) > _MAX_OWNER_RESPONSE:
+                        raise GuiCaseError("readiness response exceeded size limit")
+                    payload = json.loads(data)
                     ready = (
                         response.status == 200
                         and isinstance(payload, dict)
@@ -344,7 +388,7 @@ def isolated_fake_server(*, startup_seconds: float = 20.0) -> Iterator[str]:
                         and not isinstance(payload["head"], bool)
                         and isinstance(payload.get("entries"), list)
                     )
-                except (OSError, ValueError, TimeoutError):
+                except (OSError, ValueError, TimeoutError, http.client.HTTPException):
                     pass
                 finally:
                     connection.close()
@@ -366,7 +410,6 @@ def isolated_fake_server(*, startup_seconds: float = 20.0) -> Iterator[str]:
                 process.wait(timeout=5)
 
 
-
 def main(argv: list[str] | None = None) -> int:
     """Run one checked-in GUI case against an already-running isolated fake backend."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -384,20 +427,26 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     import yaml  # type: ignore[import-untyped]  # The scenario dev toolchain supplies PyYAML.
 
-    case: Any = yaml.safe_load(args.case.read_text(encoding="utf-8"))
-    if not isinstance(case, dict):
-        raise GuiCaseError("case YAML must be a mapping")
     try:
+        case: Any = yaml.safe_load(args.case.read_text(encoding="utf-8"))
+        if not isinstance(case, dict):
+            raise GuiCaseError("case YAML must be a mapping")
         if args.spawn_fake:
             with isolated_fake_server() as origin:
                 result = run(
-                    origin, case, args.out,
-                    language=args.language, executable_path=args.chromium,
+                    origin,
+                    case,
+                    args.out,
+                    language=args.language,
+                    executable_path=args.chromium,
                 )
         else:
             result = run(
-                args.base_url, case, args.out,
-                language=args.language, executable_path=args.chromium,
+                args.base_url,
+                case,
+                args.out,
+                language=args.language,
+                executable_path=args.chromium,
             )
     except Exception as exc:
         # A failed backend startup is a failed GUI case, never an absent result.

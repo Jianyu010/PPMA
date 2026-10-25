@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -64,9 +66,7 @@ def test_accessible_control_interactions_do_not_require_chromium() -> None:
 
     page = Page()
     _perform(page, {"action": "click", "role": "button", "name": "Settings"})
-    _perform(
-        page, {"action": "fill", "role": "textbox", "name": "Ask PPMA", "value": "Atlas"}
-    )
+    _perform(page, {"action": "fill", "role": "textbox", "name": "Ask PPMA", "value": "Atlas"})
     _perform(page, {"action": "expect", "role": "button", "name": "Settings"})
 
 
@@ -78,6 +78,7 @@ def test_localized_accessible_names_are_exact() -> None:
             class Locator:
                 def click(self, *, timeout: int) -> None:
                     assert timeout == 10_000
+
             return Locator()
 
     _perform(
@@ -91,14 +92,21 @@ def test_broken_backend_route_has_no_ledger_proof(monkeypatch: Any) -> None:
     from tests.scenarios import gui_browser
 
     predicate = {"kind": "event", "type": "user.request", "count": ">=1"}
-    monkeypatch.setattr(gui_browser, "_read_json", lambda origin, path: {
-        "head": 1, "first": 1,
-        "entries": [{"cursor": 1, "kind": "event", "type": "user.request"}],
-    })
+    monkeypatch.setattr(
+        gui_browser,
+        "_read_json",
+        lambda origin, path: {
+            "head": 1,
+            "first": 1,
+            "entries": [{"cursor": 1, "kind": "event", "type": "user.request"}],
+        },
+    )
     _check_ledger("http://127.0.0.1:8765", predicate)
-    monkeypatch.setattr(gui_browser, "_read_json", lambda origin, path: {
-        "head": 0, "first": 1, "entries": [],
-    })
+    monkeypatch.setattr(
+        gui_browser,
+        "_read_json",
+        lambda origin, path: {"head": 0, "first": 1, "entries": []},
+    )
     with pytest.raises(GuiCaseError, match="expected >=1, found 0"):
         _check_ledger("http://127.0.0.1:8765", predicate)
 
@@ -151,9 +159,7 @@ def test_missing_browser_fails_closed_with_result_artifact(tmp_path: Path) -> No
         "http://127.0.0.1:8765",
         {
             "steps": [{"gui": {"action": "click", "role": "button", "name": "Ask"}}],
-            "predicates": [
-                {"ledger": {"kind": "event", "type": "user.request", "count": ">=1"}}
-            ],
+            "predicates": [{"ledger": {"kind": "event", "type": "user.request", "count": ">=1"}}],
         },
         tmp_path,
         executable_path="/definitely/not/chromium",
@@ -179,6 +185,7 @@ def test_stale_and_unordered_ledger_rows_fail_even_if_api_ignores_after(
         {"head": 10, "first": 1, "entries": [new, older]},
         {"head": 8, "first": 1, "entries": [new]},
     ):
+
         def fake_read(
             origin: str, path: str, *, response: dict[str, Any] = invalid
         ) -> dict[str, Any]:
@@ -371,8 +378,11 @@ def test_owner_api_uses_direct_loopback_socket_and_never_redirects(
     assert _local_json("http://127.0.0.1:8765", "GET", "/_local/ledger") == {"head": 1}
     with pytest.raises(GuiCaseError, match="HTTP 302"):
         _local_json(
-            "http://127.0.0.1:8765", "POST", "/_local/settle",
-            payload={"timeout": 30}, timeout=35.0,
+            "http://127.0.0.1:8765",
+            "POST",
+            "/_local/settle",
+            payload={"timeout": 30},
+            timeout=35.0,
         )
     assert observed == [
         ("GET", "/_local/ledger", None),
@@ -409,3 +419,103 @@ def test_owner_api_rejects_non_json_and_oversized_evidence(monkeypatch: Any) -> 
         _local_json("http://127.0.0.1:8765", "GET", "/_local/ledger")
     with pytest.raises(GuiCaseError, match="size limit"):
         _local_json("http://127.0.0.1:8765", "GET", "/_local/ledger")
+
+
+def test_browser_cleanup_failure_never_preserves_pass_or_masks_original(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    """F4: teardown failure is FAIL, and a broken step remains the primary error."""
+    from tests.scenarios import gui_browser
+
+    class Browser:
+        fail_step = False
+
+        def __enter__(self) -> Browser:
+            return self
+
+        def __exit__(self, *_args: Any) -> None:
+            return None
+
+        @property
+        def chromium(self) -> Browser:
+            return self
+
+        def launch(self, **_kwargs: Any) -> Browser:
+            return self
+
+        def new_context(self, **_kwargs: Any) -> Browser:
+            return self
+
+        def add_init_script(self, *_args: Any) -> None:
+            return None
+
+        def route(self, *_args: Any) -> None:
+            return None
+
+        def route_web_socket(self, *_args: Any) -> None:
+            return None
+
+        def new_page(self) -> Browser:
+            return self
+
+        def goto(self, *_args: Any, **_kwargs: Any) -> Any:
+            return type("Response", (), {"ok": True})()
+
+        def get_by_role(self, *_args: Any, **_kwargs: Any) -> Browser:
+            return self
+
+        def click(self, **_kwargs: Any) -> None:
+            if self.fail_step:
+                raise ValueError("original step failed")
+
+        def screenshot(self, *, path: str, full_page: bool) -> None:
+            assert full_page
+            Path(path).write_bytes(b"png")
+
+        def close(self) -> None:
+            raise RuntimeError("cleanup failed")
+
+    browser = Browser()
+    monkeypatch.setattr(
+        gui_browser, "import_module", lambda _: SimpleNamespace(sync_playwright=lambda: browser)
+    )
+    monkeypatch.setattr(gui_browser, "_read_json", lambda *_args: {"head": 0})
+    monkeypatch.setattr(gui_browser, "_check_ledger", lambda *_args, **_kwargs: None)
+    case = {
+        "steps": [{"gui": {"action": "click", "role": "button", "name": "Ask"}}],
+        "predicates": [{"ledger": {"kind": "event", "type": "user.request", "count": ">=1"}}],
+    }
+    for bad_step, expected in ((False, "cleanup failed"), (True, "original step failed")):
+        browser.fail_step = bad_step
+        result = gui_browser.run("http://127.0.0.1:8765", case, tmp_path)
+        assert result["status"] == "FAIL"
+        assert expected in result["error"]
+        assert (tmp_path / "failure.png").exists()
+
+
+def test_successful_rerun_removes_stale_failure_screenshot(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    """F7: a reused result directory does not retain yesterday's failure.png."""
+    from tests.scenarios import gui_browser
+
+    old = tmp_path / "failure.png"
+    old.write_bytes(b"previous run")
+    monkeypatch.setattr(gui_browser, "import_module", lambda _: None)
+    result = gui_browser.run("http://127.0.0.1:8765", {}, tmp_path)
+    assert result["status"] == "FAIL"
+    assert not old.exists()
+
+
+@pytest.mark.parametrize("text", ["[[", "- not-a-mapping", "none"])
+def test_invalid_case_yaml_writes_fail_artifact(tmp_path: Path, text: str) -> None:
+    """F6: invalid manifests emit a machine-readable failure, not a missing result."""
+    from tests.scenarios.gui_browser import main
+
+    case = tmp_path / "case.yaml"
+    case.write_text(text, encoding="utf-8")
+    out = tmp_path / "results"
+    assert main(["--spawn-fake", "--case", str(case), "--out", str(out)]) == 1
+    result = json.loads((out / "result.json").read_text(encoding="utf-8"))
+    assert result["status"] == "FAIL"
+    assert "error" in result
