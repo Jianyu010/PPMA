@@ -350,25 +350,43 @@ def _stop_server_process(process: subprocess.Popen[bytes]) -> None:
         pass
 
 
-def _listener_owned_by_child(pid: int, port: int, *, proc_root: Path = Path("/proc")) -> bool:
-    """Prove the selected Linux loopback listener belongs to our spawned process.
+def _proc_loopback_hex(byteorder: str) -> str:
+    """Linux /proc/net/tcp stores IPv4 words in the host's byte order."""
+    return f"{int.from_bytes(socket.inet_aton('127.0.0.1'), byteorder):08X}"
 
-    A free-port probe releases the reservation before Uvicorn binds. A foreign
-    service can win that race and return ledger-shaped JSON; readiness alone
-    is not proof of process identity. Read Linux's socket inode and match it
-    against the child process's own file descriptors. Fail closed when /proc
-    is unavailable or the listener is not owned by this child.
+
+def _listener_owned_by_child(
+    pid: int, port: int, *, proc_root: Path = Path("/proc")
+) -> bool | None:
+    """Verify loopback listener ownership without trusting ledger-shaped HTTP.
+
+    True means the listener inode is open by the spawned PID, False means
+    no such owned listener was found; None means ownership could not be
+    verified on this platform or with these procfs permissions. Only True
+    permits readiness. The fake server is explicitly IPv4 loopback-bound:
+    wildcard and IPv6 listeners are not accepted as proof.
     """
-    if sys.platform != "linux" or pid <= 0 or not 0 < port <= 65535:
+    if sys.platform != "linux":
+        return None
+    if pid <= 0 or not 0 < port <= 65535:
         return False
     try:
         inodes: set[str] = set()
+        loopback_hex = _proc_loopback_hex(sys.byteorder)
         for row in (proc_root / "net" / "tcp").read_text(encoding="ascii").splitlines()[1:]:
             fields = row.split()
             if len(fields) < 10:
-                return False
-            address, raw_port = fields[1].split(":")
-            if address == "0100007F" and fields[3] == "0A" and int(raw_port, 16) == port:
+                continue  # A malformed procfs row is not evidence of ownership.
+            try:
+                address, raw_port = fields[1].split(":")
+                matches = (
+                    int(address, 16) == int(loopback_hex, 16)
+                    and fields[3] == "0A"
+                    and int(raw_port, 16) == port
+                )
+            except ValueError:
+                continue
+            if matches:
                 inodes.add(fields[9])
         if not inodes:
             return False
@@ -379,8 +397,8 @@ def _listener_owned_by_child(pid: int, port: int, *, proc_root: Path = Path("/pr
                     return True
             except OSError:
                 continue
-    except (OSError, ValueError):
-        return False
+    except OSError:
+        return None
     return False
 
 
@@ -392,6 +410,8 @@ def isolated_fake_server(*, startup_seconds: float = 20.0) -> Iterator[str]:
     environment without inherited model credentials. The server is terminated
     even if browser navigation or assertions fail.
     """
+    if sys.platform != "linux":
+        raise GuiCaseError("isolated fake listener identity requires Linux /proc")
     with tempfile.TemporaryDirectory(prefix="ppma-gui-fake-") as directory:
         root = Path(directory)
         # The server must bind its own port; a failed bind exits rather than
@@ -480,7 +500,10 @@ def isolated_fake_server(*, startup_seconds: float = 20.0) -> Iterator[str]:
                     # A process that dies during readiness is not evidence.
                     if process.poll() is not None:
                         raise GuiCaseError("isolated fake PPMA died during readiness")
-                    if not _listener_owned_by_child(getattr(process, "pid", -1), port):
+                    ownership = _listener_owned_by_child(getattr(process, "pid", -1), port)
+                    if ownership is None:
+                        raise GuiCaseError("cannot verify readiness listener: Linux /proc unavailable")
+                    if not ownership:
                         raise GuiCaseError("readiness listener is not owned by spawned fake PPMA")
                     yield origin
                     return
