@@ -114,7 +114,7 @@ def router_for(manager: EngineSettings, *, setup_token: str) -> APIRouter:
 
     @router.get("/_local/routing/diagnostics", response_model=RoutingCounts)
     def routing_diagnostics(response: Response) -> RoutingCounts:
-        """How routing answered since this process started: counts only, never content (#773)."""
+        """How routing answered since this process started: counts and durations, never content."""
         response.headers["Cache-Control"] = "no-store"
         return manager.routing_counts()
 

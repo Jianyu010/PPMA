@@ -857,6 +857,61 @@ def test_both_targets_failing_is_counted_as_one_failed_ask() -> None:
     assert counts.answered_local == 0
 
 
+def test_how_long_the_reply_took_is_counted_with_the_answer() -> None:
+    """§16 asks for the reply's own duration: what the owner waited for, not one leg's timer."""
+    clock = Clock()
+    stats = SwitchStats(clock=clock)
+    local = Spends("local", clock=clock, seconds=2.5)
+    _run(_router(Leg("api"), local, _view(strictness=0), clock=clock, stats=stats))
+    counts = stats.snapshot()
+    assert counts.last_latency_ms == 2500
+    assert counts.last_at == clock.now, "the duration and the timestamp describe the same instant"
+
+
+def test_the_duration_covers_both_legs_and_is_not_the_first_one() -> None:
+    """A switch is one reply: the number has to be the whole ask, not the attempt that failed."""
+    stats = SwitchStats()
+    clock = Clock()
+    local = Spends("local", clock=clock, seconds=3.0, error=TimeoutError("local is slow"))
+    api = Spends("api", clock=clock, seconds=1.5)
+    _run(_router(api, local, _view(strictness=0), clock=clock, stats=stats))
+    assert stats.snapshot().last_latency_ms == 4500
+
+
+def test_a_promoted_answer_is_timed_like_any_other_reply() -> None:
+    """§13 point 7 is the other way a local reply happens, and it spends the owner's time too."""
+    clock = Clock()
+    stats = SwitchStats(clock=clock)
+    api = Spends("api", clock=clock, seconds=4.0, error=TransientInferenceError("api is down"))
+    router = _router(
+        api,
+        Leg("local"),
+        _view(strictness=100, shadow=True),
+        clock=clock,
+        stats=stats,
+        shadow=Promoted(),
+    )
+    answer = _run(router)
+    assert answer.provenance is not None
+    assert answer.provenance.adapter == "local"
+    counts = stats.snapshot()
+    assert (counts.answered_local, counts.switched) == (1, 1)
+    assert counts.last_latency_ms == 4000
+
+
+def test_a_reply_that_never_came_is_timed_too() -> None:
+    """The last of the three record sites: a failed ask still spent the owner's time."""
+    stats = SwitchStats()
+    clock = Clock()
+    local = Spends("local", clock=clock, seconds=2.0, error=TimeoutError("local is slow"))
+    api = Leg("api", error=TransientInferenceError("api is down"))
+    with pytest.raises(TransientInferenceError):
+        _run(_router(api, local, _view(strictness=0), clock=clock, stats=stats))
+    counts = stats.snapshot()
+    assert counts.last_latency_ms == 2000
+    assert counts.reasons == {"error": 1}, "one reason per ask: the failure that ended it"
+
+
 def test_no_time_left_is_counted_as_out_of_time() -> None:
     """Nothing was called, so the reason has to say that rather than blaming an engine."""
     stats = SwitchStats()

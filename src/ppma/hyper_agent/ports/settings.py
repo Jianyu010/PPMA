@@ -606,6 +606,20 @@ class RoutingCounts(BaseModel):
     is recorded.
     """
     last_at: datetime | None = None
+    last_latency_ms: int | None = None
+    """How long the last routed ask took, in whole milliseconds: the reply's own latency (§16).
+
+    Measured from the moment the router started its first attempt to the answer, or to the last
+    failure — the same origin ``interactive_deadline_seconds`` counts from, so the number can be
+    read against the bound it had to stay inside. What it is not: a model time, a time to first
+    token, or a separation of the engine's own queueing from the network. The filters that ran
+    before the first send and the shadow comparison offered after the answer are outside it, since
+    neither is part of what the owner waited for.
+
+    ``None`` until a routed ask has happened, and never a zero standing in for "not measured": the
+    field describes the last ask, so an ask that could not be timed clears it rather than leaving
+    an older duration beside a newer ``last_at``.
+    """
     shadow: ShadowCoverage = Field(default_factory=ShadowCoverage)
     """What shadow learning did, kept beside the routing counts because it is read the same way."""
 

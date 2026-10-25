@@ -1011,6 +1011,7 @@ def test_routing_diagnostics_starts_empty_and_is_not_cached(client: TestClient) 
     assert body["reasons"] == {}
     assert body["last_reason"] is None
     assert body["last_at"] is None
+    assert body["last_latency_ms"] is None, "no reply yet, so there is no duration to report"
     # H03/H05: the shadow block is part of the same answer, and it starts as a readable zero.
     assert body["shadow"]["stored"] == 0
     assert body["shadow"]["held"] == 0
@@ -1029,7 +1030,7 @@ def test_the_manager_reports_the_counts_the_router_recorded(
 ) -> None:
     """The counters the router writes are the ones the owner reads: one object, one story."""
     manager = _manager(tmp_path / "engines.json", monkeypatch)
-    manager.switch_stats.record(first="local", answered="api", reason="timeout")
+    manager.switch_stats.record(first="local", answered="api", reason="timeout", latency_ms=2400)
     counts = manager.routing_counts()
     assert counts.asks == 1
     assert counts.first_local == 1
@@ -1037,6 +1038,7 @@ def test_the_manager_reports_the_counts_the_router_recorded(
     assert counts.switched == 1
     assert counts.reasons == {"timeout": 1}
     assert counts.last_reason == "timeout"
+    assert counts.last_latency_ms == 2400, "the duration the router measured reaches the owner"
 
 
 def test_the_diagnostics_say_why_no_shadow_pairs_exist(

@@ -57,6 +57,7 @@ class SwitchStats:
         self._reasons: Counter[str] = Counter()
         self._last_reason: SwitchReason | None = None
         self._last_at: datetime | None = None
+        self._last_latency_ms: int | None = None
 
     def record(
         self,
@@ -65,6 +66,7 @@ class SwitchStats:
         answered: RouteTarget | None,
         reason: SwitchReason | None = None,
         not_asked: bool = False,
+        latency_ms: int | None = None,
     ) -> None:
         """Count one ask: ``first`` was tried first, ``answered`` answered (``None``: nobody).
 
@@ -77,6 +79,13 @@ class SwitchStats:
         ``not_asked`` says a filter is what dropped it. It is an argument of its own rather than
         something read off ``reason`` because the two part company when the API then fails: the
         failure is what ``reason`` records, and the filter before it would leave no trace at all.
+
+        ``latency_ms`` is how long this ask took, in whole milliseconds, between the moment the
+        router started its first attempt and this record - the reply's own latency, measured
+        against the same origin as the bound it had to stay inside (§16). ``None`` means the
+        caller did not measure it. It is written on every ask rather than only when a value
+        arrives: the field describes the last ask, so an untimed one has to clear it instead of
+        leaving the previous reply's duration beside a newer ``last_at``.
         """
         with self._lock:
             self._asks += 1
@@ -93,6 +102,7 @@ class SwitchStats:
                 self._reasons[reason] += 1
                 self._last_reason = reason
             self._last_at = self._clock()
+            self._last_latency_ms = latency_ms
 
     def snapshot(self) -> RoutingCounts:
         """A consistent copy of the counts, named the way the API and the GUI read them."""
@@ -109,4 +119,5 @@ class SwitchStats:
                 reasons=dict(self._reasons),
                 last_reason=self._last_reason,
                 last_at=self._last_at,
+                last_latency_ms=self._last_latency_ms,
             )

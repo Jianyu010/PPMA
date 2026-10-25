@@ -589,6 +589,10 @@ class LocalRouterAgent:
                 return (("local", local), ("api", api))
         return (("api", api), ("local", local))
 
+    def _since(self, started: datetime) -> int:
+        """Whole milliseconds from ``started`` to now, never negative — the reply's own time."""
+        return max(0, int((self._clock() - started).total_seconds() * 1000))
+
     def _record(
         self,
         first: Target,
@@ -596,18 +600,26 @@ class LocalRouterAgent:
         reason: SwitchReason | None = None,
         *,
         not_asked: bool = False,
+        latency_ms: int | None = None,
     ) -> None:
-        """Count one routed ask, if a counter was wired (#773 §16)."""
+        """Count one routed ask and how long it took, if a counter was wired (#773 §16)."""
         if self._stats is not None:
-            self._stats.record(first=first, answered=answered, reason=reason, not_asked=not_asked)
+            self._stats.record(
+                first=first,
+                answered=answered,
+                reason=reason,
+                not_asked=not_asked,
+                latency_ms=latency_ms,
+            )
 
     async def _send(self, target: Target, agent: Agent, request: AskRequest) -> AskAnswer:
         """Ask one target, timing a local send and counting it so an uninstall can wait (§8.2, D15).
 
         The timing is this process's own observation of the local leg: start and end come from the
         router's clock, and a failed or timed-out send is recorded too, because "it hit the slice"
-        is exactly the answer that matters for §20 B12. The API leg is not timed: its slice is a
-        constant here and nothing filters on it.
+        is exactly the answer that matters for §20 B12. This is the local leg's own duration, read
+        by the B12 filter; an API leg is not timed here, and §16's reply duration is measured once
+        around the whole ask in ``ask`` rather than out of these.
         """
         if target != "local":
             return await agent.ask(request)
@@ -986,7 +998,7 @@ class LocalRouterAgent:
                             "routing: the local shadow answered %s after the API failed",
                             request.task,
                         )
-                        self._record(first, "local", reasons[0])
+                        self._record(first, "local", reasons[0], latency_ms=self._since(started))
                         return promotion.answer
                     if promotion is not None and promotion.already_tried:
                         logger.info(
@@ -1003,7 +1015,11 @@ class LocalRouterAgent:
             # That filter is counted as a skip as well, since the reason above says which filter
             # only while the API went on to answer; the count says it either way.
             self._record(
-                first, target, reasons[0] if reasons else None, not_asked=dropped is not None
+                first,
+                target,
+                reasons[0] if reasons else None,
+                not_asked=dropped is not None,
+                latency_ms=self._since(started),
             )
             if target == "api":
                 # The API answered: this is the request a shadow may also ask the local engine.
@@ -1011,7 +1027,11 @@ class LocalRouterAgent:
                 await self._maybe_shadow(request, answer, view)
             return answer
         self._record(
-            first, None, reasons[-1] if reasons else "out-of-time", not_asked=dropped is not None
+            first,
+            None,
+            reasons[-1] if reasons else "out-of-time",
+            not_asked=dropped is not None,
+            latency_ms=self._since(started),
         )
         if last is not None:
             raise last

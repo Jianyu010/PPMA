@@ -741,6 +741,7 @@ export default {
   "The local model was not asked: it does not read this kind of file.": "没有交给本地模型：这种文件它读不了。",
   "The local model was not asked: its own answers take longer than one attempt.": "没有交给本地模型：它自己的回答比一次尝试能等的时间还长。",
   "The local model was not asked: the text is longer than one message shows.": "没有交给本地模型：文本比一条消息能显示的更长。",
+  "The last ask took {n} s.": "最近一次提问用时 {n} 秒。",
   "Add a local model": "添加本地模型",
   "PPMA can download and check one for you. Answering from the API engine alone works too.": "PPMA 可以为你下载并检查一个本地模型。只用 API 模型回答也完全可以。",
   "PPMA has not read what this machine could run.": "PPMA 还没有读取这台机器能运行什么。",

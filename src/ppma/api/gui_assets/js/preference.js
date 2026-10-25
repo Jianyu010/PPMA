@@ -127,6 +127,15 @@ export function activityItems(counts) {
     // local model from being asked is described as that, never as a failure (reasonSentence).
     items.push({ key: reasonSentence(reason), vars: {} });
   }
+  const elapsed = counts?.last_latency_ms;
+  if (typeof elapsed === "number" && elapsed >= 0) {
+    // §16's full reply latency, as this router could see it: from its first send to the answer or
+    // the last failure, so it reads against the bound it had to stay inside. Seconds with one
+    // decimal — whole milliseconds are unreadable on a card, and whole seconds would show a fast
+    // local reply as "0 s". It is a duration, not a count, so it carries no "of them", and it is
+    // said of the last *ask* whatever its outcome: one that failed took that long to fail.
+    items.push({ key: "The last ask took {n} s.", vars: { n: (elapsed / 1000).toFixed(1) } });
+  }
   return items;
 }
 

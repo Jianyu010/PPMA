@@ -433,6 +433,8 @@ def test_the_counts_become_sentences_in_order() -> None:
         filtered_failure: dial.activityItems({{ asks: 1, first_local: 1, answered_api: 0,
           switched: 0, not_asked: 1, failed: 1, reasons: {{ error: 1 }}, last_reason: "error" }})
           .map((item) => [item.key, item.vars]),
+        timed: dial.activityItems({{ asks: 1, answered_local: 1, last_latency_ms: 2400 }})
+          .map((item) => [item.key, item.vars]),
       }}));
     """
     answer = _run_node(script)
@@ -442,6 +444,13 @@ def test_the_counts_become_sentences_in_order() -> None:
         ["The local model was not asked for {n} of them.", {"n": 1}],
         ["{n} switched to the other engine.", {"n": 2}],
         ["Last failure: no answer in time.", {}],
+    ], "no duration was reported, so the card claims none"
+    # §16's full reply duration: the last ask's own time, said after the reason and in seconds,
+    # because a duration is not a count and "0 s" would be a lie about a fast local reply.
+    assert answer["timed"] == [
+        ["Since PPMA started: {n} went through routing.", {"n": 1}],
+        ["The local model answered {n} of them.", {"n": 1}],
+        ["The last ask took {n} s.", {"n": "2.4"}],
     ]
     # No routed reply yet, or no readable counts: no line at all, rather than a row of zeroes.
     assert answer["quiet"] == []

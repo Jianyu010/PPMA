@@ -549,12 +549,22 @@ is "answered by other than the dial's first target" and a filter removes that ta
 bound starts — the filter's own sentence is what says why. Those asks are counted separately as
 well, "the local model was not asked for *n* of them", because the reason list cannot answer how
 many there were: when the API then fails, the failure is the reason that gets recorded and the
-filter before it leaves no trace in that counter. It reads as a record of the process, so it says
-"since PPMA started" rather than implying a lifetime total, and it appears only once a routed
-ask has happened: before that, or when the counts cannot be read, the card shows no line at all
-instead of a row of zeroes it cannot vouch for. A reason this build does not recognize is named
-rather than hidden, in a sentence that claims neither kind, because which one it is cannot be
-known here. The line never says which reply, what was asked or what was answered, because the
+filter before it leaves no trace in that counter. One of the card's lines is not a count: *the
+last ask took n s* is §16's full reply duration, from the router's first send to the answer or to
+the last failure — the same instant the interactive bound counts from, so the number can be read
+against the bound it had to stay inside. It is about the last ask whatever its outcome, since one
+that got no answer still took that long to fail, and for that reason it carries no "of them". It
+is neither a model time nor a time to first token: the engine's own queueing is inside it, while
+the filters that ran before the first send and the shadow comparison offered after the answer are
+outside, because neither is part of what the owner waited for. It is written in seconds with one
+decimal — whole milliseconds are unreadable on a card, and whole seconds would show a fast local
+reply as "0 s". It reads as a record of the process, so it says "since PPMA started" rather than
+implying a lifetime total, and it appears only once a routed ask has happened: before that, or
+when the counts cannot be read, the card shows no line at all instead of a row of zeroes it cannot
+vouch for. The duration line appears the same way, and only once a reply has been timed: an ask
+whose time was not measured clears the field rather than leaving an older reply's duration beside
+a newer timestamp. A reason this build does not recognize is named rather than hidden, in a
+sentence that claims neither kind, because which one it is cannot be known here. The line never says which reply, what was asked or what was answered, because the
 counters carry none of that.
 
 **An install is a record with a strict walk, not a request.** `runtime/local_install.py` keeps

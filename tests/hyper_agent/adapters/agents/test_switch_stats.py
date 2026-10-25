@@ -26,6 +26,7 @@ def test_a_fresh_process_counts_nothing() -> None:
     assert counts.failed == 0
     assert counts.reasons == {}
     assert counts.last_at is None
+    assert counts.last_latency_ms is None
 
 
 def test_an_answer_from_the_first_target_is_not_a_switch() -> None:
@@ -138,6 +139,33 @@ def test_a_filter_is_still_counted_when_the_api_then_failed() -> None:
     counts = stats.snapshot()
     assert (counts.failed, counts.not_asked, counts.switched) == (1, 1, 0)
     assert counts.reasons == {"timeout": 1}, "the filter before the failure is not in this counter"
+
+
+def test_how_long_the_last_ask_took_is_kept_beside_what_it_did() -> None:
+    """§16 asks for the reply's latency to be readable, not only how it was answered."""
+    stats = _stats()
+    stats.record(first="local", answered="local", latency_ms=2400)
+    counts = stats.snapshot()
+    assert counts.last_latency_ms == 2400
+    assert counts.last_at == NOW
+
+
+def test_the_duration_is_of_the_last_ask_not_the_last_measured_one() -> None:
+    """An untimed ask clears it: an older reply's duration beside a newer timestamp would lie."""
+    stats = _stats()
+    stats.record(first="api", answered="api", latency_ms=1200)
+    stats.record(first="api", answered=None, reason="error")
+    counts = stats.snapshot()
+    assert counts.last_latency_ms is None
+    assert counts.last_at == NOW
+    assert counts.failed == 1
+
+
+def test_a_failure_still_took_the_time_it_took() -> None:
+    """The duration is not a property of success: an ask that failed to answer took that long."""
+    stats = _stats()
+    stats.record(first="local", answered=None, reason="timeout", latency_ms=30000)
+    assert stats.snapshot().last_latency_ms == 30000
 
 
 def test_a_local_failure_is_not_an_ask_the_local_model_was_not_given() -> None:
