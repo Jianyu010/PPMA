@@ -166,6 +166,84 @@ class ReservoirTests(unittest.TestCase):
         with pytest.raises(ValidationProblem, match="entrypoint"):
             load_reservoir(self.root)
 
+    def test_entrypoint_must_be_a_checked_in_python_function(self) -> None:
+        module = self.root / "case-family" / "cases" / "first-case" / "run.py"
+        module.write_text(
+            "raise RuntimeError('must not be imported')\ndef run():\n    return None\n",
+            encoding="utf-8",
+        )
+        valid = "tests/scenarios/case-family/cases/first-case/run.py::run"
+        self._broken_case(implementation="automated", entrypoint=valid)
+        assert load_reservoir(self.root)[0][1]
+        for invalid in (
+            "tests/scenarios/case-family/cases/missing.py::run",
+            "../../../../etc/passwd::run",
+            "tests/scenarios/case-family/cases/first-case/run.py",
+            "tests/scenarios/case-family/cases/first-case/run.py::",
+            "tests/scenarios/case-family/cases/first-case/run.py::run;bad",
+            "tests/scenarios/case-family/cases/first-case/run.txt::run",
+            "tests/scenarios/case-family/cases/first-case/run.py::misspelled",
+        ):
+            with self.subTest(invalid=invalid):
+                self._broken_case(implementation="automated", entrypoint=invalid)
+                with pytest.raises(ValidationProblem, match=r"entrypoint|checked-in"):
+                    load_reservoir(self.root)
+        module.write_text(
+            "class Steps:\n    async def run(self):\n        pass\n", encoding="utf-8"
+        )
+        self._broken_case(
+            implementation="in-suite", entrypoint=valid.replace("::run", "::Steps::run")
+        )
+        assert load_reservoir(self.root)[0][1]
+        self._broken_case(implementation="in-suite", entrypoint=valid.replace("::run", "::Steps"))
+        with pytest.raises(ValidationProblem, match="function"):
+            load_reservoir(self.root)
+        module.write_text("def broken(:\n", encoding="utf-8")
+        self._broken_case(implementation="automated", entrypoint=valid)
+        with pytest.raises(ValidationProblem, match="source"):
+            load_reservoir(self.root)
+
+    def test_duplicate_case_differs_only_by_id_rejected(self) -> None:
+        second = self.root / "case-family" / "cases" / "second-case" / "case.yaml"
+        self._write(second, {**_case(), "id": "second-case"})
+        fixture = second.parent / "fixtures" / "data.json"
+        fixture.parent.mkdir(parents=True)
+        fixture.write_text(json.dumps({"synthetic": True}), encoding="utf-8")
+        with pytest.raises(ValidationProblem, match="same semantic hash"):
+            load_reservoir(self.root)
+        self._write(second, {**_case(), "id": "second-case", "differs_by": "route"})
+        with pytest.raises(ValidationProblem, match="same semantic hash"):
+            load_reservoir(self.root)
+        renamed = second.parent / "fixtures" / "renamed.json"
+        renamed.write_text(fixture.read_text(encoding="utf-8"), encoding="utf-8")
+        self._write(second, {**_case(), "id": "second-case", "fixtures": ["fixtures/renamed.json"]})
+        with pytest.raises(ValidationProblem, match="same semantic hash"):
+            load_reservoir(self.root)
+
+        # A different route/wording/state is a distinct case; its public hash
+        # still includes the stable case ID for evidence/record linkage.
+        self._write(
+            second,
+            {**_case(), "id": "second-case", "steps": [{"request": "Another real request"}]},
+        )
+        cases = load_reservoir(self.root)[0][1]
+        assert len(cases) == 2
+        assert cases[0][1] != cases[1][1]
+
+    def test_malformed_step_or_predicate_is_validation_error(self) -> None:
+        invalid_inputs: tuple[dict[str, Any], ...] = (
+            {"steps": [None]},
+            {"steps": ["request"]},
+            {"steps": [{}]},
+            {"predicates": [42]},
+            {"predicates": [{"ledger": None}]},
+        )
+        for override in invalid_inputs:
+            with self.subTest(override=override):
+                self._broken_case(**override)
+                with pytest.raises(ValidationProblem):
+                    load_reservoir(self.root)
+
     def test_index_and_check_are_offline(self) -> None:
         assert main(["check", "--root", str(self.root)]) == 0
         assert main(["index", "--root", str(self.root)]) == 0
