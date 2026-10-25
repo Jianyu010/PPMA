@@ -62,6 +62,7 @@ def test_every_offline_quality_primitive_is_zero_network(
             expected_case_ids=(original.id,),
             required_invariants=DEFAULT_HARD_INVARIANTS,
             assessed_on=TODAY,
+            tier="weekly",
         )
         assert report["verdict"] == "PASS"
         assert triage_templates("offline", summary) == []
