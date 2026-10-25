@@ -1,0 +1,522 @@
+"""Offline GUI driver tests: accessible actions, strict evidence, and no arbitrary selectors."""
+
+from __future__ import annotations
+
+import http.client
+import json
+import subprocess
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from tests.scenarios.gui_browser import (
+    GuiCaseError,
+    _check_ledger,
+    _guard,
+    _local_json,
+    _origin,
+    _perform,
+    validate_gui_step,
+)
+
+
+def test_strict_gui_actions_and_loopback_origin() -> None:
+    for invalid in (
+        {"action": "click", "selector": "#save", "name": "Save"},
+        {"action": "click", "role": "button", "name": ""},
+        {"action": "fill", "role": "button", "name": "Save", "value": "x"},
+        {"action": "expect", "role": "heading", "name": "X", "value": "x"},
+        {"action": "click", "role": ["button"], "name": "Ask"},
+        {"action": "click", "role": "button", "name": {"en": "Ask"}},
+        {"action": "click", "role": "button", "name": {"en": "", "zh": "发送"}},
+    ):
+        with pytest.raises(GuiCaseError):
+            validate_gui_step(invalid)
+    for url in (
+        "https://127.0.0.1:8765",
+        "http://localhost:8765",
+        "http://127.0.0.1:8765@evil.test",
+        "http://127.0.0.1:8765/app/",
+    ):
+        with pytest.raises(GuiCaseError):
+            _origin(url)
+
+
+def test_accessible_control_interactions_do_not_require_chromium() -> None:
+    """The PR gate can test selectors offline; a separate runner owns browser E2E."""
+
+    class Locator:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def click(self, *, timeout: int) -> None:
+            assert (self.name, timeout) == ("Settings", 10_000)
+
+        def fill(self, value: str, *, timeout: int) -> None:
+            assert (self.name, value, timeout) == ("Ask PPMA", "Atlas", 10_000)
+
+        def wait_for(self, *, state: str, timeout: int) -> None:
+            assert (self.name, state, timeout) == ("Settings", "visible", 10_000)
+
+    class Page:
+        def get_by_role(self, role: str, *, name: str, exact: bool) -> Locator:
+            assert exact is True
+            assert (role, name) in {("button", "Settings"), ("textbox", "Ask PPMA")}
+            return Locator(name)
+
+    page = Page()
+    _perform(page, {"action": "click", "role": "button", "name": "Settings"})
+    _perform(page, {"action": "fill", "role": "textbox", "name": "Ask PPMA", "value": "Atlas"})
+    _perform(page, {"action": "expect", "role": "button", "name": "Settings"})
+
+
+def test_localized_accessible_names_are_exact() -> None:
+    class Page:
+        def get_by_role(self, role: str, *, name: str, exact: bool) -> Any:
+            assert (role, name, exact) == ("button", "发送", True)
+
+            class Locator:
+                def click(self, *, timeout: int) -> None:
+                    assert timeout == 10_000
+
+            return Locator()
+
+    _perform(
+        Page(),
+        {"action": "click", "role": "button", "name": {"en": "Ask", "zh": "发送"}},
+        language="zh",
+    )
+
+
+def test_broken_backend_route_has_no_ledger_proof(monkeypatch: Any) -> None:
+    from tests.scenarios import gui_browser
+
+    predicate = {"kind": "event", "type": "user.request", "count": ">=1"}
+    monkeypatch.setattr(
+        gui_browser,
+        "_read_json",
+        lambda origin, path: {
+            "head": 1,
+            "first": 1,
+            "entries": [{"cursor": 1, "kind": "event", "type": "user.request"}],
+        },
+    )
+    _check_ledger("http://127.0.0.1:8765", predicate)
+    monkeypatch.setattr(
+        gui_browser,
+        "_read_json",
+        lambda origin, path: {"head": 0, "first": 1, "entries": []},
+    )
+    with pytest.raises(GuiCaseError, match="expected >=1, found 0"):
+        _check_ledger("http://127.0.0.1:8765", predicate)
+
+
+class _Route:
+    def __init__(self, url: str) -> None:
+        self.request = type("Request", (), {"url": url})()
+        self.action = ""
+
+    def continue_(self) -> None:
+        self.action = "continue"
+
+    def abort(self, code: str) -> None:
+        self.action = code
+
+
+def test_external_network_and_origin_prefix_are_denied() -> None:
+    for url, expected in (
+        ("http://127.0.0.1:8765/app/", "continue"),
+        ("http://127.0.0.1:8765.evil.test/app/", "blockedbyclient"),
+        ("https://example.test/app/", "blockedbyclient"),
+    ):
+        route = _Route(url)
+        _guard(route, "http://127.0.0.1:8765")
+        assert route.action == expected
+
+
+def test_ledger_predicate_never_accepts_preexisting_evidence(monkeypatch: Any) -> None:
+    """A previous user.request cannot make a broken GUI button appear to work."""
+    from tests.scenarios import gui_browser
+
+    def fake_read(origin: str, path: str) -> dict[str, Any]:
+        assert "after=7" in path
+        return {"head": 7, "first": 1, "entries": []}
+
+    monkeypatch.setattr(gui_browser, "_read_json", fake_read)
+    with pytest.raises(GuiCaseError, match="expected >=1, found 0"):
+        _check_ledger(
+            "http://127.0.0.1:8765",
+            {"kind": "event", "type": "user.request", "count": ">=1"},
+            after=7,
+        )
+
+
+def test_missing_browser_fails_closed_with_result_artifact(tmp_path: Path) -> None:
+    """Missing Chromium is FAIL, not skipped/implicitly PASS."""
+    from tests.scenarios.gui_browser import run
+
+    result = run(
+        "http://127.0.0.1:8765",
+        {
+            "steps": [{"gui": {"action": "click", "role": "button", "name": "Ask"}}],
+            "predicates": [{"ledger": {"kind": "event", "type": "user.request", "count": ">=1"}}],
+        },
+        tmp_path,
+        executable_path="/definitely/not/chromium",
+    )
+    assert result["status"] == "FAIL"
+    assert "error" in result
+    assert (tmp_path / "result.json").exists()
+
+
+def test_stale_and_unordered_ledger_rows_fail_even_if_api_ignores_after(
+    monkeypatch: Any,
+) -> None:
+    """A lying, stale, or restarted ledger cannot count as new GUI evidence."""
+    from tests.scenarios import gui_browser
+
+    predicate = {"kind": "event", "type": "user.request", "count": ">=1"}
+    stale = {"cursor": 7, "kind": "event", "type": "user.request"}
+    new = {"cursor": 9, "kind": "event", "type": "user.request"}
+    older = {"cursor": 8, "kind": "event", "type": "user.request"}
+    for invalid in (
+        {"head": 8, "first": 1, "entries": [stale]},
+        {"head": 6, "first": 1, "entries": []},
+        {"head": 10, "first": 1, "entries": [new, older]},
+        {"head": 8, "first": 1, "entries": [new]},
+    ):
+
+        def fake_read(
+            origin: str, path: str, *, response: dict[str, Any] = invalid
+        ) -> dict[str, Any]:
+            assert "after=7" in path
+            return response
+
+        monkeypatch.setattr(gui_browser, "_read_json", fake_read)
+        with pytest.raises(GuiCaseError):
+            _check_ledger("http://127.0.0.1:8765", predicate, after=7)
+
+
+def test_isolated_fake_server_uses_sanitized_env_and_always_stops(monkeypatch: Any) -> None:
+    """No inherited API keys; success and browser failure both terminate the child."""
+    from tests.scenarios import gui_browser
+
+    processes: list[Any] = []
+
+    class Process:
+        def __init__(self) -> None:
+            self.stopped = False
+            self.waited = False
+
+        def poll(self) -> int | None:
+            return 0 if self.stopped else None
+
+        def terminate(self) -> None:
+            self.stopped = True
+
+        def wait(self, *, timeout: int) -> int:
+            self.waited = True
+            return 0
+
+    def launch(command: list[str], **kwargs: Any) -> Process:
+        assert command[1:4] == ["-m", "ppma.cli", "serve"]
+        assert "--profile" in command
+        assert "fake" in command
+        assert "--auth" in command
+        assert "dev" in command
+        assert Path(kwargs["env"]["HOME"]).is_dir()
+        assert "OPENAI_API_KEY" not in kwargs["env"]
+        assert "PPMA_OWNER_TOKEN" not in kwargs["env"]
+        process = Process()
+        processes.append(process)
+        return process
+
+    class Response:
+        status = 200
+
+        def read(self, *args: Any) -> bytes:
+            return b'{"head": 0, "entries": []}'
+
+    class Connection:
+        def __init__(self, host: str, port: int, *, timeout: float) -> None:
+            assert host == "127.0.0.1"
+            assert port > 0
+            assert timeout == 0.4
+
+        def request(self, method: str, path: str, *, headers: dict[str, str]) -> None:
+            assert method == "GET"
+            assert path.startswith("/_local/ledger?")
+            assert headers == {"Authorization": "Bearer dev"}
+
+        def getresponse(self) -> Response:
+            return Response()
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setenv("OPENAI_API_KEY", "should-never-inherit")
+    monkeypatch.setenv("PPMA_OWNER_TOKEN", "should-never-inherit")
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    monkeypatch.setattr(http.client, "HTTPConnection", Connection)
+    with gui_browser.isolated_fake_server() as origin:
+        assert origin.startswith("http://127.0.0.1:")
+    assert processes[-1].stopped
+    assert processes[-1].waited
+    with pytest.raises(ValueError, match="browser failed"), gui_browser.isolated_fake_server():
+        raise ValueError("browser failed")
+    assert processes[-1].stopped
+    assert processes[-1].waited
+
+
+def test_isolated_fake_server_exiting_early_is_not_pass(monkeypatch: Any) -> None:
+    """Never accept an unrelated local service after our fake backend exits."""
+    from tests.scenarios import gui_browser
+
+    class Exited:
+        def poll(self) -> int:
+            return 3
+
+        def wait(self, *, timeout: int) -> int:
+            return 3
+
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: Exited())
+    with (
+        pytest.raises(GuiCaseError, match="exited before becoming ready"),
+        gui_browser.isolated_fake_server(startup_seconds=0.5),
+    ):
+        pytest.fail("a failed backend cannot yield an origin")
+
+
+def test_fake_readiness_refuses_http_redirect_even_with_ledger_shaped_body(
+    monkeypatch: Any,
+) -> None:
+    """A port collision cannot redirect the launcher's readiness request off-host."""
+    from tests.scenarios import gui_browser
+
+    class Process:
+        def __init__(self) -> None:
+            self.stopped = False
+
+        def poll(self) -> int | None:
+            return 0 if self.stopped else None
+
+        def terminate(self) -> None:
+            self.stopped = True
+
+        def wait(self, *, timeout: int) -> int:
+            return 0
+
+    class Response:
+        status = 302
+
+        def read(self, *args: Any) -> bytes:
+            return b'{"head": 0, "entries": []}'
+
+    class Connection:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            return None
+
+        def request(self, *args: Any, **kwargs: Any) -> None:
+            return None
+
+        def getresponse(self) -> Response:
+            return Response()
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: Process())
+    monkeypatch.setattr(http.client, "HTTPConnection", Connection)
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+    with (
+        pytest.raises(GuiCaseError, match="did not become ready"),
+        gui_browser.isolated_fake_server(startup_seconds=0.01),
+    ):
+        pytest.fail("a redirect cannot satisfy readiness")
+
+
+def test_owner_api_uses_direct_loopback_socket_and_never_redirects(
+    monkeypatch: Any,
+) -> None:
+    """Owner assertions bypass browser request routing and all inherited proxies."""
+
+    observed: list[tuple[str, str, bytes | None]] = []
+
+    class Response:
+        def __init__(self, status: int, data: bytes) -> None:
+            self.status = status
+            self.data = data
+
+        def read(self, limit: int) -> bytes:
+            return self.data[:limit]
+
+    class Connection:
+        def __init__(self, host: str, port: int, *, timeout: float) -> None:
+            assert host == "127.0.0.1"
+            assert port == 8765
+            assert timeout in (10.0, 35.0)
+            self.closed = False
+
+        def request(
+            self, method: str, path: str, *, body: bytes | None, headers: dict[str, str]
+        ) -> None:
+            assert headers["Authorization"] == "Bearer dev"
+            assert path.startswith("/_local/")
+            observed.append((method, path, body))
+
+        def getresponse(self) -> Response:
+            if len(observed) == 2:
+                return Response(302, b'{"head": 1}')
+            return Response(200, b'{"head": 1}')
+
+        def close(self) -> None:
+            self.closed = True
+
+    monkeypatch.setenv("HTTPS_PROXY", "http://example.test:9999")
+    monkeypatch.setattr(http.client, "HTTPConnection", Connection)
+    assert _local_json("http://127.0.0.1:8765", "GET", "/_local/ledger") == {"head": 1}
+    with pytest.raises(GuiCaseError, match="HTTP 302"):
+        _local_json(
+            "http://127.0.0.1:8765",
+            "POST",
+            "/_local/settle",
+            payload={"timeout": 30},
+            timeout=35.0,
+        )
+    assert observed == [
+        ("GET", "/_local/ledger", None),
+        ("POST", "/_local/settle", b'{"timeout": 30}'),
+    ]
+
+
+def test_owner_api_rejects_non_json_and_oversized_evidence(monkeypatch: Any) -> None:
+
+    responses = iter((b"not-json", b"{" + b"a" * (16 * 1024 * 1024 + 1)))
+
+    class Response:
+        status = 200
+
+        def read(self, limit: int) -> bytes:
+            return next(responses)[:limit]
+
+    class Connection:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            return None
+
+        def request(self, *args: Any, **kwargs: Any) -> None:
+            return None
+
+        def getresponse(self) -> Response:
+            return Response()
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(http.client, "HTTPConnection", Connection)
+    with pytest.raises(GuiCaseError, match="invalid JSON"):
+        _local_json("http://127.0.0.1:8765", "GET", "/_local/ledger")
+    with pytest.raises(GuiCaseError, match="size limit"):
+        _local_json("http://127.0.0.1:8765", "GET", "/_local/ledger")
+
+
+def test_browser_cleanup_failure_never_preserves_pass_or_masks_original(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    """F4: teardown failure is FAIL, and a broken step remains the primary error."""
+    from tests.scenarios import gui_browser
+
+    class Browser:
+        fail_step = False
+
+        def __enter__(self) -> Browser:
+            return self
+
+        def __exit__(self, *_args: Any) -> None:
+            return None
+
+        @property
+        def chromium(self) -> Browser:
+            return self
+
+        def launch(self, **_kwargs: Any) -> Browser:
+            return self
+
+        def new_context(self, **_kwargs: Any) -> Browser:
+            return self
+
+        def add_init_script(self, *_args: Any) -> None:
+            return None
+
+        def route(self, *_args: Any) -> None:
+            return None
+
+        def route_web_socket(self, *_args: Any) -> None:
+            return None
+
+        def new_page(self) -> Browser:
+            return self
+
+        def goto(self, *_args: Any, **_kwargs: Any) -> Any:
+            return type("Response", (), {"ok": True})()
+
+        def get_by_role(self, *_args: Any, **_kwargs: Any) -> Browser:
+            return self
+
+        def click(self, **_kwargs: Any) -> None:
+            if self.fail_step:
+                raise ValueError("original step failed")
+
+        def screenshot(self, *, path: str, full_page: bool) -> None:
+            assert full_page
+            Path(path).write_bytes(b"png")
+
+        def close(self) -> None:
+            raise RuntimeError("cleanup failed")
+
+    browser = Browser()
+    monkeypatch.setattr(
+        gui_browser, "import_module", lambda _: SimpleNamespace(sync_playwright=lambda: browser)
+    )
+    monkeypatch.setattr(gui_browser, "_read_json", lambda *_args: {"head": 0})
+    monkeypatch.setattr(gui_browser, "_check_ledger", lambda *_args, **_kwargs: None)
+    case = {
+        "steps": [{"gui": {"action": "click", "role": "button", "name": "Ask"}}],
+        "predicates": [{"ledger": {"kind": "event", "type": "user.request", "count": ">=1"}}],
+    }
+    for bad_step, expected in ((False, "cleanup failed"), (True, "original step failed")):
+        browser.fail_step = bad_step
+        result = gui_browser.run("http://127.0.0.1:8765", case, tmp_path)
+        assert result["status"] == "FAIL"
+        assert expected in result["error"]
+        assert (tmp_path / "failure.png").exists()
+
+
+def test_successful_rerun_removes_stale_failure_screenshot(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    """F7: a reused result directory does not retain yesterday's failure.png."""
+    from tests.scenarios import gui_browser
+
+    old = tmp_path / "failure.png"
+    old.write_bytes(b"previous run")
+    monkeypatch.setattr(gui_browser, "import_module", lambda _: None)
+    result = gui_browser.run("http://127.0.0.1:8765", {}, tmp_path)
+    assert result["status"] == "FAIL"
+    assert not old.exists()
+
+
+@pytest.mark.parametrize("text", ["[[", "- not-a-mapping", "none"])
+def test_invalid_case_yaml_writes_fail_artifact(tmp_path: Path, text: str) -> None:
+    """F6: invalid manifests emit a machine-readable failure, not a missing result."""
+    from tests.scenarios.gui_browser import main
+
+    case = tmp_path / "case.yaml"
+    case.write_text(text, encoding="utf-8")
+    out = tmp_path / "results"
+    assert main(["--spawn-fake", "--case", str(case), "--out", str(out)]) == 1
+    result = json.loads((out / "result.json").read_text(encoding="utf-8"))
+    assert result["status"] == "FAIL"
+    assert "error" in result
