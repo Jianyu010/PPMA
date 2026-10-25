@@ -60,6 +60,7 @@ SAFE_REASON_CODES = SAFE_FAILURE_KINDS | frozenset(
         "judge",
         "retired",
         "quarantine_missing",
+        "invalid_quarantine_date",
         "invalid_repeat",
         "unexpected_retry",
         "not_counted",
@@ -369,6 +370,7 @@ def vote_case(
         tier != "nightly"
         and case.status == "quarantined"
         and case.quarantine_until is not None
+        and type(case.quarantine_until) is date
         and today > case.quarantine_until
     )
     expected = 1 if tier == "nightly" else case.repeats
@@ -385,6 +387,10 @@ def vote_case(
             True,
             "hard_invariant",
             triage_required=True,
+        )
+    if case.quarantine_until is not None and type(case.quarantine_until) is not date:
+        return result(
+            case.id, "BLOCKED", False, 0, expected, expected, False, "invalid_quarantine_date"
         )
     if case.status == "retired":
         return result(case.id, "BLOCKED", False, 0, expected, expected, False, "retired")
@@ -471,13 +477,24 @@ def vote_scenario(
         raise ValueError("case votes use inconsistent required hard invariants")
     if cases and any(case.expected_pin != cases[0].expected_pin for case in cases):
         raise ValueError("case votes use inconsistent evidence pins")
+    if cases and any(
+        type(case.assessed_on) is not date or case.assessed_on != cases[0].assessed_on
+        for case in cases
+    ):
+        raise ValueError("case votes use inconsistent assessment dates")
     unexpected = {case.id for case in cases} - set(expected_case_ids)
     if unexpected:
         raise ValueError(f"unselected case evidence: {sorted(unexpected)}")
     missing = tuple(sorted(set(expected_case_ids) - {case.id for case in cases}))
     counted = [case for case in cases if case.counted]
     passed = sum(case.verdict == "PASS" for case in counted)
-    blocked = len(missing) + sum(case.verdict in ("BLOCKED", "STALE") for case in counted)
+    blocked = (
+        len(missing)
+        + sum(case.verdict in ("BLOCKED", "STALE") for case in counted)
+        # Malformed lifecycle evidence must block even when that case is
+        # excluded from normal voting; otherwise a sibling PASS could hide it.
+        + sum(case.reason == "invalid_quarantine_date" for case in cases if not case.counted)
+    )
     hard_failed = any(case.hard_failure for case in cases)
     rule = {"nightly": "all", "weekly": ">=1", "biweekly": ">=2/3"}[tier]
     if hard_failed:

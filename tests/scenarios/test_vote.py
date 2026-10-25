@@ -3,7 +3,7 @@
 import unittest
 from collections.abc import Sequence
 from dataclasses import replace
-from datetime import date
+from datetime import date, datetime
 from typing import Any, Literal, cast
 
 import pytest
@@ -469,6 +469,20 @@ class CaseVoteTests(unittest.TestCase):
         b = vote_case(case("b", (True,)), other_pin, tier="weekly", today=TODAY)
         with pytest.raises(ValueError, match="inconsistent evidence pins"):
             scenario((a, b), tier="weekly")
+
+    def test_votes_reject_mixed_or_malformed_assessment_dates(self) -> None:
+        """Never aggregate cross-day or non-date votes as one run."""
+        first = vote_case(case("a", (True,)), PIN, tier="weekly", today=TODAY)
+        second = vote_case(case("b", (True,)), PIN, tier="weekly", today=TODAY)
+        with pytest.raises(ValueError, match="inconsistent assessment dates"):
+            scenario(
+                (first, replace(second, assessed_on=date(2026, 10, 25))),
+                tier="weekly",
+            )
+        for invalid in ("2026-10-24", datetime(2026, 10, 24)):
+            with pytest.raises(ValueError, match="inconsistent assessment dates"):
+                scenario((replace(first, assessed_on=cast(Any, invalid)),), tier="weekly")
+        assert scenario((first, second), tier="weekly").verdict == "PASS"
 
     def test_missing_selected_case_blocks_without_inflating_pass_rate(self) -> None:
         """The manifest prevents a runner from silently dropping failed or absent cases."""

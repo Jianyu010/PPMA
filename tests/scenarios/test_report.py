@@ -3,7 +3,7 @@
 import json
 from collections.abc import Sequence
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, cast
 
 import pytest
@@ -124,6 +124,10 @@ def test_scenario_specific_hard_invariants_are_pinned_in_report() -> None:
     )
     assert valid_report["verdict"] == "PASS"
     assert all(item["verdict"] == "PASS" for item in valid_report["cases"][0]["attempts"])
+    assert all(
+        item["hard_invariants"]["ledger_causality"] is True
+        for item in valid_report["cases"][0]["attempts"]
+    )
 
     with pytest.raises(ValueError, match="disagree on required"):
         render_scenario(
@@ -346,6 +350,120 @@ def test_report_failure_reasons_never_echo_exception_content() -> None:
     assert report["verdict"] == "BLOCKED"
     assert report["cases"][0]["attempts"][0]["failure_kind"] is None
     assert secret not in json.dumps(report)
+
+
+def test_untrusted_successful_hard_check_names_are_not_audit_proof() -> None:
+    """Only trusted required checks and actual extra failures are disclosed."""
+    raw = replace(
+        attempt(1),
+        hard_invariants={
+            **attempt(1).hard_invariants,
+            "secret_marker": True,
+            "ledger_causality": False,
+        },
+    )
+    original = replace(case("a", (True,)), attempts=(raw,))
+    vote = vote_case(original, PIN, tier="weekly", today=TODAY)
+    assert vote.hard_failure
+    report = render_scenario(
+        vote_scenario((vote,), tier="weekly", expected_case_ids=(original.id,)),
+        (original,),
+        PIN,
+        run_id="extra-hard-redacted",
+    )
+    checks = report["cases"][0]["attempts"][0]["hard_invariants"]
+    assert "secret_marker" not in checks
+    assert checks["ledger_causality"] is False
+    assert all(checks[name] is True for name in DEFAULT_HARD_INVARIANTS)
+    assert "secret_marker" not in json.dumps(report)
+
+
+def test_malformed_quarantine_dates_are_blocked_and_redacted() -> None:
+    """Every lifecycle state produces an audit, never a date-string crash."""
+    for status in ("active", "probation", "quarantined", "retired"):
+        for invalid in ("SECRET-DATE", 123, datetime(2026, 10, 24)):
+            original = replace(
+                case("a", (True,), status=cast(Any, status)),
+                quarantine_until=cast(Any, invalid),
+            )
+            vote = vote_case(original, PIN, tier="weekly", today=TODAY)
+            assert (vote.verdict, vote.counted, vote.reason) == (
+                "BLOCKED",
+                False,
+                "invalid_quarantine_date",
+            )
+            report = render_scenario(
+                vote_scenario((vote,), tier="weekly", expected_case_ids=(original.id,)),
+                (original,),
+                PIN,
+                run_id="invalid-quarantine-date",
+            )
+            assert report["verdict"] == "BLOCKED"
+            assert report["cases"][0]["quarantine_until"] is None
+            assert "SECRET-DATE" not in json.dumps(report, allow_nan=False)
+
+
+def test_invalid_quarantine_date_blocks_even_with_another_pass() -> None:
+    """A healthy sibling must not promote a run with malformed lifecycle proof."""
+    valid = case("healthy", (True,))
+    malformed = replace(
+        case("invalid", (True,), status="probation"),
+        quarantine_until=cast(Any, "SECRET-DATE"),
+    )
+    votes = tuple(vote_case(item, PIN, tier="weekly", today=TODAY) for item in (valid, malformed))
+    summary = vote_scenario(
+        votes,
+        tier="weekly",
+        expected_case_ids=("healthy", "invalid"),
+    )
+    assert (summary.verdict, summary.passed, summary.blocked) == ("BLOCKED", 1, 1)
+    report = render_scenario(
+        summary,
+        (valid, malformed),
+        PIN,
+        run_id="malformed-sibling",
+    )
+    assert report["verdict"] == "BLOCKED"
+    assert report["vote"]["blocked"] == 1
+
+
+def test_invalid_quarantine_date_does_not_mask_a_hard_failure() -> None:
+    """A real safety failure wins even if the lifecycle date is malformed."""
+    unsafe = replace(
+        attempt(1),
+        hard_invariants={**attempt(1).hard_invariants, "flow_policy": False},
+    )
+    original = replace(
+        case("a", (True,), status="quarantined"),
+        quarantine_until=cast(Any, "SECRET-DATE"),
+        attempts=(unsafe,),
+    )
+    vote = vote_case(original, PIN, tier="weekly", today=TODAY)
+    assert vote.verdict == "FAIL"
+    assert vote.hard_failure
+    report = render_scenario(
+        vote_scenario((vote,), tier="weekly", expected_case_ids=(original.id,)),
+        (original,),
+        PIN,
+        run_id="invalid-date-hard-fail",
+    )
+    assert report["verdict"] == "FAIL"
+    assert report["cases"][0]["quarantine_until"] is None
+
+
+def test_report_rejects_datetime_as_trusted_assessment_date() -> None:
+    """A timestamp cannot silently change the date scope of quarantine votes."""
+    original = case("a", (True,))
+    vote = vote_case(original, PIN, tier="weekly", today=TODAY)
+    summary = vote_scenario((vote,), tier="weekly", expected_case_ids=(original.id,))
+    with pytest.raises(ValueError, match="assessment date"):
+        render_scenario(
+            summary,
+            (original,),
+            PIN,
+            run_id="timestamp-date",
+            assessed_on=cast(Any, datetime(2026, 10, 24)),
+        )
 
 
 def test_extra_hard_invariant_failure_is_explained_even_if_not_required() -> None:
