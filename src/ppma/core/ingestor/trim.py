@@ -198,8 +198,11 @@ class _Asker:
             failed = f"{prompts.TRIM}{where}: not asked, the pass's time budget ran out"
             return _Asked(ids, JurisdictionAnswer(), Cost(), failed, number, number or None)
         # What the ask shows (its entries and what they link to) and the open work's answers.
+        # An unsliced ask renders through the stable layout, whose base may still hold departed
+        # entries' old lines (#1387): counted before the render, a superset of what it carries.
+        held = () if sliced else self.surfaces.held(prompts.TRIM)
         labels = self.labeller.sensitivity(
-            (*entry_sources(self.surfaces.entries, ids), *self.answers)
+            (*entry_sources(self.surfaces.entries, (*ids, *held)), *self.answers)
         )
         try:
             answer, cost = await run_trim(

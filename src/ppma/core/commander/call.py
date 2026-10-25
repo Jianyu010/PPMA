@@ -335,15 +335,19 @@ def decide_labels(
     now: datetime | None = None,
     fast: bool = False,
     external: bool = True,
+    held: Iterable[str] = (),
 ) -> frozenset[str]:
     """What a ``command.decide`` ask carries (ADR-0033): the external surface, the entries the
     wake names, the entries the open work and the recent asks and failures (``now`` given) hang
     on, and the answers on that work (an answered command's app replied with its own
-    information).
+    information). ``held`` names what the stable layout still carries with the surface, departed
+    entries included (#1387), so their old lines stay covered.
 
     ``external=False`` leaves the surface out: that is the ask's fixed material, what a retry
     with less surface still carries (#447, ``Reduction.fixed``)."""
     refs = [entry.entry_id for entry in space_view.external] if external else []
+    if external:
+        refs.extend(held)
     refs.extend((*woke_by.plain_refs, *woke_by.newly_unplaced))
     refs.extend(entry_id for record in space_view.work.values() for entry_id in record.about)
     shown_failures: tuple[PastOutcome, ...] = ()

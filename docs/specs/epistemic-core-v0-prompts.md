@@ -30,22 +30,27 @@ byte-for-byte as it was, then — only when something differs — one fixed line
 JSON-lines list of what changed since:
 
 ```
-CHANGED SINCE THE LIST ABOVE (a line here replaces every earlier line with the same id, above or in this list):
+CHANGED SINCE THE LIST ABOVE (a line here replaces every earlier line with the same id, above or in this list; a line with "removed": true means that entry left the surface):
 ```
 
 The second list is a log: lines are only ever appended, and a later line for an `id`
 replaces every earlier one, so changing the same entry twice appends a second line instead
-of editing the first. Read both lists together: they are the surface now. Anything
-already sent that the ask's sensitivity labels no longer cover rebases at once (ADR-0033): an
-entry shown in the base or the log that left the surface, or answered open work a shown line
-carried (its answering app's information) that has since settled; a plan or an unanswered
-command ending only appends. The base also rebases to the plain rendering on the first
-render after a restart, when the
-provider's cache is cold anyway (10 minutes since the last render), when the log grows larger
-than the base, or **once re-sending the log has cost one rebase**. Each ask re-sends the log
-at the cached price, and a rebase sends everything once at the uncached price, so the base
-rebases when the log's accumulated cost reaches `PPMA_CACHE_PRICE_RATIO × base`, in cached
-tokens (default 10, OpenAI's ratio; about 50 for DeepSeek). For a log that grows at a steady
+of editing the first. Read both lists together: they are the surface now. **An entry that
+left the surface** — retired, expired, trimmed, below its threshold, a bare hold, whatever took
+it off — appends a removal marker, `{"id": "<id>", "removed": true}`, and its old line stays in
+the base (#1387): a rebuild here reset every task's cached prompt (#1380). The ask's labels
+count every id the layout still carries, departed ones included, so the old line stays covered
+(ADR-0033); an engine not cleared for it refuses the ask as for any other material. What the
+labels cannot keep covering rebases at once: a departed line that showed an answered command
+or dispatch, and answered open work a shown line carried (its answering app's information)
+that has since settled; a plan or an unanswered command ending only appends. The base also
+rebases to the plain rendering on the first render after a restart, when the provider's cache
+is cold anyway (10 minutes since the last render), when the log grows larger than the base,
+when the departed entries' old lines pass a quarter of the base (`flush`), or **once
+re-sending the log and those lines has cost one rebase**. Each ask re-sends them at the cached
+price, and a rebase sends everything once at the uncached price, so the base rebases when
+their accumulated cost reaches `PPMA_CACHE_PRICE_RATIO × base`, in cached tokens (default 10,
+OpenAI's ratio; about 50 for DeepSeek). For a log that grows at a steady
 rate this is the cost-optimal point, a log of about `√(2 × ratio × base × growth per ask)`.
 A rebase looks exactly like the old single list. The gate's slice (#950) and a sliced trim (#953) are partial views and always
 render the plain single list. Replay keys on the exact request, so a cassette recorded
