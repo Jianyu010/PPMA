@@ -166,12 +166,31 @@ target rather than the second half of a pair that cannot exist.
 
 **Two legs, two recordings.** Record and replay keep both legs of an ask in one cassette, so each
 leg names itself in its key: the local leg by provider, model, endpoint and policy version, the API
-leg by the main slot's adapter, model, endpoint and policy version (§20 A01). An engine change on
-either side starts a new namespace — a take recorded from an `openai` main is not replayed as a
-`claude-code` main's answer, and one local model's answer is not another's. The dial is deliberately
-in neither key: the preference decides which leg is asked first, not what an engine answers, so
-moving it must not invalidate a recording. An install that hands no cassette in keeps the plain
-request key, which is what the legacy System-1 path has always used.
+leg by the main slot's adapter, model, endpoint and policy version (§20 A01). While the feature is
+on, an engine change on either side starts a new namespace — a take recorded from an `openai` main
+is not replayed as a `claude-code` main's answer, and one local model's answer is not another's. The
+dial is deliberately in neither key: the preference decides which leg is asked first, not what an
+engine answers, so moving it must not invalidate a recording.
+
+**The router is above the tape, so replay runs it again.** The cassette sits inside each leg, not
+around the router, and the tally only reports it: a replayed ask reads the dial as it stands now,
+asks the leg that dial prefers, and looks for *that* leg's record. A take recorded at 0 and
+replayed at 100 therefore asks the API leg and raises `ReplayMiss` instead of serving the local
+answer, unless the same take also recorded the API leg for that request; replaying at 0 from the
+same file still answers `replay:local`. That is the shape the handoff asks for (§17: record/replay
+per engine leg, with the slider and the technical route re-enacted in HyperAgent, not replayed), and
+it is pinned at the composition root, not only on hand-built legs
+(`tests/bootstrap/test_local_leg_replay.py`). The consequence is honest but sharp: a take is only
+complete for the dial it was recorded under, and a route no engine ever answered under that dial
+cannot be replayed at all.
+
+**The engine namespace is the router's, not the cassette's.** With routing off the chain keeps the
+plain request key the legacy System-1 path has always used, because §17.1 requires feature-off to
+keep an existing cassette's identity. So the two per-leg namespaces above exist only while the
+router runs: an install with the feature off that re-points its main slot still finds the previous
+engine's record under the plain key and serves it as `replay:<adapter>`. That residue is the price
+of not rewriting the identity of every agent on the system; it is named in the handoff's finding A01
+rather than hidden, and an install that wants the stricter identity has routing on.
 
 **The middle waits for evidence.** The two ends are fixed; positions 1–99 are not a linear split
 of them. §10.3 step 4 lets a middle position prefer the local model only when a matching profile

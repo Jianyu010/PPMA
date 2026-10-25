@@ -19,6 +19,11 @@ What this file pins:
   stand-in's own counter, not a socket error: the stand-in would answer happily if it were
   consulted, so a live leg shows up as a non-zero count. In a real build the same dial is an
   ``OSError`` — a failure the router switches on — which is exactly why this leg has to be a tape.
+* **A01, the route is decided again, not replayed.** The cassette is inside each leg, so a replayed
+  ask reads the dial as it stands now and looks for *that* leg's record: a take recorded at 0 and
+  replayed at 100 raises ``ReplayMiss`` for the API key and reaches no engine, while the same file
+  replayed at 0 still answers ``replay:local``. The second half is what makes the first meaningful —
+  the recording was there, so the miss is the route and not an empty tape.
 * **A01, on both legs.** Each key is the other's key: the local leg names its provider, model,
   endpoint and policy, the API leg names the main slot's adapter, model, endpoint and policy, and an
   engine change on either side starts a new namespace (one model's answer is not another's). The
@@ -208,6 +213,68 @@ def test_a_local_leg_with_no_recording_is_a_miss_and_not_a_connection(
         "a miss was not covered by the API, and nothing reached the local leg — this count, not a "
         "socket error, is the evidence: the stand-in answers whenever it is asked"
     )
+
+
+def test_a_replay_re_decides_the_route_and_does_not_serve_the_recorded_leg(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A01: the cassette answers the leg the router picks now, not the leg that spoke before.
+
+    §17 (line 480) puts record/replay at the *leg*, and §17.1 keeps the existing cassette identity
+    when the feature is off — so the router stays outside the recording and runs again on every
+    replayed ask. This test pins that consequence in the one direction nothing covered: an answer
+    recorded at the local end is not served to an ask whose dial now prefers the API. The miss is
+    the route, and the third step proves it: the same file still holds the local answer.
+    """
+    api, local = _stand_ins(monkeypatch)
+    take = _cassette(tmp_path)
+    request = _asked()
+
+    # Recorded with the dial at the local end, so only the local leg has a record.
+    recorded = _wired(
+        tmp_path / "took",
+        settings=_settings(tmp_path / "recorded.json", dial=0),
+        cassette=take,
+        inference="record",
+    )
+    assert asyncio.run(recorded.ask(request)).text == "the local said this"
+    assert (len(api.seen), len(local.seen)) == (0, 1)
+
+    # The same file, asked with the dial at the API end: the router is consulted first, so it wants
+    # the API leg's record — which no run ever made.
+    replayed = _wired(
+        tmp_path / "again",
+        settings=_settings(tmp_path / "preferring.json", dial=100),
+        cassette=take,
+        inference="replay",
+    )
+    with pytest.raises(ReplayMiss) as missed:
+        asyncio.run(replayed.ask(request))
+
+    # The key names the leg by the name that leg calls itself, so the miss has to be the API's own.
+    assert api_request_key(
+        request,
+        adapter=api.name,
+        model="api-model",
+        base_url=API_URL,
+        policy_version=POLICY_VERSION,
+    ) in str(missed.value), "the leg the router chose is the leg whose tape was missing"
+    assert (len(api.seen), len(local.seen)) == (0, 1), (
+        "a miss did not fall back to the leg that does have a record, and reached no engine"
+    )
+
+    # Back at the local end, the very same tape answers: the miss above was the route, not a gap.
+    answered = _wired(
+        tmp_path / "still-there",
+        settings=_settings(tmp_path / "local-again.json", dial=0),
+        cassette=take,
+        inference="replay",
+    )
+    answer = asyncio.run(answered.ask(request))
+    assert (answer.text, answer.provenance.adapter) == ("the local said this", "replay:local"), (
+        "the recording was there all along; only the dial changed"
+    )
+    assert (len(api.seen), len(local.seen)) == (0, 1), "replay reached neither engine"
 
 
 def test_the_local_key_names_the_engine_and_leaves_the_dial_out() -> None:
