@@ -522,6 +522,8 @@ the last two weeks failed or was rejected), `NOW`.
 >   `inbox`, PPMA's own app, when the matter spans several apps or none, when there is no
 >   `came_in`, or when the `came_in` app cannot show them (`no_user`, `connected: false`, or not
 >   in its `ui_commands`).
+> - A question about an existing file's location or completion is a read request.
+>   Do not dispatch another generation task unless the user explicitly asks to regenerate it.
 > - Use a mission for work that needs several steps, research or drafting. If it needs the answer
 >   to a query or an ask, issue that first and dispatch the mission once the answer is in.
 > - A dispatch's `difficulty` says how hard the work is for an agent: `easy` is one small
