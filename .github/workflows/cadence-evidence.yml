@@ -16,6 +16,7 @@ permissions:
 
 jobs:
   audit:
+    if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: [self-hosted, ppma-gate]
     timeout-minutes: 10
     steps:
