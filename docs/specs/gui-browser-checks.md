@@ -10,9 +10,14 @@ process on `127.0.0.1:<random-port>` with a private HOME and stripped model cred
 The fake profile is in-memory; no persistent data directory is used. The browser
 runner must never connect to an existing personal instance. Browser automation is
 report-only until #1283's owner-approved policy, and it does not modify `merge-gate`.
-On POSIX, teardown signals the launched process group with SIGTERM, waits for
-its leader, then SIGKILLs remaining descendants. This is not a substitute for
-F1's separate instance-identity and port-collision proof.
+On POSIX, teardown signals the launched process group with SIGTERM and,
+before reaping the session leader, SIGKILLs remaining descendants; the unreaped
+leader keeps the PGID reserved against reuse. If an earlier readiness poll
+already reaped the leader, teardown deliberately does not signal that PGID,
+which might now belong to another process. This conservative fallback may
+leave orphaned descendants and must be accounted for in runner isolation;
+it is not a substitute for F1's separate instance-identity and port-collision
+proof. Cleanup errors must not overwrite the original browser failure.
 
 `gui:` supports only `action: click|fill|expect`, `role`, and a **complete accessible
 name**. `fill` additionally needs `value` and a `textbox` role. `name` may be a
