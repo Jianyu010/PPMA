@@ -177,9 +177,7 @@ def test_shape_reask_is_allowed_when_ask_budget_remains() -> None:
         new_id=lambda: f"request{next(ids)}",
     )
     answer = asyncio.run(
-        agent.ask(
-            _request(shape=OptionsShape(("yes", "no")), deadline=NOW + timedelta(seconds=4))
-        )
+        agent.ask(_request(shape=OptionsShape(("yes", "no")), deadline=NOW + timedelta(seconds=4)))
     )
     assert answer.calls == 2
     assert answer.options == {"yes": 1.0, "no": 0.0}
