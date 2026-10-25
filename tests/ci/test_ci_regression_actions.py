@@ -1,0 +1,251 @@
+"""Zero-network cross-run Actions metrics provenance and import tests (#1287)."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import tempfile
+import unittest
+import zipfile
+from copy import deepcopy
+from pathlib import Path
+from typing import Any
+
+from scripts.ci_regression_actions import collect
+from scripts.ci_regression_metrics import (
+    MetricsError,
+    _digest,
+    _envelope,
+    _identity,
+    compare,
+    extract,
+)
+
+SHA = "a" * 40
+HASH = "b" * 64
+
+
+def synthetic_run(number: int, *, sha: str = SHA) -> dict[str, Any]:
+    """Synthetic contract fixture, explicitly not a real scenario observation."""
+    return {
+        "schema_version": 1,
+        "run_id": f"actions-{number}-1",
+        "sha": sha,
+        "started_at": f"2026-10-{number:02}T10:00:00Z",
+        "finished_at": f"2026-10-{number:02}T11:00:00Z",
+        "platform": "linux",
+        "backend": "fake",
+        "agent": "fake",
+        "model": "fixture-model",
+        "judge": {"model": None, "rubric_version": None},
+        "environment": {
+            "id": "synthetic-linux-profile",
+            "os_version": "linux-test",
+            "architecture": "x86_64",
+            "runner_class": "fake-runner",
+        },
+        "cost_model": None,
+        "verdict": "PASS",
+        "scenarios": [
+            {
+                "id": "core-confidence",
+                "verdict": "PASS",
+                "cases": [
+                    {
+                        "id": "respond-once",
+                        "case_hash": HASH,
+                        "status": "active",
+                        "verdict": "PASS",
+                        "attempts": [
+                            {
+                                "repeat": repeat,
+                                "verdict": "PASS",
+                                "metrics": {
+                                    "model_calls": 1,
+                                    "input_tokens": 100,
+                                    "output_tokens": 20,
+                                    "wall_seconds": 1.5,
+                                },
+                            }
+                            for repeat in (1, 2, 3)
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+
+
+def zip_members(members: dict[str, bytes]) -> bytes:
+    """Create an in-memory synthetic Actions artifact."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for name, payload in members.items():
+            archive.writestr(name, payload)
+    return buffer.getvalue()
+
+
+def record_member(number: int) -> tuple[str, bytes]:
+    """Produce a canonical portable record with its identity-derived filename."""
+    record = extract(synthetic_run(number), SHA)[0]
+    return (
+        f"records/{_identity(record)}.json",
+        json.dumps(_envelope(record), sort_keys=True).encode(),
+    )
+
+
+class FakeGitHub:
+    """Only authenticated run and artifact API responses; no real network."""
+
+    def __init__(self, number: int, archive: bytes) -> None:
+        self.run: dict[str, Any] = {
+            "id": number,
+            "head_sha": SHA,
+            "head_branch": "main",
+            "path": ".github/workflows/nightly.yml",
+            "event": "workflow_dispatch",
+            "status": "completed",
+            "conclusion": "success",
+            "run_attempt": 1,
+        }
+        self.items: list[dict[str, Any]] = [
+            {
+                "id": 500 + number,
+                "name": f"regression-metrics-{number}-1",
+                "expired": False,
+                "digest": "sha256:" + hashlib.sha256(archive).hexdigest(),
+                "workflow_run": {"id": number, "head_sha": SHA, "head_branch": "main"},
+            }
+        ]
+        self.calls = 0
+        self.rerun = False
+
+    def call(self, method: str, path: str) -> dict[str, Any]:
+        assert method == "GET"
+        assert path == f"/actions/runs/{self.run['id']}"
+        self.calls += 1
+        answer = deepcopy(self.run)
+        if self.rerun and self.calls > 1:
+            answer["run_attempt"] = 2
+        return answer
+
+    def pages(self, path: str, *, key: str, limit: int) -> list[dict[str, Any]]:
+        assert path == f"/actions/runs/{self.run['id']}/artifacts"
+        assert key == "artifacts" and limit > 0
+        return deepcopy(self.items)
+
+
+class TestActionsMetricsImport(unittest.TestCase):
+    """All evidence is synthetic, and the network boundary is a fake object."""
+
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.history = Path(temp.name) / "portable-history"
+
+    def _fixture(self, number: int = 1) -> tuple[FakeGitHub, bytes]:
+        name, payload = record_member(number)
+        archive = zip_members({name: payload})
+        return FakeGitHub(number, archive), archive
+
+    def _collect(self, number: int, gh: FakeGitHub, archive: bytes) -> dict[str, Any]:
+        return collect(
+            gh,
+            lambda artifact_id: archive,
+            run_id=number,
+            expected_sha=SHA,
+            history=self.history,
+        )
+
+    def test_authenticated_two_runner_import_is_deduplicated_and_redacted(self) -> None:
+        gh, archive = self._fixture()
+        first = self._collect(1, gh, archive)
+        second = self._collect(1, FakeGitHub(1, archive), archive)
+        self.assertEqual((first["inserted"], second["duplicate"]), (1, 1))
+        files = list((self.history / "records").glob("*.json"))
+        self.assertEqual(len(files), 1)
+        self.assertNotIn("prompt", files[0].read_text())
+        self.assertEqual(first["mode"], "advisory")
+
+    def test_five_distinct_authenticated_runs_feed_comparable_baseline(self) -> None:
+        for number in range(1, 6):
+            gh, archive = self._fixture(number)
+            self.assertEqual(self._collect(number, gh, archive)["inserted"], 1)
+        candidate = extract(synthetic_run(6), SHA)[0]
+        report = compare(self.history, candidate)
+        self.assertEqual(report["baseline_count"], 5)
+        self.assertEqual(report["metrics"]["input_tokens"]["baseline"]["median"], 100)
+        self.assertTrue(report["policy"].startswith("ADVISORY"))
+
+    def test_wrong_sha_workflow_or_expired_artifact_never_writes(self) -> None:
+        for mutation in ("sha", "workflow", "expired", "digest", "origin"):
+            with self.subTest(mutation=mutation):
+                gh, archive = self._fixture()
+                if mutation == "sha":
+                    gh.run["head_sha"] = "c" * 40
+                elif mutation == "workflow":
+                    gh.run["path"] = ".github/workflows/untrusted.yml"
+                elif mutation == "expired":
+                    gh.items[0]["expired"] = True
+                elif mutation == "digest":
+                    gh.items[0]["digest"] = "sha256:" + "0" * 64
+                else:
+                    gh.items[0]["workflow_run"]["head_sha"] = "c" * 40
+                with self.assertRaises(MetricsError):
+                    self._collect(1, gh, archive)
+                self.assertFalse((self.history / "records").exists())
+
+    def test_rerun_attempt_race_blocks_before_publishing(self) -> None:
+        gh, archive = self._fixture()
+        gh.rerun = True
+        with self.assertRaisesRegex(MetricsError, "raced"):
+            self._collect(1, gh, archive)
+        self.assertFalse((self.history / "records").exists())
+
+    def test_missing_or_ambiguous_artifact_is_blocked(self) -> None:
+        for duplicate in (False, True):
+            gh, archive = self._fixture()
+            gh.items = gh.items + gh.items if duplicate else []
+            with self.assertRaises(MetricsError):
+                self._collect(1, gh, archive)
+        self.assertFalse((self.history / "records").exists())
+
+    def test_zip_traversal_and_private_member_fail_before_any_write(self) -> None:
+        name, payload = record_member(1)
+        for malicious in ("../secret.json", "records/../private.json", "prompt.txt"):
+            with self.subTest(malicious=malicious):
+                archive = zip_members({name: payload, malicious: b"private"})
+                with self.assertRaises(MetricsError):
+                    self._collect(1, FakeGitHub(1, archive), archive)
+        self.assertFalse((self.history / "records").exists())
+
+    def test_rehashed_forged_record_is_not_accepted_as_provenance(self) -> None:
+        name, payload = record_member(1)
+        envelope = json.loads(payload)
+        envelope["record"]["samples"]["input_tokens"][0] = 900
+        envelope["digest"] = _digest(envelope["record"])
+        archive = zip_members({name: json.dumps(envelope).encode()})
+        with self.assertRaises(MetricsError):
+            self._collect(1, FakeGitHub(1, archive), archive)
+        self.assertFalse((self.history / "records").exists())
+
+    def test_actions_run_id_must_bind_every_record(self) -> None:
+        record = extract(synthetic_run(1), SHA)[0]
+        record["run_id"] = "unrelated-run"
+        archive = zip_members(
+            {f"records/{_identity(record)}.json": json.dumps(_envelope(record)).encode()}
+        )
+        with self.assertRaisesRegex(MetricsError, "not bound"):
+            self._collect(1, FakeGitHub(1, archive), archive)
+        self.assertFalse((self.history / "records").exists())
+
+    def test_private_record_fields_cannot_be_published(self) -> None:
+        name, payload = record_member(1)
+        envelope = json.loads(payload)
+        envelope["record"]["private_user_prompt"] = "private"
+        envelope["digest"] = _digest(envelope["record"])
+        archive = zip_members({name: json.dumps(envelope).encode()})
+        with self.assertRaises(MetricsError):
+            self._collect(1, FakeGitHub(1, archive), archive)
+        self.assertFalse((self.history / "records").exists())
