@@ -1085,6 +1085,7 @@ def test_non_linux_fake_launcher_explicitly_blocks_before_spawn(monkeypatch: Any
     ):
         pytest.fail("non-Linux listener must never be treated as ready")
 
+
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux /proc socket identity")
 @pytest.mark.parametrize("failure", ["all-denied", "partial-denied", "child-exited"])
 def test_listener_fd_unverifiable_is_not_classified_as_foreign(
