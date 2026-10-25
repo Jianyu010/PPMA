@@ -291,14 +291,22 @@ class TestRegressionMetrics(unittest.TestCase):
         self._ingest(run(1))
         artifact = next((self.history / "records").glob("*.json"))
         original = json.loads(artifact.read_text())
-        for change, message in (
-            (lambda r: r["medians"].update(input_tokens=10000.0), "median disagrees"),
-            (lambda r: r["samples"]["input_tokens"].pop(), "sample count mismatch"),
-            (lambda r: r.update(repeat_count=True), "repeat count"),
-            (lambda r: r["samples"]["cost_usd"].__setitem__(0, 1.0), "cost needs"),
+        for defect, message in (
+            ("median", "median disagrees"),
+            ("samples", "sample count mismatch"),
+            ("count", "repeat count"),
+            ("cost", "cost needs"),
         ):
             content = deepcopy(original)
-            change(content["record"])
+            record = content["record"]
+            if defect == "median":
+                record["medians"]["input_tokens"] = 10000.0
+            elif defect == "samples":
+                record["samples"]["input_tokens"].pop()
+            elif defect == "count":
+                record["repeat_count"] = True
+            else:
+                record["samples"]["cost_usd"][0] = 1.0
             content["digest"] = _digest(content["record"])
             artifact.write_text(json.dumps(content))
             with pytest.raises(MetricsError, match=message):
