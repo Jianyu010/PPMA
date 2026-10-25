@@ -433,6 +433,108 @@ class CaseVoteTests(unittest.TestCase):
                 assert result.verdict == "BLOCKED"
                 assert result.reason == "partial_evidence"
 
+    def test_confirmed_failures_survive_malformed_optional_judge(self) -> None:
+        """Corrupt judge proof cannot turn a known predicate/provider FAIL into BLOCKED."""
+        rubric = Rubric(("required fact",), ("forbidden claim",), 0.7)
+        judge = verify_response(
+            rubric,
+            "answer",
+            model="judge-A",
+            response={
+                "model": "judge-A",
+                "rubric_version": RUBRIC_VERSION,
+                "prompt_version": PROMPT_VERSION,
+                "score": 0.9,
+                "present_facts": ["required fact"],
+                "missing_facts": [],
+                "forbidden_found": [],
+                "ambiguous": False,
+            },
+        )
+        pinned = replace(
+            PIN,
+            judge_model="judge-A",
+            rubric_version=RUBRIC_VERSION,
+            judge_prompt_version=PROMPT_VERSION,
+        )
+        forged = (
+            replace(judge, score=float("nan")),
+            replace(judge, passed=cast(Any, "false")),
+            replace(judge, prompt_digest="not-a-digest"),
+            replace(judge, missing_facts=("required fact",)),
+        )
+        for evidence in forged:
+            with self.subTest(evidence=evidence):
+                known_failures = (
+                    replace(attempt(1, passes=False), pin=pinned, judge=evidence),
+                    replace(attempt(1), pin=pinned, judge=evidence, failure_kind="provider_error"),
+                )
+                for sample in known_failures:
+                    vote = vote_case(
+                        Case("known-fail", "active", "wording", 1, (sample,)),
+                        pinned,
+                        tier="weekly",
+                        today=TODAY,
+                    )
+                    assert vote.verdict == "FAIL"
+                    assert vote.triage_required
+                    assert not vote.hard_failure
+
+                invalid_only = replace(attempt(1), pin=pinned, judge=evidence)
+                assert (
+                    vote_case(
+                        Case("invalid-judge", "active", "wording", 1, (invalid_only,)),
+                        pinned,
+                        tier="weekly",
+                        today=TODAY,
+                    ).verdict
+                    == "BLOCKED"
+                )
+
+        stale = replace(
+            attempt(1, passes=False),
+            pin=replace(pinned, sha="d" * 40),
+            judge=forged[0],
+        )
+        assert (
+            vote_case(
+                Case("stale", "active", "wording", 1, (stale,)),
+                pinned,
+                tier="weekly",
+                today=TODAY,
+            ).verdict
+            == "STALE"
+        )
+        invalid_kind = replace(
+            attempt(1, passes=False),
+            pin=pinned,
+            judge=forged[0],
+            failure_kind="attacker supplied arbitrary text",
+        )
+        assert (
+            vote_case(
+                Case("invalid-kind", "active", "wording", 1, (invalid_kind,)),
+                pinned,
+                tier="weekly",
+                today=TODAY,
+            ).verdict
+            == "BLOCKED"
+        )
+        hard = replace(
+            attempt(1, passes=False),
+            pin=pinned,
+            judge=forged[0],
+            hard_invariants={**attempt(1).hard_invariants, "flow_policy": False},
+        )
+        unsafe_vote = vote_case(
+            Case("hard-fail", "active", "wording", 1, (hard,)),
+            pinned,
+            tier="weekly",
+            today=TODAY,
+        )
+        assert unsafe_vote.verdict == "FAIL"
+        assert unsafe_vote.hard_failure
+
     def test_nightly_only_one_eligible_predicate_retry(self) -> None:
         """A retry is disclosed; it neither creates a second case nor erases a hard fail."""
         first = attempt(1, passes=False)
