@@ -18,13 +18,13 @@ from scripts.ci_regression_metrics import (
     MetricsError,
     _digest,
     _history_lock,
-    main as metrics_main,
     compare,
     extract,
     ingest,
     markdown_summary,
     reset,
 )
+from scripts.ci_regression_metrics import main as metrics_main
 
 SHA = "a" * 40
 HASH = "b" * 64
@@ -115,9 +115,9 @@ class TestRegressionMetrics(unittest.TestCase):
         with (
             patch.object(Path, "rmdir", side_effect=PermissionError("synthetic release failure")),
             pytest.raises(MetricsError, match="original evidence failure") as caught,
+            _history_lock(self.history),
         ):
-            with _history_lock(self.history):
-                raise MetricsError("original evidence failure")
+            raise MetricsError("original evidence failure")
         assert any(
             "metric history lock release failed" in note
             for note in getattr(caught.value, "__notes__", [])
@@ -128,9 +128,9 @@ class TestRegressionMetrics(unittest.TestCase):
         with (
             patch.object(Path, "rmdir", side_effect=PermissionError("synthetic release failure")),
             pytest.raises(MetricsError, match="metric history lock release failed"),
+            _history_lock(self.history),
         ):
-            with _history_lock(self.history):
-                pass
+            pass
 
     def test_cli_surfaces_lock_cleanup_note_and_preserves_error(self) -> None:
         failure = MetricsError("original evidence failure")
