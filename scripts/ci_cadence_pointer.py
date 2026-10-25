@@ -71,8 +71,7 @@ def plan_latest_weekly_pass(
     if dated[name] != max(dated.values()):
         return Decision("BLOCKED", "candidate is older than a recorded checkpoint", sha)
     if current_pointer_sha is not None and (
-        not isinstance(current_pointer_sha, str)
-        or SHA.fullmatch(current_pointer_sha) is None
+        not isinstance(current_pointer_sha, str) or SHA.fullmatch(current_pointer_sha) is None
     ):
         return Decision("BLOCKED", "invalid current pointer SHA", sha)
     if current_pointer_sha == sha:
