@@ -158,6 +158,17 @@ class Case(StrictModel):
         allowed = STEP_KINDS if info.field_name == "steps" else PREDICATE_KINDS
         if any(next(iter(item)) not in allowed for item in value):
             raise ValueError(f"unsupported {info.field_name} operation")
+        if info.field_name == "steps":
+            # Validate GUI selectors at manifest-load time, not only after Chromium starts.
+            # This import is browser-free: gui_browser imports Playwright lazily in run().
+            from tests.scenarios.gui_browser import GuiCaseError, validate_gui_step
+
+            for item in value:
+                if "gui" in item:
+                    try:
+                        validate_gui_step(item["gui"])
+                    except GuiCaseError as exc:
+                        raise ValueError(f"invalid gui step: {exc}") from exc
         return value
 
     @model_validator(mode="after")

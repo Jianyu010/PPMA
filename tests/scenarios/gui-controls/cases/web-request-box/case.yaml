@@ -2,15 +2,16 @@ id: web-request-box
 title: Request box submits a synthetic user request
 tier: weekly
 status: probation
+# Still NOT_RUN until a complete fake-profile /app/ run on the Linux gate runner.
 implementation: documented
 differs_by: route
 platforms: [linux]
 backends: [any]
 budget: {calls: 2, minutes: 2}
-setup: {profile: fake, ui: web}
+setup: {profile: fake, ui: web, languages: [en, zh]}
 steps:
-  - gui: {click: Request}
-  - gui: {fill: "Summarize fictional project Atlas."}
+  - gui: {action: fill, role: textbox, name: {en: Ask PPMA, zh: 交给 PPMA}, value: "Summarize fictional project Atlas."}
+  - gui: {action: click, role: button, name: {en: Ask, zh: 发送}}
   - wait: settled
 predicates:
   - ledger: {kind: event, type: user.request, count: ">=1"}

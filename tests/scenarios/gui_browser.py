@@ -1,0 +1,418 @@
+"""Bounded, loopback-only browser driver for PPMA GUI scenario steps (#1293).
+
+Run only against an isolated ``ppma serve --profile fake --agent fake --auth dev``
+process. The driver does not silently mark missing browsers, routes or checks as PASS.
+The shared scenario runner can call ``run`` after its own setup and evidence admission.
+"""
+
+from __future__ import annotations
+
+import argparse
+import http.client
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from importlib import import_module
+from pathlib import Path
+from typing import Any, cast
+from urllib.parse import urlsplit
+
+_MAX_OWNER_RESPONSE = 16 * 1024 * 1024  # A bounded ledger read, never a proxy or redirect.
+
+_ALLOWED_ROLES = frozenset(
+    {"button", "menuitem", "textbox", "heading", "dialog", "checkbox", "link", "status"}
+)
+_ALLOWED_ACTIONS = frozenset({"click", "fill", "expect"})
+_ALLOWED_KEYS = frozenset({"action", "role", "name", "value"})
+
+
+class GuiCaseError(ValueError):
+    """A case was malformed or a required browser/backend action failed."""
+
+
+def _origin(base_url: str) -> str:
+    parsed = urlsplit(base_url)
+    if (
+        parsed.scheme != "http"
+        or parsed.hostname != "127.0.0.1"
+        or parsed.port is None
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path not in ("", "/")
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise GuiCaseError("GUI driver requires an explicit http://127.0.0.1:<port> origin")
+    return f"http://127.0.0.1:{parsed.port}"
+
+
+def validate_gui_step(step: Any) -> dict[str, Any]:
+    """Accept only a named accessible control, never CSS, XPath or arbitrary JS."""
+    if not isinstance(step, dict) or not set(step) <= _ALLOWED_KEYS:
+        raise GuiCaseError("gui step must be a mapping of action, role, name and optional value")
+    action, role, name = step.get("action"), step.get("role"), step.get("name")
+    if not {"action", "role", "name"} <= set(step):
+        raise GuiCaseError("gui step must explicitly name action, role and accessible name")
+    if (
+        not isinstance(action, str)
+        or not isinstance(role, str)
+        or action not in _ALLOWED_ACTIONS
+        or role not in _ALLOWED_ROLES
+    ):
+        raise GuiCaseError("unsupported GUI action or accessible role")
+    if isinstance(name, dict):
+        if set(name) != {"en", "zh"}:
+            raise GuiCaseError("translated accessible name must provide both en and zh")
+        names = list(name.values())
+    else:
+        names = [name]
+    if any(
+        not isinstance(value, str) or not value.strip() or len(value) > 180 for value in names
+    ):
+        raise GuiCaseError("GUI step requires a nonempty accessible name")
+    if action == "fill":
+        if role != "textbox" or not isinstance(step.get("value"), str):
+            raise GuiCaseError("fill requires a textbox and string value")
+    elif "value" in step:
+        raise GuiCaseError("only fill accepts a value")
+    return cast(dict[str, Any], step)
+
+
+def _perform(page: Any, step: dict[str, Any], *, language: str = "en") -> None:
+    item = validate_gui_step(step)
+    if language not in ("en", "zh"):
+        raise GuiCaseError("language must be en or zh")
+    names = item["name"]
+    name = names[language] if isinstance(names, dict) else names
+    locator = page.get_by_role(item["role"], name=name, exact=True)
+    if item["action"] == "click":
+        locator.click(timeout=10_000)
+    elif item["action"] == "fill":
+        locator.fill(item["value"], timeout=10_000)
+    else:
+        locator.wait_for(state="visible", timeout=10_000)
+
+
+def _local_json(
+    origin: str, method: str, path: str, *, payload: dict[str, Any] | None = None,
+    timeout: float = 10.0,
+) -> dict[str, Any]:
+    """Read an owner-only local route via a direct socket, never browser/proxy routing.
+
+    Playwright's ``page.request`` is a separate HTTP client and is *not* protected by
+    ``context.route``. Use an explicit IPv4 loopback socket, with no redirects, instead.
+    """
+    checked = _origin(origin)
+    port = urlsplit(checked).port
+    if method not in ("GET", "POST") or not path.startswith("/_local/") or "//" in path:
+        raise GuiCaseError("only direct owner-local GET/POST requests are supported")
+    if payload is not None and method != "POST":
+        raise GuiCaseError("only POST requests may carry a JSON payload")
+    body = json.dumps(payload).encode("utf-8") if payload is not None else None
+    headers = {"Authorization": "Bearer dev", "Accept": "application/json"}
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    try:
+        connection.request(method, path, body=body, headers=headers)
+        response = connection.getresponse()
+        if response.status != 200:
+            raise GuiCaseError(f"{path} returned HTTP {response.status}")
+        data = response.read(_MAX_OWNER_RESPONSE + 1)
+        if len(data) > _MAX_OWNER_RESPONSE:
+            raise GuiCaseError(f"{path} response exceeded size limit")
+        try:
+            result: Any = json.loads(data)
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise GuiCaseError(f"{path} returned invalid JSON") from exc
+        if not isinstance(result, dict):
+            raise GuiCaseError(f"{path} did not return a JSON object")
+        return result
+    finally:
+        connection.close()
+
+
+def _read_json(origin: str, path: str) -> dict[str, Any]:
+    return _local_json(origin, "GET", path)
+
+
+def _check_ledger(origin: str, spec: Any, *, after: int = 0) -> None:
+    if not isinstance(spec, dict) or set(spec) != {"kind", "type", "count"}:
+        raise GuiCaseError("ledger predicate must declare kind, type and count")
+    if not all(isinstance(spec[k], str) for k in ("kind", "type", "count")):
+        raise GuiCaseError("ledger predicate fields must be strings")
+    match = re.fullmatch(r">=(\d+)", spec["count"])
+    if not match:
+        raise GuiCaseError("GUI ledger count currently supports only >=N")
+    ledger = _read_json(origin, f"/_local/ledger?space=me&after={after}&limit=10000")
+    head = ledger.get("head")
+    if not isinstance(head, int) or isinstance(head, bool) or head < after:
+        raise GuiCaseError("ledger head is invalid or the server restarted after the baseline")
+    if ledger.get("first", 0) > after + 1:
+        raise GuiCaseError("ledger cursor window truncated: evidence cannot be trusted")
+    entries = ledger.get("entries")
+    if not isinstance(entries, list):
+        raise GuiCaseError("ledger response has no entries array")
+    # The request's `after` is not proof that the server honoured it. Validate
+    # the actual evidence against the exact baseline and the reported head.
+    previous = after
+    for row in entries:
+        cursor = row.get("cursor") if isinstance(row, dict) else None
+        if (
+            not isinstance(cursor, int)
+            or isinstance(cursor, bool)
+            or not previous < cursor <= head
+        ):
+            raise GuiCaseError("ledger evidence is stale, unordered, or beyond head")
+        previous = cursor
+    found = sum(
+        isinstance(row, dict)
+        and row.get("kind") == spec["kind"]
+        and row.get("type") == spec["type"]
+        for row in entries
+    )
+    if found < int(match.group(1)):
+        raise GuiCaseError(
+            f"ledger {spec['kind']}/{spec['type']}: expected {spec['count']}, found {found}"
+        )
+
+
+def _guard(route: Any, origin: str) -> None:
+    """Block even redirects and subresources outside the one isolated PPMA origin."""
+    target = route.request.url
+    if target == origin or target.startswith(origin + "/"):
+        route.continue_()
+    else:
+        route.abort("blockedbyclient")
+
+
+def run(
+    base_url: str,
+    case: dict[str, Any],
+    output_dir: Path,
+    *,
+    language: str = "en",
+    executable_path: str | None = None,
+) -> dict[str, Any]:
+    """Execute GUI actions and strict ledger checks; always capture a failure screenshot.
+
+    Browser binary provisioning is external to this driver. A missing browser fails closed.
+    ``case`` is a checked-in, schema-validated case mapping, not arbitrary Python code.
+    """
+    origin = _origin(base_url)
+    if language not in ("en", "zh"):
+        raise GuiCaseError("language must be en or zh")
+    output_dir.mkdir(parents=True, exist_ok=True)
+    outcome: dict[str, Any] = {"status": "FAIL", "language": language}
+    page: Any | None = None
+    try:
+        # The Playwright dependency belongs to the optional gui test group, not
+        # the default PR check environment. Missing provisioning is a FAIL artifact.
+        sync_playwright = import_module("playwright.sync_api").sync_playwright
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True, executable_path=executable_path)
+            try:
+                context = browser.new_context(
+                    locale="zh-CN" if language == "zh" else "en-US", service_workers="block"
+                )
+                context.add_init_script(
+                    "window.localStorage.setItem('ppma.language', " + json.dumps(language) + ");"
+                )
+                context.route("**/*", lambda route: _guard(route, origin))
+                context.route_web_socket("**/*", lambda socket: socket.close())
+                page = context.new_page()
+                # Only the fake/dev profile is supported. The development fragment is
+                # stripped by the GUI and is never sent as an HTTP request.
+                response = page.goto(
+                    origin + "/app/#token=dev", wait_until="domcontentloaded", timeout=15_000
+                )
+                if response is None or not response.ok:
+                    raise GuiCaseError("/app/ did not return HTTP 2xx")
+                initial = _read_json(origin, "/_local/ledger?space=me&after=0&limit=1")
+                cursor = initial.get("head")
+                if not isinstance(cursor, int) or isinstance(cursor, bool) or cursor < 0:
+                    raise GuiCaseError("ledger baseline lacks a valid head cursor")
+                outcome["ledger_after"] = cursor
+                steps = case.get("steps")
+                predicates = case.get("predicates")
+                if not isinstance(steps, list) or not steps:
+                    raise GuiCaseError("case must declare nonempty steps")
+                if not isinstance(predicates, list) or not predicates:
+                    raise GuiCaseError("case must declare nonempty predicates")
+                for step in steps:
+                    if not isinstance(step, dict) or len(step) != 1:
+                        raise GuiCaseError("each scenario step must contain one operation")
+                    if "gui" in step:
+                        _perform(page, step["gui"], language=language)
+                    elif step == {"wait": "settled"}:
+                        _local_json(
+                            origin, "POST", "/_local/settle", payload={"timeout": 30},
+                            timeout=35.0,
+                        )
+                    else:
+                        raise GuiCaseError(f"unsupported GUI scenario step: {next(iter(step))}")
+                for predicate in predicates:
+                    if not isinstance(predicate, dict) or set(predicate) != {"ledger"}:
+                        raise GuiCaseError("GUI runner currently supports ledger predicates only")
+                    _check_ledger(origin, predicate["ledger"], after=cursor)
+                outcome["status"] = "PASS"
+            finally:
+                if page is not None and outcome["status"] != "PASS":
+                    try:
+                        page.screenshot(path=str(output_dir / "failure.png"), full_page=True)
+                    except Exception as screenshot_error:
+                        outcome["screenshot_error"] = str(screenshot_error)
+                browser.close()
+    except Exception as exc:
+        outcome["error"] = f"{type(exc).__name__}: {exc}"
+        if page is not None and not (output_dir / "failure.png").exists():
+            try:
+                page.screenshot(path=str(output_dir / "failure.png"), full_page=True)
+            except Exception as screenshot_error:
+                outcome["screenshot_error"] = str(screenshot_error)
+    (output_dir / "result.json").write_text(
+        json.dumps(outcome, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    return outcome
+
+
+
+@contextmanager
+def isolated_fake_server(*, startup_seconds: float = 20.0) -> Iterator[str]:
+    """Boot a disposable fake PPMA backend; never touch the user's live server.
+
+    The launcher uses an explicit loopback port, a private HOME, and a minimal
+    environment without inherited model credentials. The server is terminated
+    even if browser navigation or assertions fail.
+    """
+    with tempfile.TemporaryDirectory(prefix="ppma-gui-fake-") as directory:
+        root = Path(directory)
+        # The server must bind its own port; a failed bind exits rather than
+        # silently falling back to an already-running personal instance.
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        origin = f"http://127.0.0.1:{port}"
+        allowed = {
+            "PATH", "PYTHONPATH", "VIRTUAL_ENV", "LD_LIBRARY_PATH",
+            "LANG", "LC_ALL", "SYSTEMROOT", "WINDIR", "TMPDIR",
+        }
+        env = {key: value for key, value in os.environ.items() if key in allowed}
+        env.update(
+            HOME=str(root),
+            XDG_CONFIG_HOME=str(root / "config"),
+            XDG_DATA_HOME=str(root / "data"),
+            XDG_CACHE_HOME=str(root / "cache"),
+            PYTHONDONTWRITEBYTECODE="1",
+        )
+        command = [
+            sys.executable, "-m", "ppma.cli", "serve", "--profile", "fake",
+            "--agent", "fake", "--auth", "dev", "--host", "127.0.0.1",
+            "--port", str(port),
+        ]
+        process = subprocess.Popen(
+            command, env=env, cwd=str(root), stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, start_new_session=True,
+        )
+        try:
+            deadline = time.monotonic() + startup_seconds
+            while time.monotonic() < deadline:
+                if process.poll() is not None:
+                    raise GuiCaseError("isolated fake PPMA exited before becoming ready")
+                # A direct socket client cannot follow redirects or honor proxy env vars.
+                # A foreign listener on the selected port must not cause an off-host request.
+                connection = http.client.HTTPConnection("127.0.0.1", port, timeout=0.4)
+                ready = False
+                try:
+                    connection.request(
+                        "GET", "/_local/ledger?space=me&after=0&limit=1",
+                        headers={"Authorization": "Bearer dev"},
+                    )
+                    response = connection.getresponse()
+                    payload = json.load(response)
+                    ready = (
+                        response.status == 200
+                        and isinstance(payload, dict)
+                        and isinstance(payload.get("head"), int)
+                        and not isinstance(payload["head"], bool)
+                        and isinstance(payload.get("entries"), list)
+                    )
+                except (OSError, ValueError, TimeoutError):
+                    pass
+                finally:
+                    connection.close()
+                if ready:
+                    # A process that dies during readiness is not evidence.
+                    if process.poll() is not None:
+                        raise GuiCaseError("isolated fake PPMA died during readiness")
+                    yield origin
+                    return
+                time.sleep(0.1)
+            raise GuiCaseError("isolated fake PPMA did not become ready before timeout")
+        finally:
+            if process.poll() is None:
+                process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run one checked-in GUI case against an already-running isolated fake backend."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument(
+        "--base-url", help="Existing isolated fake PPMA server (never a personal instance)"
+    )
+    target.add_argument(
+        "--spawn-fake", action="store_true", help="Start and stop a disposable fake PPMA server"
+    )
+    parser.add_argument("--case", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--language", choices=("en", "zh"), default="en")
+    parser.add_argument("--chromium", default=os.environ.get("PPMA_GUI_CHROMIUM"))
+    args = parser.parse_args(argv)
+    import yaml  # type: ignore[import-untyped]  # The scenario dev toolchain supplies PyYAML.
+
+    case: Any = yaml.safe_load(args.case.read_text(encoding="utf-8"))
+    if not isinstance(case, dict):
+        raise GuiCaseError("case YAML must be a mapping")
+    try:
+        if args.spawn_fake:
+            with isolated_fake_server() as origin:
+                result = run(
+                    origin, case, args.out,
+                    language=args.language, executable_path=args.chromium,
+                )
+        else:
+            result = run(
+                args.base_url, case, args.out,
+                language=args.language, executable_path=args.chromium,
+            )
+    except Exception as exc:
+        # A failed backend startup is a failed GUI case, never an absent result.
+        args.out.mkdir(parents=True, exist_ok=True)
+        result = {
+            "status": "FAIL",
+            "language": args.language,
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+        (args.out / "result.json").write_text(
+            json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+    print(json.dumps(result, ensure_ascii=False))
+    return 0 if result["status"] == "PASS" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

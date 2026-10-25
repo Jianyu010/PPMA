@@ -1,0 +1,78 @@
+# Browser GUI checks — implementation prototype (#1293)
+
+This is an **unmerged implementation proposal**, not evidence that GUI coverage is live.
+It complements the canonical `docs/specs/regression-scenarios.md` and the #1285 reservoir.
+
+## Execution contract
+
+The `--spawn-fake` launcher owns an isolated `ppma serve --profile fake --agent fake --auth dev`
+process on `127.0.0.1:<random-port>` with a private HOME and stripped model credentials.
+The fake profile is in-memory; no persistent data directory is used. The browser
+runner must never connect to an existing personal instance. Browser automation is
+report-only until #1283's owner-approved policy, and it does not modify `merge-gate`.
+
+`gui:` supports only `action: click|fill|expect`, `role`, and a **complete accessible
+name**. `fill` additionally needs `value` and a `textbox` role. `name` may be a
+single string or `{en: ..., zh: ...}` for language-specific names. Arbitrary
+selectors and scripts are forbidden. The canonical #1285 reservoir validator rejects malformed
+steps before execution; its integration tests run without Playwright. Every actual browser case runs separately with English
+and Simplified Chinese. A missing translation is a failure, not a fallback PASS.
+
+The executor restricts browser traffic to the one explicit HTTP IPv4 loopback
+origin and disables service workers and WebSockets. The owner-only ledger and settle
+assertions use a direct `http.client.HTTPConnection` to `127.0.0.1`, **not**
+Playwright `page.request` (which bypasses `context.route`), so proxy settings,
+redirects, off-origin hosts and oversized/malformed JSON cannot silently pass.
+It captures a pre-action `/_local/ledger` head cursor and checks only events
+committed **after** that cursor. No previous run may satisfy a new predicate.
+The settled barrier has a 30-second timeout. Afterward, the driver verifies
+that **each** returned ledger row has a strictly increasing cursor greater
+than the pre-action baseline and no greater than the server head; an ignored
+`after` parameter or a restarted server therefore fails closed. Failed cases save `result.json`
+and, when a page exists, `failure.png` under the case results directory.
+
+## Dependency and runner provisioning still required
+
+Pin Playwright in an **optional test-only uv dependency group** and regenerate
+`uv.lock` in the authenticated full checkout; pin/install matching Chromium on
+the Linux `ppma-gate` runner. Do not add browser downloads to default PR CI.
+The pure validator/unit tests are compatible with `make check` without the
+browser package because the runtime import is lazy. A missing browser causes a
+FAIL artifact in the GUI runner, not an implicit skip or green status.
+
+When provisioned, the report-only invocation is:
+
+```sh
+python -m tests.scenarios.gui_browser \
+  --spawn-fake \
+  --case tests/scenarios/gui-controls/cases/web-request-box/case.yaml \
+  --out .ppma/gui-results/web-request-box/en --language en
+```
+
+Repeat for `--language zh` and a distinct results directory. `--spawn-fake`
+allocates an ephemeral loopback port, waits for owner-only ledger readiness
+using a direct no-proxy/no-redirect socket, and terminates the process on every outcome. `--base-url` remains for an externally
+provisioned isolated fake instance, never a personal PPMA instance.
+Do not publish artifacts containing owner tokens, keys or personal data.
+
+## Coverage and remaining work
+
+The single request-box seed remains `implementation: documented`, tier weekly,
+until a real isolated `/app/` browser run and a broken backend-route negative
+are green on the Linux runner. Then extend the *nightly* main path (configure
+model, Test, request, answer a feed question) with a live engine, and *weekly*
+Settings/Privacy/Backup and export/Apps/Engines control inventory, in both
+languages. Do not treat the synthetic request-box case as full main-path
+coverage. Electron and native question windows remain manual under #1288.
+The full CI (`make check`) and Gate Queue must pass before closing #1293.
+
+## Evidence level (2026-10-25)
+
+Thirteen focused offline unit tests pass (including no-proxy, HTTP 302 and malformed/oversized
+owner-response negatives), and system Chromium can execute exact-name
+Playwright click/fill on an in-memory synthetic HTML page. This proves only
+the browser interaction primitive, **not** PPMA's actual `/app/` integration.
+An attempted localhost HTTP GUI run was rejected by this sandboxed browser
+(`ERR_BLOCKED_BY_ADMINISTRATOR`); it does not establish a product failure.
+The dedicated Linux `ppma-gate` E2E and a deliberate broken-route negative
+remain mandatory for promotion to `automated` and for closing #1293.
