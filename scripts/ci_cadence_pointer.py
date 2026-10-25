@@ -35,15 +35,19 @@ def plan_latest_weekly_pass(
 ) -> Decision:
     """Validate a complete trusted ref snapshot; never authorize a mutable write.
 
-    `checkpoint_refs` must come from a fully paginated authenticated GitHub
-    tags listing, not from an artifact. `current_is_ancestor` must be obtained
-    from GitHub's authenticated compare API. Neither is verified here.
+    `checkpoint_refs` contains ONLY normalized `weekly/YYYY-MM-DD` keys,
+    filtered from a fully paginated authenticated GitHub tags listing.
+    `refs_complete` attests to pagination BEFORE filtering; never pass an
+    incomplete page or the raw unfiltered listing. `current_is_ancestor`
+    must come from GitHub's authenticated compare API. None is verified here.
     Even when eligible, changing a pointer stays BLOCKED until a genuinely
     atomic expected-old-SHA server operation is available and owner-approved.
     """
-    sha, name = proof.sha, proof.planned_ref
     if policy_approved is not True:
-        return Decision("BLOCKED", "#1283 pointer policy not approved", sha)
+        return Decision("BLOCKED", "#1283 pointer policy not approved")
+    if not isinstance(proof, Decision):
+        return Decision("BLOCKED", "invalid Weekly proof")
+    sha, name = proof.sha, proof.planned_ref
     if (
         proof.state != "PASS"
         or not isinstance(sha, str)
