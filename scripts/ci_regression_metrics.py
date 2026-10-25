@@ -121,7 +121,21 @@ def _history_lock(history: Path) -> Iterator[None]:
             raise MetricsError("metric history lock unavailable") from exc
     try:
         yield
-    finally:
+    except BaseException as primary:
+        # Keep the evidence/rollback failure as the primary exception. A
+        # second failure while releasing the lock is diagnostic, not a reason
+        # to hide the original failure (including cancellation).
+        try:
+            lock.rmdir()
+        except OSError as cleanup:
+            primary.add_note(
+                "metric history lock release failed "
+                f"({type(cleanup).__name__}); inspect the lock before retrying"
+            )
+        raise
+    else:
+        # Never report a successful operation when exclusive-lock cleanup is
+        # uncertain: a non-cooperating writer may have changed the lock.
         try:
             lock.rmdir()
         except OSError as exc:
