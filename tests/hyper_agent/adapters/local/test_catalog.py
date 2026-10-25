@@ -11,8 +11,14 @@ from ppma.hyper_agent.adapters.local.catalog import (
     CATALOG_REVISION,
     MAX_OFFERED,
     MEMORY_HEADROOM,
+    SHORT_DISK,
+    TIGHT_MEMORY,
+    TOO_LARGE_MEMORY,
+    UNREAD_DISK,
+    UNREAD_MEMORY,
     fits,
     recommend,
+    withheld,
 )
 from ppma.hyper_agent.adapters.local.peak import memory_requirement
 from ppma.hyper_agent.ports.local_install import Candidate, HardwareSnapshot
@@ -231,6 +237,43 @@ def test_pressure_narrows_the_offer_without_changing_whether_a_model_fits() -> N
     tight = _machine(pressure="tight")
     assert all(fits(candidate, tight) for candidate in CATALOG)
     assert len(recommend(tight).candidates) == 1
+
+
+def _tier(name: str) -> Candidate:
+    return next(candidate for candidate in CATALOG if candidate.tier == name)
+
+
+def test_every_rule_that_withholds_a_candidate_has_its_own_name() -> None:
+    """One vocabulary for "why not", so a refusal can name the reading that withheld it.
+
+    The confirm step asks this instead of deriving the rules a second time (``#773`` D1): an
+    unnameable reason would reach the owner as "not a candidate this machine can install", which
+    is false for a model the machine can hold and is only busy right now.
+    """
+    balanced = _tier("balanced")
+    assert withheld(balanced, _machine()) is None
+    assert withheld(balanced, _machine(pressure="tight")) == TIGHT_MEMORY
+    assert withheld(balanced, _machine(memory=0)) == UNREAD_MEMORY
+    assert withheld(balanced, _machine(memory=4 * GIB)) == TOO_LARGE_MEMORY
+    assert withheld(balanced, _machine(free=0)) == UNREAD_DISK
+    assert withheld(balanced, _machine(free=1 * GIB)) == SHORT_DISK
+
+
+def test_the_lightest_tier_is_not_withheld_by_pressure() -> None:
+    """§8.5 line 210 narrows the offer to one model; it does not empty it."""
+    assert withheld(_tier("lightweight"), _machine(pressure="tight")) is None
+
+
+def test_a_failed_memory_reading_is_named_before_a_failed_disk_one() -> None:
+    """Two readings can fail at once, and the sentence names the one the note names first.
+
+    An unread volume is named before a merely short one so that "free some space" is never said
+    about a volume nobody read; a machine that cannot hold the model at all is named before both,
+    because freeing space would not help it.
+    """
+    balanced = _tier("balanced")
+    assert withheld(balanced, _machine(memory=0, free=0)) == UNREAD_MEMORY
+    assert withheld(balanced, _machine(memory=4 * GIB, free=0)) == TOO_LARGE_MEMORY
 
 
 def test_a_volume_that_cannot_be_read_is_not_reported_as_a_full_one() -> None:

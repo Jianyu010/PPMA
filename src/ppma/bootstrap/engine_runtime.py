@@ -88,9 +88,13 @@ from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_http import (
 from ppma.hyper_agent.adapters.harnesses.roster import Candidate
 from ppma.hyper_agent.adapters.local.catalog import (
     MEMORY_HEADROOM,
-    disk_shortfall,
+    SHORT_DISK,
+    TIGHT_MEMORY,
+    UNREAD_DISK,
+    UNREAD_MEMORY,
     entry,
     recommend,
+    withheld,
 )
 from ppma.hyper_agent.adapters.local.hardware import probe as probe_hardware
 from ppma.hyper_agent.adapters.local.peak import memory_requirement
@@ -1946,11 +1950,14 @@ class EngineManager:
     def _offered_candidate(self, offered: CandidateList, catalog_id: str) -> InstallCandidate:
         """The candidate this machine still offers, or a reason the choice cannot be honoured.
 
-        A candidate that fits the machine but no longer fits the disk gets its own sentence, with
-        the two numbers, rather than the same "not a candidate" as an install this hardware could
-        never hold: the owner can act on a shortfall and cannot act on a mystery. A volume this
-        build could not read gets a third sentence, because "0 GB is free, free some space" would
-        send the owner looking for room that may be there in plenty.
+        Each way the list can withhold a candidate gets the sentence the owner can act on, rather
+        than the same "not a candidate" for every one of them: the reason is read from
+        :func:`withheld`, the function that built the list, so the refusal names the reading that
+        withheld it and cannot disagree with the note under an empty list. A download that no
+        longer fits keeps its two numbers; a volume nobody could read keeps its own sentence,
+        because "0 GB is free, free some space" would send the owner looking for room that may be
+        there in plenty; and memory that is tight right now says so, instead of denying a model
+        this machine can hold until the pressure clears.
         """
         chosen = next(
             (candidate for candidate in offered.candidates if candidate.catalog_id == catalog_id),
@@ -1959,14 +1966,28 @@ class EngineManager:
         if chosen is not None:
             return chosen
         known = entry(catalog_id)
-        if known is not None and offered.snapshot.free_disk_bytes <= 0:
+        if known is None:
+            raise ValueError(f"{catalog_id} is not a candidate this machine can install")
+        reason = withheld(known, offered.snapshot)
+        if reason == UNREAD_MEMORY:
+            raise ValueError(
+                f"{known.model} cannot be sized: this build could not read how much memory this "
+                "machine has, so it cannot say whether the model fits. Read the candidates again "
+                "once the machine reports its memory"
+            )
+        if reason == UNREAD_DISK:
             raise ValueError(
                 f"{known.model} was not offered: this build could not read the free space on the "
                 f"volume the {_gib(known.download_bytes)} GB download would land on, so it cannot "
                 "say whether it fits. Read the candidates again once that volume answers"
             )
-        short = disk_shortfall(known, offered.snapshot) if known is not None else 0
-        if known is not None and short:
+        if reason == TIGHT_MEMORY:
+            raise ValueError(
+                f"{known.model} is not offered while memory is tight: only the lightweight model "
+                "is offered until the pressure clears, so choose the lighter model or read the "
+                "candidates again later"
+            )
+        if reason == SHORT_DISK:
             raise ValueError(
                 f"{known.model} no longer fits: the download needs "
                 f"{_gib(known.download_bytes)} GB and {_gib(offered.snapshot.free_disk_bytes)} GB "

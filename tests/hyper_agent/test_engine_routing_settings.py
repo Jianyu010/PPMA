@@ -1304,7 +1304,13 @@ def test_reading_candidates_installs_nothing(client: TestClient) -> None:
 GIB = 1024**3
 
 
-def _fixed_machine(monkeypatch: pytest.MonkeyPatch, *, memory: int = 16 * GIB) -> HardwareSnapshot:
+def _fixed_machine(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    memory: int = 16 * GIB,
+    free: int = 100 * GIB,
+    pressure: str = "unknown",
+) -> HardwareSnapshot:
     """Patch the probe so a choice is made against a named machine, not the test box."""
     snapshot = HardwareSnapshot(
         snapshot_id="snap-fixed",
@@ -1312,8 +1318,9 @@ def _fixed_machine(monkeypatch: pytest.MonkeyPatch, *, memory: int = 16 * GIB) -
         machine="arm64",
         cpu_count=10,
         memory_bytes=memory,
-        free_disk_bytes=100 * GIB,
+        free_disk_bytes=free,
         accelerator="apple-silicon",
+        memory_pressure=pressure,
     )
     monkeypatch.setattr("ppma.bootstrap.engine_runtime.probe_hardware", lambda: snapshot)
     return snapshot
@@ -1453,6 +1460,68 @@ def test_a_volume_that_cannot_be_read_says_so_rather_than_naming_a_shortfall(
     assert "free some space" not in detail
     assert "not a candidate" not in detail
     assert client.get("/_local/routing/local/install").json() == []
+
+
+def test_a_model_withheld_by_tight_memory_says_so_instead_of_denying_it(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The machine can hold this model; it is only busy right now (§8.5 line 210).
+
+    Pressure is weather: it can turn tight between drawing the chooser and pressing the button, and
+    the list then withholds the heavier sizes without the machine having changed. "Not a candidate
+    this machine can install" would be false — the same model is offered again the moment the
+    pressure clears — so the refusal names the pressure that withheld it.
+    """
+    _fixed_machine(monkeypatch, pressure="tight")
+    response = client.put(
+        "/_local/routing/local/selection",
+        json={"catalog_id": "qwen3-4b", "snapshot_id": "snap-fixed"},
+    )
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert "memory is tight" in detail
+    assert "not a candidate" not in detail
+    assert client.get("/_local/routing").json()["local"]["catalog_selection"] is None
+
+
+def test_a_machine_that_will_not_report_its_memory_says_so(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``memory_bytes == 0`` is an unread reading, not a machine that is too small.
+
+    Nothing is offered on such a machine, so the choice cannot be honoured; what the owner needs to
+    know is that the reading failed, which is the same sentence the empty list carries.
+    """
+    _fixed_machine(monkeypatch, memory=0)
+    response = client.put(
+        "/_local/routing/local/selection",
+        json={"catalog_id": "qwen3-4b", "snapshot_id": "snap-fixed"},
+    )
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert "could not read how much memory" in detail
+    assert "0.0 GB" not in detail
+    assert "not a candidate" not in detail
+
+
+def test_a_machine_too_small_for_the_model_does_not_blame_the_volume(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two readings failed at once, and the sentence must not name the wrong one.
+
+    A three-gigabyte machine cannot hold this model with an unreadable volume *and* a readable one,
+    so "0.0 GB is free, free some space" would send the owner after room that would not help.
+    """
+    _fixed_machine(monkeypatch, memory=3 * GIB, free=0)
+    response = client.put(
+        "/_local/routing/local/selection",
+        json={"catalog_id": "qwen3-8b", "snapshot_id": "snap-fixed"},
+    )
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert "is free" not in detail
+    assert "could not read the free space" not in detail
+    assert "not a candidate" in detail
 
 
 def test_a_window_whose_cache_does_not_fit_is_refused_when_it_is_chosen(
