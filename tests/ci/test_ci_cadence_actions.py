@@ -18,10 +18,13 @@ from unittest.mock import patch
 from scripts import ci_cadence_actions
 from scripts.ci_cadence_actions import artifact_from_actions, nightly_from_actions
 
+_LZMA_ERROR: type[Exception] | None = None
 try:
-    import lzma
+    from lzma import LZMAError
 except ImportError:
-    lzma = None
+    pass
+else:
+    _LZMA_ERROR = LZMAError
 
 A = "a" * 40
 B = "b" * 40
@@ -254,8 +257,8 @@ class ActionsTests(unittest.TestCase):
             zlib.error("bad compressed bytes"),
             EOFError("short read"),
         ]
-        if lzma is not None:
-            errors.append(lzma.LZMAError("corrupt ZIP_LZMA compressed bytes"))
+        if _LZMA_ERROR is not None:
+            errors.append(_LZMA_ERROR("corrupt ZIP_LZMA compressed bytes"))
         for error in errors:
             with (
                 self.subTest(error=type(error).__name__),
@@ -264,7 +267,7 @@ class ActionsTests(unittest.TestCase):
                 assert self.assess_artifact(blob) == "BLOCKED"
 
     def test_valid_zip_lzma_member_still_passes(self) -> None:
-        if lzma is None:
+        if _LZMA_ERROR is None:
             self.skipTest("optional _lzma extension is unavailable")
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_LZMA) as archive:
