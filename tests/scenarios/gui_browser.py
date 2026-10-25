@@ -192,12 +192,15 @@ def _guard(
 ) -> None:
     """Block other origins; optionally fault-inject only the fake GUI request route."""
     target = route.request.url
-    if deny_request_route and target.startswith(origin + "/"):
-        if urlsplit(target).path == "/_local/requests":
-            if denied_hits is not None:
-                denied_hits[0] += 1
-            route.abort("blockedbyclient")
-            return
+    if (
+        deny_request_route
+        and target.startswith(origin + "/")
+        and urlsplit(target).path == "/_local/requests"
+    ):
+        if denied_hits is not None:
+            denied_hits[0] += 1
+        route.abort("blockedbyclient")
+        return
     if target == origin or target.startswith(origin + "/"):
         route.continue_()
     else:
@@ -243,7 +246,10 @@ def run(
                 context.route(
                     "**/*",
                     lambda route: _guard(
-                        route, origin, deny_request_route=deny_request_route, denied_hits=denied_hits
+                        route,
+                        origin,
+                        deny_request_route=deny_request_route,
+                        denied_hits=denied_hits,
                     ),
                 )
                 context.route_web_socket("**/*", lambda socket: socket.close())
