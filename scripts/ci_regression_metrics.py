@@ -99,7 +99,10 @@ def _history_lock(history: Path) -> Iterator[None]:
     A stale lock is never removed automatically; an active import can make
     authenticated API requests, so a short timeout is not evidence of abandonment.
     """
-    history.mkdir(parents=True, exist_ok=True)
+    try:
+        history.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise MetricsError("metric history directory unavailable") from exc
     if history.is_symlink() or (history / "records").is_symlink():
         raise MetricsError("unsafe metric history path")
     lock = history / ".import-lock"
@@ -114,10 +117,15 @@ def _history_lock(history: Path) -> Iterator[None]:
                     "metric history busy (60 s timeout); check for a live writer before recovery"
                 ) from exc
             time.sleep(0.05)
+        except OSError as exc:
+            raise MetricsError("metric history lock unavailable") from exc
     try:
         yield
     finally:
-        lock.rmdir()
+        try:
+            lock.rmdir()
+        except OSError as exc:
+            raise MetricsError("metric history lock release failed") from exc
 
 
 def _canonical(value: Any) -> bytes:
@@ -394,15 +402,68 @@ def _write_once(path: Path, data: dict[str, Any]) -> bool:
 
 
 def ingest(history: Path, run_file: Path, expected_sha: str) -> dict[str, int]:
-    """Persist only sanitized summary records in a portable artifact directory."""
+    """Persist sanitized records as one rollback-safe, locked offline batch."""
     records = extract(_read_json(run_file), expected_sha)
     with _history_lock(history):
-        if (history / ".import-incomplete").exists():
+        marker = history / ".import-incomplete"
+        if marker.exists():
             raise MetricsError("metric history has an incomplete import; quarantine and inspect")
-        inserted = sum(
-            _write_once(history / "records" / f"{_identity(r)}.json", _envelope(r))
-            for r in records
-        )
+        # Detect conflicting identities before publishing the first record.
+        for record in records:
+            destination = history / "records" / f"{_identity(record)}.json"
+            if destination.exists() and _read_json(destination) != _envelope(record):
+                raise MetricsError("logical run collision with different evidence")
+        if not records:
+            return {"eligible": 0, "inserted": 0, "duplicate": 0}
+        try:
+            marker.touch(exist_ok=False)
+        except OSError as exc:
+            raise MetricsError("metric history quarantine marker unavailable") from exc
+        inserted_paths: list[Path] = []
+        rollback_uncertain = False
+        try:
+            for record in records:
+                destination = history / "records" / f"{_identity(record)}.json"
+                envelope = _envelope(record)
+                existed = destination.exists()
+                try:
+                    if _write_once(destination, envelope):
+                        inserted_paths.append(destination)
+                except BaseException:
+                    # _write_once may have linked a complete record before
+                    # failing to clean up its temporary file.
+                    if not existed and destination.exists():
+                        try:
+                            if _read_json(destination) == envelope:
+                                inserted_paths.append(destination)
+                            else:
+                                rollback_uncertain = True
+                        except (OSError, MetricsError):
+                            rollback_uncertain = True
+                    raise
+        except BaseException as error:
+            rollback_failed = rollback_uncertain
+            for destination in reversed(inserted_paths):
+                try:
+                    destination.unlink(missing_ok=True)
+                except OSError:
+                    rollback_failed = True
+            if rollback_failed:
+                raise MetricsError(
+                    "metric rollback incomplete; history quarantined for inspection"
+                ) from error
+            try:
+                marker.unlink(missing_ok=True)
+            except OSError as exc:
+                raise MetricsError("metric history quarantine marker could not be cleared") from exc
+            if isinstance(error, OSError):
+                raise MetricsError("metric history write failed") from error
+            raise
+        try:
+            marker.unlink(missing_ok=True)
+        except OSError as exc:
+            raise MetricsError("metric history quarantine marker could not be cleared") from exc
+        inserted = len(inserted_paths)
     return {"eligible": len(records), "inserted": inserted, "duplicate": len(records) - inserted}
 
 
@@ -504,6 +565,10 @@ def _load_history_unlocked(history: Path) -> list[dict[str, Any]]:
 
 def _load_history(history: Path) -> list[dict[str, Any]]:
     """Read a consistent snapshot; never observe an importer before rollback."""
+    if history.is_symlink():
+        raise MetricsError("unsafe metric history path")
+    if not history.exists():
+        return []
     with _history_lock(history):
         return _load_history_unlocked(history)
 
@@ -757,7 +822,7 @@ def main(argv: list[str] | None = None) -> int:
                     args.markdown_out.write_text(markdown_summary(result), encoding="utf-8")
         print(json.dumps(result, sort_keys=True, allow_nan=False))
         return 0
-    except (MetricsError, KeyError, TypeError, OverflowError) as exc:
+    except (MetricsError, KeyError, TypeError, OverflowError, OSError) as exc:
         print(f"metrics: invalid evidence ({exc})", file=sys.stderr)
         return 2
 
