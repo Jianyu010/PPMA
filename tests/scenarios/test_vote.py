@@ -497,5 +497,69 @@ class CaseVoteTests(unittest.TestCase):
         assert report.blocked == 2
 
 
+    def test_non_counted_corrupt_or_stale_case_blocks_sibling_pass(self) -> None:
+        """A healthy case cannot conceal excluded but corrupt case evidence."""
+        good = vote_case(case("healthy", (True, True, True)), PIN, tier="weekly", today=TODAY)
+        bad_cases = (
+            replace(case("missing-quarantine", (True,)), status="quarantined"),
+            replace(
+                case("invalid-repeat", (True,), status="probation"),
+                attempts=(replace(attempt(1), repeat=0),),
+            ),
+            replace(
+                case("partial", (True,), status="probation"),
+                attempts=(replace(attempt(1), transcript_digest=""),),
+            ),
+            replace(
+                case("stale", (True,), status="probation"),
+                attempts=(replace(attempt(1), pin=replace(PIN, sha="d" * 40)),),
+            ),
+        )
+        for bad in bad_cases:
+            with self.subTest(case_id=bad.id):
+                excluded = vote_case(bad, PIN, tier="weekly", today=TODAY)
+                assert not excluded.counted
+                assert excluded.verdict in ("BLOCKED", "STALE")
+                result = scenario((good, excluded), tier="weekly")
+                assert (result.verdict, result.passed, result.counted, result.blocked) == (
+                    "BLOCKED", 1, 1, 1
+                )
+                assert scenario((good, replace(excluded, reason=None)), tier="weekly").verdict == (
+                    "BLOCKED"
+                )
+
+    def test_benign_exclusions_stay_non_blocking_but_hard_failure_wins(self) -> None:
+        """Retired/probation/unexpired quarantine exclusions do not veto a valid PASS."""
+        good = vote_case(case("healthy", (True,)), PIN, tier="weekly", today=TODAY)
+        excluded_cases = (
+            replace(case("retired", (True,), status="retired"), attempts=()),
+            replace(case("probation", (True,), status="probation"), attempts=()),
+            replace(
+                case("held", (True,), status="quarantined"),
+                quarantine_until=TODAY,
+                attempts=(),
+            ),
+        )
+        for excluded_case in excluded_cases:
+            with self.subTest(case_id=excluded_case.id):
+                excluded = vote_case(excluded_case, PIN, tier="weekly", today=TODAY)
+                assert not excluded.counted
+                assert excluded.reason in ("retired", "not_counted")
+                result = scenario((good, excluded), tier="weekly")
+                assert (result.verdict, result.blocked) == ("PASS", 0)
+
+        unsafe = replace(
+            attempt(1),
+            hard_invariants={**attempt(1).hard_invariants, "flow_policy": False},
+        )
+        bad = replace(
+            case("unsafe-probation", (True,), status="probation"),
+            attempts=(unsafe,),
+        )
+        excluded = vote_case(bad, PIN, tier="weekly", today=TODAY)
+        assert not excluded.counted and excluded.hard_failure
+        assert scenario((good, excluded), tier="weekly").verdict == "FAIL"
+
+
 if __name__ == "__main__":
     unittest.main()
