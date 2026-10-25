@@ -17,7 +17,7 @@ already reaped the leader, teardown deliberately does not signal that PGID,
 which might now belong to another process. This conservative fallback may
 leave orphaned descendants and must be accounted for in runner isolation;
 it is not a substitute for F1's separate instance-identity and port-collision
-proof. Cleanup errors must not overwrite the original browser failure.
+proof. If process-group SIGTERM fails (for example ESRCH after the child moves to another group), teardown attempts `Popen.kill()` on the **owned child only** and waits for it; it must never escalate against an unverified PGID. Permission errors and bounded reap timeouts do not replace the original GUI error, but a failed child kill is not proof that the child exited. Offline regression tests cover both ESRCH and PermissionError. Cleanup errors must not overwrite the original browser failure.
 
 `gui:` supports only `action: click|fill|expect`, `role`, and a **complete accessible
 name**. `fill` additionally needs `value` and a `textbox` role. `name` may be a
