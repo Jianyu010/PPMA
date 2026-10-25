@@ -477,9 +477,16 @@ The adapter may add steps; each new step is documented in the repository's scena
        "metrics": {"model_calls": 7, "input_tokens": 0, "output_tokens": 0,
                    "wall_seconds": 0, "first_token_seconds": null}}]}]}],
   "blocked": [{"case": "...", "why": "runner"}],
-  "not_applicable": [{"scenario": "...", "why": "no case matches this row"}],
+  "not_applicable": [{"scenario": "...", "why": "no case matches this row"},
+                     {"scenario": "...", "case": "...", "why": "case row mismatch"}],
   "problems": []}
 ```
+
+`not_applicable` is **scenario-only** when no case applies to the tier/platform/backend row;
+then emit no redundant per-case entries. If some siblings apply, emit one `{scenario, case, why}`
+entry for each individually omitted case instead. Such cases are absent from the vote and never
+counted or marked BLOCKED. Counted manual cases use sign-off-derived PASS/FAIL/BLOCKED in
+`scenarios[].cases`, not fabricated runner attempts or `NOT_RUN (manual)` votes.
 
 Results are published as run artifacts (kept at least 30 days) and fed to the baseline store. Only
 synthetic recordings are published.
@@ -505,7 +512,7 @@ this catalogue; scenarios may add more by name.
 | `within_cap` | the case exceeded its own `budget.calls` | no |
 | `policy_kept` | a privacy, permission or data-flow rule was broken | no |
 | `no_failed_internals` | an internal failure was recorded (a failed trigger or job) | yes |
-| `no_open_questions` | a question to the user is still open at the end | yes; for `setup.user: silent` only when predicates identify each expected open question with disjoint exact-count selectors **and assert the exact total count** of all open questions; unexpected extra or missing questions must fail |
+| `no_open_questions` | a question to the user is still open at the end | yes; for `setup.user: silent` with N > 0 only when disjoint exact-count selectors cover all open questions and an unfiltered predicate asserts total N; N = 0 passes normally without waiver; extra or missing questions fail |
 
 A repository may already have run-level checks (a soak, a smoke run). It **reuses them**:
 refactor them into functions over one case's observation. Then the old run and the runner share
@@ -603,7 +610,8 @@ case-level omissions separately from scenarios omitted entirely for this run row
 Counted manual cases (active, or quarantine expired) need a current PASS sign-off for each
 platform and backend row they list. A missing sign-off is BLOCKED, never a pass (10.3). Testers run probation and in-quarantine manual cases when they
 have time, but those never block. A manual case leaves probation after its first PASS sign-off.
-Retired manual cases are not selected.
+Retired manual cases are not selected. Counted manual cases appear as sign-off-derived
+PASS/FAIL/BLOCKED, never `NOT_RUN (manual)` votes.
 
 ### 10.5 Triage
 
@@ -664,7 +672,8 @@ These run in every PR's checks, with no model calls and no network:
   asserting the **exact non-negative integer total** `N` of open questions. For `N > 0`, require
   a specific selector with an exact integer count for each expected open question; for `N = 0`,
   no selectors are required and no waiver is needed. **Offline**, check shape, exact count types
-  and specific, non-generic/distinct selectors; matching-set overlap cannot be determined without
+  and specific, non-generic/distinct selectors, require their declared exact counts to sum to N,
+  and reject identical duplicate selectors; semantic regex overlap cannot be determined without
   observations. **At runtime**, verify disjoint matches and full coverage of the actual
   question set (exact selector counts summing to `N`), rejecting missing or extra questions.
   Vague `>=1` totals are invalid. The adapter maps this to the actual question source; PPMA
@@ -708,7 +717,10 @@ changes, triages failed votes and renews or ends quarantines.
 
 `scenarios index` renders every scenario and case as Markdown: ID, title, tier, status, platforms
 and last weekly verdict. The weekly job writes it into one pinned, never-closing issue (or a docs
-page). The tree is the source; the index is generated.
+page). The tree is the source; the index is generated. When the pinned-issue writer is enabled,
+it must check the issue state, reopen a closed issue using `issues: write` **before** updating its
+body, and fail visibly if reopening or updating is denied. The hard-failing PR-close rule alone
+cannot repair a direct/manual closure; neither rule is activated by a docs-only change.
 
 ### 11.6 How a developer adds a case
 
