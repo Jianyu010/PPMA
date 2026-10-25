@@ -50,10 +50,11 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 from ppma.hyper_agent.adapters.agents._media import TEXT, media_classes
-from ppma.hyper_agent.adapters.agents._render import is_picture
+from ppma.hyper_agent.adapters.agents._render import is_picture, is_text_attachment
 from ppma.hyper_agent.adapters.agents.contract import contract_key
 from ppma.hyper_agent.adapters.agents.dial import first_target
 from ppma.hyper_agent.adapters.agents.latency import LocalSpans
+from ppma.hyper_agent.adapters.agents.openai_compat import _within_text_budget
 from ppma.hyper_agent.adapters.agents.shadow_sampling import SkipReason, decide
 from ppma.hyper_agent.adapters.agents.switch_stats import SwitchStats, reason_for
 from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest, JsonShape, OptionsShape
@@ -399,14 +400,59 @@ def request_tokens(request: AskRequest) -> int:
 def _picture_tokens(request: AskRequest) -> int:
     """What the pictures travelling with this ask cost, at the charge measured per picture.
 
-    Pictures only. A text attachment is read inline and stays the floor :func:`request_tokens`
-    documents; a PDF never reaches a local engine, because :meth:`LocalRouterAgent._lacking_media`
-    refuses one for every model whose entry does not declare it and no entry does. A picture the
-    adapter ends up describing rather than sending — one past ``IMAGE_BUDGET`` bytes, or a type a
-    chat endpoint does not take as an image part — is still priced here, which errs toward the API
-    rather than toward a cut prompt.
+    Pictures only: a text file is priced by :func:`_inline_text_tokens` at its own characters,
+    which is a different measurement of a different thing. The old wording here said a text
+    attachment "is read inline and stays the floor :func:`request_tokens` documents", which read
+    the floor as covering inline text too — it does not, and round 89 prices it. A PDF never
+    reaches a local engine, because :meth:`LocalRouterAgent._lacking_media` refuses one for every
+    model whose entry does not declare it and no entry does. A picture the adapter ends up
+    describing rather than sending — one past ``IMAGE_BUDGET`` bytes, or a type a chat endpoint does
+    not take as an image part — is still priced here, which errs toward the API rather than toward
+    a cut prompt.
     """
     return _PICTURE_TOKENS * sum(1 for attachment in request.attachments if is_picture(attachment))
+
+
+def _inline_text_tokens(request: AskRequest) -> int:
+    """What the text files travelling with this ask cost, at the price their own characters carry.
+
+    A chat adapter shows a text attachment inline, and this is the one attachment the estimate
+    could have read: :func:`request_tokens` leaves attachments out for a reason that holds for
+    bytes and not for characters — "a byte count divided by four would be a number about nothing"
+    — so a text file was left out of the window check by an argument that never applied to it.
+    That made it the same hole as a picture's, and a wider one: ``_within_text_budget`` lets one
+    message carry 256 KiB of text, which is at least 65 536 tokens by this module's own price,
+    against a room of about 2050 — 32 times the largest ask the engine was measured to read whole.
+
+    Measured 2026-10-25 on this build's runtime (Ollama 0.32.4, ``llama3.2:3b``, the served 4096
+    window, the body ``OpenAIAgent`` builds, read from ``usage.prompt_tokens``): an ask carrying a
+    text file of 2 000, 4 000 and 6 000 characters was priced 23 tokens by :func:`request_tokens`
+    and 495, 922 and 1 348 by the engine; at 262 144 characters — exactly the budget — it still
+    priced 23 and arrived as 262 280 characters, which the engine evaluated to 2050 and cut, then
+    answered as if the rest had been read.
+
+    The price is :func:`_text_tokens`, the same one the prompt text is charged, applied to the
+    bytes :func:`_within_text_budget` actually leaves shown, so the note that replaces an
+    over-budget file is priced as the note rather than as the file. A text attachment carrying a
+    ``uri`` is shown as that reference and never inlined, so it costs nothing here.
+    """
+    priced = 0
+    for attachment in _within_text_budget(request).attachments:
+        if attachment.uri is not None or not is_text_attachment(attachment):
+            continue
+        priced += _text_tokens((attachment.data or b"").decode("utf-8", errors="replace"))
+    return priced
+
+
+def _ask_tokens(request: AskRequest) -> int:
+    """The whole ask as the window check weighs it: its text, its pictures, its text files.
+
+    Three measurements rather than one, because they are three different facts:
+    :func:`request_tokens` prices the prompt text and is a floor by design,
+    :func:`_picture_tokens` prices a picture at the charge the engine was measured to make for one,
+    and :func:`_inline_text_tokens` prices a text file at what its own characters cost.
+    """
+    return request_tokens(request) + _picture_tokens(request) + _inline_text_tokens(request)
 
 
 def _local_identity(view: RoutingView) -> EngineIdentity:
@@ -588,11 +634,18 @@ class LocalRouterAgent:
         at 600 against 2050 and arrived at 2060, which the engine cuts in the middle and answers
         anyway (§20 R13). :func:`_picture_tokens` is only added for pictures, so an ask with no
         picture is compared exactly as before.
+
+        A text file is weighed for the same reason and by :func:`_inline_text_tokens`, because
+        "attachments are bytes rather than characters" justified leaving out a picture and never
+        applied to text: the same measurement found an ask carrying a 256 KiB text file — the whole
+        of ``_within_text_budget`` — priced at 23 tokens and arriving at the engine as 262 280
+        characters, which it cut at 2050 and answered. :func:`_ask_tokens` is the sum of the three
+        charges; an ask with no attachment is compared exactly as it was.
         """
         room = view.local.context_room
         if room is None:
             return False
-        return request_tokens(request) + _picture_tokens(request) > room
+        return _ask_tokens(request) > room
 
     def _lacking_media(self, request: AskRequest, view: RoutingView) -> str | None:
         """The media class this ask carries that the local model does not read (§20 R13).
@@ -795,7 +848,7 @@ class LocalRouterAgent:
             logger.info(
                 "routing: %s needs ~%d tokens and the local engine takes %d; the API answers",
                 request.task,
-                request_tokens(request) + _picture_tokens(request),
+                _ask_tokens(request),
                 view.local.context_room,
             )
             dropped = "too-large"

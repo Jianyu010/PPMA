@@ -46,6 +46,8 @@ from ppma.hyper_agent.adapters.agents.local_router import (
     SHADOW_SKIP_TOO_LARGE,
     LocalRouterAgent,
     LocalSends,
+    _ask_tokens,
+    _inline_text_tokens,
     _local_identity,
     _picture_tokens,
     attempt_seconds,
@@ -1442,11 +1444,28 @@ def test_every_picture_is_charged_again() -> None:
 
 
 def test_a_text_attachment_is_not_charged_as_a_picture() -> None:
-    """A text file is read inline and stays the floor the estimate documents, not a picture."""
+    """A text file is charged at its own characters, not at the per-picture price.
+
+    This test used to read "a text file is read inline and stays the floor the estimate documents,
+    not a picture" and set ``room=request_tokens(request)``, which passed only because a text
+    attachment was priced at nothing at all: the assertion was that the room the prompt text alone
+    fills is a room the prompt text plus a file still fits. Round 89 measured that belief — an ask
+    carrying 256 KiB of text priced 23 tokens and reached the engine as 262 280 characters, which it
+    cut — so the room is now the whole ask. What stays true, and is what this test pins, is that the
+    charge is :func:`_inline_text_tokens` and never :func:`_picture_tokens`.
+    """
     api, local = ApiLeg("api"), Leg("local")
     request = _with_file("text/plain")
-    router = _router(api, local, _view(strictness=0, window=8192, room=request_tokens(request)))
-    assert _run(router, request).provenance.adapter == "local"
+    assert _picture_tokens(request) == 0, "a text file is not priced at 730 a picture"
+    assert _inline_text_tokens(request) > 0, "and it is not free either: it is read inline"
+    exact = _ask_tokens(request)
+    fits = _run(_router(api, local, _view(strictness=0, window=8192, room=exact)), request)
+    assert (fits.provenance.adapter, fits.text) == ("local", "from local")
+    over = _run(
+        _router(ApiLeg("api"), Leg("local"), _view(strictness=0, window=8192, room=exact - 1)),
+        request,
+    )
+    assert over.provenance.adapter == "api"
 
 
 def test_an_unmeasured_room_still_never_filters_a_picture_ask() -> None:
@@ -1464,6 +1483,108 @@ def test_an_unmeasured_room_leaves_the_window_in_charge() -> None:
     assert _run(router, _long_ask(2000)).provenance.adapter == "local"
     smaller = _router(ApiLeg("api"), Leg("local"), _view(strictness=0, window=1024, room=None))
     assert _run(smaller, _long_ask(4000)).provenance.adapter == "api"
+
+
+def test_a_text_file_is_priced_at_what_its_own_characters_cost() -> None:
+    """A text file is priced from its characters, at the rate the engine was measured to charge.
+
+    Measured 2026-10-25 on this build's runtime (Ollama 0.32.4, ``llama3.2:3b``, the served 4096
+    window, the body ``OpenAIAgent`` builds, read from ``usage.prompt_tokens``): the same ask with a
+    text file of 2 000, 4 000 and 6 000 characters priced 23 tokens by ``request_tokens`` — the
+    estimate does not move with the file at all — and 495, 922 and 1 348 by the engine. The rate is
+    426 tokens per 2 000 characters, so the flat four characters a token the estimate already uses
+    is the right price for this text and slightly generous against it.
+    """
+    assert request_tokens(_with_text(8_000)) == 4, "the estimate is the floor and stays one"
+    assert _inline_text_tokens(_with_text(2_000)) == 500
+    assert _inline_text_tokens(_with_text(8_000)) == 2_000
+    assert _ask_tokens(_with_text(8_000)) == 2_004
+
+
+def test_a_text_file_is_weighed_against_the_room_the_engine_really_takes() -> None:
+    """R13: the ask that priced 23 tokens and arrived as 262 280 characters is the whole point.
+
+    ``_within_text_budget`` lets one message carry 256 KiB of text, which is at least 65 536 tokens
+    by this module's own price and 36 times the 2050 a 4096 window leaves. The routing outcome is
+    asserted first, because that is the defect; the arithmetic that let it happen is written after
+    it: the prompt text alone fits this room with room to spare, which is why the engine was handed
+    a prompt it cut in the middle and answered anyway.
+    """
+    api, local, stats = ApiLeg("api"), Leg("local"), SwitchStats()
+    request = _with_text(262_144)
+    router = _router(api, local, _view(strictness=0, window=8192, room=2050), stats=stats)
+    answer = _run(router, request)
+    assert (answer.provenance.adapter, answer.text) == ("api", "from api")
+    assert local.seen == [], "the request was never handed over to be cut"
+    assert stats.snapshot().reasons == {"too-large": 1}
+    assert request_tokens(request) <= 2050 < _ask_tokens(request)
+    assert _ask_tokens(request) == 65_540
+
+
+def test_a_text_file_that_fits_with_its_charge_is_still_asked_locally() -> None:
+    """The charge is added, not a refusal: a text file the room holds is still read locally."""
+    api, local = ApiLeg("api"), Leg("local")
+    request = _with_text(4_000)
+    exact = _ask_tokens(request)
+    fits = _run(_router(api, local, _view(strictness=0, window=8192, room=exact)), request)
+    assert (fits.provenance.adapter, fits.text) == ("local", "from local")
+    assert api.seen == []
+    over = _run(
+        _router(ApiLeg("api"), Leg("local"), _view(strictness=0, window=8192, room=exact - 1)),
+        request,
+    )
+    assert over.provenance.adapter == "api"
+
+
+def test_a_text_file_past_the_budget_is_priced_as_the_note_the_adapter_shows() -> None:
+    """Past ``TEXT_BUDGET`` the adapter sends a note instead of the file, so the note is the price.
+
+    Pricing the whole attachment would be the wrong number even though it errs the same way: the
+    engine is not sent 1 MiB, it is sent a sentence saying the file was not shown. What the ask
+    really costs the engine is that sentence, and the engine answers a question about a file it was
+    never given — a different failure, and not this check's to fix.
+    """
+    at_budget = _with_text(262_144)
+    past_budget = _with_text(4 * 262_144)
+    assert _inline_text_tokens(past_budget) < 100
+    assert _inline_text_tokens(past_budget) < _inline_text_tokens(at_budget)
+    assert _ask_tokens(past_budget) < _ask_tokens(at_budget)
+
+
+def test_a_picture_is_not_priced_as_inline_text() -> None:
+    """The two charges are different facts, so neither may count the other's attachment."""
+    assert _inline_text_tokens(_with_file()) == 0
+    assert _picture_tokens(_with_text(4_000)) == 0
+
+
+def test_a_text_file_shown_as_a_reference_is_not_priced() -> None:
+    """A ``uri`` is rendered as that reference and never inlined, so there are no characters to pay
+    for: pricing it would hand the API an ask the local engine reads in full."""
+    api, local = ApiLeg("api"), Leg("local")
+    request = replace(
+        _ask(),
+        attachments=(
+            Attachment(name="notes.txt", mime_type="text/plain", uri="file:///tmp/notes.txt"),
+        ),
+    )
+    assert _inline_text_tokens(request) == 0
+    assert _ask_tokens(request) == request_tokens(request)
+    exact = _ask_tokens(request)
+    fits = _run(_router(api, local, _view(strictness=0, window=8192, room=exact)), request)
+    assert (fits.provenance.adapter, fits.text) == ("local", "from local")
+
+
+def test_an_unmeasured_room_still_never_filters_a_text_ask() -> None:
+    """No established room is still no limit, text file or not: a guess is not evidence.
+
+    The window has to be unknown as well for the room to be the only guard in play — an unmeasured
+    room leaves the window in charge (the test of that name above), and this ask's 65 536 tokens do
+    not fit an 8192 one. What this pins is that the room's absence alone refuses nothing.
+    """
+    api, local = ApiLeg("api"), Leg("local")
+    router = _router(api, local, _view(strictness=0, window=None, room=None))
+    answer = _run(router, _with_text(262_144))
+    assert (answer.provenance.adapter, answer.text) == ("local", "from local")
 
 
 def test_an_unknown_window_never_blocks_the_local_engine() -> None:
@@ -1840,6 +1961,20 @@ def _with_file(mime: str = "image/png") -> AskRequest:
     return replace(
         _ask(),
         attachments=(Attachment(name="page", mime_type=mime, data=b"\x89PNG\r\n"),),
+    )
+
+
+def _with_text(characters: int) -> AskRequest:
+    """An ask carrying one text file of ``characters`` characters, written as prose.
+
+    Prose so the price is the flat four characters a token :func:`_text_tokens` charges it, which
+    is the rate the measurement below was taken at; a blob with no spaces would price differently.
+    """
+    line = "the quick brown fox jumps over the lazy dog "
+    text = (line * (characters // len(line) + 1))[:characters]
+    return replace(
+        _ask(),
+        attachments=(Attachment(name="notes.txt", mime_type="text/plain", data=text.encode()),),
     )
 
 
