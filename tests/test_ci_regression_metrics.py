@@ -14,6 +14,7 @@ import pytest
 
 from scripts.ci_regression_metrics import (
     MetricsError,
+    _digest,
     compare,
     extract,
     ingest,
@@ -276,12 +277,53 @@ class TestRegressionMetrics(unittest.TestCase):
         with pytest.raises(MetricsError, match="integrity"):
             self._compare(run(7))
 
+    def test_rehashed_imported_history_rejects_extra_private_fields(self) -> None:
+        self._ingest(run(1))
+        artifact = next((self.history / "records").glob("*.json"))
+        content = json.loads(artifact.read_text())
+        content["record"]["private_prompt"] = "NEVER_PUBLISH_PRIVATE_DATA"
+        content["digest"] = _digest(content["record"])
+        artifact.write_text(json.dumps(content))
+        with pytest.raises(MetricsError, match="historical record fields"):
+            self._compare(run(7))
+
+    def test_rehashed_imported_history_recomputes_medians_and_sample_count(self) -> None:
+        self._ingest(run(1))
+        artifact = next((self.history / "records").glob("*.json"))
+        original = json.loads(artifact.read_text())
+        for defect, message in (
+            ("median", "median disagrees"),
+            ("samples", "sample count mismatch"),
+            ("count", "repeat count"),
+            ("cost", "cost needs"),
+        ):
+            content = deepcopy(original)
+            record = content["record"]
+            if defect == "median":
+                record["medians"]["input_tokens"] = 10000.0
+            elif defect == "samples":
+                record["samples"]["input_tokens"].pop()
+            elif defect == "count":
+                record["repeat_count"] = True
+            else:
+                record["samples"]["cost_usd"][0] = 1.0
+            content["digest"] = _digest(content["record"])
+            artifact.write_text(json.dumps(content))
+            with pytest.raises(MetricsError, match=message):
+                self._compare(run(7))
+        artifact.write_text(json.dumps(original))
+        assert self._compare(run(7))["state"] == "NO_BASELINE"
+
     def test_untrusted_identity_cannot_inject_text_or_secrets_in_report(self) -> None:
         for malicious in ("model|prompt", "foo\nsecret", "sk-" + "x" * 40):
             candidate = run(7)
             candidate["model"] = malicious
             with pytest.raises(MetricsError, match="unsafe"):
                 extract(candidate, SHA)
+        candidate = run(7)
+        candidate["scenarios"][0]["id"] = "sk-" + "a" * 40
+        with pytest.raises(MetricsError, match="case identity"):
+            extract(candidate, SHA)
 
     def test_secret_detection_covers_additional_tokens_without_false_positives(self) -> None:
         for valid in ("task-model-v2", "risk-model-v3", "task-runner-x64"):
