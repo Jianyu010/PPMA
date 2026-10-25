@@ -342,7 +342,6 @@ def test_owner_api_uses_direct_loopback_socket_and_never_redirects(
     monkeypatch: Any,
 ) -> None:
     """Owner assertions bypass browser request routing and all inherited proxies."""
-    from tests.scenarios import gui_browser
 
     observed: list[tuple[str, str, bytes | None]] = []
 
@@ -394,7 +393,6 @@ def test_owner_api_uses_direct_loopback_socket_and_never_redirects(
 
 
 def test_owner_api_rejects_non_json_and_oversized_evidence(monkeypatch: Any) -> None:
-    from tests.scenarios import gui_browser
 
     responses = iter((b"not-json", b"{" + b"a" * (16 * 1024 * 1024 + 1)))
 
