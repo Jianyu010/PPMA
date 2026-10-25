@@ -22,7 +22,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from importlib import import_module
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 
 _MAX_OWNER_RESPONSE = 16 * 1024 * 1024  # A bounded ledger read, never a proxy or redirect.
@@ -350,7 +350,7 @@ def _stop_server_process(process: subprocess.Popen[bytes]) -> None:
         pass
 
 
-def _proc_loopback_hex(byteorder: str) -> str:
+def _proc_loopback_hex(byteorder: Literal["little", "big"]) -> str:
     """Linux /proc/net/tcp stores IPv4 words in the host's byte order."""
     return f"{int.from_bytes(socket.inet_aton('127.0.0.1'), byteorder):08X}"
 
