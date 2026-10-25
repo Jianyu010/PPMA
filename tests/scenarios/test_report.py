@@ -271,8 +271,11 @@ def test_failed_judge_fact_text_redacted_and_bad_pin_types_blocked() -> None:
         json.dumps(report, allow_nan=False)
         return vote.verdict, report["cases"][0]["attempts"][0]
 
-    for field in ("missing_facts", "forbidden_found"):
-        failed = replace(judge, passed=False, **{field: ("SECRET-JUDGE-TEXT",)})
+    failed_judges = (
+        ("missing_facts", replace(judge, passed=False, missing_facts=("SECRET-JUDGE-TEXT",))),
+        ("forbidden_found", replace(judge, passed=False, forbidden_found=("SECRET-JUDGE-TEXT",))),
+    )
+    for field, failed in failed_judges:
         verdict, row = audit(failed)
         assert verdict == "FAIL"
         assert row["judge"][f"{field}_count"] == 1
