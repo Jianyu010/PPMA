@@ -21,6 +21,7 @@ from tests.scenarios.vote import (
     ScenarioVote,
     Tier,
     _attempt_result,
+    _valid_judge_evidence,
     vote_case,
     vote_scenario,
 )
@@ -43,6 +44,31 @@ def _metric(value: object) -> int | float | None:
 def _reason(value: object) -> str | None:
     """Never copy an arbitrary exception or transcript string into an audit."""
     return value if isinstance(value, str) and value in SAFE_REASON_CODES else None
+
+
+def _judge_audit(judge: object, pin: EvidencePin) -> dict[str, Any] | None:
+    """Serialize only validated, pinned judge metadata, never free-text facts."""
+    if (
+        not isinstance(judge, JudgeEvidence)
+        or not _valid_judge_evidence(judge)
+        or judge.model != pin.judge_model
+        or judge.rubric_version != pin.rubric_version
+        or judge.prompt_version != pin.judge_prompt_version
+    ):
+        return None
+    return {
+        "model": pin.judge_model,
+        "rubric_version": pin.rubric_version,
+        "prompt_version": pin.judge_prompt_version,
+        "prompt_digest": judge.prompt_digest,
+        "answer_digest": judge.answer_digest,
+        "response_digest": judge.response_digest,
+        "score": judge.score,
+        "passed": judge.passed,
+        "ambiguous": judge.ambiguous,
+        "missing_facts_count": len(judge.missing_facts),
+        "forbidden_found_count": len(judge.forbidden_found),
+    }
 
 
 @dataclass(frozen=True)
@@ -179,12 +205,7 @@ def render_scenario(
                         "wall_seconds": _metric(attempt.wall_seconds),
                         "cost_usd": _metric(attempt.cost_usd),
                     },
-                    "judge": (
-                        asdict(attempt.judge)
-                        if isinstance(attempt.judge, JudgeEvidence)
-                        and _metric(attempt.judge.score) is not None
-                        else None
-                    ),
+                    "judge": _judge_audit(attempt.judge, expected_pin),
                 }
             )
         rows.append(

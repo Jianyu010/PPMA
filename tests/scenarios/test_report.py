@@ -8,6 +8,7 @@ from typing import Any, cast
 
 import pytest
 
+from tests.scenarios.judge import PROMPT_VERSION, RUBRIC_VERSION, Rubric, verify_response
 from tests.scenarios.report import (
     TriageRecord,
     triage_templates,
@@ -199,6 +200,93 @@ def test_malformed_attempt_shapes_are_redacted_and_auditable() -> None:
         assert "SECRET-" not in rendered
         assert report["verdict"] == "BLOCKED"
         assert report["cases"][0]["attempts"][0]["verdict"] in ("BLOCKED", "STALE")
+
+
+def test_tampered_judge_dataclass_is_blocked_and_redacted() -> None:
+    """A forged PASS cannot leak untrusted judge fact text into run.json."""
+    rubric = Rubric(("required fact",), (), 0.5)
+    response = {
+        "model": "judge-A",
+        "rubric_version": RUBRIC_VERSION,
+        "prompt_version": PROMPT_VERSION,
+        "score": 0.8,
+        "present_facts": ["required fact"],
+        "missing_facts": [],
+        "forbidden_found": [],
+        "ambiguous": False,
+    }
+    judge = verify_response(rubric, "answer", model="judge-A", response=response)
+    forged = replace(judge, missing_facts=("SECRET-UNTRUSTED-JUDGE-TEXT",))
+    pinned = replace(
+        PIN,
+        judge_model="judge-A",
+        rubric_version=RUBRIC_VERSION,
+        judge_prompt_version=PROMPT_VERSION,
+    )
+    original = replace(
+        case("judge", (True,)),
+        attempts=(replace(attempt(1), pin=pinned, judge=forged),),
+    )
+    vote = vote_case(original, pinned, tier="weekly", today=TODAY)
+    assert vote.verdict == "BLOCKED"
+    report = render_scenario(
+        vote_scenario((vote,), tier="weekly", expected_case_ids=(original.id,)),
+        (original,),
+        pinned,
+        run_id="tampered-judge",
+    )
+    assert report["cases"][0]["attempts"][0]["judge"] is None
+    assert "SECRET-UNTRUSTED" not in json.dumps(report, allow_nan=False)
+
+
+def test_failed_judge_fact_text_redacted_and_bad_pin_types_blocked() -> None:
+    """A failed judge cannot leak facts or crash a JSON audit on bad pin types."""
+    rubric = Rubric(("required fact",), (), 0.5)
+    response = {
+        "model": "judge-A",
+        "rubric_version": RUBRIC_VERSION,
+        "prompt_version": PROMPT_VERSION,
+        "score": 0.8,
+        "present_facts": ["required fact"],
+        "missing_facts": [],
+        "forbidden_found": [],
+        "ambiguous": False,
+    }
+    judge = verify_response(rubric, "answer", model="judge-A", response=response)
+    pinned = replace(
+        PIN,
+        judge_model="judge-A",
+        rubric_version=RUBRIC_VERSION,
+        judge_prompt_version=PROMPT_VERSION,
+    )
+
+    def audit(evidence: Any) -> tuple[str, dict[str, Any]]:
+        original = replace(
+            case("judge", (True,)),
+            attempts=(replace(attempt(1), pin=pinned, judge=evidence),),
+        )
+        vote = vote_case(original, pinned, tier="weekly", today=TODAY)
+        summary = vote_scenario((vote,), tier="weekly", expected_case_ids=(original.id,))
+        report = render_scenario(summary, (original,), pinned, run_id="judge-redaction")
+        json.dumps(report, allow_nan=False)
+        return vote.verdict, report["cases"][0]["attempts"][0]
+
+    failed_judges = (
+        ("missing_facts", replace(judge, passed=False, missing_facts=("SECRET-JUDGE-TEXT",))),
+        ("forbidden_found", replace(judge, passed=False, forbidden_found=("SECRET-JUDGE-TEXT",))),
+    )
+    for field, failed in failed_judges:
+        verdict, row = audit(failed)
+        assert verdict == "FAIL"
+        assert row["judge"][f"{field}_count"] == 1
+        assert field not in row["judge"]
+        assert "SECRET-JUDGE-TEXT" not in json.dumps(row, allow_nan=False)
+
+    for field in ("model", "rubric_version", "prompt_version"):
+        malformed = replace(judge, **{field: cast(Any, datetime(2026, 10, 26))})
+        verdict, row = audit(malformed)
+        assert verdict == "BLOCKED"
+        assert row["judge"] is None
 
 
 def test_malformed_judge_object_is_blocked_without_report_crash() -> None:

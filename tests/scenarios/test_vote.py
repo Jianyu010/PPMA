@@ -385,6 +385,54 @@ class CaseVoteTests(unittest.TestCase):
         )
         assert not replace(pinned, judge_prompt_version=None).valid()
 
+    def test_forged_judge_evidence_cannot_turn_into_a_pass(self) -> None:
+        """Forged booleans, nonfinite scores, digests and facts must not vote PASS."""
+        rubric = Rubric(("required fact",), ("forbidden claim",), 0.5)
+        response = {
+            "model": "judge-A",
+            "rubric_version": RUBRIC_VERSION,
+            "prompt_version": PROMPT_VERSION,
+            "score": 0.8,
+            "present_facts": ["required fact"],
+            "missing_facts": [],
+            "forbidden_found": [],
+            "ambiguous": False,
+        }
+        judge = verify_response(rubric, "answer", model="judge-A", response=response)
+        pinned = replace(
+            PIN,
+            judge_model="judge-A",
+            rubric_version=RUBRIC_VERSION,
+            judge_prompt_version=PROMPT_VERSION,
+        )
+
+        def voted(evidence: Any) -> CaseVote:
+            sample = replace(attempt(1), pin=pinned, judge=evidence)
+            return vote_case(
+                Case("judge-proof", "active", "wording", 1, (sample,)),
+                pinned,
+                tier="weekly",
+                today=TODAY,
+            )
+
+        assert voted(judge).verdict == "PASS"
+        tampered = (
+            replace(judge, passed=cast(Any, "false")),
+            replace(judge, ambiguous=cast(Any, "true")),
+            replace(judge, score=cast(Any, float("nan"))),
+            replace(judge, score=cast(Any, 0)),
+            replace(judge, prompt_digest="not-a-sha256"),
+            replace(judge, answer_digest="not-a-sha256"),
+            replace(judge, response_digest="not-a-sha256"),
+            replace(judge, missing_facts=("required fact",)),
+            replace(judge, forbidden_found=("forbidden claim",)),
+        )
+        for evidence in tampered:
+            with self.subTest(evidence=evidence):
+                result = voted(evidence)
+                assert result.verdict == "BLOCKED"
+                assert result.reason == "partial_evidence"
+
     def test_nightly_only_one_eligible_predicate_retry(self) -> None:
         """A retry is disclosed; it neither creates a second case nor erases a hard fail."""
         first = attempt(1, passes=False)
