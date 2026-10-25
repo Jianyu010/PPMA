@@ -1084,3 +1084,39 @@ def test_non_linux_fake_launcher_explicitly_blocks_before_spawn(monkeypatch: Any
         gui_browser.isolated_fake_server(),
     ):
         pytest.fail("non-Linux listener must never be treated as ready")
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux /proc socket identity")
+@pytest.mark.parametrize("failure", ["all-denied", "partial-denied", "child-exited"])
+def test_listener_fd_unverifiable_is_not_classified_as_foreign(
+    tmp_path: Path, monkeypatch: Any, failure: str
+) -> None:
+    """F4: unreadable or vanished child fds cannot prove a foreign listener."""
+    from tests.scenarios.gui_browser import _listener_owned_by_child
+
+    (tmp_path / "net").mkdir()
+    fd = tmp_path / "43210" / "fd"
+    fd.mkdir(parents=True)
+    (fd / "3").symlink_to("socket:[99999]")
+    (fd / "4").symlink_to("socket:[54321]")
+    (tmp_path / "net" / "tcp").write_text(
+        "sl local_address rem_address st tx_queue tr_queue retrnsmt uid timeout inode\n"
+        f"1: {_proc_address_for_host()}:2233 00000000:0000 0A 00000000:00000000 "
+        "00:00000000 00000000 1000 0 54321\n",
+        encoding="ascii",
+    )
+
+    if failure == "child-exited":
+        fd.rename(tmp_path / "former-child-fds")
+        assert _listener_owned_by_child(43210, 0x2233, proc_root=tmp_path) is None
+        return
+
+    original_readlink = os.readlink
+
+    def readlink(path: Path) -> str:
+        if failure == "all-denied" or path.name == "4":
+            raise PermissionError("restricted procfs")
+        return original_readlink(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "readlink", readlink)
+        assert _listener_owned_by_child(43210, 0x2233, proc_root=tmp_path) is None
