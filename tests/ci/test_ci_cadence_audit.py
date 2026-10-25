@@ -110,6 +110,42 @@ class CadenceAuditTests(unittest.TestCase):
         assert report["stable_release"]["state"] == "BLOCKED"
         assert "Bearer" not in summary(report)
 
+    def test_malformed_newest_run_cannot_be_hidden_by_older_green(self) -> None:
+        """A malformed newest listing entry must never become an older PASS."""
+        original_pages = self.gh.pages
+
+        def malformed(path: str, key: str, limit: int) -> list[dict[str, Any]]:
+            if key == "workflow_runs":
+                return [None, self.gh.run]  # type: ignore[list-item]
+            return original_pages(path, key=key, limit=limit)
+
+        with (
+            patch.object(self.gh, "pages", side_effect=malformed),
+            patch.object(socket.socket, "connect", side_effect=AssertionError("network forbidden")),
+        ):
+            report = audit(self.gh, self.gh.download)
+        assert report["latest_observed"]["state"] == "BLOCKED"
+        assert report["latest_observed"]["reason"] == "invalid newest Nightly run record"
+        assert report["latest_proven_nightly"]["state"] == "PASS"
+        assert report["latest_proven_nightly"]["run_id"] == 12
+        assert report["weekly_checkpoint"]["state"] == "BLOCKED"
+        assert report["stable_release"]["state"] == "BLOCKED"
+
+    def test_only_malformed_run_is_not_reported_as_no_run(self) -> None:
+        original_pages = self.gh.pages
+
+        def malformed(path: str, key: str, limit: int) -> list[dict[str, Any]]:
+            if key == "workflow_runs":
+                return [None]  # type: ignore[list-item]
+            return original_pages(path, key=key, limit=limit)
+
+        with patch.object(self.gh, "pages", side_effect=malformed):
+            report = audit(self.gh, self.gh.download)
+        assert report["latest_observed"]["state"] == "BLOCKED"
+        assert report["latest_observed"]["reason"] == "invalid newest Nightly run record"
+        assert report["latest_proven_nightly"]["state"] == "BLOCKED"
+        assert self.gh.downloads == []
+
     def test_red_and_skipped_nightly_refuse_proof(self) -> None:
         self.gh.run["conclusion"] = "failure"
         assert audit(self.gh, self.gh.download)["latest_proven_nightly"]["state"] == "BLOCKED"
