@@ -32,7 +32,7 @@ _REQUIRED_JOBS = {"check": "check / check", "soak": "soak", "live": "live"}
 _PROOF_STEPS = {"soak": "Soak night (make soak)", "live": "Live tests (make live)"}
 _MAX_ZIP = 32 * 1024 * 1024
 _MAX_UNCOMPRESSED = 64 * 1024 * 1024
-_ZIP_READ_ERRORS = (
+_ZIP_READ_ERRORS: tuple[type[BaseException], ...] = (
     KeyError,
     ValueError,
     TypeError,
