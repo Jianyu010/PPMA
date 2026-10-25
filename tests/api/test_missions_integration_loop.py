@@ -210,7 +210,6 @@ async def test_default_path_executes_and_reviews_the_real_missions_peer(tmp_path
         assert download.body == stored
 
 
-
 @pytest.mark.anyio
 async def test_owner_pause_buffers_routed_events_and_resume_uses_a_new_attempt(
     tmp_path: Path,
