@@ -1,0 +1,68 @@
+# Authenticated cross-run regression metrics import (incremental #1287)
+
+**Status: consumer only, report-only.** The existing portable comparator is
+`scripts/ci_regression_metrics.py`. This adapter imports its allowlisted
+`records/*.json` from a **verified GitHub Actions artifact**; it does not
+produce a real scenario `run.json`, run a model, establish a durable store,
+approve #1283 policy, or change any release or merge gate.
+
+## Publisher contract (future runner integration)
+
+A trusted, completed **main Nightly** (`.github/workflows/nightly.yml`,
+`schedule` or `workflow_dispatch`) must produce a scenario `run.json` whose
+`run_id` is exactly `actions-<run_id>-<run_attempt>`. It must derive `sha`
+from the tested workflow commit and call `ci_regression_metrics.py ingest`
+against that exact SHA. Publish **only** the sanitized `records/<identity>.json`
+files as `regression-metrics-<run_id>-<run_attempt>` using
+`actions/upload-artifact`, with explicit retention (initial proposal: 30 days).
+Do not upload raw `run.json`, user prompts, model transcripts, cassettes, or
+logs into this artifact. The uploader is **not** implemented by this change:
+a passing offline fixture is not evidence that a real Nightly published metrics.
+
+The collector accepts only authenticated Actions run metadata and the artifact
+listing, including an unexpired ZIP SHA-256 digest and matching workflow
+run/SHA/attempt. It downloads via the same bounded HTTPS redirect-safe helper
+used by #1284, rechecks the latest attempt to defeat concurrent reruns, then
+validates *all* ZIP members and their semantic metric envelopes before any
+history write. Unexpected files, symlinks, traversal, duplicate members,
+invalid numeric values, private fields, changed SHA/run identity, and digest
+mismatches fail closed. A second runner importing the same record is idempotent;
+a conflicting identity cannot overwrite existing evidence. The content digest
+is not a cryptographic attestation by itself; **the authenticated Actions
+origin and trusted workflow publisher are necessary**.
+
+## One-run import (only after the trusted producer exists)
+
+From a trusted checkout, with a read-only Actions token:
+
+```bash
+GITHUB_REPOSITORY=Jianyu010/PPMA GITHUB_TOKEN=... \\
+python scripts/ci_regression_actions.py \\
+  --run-id 123456789 --expected-sha FULL_40_CHARACTER_SHA \\
+  --history /path/to/exported-metrics
+```
+
+The command emits only a redacted `PASS` JSON summary or a `BLOCKED`
+error. It never tags, merges, or changes release eligibility. The history path
+is explicitly portable, not runner-local `$HOME`. A separate trusted cadence
+job must enumerate retained runs, call this importer, export durable copies
+**before** artifact expiry, and then invoke the existing `compare` command.
+Do not silently treat missing or expired history as PASS: it must produce
+`NO_BASELINE`/BLOCKED. Only identical case hashes, backend/model, judge,
+environment and cost revisions are comparable.
+
+## Offline coverage and remaining release acceptance
+
+`tests/ci/test_ci_regression_actions.py` exercises two-runner dedupe, five
+synthetic comparable runs, wrong workflow/SHA/origin, expiry, wrong digest,
+missing/ambiguous artifacts, hostile ZIP members, forged history, run-ID
+mismatch and a concurrent rerun. **All fixtures are synthetic** and involve
+no real model calls or live Actions network access.
+
+#1287 stays **Open** until a real runner emits complete three-repeat
+`run.json` and long-session RSS/CPU evidence, the trusted publisher and
+cross-run retrieval/retention run on real Actions, the candidate's one-command
+five-green baseline report is reproducible, #1288 E2E/manual matrix is proved,
+and #1283 explicitly approves any objective release-blocking policy.
+Until then ±5%/>20% remain **advisory**, and #594 soft LLM findings are
+separate from deterministic measured breaches.
