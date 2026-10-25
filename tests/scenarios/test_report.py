@@ -202,6 +202,60 @@ def test_malformed_attempt_shapes_are_redacted_and_auditable() -> None:
         assert report["cases"][0]["attempts"][0]["verdict"] in ("BLOCKED", "STALE")
 
 
+
+def test_corrupt_attempt_judge_min_score_pin_cannot_abort_or_leak_json() -> None:
+    """A stale, forged numeric pin cannot crash or leak into the report."""
+    trusted = replace(
+        PIN,
+        judge_model="judge-A",
+        rubric_version="1.0.0",
+        judge_prompt_version="1.0.0",
+        judge_min_score=0.8,
+    )
+    malformed = (
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+        "SECRET-PIN",
+        {"secret": "SECRET-PIN"},
+        datetime(2026, 10, 26),
+        10**400,
+    )
+    for value in malformed:
+        forged = replace(trusted, judge_min_score=cast(Any, value))
+        original = replace(
+            case("judge-pin", (True,)),
+            attempts=(replace(attempt(1), pin=forged),),
+        )
+        case_vote = vote_case(original, trusted, tier="weekly", today=TODAY)
+        assert case_vote.verdict == "STALE"
+        summary = vote_scenario(
+            (case_vote,), tier="weekly", expected_case_ids=(original.id,)
+        )
+        report = render_scenario(
+            summary, (original,), trusted, run_id="corrupt-judge-threshold"
+        )
+        audit = report["cases"][0]["attempts"][0]
+        assert report["verdict"] == "BLOCKED"
+        assert audit["verdict"] == "STALE"
+        assert audit["pin"] is None
+        assert "SECRET-PIN" not in json.dumps(report, allow_nan=False)
+
+    # Valid pins remain available for audit, even if judge evidence is missing.
+    original = replace(
+        case("valid-pin", (True,)),
+        attempts=(replace(attempt(1), pin=trusted),),
+    )
+    case_vote = vote_case(original, trusted, tier="weekly", today=TODAY)
+    report = render_scenario(
+        vote_scenario((case_vote,), tier="weekly", expected_case_ids=(original.id,)),
+        (original,),
+        trusted,
+        run_id="trusted-pin",
+    )
+    assert report["cases"][0]["attempts"][0]["pin"]["judge_min_score"] == 0.8
+
+
 def test_tampered_judge_dataclass_is_blocked_and_redacted() -> None:
     """A forged PASS cannot leak untrusted judge fact text into run.json."""
     rubric = Rubric(("required fact",), (), 0.5)
