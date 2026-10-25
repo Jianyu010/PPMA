@@ -580,13 +580,10 @@ def compare(history: Path, candidate: dict[str, Any]) -> dict[str, Any]:
         numeric = [float(v) for v in values]
         base = _finite_median(numeric)
         delta = _finite_computed(float(current) - base)
-        percent = (
-            0.0
-            if base == 0 and delta == 0
-            else _finite_computed(100 * delta / base)
-            if base
-            else None
-        )
+        if base == 0:
+            percent = 0.0 if delta == 0 else None
+        else:
+            percent = _finite_computed(100 * delta / base)
         spread = _variability(numeric)
         sample = _variability([float(x) for x in candidate["samples"][name] if x is not None])
         noisy = name in LATENCY_METRICS and (
