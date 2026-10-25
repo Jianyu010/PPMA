@@ -231,7 +231,7 @@ class TestActionsMetricsImport(unittest.TestCase):
     def test_rehashed_forged_record_is_not_accepted_as_provenance(self) -> None:
         name, payload = record_member(1)
         envelope = json.loads(payload)
-        envelope["record"]["samples"]["input_tokens"][0] = 900
+        envelope["record"]["samples"]["input_tokens"] = [900, 900, 900]
         envelope["digest"] = _digest(envelope["record"])
         archive = zip_members({name: json.dumps(envelope).encode()})
         with pytest.raises(MetricsError):
