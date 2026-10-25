@@ -110,6 +110,10 @@ time; a tuple rather than a set so which remembered backend is looked at first i
 """
 A2A_REQUEST_TIMEOUT = 300.0
 """One A2A socket deadline; the harness and the ask bound the wait they are willing to do."""
+A2A_CONNECTION_TEST_TIMEOUT = 180.0
+"""One shared deadline for an explicit JiuwenSwarm test, including readiness and inference."""
+A2A_READINESS_INTERVAL = 1.0
+"""Poll interval only; readiness is decided by a validated Agent Card response."""
 # The UI polls at 1 Hz, but an actual remote/CLI check may need longer.
 # The async lock coalesces probes; it never launches overlapping model calls.
 HEALTH_HTTP_TIMEOUT = 3.0
@@ -1315,11 +1319,14 @@ class EngineManager:
                     self.agent.replace(slot, ClearedAgent(inner, self._trust(config)))
                 return self._view(slot)
 
-    def _a2a_ready(self, slot: Slot, config: dict[str, Any]) -> tuple[bool, str | None]:
-        """Read the pinned gateway's Agent Card: reachable, same origin, supported protocol.
+    def _a2a_card_probe(
+        self, config: dict[str, Any], token: str | None, timeout: float = HEALTH_HTTP_TIMEOUT
+    ) -> tuple[bool, str | None, bool]:
+        """Make one bounded Agent Card GET and classify only safe-to-repeat failures.
 
-        Runs in a worker thread. The token is read here, bound to exactly this URL, and the
-        message names no endpoint, token or payload — only what the admission refused.
+        This request carries no user context and cannot submit a task. Transport timeouts,
+        dropped connections and server-side 5xx responses can mean a cold-starting gateway;
+        authentication, endpoint-policy and protocol failures must fail immediately.
         """
         try:
             endpoint = A2AEndpoint.parse(
@@ -1329,14 +1336,67 @@ class EngineManager:
             card = fetch_agent_card(
                 endpoint,
                 attestation=_a2a_attestation(),
-                token=self._token_for(slot, config["base_url"]),
-                timeout=HEALTH_HTTP_TIMEOUT,
+                token=token,
+                timeout=timeout,
             )
         except A2AEgressError as exc:
-            return False, str(exc)
+            transient = (
+                exc.transient
+                or exc.status in {408, 425, 429}
+                or (exc.status is not None and exc.status >= 500)
+            )
+            return False, str(exc), transient
         except (OSError, ValueError, RuntimeError):
-            return False, "JiuwenSwarm gateway unavailable"
-        return True, f"JiuwenSwarm gateway {card.version or PINNED_VERSION} reachable"
+            return False, "JiuwenSwarm gateway unavailable", False
+        return True, f"JiuwenSwarm gateway {card.version or PINNED_VERSION} reachable", False
+
+    async def _wait_for_a2a_ready(
+        self, config: dict[str, Any], token: str | None, *, deadline: float
+    ) -> tuple[bool, str | None]:
+        """Wait for a real Agent Card, retrying only bounded, side-effect-free transient GETs.
+
+        The deadline is shared with the subsequent synthetic ask, so a cold start cannot make
+        Test connection wait forever or silently gain a second full timeout budget.
+        """
+        last_reason = "No Agent Card response yet"
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return (
+                    False,
+                    "JiuwenSwarm gateway did not become ready before the "
+                    f"{A2A_CONNECTION_TEST_TIMEOUT:g}-second connection-test deadline; "
+                    f"last Agent Card probe: {last_reason}",
+                )
+            ready, reason, transient = await asyncio.to_thread(
+                self._a2a_card_probe,
+                config,
+                token,
+                min(HEALTH_HTTP_TIMEOUT, remaining),
+            )
+            if ready:
+                return True, None
+            last_reason = reason or "Agent Card probe failed"
+            if not transient:
+                return False, last_reason
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return (
+                    False,
+                    "JiuwenSwarm gateway did not become ready before the "
+                    f"{A2A_CONNECTION_TEST_TIMEOUT:g}-second connection-test deadline; "
+                    f"last Agent Card probe: {last_reason}",
+                )
+            await asyncio.sleep(min(A2A_READINESS_INTERVAL, remaining))
+
+    def _a2a_ready(self, slot: Slot, config: dict[str, Any]) -> tuple[bool, str | None]:
+        """Read the Agent Card for background health; never wait or run a billable ask."""
+        try:
+            token = self._token_for(slot, config["base_url"])
+        except (OSError, ValueError, RuntimeError):
+            return False, "OS keychain is unavailable"
+        ready, reason, _transient = self._a2a_card_probe(config, token, HEALTH_HTTP_TIMEOUT)
+        return ready, reason
 
     def _record(self, slot: str, ok: bool, reason: str | None = None) -> None:
         with self._guard:
@@ -1453,12 +1513,14 @@ class EngineManager:
             return self.views()
 
     @staticmethod
-    async def _connection_probe(selected: Agent) -> tuple[bool, str | None]:
+    async def _connection_probe(
+        selected: Agent, *, timeout: float = 30.0
+    ) -> tuple[bool, str | None]:
         """Check that a bounded synthetic ask returns usable text, not a literal token.
 
-        Real providers may prefix/format an OK reply, even when inference works.
-        The adapter already rejects CLI exit errors and malformed responses. A failure comes
-        with the engine's own reason when it gave one (#1345).
+        Real providers may prefix/format an OK reply, even when inference works. JiuwenSwarm
+        passes the remaining shared cold-start deadline; every other backend keeps the existing
+        30-second bound.
         """
         request = AskRequest(
             task="hyper_agent.connection_test",
@@ -1466,14 +1528,31 @@ class EngineManager:
             question="Reply with OK.",
             shape=TextShape(),
             # A reasoning model (GLM-5.3) may spend a small cap thinking and return no text (#852).
-            budget=AskBudget(max_seconds=30, max_tokens=1024),
+            budget=AskBudget(max_seconds=timeout, max_tokens=1024),
             sensitivity=frozenset({"general"}),
         )
         try:
-            answer = await asyncio.wait_for(selected.ask(request), timeout=30)
+            answer = await asyncio.wait_for(selected.ask(request), timeout=timeout)
             return isinstance(answer.text, str) and bool(answer.text.strip()), None
         except Exception as exc:
             return False, failure_reason(exc)
+
+    async def _test_selected_connection(
+        self, config: dict[str, Any], selected: Agent, token: str | None
+    ) -> tuple[bool, str | None]:
+        """Use a readiness GET before the one billable A2A test ask, under one deadline."""
+        if config["kind"] != JIUWENSWARM_KIND:
+            # Preserve the existing per-engine timeout and retry policy for other backends.
+            return await self._connection_probe(self.agent.retrying(selected))
+
+        deadline = time.monotonic() + A2A_CONNECTION_TEST_TIMEOUT
+        ready, reason = await self._wait_for_a2a_ready(config, token, deadline=deadline)
+        if not ready:
+            return False, reason
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False, "JiuwenSwarm gateway became ready too late to run the test ask"
+        return await self._connection_probe(self.agent.retrying(selected), timeout=remaining)
 
     def _saved_probe_key(self, slot: Slot, base_url: str) -> str | None:
         """Read one matching saved credential atomically with respect to settings writes."""
@@ -1518,8 +1597,7 @@ class EngineManager:
         selected = self._guarded(config, self._build(draft, secret))
         if selected is None:
             raise ValueError("Select a model to test")
-        # The same retry as any ask, so one 429 does not read as a broken engine (#852).
-        valid, reason = await self._connection_probe(self.agent.retrying(selected))
+        valid, reason = await self._test_selected_connection(config, selected, secret)
         trust = self._trust(config)
         return EngineView(
             slot=slot,
@@ -1546,11 +1624,20 @@ class EngineManager:
         """Test the *saved* engine and update only its live status."""
         with self._guard:
             selected = self.agent.selected(slot)
+            config = dict(self._config[slot])
         if selected is None:
             with self._guard:
                 return self._view(slot)
-        # The same retry as any ask, so one 429 does not read as a broken engine (#852).
-        valid, reason = await self._connection_probe(self.agent.retrying(selected))
+        token: str | None = None
+        if config["kind"] == JIUWENSWARM_KIND:
+            try:
+                token = await asyncio.to_thread(self._token_for, slot, config["base_url"])
+            except (OSError, ValueError, RuntimeError):
+                valid, reason = False, "OS keychain is unavailable"
+            else:
+                valid, reason = await self._test_selected_connection(config, selected, token)
+        else:
+            valid, reason = await self._test_selected_connection(config, selected, token)
         with self._guard:
             if self.agent.selected(slot) is selected:
                 self._status[slot] = "works" if valid else "failing"
