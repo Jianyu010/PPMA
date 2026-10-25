@@ -109,9 +109,13 @@ class EvidencePin:
                     self.judge_model
                     and self.rubric_version
                     and self.judge_prompt_version
-                    and type(self.judge_min_score) in (int, float)
+                    and isinstance(self.judge_min_score, (int, float))
+                    and not isinstance(self.judge_min_score, bool)
                     and 0 <= self.judge_min_score <= 1
-                    and (type(self.judge_min_score) is int or math.isfinite(self.judge_min_score))
+                    and (
+                        not isinstance(self.judge_min_score, float)
+                        or math.isfinite(self.judge_min_score)
+                    )
                 )
             )
         )
@@ -270,7 +274,11 @@ def _valid_judge_evidence(judge: JudgeEvidence, min_score: float | None) -> bool
         or any(type(fact) is not str for fact in (*judge.missing_facts, *judge.forbidden_found))
     ):
         return False
-    if min_score is None or type(min_score) not in (int, float) or not 0 <= min_score <= 1:
+    if (
+        not isinstance(min_score, (int, float))
+        or isinstance(min_score, bool)
+        or not 0 <= min_score <= 1
+    ):
         return False
     return judge.passed == (
         judge.score >= min_score
