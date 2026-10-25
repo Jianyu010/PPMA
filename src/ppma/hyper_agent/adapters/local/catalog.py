@@ -239,6 +239,13 @@ def _no_candidates_note(snapshot: HardwareSnapshot) -> str:
         return "This system does not report its memory, so no local model can be sized safely."
     if snapshot.memory_bytes < 4 * _GIB:
         return "This machine has too little memory for the models this build reviewed."
+    if snapshot.free_disk_bytes <= 0:
+        # ``0`` is the unreadable sentinel rather than a full disk, so the sentence must not
+        # send the owner looking for space that may be there in plenty (§8.5's 安装卷剩余空间).
+        return (
+            "This system does not report the free space on the volume a model would land on, so no "
+            "download is promised to fit it."
+        )
     if snapshot.memory_pressure == _PRESSURE_TIGHT:
         return (
             "Memory is tight right now, so only the lightweight model is offered, and it does not "

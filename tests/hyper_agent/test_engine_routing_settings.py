@@ -1431,6 +1431,30 @@ def test_a_disk_that_no_longer_holds_the_download_says_by_how_much(
     assert client.get("/_local/routing/local/install").json() == []
 
 
+def test_a_volume_that_cannot_be_read_says_so_rather_than_naming_a_shortfall(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``0`` free is the unreadable sentinel, so it must not be reported as a full disk.
+
+    The refusal is right — no download is promised to fit a volume nobody read — but "0.0 GB is
+    free, so free some space" would send the owner hunting for room that may be there in plenty
+    (§8.5 安装卷剩余空间). What happened is that the reading failed, and that is what it says.
+    """
+    _disk_moving(monkeypatch, 0)
+    response = client.post(
+        "/_local/routing/local/install",
+        json={"catalog_id": "qwen3-8b", "snapshot_id": "snap-fixed", "idempotency_key": "click-1"},
+    )
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert "could not read the free space" in detail
+    assert "4.9 GB" in detail
+    assert "0.0 GB" not in detail
+    assert "free some space" not in detail
+    assert "not a candidate" not in detail
+    assert client.get("/_local/routing/local/install").json() == []
+
+
 def test_a_window_whose_cache_does_not_fit_is_refused_when_it_is_chosen(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

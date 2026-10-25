@@ -57,7 +57,13 @@ class HardwareSnapshot(BaseModel):
     """Total physical memory; ``0`` when the platform will not say, which filters out everything
     that needs a memory promise rather than guessing one."""
     free_disk_bytes: int = Field(ge=0)
-    """Free space on the volume a model would be written to."""
+    """Free space on the volume a model would be written to; ``0`` when it could not be read.
+
+    ``0`` is the unreadable sentinel, not a full disk: the probe answers it rather than raising when
+    ``disk_usage`` refuses the volume (not mounted, denied by a sandbox), and no real volume reports
+    exactly zero bytes free (§8.5's 安装卷剩余空间). A reader must therefore say the space could not
+    be read, rather than that there is none, because the second is a claim about the machine that
+    nothing measured."""
     accelerator: Literal["apple-silicon", "cuda", "cpu", "unknown"]
     """What the platform *reports*, never what it was measured to do. ``unknown`` is honest and
     still allowed: it only withholds accelerator-specific candidates."""

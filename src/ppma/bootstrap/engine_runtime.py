@@ -1948,7 +1948,9 @@ class EngineManager:
 
         A candidate that fits the machine but no longer fits the disk gets its own sentence, with
         the two numbers, rather than the same "not a candidate" as an install this hardware could
-        never hold: the owner can act on a shortfall and cannot act on a mystery.
+        never hold: the owner can act on a shortfall and cannot act on a mystery. A volume this
+        build could not read gets a third sentence, because "0 GB is free, free some space" would
+        send the owner looking for room that may be there in plenty.
         """
         chosen = next(
             (candidate for candidate in offered.candidates if candidate.catalog_id == catalog_id),
@@ -1957,6 +1959,12 @@ class EngineManager:
         if chosen is not None:
             return chosen
         known = entry(catalog_id)
+        if known is not None and offered.snapshot.free_disk_bytes <= 0:
+            raise ValueError(
+                f"{known.model} was not offered: this build could not read the free space on the "
+                f"volume the {_gib(known.download_bytes)} GB download would land on, so it cannot "
+                "say whether it fits. Read the candidates again once that volume answers"
+            )
         short = disk_shortfall(known, offered.snapshot) if known is not None else 0
         if known is not None and short:
             raise ValueError(

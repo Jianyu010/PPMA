@@ -231,3 +231,38 @@ def test_pressure_narrows_the_offer_without_changing_whether_a_model_fits() -> N
     tight = _machine(pressure="tight")
     assert all(fits(candidate, tight) for candidate in CATALOG)
     assert len(recommend(tight).candidates) == 1
+
+
+def test_a_volume_that_cannot_be_read_is_not_reported_as_a_full_one() -> None:
+    """``free_disk_bytes == 0`` is the unreadable sentinel, and the sentence has to say so.
+
+    The refusal is the same one a full disk earns — nothing is offered, because nothing is promised
+    to fit a volume nobody read — but "no reviewed model fits the free space and memory this
+    machine reports" would send the owner hunting for room that may be there in plenty (§8.5
+    安装卷剩余空间).
+    """
+    offered = recommend(_machine(free=0))
+    assert offered.candidates == ()
+    assert offered.api_only is True
+    assert offered.note is not None
+    assert "does not report the free space" in offered.note
+    assert "free some space" not in offered.note
+    assert "\n" not in offered.note
+
+
+def test_a_disk_that_was_read_and_is_merely_short_keeps_the_old_sentence() -> None:
+    """The new branch must not swallow the case it was carved out of: a readable, short volume."""
+    short = recommend(_machine(free=1))
+    unread = recommend(_machine(free=0))
+    assert short.api_only is True
+    assert unread.api_only is True
+    assert short.note != unread.note
+    assert short.note is not None
+    assert "does not report" not in short.note
+    assert short.note == "No reviewed model fits the free space and memory this machine reports."
+
+
+def test_an_unread_volume_still_refuses_rather_than_guessing_it_fits() -> None:
+    """Saying why is not the same as letting the download through: the answer stays "no promise"."""
+    unread = _machine(free=0)
+    assert not any(fits(candidate, unread) for candidate in CATALOG)
