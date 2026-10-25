@@ -1,6 +1,6 @@
-# Browser GUI checks — implementation prototype (#1293)
+# Browser GUI checks — report-only foundation (#1293)
 
-This is an **unmerged implementation proposal**, not evidence that GUI coverage is live.
+The browser-driver foundation merged in PR #1417; GUI coverage is **not yet live**.
 It complements the canonical `docs/specs/regression-scenarios.md` and the #1285 reservoir.
 
 ## Execution contract
@@ -10,6 +10,9 @@ process on `127.0.0.1:<random-port>` with a private HOME and stripped model cred
 The fake profile is in-memory; no persistent data directory is used. The browser
 runner must never connect to an existing personal instance. Browser automation is
 report-only until #1283's owner-approved policy, and it does not modify `merge-gate`.
+On POSIX, teardown signals the launched process group with SIGTERM, waits for
+its leader, then SIGKILLs remaining descendants. This is not a substitute for
+F1's separate instance-identity and port-collision proof.
 
 `gui:` supports only `action: click|fill|expect`, `role`, and a **complete accessible
 name**. `fill` additionally needs `value` and a `textbox` role. `name` may be a
@@ -30,6 +33,12 @@ that **each** returned ledger row has a strictly increasing cursor greater
 than the pre-action baseline and no greater than the server head; an ignored
 `after` parameter or a restarted server therefore fails closed. Failed cases save `result.json`
 and, when a page exists, `failure.png` under the case results directory.
+
+The standalone CLI uses the canonical strict YAML loader and `Case` schema
+validator. Duplicate YAML keys, unknown fields, malformed steps and missing
+required predicates fail before the fake backend launches. Startup failures
+remove stale screenshots. Oversized readiness responses fail immediately,
+without retrying until the startup deadline.
 
 ## Dependency and runner provisioning still required
 
@@ -65,6 +74,8 @@ Settings/Privacy/Backup and export/Apps/Engines control inventory, in both
 languages. Do not treat the synthetic request-box case as full main-path
 coverage. Electron and native question windows remain manual under #1288.
 The full CI (`make check`) and Gate Queue must pass before closing #1293.
+PR #1417 passed CI, hygiene, OpenCode Review and `merge-gate` before its
+automatic merge; that is evidence for the foundation only, not GUI E2E.
 
 ## Evidence level (2026-10-25)
 
@@ -76,3 +87,5 @@ An attempted localhost HTTP GUI run was rejected by this sandboxed browser
 (`ERR_BLOCKED_BY_ADMINISTRATOR`); it does not establish a product failure.
 The dedicated Linux `ppma-gate` E2E and a deliberate broken-route negative
 remain mandatory for promotion to `automated` and for closing #1293.
+The F5/F8/F9/F10 follow-up adds offline negative tests, but it needs its own
+full `make check` and Gate Queue before being called merged.
