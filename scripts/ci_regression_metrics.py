@@ -25,7 +25,7 @@ from typing import Any, cast
 try:
     import fcntl
 except ImportError:  # Windows has no POSIX advisory file locking.
-    fcntl = None
+    fcntl = None  # type: ignore[assignment]  # Windows lacks this stdlib module.
 
 FORMAT = 1
 SHA_RE = re.compile(r"[0-9a-f]{40}\Z")
