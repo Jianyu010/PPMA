@@ -25,6 +25,7 @@ from scripts.ci_regression_metrics import (
     MetricsError,
     _digest,
     _envelope,
+    _history_lock,
     _identity,
     _write_once,
     compare,
@@ -505,8 +506,16 @@ class TestActionsMetricsImport(unittest.TestCase):
         assert "Traceback" not in stderr.getvalue()
 
     def test_cli_surfaces_lock_cleanup_note_without_traceback(self) -> None:
+        # Reproduce the actual nested cause: collect wraps an OSError that
+        # received the release diagnostic from the history context manager.
+        with (
+            patch.object(Path, "rmdir", side_effect=PermissionError("synthetic release")),
+            pytest.raises(PermissionError) as original,
+            _history_lock(self.history),
+        ):
+            raise PermissionError("synthetic marker write")
         failure = MetricsError("authenticated artifact rejected")
-        failure.add_note("metric history lock release failed (PermissionError)")
+        failure.__cause__ = original.value
         stderr = io.StringIO()
         with (
             patch.dict(

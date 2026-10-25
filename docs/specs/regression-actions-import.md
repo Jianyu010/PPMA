@@ -67,9 +67,15 @@ its exclusive lock fails, the caller still receives a bounded failure instead
 of a false PASS, because ownership of the history lock is uncertain. Operators
 must inspect the lock and marker before retrying; neither is silently cleared.
 Missing histories are read as `NO_BASELINE` without creating a directory.
-A read-only history that cannot acquire the shared lock fails with a bounded
-`MetricsError` rather than attempting an unsafe unlocked snapshot; export
-the archive to a writable isolated history before comparing it.
+On POSIX filesystems supporting advisory directory `flock`, readers now
+acquire a shared lock on the existing history directory **without writes**,
+while cooperating writers acquire the exclusive lock before the portable
+`.import-lock`; read-only exported archives can be compared without a
+writable mount and without an unlocked partial read. Unsupported POSIX
+filesystems fail closed. Windows (without POSIX `fcntl`) still requires a
+writable isolated history and its portable directory lock. Never bypass the
+lock on a live shared history. CLI errors expose lock-cleanup diagnostics even
+when an Actions-import exception wraps the original annotated OSError.
 Do not use this incremental importer as a stable-release gate. The content digest is not a cryptographic attestation by itself; **the
 authenticated Actions origin and trusted workflow publisher are necessary**.
 

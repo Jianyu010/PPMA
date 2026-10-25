@@ -22,6 +22,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
+try:
+    import fcntl
+except ImportError:  # Windows has no POSIX advisory file locking.
+    fcntl = None
+
 FORMAT = 1
 SHA_RE = re.compile(r"[0-9a-f]{40}\Z")
 HASH_RE = re.compile(r"[0-9a-f]{64}\Z")
@@ -95,16 +100,22 @@ class MetricsError(ValueError):
 def _format_metrics_error(exc: BaseException) -> str:
     """Expose safe lock-cleanup diagnostics without masking the first failure."""
     message = str(exc)
-    if any(
-        str(note).startswith("metric history lock release failed")
-        for note in getattr(exc, "__notes__", ())
-    ):
-        message += " [metric history lock release failed; inspect the lock before retrying]"
+    node: BaseException | None = exc
+    visited: set[int] = set()
+    while node is not None and id(node) not in visited and len(visited) < 16:
+        visited.add(id(node))
+        if any(
+            str(note).startswith("metric history lock release failed")
+            for note in getattr(node, "__notes__", ())
+        ):
+            message += " [metric history lock release failed; inspect the lock before retrying]"
+            break
+        node = node.__cause__ if node.__cause__ is not None else node.__context__
     return message
 
 
 @contextmanager
-def _history_lock(history: Path) -> Iterator[None]:
+def _history_directory_lock(history: Path) -> Iterator[None]:
     """Serialize portable history readers and writers across processes.
 
     A stale lock is never removed automatically; an active import can make
@@ -151,6 +162,68 @@ def _history_lock(history: Path) -> Iterator[None]:
             lock.rmdir()
         except OSError as exc:
             raise MetricsError("metric history lock release failed") from exc
+
+
+@contextmanager
+def _history_flock(history: Path, *, shared: bool) -> Iterator[None]:
+    """Cross-process POSIX directory lock, readable without write permission.
+
+    Fail closed on unsupported filesystems; never fall back to unlocked reads.
+    Windows writers continue to use the directory lock below.
+    """
+    if fcntl is None:
+        if shared:
+            raise MetricsError("read-only POSIX history locking unavailable")
+        yield
+        return
+    try:
+        fd = os.open(history, os.O_RDONLY)
+    except OSError as exc:
+        raise MetricsError("metric history shared lock unavailable") from exc
+    try:
+        deadline = time.monotonic() + 60
+        mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+        while True:
+            try:
+                fcntl.flock(fd, mode | fcntl.LOCK_NB)
+                break
+            except BlockingIOError as exc:
+                if time.monotonic() >= deadline:
+                    raise MetricsError("metric history busy (60 s POSIX lock timeout)") from exc
+                time.sleep(0.05)
+            except OSError as exc:
+                raise MetricsError("metric history POSIX lock unavailable") from exc
+        yield
+    except BaseException as primary:
+        try:
+            os.close(fd)
+        except OSError as cleanup:
+            primary.add_note(
+                "metric history lock release failed "
+                f"({type(cleanup).__name__}); inspect the lock before retrying"
+            )
+        raise
+    else:
+        try:
+            os.close(fd)
+        except OSError as exc:
+            raise MetricsError("metric history lock release failed") from exc
+
+
+@contextmanager
+def _history_lock(history: Path) -> Iterator[None]:
+    """Writers take the POSIX exclusive lock and the portable directory lock."""
+    try:
+        history.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise MetricsError("metric history directory unavailable") from exc
+    if history.is_symlink() or (history / "records").is_symlink():
+        raise MetricsError("unsafe metric history path")
+    with (
+        _history_flock(history, shared=False),
+        _history_directory_lock(history),
+    ):
+        yield
 
 
 def _canonical(value: Any) -> bytes:
@@ -594,7 +667,13 @@ def _load_history(history: Path) -> list[dict[str, Any]]:
         raise MetricsError("unsafe metric history path")
     if not history.exists():
         return []
+    if fcntl is not None:
+        # POSIX readers can hold a shared lock even on read-only archives.
+        # All cooperating writers hold the corresponding exclusive lock.
+        with _history_flock(history, shared=True):
+            return _load_history_unlocked(history)
     with _history_lock(history):
+        # No POSIX flock on Windows: require the portable writable dir lock.
         return _load_history_unlocked(history)
 
 

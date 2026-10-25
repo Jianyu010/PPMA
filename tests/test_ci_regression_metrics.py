@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -168,7 +169,7 @@ class TestRegressionMetrics(unittest.TestCase):
         assert self._compare(run(7))["state"] == "NO_BASELINE"
         assert not self.history.exists()
 
-    def test_read_only_history_lock_fails_with_bounded_metrics_error(self) -> None:
+    def test_read_only_history_uses_shared_lock_or_blocks_safely(self) -> None:
         self.history.mkdir()
         original_mkdir = Path.mkdir
 
@@ -177,11 +178,12 @@ class TestRegressionMetrics(unittest.TestCase):
                 raise PermissionError("synthetic read-only mount")
             original_mkdir(path, *args, **kwargs)
 
-        with (
-            patch.object(Path, "mkdir", read_only_lock),
-            pytest.raises(MetricsError, match="lock unavailable"),
-        ):
-            self._compare(run(7))
+        with patch.object(Path, "mkdir", read_only_lock):
+            if os.name == "nt":
+                with pytest.raises(MetricsError, match="lock unavailable"):
+                    self._compare(run(7))
+            else:
+                assert self._compare(run(7))["state"] == "NO_BASELINE"
         assert not (self.history / ".import-lock").exists()
 
     def test_failed_multi_case_ingest_rolls_back_all_new_records(self) -> None:
