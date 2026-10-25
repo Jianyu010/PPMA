@@ -280,12 +280,24 @@ class TestRegressionMetrics(unittest.TestCase):
     def test_rehashed_imported_history_rejects_extra_private_fields(self) -> None:
         self._ingest(run(1))
         artifact = next((self.history / "records").glob("*.json"))
-        content = json.loads(artifact.read_text())
-        content["record"]["private_prompt"] = "NEVER_PUBLISH_PRIVATE_DATA"
-        content["digest"] = _digest(content["record"])
-        artifact.write_text(json.dumps(content))
-        with pytest.raises(MetricsError, match="historical record fields"):
-            self._compare(run(7))
+        original = json.loads(artifact.read_text())
+        for location, message in (
+            ("record", "historical record fields"),
+            ("envelope", "historical envelope fields"),
+        ):
+            content = deepcopy(original)
+            target = content["record"] if location == "record" else content
+            target["private_prompt"] = "NEVER_PUBLISH_PRIVATE_DATA"
+            content["digest"] = _digest(content["record"])
+            artifact.write_text(json.dumps(content))
+            with pytest.raises(MetricsError, match=message):
+                self._compare(run(7))
+
+    def test_ingest_and_history_reader_agree_on_repeat_limit(self) -> None:
+        assert self._ingest(run(1, repeats=1000))["inserted"] == 1
+        with pytest.raises(MetricsError, match="too many repeats"):
+            self._ingest(run(2, repeats=1001))
+        assert self._compare(run(7))["state"] == "NO_BASELINE"
 
     def test_rehashed_imported_history_recomputes_medians_and_sample_count(self) -> None:
         self._ingest(run(1))

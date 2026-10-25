@@ -1,0 +1,1 @@
+- 2026-10-25 — **Imported release metric evidence is writer/reader compatible (#1287)**: the portable history writer refuses more than 1000 repeats, matching its reader; the full artifact envelope rejects private extra fields even when its digest is recomputed. Both findings were raised by OpenCode on PR #1432; release thresholds remain advisory.
