@@ -1,0 +1,120 @@
+"""Report-only bilingual /app/ request-box checks and deliberate broken-route negative.
+
+Every run starts a new isolated fake backend through gui_browser.main. This
+module does not certify release gates or call real model providers.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from tests.scenarios import gui_browser
+
+_CASE = Path(__file__).parent / "gui-controls/cases/web-request-box/case.yaml"
+_LANGUAGES = ("en", "zh")
+
+
+def _proof_ok(evidence: Any, exit_code: int, *, broken: bool, language: str) -> bool:
+    """Never confuse a broken-run FAIL with an ordinary passing scenario."""
+    if not isinstance(evidence, dict) or evidence.get("language") != language:
+        return False
+    if broken:
+        hits = evidence.get("denied_request_count")
+        error = evidence.get("error", "")
+        return (
+            exit_code == 1
+            and evidence.get("status") == "FAIL"
+            and isinstance(hits, int)
+            and not isinstance(hits, bool)
+            and hits > 0
+            and isinstance(error, str)
+            and "ledger event/user.request:" in error
+        )
+    cursor = evidence.get("ledger_after")
+    return (
+        exit_code == 0
+        and evidence.get("status") == "PASS"
+        and isinstance(cursor, int)
+        and not isinstance(cursor, bool)
+        and cursor >= 0
+    )
+
+
+def run_report(
+    case: Path,
+    output_dir: Path,
+    *,
+    chromium: str | None = None,
+    driver: Callable[[list[str]], int] | None = None,
+) -> dict[str, Any]:
+    """Run EN/ZH positive and intentionally broken fake-browser cases separately."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    invoke = driver if driver is not None else gui_browser.main
+    rows: list[dict[str, Any]] = []
+    for language in _LANGUAGES:
+        for broken in (False, True):
+            label = "broken-route" if broken else "normal"
+            slot = output_dir / language / label
+            argv = [
+                "--spawn-fake",
+                "--case",
+                str(case),
+                "--out",
+                str(slot),
+                "--language",
+                language,
+            ]
+            if chromium is not None:
+                argv.extend(("--chromium", chromium))
+            if broken:
+                argv.append("--deny-request-route")
+            exit_code = -1
+            evidence: Any = None
+            try:
+                exit_code = invoke(argv)
+                evidence = json.loads((slot / "result.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError, TypeError) as exc:
+                evidence = {"status": "FAIL", "error": f"{type(exc).__name__}: {exc}"}
+            rows.append(
+                {
+                    "language": language,
+                    "mode": label,
+                    "expect": "FAIL" if broken else "PASS",
+                    "observed": evidence.get("status") if isinstance(evidence, dict) else None,
+                    "verified": _proof_ok(evidence, exit_code, broken=broken, language=language),
+                    "result": str(slot / "result.json"),
+                }
+            )
+    report: dict[str, Any] = {
+        "status": "PASS" if all(row["verified"] for row in rows) else "FAIL",
+        "report_only": True,
+        "release_evidence": False,
+        "head_sha": os.environ.get("GITHUB_SHA"),
+        "case": str(case),
+        "checks": rows,
+    }
+    (output_dir / "report.json").write_text(
+        json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    return report
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Execute report-only runs; missing Chromium, routes or artifacts always fail."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--case", type=Path, default=_CASE)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--chromium", default=os.environ.get("PPMA_GUI_CHROMIUM"))
+    args = parser.parse_args(argv)
+    report = run_report(args.case, args.out, chromium=args.chromium)
+    print(json.dumps(report, ensure_ascii=False))
+    return 0 if report["status"] == "PASS" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
