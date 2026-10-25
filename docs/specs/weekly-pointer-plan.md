@@ -23,8 +23,12 @@ after PATCH does not repair the window. The planner therefore **does not write**
 
 Its `PASS` is only an *already-correct, no-write observation*; never interpret
 it as release authorization. Callers must independently authenticate a fully
-paginated tag listing, exact lightweight tag SHA, candidate artifact digests,
-and GitHub compare ancestry. Any missing/ambiguous value blocks.
+paginated tag listing **before filtering**, normalize `refs/tags/weekly/YYYY-MM-DD`
+to `weekly/YYYY-MM-DD`, and pass only those checkpoint refs into the planner.
+Nightly/release tags and the `latest-weekly-pass` alias must not be passed as
+checkpoint entries. Exact lightweight tag SHA, candidate artifact digests, and
+GitHub compare ancestry also require independent authentication. Any
+missing/ambiguous value blocks.
 
 ## Next steps after #1283 owner decision
 
