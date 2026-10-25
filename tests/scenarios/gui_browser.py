@@ -12,6 +12,7 @@ import http.client
 import json
 import os
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -300,6 +301,40 @@ def run(
     return outcome
 
 
+def _stop_server_process(process: subprocess.Popen[bytes]) -> None:
+    """Stop the disposable server session, including surviving child processes.
+
+    start_new_session=True makes the child PID its POSIX process-group ID.
+    Never signal the caller's own process group.
+    """
+    pid = getattr(process, "pid", None)
+    if os.name == "posix" and isinstance(pid, int) and pid > 0:
+        try:
+            os.killpg(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        # Children can outlive the leader, so always sweep the entire group.
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait(timeout=5)
+        return
+
+    # Non-POSIX and test doubles without a session PID.
+    if process.poll() is None:
+        process.terminate()
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=5)
+
+
 @contextmanager
 def isolated_fake_server(*, startup_seconds: float = 20.0) -> Iterator[str]:
     """Boot a disposable fake PPMA backend; never touch the user's live server.
@@ -386,6 +421,8 @@ def isolated_fake_server(*, startup_seconds: float = 20.0) -> Iterator[str]:
                         and not isinstance(payload["head"], bool)
                         and isinstance(payload.get("entries"), list)
                     )
+                except GuiCaseError:
+                    raise  # A semantic safety violation must not be retried.
                 except (OSError, ValueError, TimeoutError, http.client.HTTPException):
                     pass
                 finally:
@@ -399,13 +436,7 @@ def isolated_fake_server(*, startup_seconds: float = 20.0) -> Iterator[str]:
                 time.sleep(0.1)
             raise GuiCaseError("isolated fake PPMA did not become ready before timeout")
         finally:
-            if process.poll() is None:
-                process.terminate()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=5)
+            _stop_server_process(process)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -423,12 +454,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--language", choices=("en", "zh"), default="en")
     parser.add_argument("--chromium", default=os.environ.get("PPMA_GUI_CHROMIUM"))
     args = parser.parse_args(argv)
-    import yaml  # type: ignore[import-untyped]  # The scenario dev toolchain supplies PyYAML.
 
     try:
-        case: Any = yaml.safe_load(args.case.read_text(encoding="utf-8"))
-        if not isinstance(case, dict):
-            raise GuiCaseError("case YAML must be a mapping")
+        args.out.mkdir(parents=True, exist_ok=True)
+        (args.out / "failure.png").unlink(missing_ok=True)
+        # The direct CLI must use the same duplicate-key and schema validation
+        # as the canonical scenario reservoir.
+        from tests.scenarios.schema import Case, _read_yaml
+
+        case = Case.model_validate(_read_yaml(args.case)).model_dump(mode="json")
         if args.spawn_fake:
             with isolated_fake_server() as origin:
                 result = run(
