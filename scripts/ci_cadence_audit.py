@@ -18,7 +18,11 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from scripts.ci_cadence_actions import artifact_from_actions, nightly_from_actions
+from scripts.ci_cadence_actions import (
+    _completed_nightly_identity,
+    artifact_from_actions,
+    nightly_from_actions,
+)
 from scripts.ci_gate import API, GitHub
 
 _SHA = re.compile(r"[0-9a-f]{40}\Z")
@@ -186,12 +190,8 @@ def audit(gh: Any, download: Callable[[int], bytes]) -> dict[str, Any]:
                     continue
                 # A concurrent rerun must not leave an old successful attempt as latest.
                 refreshed = gh.call("GET", f"/actions/runs/{run_id}")
-                if (
-                    not isinstance(refreshed, Mapping)
-                    or refreshed.get("run_attempt") != attempt
-                    or refreshed.get("status") != "completed"
-                    or refreshed.get("conclusion") != "success"
-                    or refreshed.get("head_sha") != sha
+                if not _completed_nightly_identity(
+                    refreshed, run_id=run_id, attempt=attempt, sha=sha
                 ):
                     if index == 0:
                         result["latest_observed"]["reason"] = (
