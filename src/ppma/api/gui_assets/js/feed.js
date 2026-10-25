@@ -1,6 +1,6 @@
 // The home screen: PPMA's feed (#286). Questions that need you on top, everything else below.
 
-import { feed, sources } from "./client.js";
+import { downloadArtifact, feed, sources } from "./client.js";
 import { ago, fill, h, icon, inZone } from "./dom.js";
 import { locale, t, tn, tx } from "./i18n.js";
 import { busyLabel, busyProps, spinner } from "./pending.js";
@@ -206,6 +206,35 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
         h("p", { class: "fineprint" }, ...tx("Feed not connected yet: {reason}.", { reason: sources.feed.reason })),
     );
 
+  const artifactActions = (item, text) => {
+    // Only the local artifact route becomes interactive; arbitrary model Markdown stays text.
+    const links = [...text.matchAll(/\[([^\]\n]{1,256})\]\((\/_local\/artifacts\/[^/\s)]+\/[0-9a-f]{64}(?:\?space=[^\s)]*)?)\)/g)];
+    const unique = [...new Map(links.map((match) => [match[2], match])).values()];
+    return unique.length ? h("div", { class: "card-actions" }, unique.map(([, name, path]) =>
+      h("button", { class: "btn", type: "button", onclick: async (event) => {
+        const button = event.currentTarget;
+        button.disabled = true;
+        button.setAttribute("aria-busy", "true");
+        button.textContent = t("Downloading…");
+        try {
+          const blob = await downloadArtifact(path);
+          const url = URL.createObjectURL(blob);
+          const link = h("a", { href: url, download: name.replace(/.*[\\/]/, ""), hidden: true });
+          document.body.append(link);
+          link.click();
+          link.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 60000);
+          errors.delete(item.id);
+        } catch (error) {
+          errors.set(item.id, error.message || String(error));
+        } finally {
+          button.disabled = false;
+          button.removeAttribute("aria-busy");
+          draw();
+        }
+      } }, t("Download {name}", { name })))) : null;
+  };
+
   const card = (item) => {
     const answered = item.status === "answered";
     const expired = item.status === "expired";
@@ -228,6 +257,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
       h("h3", { class: "card-title" }, item.title),
       fullBody && h("p", { class: `card-body${longBody && !openDetails.has(item.id) ? " card-body-preview" : ""}` },
         longBody && !openDetails.has(item.id) ? `${fullBody.slice(0, BODY_PREVIEW_LIMIT).trimEnd()}…` : fullBody),
+      artifactActions(item, fullBody),
       item.kind === "question" && item.status === "pending" &&
         (submitting.has(item.id)
           ? h(

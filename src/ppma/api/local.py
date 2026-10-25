@@ -43,10 +43,11 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any, cast
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.params import Depends
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from ppma.common import mission_protocol as mission_wire
@@ -209,6 +210,28 @@ class MissionOwnerControl(BaseModel):
 def local_router(dependencies: Sequence[Depends]) -> APIRouter:
     """The ``/_local`` observation routes behind ``dependencies`` (loopback, then owner auth)."""
     router = APIRouter(tags=["local"], dependencies=list(dependencies))
+
+    @router.get("/_local/artifacts/{dispatch_id}/{file_id}")
+    async def artifact_download(
+        request: Request, dispatch_id: str, file_id: str, space: str = LOCAL_SPACE
+    ) -> Response:
+        """Download one completed task artifact through the authenticated local owner route."""
+        views = cast(Views, request.app.state.views)
+        try:
+            name, content = await views.artifacts.read(space, dispatch_id, file_id)
+        except (KeyError, FileNotFoundError):
+            raise HTTPException(status_code=404, detail="task artifact is unavailable") from None
+        # Always download: even HTML artifacts must not execute in the GUI origin.
+        filename = name.replace("\\", "/").rsplit("/", 1)[-1] or "artifact"
+        return Response(
+            content,
+            media_type="application/octet-stream",
+            headers={
+                "Content-Disposition": "attachment; filename*=UTF-8''" + quote(filename, safe=""),
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     @router.get("/_local/missions")
     async def missions(request: Request, space: str = LOCAL_SPACE) -> list[dict[str, Any]]:

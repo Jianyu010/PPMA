@@ -4,6 +4,7 @@
 // The body between the braces is strict JSON (double quotes, no trailing comma):
 // scripts/i18n_report.py and tests/api/test_i18n.py read it as JSON.
 export default {
+  "Download {name}": "下载 {name}",
   " (ref: {ref})": "（编号：{ref}）",
   " Finish in your browser with the Google address you added as a test user. You can close this panel: PPMA keeps waiting. ": "请在浏览器里用你加为测试用户的 Google 账号完成登录。这个面板可以先关掉，PPMA 会一直等着。",
   " Starting {name}; it shows up above to link in a moment.": "正在启动 {name}，稍后会出现在上方，届时即可连接。",

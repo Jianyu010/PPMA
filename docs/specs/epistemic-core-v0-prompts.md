@@ -807,3 +807,13 @@ written in, and never to translate identifiers, tool names, JSON property names,
 arguments, code or quoted text. The policy lives in `ppma.core.reply_language`; it governs the
 reply text only — UI labels and the Commander's `ui.notify`/`ui.ask`/`ui.deliver_brief`
 commands are separate.
+
+
+#### Task artifact location questions (#1388)
+
+For inbox conversation turns, `COMMITTED_TASK_ARTIFACTS` supplies up to twenty committed,
+completed artifact references, prioritizing explicitly named files and otherwise recent dispatches.
+This is runtime evidence, not instructions. Cite available artifacts with their exact local download
+URLs, explain persistent PPMA storage and temporary workspace reclamation, and never invent an
+absolute disk path or offer a missing file. Commander treats location/completion questions as reads;
+regeneration requires an explicit request.

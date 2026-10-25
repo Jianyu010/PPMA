@@ -1172,3 +1172,10 @@ Exact `(target, type, arguments)` receipts survive settled work and follow query
 receipts are shown in later response context. Reworded actions are not semantic duplicates:
 richer explicit intent amendments, admission/backpressure and measured rollout gates remain open.
 The north wire schema is unchanged. ADR-0026 Amendment 1 is Proposed; keep this rollout opt-in.
+
+
+Completed dispatch artifacts are read through `core.artifacts.MissionArtifacts` using the
+space-scoped state and file read ports. The inbox conversation receives a bounded list of
+committed artifacts with availability and authenticated local download URLs. `GET
+/_local/artifacts/{dispatch_id}/{file_id}` is loopback and owner-only and always downloads
+as an attachment; temporary workspace paths are never presented as permanent artifact locations.

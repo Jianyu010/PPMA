@@ -753,3 +753,15 @@ export const memory = {
     }
   },
 };
+
+
+/** Fetch only a PPMA task-artifact link with owner auth; never put the token in a URL. */
+export async function downloadArtifact(path) {
+  const url = new URL(path, location.origin);
+  if (url.origin !== location.origin || !/^\/_local\/artifacts\/[^/]+\/[0-9a-f]{64}$/.test(url.pathname)) {
+    throw new PpmaError(400, "Invalid task artifact link.");
+  }
+  const response = await fetch(url.href, { headers: headersFor(), cache: "no-store" });
+  if (!response.ok) throw new PpmaError(response.status, await detailOf(response));
+  return response.blob();
+}
