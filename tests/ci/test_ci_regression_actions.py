@@ -122,9 +122,12 @@ class FakeGitHub:
         ]
         self.calls = 0
         self.rerun = False
+        self.ancestry = "ahead"
 
     def call(self, method: str, path: str) -> dict[str, Any]:
         assert method == "GET"
+        if path == f"/compare/{SHA}...main?per_page=1":
+            return {"status": self.ancestry}
         assert path == f"/actions/runs/{self.run['id']}"
         self.calls += 1
         answer = deepcopy(self.run)
@@ -182,7 +185,7 @@ class TestActionsMetricsImport(unittest.TestCase):
         assert report["policy"].startswith("ADVISORY")
 
     def test_wrong_sha_workflow_or_expired_artifact_never_writes(self) -> None:
-        for mutation in ("sha", "workflow", "expired", "digest", "origin"):
+        for mutation in ("sha", "workflow", "expired", "digest", "origin", "ancestry"):
             with self.subTest(mutation=mutation):
                 gh, archive = self._fixture()
                 if mutation == "sha":
@@ -193,8 +196,10 @@ class TestActionsMetricsImport(unittest.TestCase):
                     gh.items[0]["expired"] = True
                 elif mutation == "digest":
                     gh.items[0]["digest"] = "sha256:" + "0" * 64
-                else:
+                elif mutation == "origin":
                     gh.items[0]["workflow_run"]["head_sha"] = "c" * 40
+                else:
+                    gh.ancestry = "behind"
                 with pytest.raises(MetricsError):
                     self._collect(1, gh, archive)
                 assert not (self.history / "records").exists()
