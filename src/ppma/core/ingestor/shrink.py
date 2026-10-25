@@ -8,18 +8,24 @@ never retires a situation still in its time, nor anything lasting, to make the s
 
 It retires only what a trim may (primitives rules 4, 9 and 10), and less: never held work, never an
 entry with open work on it. Retiring keeps the entry in history: it lets go of attention, not
-truth. The choice depends on the entries alone, so a re-apply on fresh entries makes the same one.
+truth. Old unlinked episodes also leave attention after 30 days without new evidence. The choice
+depends on the entries alone, so a re-apply on fresh entries makes the same one.
 """
 
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from ppma.core.ingestor.surfaces import Surfaces
 from ppma.core.surface import primitives as prim
 from ppma.core.surface.entry import Entry, Tier
 from ppma.core.surface.render import OpenWorkItem
 
-REASON = "its time had passed when the surface was trimmed; the Core let it go"
+REASON = (
+    "its time had passed or its activity retention elapsed when the surface was trimmed; "
+    "the Core let it go"
+)
+STALE_EPISODE_RETENTION = timedelta(days=30)
+"""How long an unlinked, unheld episode may stay on the surface without new evidence."""
 
 
 def _overdue(entry: Entry, open_work: Mapping[str, Sequence[OpenWorkItem]], now: datetime) -> bool:
@@ -34,20 +40,60 @@ def _overdue(entry: Entry, open_work: Mapping[str, Sequence[OpenWorkItem]], now:
     )
 
 
+def _stale_episode(
+    entry: Entry,
+    referenced: set[str],
+    open_work: Mapping[str, Sequence[OpenWorkItem]],
+    now: datetime,
+) -> bool:
+    """Whether an old episode can leave the surface without losing a live relationship."""
+    if (
+        not entry.active
+        or entry.category != "episode"
+        or entry.tier is not Tier.SITUATION
+        or entry.times.last_seen > now - STALE_EPISODE_RETENTION
+        or (entry.until is not None and entry.until > now)
+        or entry.hold is not None
+        or open_work.get(entry.entry_id)
+        or entry.links
+    ):
+        return False
+    return entry.entry_id not in referenced
+
+
 def shrink(surfaces: Surfaces, actor: prim.Actor, *, now: datetime) -> list[str]:
-    """Retire every overdue situation, stalest first; the rationale lines."""
+    """Retire overdue situations and stale, unlinked episodes, stalest first."""
     before = surfaces.size()
-    overdue = sorted(
-        (entry for entry in surfaces.entries.values() if _overdue(entry, surfaces.open_work, now)),
-        key=lambda entry: (entry.times.last_seen, entry.entry_id),
+    referenced = {
+        link.to for other in surfaces.entries.values() if other.active for link in other.links
+    }
+    candidates = sorted(
+        (
+            (entry, _overdue(entry, surfaces.open_work, now))
+            for entry in surfaces.entries.values()
+            if _overdue(entry, surfaces.open_work, now)
+            or _stale_episode(entry, referenced, surfaces.open_work, now)
+        ),
+        key=lambda item: (item[0].times.last_seen, item[0].entry_id),
     )
-    retired: list[str] = []
-    for entry in overdue:
+    retired_overdue = 0
+    retired_episodes = 0
+    for entry, overdue in candidates:
         try:
             prim.retire(surfaces.entries, actor, entry.entry_id, REASON)
         except prim.SurfaceError:
             continue
-        retired.append(entry.entry_id)
-    if not retired:
+        if overdue:
+            retired_overdue += 1
+        else:
+            retired_episodes += 1
+    if not retired_overdue and not retired_episodes:
         return []
-    return [f"core trim: retired {len(retired)} overdue situations, {before} -> {surfaces.size()}"]
+    counts = []
+    if retired_overdue:
+        unit = "situation" if retired_overdue == 1 else "situations"
+        counts.append(f"{retired_overdue} overdue {unit}")
+    if retired_episodes:
+        unit = "episode" if retired_episodes == 1 else "episodes"
+        counts.append(f"{retired_episodes} stale {unit}")
+    return [f"core trim: retired {' and '.join(counts)}, {before} -> {surfaces.size()}"]
