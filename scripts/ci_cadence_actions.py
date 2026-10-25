@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import hashlib
 import io
+import ntpath
 import re
+import struct
 import zipfile
+import zlib
 from collections.abc import Mapping
 from typing import Any
 
@@ -174,18 +177,34 @@ def artifact_from_actions(
             return Decision("BLOCKED", "downloaded artifact SHA-256 mismatch", sha)
         with zipfile.ZipFile(io.BytesIO(archive)) as zipped:
             infos = zipped.infolist()
-            if not infos or sum(info.file_size for info in infos) > _MAX_UNCOMPRESSED:
+            total = sum(info.file_size for info in infos)
+            if not infos or len(infos) > 1024 or total == 0 or total > _MAX_UNCOMPRESSED:
                 return Decision("BLOCKED", "empty or oversized artifact content", sha)
+            seen: set[str] = set()
             for info in infos:
-                parts = info.filename.replace("\\", "/").split("/")
+                # ZIP member names are untrusted, including when the archive hash is valid.
+                # Reject Windows drive/UNC/ADS names and ambiguous normalized paths before
+                # any downstream consumer can attempt to extract these bytes.
+                name = info.filename.replace("\\", "/")
+                parts = name.split("/")
+                canonical = name.casefold()
                 if (
                     info.is_dir()
                     or info.flag_bits & 1
                     or info.external_attr >> 16 & 0o170000 == 0o120000
-                    or any(part in ("", ".", "..") for part in parts)
-                    or info.filename.startswith("/")
+                    or name.startswith("/")
+                    or ntpath.splitdrive(name)[0]
+                    or ":" in name
+                    or canonical in seen
+                    or any(
+                        part in ("", ".", "..")
+                        or part.endswith((".", " "))
+                        or any(ord(char) < 32 for char in part)
+                        for part in parts
+                    )
                 ):
-                    return Decision("BLOCKED", "unsafe artifact member", sha)
+                    return Decision("BLOCKED", "unsafe or ambiguous artifact member", sha)
+                seen.add(canonical)
                 with zipped.open(info) as stream:
                     if len(stream.read(_MAX_UNCOMPRESSED + 1)) != info.file_size:
                         return Decision("BLOCKED", "artifact member truncated", sha)
@@ -203,5 +222,18 @@ def artifact_from_actions(
             sha,
             manifest_digest=match.group(1),
         )
-    except (KeyError, ValueError, TypeError, OSError, zipfile.BadZipFile) as exc:
+    except (
+        KeyError,
+        ValueError,
+        TypeError,
+        OSError,
+        EOFError,
+        NotImplementedError,
+        RuntimeError,
+        OverflowError,
+        struct.error,
+        zlib.error,
+        zipfile.BadZipFile,
+        zipfile.LargeZipFile,
+    ) as exc:
         return Decision("BLOCKED", f"artifact verification unavailable ({type(exc).__name__})", sha)
