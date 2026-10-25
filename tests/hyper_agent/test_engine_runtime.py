@@ -9,6 +9,7 @@ import subprocess
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -212,7 +213,7 @@ async def test_jiuwenswarm_test_waits_for_agent_card_before_one_bounded_ask(
     )
 
     def card_probe(
-        config: dict[str, object], token: str | None, timeout: float
+        config: dict[str, Any], token: str | None, timeout: float
     ) -> tuple[bool, str | None, bool]:
         events.append("card")
         assert token is None
@@ -287,7 +288,7 @@ async def test_jiuwenswarm_draft_probe_uses_only_its_draft_token_for_readiness(
     monkeypatch.setattr(manager, "_build", lambda value, secret: ReplyAgent("draft"))
 
     def card_probe(
-        config: dict[str, object], token: str | None, timeout: float
+        config: dict[str, Any], token: str | None, timeout: float
     ) -> tuple[bool, str | None, bool]:
         tokens.append(token)
         return True, "JiuwenSwarm gateway reachable", False
