@@ -670,7 +670,8 @@ These run in every PR's checks, with no model calls and no network:
   Reject missing/out-of-range indices and negative/unrelated matchers; the dry run checks the same.
 - **Silent questions:** for `setup.user: silent`, require an unfiltered questions-source predicate
   asserting the **exact non-negative integer total** `N` of open questions. For `N > 0`, require
-  a specific selector with an exact integer count for each expected open question; for `N = 0`,
+  specific selectors covering every expected open question, each with an exact positive integer
+  count; one selector may cover a group of questions with count > 1. For `N = 0`,
   no selectors are required and no waiver is needed. **Offline**, check shape, exact count types
   and specific, non-generic/distinct selectors, require their declared exact counts to sum to N,
   and reject identical duplicate selectors; semantic regex overlap cannot be determined without

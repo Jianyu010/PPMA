@@ -482,10 +482,10 @@ are run and signed off where testers have time but never block. A manual case le
 after its first `PASS` sign-off at a biweekly.
 
 For each **applicable scenario**, decide independently of the run's call cap: **FAIL** for a
-counted hard-invariant failure, a current manual `FAIL` sign-off, or a vote that cannot be met
-even if all incomplete counted cases passed; otherwise **BLOCKED** for an incomplete counted
-case (including `NOT_RUN (cap)`), missing current manual sign-off, or applicable cases with none
-counted; otherwise **PASS** if the vote is met. A scenario with no applicable case is omitted
+counted hard-invariant failure, a current `FAIL` sign-off of a **counted manual case**, or a vote
+that cannot be met even if all incomplete counted cases passed; otherwise **BLOCKED** for an
+incomplete counted case (including `NOT_RUN (cap)`), a **counted manual case** without a current
+`PASS` sign-off, or applicable cases with none counted; otherwise **PASS** if the vote is met. A scenario with no applicable case is omitted
 and listed in `run.json.not_applicable`, not BLOCKED. Old-SHA/hash/platform/backend/agent/model
 FAIL sign-offs are STALE, never current failures.
 
@@ -504,8 +504,10 @@ never counts as PASS.
 | No case applies in a scenario | one scenario-only `not_applicable` entry, no redundant case entries; scenario omitted |
 | Cap cannot admit a counted case | `NOT_RUN (cap)`; its scenario BLOCKED absent independent failure; **run FAIL (cap)**; unrelated PASS scenarios stay PASS |
 | Manual PASS / current FAIL / missing or stale sign-off | counted case PASS / FAIL / BLOCKED respectively; never `NOT_RUN (manual)` |
+| Probation or unexpired-quarantine manual case has FAIL or no sign-off | not counted; does not FAIL or BLOCK the scenario; counted siblings decide the vote |
 | Silent user expects N = 0, no question appears | exact unfiltered pending count 0; `no_open_asks` PASS with no waiver or title selector |
 | Silent user expects N > 0; regexes overlap or an extra question appears | runtime disjointness/coverage or total-count check fails; no automatic waiver |
+| Silent user expects two questions matched by one specific title-group selector with count 2 | offline count sum is 2; runtime passes only if both actual questions match that selector and no extra question exists |
 | Pinned reservoir index issue was closed | weekly writer reopens it before updating or fails visibly if denied |
 
 ### 9.1 Repeats
@@ -597,7 +599,8 @@ No model calls, no network (invariant 12):
    or non-positive predicates. For `setup.inbox_user: silent`, require an unfiltered
    `feed: {kind: question, status: pending, count: N}` assertion with an **exact non-negative
    integer** total of pending questions. When `N > 0`, add specific expected-title selectors
-   (`kind: question, status: pending, text: "~<expected-title-regex>"`) with exact integer counts;
+   (`kind: question, status: pending, text: "~<expected-title-regex>"`) with exact positive integer
+   counts covering every expected question; one selector may cover a group with count > 1;
    when `N = 0`, no title selectors are required and `no_open_asks` passes without a waiver.
    **Offline**, validate source/selector shape, exact non-negative total, exact positive title-group
    counts when `N > 0`, the declared selector-count sum `= N`, and reject identical duplicate
