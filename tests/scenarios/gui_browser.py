@@ -350,7 +350,6 @@ def _stop_server_process(process: subprocess.Popen[bytes]) -> None:
         pass
 
 
-
 def _listener_owned_by_child(pid: int, port: int, *, proc_root: Path = Path("/proc")) -> bool:
     """Prove the selected Linux loopback listener belongs to our spawned process.
 
@@ -369,17 +368,14 @@ def _listener_owned_by_child(pid: int, port: int, *, proc_root: Path = Path("/pr
             if len(fields) < 10:
                 return False
             address, raw_port = fields[1].split(":")
-            if (
-                address == "0100007F"
-                and fields[3] == "0A"
-                and int(raw_port, 16) == port
-            ):
+            if address == "0100007F" and fields[3] == "0A" and int(raw_port, 16) == port:
                 inodes.add(fields[9])
         if not inodes:
             return False
+        owned_inodes = {f"socket:[{inode}]" for inode in inodes}
         for fd in (proc_root / str(pid) / "fd").iterdir():
             try:
-                if os.readlink(fd) in {f"socket:[{inode}]" for inode in inodes}:
+                if os.readlink(fd) in owned_inodes:
                     return True
             except OSError:
                 continue
