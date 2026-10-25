@@ -200,16 +200,18 @@ forecast supplies the money, so the rule does not wait on a flag that pricing co
 
 **A candidate that cannot meet the deadline is dropped before the dial is asked.** §10.3 step 2
 removes what capability, the full window, clearance, health or the deadline rules out, and only then
-do steps 3 and 4 pick a first target. Three of those filters are visible in the router: a request
+do steps 3 and 4 pick a first target. Four of those filters are visible in the router: a request
 bigger than the window the local engine reads is never sent there to be cut (§20 R13, `too-large`),
 an ask carrying a file whose class the model's reviewed entry does not include goes to the API with
-the file intact (§20 R13, `no-media`), and a local leg whose own measured answers outrun one
-attempt's slice is never started (§20 B12, `too-slow`). The last one is what stops an interactive
-reply from spending its first slice to rediscover what the previous sends already showed: a leg that
-cannot answer in 15 seconds cannot use a slice, so the API answers at once instead of the owner
-waiting out a bound that cannot be met. All three filters are about the candidate rather than the
-dial, so they hold at 0 as well, and each is recorded with its reason so the counts distinguish
-"the dial changed" from "the preference could not be honoured". The measurement is the foreground
+the file intact (§20 R13, `no-media`), an ask carrying more inline text than one message shows goes
+to the API rather than to an engine that would be asked about a note in the file's place (§20 R13,
+`text-dropped`), and a local leg whose own measured answers outrun one attempt's slice is never
+started (§20 B12, `too-slow`). The last one is what stops an interactive reply from spending its
+first slice to rediscover what the previous sends already showed: a leg that cannot answer in 15
+seconds cannot use a slice, so the API answers at once instead of the owner waiting out a bound that
+cannot be met. All four filters are about the candidate rather than the dial, so they hold at 0 as
+well, and each is recorded with its reason so the counts distinguish "the dial changed" from "the
+preference could not be honoured". The measurement is the foreground
 send itself (`latency.py`), which means a cold start is inside the first span rather than excluded
 as a warm-up; the window is bounded and every percentile is a nearest-rank one, so each number
 reported is a duration some send actually took. Below a small minimum of observations the filter
@@ -233,6 +235,17 @@ model the owner already held and a record for a different model all answer "not 
 model brought by the owner keeps being asked with pictures; only a declared set can filter anything.
 The shadow sampler applies the same rule, counting `no-media` beside `too-large`, because a pair
 would otherwise compare an answer to the text alone.
+
+**A text file past one message's budget is not read either.** `TEXT_BUDGET` bounds what one chat
+message shows, and the adapter that applies it puts a note where the file was, so the ask that
+reaches an engine is a question about a note. That ask is cheap — 45 tokens where the file was
+65 540 — which is why the window check cannot refuse it and why it needs a reason of its own: past
+that budget the local target is dropped (`text-dropped`) and the middle tier answers, with the
+attachment carried whole. The claim is exactly that the local engine is never asked a question it
+cannot see, and not that the API reads the file: an API leg sharing the adapter shows the same note,
+so raising the budget is a separate decision (§20 R13). The shadow sampler counts it apart from
+`too-large` too, because a pair would compare two answers to a question neither engine was shown the
+file for.
 
 **Only an availability failure pays for a second target.** A timeout, a transport error and a
 clearance refusal are worth the one switch, because the other engine could genuinely answer. A
@@ -460,10 +473,11 @@ not what routing saved (§20 B07, B08, B13).
 reports, per process, how many asks the router saw, which engine was tried first, which one
 answered, how many switched and how many failed, with the transport reasons in their own bucket
 (`timeout`, `unreachable`, `not-cleared`, `out-of-time`, `error`) and the time of the last one, and
-with the three step-2 filters in buckets of their own as well (`too-large` for a request past the
-window, `no-media` for a file class the model does not declare, `too-slow` for a measured leg that
-cannot answer inside one slice), because a filter that looks like a failure would make an
-over-cautious router indistinguishable from a broken engine. It holds integers and a timestamp and
+with the four step-2 filters in buckets of their own as well (`too-large` for a request past the
+window, `no-media` for a file class the model does not declare, `text-dropped` for an ask whose text
+one message cannot show, `too-slow` for a measured leg that cannot answer inside one slice), because
+a filter that looks like a failure would make an over-cautious router indistinguishable from a
+broken engine. It holds integers and a timestamp and
 nothing else — no request ids, labels, prompts or answers — because a diagnostic is what tells a
 future report whether a switch happened at all and what the verdict and source were (handoff §16),
 not a place to store what the owner said. The counts are process-local and describe, they never

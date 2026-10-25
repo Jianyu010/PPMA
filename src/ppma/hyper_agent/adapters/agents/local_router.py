@@ -18,16 +18,18 @@ background — and it is also why a shadow that has already failed is not re-run
 counts as tried.
 
 Before the dial picks anything, §10.3 step 2 removes candidates that capability, the window or the
-deadline rule out. All three are visible here: a request bigger than the window the local engine
+deadline rule out. All four are visible here: a request bigger than the window the local engine
 reads is never sent there to be cut (§20 R13, ``too-large``); an ask carrying an image or a PDF for
 a model whose reviewed entry does not cover every class it carries goes to the API with the
-attachment intact (§20 R13, ``no-media``); and a local leg whose own measured answers take longer
-than one attempt's slice is never started (§20 B12, ``too-slow``). All three are about the candidate
-rather than the dial, so they hold at either end of it, and each is recorded with its reason so a
-reader can tell "the preference changed" from "the preference could not be honoured". The last one
-is only ever based on sends this process observed (``latency.py``), so a fresh install filters
-nothing, and an unknown window or an unknown set of media classes never filters anything either — a
-guess is not evidence.
+attachment intact (§20 R13, ``no-media``); an ask carrying more inline text than one chat message
+shows is not sent to an engine that would be asked about a note instead of the file (§20 R13,
+``text-dropped``); and a local leg whose own measured answers take longer than one attempt's slice
+is never started (§20 B12, ``too-slow``). All four are about the candidate rather than the dial, so
+they hold at either end of it, and each is recorded with its reason so a reader can tell "the
+preference changed" from "the preference could not be honoured". The last one is only ever based on
+sends this process observed (``latency.py``), so a fresh install filters nothing, and an unknown
+window, an unknown set of media classes or a file the router cannot read never filters anything
+either — a guess is not evidence.
 
 Only the interactive reply is routed or measured at all (§12, §17.5). Every other ask — a mission
 dispatch, a command decision, a background ingest — is handed to the chain below with its own
@@ -154,6 +156,15 @@ SHADOW_SKIP_NO_MEDIA = "no-media"
 Counted apart from ``too-large`` for the same reason: the pair would not show what the model can do
 with the question, it would show what it does without the picture. A model whose classes are
 unknown is not counted here, because unknown is not a refusal.
+"""
+
+SHADOW_SKIP_TEXT_DROPPED = "text-dropped"
+"""The ask's text is past one message's budget, so the pair would be about a note, not the file.
+
+Counted apart from ``too-large`` because the two are different limits: a window is how much the
+model reads, and this is how much one chat message may show. Past that budget the adapter puts a
+note where the file was, so the local half would answer a question about a file it was never given —
+a comparison with a different question (§20 R13).
 """
 
 _SKIP_KEYS: dict[SkipReason, str] = {
@@ -664,6 +675,34 @@ class LocalRouterAgent:
         missing = sorted(wanted - set(declared))
         return missing[0] if missing else None
 
+    def _drops_text(self, request: AskRequest) -> bool:
+        """Whether the adapter would put a note where a text file is (§20 R13).
+
+        :func:`_within_text_budget` is the adapter's own rule — one chat message shows at most
+        ``TEXT_BUDGET`` bytes of inline text, and a file past it is replaced by a note — so this
+        check calls that function instead of restating it: a change to the budget is never a change
+        this check cannot see, because what the adapter keeps is exactly what is compared here.
+
+        Without the check the ask looks *cheap* rather than oversized: the note is 19 tokens where
+        the file was 65 540, so :func:`_ask_tokens` passes the window and the engine is asked about
+        a note, then answers — the failure the window check exists to prevent, arriving through the
+        one door it does not read.
+
+        A text attachment named by a ``uri`` is not read here, because the adapter resolves
+        attachments before it applies the budget and the router holds no resolver. A file this
+        check cannot see is not refused on a guess, which is the same blindness — and the same
+        reason for it — that :func:`_inline_text_tokens` has: the router prices what the ask
+        already carries, never what it would have to read.
+
+        The cap is the local leg's own: a chat adapter applies it, and the CLI legs apply it too,
+        so dropping the target is only ever removing an ask this engine would have seen as a note.
+        An adapter that stopped applying it would make this drop unnecessary and not wrong, since
+        the whole file would then be what the ask carries and :func:`_inline_text_tokens` would
+        price it — the window check decides that case by itself.
+        """
+        shown = _within_text_budget(request).attachments
+        return tuple(a.data for a in shown) != tuple(a.data for a in request.attachments)
+
     async def _maybe_shadow(
         self, request: AskRequest, answer: AskAnswer, view: RoutingView
     ) -> None:
@@ -695,6 +734,12 @@ class LocalRouterAgent:
             # Same reasoning as the window: a pair would send the picture to a model that cannot
             # read it, and the local half would then be an answer to a smaller question.
             sink.note_skip(SHADOW_SKIP_NO_MEDIA)
+            return
+        if self._drops_text(request):
+            # And the same again for text past one message's budget: the pair would ask local a
+            # question whose file the adapter replaced with a note, so the local half would answer
+            # about a file it was never given (§20 R13).
+            sink.note_skip(SHADOW_SKIP_TEXT_DROPPED)
             return
         if not request_id:
             sink.note_skip(SHADOW_SKIP_UNNAMED)
@@ -868,6 +913,22 @@ class LocalRouterAgent:
                 ", ".join(view.local.media or ()),
             )
             dropped = "no-media"
+            order = tuple(entry for entry in order if entry[0] != "local")
+        if api is not None and dropped is None and self._drops_text(request):
+            # §20 R13's fifth state, and the one the window check cannot reach: past TEXT_BUDGET the
+            # adapter replaces a text file with a note, so the priced ask is 19 tokens where the
+            # file was 65 540 and fits — the engine would be asked about a file it was never given,
+            # and the router would publish that as the reply. Nothing is trimmed to fit and no
+            # label is dropped; the middle tier answers instead. This is not a promise that the API
+            # reads the file, since its own leg renders the same note when it shares the adapter:
+            # the promise is that the local engine is never the one asked a question it cannot see.
+            # With no API peer the local target stays, for the reason the window check gives — an
+            # answer with a caveat is better than no answer at all.
+            logger.info(
+                "routing: %s carries more text than one message shows; the API answers",
+                request.task,
+            )
+            dropped = "text-dropped"
             order = tuple(entry for entry in order if entry[0] != "local")
         if api is not None and dropped is None and self._spans.over_slice(FIRST_SLICE_SECONDS):
             # §10.3 step 2's deadline filter, and the reason it is here rather than in step 4: a

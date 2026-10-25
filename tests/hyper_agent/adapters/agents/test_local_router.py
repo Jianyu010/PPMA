@@ -43,6 +43,7 @@ from ppma.hyper_agent.adapters.agents.local_router import (
     FINALIZE_RESERVE_SECONDS,
     FIRST_SLICE_SECONDS,
     SHADOW_SKIP_NO_MEDIA,
+    SHADOW_SKIP_TEXT_DROPPED,
     SHADOW_SKIP_TOO_LARGE,
     LocalRouterAgent,
     LocalSends,
@@ -2055,4 +2056,102 @@ def test_a_picture_is_not_drawn_into_a_shadow_a_text_only_model_cannot_answer() 
     answer = _run(router, _with_file())
     assert (answer.provenance.adapter, answer.text) == ("api", "from api")
     assert sink.skips == [SHADOW_SKIP_NO_MEDIA]
+    assert local.seen == []
+
+
+# --- text past one message's budget is not the file either (R13) -----------------------------
+#
+# The window check prices what the adapter *sends*, and past TEXT_BUDGET that is a note. So the ask
+# looks cheap rather than oversized - 45 tokens for a 1 MiB file - passes every window, and the
+# engine answers a question about a file it was never given. The note is the honest thing to show
+# and the wrong thing to answer, so the same drop the window performs is performed here on its own
+# reason: the local engine is never the one asked a question it cannot see.
+
+
+def test_a_text_file_past_the_budget_is_not_answered_as_a_note() -> None:
+    """R13: the priced ask fits, so only this filter stops the note from being answered.
+
+    ``room=8192`` is the point of the test: ``_ask_tokens`` for the 1 MiB attachment is 45 tokens,
+    well inside it, so the window check cannot be what routes this ask. The file is carried whole
+    to the middle tier — nothing is trimmed to fit — and the local engine is not asked at all.
+    """
+    api, local, stats = ApiLeg("api"), Leg("local"), SwitchStats()
+    router = _router(api, local, _view(strictness=0, room=8192), stats=stats)
+    request = _with_text(4 * 262_144)
+    answer = _run(router, request)
+    assert _ask_tokens(request) < 8192, "the note is cheap, which is why the window lets it through"
+    assert (answer.provenance.adapter, answer.text) == ("api", "from api")
+    assert local.seen == [], "the local engine is not asked about a note"
+    assert api.seen[0].attachments[0].data == request.attachments[0].data
+    counts = stats.snapshot()
+    # As with the window and the media class: the preference is untouched and the first target is
+    # still the local one, it just cannot be shown this ask. The reason is its own.
+    assert (counts.first_local, counts.answered_api, counts.switched) == (1, 1, 1)
+    assert counts.reasons == {"text-dropped": 1}
+    assert counts.last_reason == "text-dropped"
+
+
+def test_a_text_file_within_the_budget_still_reaches_the_local_engine() -> None:
+    """The filter is the budget, not the file: 4 KiB is shown whole, so local still answers."""
+    api, local, stats = ApiLeg("api"), Leg("local"), SwitchStats()
+    router = _router(api, local, _view(strictness=0, room=8192), stats=stats)
+    answer = _run(router, _with_text(4 * 1024))
+    assert (answer.provenance.adapter, answer.text) == ("local", "from local")
+    assert api.seen == []
+    assert stats.snapshot().reasons == {}
+
+
+def test_the_budget_is_what_one_message_shows_in_total() -> None:
+    """Two files that each fit still drop: ``TEXT_BUDGET`` is one message, not one attachment.
+
+    Each 200 KiB file is inside the window (51 200 tokens against a room of 60 000) and inside the
+    budget on its own; together they are past it, so the second is the note and the ask is the
+    first file plus a sentence. The single-file run beside it shows the drop is the total and not
+    the size of either file.
+    """
+    line = "the quick brown fox jumps over the lazy dog "
+    text = (line * (200 * 1024 // len(line) + 1))[: 200 * 1024]
+    one = Attachment(name="a.txt", mime_type="text/plain", data=text.encode())
+    pair = (one, replace(one, name="b.txt"))
+    api, local = ApiLeg("api"), Leg("local")
+    router = _router(api, local, _view(strictness=0, room=60_000))
+    alone = _run(router, replace(_ask(), attachments=(one,)))
+    assert (alone.provenance.adapter, api.seen) == ("local", [])
+    answer = _run(router, replace(_ask(), attachments=pair))
+    assert (answer.provenance.adapter, len(local.seen)) == ("api", 1)
+
+
+def test_a_text_file_past_the_budget_is_still_asked_with_no_api_peer() -> None:
+    """With nowhere to hand the ask the local target stays: refusing to answer is worse (R13).
+
+    Every step-2 filter keeps this rule, and it is what makes the drop a routing decision rather
+    than a refusal: the engine may answer the note badly, but the owner gets an answer.
+    """
+    api, local = Leg("api"), Leg("local")
+    router = _router(api, local, _view(strictness=0, room=8192), peer=lambda: None)
+    answer = _run(router, _with_text(4 * 262_144))
+    assert (answer.provenance.adapter, answer.text) == ("local", "from local")
+    assert api.seen == []
+
+
+def test_a_text_file_past_the_budget_is_not_drawn_into_a_shadow() -> None:
+    """The pair would ask local the same frozen request, so its half would be about a note (R13)."""
+    api, local, sink = ApiLeg("api"), Leg("local"), Sink()
+    router = _router(api, local, _view(room=8192, shadow=True), shadow=sink)
+    answer = _run(router, _with_text(4 * 262_144))
+    assert (answer.provenance.adapter, answer.text) == ("api", "from api")
+    assert sink.skips == [SHADOW_SKIP_TEXT_DROPPED]
+    assert local.seen == []
+
+
+def test_a_failure_after_the_drop_does_not_put_the_local_engine_back() -> None:
+    """Removing local is the window's own decision: the other target gets its one try (§20 R07).
+
+    The rejected question is not revived, so a dropped ask whose API answers with an outage fails
+    with that outage rather than being handed to the engine that would be reading a note.
+    """
+    api, local = Leg("api", error=TransientInferenceError("down")), Leg("local")
+    router = _router(api, local, _view(strictness=0, room=8192))
+    with pytest.raises(TransientInferenceError):
+        _run(router, _with_text(4 * 262_144))
     assert local.seen == []

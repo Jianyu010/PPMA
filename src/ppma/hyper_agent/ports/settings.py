@@ -352,19 +352,24 @@ SwitchReason = Literal[
     "too-large",
     "too-slow",
     "no-media",
+    "text-dropped",
 ]
 """Why the engine that was tried first did not answer (#773 §16).
 
 Kept to the causes the router can actually tell apart: a timeout, a transport error, a clearance
-refusal, a spent bound, anything else that failed in a way the other engine could survive, and three
+refusal, a spent bound, anything else that failed in a way the other engine could survive, and four
 causes that are not failures at all. ``too-large`` is a request whose own size exceeds the window
 the local engine reads, so it is never sent there to be cut (§20 R13); ``too-slow`` is a local leg
 whose own measured answers take longer than one attempt's slice, so it is not started at all and the
 owner does not wait out a bound that cannot be met (§20 B12, §10.3 step 2); ``no-media`` is a
 request carrying an image or a PDF for a model whose catalog entry says it reads neither, so the
-attachment would be dropped or the call refused at the engine (§20 R13). "Naming which one
-happened" is what makes a switch explainable; the labels, prompts and answers that caused it are
-never part of this.
+attachment would be dropped or the call refused at the engine (§20 R13); ``text-dropped`` is a
+request carrying more inline text than one chat message may show, which the adapter answers by
+putting a note where the file was, so the engine would be asked about a file it is never given
+(§20 R13). The last is not a claim that the API reads the file — the API leg renders the same note
+when it shares the adapter — and the promise is the narrower, exact one: the local engine is never
+the one asked a question it cannot see. "Naming which one happened" is what makes a switch
+explainable; the labels, prompts and answers that caused it are never part of this.
 """
 
 
