@@ -309,14 +309,20 @@ def _stop_server_process(process: subprocess.Popen[bytes]) -> None:
     """
     pid = getattr(process, "pid", None)
     if os.name == "posix" and isinstance(pid, int) and pid > 0:
-        with suppress(ProcessLookupError):
+        # poll()/wait() reap the session leader and release its PID/PGID.
+        # Never signal that PGID after reaping: the ID may be recycled.
+        if getattr(process, "returncode", None) is not None:
+            return
+        try:
             os.killpg(pid, signal.SIGTERM)
-        with suppress(subprocess.TimeoutExpired):
-            process.wait(timeout=5)
-        # Children can outlive the leader, so always sweep the entire group.
-        with suppress(ProcessLookupError):
-            os.killpg(pid, signal.SIGKILL)
-        # Cleanup cannot replace a browser failure if reaping is delayed.
+        except OSError:
+            pass  # Teardown must not replace the original browser failure.
+        else:
+            # Do not reap the leader before the final group sweep: its zombie
+            # reserves the PGID even if TERM exits it while children remain.
+            time.sleep(0.1)
+            with suppress(OSError):
+                os.killpg(pid, signal.SIGKILL)
         with suppress(subprocess.TimeoutExpired):
             process.wait(timeout=5)
         return
