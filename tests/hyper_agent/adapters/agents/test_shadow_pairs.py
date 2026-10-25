@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -32,6 +33,8 @@ from ppma.hyper_agent.adapters.agents.replay import ask_request_key
 from ppma.hyper_agent.adapters.agents.shadow_pairs import (
     BUSY,
     CLOSED,
+    DEFAULT_PAIR_LIMIT,
+    DEFAULT_TTL_SECONDS,
     DUPLICATE,
     STORED,
     UNSTATED_ENGINE,
@@ -149,6 +152,27 @@ class Clock:
         return self.now
 
 
+def _store(
+    *,
+    limit: int = DEFAULT_PAIR_LIMIT,
+    ttl_seconds: float = DEFAULT_TTL_SECONDS,
+    clock: Callable[[], datetime] | None = None,
+) -> ShadowPairs:
+    """A store that reads this file's clock, so a frozen pair never ages out of the window.
+
+    The pairs here are drawn at ``NOW``, one fixed moment, and the store forgets a pair a day after
+    it was drawn. Left on its default clock the store would compare that moment with the day the
+    suite happens to run, which made this file pass while the real date was still inside the day
+    after the fixture and expire every pair once it was not. A test that moves time by hand passes
+    its own ``Clock`` instead.
+    """
+    return ShadowPairs(
+        limit=limit,
+        ttl_seconds=ttl_seconds,
+        clock=clock if clock is not None else (lambda: NOW),
+    )
+
+
 def _offer(store: ShadowPairs, pair: ShadowPair, agent: Agent) -> str:
     return asyncio.run(store.offer(pair, agent))
 
@@ -158,7 +182,7 @@ def test_a_drawn_pair_is_kept_with_the_exact_request_the_api_saw() -> None:
     # labels" is identity rather than a claim the local leg could quietly break.
     async def scenario() -> None:
         agent = SlowAgent()
-        store = ShadowPairs()
+        store = _store()
         pair = _pair()
         assert await store.offer(pair, agent) == STORED
         agent.release.set()
@@ -185,7 +209,7 @@ def test_a_private_pair_is_refused_rather_than_sent_out_as_a_comparison() -> Non
         # request ever reached it the run would answer and the assertions below would say so
         # instead of hanging on a wait this test never ends.
         inner.release.set()
-        store = ShadowPairs()
+        store = _store()
         private = replace(_request("what did I spend?"), sensitivity=frozenset({"financial"}))
         pair = _pair(request=private)
         cloud = ClearedAgent(inner, EngineTrust.of(TrustLevel.CLOUD))
@@ -218,7 +242,7 @@ def test_the_foreground_is_not_made_to_wait_for_the_local_leg() -> None:
     # its 30 seconds even when the model is slow.
     async def scenario() -> None:
         agent = SlowAgent()
-        store = ShadowPairs()
+        store = _store()
         assert await store.offer(_pair(), agent) == STORED
         # The offer has returned and the run has not: the reply is not behind it.
         assert not store.records()[0].settled
@@ -236,7 +260,7 @@ def test_a_second_offer_while_one_runs_is_skipped_rather_than_queued() -> None:
     # offer is dropped and counted instead (busy_skips).
     async def scenario() -> None:
         first, second = SlowAgent(), SlowAgent()
-        store = ShadowPairs()
+        store = _store()
         assert await store.offer(_pair("req-1"), first) == STORED
         await first.started.wait()
         assert await store.offer(_pair("req-2"), second) == BUSY
@@ -253,7 +277,7 @@ def test_one_request_never_becomes_two_pairs() -> None:
     # H10: two records of one request would weigh twice in any average computed from them.
     async def scenario() -> None:
         agent = SlowAgent()
-        store = ShadowPairs()
+        store = _store()
         assert await store.offer(_pair("req-1"), agent) == STORED
         agent.release.set()
         await store.idle()
@@ -269,7 +293,7 @@ def test_a_full_store_drops_the_oldest_pair_and_says_so() -> None:
     # H08: bounded in memory, with a count, so "why is this sample missing" has an answer.
     async def scenario() -> None:
         agent = SlowAgent()
-        store = ShadowPairs(limit=2)
+        store = _store(limit=2)
         for index, request_id in enumerate(("req-1", "req-2")):
             agent.release.set()
             assert await store.offer(_pair(request_id), agent) == STORED
@@ -293,7 +317,7 @@ def test_a_pair_is_forgotten_when_it_outlives_its_day() -> None:
     async def scenario() -> None:
         clock = Clock()
         agent = SlowAgent()
-        store = ShadowPairs(ttl_seconds=60.0, clock=clock)
+        store = _store(ttl_seconds=60.0, clock=clock)
         agent.release.set()
         assert await store.offer(_pair("req-1"), agent) == STORED
         await store.idle()
@@ -314,7 +338,7 @@ def test_the_owners_words_never_reach_a_log(caplog: pytest.LogCaptureFixture) ->
     # routing facts; the question and both answers are not.
     async def scenario() -> None:
         agent = SlowAgent(text="a private answer")
-        store = ShadowPairs()
+        store = _store()
         with caplog.at_level(logging.DEBUG, logger="ppma.hyper_agent.adapters.agents.shadow_pairs"):
             agent.release.set()
             assert await store.offer(_pair(question="a private question"), agent) == STORED
@@ -334,7 +358,7 @@ def test_a_local_failure_is_recorded_as_a_failure_not_as_an_empty_answer() -> No
     # teach whatever an empty answer teaches.
     async def scenario() -> None:
         agent = SlowAgent(error=RuntimeError("connection refused"))
-        store = ShadowPairs()
+        store = _store()
         agent.release.set()
         assert await store.offer(_pair(), agent) == STORED
         await store.idle()
@@ -361,7 +385,7 @@ def test_a_structured_answer_is_an_answer_with_a_verdict_not_a_failure() -> None
             budget=AskBudget(max_seconds=30),
         )
         agent = SlowAgent(text=None, answered_json={"decision": "yes", "confidence": 0.5})
-        store = ShadowPairs()
+        store = _store()
         agent.release.set()
         assert (
             await store.offer(
@@ -395,7 +419,7 @@ def test_a_structured_answer_that_disagrees_differs_and_never_blames_the_local_e
             budget=AskBudget(max_seconds=30),
         )
         agent = SlowAgent(text=None, options={"yes": 0.2, "no": 0.8})
-        store = ShadowPairs()
+        store = _store()
         agent.release.set()
         assert (
             await store.offer(_pair(request=request, api_options={"yes": 0.9, "no": 0.1}), agent)
@@ -417,7 +441,7 @@ def test_a_text_pair_is_answered_but_uncomparable_until_a_rubric_exists() -> Non
     # and the verdict says the comparison is missing, which is a fact about this build.
     async def scenario() -> None:
         agent = SlowAgent()
-        store = ShadowPairs()
+        store = _store()
         agent.release.set()
         assert await store.offer(_pair(), agent) == STORED
         await store.idle()
@@ -442,7 +466,7 @@ def test_the_three_verdicts_are_counted_apart_so_an_unjudged_pair_is_no_positive
     # only read 1 if the verdicts are counted apart, and the three numbers have to add up to the
     # number of verdicts rather than to more.
     async def scenario() -> None:
-        store = ShadowPairs()
+        store = _store()
         agree = SlowAgent(text=None, answered_json={"decision": "yes", "confidence": 0.5})
         agree.release.set()
         assert (
@@ -503,7 +527,7 @@ def test_an_answer_with_nothing_in_it_is_still_a_failure() -> None:
     # no verdict because there is nothing to compare.
     async def scenario() -> None:
         agent = SlowAgent(text=None)
-        store = ShadowPairs()
+        store = _store()
         agent.release.set()
         assert await store.offer(_pair(), agent) == STORED
         await store.idle()
@@ -521,7 +545,7 @@ def test_turning_the_switch_off_cancels_the_run_that_is_already_going() -> None:
     # because it belongs to a configuration the owner has just left.
     async def scenario() -> None:
         agent = SlowAgent()
-        store = ShadowPairs()
+        store = _store()
         assert await store.offer(_pair(), agent) == STORED
         await agent.started.wait()
         await store.stop()
@@ -539,7 +563,7 @@ def test_after_a_close_nothing_new_starts() -> None:
     # H08: the process is leaving, so nothing outlives it — no task, no held pair, no new offer.
     async def scenario() -> None:
         agent = SlowAgent()
-        store = ShadowPairs()
+        store = _store()
         assert await store.offer(_pair(), agent) == STORED
         await agent.started.wait()
         await store.close()
@@ -552,7 +576,7 @@ def test_after_a_close_nothing_new_starts() -> None:
 
 def test_a_request_the_router_never_offered_is_counted_with_its_reason() -> None:
     # H03/H05: without a denominator "no pairs answered" cannot be told from "no pairs drawn".
-    store = ShadowPairs()
+    store = _store()
     store.note_skip("switched-off")
     store.note_skip("switched-off")
     store.note_skip("no-local")
@@ -566,7 +590,7 @@ def test_the_store_counts_a_pair_it_kept_even_after_it_is_dropped() -> None:
     # H03: "stored" is what was sampled; "held" is what survives. Coverage needs the first.
     async def scenario() -> None:
         agent = SlowAgent()
-        store = ShadowPairs(limit=1)
+        store = _store(limit=1)
         for request_id in ("req-1", "req-2"):
             agent.release.set()
             assert await store.offer(_pair(request_id), agent) == STORED
@@ -582,7 +606,7 @@ def test_a_pair_is_pending_until_its_local_run_ends() -> None:
     # H03: pending is not settled; a report that showed only settled pairs would understate work.
     async def scenario() -> None:
         agent = SlowAgent()
-        store = ShadowPairs()
+        store = _store()
         assert await store.offer(_pair(), agent) == STORED
         counts = store.counts()
         assert (counts.pending, counts.settled) == (1, 0)
@@ -598,7 +622,7 @@ def test_a_reader_sees_the_same_counts_as_the_store() -> None:
     # H03: the counts are what a card or a report can say about coverage; nothing here is content.
     async def scenario() -> None:
         agent = SlowAgent()
-        store = ShadowPairs()
+        store = _store()
         agent.release.set()
         assert await store.offer(_pair(), agent) == STORED
         await store.idle()
@@ -614,7 +638,7 @@ def test_a_settled_run_counts_what_it_spent() -> None:
     # price on this machine — never folded into the reply the API already answered.
     async def scenario() -> None:
         agent = SlowAgent(usage=Usage(input_tokens=11, output_tokens=7))
-        store = ShadowPairs()
+        store = _store()
         agent.release.set()
         assert await store.offer(_pair(), agent) == STORED
         await store.idle()
@@ -633,7 +657,7 @@ def test_two_runs_add_up_and_one_request_cannot_be_charged_twice() -> None:
     # second run happens; a total that grew on a duplicate would double-count one request.
     async def scenario() -> None:
         agent = SlowAgent(usage=Usage(input_tokens=5, output_tokens=2))
-        store = ShadowPairs()
+        store = _store()
         for request_id in ("req-1", "req-2"):
             agent.release.set()
             assert await store.offer(_pair(request_id), agent) == STORED
@@ -654,7 +678,7 @@ def test_a_failed_run_is_counted_as_unknown_and_not_as_free() -> None:
     # Reading that silence as zero would let a run that spent tokens lower the average.
     async def scenario() -> None:
         agent = SlowAgent(error=TimeoutError())
-        store = ShadowPairs()
+        store = _store()
         agent.release.set()
         assert await store.offer(_pair(), agent) == STORED
         await store.idle()
@@ -671,7 +695,7 @@ def test_a_non_text_answer_still_counts_the_tokens_it_burned() -> None:
     # the comparison count stays honest even though the pair can never be scored.
     async def scenario() -> None:
         agent = SlowAgent(text=None, usage=Usage(input_tokens=30, output_tokens=9))
-        store = ShadowPairs()
+        store = _store()
         agent.release.set()
         assert await store.offer(_pair(), agent) == STORED
         await store.idle()
@@ -688,7 +712,7 @@ def test_forgetting_the_pairs_keeps_what_the_comparison_already_cost() -> None:
     # machine and stays counted; a store that reset it would make every session look free.
     async def scenario() -> None:
         agent = SlowAgent(usage=Usage(input_tokens=8, output_tokens=3))
-        store = ShadowPairs()
+        store = _store()
         agent.release.set()
         assert await store.offer(_pair(), agent) == STORED
         await store.idle()
@@ -707,7 +731,7 @@ def test_the_spend_is_late_so_a_reply_is_never_held_back_for_it() -> None:
     # only when the shadow settles, which is why it can never inflate the reply it shadows.
     async def scenario() -> None:
         agent = SlowAgent(usage=Usage(input_tokens=4, output_tokens=4))
-        store = ShadowPairs()
+        store = _store()
         assert await store.offer(_pair(), agent) == STORED
         await agent.started.wait()
         during = store.counts()
@@ -726,7 +750,7 @@ def test_a_daemon_that_reports_a_negative_count_cannot_refund_the_others() -> No
     # B08: the totals are a floor on what was spent. A broken daemon reporting -100 must not be
     # able to spend down the tokens a good run already cost.
     async def scenario() -> None:
-        store = ShadowPairs()
+        store = _store()
         good = SlowAgent(usage=Usage(input_tokens=10, output_tokens=2))
         bad = SlowAgent(usage=Usage(input_tokens=-100, output_tokens=-100))
         for request_id, agent in (("req-1", good), ("req-2", bad)):
@@ -762,7 +786,7 @@ def test_pairs_from_two_local_models_are_counted_apart() -> None:
     # longer installed. Blending them into one number would be exactly the inheritance E04
     # forbids, so each engine keeps its own row and the rows still account for every settled pair.
     async def scenario() -> None:
-        store = ShadowPairs()
+        store = _store()
         engines = (
             EngineIdentity(provider="ollama", model="llama3.2:3b"),
             EngineIdentity(provider="ollama", model="qwen3:4b", digest="f" * 64),
@@ -787,7 +811,7 @@ def test_a_pair_that_names_no_engine_is_its_own_row_not_spread_across_models() -
     # Counting it as unknown keeps the total honest; putting it in a model's row would credit that
     # model with a sample it may not have produced.
     async def scenario() -> None:
-        store = ShadowPairs()
+        store = _store()
         engine = EngineIdentity(provider="ollama", model="qwen3:4b")
         for request_id, named in (("req-1", None), ("req-2", engine)):
             agent = SlowAgent()
@@ -806,7 +830,7 @@ def test_a_failed_run_stays_in_the_row_of_the_engine_that_broke() -> None:
     # evidence about its engine rather than a gap in it. Counting only answered runs would make an
     # engine that breaks half the time look sampled as often as one that never does.
     async def scenario() -> None:
-        store = ShadowPairs()
+        store = _store()
         engine = EngineIdentity(provider="ollama", model="llama3.2:3b")
         agent = SlowAgent(error=RuntimeError("connection refused"))
         agent.release.set()
@@ -823,7 +847,7 @@ def test_a_dropped_pair_takes_its_engine_row_with_it() -> None:
     # H08/H10: the store is bounded, so a pair the bound throws away may not leave a row behind:
     # that would attribute a sample to a model for evidence no longer held.
     async def scenario() -> None:
-        store = ShadowPairs(limit=1)
+        store = _store(limit=1)
         for request_id, model in (("req-1", "llama3.2:3b"), ("req-2", "qwen3:4b")):
             agent = SlowAgent()
             agent.release.set()
@@ -843,7 +867,7 @@ def test_two_spaces_that_name_a_request_the_same_way_are_two_cases() -> None:
     # duplicate of the first's and drop it — one space's case counted twice and the other's never —
     # so the space is part of what makes two pairs one case (§18.3, H10).
     async def scenario() -> None:
-        store = ShadowPairs()
+        store = _store()
         for space in ("thesis", "home"):
             agent = SlowAgent()
             agent.release.set()
@@ -872,7 +896,7 @@ def test_a_run_in_one_space_does_not_consume_another_spaces_case() -> None:
     # a case, and recording its id would lose that space's turn for good while counting it against
     # the space that was already running.
     async def scenario() -> tuple[str, str, dict[str, int], int]:
-        store = ShadowPairs()
+        store = _store()
         held = SlowAgent()
         thesis = _pair("session-7", request=replace(_request(), space="thesis"))
         assert await store.offer(thesis, held) == STORED
@@ -901,7 +925,7 @@ def test_a_pair_answers_only_the_space_it_was_drawn_in() -> None:
     # same request — an empty surface and the same words is a real case — and the pair from one of
     # them is not an answer to the other's ask, so promotion never finds it there.
     async def scenario() -> tuple[bool, bool, bool]:
-        store = ShadowPairs()
+        store = _store()
         agent = SlowAgent()
         agent.release.set()
         pair = _pair("req-1", request=replace(_request(), space="thesis"))
@@ -921,7 +945,7 @@ def test_a_pair_with_no_space_is_not_a_named_spaces_sample() -> None:
     # named none may only answer another ask that named none, or a reply in the first space that
     # does name itself would publish words collected somewhere else.
     async def scenario() -> tuple[bool, bool]:
-        store = ShadowPairs()
+        store = _store()
         agent = SlowAgent()
         agent.release.set()
         assert await store.offer(_pair("req-1", request=_request()), agent) == STORED
