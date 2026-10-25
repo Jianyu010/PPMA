@@ -3,7 +3,7 @@
 import json
 from collections.abc import Sequence
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, cast
 
 import pytest
@@ -124,6 +124,10 @@ def test_scenario_specific_hard_invariants_are_pinned_in_report() -> None:
     )
     assert valid_report["verdict"] == "PASS"
     assert all(item["verdict"] == "PASS" for item in valid_report["cases"][0]["attempts"])
+    assert all(
+        item["hard_invariants"]["ledger_causality"] is True
+        for item in valid_report["cases"][0]["attempts"]
+    )
 
     with pytest.raises(ValueError, match="disagree on required"):
         render_scenario(
@@ -346,6 +350,47 @@ def test_report_failure_reasons_never_echo_exception_content() -> None:
     assert report["verdict"] == "BLOCKED"
     assert report["cases"][0]["attempts"][0]["failure_kind"] is None
     assert secret not in json.dumps(report)
+
+
+def test_untrusted_successful_hard_check_names_are_not_audit_proof() -> None:
+    """Only trusted required checks and actual extra failures are disclosed."""
+    raw = replace(
+        attempt(1),
+        hard_invariants={
+            **attempt(1).hard_invariants,
+            "secret_marker": True,
+            "ledger_causality": False,
+        },
+    )
+    original = replace(case("a", (True,)), attempts=(raw,))
+    vote = vote_case(original, PIN, tier="weekly", today=TODAY)
+    assert vote.hard_failure
+    report = render_scenario(
+        vote_scenario((vote,), tier="weekly", expected_case_ids=(original.id,)),
+        (original,),
+        PIN,
+        run_id="extra-hard-redacted",
+    )
+    checks = report["cases"][0]["attempts"][0]["hard_invariants"]
+    assert "secret_marker" not in checks
+    assert checks["ledger_causality"] is False
+    assert all(checks[name] is True for name in DEFAULT_HARD_INVARIANTS)
+    assert "secret_marker" not in json.dumps(report)
+
+
+def test_report_rejects_datetime_as_trusted_assessment_date() -> None:
+    """A timestamp cannot silently change the date scope of quarantine votes."""
+    original = case("a", (True,))
+    vote = vote_case(original, PIN, tier="weekly", today=TODAY)
+    summary = vote_scenario((vote,), tier="weekly", expected_case_ids=(original.id,))
+    with pytest.raises(ValueError, match="assessment date"):
+        render_scenario(
+            summary,
+            (original,),
+            PIN,
+            run_id="timestamp-date",
+            assessed_on=cast(Any, datetime(2026, 10, 24)),
+        )
 
 
 def test_extra_hard_invariant_failure_is_explained_even_if_not_required() -> None:

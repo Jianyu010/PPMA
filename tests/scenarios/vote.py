@@ -471,6 +471,11 @@ def vote_scenario(
         raise ValueError("case votes use inconsistent required hard invariants")
     if cases and any(case.expected_pin != cases[0].expected_pin for case in cases):
         raise ValueError("case votes use inconsistent evidence pins")
+    if cases and any(
+        type(case.assessed_on) is not date or case.assessed_on != cases[0].assessed_on
+        for case in cases
+    ):
+        raise ValueError("case votes use inconsistent assessment dates")
     unexpected = {case.id for case in cases} - set(expected_case_ids)
     if unexpected:
         raise ValueError(f"unselected case evidence: {sorted(unexpected)}")

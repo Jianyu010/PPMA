@@ -76,7 +76,7 @@ def render_scenario(
     Unexpected response metadata keys are dropped, and the corresponding
     attempt is already classified BLOCKED by vote_case.
     """
-    if not run_id or not expected_pin.valid() or not isinstance(assessed_on, date):
+    if not run_id or not expected_pin.valid() or type(assessed_on) is not date:
         raise ValueError("run ID, trusted assessment date and full evidence pin are required")
     if tier not in ("nightly", "weekly", "biweekly") or result.tier != tier:
         raise ValueError("report and trusted tier disagree")
@@ -155,6 +155,7 @@ def render_scenario(
                         if isinstance(key, str)
                         and _SAFE_REASON.fullmatch(key)
                         and type(value) is bool
+                        and (key in required_invariants or value is False)
                     },
                     "predicates_passed": (
                         attempt.predicates_passed
