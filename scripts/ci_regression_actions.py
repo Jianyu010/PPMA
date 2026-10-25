@@ -168,10 +168,28 @@ def collect(
                 destination = history / "records" / f"{_identity(record)}.json"
                 if destination.exists() and _read_json(destination) != _envelope(record):
                     raise MetricsError("conflicting metric history identity")
-            inserted = sum(
-                _write_once(history / "records" / f"{_identity(record)}.json", _envelope(record))
-                for record in records
-            )
+            # Roll back this batch on I/O failure or an Actions rerun.
+            # Existing duplicate records must never be removed.
+            inserted_paths: list[Path] = []
+            try:
+                for record in records:
+                    destination = history / "records" / f"{_identity(record)}.json"
+                    if _write_once(destination, _envelope(record)):
+                        inserted_paths.append(destination)
+                after = gh.call("GET", f"/actions/runs/{run_id}")
+                if (
+                    not isinstance(after, Mapping)
+                    or after.get("run_attempt") != attempt
+                    or after.get("head_sha") != expected_sha
+                    or after.get("status") != "completed"
+                    or after.get("conclusion") != "success"
+                ):
+                    raise MetricsError("Actions rerun raced with metrics publication")
+            except BaseException:
+                for destination in reversed(inserted_paths):
+                    destination.unlink()
+                raise
+            inserted = len(inserted_paths)
         return {
             "state": "PASS",
             "sha": expected_sha,
@@ -191,16 +209,19 @@ def collect(
 
 def main() -> int:
     """Import one authenticated run; missing evidence is an error, never PASS."""
-    from scripts.ci_cadence_audit import download_artifact
-    from scripts.ci_gate import GitHub
-
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-id", type=int, required=True)
     parser.add_argument("--expected-sha", required=True)
     parser.add_argument("--history", type=Path, required=True)
     args = parser.parse_args()
-    repo, token = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"]
     try:
+        repo = (os.environ.get("GITHUB_REPOSITORY") or "").strip()
+        token = (os.environ.get("GITHUB_TOKEN") or "").strip()
+        if not repo or not token:
+            raise MetricsError("GITHUB_REPOSITORY and GITHUB_TOKEN are required")
+        from scripts.ci_cadence_audit import download_artifact
+        from scripts.ci_gate import GitHub
+
         result = collect(
             GitHub(repo, token),
             lambda artifact_id: download_artifact(repo, token, artifact_id),
@@ -210,6 +231,9 @@ def main() -> int:
         )
     except MetricsError as exc:
         parser.exit(1, f"BLOCKED: {exc}\n")
+    except Exception:
+        # Avoid leaking token values or raw API response bodies in tracebacks.
+        parser.exit(1, "BLOCKED: authenticated Actions metric evidence unavailable\n")
     print(json.dumps(result, sort_keys=True))
     return 0
 
