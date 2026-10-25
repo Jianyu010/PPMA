@@ -305,10 +305,12 @@ a flag. Both go into `run.json`.
 A case is selected when all hold:
 
 1. its scenario and itself are not `retired`;
-2. its tier is at or below the run's tier (`nightly < weekly < biweekly`); `manual` cases are never
-   run by the runner, they are listed as `NOT_RUN (manual)` in the biweekly results;
+2. its tier is at or below the run's tier (`nightly < weekly < biweekly`); `manual` cases are not
+   executed by the runner. A counted manual case has a sign-off-based `PASS`, `FAIL` or `BLOCKED`
+   verdict in biweekly results; an old `STALE` sign-off counts as missing, not `NOT_RUN (manual)`;
 3. `--platform` is in its `platforms`; otherwise this case is **not applicable** to the row,
-   is omitted from its vote and listed in `run.json.not_applicable`;
+   is omitted from its vote and listed in `run.json.not_applicable` with a `case` key when
+   other cases from the same scenario do apply;
 4. `--backend` is in its `backends` or it says `any`; otherwise it is likewise **not applicable**.
    An applicable case with no available runner, reachable backend or judge is `BLOCKED`, not PASS;
 5. `status` is `active`, `probation` (runs, does not count) or `quarantined` (runs, does not
@@ -374,10 +376,17 @@ signoffs/<scenario>/<case>/<platform>-<backend>.yaml  biweekly only, copied from
     }]
   }],
   "blocked": [{"case": "…", "why": "runner"}],
-  "not_applicable": [{"scenario": "…", "why": "no case matches this tier/platform/backend row"}],
+  "not_applicable": [{"scenario": "…", "why": "no case matches this tier/platform/backend row"},
+                     {"scenario": "…", "case": "…", "why": "case platform/backend mismatch"}],
   "problems": []
 }
 ```
+
+`not_applicable` uses a **scenario-only** entry when no case applies on the run row, with no
+redundant per-case entries. When at least one sibling applies, each omitted case has a separate
+entry with `scenario`, `case` and `why`; omitted cases are never `BLOCKED` or counted in the
+scenario vote. Counted biweekly manual cases appear under `scenarios[].cases` with sign-off-derived
+`PASS`/`FAIL`/`BLOCKED` verdicts, no fabricated automated attempts, and no `NOT_RUN (manual)` vote.
 
 Metric names follow `tests/soak/metrics.py`; the soak's `measure` is reused per attempt. Baselines
 and the ±5% comparison are #1287's; this runner only writes the numbers.
@@ -400,7 +409,7 @@ Checked on **every** case run, whatever the vote says (#1283). `default` is:
 | `settles` | a settle barrier gave up, or a stall | `checks.unsettled`, `checks.no_stall` |
 | `ends_idle` | PPMA is not idle at the end | `checks.ends_idle` |
 | `no_owed_outcomes` | a command an app never answered with an outcome | `checks.no_owed_answers` (its command half) |
-| `no_open_asks` | a feed question remains open. Automatically waived for `inbox_user: silent` **only** if predicates identify expected `kind: question, status: pending` titles with disjoint exact-count selectors and assert the exact total pending-question count (§11.1); any unexpected extra question fails | `checks.no_owed_answers` (its question half) |
+| `no_open_asks` | a feed question remains open. For `inbox_user: silent` with N > 0, waived only if disjoint exact-count title selectors cover every pending question and an unfiltered predicate asserts total N (§11.1); N = 0 passes normally without waiver; unexpected questions fail | `checks.no_owed_answers` (its question half) |
 | `requests_answered` | a `user.request` got no decision | `checks.requests_answered` |
 | `within_cap` | the case exceeded its own `budget.calls` | `checks.call_cap` |
 | `flow_policy` | a command crossed a flow pair rule 13 denies (ADR-0033) | ledger `command` entries vs the flow table |
@@ -472,14 +481,34 @@ Manual cases follow the same lifecycle (§10): only `active` ones, and `quaranti
 are run and signed off where testers have time but never block. A manual case leaves probation
 after its first `PASS` sign-off at a biweekly.
 
-All runs use this precedence: **FAIL** for a counted hard-invariant failure, a current manual
-`FAIL` sign-off, an impossible vote, or **run-cap exhaustion** (`FAIL (cap)` even if another
-scenario is BLOCKED); otherwise **BLOCKED** for a counted applicable case that could not complete,
-missing current manual sign-off, or a scenario with applicable cases but none counted; otherwise
-**PASS** if the vote is met. A scenario with no applicable case on the row is omitted and listed in
-`run.json.not_applicable`, not marked BLOCKED. Manual FAIL sign-offs for a different SHA, case
-hash, platform, backend, agent or model are STALE, never current failures. No missing evidence
-counts as PASS.
+For each **applicable scenario**, decide independently of the run's call cap: **FAIL** for a
+counted hard-invariant failure, a current `FAIL` sign-off of a **counted manual case**, or a vote
+that cannot be met even if all incomplete counted cases passed; otherwise **BLOCKED** for an
+incomplete counted case (including `NOT_RUN (cap)`), a **counted manual case** without a current
+`PASS` sign-off, or applicable cases with none counted; otherwise **PASS** if the vote is met. A scenario with no applicable case is omitted
+and listed in `run.json.not_applicable`, not BLOCKED. Old-SHA/hash/platform/backend/agent/model
+FAIL sign-offs are STALE, never current failures.
+
+**The run verdict is separate:** run-cap exhaustion is **FAIL (cap)** ahead of any scenario
+BLOCKED; otherwise any FAIL scenario makes the run FAIL, then any BLOCKED scenario makes it
+BLOCKED, and only all applicable PASS scenarios make it PASS. A cap-skipped case may leave its
+scenario BLOCKED without relabeling unrelated PASS scenarios as FAIL (cap). Missing evidence
+never counts as PASS.
+
+**Required edge-case regression matrix** for #1285's offline runner and #1284's run-level tests
+(this proposed document does not claim those executable tests already exist):
+
+| Input | Expected evidence and verdict |
+|---|---|
+| One case mismatches the row; sibling applies | mismatched case omitted from vote; case-keyed `not_applicable` entry; scenario still evaluated |
+| No case applies in a scenario | one scenario-only `not_applicable` entry, no redundant case entries; scenario omitted |
+| Cap cannot admit a counted case | `NOT_RUN (cap)`; its scenario BLOCKED absent independent failure; **run FAIL (cap)**; unrelated PASS scenarios stay PASS |
+| Manual PASS / current FAIL / missing or stale sign-off | counted case PASS / FAIL / BLOCKED respectively; never `NOT_RUN (manual)` |
+| Probation or unexpired-quarantine manual case has FAIL or no sign-off | not counted; does not FAIL or BLOCK the scenario; counted siblings decide the vote |
+| Silent user expects N = 0, no question appears | exact unfiltered pending count 0; `no_open_asks` PASS with no waiver or title selector |
+| Silent user expects N > 0; regexes overlap or an extra question appears | runtime disjointness/coverage or total-count check fails; no automatic waiver |
+| Silent user expects two questions matched by one specific title-group selector with count 2 | offline count sum is 2; runtime passes only if both actual questions match that selector and no extra question exists |
+| Pinned reservoir index issue was closed | weekly writer reopens it before updating or fails visibly if denied |
 
 ### 9.1 Repeats
 
@@ -566,16 +595,19 @@ No model calls, no network (invariant 12):
    calls and 45 minutes, §13 D5). The nightly passes `--max-calls NIGHTLY_CALL_BUDGET`, so the
    run's hard cap and the checked budget are the same number.
 8. **Expected failures:** validate each `expect_failures[].predicate` as a zero-based index into
-   `predicates` that positively asserts the named failure on its actual source; reject an unrelated
-   or non-positive predicate. For `setup.inbox_user: silent`, require at least one `feed` predicate selecting expected
-   open questions with `kind: question, status: pending, text: "~<expected-title-regex>"` and an
-   **exact integer count**, plus a separate unfiltered `feed: {kind: question, status: pending,
-   count: N}` predicate asserting the **exact total pending-question count**. Every expected
-   selector must have a disjoint match set and the sum of its exact counts must equal N; the
-   runner checks disjointness and coverage against the actual feed. `/_local/feed` calls these
-   items `question` (not `ask`), marks open questions `pending` (not `open`), and stores question
-   text in `title` (not `body`). Reject vague `>=1` totals and overlapping selectors: an
-   unexpected extra or missing expected question must fail.
+   `predicates` that positively asserts the named failure on its actual source; reject unrelated
+   or non-positive predicates. For `setup.inbox_user: silent`, require an unfiltered
+   `feed: {kind: question, status: pending, count: N}` assertion with an **exact non-negative
+   integer** total of pending questions. When `N > 0`, add specific expected-title selectors
+   (`kind: question, status: pending, text: "~<expected-title-regex>"`) with exact positive integer
+   counts covering every expected question; one selector may cover a group with count > 1;
+   when `N = 0`, no title selectors are required and `no_open_asks` passes without a waiver.
+   **Offline**, validate source/selector shape, exact non-negative total, exact positive title-group
+   counts when `N > 0`, the declared selector-count sum `= N`, and reject identical duplicate
+   selectors; semantic regex overlap cannot be proved without Feed data. **At runtime**,
+   require actual selector matches to be disjoint, cover all pending questions and sum to `N`, using
+   `/_local/feed` items (`kind: question`, `status: pending`, question text in `title`).
+   An unexpected extra or missing question fails. Reject vague `>=1` totals.
 9. **Dry run** of every case changed in the PR (against `origin/main`), on the fake profile: setup
    restores, apps register, every step is accepted by the server, predicates and invariants
    evaluate without raising. Its verdict is ignored: it proves the harness, not behaviour.
@@ -627,8 +659,13 @@ closed (§11.4).
 `python -m tests.scenarios index` renders every scenario and case (ID, title, tier, status,
 platforms, last verdict from the newest weekly `run.json` if given) as Markdown. The weekly
 workflow writes it into the body of one pinned, never-closing issue, labelled `type/test` and
-`area/ci`. The repo is the source of truth; nobody edits the issue body. `ci_hygiene.py`'s
-`scenarios` rule also fails a PR whose body would close that issue.
+`area/ci`. The repo is the source of truth; nobody edits the issue body. When the weekly index
+writer is implemented and enabled, it **must** read the pinned issue state before publishing;
+if closed (even by a direct/manual action), it reopens the issue using `issues: write` **before**
+updating the generated body. If reopening or updating fails, the sync fails visibly instead of
+claiming the index is current. Independently, `ci_hygiene.py`'s `scenarios` rule must hard-fail
+PRs that would close it from the day that protection is enabled. These are rollout requirements,
+not claims that this docs-only PR enables the workflow or gate.
 
 ## 12. Families and seed scenarios
 
