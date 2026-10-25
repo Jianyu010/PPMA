@@ -254,6 +254,11 @@ function dialRow({ position, busy, onChange }) {
     value: String(position),
     "aria-label": t("Which engine PPMA tries first"),
     "aria-valuetext": ariaText(position),
+    // The value says which end the thumb asks for; the sentence beside it says what happens when
+    // that engine fails, which is the half a reader cannot get from the value. Named rather than
+    // announced as a live region: `role="status"` would read the whole sentence again on every
+    // arrow key, while a description is read once when the control takes focus.
+    "aria-describedby": "engine-preference-help",
     disabled: busy,
     // While the thumb moves only the shown end follows it: rebuilding the input mid-drag would
     // end the drag and lose the `change` that saves (the proactivity dial's rule, #820).
@@ -290,7 +295,9 @@ function dialRow({ position, busy, onChange }) {
       "p",
       { class: "dial-summary", "data-preference-summary": "" },
       h("strong", {}, summaryEnd(position)),
-      h("span", {}, summarySwitch(position)),
+      // What the thumb's description points at. The end's own name stays out of it, because
+      // `aria-valuetext` already speaks that: the description carries only the consequence.
+      h("span", { id: "engine-preference-help" }, summarySwitch(position)),
     ),
   );
 }
