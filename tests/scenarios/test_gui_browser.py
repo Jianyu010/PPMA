@@ -565,6 +565,9 @@ def test_process_group_cleanup_handles_gone_group(monkeypatch: Any) -> None:
     class Process:
         pid = 43211
 
+        def kill(self) -> None:
+            return None
+
         def wait(self, *, timeout: int) -> int:
             assert timeout == 5
             return 0
@@ -624,6 +627,9 @@ def test_group_term_error_is_not_replaced_by_teardown(monkeypatch: Any) -> None:
     class Process:
         pid = 43215
         returncode = None
+
+        def kill(self) -> None:
+            return None
 
         def wait(self, *, timeout: int) -> int:
             return 0
