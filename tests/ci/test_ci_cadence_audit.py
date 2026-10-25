@@ -121,9 +121,7 @@ class CadenceAuditTests(unittest.TestCase):
 
         with (
             patch.object(self.gh, "pages", side_effect=malformed),
-            patch.object(
-                socket.socket, "connect", side_effect=AssertionError("network forbidden")
-            ),
+            patch.object(socket.socket, "connect", side_effect=AssertionError("network forbidden")),
         ):
             report = audit(self.gh, self.gh.download)
         assert report["latest_observed"]["state"] == "BLOCKED"
