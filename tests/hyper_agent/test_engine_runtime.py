@@ -310,7 +310,7 @@ async def test_jiuwenswarm_draft_probe_uses_only_its_draft_token_for_readiness(
 
     assert view.status == "works"
     assert tokens == ["draft-token"]
-    assert manager.views()[0].status == "untested"
+    assert manager.views()[0].status == "not_configured"
 
 
 @pytest.mark.anyio
