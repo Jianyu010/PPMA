@@ -209,10 +209,10 @@ class ActionsTests(unittest.TestCase):
 
     def test_windows_and_nonportable_member_paths_fail_closed(self) -> None:
         names = (
-            r"C:\\Windows\\file",
+            r"C:\Windows\file",
             "C:relative",
-            r"\\\\host\\share\\file",
-            r"dir\\..\\escape",
+            r"\\host\share\file",
+            r"dir\..\escape",
             "summary.json:stream",
             "trailing.",
             "trailing ",
@@ -226,7 +226,7 @@ class ActionsTests(unittest.TestCase):
     def test_duplicate_and_normalized_member_aliases_fail_closed(self) -> None:
         variants = (
             [("summary.json", b"first"), ("summary.json", b"second")],
-            [(r"dir\\summary.json", b"first"), ("dir/summary.json", b"second")],
+            [(r"dir\summary.json", b"first"), ("dir/summary.json", b"second")],
             [("SUMMARY.json", b"first"), ("summary.json", b"second")],
         )
         for entries in variants:
