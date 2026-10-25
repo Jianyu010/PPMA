@@ -72,6 +72,16 @@ class JudgeTests(unittest.TestCase):
             with self.subTest(score=score), pytest.raises(error, match="judge score"):
                 self.judge()
 
+    def test_enormous_integer_score_and_rubric_fail_without_overflow(self) -> None:
+        """A hostile JSON integer must be rejected, not crash math.isfinite()."""
+        self.response["score"] = 10**400
+        with pytest.raises(ValueError, match="judge score"):
+            self.judge()
+        with pytest.raises(ValueError, match="min_score"):
+            Rubric(("fact",), (), 10**400)
+        with pytest.raises(ValueError, match="min_score"):
+            Rubric(("fact",), (), True)
+
     def test_model_prompt_rubric_pins_are_exact(self) -> None:
         """Judging with another model or rubric is stale evidence."""
         for key, changed in (

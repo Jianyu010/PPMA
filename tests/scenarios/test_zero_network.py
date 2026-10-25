@@ -15,7 +15,7 @@ from tests.scenarios.judge import (
 )
 from tests.scenarios.report import render_scenario, triage_templates
 from tests.scenarios.test_vote import PIN, TODAY, case
-from tests.scenarios.vote import vote_case, vote_scenario
+from tests.scenarios.vote import DEFAULT_HARD_INVARIANTS, vote_case, vote_scenario
 
 
 def test_every_offline_quality_primitive_is_zero_network(
@@ -54,6 +54,15 @@ def test_every_offline_quality_primitive_is_zero_network(
         original = case("safe", (True, True, True))
         result = vote_case(original, PIN, tier="weekly", today=TODAY)
         summary = vote_scenario((result,), tier="weekly", expected_case_ids=(original.id,))
-        report = render_scenario(summary, (original,), PIN, run_id="offline")
+        report = render_scenario(
+            summary,
+            (original,),
+            PIN,
+            run_id="offline",
+            expected_case_ids=(original.id,),
+            required_invariants=DEFAULT_HARD_INVARIANTS,
+            assessed_on=TODAY,
+            tier="weekly",
+        )
         assert report["verdict"] == "PASS"
         assert triage_templates("offline", summary) == []

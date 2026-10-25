@@ -7,15 +7,22 @@ import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
+from datetime import date
 from typing import Any, Literal
 
 from tests.scenarios.judge import JudgeEvidence
 from tests.scenarios.vote import (
+    DEFAULT_HARD_INVARIANTS,
+    SAFE_FAILURE_KINDS,
+    SAFE_REASON_CODES,
     SAFE_RESPONSE_METADATA,
     Case,
     EvidencePin,
     ScenarioVote,
+    Tier,
     _attempt_result,
+    vote_case,
+    vote_scenario,
 )
 
 TriageVerdict = Literal["product_broke", "model_worse", "script_too_narrow", "infra"]
@@ -35,7 +42,7 @@ def _metric(value: object) -> int | float | None:
 
 def _reason(value: object) -> str | None:
     """Never copy an arbitrary exception or transcript string into an audit."""
-    return value if isinstance(value, str) and _SAFE_REASON.fullmatch(value) else None
+    return value if isinstance(value, str) and value in SAFE_REASON_CODES else None
 
 
 @dataclass(frozen=True)
@@ -55,22 +62,56 @@ def render_scenario(
     expected_pin: EvidencePin,
     *,
     run_id: str,
+    expected_case_ids: Sequence[str],
+    required_invariants: frozenset[str],
+    assessed_on: date,
+    tier: Tier,
 ) -> dict[str, Any]:
     """Include each execution and its vote; never include raw answers or transcript.
 
-    The future authorized runner can serialize this object in ``run.json``.
+    The future authorized runner must supply the independently trusted case
+    manifest, invariant set, run date, and schedule tier, *not* values read
+    from the vote.
+    It can then serialize this object in ``run.json``.
     Unexpected response metadata keys are dropped, and the corresponding
     attempt is already classified BLOCKED by vote_case.
     """
-    if not run_id or not expected_pin.valid():
-        raise ValueError("run ID and full evidence pin are required")
+    if not run_id or not expected_pin.valid() or not isinstance(assessed_on, date):
+        raise ValueError("run ID, trusted assessment date and full evidence pin are required")
+    if tier not in ("nightly", "weekly", "biweekly") or result.tier != tier:
+        raise ValueError("report and trusted tier disagree")
+    if not required_invariants >= DEFAULT_HARD_INVARIANTS:
+        raise ValueError("trusted hard invariant set may not waive defaults")
     originals = {case.id: case for case in cases}
     if len(originals) != len(cases):
         raise ValueError("duplicate input case IDs")
     if set(originals) != {vote.id for vote in result.cases}:
         raise ValueError("case evidence and votes disagree")
-    if any(vote.required_invariants != result.required_invariants for vote in result.cases):
+    if result.required_invariants != required_invariants or any(
+        vote.required_invariants != required_invariants for vote in result.cases
+    ):
         raise ValueError("report and case votes disagree on required hard invariants")
+    if any(vote.assessed_on != assessed_on for vote in result.cases):
+        raise ValueError("report and case votes disagree on assessment date")
+    for vote in result.cases:
+        if vote.expected_pin != expected_pin:
+            raise ValueError("report and vote disagree on evidence pin")
+        computed = vote_case(
+            originals[vote.id],
+            expected_pin,
+            tier=tier,
+            today=assessed_on,
+            required_invariants=required_invariants,
+        )
+        if computed != vote:
+            raise ValueError("case vote differs from current attempt evidence")
+    recomputed = vote_scenario(
+        result.cases,
+        tier=tier,
+        expected_case_ids=expected_case_ids,
+    )
+    if recomputed != result:
+        raise ValueError("scenario vote differs from current case votes")
     rows = []
     for vote in result.cases:
         case = originals[vote.id]
@@ -112,7 +153,7 @@ def render_scenario(
                             invariants.items() if isinstance(invariants, Mapping) else ()
                         )
                         if isinstance(key, str)
-                        and key in result.required_invariants
+                        and _SAFE_REASON.fullmatch(key)
                         and type(value) is bool
                     },
                     "predicates_passed": (
@@ -120,7 +161,12 @@ def render_scenario(
                         if type(attempt.predicates_passed) is bool
                         else None
                     ),
-                    "failure_kind": _reason(attempt.failure_kind),
+                    "failure_kind": (
+                        attempt.failure_kind
+                        if isinstance(attempt.failure_kind, str)
+                        and attempt.failure_kind in SAFE_FAILURE_KINDS
+                        else None
+                    ),
                     "budget": {
                         "calls": _metric(attempt.calls_budget),
                         "cost_usd": _metric(attempt.cost_budget_usd),
@@ -145,8 +191,11 @@ def render_scenario(
                 "id": case.id,
                 "status": case.status,
                 "differs_by": case.differs_by,
+                "quarantine_until": (
+                    case.quarantine_until.isoformat() if case.quarantine_until else None
+                ),
                 "verdict": vote.verdict,
-                "reason": vote.reason,
+                "reason": _reason(vote.reason),
                 "counted": vote.counted,
                 "passed_repeats": vote.passed_repeats,
                 "expected_repeats": vote.expected_repeats,
@@ -160,7 +209,8 @@ def render_scenario(
     report = {
         "run_id": run_id,
         "sha": expected_pin.sha,
-        "tier": result.tier,
+        "tier": tier,
+        "assessed_on": assessed_on.isoformat(),
         "required_hard_invariants": sorted(result.required_invariants),
         "evidence_pin": asdict(expected_pin),
         "verdict": result.verdict,

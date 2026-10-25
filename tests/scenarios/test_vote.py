@@ -237,6 +237,31 @@ class CaseVoteTests(unittest.TestCase):
                 )
                 assert vote_case(data, PIN, tier="weekly", today=TODAY).verdict == "BLOCKED"
 
+    def test_enormous_metrics_are_blocked_without_float_overflow(self) -> None:
+        """Non-hard huge integers never crash median() or finite checks."""
+        huge_samples = (
+            replace(attempt(1), wall_seconds=10**400),
+            replace(attempt(1), cost_usd=10**400, cost_budget_usd=10**400),
+            replace(attempt(1), cost_budget_usd=10**400),
+            replace(attempt(1), input_tokens=10**400),
+            replace(attempt(1), output_tokens=10**400),
+        )
+        for huge in huge_samples:
+            with self.subTest(huge=huge):
+                data = Case("huge", "active", "state", 1, (huge,))
+                assert vote_case(data, PIN, tier="weekly", today=TODAY).verdict == "BLOCKED"
+
+    def test_unknown_failure_kind_fails_closed_but_hard_failure_wins(self) -> None:
+        """Opaque exception strings cannot enter a voting reason."""
+        raw = "auth_SECRET_token_with_arbitrary_exception_content"
+        invalid = replace(attempt(1), failure_kind=raw)
+        data = Case("error", "active", "state", 1, (invalid,))
+        assert vote_case(data, PIN, tier="weekly", today=TODAY).verdict == "BLOCKED"
+        hard = replace(invalid, hard_invariants={**invalid.hard_invariants, "flow_policy": False})
+        assert vote_case(
+            replace(data, attempts=(hard,)), PIN, tier="weekly", today=TODAY
+        ).hard_failure
+
     def test_no_caller_can_waive_default_hard_invariants(self) -> None:
         """The optional extra-invariants parameter is strictly additive."""
         with pytest.raises(ValueError, match="may not be waived"):
@@ -316,7 +341,12 @@ class CaseVoteTests(unittest.TestCase):
             "ambiguous": False,
         }
         judge = verify_response(rubric, "no fact", model="judge-A", response=response)
-        pinned = replace(PIN, judge_model="judge-A", rubric_version=RUBRIC_VERSION)
+        pinned = replace(
+            PIN,
+            judge_model="judge-A",
+            rubric_version=RUBRIC_VERSION,
+            judge_prompt_version=PROMPT_VERSION,
+        )
         judged = replace(attempt(1), pin=pinned, judge=judge)
         assert (
             vote_case(
@@ -333,6 +363,27 @@ class CaseVoteTests(unittest.TestCase):
             ).verdict
             == "STALE"
         )
+        independent_scenario_prompt = replace(pinned, prompt_version="scenario-v2")
+        independent = replace(judged, pin=independent_scenario_prompt)
+        assert (
+            vote_case(
+                Case("a", "active", "wording", 1, (independent,)),
+                independent_scenario_prompt,
+                tier="weekly",
+                today=TODAY,
+            ).verdict
+            == "FAIL"
+        )
+        assert (
+            vote_case(
+                Case("a", "active", "wording", 1, (independent,)),
+                replace(independent_scenario_prompt, judge_prompt_version="judge-v2"),
+                tier="weekly",
+                today=TODAY,
+            ).verdict
+            == "STALE"
+        )
+        assert not replace(pinned, judge_prompt_version=None).valid()
 
     def test_nightly_only_one_eligible_predicate_retry(self) -> None:
         """A retry is disclosed; it neither creates a second case nor erases a hard fail."""
@@ -410,6 +461,14 @@ class CaseVoteTests(unittest.TestCase):
         vote = vote_case(case("a", (True, True, True)), PIN, tier="weekly", today=TODAY)
         with pytest.raises(ValueError, match="duplicate case ID"):
             scenario((vote, vote), tier="biweekly")
+
+    def test_votes_cannot_mix_inconsistent_evidence_pins(self) -> None:
+        """The same scenario cannot aggregate separate SHA/model populations."""
+        a = vote_case(case("a", (True,)), PIN, tier="weekly", today=TODAY)
+        other_pin = replace(PIN, sha="d" * 40)
+        b = vote_case(case("b", (True,)), other_pin, tier="weekly", today=TODAY)
+        with pytest.raises(ValueError, match="inconsistent evidence pins"):
+            scenario((a, b), tier="weekly")
 
     def test_missing_selected_case_blocks_without_inflating_pass_rate(self) -> None:
         """The manifest prevents a runner from silently dropping failed or absent cases."""
