@@ -285,24 +285,98 @@ def _json(value: object) -> str:
     return json.dumps(value, sort_keys=True, default=str)
 
 
+_DENSE_CHARS = 200
+"""Below this many characters a text is priced flat rather than classified.
+
+A short text cannot fill a window, and the statistics a classifier reads mean nothing on a
+paragraph's worth of characters: a four-character id has no spaces and is not therefore dense. The
+threshold is where a text first becomes long enough for the question to have an answer.
+"""
+
+_DENSE_PUNCTUATION_SHARE = 10
+"""Percent of ASCII punctuation above which a text is priced a token a character (§20 R13)."""
+
+_ASTRAL_TOKENS = 3
+"""What one character outside the BMP costs: an emoji measured 2.36 tokens against the flat rule."""
+
+
+def _dense(text: str, characters: int) -> bool:
+    """Whether this text is one of the shapes the engine charges more than four characters a token.
+
+    Measured 2026-10-25 against the engine's own ``prompt_tokens``, in this build's request shape:
+    English prose came out 1.12x the flat estimate, Chinese 1.18x and Python source 1.11x, so those
+    three are sound at four ASCII characters a token and keep that price. Punctuation-heavy text
+    needed 1.61x, JSON 1.43x, numbers and tables 2.59x, uuid-like ids 2.57x, emoji 2.26x, mixed
+    CJK+ASCII 1.59x and base64-like blobs 2.97x; round 75 measured the same direction on ten shapes
+    of its own (base64 2.88x, tables 2.46x). One ratio cannot cover that spread without charging
+    prose three times its room, so the shapes are told apart by cheap statistics and the dense ones
+    are priced at the bound the record names: about a token a character.
+
+    The thresholds are fitted to those twenty measurements, which makes them a fit and not a
+    validation: a shape carrying prose's statistics that the engine still charges more than four
+    characters a token would be missed. What the rule buys is narrower and real — the seven shapes
+    measured under-counting stop being under-counted, and the three measured sound keep their price.
+    """
+    if characters < _DENSE_CHARS:
+        return False
+    if text.count(" ") * 10 < characters:
+        return True
+    digits = 0
+    punctuation = 0
+    for character in text:
+        if character.isascii():
+            if character.isdigit():
+                digits += 1
+            elif not character.isalnum() and character != " ":
+                punctuation += 1
+    many_digits = digits * 100 > characters * 15
+    many_mark = punctuation * 100 > characters * _DENSE_PUNCTUATION_SHARE
+    return many_digits or many_mark
+
+
+def _text_tokens(text: str) -> int:
+    """One string's price: the flat rule, or the dense bound when the text is one of those shapes.
+
+    An emoji is priced at three tokens whatever the text's statistics say, because that is what
+    the engine charged for it: a mixed sample of astral emoji, one BMP emoji and spaces needed
+    2.36 tokens a character against the one-token rule, and the charge belongs to the character
+    rather than to the text, so a short emoji-only ask is priced the same way a long one is.
+    """
+    characters = len(text)
+    if characters == 0:
+        return 0
+    wide = 0
+    astral = 0
+    for character in text:
+        if not character.isascii():
+            wide += 1
+            if ord(character) > 0xFFFF:
+                astral += 1
+    astral_tokens = _ASTRAL_TOKENS * astral
+    rest = characters - astral
+    wide_rest = wide - astral
+    if _dense(text, characters):
+        return rest + astral_tokens
+    return math.ceil((rest - wide_rest) / 4) + wide_rest + astral_tokens
+
+
 def request_tokens(request: AskRequest) -> int:
     """A cautious size estimate for one ask, in tokens, from what the engine will read.
 
-    Four ASCII characters to a token, and one token per non-ASCII character. The Core's slices
-    count ``chars / 4`` (``core.surface.render.estimate_tokens``), which is right in English and
-    far too small in Chinese, where a character costs about a token; this adapter may not import
-    the Core, and copying the ratio that does not hold would be worse than counting again. Sizing
-    from the generous side is deliberate: an over-estimate sends one ask to the API that local could
-    have read, while an under-estimate hands the local engine a prompt it cuts — and a cut prompt
-    answers confidently, so nothing downstream can tell it from a good answer (§20 R13).
+    Four ASCII characters to a token and one token per non-ASCII character, which is sound for
+    prose and for Chinese (measured 1.12x and 1.18x of the engine's own count). Text that is not
+    prose is priced differently, because the engine charges it differently: :func:`_dense` prices
+    punctuation-heavy text, JSON, tables and numbers, ids, emoji and base64-like blobs at about a
+    token a character, and the price of an emoji is three tokens rather than one. The
+    Core's slices count ``chars / 4`` (``core.surface.render.estimate_tokens``), which is right in
+    English and far too small in Chinese; this adapter may not import the Core, and copying the
+    ratio that does not hold would be worse than counting again. Sizing from the generous side is
+    deliberate: an over-estimate sends one ask to the API that local could have read, while an
+    under-estimate hands the local engine a prompt it cuts — and a cut prompt answers confidently,
+    so nothing downstream can tell it from a good answer (§20 R13). Attachments stay out of it, so
+    this is a floor rather than a ceiling (§20 R13).
     """
-    characters = 0
-    wide = 0
-    for text in _read_text(request):
-        characters += len(text)
-        if not text.isascii():
-            wide += sum(1 for character in text if not character.isascii())
-    return math.ceil((characters - wide) / 4) + wide
+    return sum(_text_tokens(text) for text in _read_text(request))
 
 
 def _local_identity(view: RoutingView) -> EngineIdentity:

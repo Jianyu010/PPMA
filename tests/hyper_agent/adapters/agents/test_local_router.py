@@ -1417,7 +1417,34 @@ def test_the_size_estimate_covers_what_the_engine_reads() -> None:
     assert request_tokens(replace(empty, shape=OptionsShape(options=("abcd", "efgh")))) == 2
     schema = {"type": "object", "title": "x" * 400}
     shaped = replace(empty, shape=JsonShape(schema=schema))
-    assert request_tokens(shaped) == math.ceil(len(json.dumps(schema, sort_keys=True)) / 4)
+    text = json.dumps(schema, sort_keys=True)
+    assert request_tokens(shaped) == len(text)
+
+
+def test_the_size_estimate_prices_a_shape_at_what_the_engine_charges_it() -> None:
+    """Prose keeps its four characters a token; the shapes the engine charges more are repriced.
+
+    Measured 2026-10-25 against the engine's own ``prompt_tokens``: prose came out at 1.12x the
+    flat estimate, Chinese 1.18x and Python source 1.11x, while punctuation-heavy text needed
+    1.61x, JSON 1.43x, tables and numbers 2.59x, ids 2.57x, emoji 2.26x and base64 blobs 2.97x.
+    A single ratio cannot cover both ends, so a dense shape is priced about a token a character and
+    prose is left where it was — the cost of the spread falls on the shapes that caused it. The
+    numbers below are the rule, not the measurement: each dense sample is charged at least its own
+    length, which is above every ratio measured, and the prose sample is charged exactly as before.
+    """
+    empty = replace(_ask(), instructions="", question="")
+    prose = ("the committee met and argued about the bridge for three hours " * 20)[:1000]
+    assert request_tokens(replace(empty, question=prose)) == math.ceil(len(prose) / 4)
+    dense = {
+        "json": json.dumps({"events": [{"id": f"evt_{n:03d}"} for n in range(40)]}),
+        "ids": "".join(f"{n:08x}-{n:04x} " for n in range(80)),
+        "base64": "QWxsIHdvcmsgYW5kIG5vIHBsYXkgbWFrZXMgSmFjayBhIGR1bGwgYm95" * 6,
+    }
+    for name, sample in dense.items():
+        priced = request_tokens(replace(empty, question=sample))
+        assert priced >= len(sample), f"{name} priced {priced} for {len(sample)} characters"
+    emoji = "\U0001f600" * 100
+    assert request_tokens(replace(empty, question=emoji)) == 300
 
 
 def test_the_size_estimate_counts_the_tools_a_request_carries() -> None:
@@ -1431,7 +1458,9 @@ def test_the_size_estimate_counts_the_tools_a_request_carries() -> None:
     empty = replace(_ask(), instructions="", question="")
     tool = ToolSpec(name="lookup", description="look something up", schema={"type": "object"})
     assert request_tokens(empty) == 0
-    assert request_tokens(replace(empty, tools=(tool,))) == 11
+    # Each string is priced on its own and the prices are added, so three short pieces round up
+    # three times: name 2, description 5, schema 5.
+    assert request_tokens(replace(empty, tools=(tool,))) == 12
 
 
 def test_the_size_estimate_is_a_floor_that_leaves_attachments_out() -> None:
