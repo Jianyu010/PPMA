@@ -15,9 +15,11 @@ Changing a semantic case field or the bytes of a declared fixture changes `case_
 titles and lifecycle labels does not. Cases refer only to committed **synthetic** data: never add
 real user mail, calendars, health records, auth tokens, provider transcripts or private cassettes.
 The offline validator also checks that an `entrypoint` names an existing repository-local Python
-file and a function selector (`path/to/file.py::run`); it never imports or runs that function.
-Two sibling cases that differ only by ID, title, tier, budget or a claimed `differs_by` label are
-rejected as duplicates. The public `case_hash` still includes stable identity for run evidence.
+file and a statically declared function selector (`path/to/file.py::run` or
+`path/to/file.py::Class::run`); it parses syntax but never imports or runs that function.
+Two sibling cases that differ only by ID, title, tier, budget, a claimed `differs_by` label, or
+renamed identical fixture bytes are rejected as duplicates. The public `case_hash` still includes
+stable identity and fixture paths for run evidence.
 
 Each initial seed is deliberately marked `implementation: documented`, despite linking the existing
 test assets it was inspired by with `source_tests`. The links establish a reproducible starting

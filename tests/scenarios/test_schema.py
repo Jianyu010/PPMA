@@ -168,7 +168,10 @@ class ReservoirTests(unittest.TestCase):
 
     def test_entrypoint_must_be_a_checked_in_python_function(self) -> None:
         module = self.root / "case-family" / "cases" / "first-case" / "run.py"
-        module.write_text("def run():\n    return None\n", encoding="utf-8")
+        module.write_text(
+            "raise RuntimeError('must not be imported')\ndef run():\n    return None\n",
+            encoding="utf-8",
+        )
         valid = "tests/scenarios/case-family/cases/first-case/run.py::run"
         self._broken_case(implementation="automated", entrypoint=valid)
         assert load_reservoir(self.root)[0][1]
@@ -179,11 +182,26 @@ class ReservoirTests(unittest.TestCase):
             "tests/scenarios/case-family/cases/first-case/run.py::",
             "tests/scenarios/case-family/cases/first-case/run.py::run;bad",
             "tests/scenarios/case-family/cases/first-case/run.txt::run",
+            "tests/scenarios/case-family/cases/first-case/run.py::misspelled",
         ):
             with self.subTest(invalid=invalid):
                 self._broken_case(implementation="automated", entrypoint=invalid)
                 with pytest.raises(ValidationProblem, match=r"entrypoint|checked-in"):
                     load_reservoir(self.root)
+        module.write_text(
+            "class Steps:\n    async def run(self):\n        pass\n", encoding="utf-8"
+        )
+        self._broken_case(
+            implementation="in-suite", entrypoint=valid.replace("::run", "::Steps::run")
+        )
+        assert load_reservoir(self.root)[0][1]
+        self._broken_case(implementation="in-suite", entrypoint=valid.replace("::run", "::Steps"))
+        with pytest.raises(ValidationProblem, match="function"):
+            load_reservoir(self.root)
+        module.write_text("def broken(:\n", encoding="utf-8")
+        self._broken_case(implementation="automated", entrypoint=valid)
+        with pytest.raises(ValidationProblem, match="source"):
+            load_reservoir(self.root)
 
     def test_duplicate_case_differs_only_by_id_rejected(self) -> None:
         second = self.root / "case-family" / "cases" / "second-case" / "case.yaml"
@@ -194,6 +212,11 @@ class ReservoirTests(unittest.TestCase):
         with pytest.raises(ValidationProblem, match="same semantic hash"):
             load_reservoir(self.root)
         self._write(second, {**_case(), "id": "second-case", "differs_by": "route"})
+        with pytest.raises(ValidationProblem, match="same semantic hash"):
+            load_reservoir(self.root)
+        renamed = second.parent / "fixtures" / "renamed.json"
+        renamed.write_text(fixture.read_text(encoding="utf-8"), encoding="utf-8")
+        self._write(second, {**_case(), "id": "second-case", "fixtures": ["fixtures/renamed.json"]})
         with pytest.raises(ValidationProblem, match="same semantic hash"):
             load_reservoir(self.root)
 

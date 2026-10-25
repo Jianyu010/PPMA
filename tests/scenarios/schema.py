@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import re
@@ -228,7 +229,31 @@ def _entrypoint_file(repository_root: Path, entrypoint: str) -> Path:
         or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*(?:::[A-Za-z_][A-Za-z_0-9]*)*", selector)
     ):
         raise ValidationProblem(f"invalid Python entrypoint: {entrypoint!r}")
-    return _within(repository_root, repository_root, path)
+    source = _within(repository_root, repository_root, path)
+    try:
+        nodes = ast.parse(source.read_text(encoding="utf-8"), filename=str(source)).body
+    except (OSError, UnicodeError, SyntaxError) as exc:
+        raise ValidationProblem(f"invalid Python entrypoint source: {entrypoint!r}: {exc}") from exc
+    parts = selector.split("::")
+    for depth, name in enumerate(parts):
+        matched = next(
+            (
+                node
+                for node in nodes
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                and node.name == name
+            ),
+            None,
+        )
+        if matched is None:
+            raise ValidationProblem(f"missing Python entrypoint selector: {entrypoint!r}")
+        if depth < len(parts) - 1:
+            if not isinstance(matched, ast.ClassDef):
+                raise ValidationProblem(f"non-class entrypoint selector: {entrypoint!r}")
+            nodes = matched.body
+        elif not isinstance(matched, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            raise ValidationProblem(f"entrypoint must select a function: {entrypoint!r}")
+    return source
 
 
 def _semantic_hash(
@@ -251,19 +276,23 @@ def _semantic_hash(
     }
     if without_identity:
         # A second case is not independent merely because its label, cadence,
-        # declared difference kind, or budget was changed.
-        ignored.update({"id", "tier", "differs_by", "budget"})
+        # declared difference kind, fixture name, or budget was changed.
+        ignored.update({"id", "tier", "differs_by", "budget", "fixtures"})
     case_part = case.model_dump(mode="json", exclude=ignored)
     digest = hashlib.sha256(
         json.dumps([scenario_part, case_part], sort_keys=True, separators=(",", ":")).encode()
     )
-    # For duplicate detection, sibling directory names must not make otherwise
-    # identical cases look different. Keep the public case_hash unchanged.
-    fixture_entries = sorted(zip(case.fixtures, fixtures, strict=True), key=lambda entry: entry[1])
-    for logical_name, path in fixture_entries:
-        identity = logical_name if without_identity else path.relative_to(root.resolve()).as_posix()
-        digest.update(identity.encode())
-        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    if without_identity:
+        # Renaming an otherwise identical checked-in fixture cannot manufacture
+        # a new independent case. Sort digests to ignore declaration order.
+        fixture_digests = sorted(hashlib.sha256(path.read_bytes()).digest() for path in fixtures)
+        for fixture_digest in fixture_digests:
+            digest.update(fixture_digest)
+    else:
+        # Existing identity-bound public case hashes must remain byte-for-byte stable.
+        for path in sorted(fixtures):
+            digest.update(path.relative_to(root.resolve()).as_posix().encode())
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
     return digest.hexdigest()
 
 
