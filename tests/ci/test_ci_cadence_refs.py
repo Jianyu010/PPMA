@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import socket
-import urllib.error
 import unittest
+import urllib.error
 from typing import Any
 from unittest.mock import patch
 
@@ -39,7 +39,8 @@ class FakeRefs:
                     "sha": self.ref,
                 },
             }
-        assert method == "POST" and path == "/git/refs"
+        assert method == "POST"
+        assert path == "/git/refs"
         assert body == {"ref": f"refs/tags/{NAME}", "sha": A}
         if self.race_sha is not None:
             self.ref = self.race_sha

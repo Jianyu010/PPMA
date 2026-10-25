@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 import urllib.error
 from collections.abc import Mapping
+from contextlib import suppress
 from datetime import date
 from typing import Any
 
@@ -88,14 +89,12 @@ def create_weekly_checkpoint(
 
         # GitHub POST /git/refs fails atomically on duplicate names. Never
         # retry an ambiguous create (timeout/422): only reread its exact tag.
-        try:
+        with suppress(OSError, ValueError, TypeError, urllib.error.HTTPError):
             gh.call(
                 "POST",
                 "/git/refs",
                 {"ref": f"refs/tags/{name}", "sha": desired_sha},
             )
-        except (OSError, ValueError, TypeError, urllib.error.HTTPError):
-            pass
         after = _exact_ref(gh, name)
         if after is None:
             return Decision("BLOCKED", "checkpoint creation unconfirmed", desired_sha)
