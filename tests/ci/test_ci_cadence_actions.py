@@ -286,13 +286,19 @@ class ActionsTests(unittest.TestCase):
         assert isolated._LZMA_ERRORS == ()
         blob = zipped()
         self.register_artifact(blob)
-        assert isolated.artifact_from_actions(
-            self.gh, run_id=RUN, attempt=2, sha=A, name="soak-12-2", archive=blob
-        ).state == "PASS"
-        with patch.object(zipfile.ZipFile, "open", side_effect=RuntimeError("lzma unavailable")):
-            assert isolated.artifact_from_actions(
+        assert (
+            isolated.artifact_from_actions(
                 self.gh, run_id=RUN, attempt=2, sha=A, name="soak-12-2", archive=blob
-            ).state == "BLOCKED"
+            ).state
+            == "PASS"
+        )
+        with patch.object(zipfile.ZipFile, "open", side_effect=RuntimeError("lzma unavailable")):
+            assert (
+                isolated.artifact_from_actions(
+                    self.gh, run_id=RUN, attempt=2, sha=A, name="soak-12-2", archive=blob
+                ).state
+                == "BLOCKED"
+            )
 
     def test_safe_nonempty_nested_artifact_still_passes(self) -> None:
         blob = zip_members(
