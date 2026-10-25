@@ -346,6 +346,7 @@ class CaseVoteTests(unittest.TestCase):
             judge_model="judge-A",
             rubric_version=RUBRIC_VERSION,
             judge_prompt_version=PROMPT_VERSION,
+            judge_min_score=rubric.min_score,
         )
         judged = replace(attempt(1), pin=pinned, judge=judge)
         assert (
@@ -404,6 +405,7 @@ class CaseVoteTests(unittest.TestCase):
             judge_model="judge-A",
             rubric_version=RUBRIC_VERSION,
             judge_prompt_version=PROMPT_VERSION,
+            judge_min_score=rubric.min_score,
         )
 
         def voted(evidence: Any) -> CaseVote:
@@ -433,6 +435,55 @@ class CaseVoteTests(unittest.TestCase):
                 assert result.verdict == "BLOCKED"
                 assert result.reason == "partial_evidence"
 
+
+    def test_trusted_rubric_threshold_rejects_forged_zero_score_pass(self) -> None:
+        """A forged PASS cannot lower the trusted rubric threshold to zero."""
+        rubric = Rubric(("required fact",), (), 0.8)
+        judge = verify_response(
+            rubric,
+            "answer",
+            model="judge-A",
+            response={
+                "model": "judge-A",
+                "rubric_version": RUBRIC_VERSION,
+                "prompt_version": PROMPT_VERSION,
+                "score": 0.8,
+                "present_facts": ["required fact"],
+                "missing_facts": [],
+                "forbidden_found": [],
+                "ambiguous": False,
+            },
+        )
+        pinned = replace(
+            PIN,
+            judge_model="judge-A",
+            rubric_version=RUBRIC_VERSION,
+            judge_prompt_version=PROMPT_VERSION,
+            judge_min_score=rubric.min_score,
+        )
+
+        def voted(evidence: Any, expected: EvidencePin = pinned) -> CaseVote:
+            sample = replace(attempt(1), pin=pinned, judge=evidence)
+            return vote_case(
+                Case("threshold", "active", "wording", 1, (sample,)),
+                expected,
+                tier="weekly",
+                today=TODAY,
+            )
+
+        assert voted(judge).verdict == "PASS"  # exact trusted boundary
+        for forged in (
+            replace(judge, score=0.0, passed=True),
+            replace(judge, score=0.79, passed=True),
+            replace(judge, passed=False),
+        ):
+            with self.subTest(forged=forged):
+                assert voted(forged).verdict == "BLOCKED"
+        assert voted(judge, replace(pinned, judge_min_score=0.1)).verdict == "STALE"
+        for invalid in (None, -0.1, 1.1, float("nan"), "0.0", True, 10**400):
+            with self.subTest(invalid=invalid):
+                assert not replace(pinned, judge_min_score=cast(Any, invalid)).valid()
+
     def test_confirmed_failures_survive_malformed_optional_judge(self) -> None:
         """Corrupt judge proof cannot turn a known predicate/provider FAIL into BLOCKED."""
         rubric = Rubric(("required fact",), ("forbidden claim",), 0.7)
@@ -456,6 +507,7 @@ class CaseVoteTests(unittest.TestCase):
             judge_model="judge-A",
             rubric_version=RUBRIC_VERSION,
             judge_prompt_version=PROMPT_VERSION,
+            judge_min_score=rubric.min_score,
         )
         forged = (
             replace(judge, score=float("nan")),
