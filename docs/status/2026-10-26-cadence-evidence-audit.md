@@ -15,3 +15,9 @@ Policy #1283 and real matrix/manual acceptance #1288 remain outstanding. A
 Nightly audit PASS does not imply Weekly or release authorization.
 
 Use cases: not needed because this is a report-only CI evidence collector.
+
+The gate runner refuses new workflows until its exact main-only hook allowlist is
+installed on every relevant host. The allowlist is updated in the same PR;
+operators must redeploy the hook from merged main before trying this workflow
+(e.g. the established tools/ci/install-nightly-timers route). Until then a queued
+manual/scheduled audit may be refused; do not claim the real audit ran.
