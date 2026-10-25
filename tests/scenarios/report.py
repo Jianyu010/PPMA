@@ -19,6 +19,7 @@ from tests.scenarios.vote import (
     Case,
     EvidencePin,
     ScenarioVote,
+    Tier,
     _attempt_result,
     vote_case,
     vote_scenario,
@@ -64,17 +65,21 @@ def render_scenario(
     expected_case_ids: Sequence[str],
     required_invariants: frozenset[str],
     assessed_on: date,
+    tier: Tier,
 ) -> dict[str, Any]:
     """Include each execution and its vote; never include raw answers or transcript.
 
     The future authorized runner must supply the independently trusted case
-    manifest, invariant set, and run date, *not* values read from the vote.
+    manifest, invariant set, run date, and schedule tier, *not* values read
+    from the vote.
     It can then serialize this object in ``run.json``.
     Unexpected response metadata keys are dropped, and the corresponding
     attempt is already classified BLOCKED by vote_case.
     """
     if not run_id or not expected_pin.valid() or not isinstance(assessed_on, date):
         raise ValueError("run ID, trusted assessment date and full evidence pin are required")
+    if tier not in ("nightly", "weekly", "biweekly") or result.tier != tier:
+        raise ValueError("report and trusted tier disagree")
     if not required_invariants >= DEFAULT_HARD_INVARIANTS:
         raise ValueError("trusted hard invariant set may not waive defaults")
     originals = {case.id: case for case in cases}
@@ -94,7 +99,7 @@ def render_scenario(
         computed = vote_case(
             originals[vote.id],
             expected_pin,
-            tier=result.tier,
+            tier=tier,
             today=assessed_on,
             required_invariants=required_invariants,
         )
@@ -102,7 +107,7 @@ def render_scenario(
             raise ValueError("case vote differs from current attempt evidence")
     recomputed = vote_scenario(
         result.cases,
-        tier=result.tier,
+        tier=tier,
         expected_case_ids=expected_case_ids,
     )
     if recomputed != result:
@@ -186,6 +191,9 @@ def render_scenario(
                 "id": case.id,
                 "status": case.status,
                 "differs_by": case.differs_by,
+                "quarantine_until": (
+                    case.quarantine_until.isoformat() if case.quarantine_until else None
+                ),
                 "verdict": vote.verdict,
                 "reason": _reason(vote.reason),
                 "counted": vote.counted,
@@ -201,7 +209,8 @@ def render_scenario(
     report = {
         "run_id": run_id,
         "sha": expected_pin.sha,
-        "tier": result.tier,
+        "tier": tier,
+        "assessed_on": assessed_on.isoformat(),
         "required_hard_invariants": sorted(result.required_invariants),
         "evidence_pin": asdict(expected_pin),
         "verdict": result.verdict,
