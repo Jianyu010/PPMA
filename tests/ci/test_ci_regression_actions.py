@@ -24,6 +24,7 @@ from scripts.ci_regression_metrics import (
     _digest,
     _envelope,
     _identity,
+    _write_once,
     compare,
     extract,
 )
@@ -275,7 +276,7 @@ class TestActionsMetricsImport(unittest.TestCase):
         }
         archive = zip_members(members)
         gh = FakeGitHub(1, archive)
-        original = actions._write_once
+        original = _write_once
         count = 0
 
         def fail_second(path: Path, data: dict[str, Any]) -> bool:
