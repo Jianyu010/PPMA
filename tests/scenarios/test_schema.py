@@ -182,7 +182,7 @@ class ReservoirTests(unittest.TestCase):
         ):
             with self.subTest(invalid=invalid):
                 self._broken_case(implementation="automated", entrypoint=invalid)
-                with pytest.raises(ValidationProblem, match="entrypoint|checked-in"):
+                with pytest.raises(ValidationProblem, match=r"entrypoint|checked-in"):
                     load_reservoir(self.root)
 
     def test_duplicate_case_differs_only_by_id_rejected(self) -> None:

@@ -259,7 +259,7 @@ def _semantic_hash(
     )
     # For duplicate detection, sibling directory names must not make otherwise
     # identical cases look different. Keep the public case_hash unchanged.
-    fixture_entries = sorted(zip(case.fixtures, fixtures), key=lambda entry: entry[1])
+    fixture_entries = sorted(zip(case.fixtures, fixtures, strict=True), key=lambda entry: entry[1])
     for logical_name, path in fixture_entries:
         identity = (
             logical_name if without_identity else path.relative_to(root.resolve()).as_posix()
