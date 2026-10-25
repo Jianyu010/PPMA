@@ -204,6 +204,12 @@ async def test_default_path_executes_and_reviews_the_real_missions_peer(tmp_path
         )
         (tmp_path / "ppma-export.zip").write_bytes(export.body)
 
+    async with v0.v0_backend(tmp_path, _agent()) as restored:
+        download = await helpers.request(restored, "GET", url, headers=v0.AUTH)
+        assert download.status == 200
+        assert download.body == stored
+
+
 
 @pytest.mark.anyio
 async def test_owner_pause_buffers_routed_events_and_resume_uses_a_new_attempt(
