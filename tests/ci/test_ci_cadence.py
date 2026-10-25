@@ -184,7 +184,8 @@ class WeeklyTests(unittest.TestCase):
         for field in ("nightly_run_id", "verified_nightly_run_id"):
             with self.subTest(field=field):
                 assert self.assess(week(**{field: True})).state == "BLOCKED"
-        assert self.assess(week(nightly_run_id=True, verified_nightly_run_id=True)).state == "BLOCKED"
+        both_booleans = week(nightly_run_id=True, verified_nightly_run_id=True)
+        assert self.assess(both_booleans).state == "BLOCKED"
 
     def test_scenario_not_run(self) -> None:
         skipped = week(steps={"scenarios": "skipped", "soak": "success", "live": "success"})
