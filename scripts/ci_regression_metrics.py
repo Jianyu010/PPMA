@@ -13,7 +13,6 @@ import json
 import math
 import os
 import re
-import statistics
 import sys
 import tempfile
 from datetime import UTC, datetime
@@ -139,6 +138,25 @@ def _metric(value: Any, name: str) -> float | None:
     if name == "accuracy_score" and number > 1:
         raise MetricsError("accuracy_score must be between 0 and 1")
     return number
+
+
+def _finite_computed(value: float) -> float:
+    """Never emit non-finite values calculated from individually finite evidence."""
+    if not math.isfinite(value):
+        raise MetricsError("derived metric arithmetic exceeds supported range")
+    return value
+
+
+def _finite_median(values: list[float]) -> float:
+    """Calculate a finite median without overflowing an even pair's sum."""
+    if not values:
+        raise MetricsError("empty metric sample")
+    ordered = sorted(values)
+    middle = len(ordered) // 2
+    if len(ordered) % 2:
+        return _finite_computed(ordered[middle])
+    # (left + right) / 2 overflows for two large, valid floats.
+    return _finite_computed(ordered[middle - 1] / 2 + ordered[middle] / 2)
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -285,7 +303,7 @@ def extract(run: dict[str, Any], expected_sha: str) -> list[dict[str, Any]]:
                 raise MetricsError("repeat numbers must be contiguous")
             key = {"case_id": case_id, "case_hash": case_hash, **key_common}
             medians = {
-                name: statistics.median(numbers) if len(numbers) == len(projected) else None
+                name: _finite_median(numbers) if len(numbers) == len(projected) else None
                 for name in METRICS
                 if (numbers := [cast(float, a[name]) for a in projected if a[name] is not None])
             }
@@ -408,7 +426,7 @@ def _validate_stored_record(record: Any) -> None:
             raise MetricsError("historical cost needs cost model revision")
         observed = [value for value in valid if value is not None]
         if observed:
-            expected[name] = statistics.median(observed) if len(observed) == count else None
+            expected[name] = _finite_median(observed) if len(observed) == count else None
     if medians.keys() != expected.keys():
         raise MetricsError("historical medians missing or extra metrics")
     for name, value in expected.items():
@@ -503,13 +521,14 @@ def reset(history: Path, record: dict[str, Any], reason: str, actor: str) -> str
 
 
 def _variability(values: list[float]) -> dict[str, float | int]:
-    middle = statistics.median(values)
+    middle = _finite_median(values)
+    deviations = [_finite_computed(abs(v - middle)) for v in values]
     return {
         "n": len(values),
         "min": min(values),
         "max": max(values),
         "median": middle,
-        "mad": statistics.median(abs(v - middle) for v in values),
+        "mad": _finite_median(deviations),
     }
 
 
@@ -559,9 +578,15 @@ def compare(history: Path, candidate: dict[str, Any]) -> dict[str, Any]:
             report["metrics"][name] = {"state": "NO_BASELINE", "sample_size": len(values)}
             continue
         numeric = [float(v) for v in values]
-        base = statistics.median(numeric)
-        delta = float(current) - base
-        percent = 0.0 if base == 0 and delta == 0 else (100 * delta / base if base else None)
+        base = _finite_median(numeric)
+        delta = _finite_computed(float(current) - base)
+        percent = (
+            0.0
+            if base == 0 and delta == 0
+            else _finite_computed(100 * delta / base)
+            if base
+            else None
+        )
         spread = _variability(numeric)
         sample = _variability([float(x) for x in candidate["samples"][name] if x is not None])
         noisy = name in LATENCY_METRICS and (
