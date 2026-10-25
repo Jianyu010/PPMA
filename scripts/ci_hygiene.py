@@ -433,6 +433,7 @@ def main(
             repository=os.environ.get("GITHUB_REPOSITORY", "Jianyu010/PPMA"),
             issue_labels={},
             protected_sources=(title,),
+            mode=SCENARIO_POLICY_MODE,
         )
     report = check(title, body, changed_files(base), scenario_context=scenario_context)
     if local_without_api and scenario_context is not None:
