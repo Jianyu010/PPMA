@@ -259,6 +259,8 @@ def extract(run: dict[str, Any], expected_sha: str) -> list[dict[str, Any]]:
             attempts = case.get("attempts")
             if not isinstance(attempts, list) or not attempts:
                 raise MetricsError("passing case has no completed attempts")
+            if len(attempts) > MAX_STORED_REPEATS:
+                raise MetricsError("too many repeats for portable history")
             projected: list[dict[str, float | None]] = []
             repeats: set[int] = set()
             for attempt in attempts:
@@ -421,6 +423,8 @@ def _load_history(history: Path) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     for file in sorted((history / "records").glob("*.json")):
         envelope = _read_json(file)
+        if envelope.keys() != {"format", "digest", "record"}:
+            raise MetricsError("invalid historical envelope fields")
         record = envelope.get("record")
         if (
             not isinstance(record, dict)

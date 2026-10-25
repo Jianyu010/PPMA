@@ -91,6 +91,9 @@ and common provider tokens (including AWS, Slack and JWT shapes) are rejected be
 Imported portable history records are validated again on read: only the exact schema fields
 are accepted, all baseline identifiers are checked, each stored sample is finite and within
 its metric range, and each median must be reproducible from its declared repeat samples.
+The enclosing artifact also has an exact three-field schema; ingestion and replay share the
+same maximum of 1000 repeats (three for baseline eligibility), so a writer cannot create a
+history record that the reader rejects solely for its repeat count.
 This fails closed even when an altered file has had its own self-reported SHA-256 recomputed;
 it does **not** establish who published the file.
 The common-token matcher checks realistic lengths, including tokens attached directly to a
