@@ -316,7 +316,9 @@ def _stop_server_process(process: subprocess.Popen[bytes]) -> None:
         # Children can outlive the leader, so always sweep the entire group.
         with suppress(ProcessLookupError):
             os.killpg(pid, signal.SIGKILL)
-        process.wait(timeout=5)
+        # Cleanup cannot replace a browser failure if reaping is delayed.
+        with suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=5)
         return
 
     # Non-POSIX and test doubles without a session PID.
@@ -326,7 +328,9 @@ def _stop_server_process(process: subprocess.Popen[bytes]) -> None:
         process.wait(timeout=5)
     except subprocess.TimeoutExpired:
         process.kill()
-        process.wait(timeout=5)
+        # A stubborn process must not mask the original GUI failure.
+        with suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=5)
 
 
 @contextmanager
@@ -452,8 +456,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         args.out.mkdir(parents=True, exist_ok=True)
         (args.out / "failure.png").unlink(missing_ok=True)
-        # The direct CLI must use the same duplicate-key and schema validation
-        # as the canonical scenario reservoir.
+        # Running this file directly sets sys.path[0] to tests/scenarios,
+        # so add the checked-out repository root for canonical schema imports.
+        if not __package__:
+            sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        # Both module and file CLI forms must validate through the reservoir.
         from tests.scenarios.schema import Case, _read_yaml
 
         case = Case.model_validate(_read_yaml(args.case)).model_dump(mode="json")
