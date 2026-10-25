@@ -10,8 +10,8 @@ import pytest
 from tests.scenarios.gui_browser import (
     GuiCaseError,
     _check_ledger,
-    _local_json,
     _guard,
+    _local_json,
     _origin,
     _perform,
     validate_gui_step,
@@ -179,9 +179,9 @@ def test_stale_and_unordered_ledger_rows_fail_even_if_api_ignores_after(
         {"head": 10, "first": 1, "entries": [new, older]},
         {"head": 8, "first": 1, "entries": [new]},
     ):
-        def fake_read(origin: str, path: str) -> dict[str, Any]:
+        def fake_read(origin: str, path: str, *, response: dict[str, Any] = invalid) -> dict[str, Any]:
             assert "after=7" in path
-            return invalid
+            return response
 
         monkeypatch.setattr(gui_browser, "_read_json", fake_read)
         with pytest.raises(GuiCaseError):
@@ -211,8 +211,10 @@ def test_isolated_fake_server_uses_sanitized_env_and_always_stops(monkeypatch: A
 
     def launch(command: list[str], **kwargs: Any) -> Process:
         assert command[1:4] == ["-m", "ppma.cli", "serve"]
-        assert "--profile" in command and "fake" in command
-        assert "--auth" in command and "dev" in command
+        assert "--profile" in command
+        assert "fake" in command
+        assert "--auth" in command
+        assert "dev" in command
         assert Path(kwargs["env"]["HOME"]).is_dir()
         assert "OPENAI_API_KEY" not in kwargs["env"]
         assert "PPMA_OWNER_TOKEN" not in kwargs["env"]
@@ -228,10 +230,13 @@ def test_isolated_fake_server_uses_sanitized_env_and_always_stops(monkeypatch: A
 
     class Connection:
         def __init__(self, host: str, port: int, *, timeout: float) -> None:
-            assert host == "127.0.0.1" and port > 0 and timeout == 0.4
+            assert host == "127.0.0.1"
+            assert port > 0
+            assert timeout == 0.4
 
         def request(self, method: str, path: str, *, headers: dict[str, str]) -> None:
-            assert method == "GET" and path.startswith("/_local/ledger?")
+            assert method == "GET"
+            assert path.startswith("/_local/ledger?")
             assert headers == {"Authorization": "Bearer dev"}
 
         def getresponse(self) -> Response:
@@ -246,11 +251,12 @@ def test_isolated_fake_server_uses_sanitized_env_and_always_stops(monkeypatch: A
     monkeypatch.setattr(gui_browser.http.client, "HTTPConnection", Connection)
     with gui_browser.isolated_fake_server() as origin:
         assert origin.startswith("http://127.0.0.1:")
-    assert processes[-1].stopped and processes[-1].waited
-    with pytest.raises(ValueError, match="browser failed"):
-        with gui_browser.isolated_fake_server():
-            raise ValueError("browser failed")
-    assert processes[-1].stopped and processes[-1].waited
+    assert processes[-1].stopped
+    assert processes[-1].waited
+    with pytest.raises(ValueError, match="browser failed"), gui_browser.isolated_fake_server():
+        raise ValueError("browser failed")
+    assert processes[-1].stopped
+    assert processes[-1].waited
 
 
 def test_isolated_fake_server_exiting_early_is_not_pass(monkeypatch: Any) -> None:
@@ -265,9 +271,8 @@ def test_isolated_fake_server_exiting_early_is_not_pass(monkeypatch: Any) -> Non
             return 3
 
     monkeypatch.setattr(gui_browser.subprocess, "Popen", lambda *a, **k: Exited())
-    with pytest.raises(GuiCaseError, match="exited before becoming ready"):
-        with gui_browser.isolated_fake_server(startup_seconds=0.5):
-            pytest.fail("a failed backend cannot yield an origin")
+    with pytest.raises(GuiCaseError, match="exited before becoming ready"), gui_browser.isolated_fake_server(startup_seconds=0.5):
+        pytest.fail("a failed backend cannot yield an origin")
 
 
 def test_fake_readiness_refuses_http_redirect_even_with_ledger_shaped_body(
@@ -311,9 +316,8 @@ def test_fake_readiness_refuses_http_redirect_even_with_ledger_shaped_body(
     monkeypatch.setattr(gui_browser.subprocess, "Popen", lambda *a, **k: Process())
     monkeypatch.setattr(gui_browser.http.client, "HTTPConnection", Connection)
     monkeypatch.setattr(gui_browser.time, "sleep", lambda _: None)
-    with pytest.raises(GuiCaseError, match="did not become ready"):
-        with gui_browser.isolated_fake_server(startup_seconds=0.01):
-            pytest.fail("a redirect cannot satisfy readiness")
+    with pytest.raises(GuiCaseError, match="did not become ready"), gui_browser.isolated_fake_server(startup_seconds=0.01):
+        pytest.fail("a redirect cannot satisfy readiness")
 
 
 def test_owner_api_uses_direct_loopback_socket_and_never_redirects(
@@ -334,7 +338,8 @@ def test_owner_api_uses_direct_loopback_socket_and_never_redirects(
 
     class Connection:
         def __init__(self, host: str, port: int, *, timeout: float) -> None:
-            assert host == "127.0.0.1" and port == 8765
+            assert host == "127.0.0.1"
+            assert port == 8765
             assert timeout in (10.0, 35.0)
             self.closed = False
 
