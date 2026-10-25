@@ -240,7 +240,7 @@ def artifact_from_actions(
                         return Decision("BLOCKED", "artifact member truncated", sha)
         latest = gh.call("GET", f"/actions/runs/{run_id}")
         if not _completed_nightly_identity(latest, run_id=run_id, attempt=attempt, sha=sha):
-            return Decision("BLOCKED", "Nightly rerun or identity changed during artifact verification", sha)
+            return Decision("BLOCKED", "Nightly identity changed during artifact proof", sha)
         return Decision(
             "PASS",
             "authenticated Actions artifact ZIP bytes verified",
