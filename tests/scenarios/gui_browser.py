@@ -481,9 +481,7 @@ def main(argv: list[str] | None = None) -> int:
         from tests.scenarios.schema import Case, _read_yaml
 
         # Preserve user-specified GUI step shape, without synthesized None values.
-        case = Case.model_validate(_read_yaml(args.case)).model_dump(
-            mode="json", exclude_none=True
-        )
+        case = Case.model_validate(_read_yaml(args.case)).model_dump(mode="json", exclude_none=True)
         if args.spawn_fake:
             with isolated_fake_server() as origin:
                 result = run(
