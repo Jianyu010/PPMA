@@ -27,12 +27,14 @@ jobs:
           REF: ${{ github.sha }}
         run: |
           mkdir -p "$RUNNER_TEMP/cadence/scripts"
+          chmod 700 "$RUNNER_TEMP/cadence"
           for name in ci_gate.py ci_cadence.py ci_cadence_actions.py ci_cadence_audit.py; do
-            curl -fsSL --connect-timeout 10 --max-time 30 --retry 2 \
-              -H "Authorization: Bearer $GH_TOKEN" \
-              -H "Accept: application/vnd.github.raw" \
-              -o "$RUNNER_TEMP/cadence/scripts/$name" \
-              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/$name?ref=$REF"
+            # The bearer token must never appear in curl's argv or logs.
+            printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+              curl -fsSL --config - --connect-timeout 10 --max-time 30 --retry 2 \
+                -H "Accept: application/vnd.github.raw" \
+                -o "$RUNNER_TEMP/cadence/scripts/$name" \
+                "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/$name?ref=$REF"
           done
           touch "$RUNNER_TEMP/cadence/scripts/__init__.py"
 
@@ -42,7 +44,9 @@ jobs:
           PYTHONPATH: ${{ runner.temp }}/cadence
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          python3 -m scripts.ci_cadence_audit \
+          # Do not import a stale/untrusted scripts package from the runner workspace.
+          cd "$RUNNER_TEMP/cadence"
+          PYTHONSAFEPATH=1 python3 -m scripts.ci_cadence_audit \
             --output "$RUNNER_TEMP/cadence-audit/audit.json"
 
       - name: Publish redacted audit for inspection
