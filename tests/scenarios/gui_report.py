@@ -9,17 +9,39 @@ from __future__ import annotations
 import argparse
 import json
 import os
+from contextlib import redirect_stdout
+from io import StringIO
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from tests.scenarios import gui_browser
+from tests.scenarios.schema import Case, _read_yaml
 
 _CASE = Path(__file__).parent / "gui-controls/cases/web-request-box/case.yaml"
 _LANGUAGES = ("en", "zh")
 
 
-def _proof_ok(evidence: Any, exit_code: int, *, broken: bool, language: str) -> bool:
+def _ledger_failure_prefixes(case: Path) -> tuple[str, ...]:
+    """Build expected ledger failures from the *validated* selected case."""
+    validated = Case.model_validate(_read_yaml(case))
+    return tuple(
+        f"ledger {spec['kind']}/{spec['type']}:"
+        for item in validated.predicates
+        if isinstance((spec := item.get("ledger")), dict)
+        and isinstance(spec.get("kind"), str)
+        and isinstance(spec.get("type"), str)
+    )
+
+
+def _proof_ok(
+    evidence: Any,
+    exit_code: int,
+    *,
+    broken: bool,
+    language: str,
+    ledger_failure_prefixes: tuple[str, ...],
+) -> bool:
     """Never confuse a broken-run FAIL with an ordinary passing scenario."""
     if not isinstance(evidence, dict) or evidence.get("language") != language:
         return False
@@ -33,7 +55,7 @@ def _proof_ok(evidence: Any, exit_code: int, *, broken: bool, language: str) -> 
             and not isinstance(hits, bool)
             and hits > 0
             and isinstance(error, str)
-            and "ledger event/user.request:" in error
+            and any(prefix in error for prefix in ledger_failure_prefixes)
         )
     cursor = evidence.get("ledger_after")
     return (
@@ -55,6 +77,24 @@ def run_report(
     """Run EN/ZH positive and intentionally broken fake-browser cases separately."""
     output_dir.mkdir(parents=True, exist_ok=True)
     invoke = driver if driver is not None else gui_browser.main
+    # A malformed or unsupported case can never produce a valid negative proof.
+    try:
+        ledger_prefixes = _ledger_failure_prefixes(case)
+        if not ledger_prefixes:
+            raise ValueError("GUI report requires at least one ledger predicate")
+    except (OSError, ValueError) as exc:
+        report: dict[str, Any] = {
+            "status": "FAIL",
+            "report_only": True,
+            "release_evidence": False,
+            "case": str(case),
+            "checks": [],
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+        (output_dir / "report.json").write_text(
+            json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+        return report
     rows: list[dict[str, Any]] = []
     for language in _LANGUAGES:
         for broken in (False, True):
@@ -79,7 +119,10 @@ def run_report(
             exit_code = -1
             evidence: Any = None
             try:
-                exit_code = invoke(argv)
+                # Inner CLI prints its own result; only the aggregate report
+                # belongs on the outer CLI's machine-readable stdout.
+                with redirect_stdout(StringIO()):
+                    exit_code = invoke(argv)
                 evidence = json.loads((slot / "result.json").read_text(encoding="utf-8"))
             except (OSError, ValueError, TypeError) as exc:
                 evidence = {"status": "FAIL", "error": f"{type(exc).__name__}: {exc}"}
@@ -89,7 +132,13 @@ def run_report(
                     "mode": label,
                     "expect": "FAIL" if broken else "PASS",
                     "observed": evidence.get("status") if isinstance(evidence, dict) else None,
-                    "verified": _proof_ok(evidence, exit_code, broken=broken, language=language),
+                    "verified": _proof_ok(
+                        evidence,
+                        exit_code,
+                        broken=broken,
+                        language=language,
+                        ledger_failure_prefixes=ledger_prefixes,
+                    ),
                     "result": str(slot / "result.json"),
                 }
             )
