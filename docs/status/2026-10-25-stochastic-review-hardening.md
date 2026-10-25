@@ -1,0 +1,1 @@
+- 2026-10-25 — **Stochastic evidence review hardening (#1286)**: The pinned judge prompt requests all fields required by its strict verifier, and malformed case attempts now produce redacted, serializable BLOCKED/STALE audit evidence instead of crashing report generation. Targeted offline judge, vote, report and zero-network regressions pass; no new live release gate is enabled.

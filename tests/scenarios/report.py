@@ -1,0 +1,211 @@
+"""JSON-ready, transcript-free per-attempt reports and human triage records (#1286)."""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass
+from typing import Any, Literal
+
+from tests.scenarios.judge import JudgeEvidence
+from tests.scenarios.vote import (
+    SAFE_RESPONSE_METADATA,
+    Case,
+    EvidencePin,
+    ScenarioVote,
+    _attempt_result,
+)
+
+TriageVerdict = Literal["product_broke", "model_worse", "script_too_narrow", "infra"]
+TRIAGE_VERDICTS = frozenset({"product_broke", "model_worse", "script_too_narrow", "infra"})
+_HEX_DIGEST = re.compile(r"[0-9a-f]{64}\Z")
+_SAFE_REASON = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
+
+
+def _metric(value: object) -> int | float | None:
+    """Keep only finite, bounded numeric proof; redact malformed JSON values."""
+    if type(value) is int:
+        return value if 0 <= value <= 2**63 - 1 else None
+    if type(value) is float and math.isfinite(value) and value >= 0:
+        return value
+    return None
+
+
+def _reason(value: object) -> str | None:
+    """Never copy an arbitrary exception or transcript string into an audit."""
+    return value if isinstance(value, str) and _SAFE_REASON.fullmatch(value) else None
+
+
+@dataclass(frozen=True)
+class TriageRecord:
+    """One human classification, linked to a failed case and follow-up issue."""
+
+    run: str
+    case: str
+    verdict: TriageVerdict
+    reviewer: str
+    issue: int
+
+
+def render_scenario(
+    result: ScenarioVote,
+    cases: Sequence[Case],
+    expected_pin: EvidencePin,
+    *,
+    run_id: str,
+) -> dict[str, Any]:
+    """Include each execution and its vote; never include raw answers or transcript.
+
+    The future authorized runner can serialize this object in ``run.json``.
+    Unexpected response metadata keys are dropped, and the corresponding
+    attempt is already classified BLOCKED by vote_case.
+    """
+    if not run_id or not expected_pin.valid():
+        raise ValueError("run ID and full evidence pin are required")
+    originals = {case.id: case for case in cases}
+    if len(originals) != len(cases):
+        raise ValueError("duplicate input case IDs")
+    if set(originals) != {vote.id for vote in result.cases}:
+        raise ValueError("case evidence and votes disagree")
+    if any(vote.required_invariants != result.required_invariants for vote in result.cases):
+        raise ValueError("report and case votes disagree on required hard invariants")
+    rows = []
+    for vote in result.cases:
+        case = originals[vote.id]
+        attempts = []
+        for attempt in case.attempts:
+            verdict, reason, hard_failure = _attempt_result(
+                attempt, expected_pin, result.required_invariants
+            )
+            metadata = attempt.response_metadata
+            invariants = attempt.hard_invariants
+            digest = attempt.transcript_digest
+            attempts.append(
+                {
+                    "repeat": _metric(attempt.repeat),
+                    "retry": _metric(attempt.retry),
+                    "verdict": verdict,
+                    "reason": None if reason is None else (_reason(reason) or "invalid_evidence"),
+                    "hard_failure": hard_failure,
+                    "pin": asdict(attempt.pin) if isinstance(attempt.pin, EvidencePin) else None,
+                    "seed": _metric(attempt.seed),
+                    "response_metadata": {
+                        key: value
+                        for key, value in (
+                            metadata.items() if isinstance(metadata, Mapping) else ()
+                        )
+                        if isinstance(key, str)
+                        and key in SAFE_RESPONSE_METADATA
+                        and isinstance(value, str)
+                        and len(value) <= 128
+                    },
+                    "transcript_digest": (
+                        digest
+                        if isinstance(digest, str) and _HEX_DIGEST.fullmatch(digest)
+                        else None
+                    ),
+                    "hard_invariants": {
+                        key: value
+                        for key, value in (
+                            invariants.items() if isinstance(invariants, Mapping) else ()
+                        )
+                        if isinstance(key, str)
+                        and key in result.required_invariants
+                        and type(value) is bool
+                    },
+                    "predicates_passed": (
+                        attempt.predicates_passed
+                        if type(attempt.predicates_passed) is bool
+                        else None
+                    ),
+                    "failure_kind": _reason(attempt.failure_kind),
+                    "budget": {
+                        "calls": _metric(attempt.calls_budget),
+                        "cost_usd": _metric(attempt.cost_budget_usd),
+                    },
+                    "metrics": {
+                        "model_calls": _metric(attempt.model_calls),
+                        "input_tokens": _metric(attempt.input_tokens),
+                        "output_tokens": _metric(attempt.output_tokens),
+                        "wall_seconds": _metric(attempt.wall_seconds),
+                        "cost_usd": _metric(attempt.cost_usd),
+                    },
+                    "judge": (
+                        asdict(attempt.judge)
+                        if isinstance(attempt.judge, JudgeEvidence)
+                        and _metric(attempt.judge.score) is not None
+                        else None
+                    ),
+                }
+            )
+        rows.append(
+            {
+                "id": case.id,
+                "status": case.status,
+                "differs_by": case.differs_by,
+                "verdict": vote.verdict,
+                "reason": vote.reason,
+                "counted": vote.counted,
+                "passed_repeats": vote.passed_repeats,
+                "expected_repeats": vote.expected_repeats,
+                "missing_repeats": vote.missing_repeats,
+                "hard_failure": vote.hard_failure,
+                "medians": dict(vote.medians),
+                "triage_required": vote.triage_required,
+                "attempts": attempts,
+            }
+        )
+    report = {
+        "run_id": run_id,
+        "sha": expected_pin.sha,
+        "tier": result.tier,
+        "required_hard_invariants": sorted(result.required_invariants),
+        "evidence_pin": asdict(expected_pin),
+        "verdict": result.verdict,
+        "vote": {
+            "rule": result.rule,
+            "passed": result.passed,
+            "counted": result.counted,
+            "not_counted": result.not_counted,
+            "blocked": result.blocked,
+            "missing_cases": list(result.missing_cases),
+        },
+        "cases": rows,
+        "triage_required": result.triage_required,
+    }
+    # JSON cannot silently normalize non-finite token/cost/latency metrics.
+    json.dumps(report, allow_nan=False)
+    return report
+
+
+def triage_templates(run_id: str, result: ScenarioVote) -> list[dict[str, str | None]]:
+    """Leave failed case classifications blank for a human; never auto-approve."""
+    if not run_id:
+        raise ValueError("run ID is required")
+    return [
+        {"run": run_id, "case": case.id, "verdict": None, "reviewer": None, "issue": None}
+        for case in result.cases
+        if case.verdict == "FAIL"
+    ]
+
+
+def validate_triage(
+    run_id: str, required_cases: Sequence[str], records: Sequence[TriageRecord]
+) -> None:
+    """Reject absent/duplicate/non-human triage; classification never flips a vote."""
+    if not run_id or len(set(required_cases)) != len(required_cases):
+        raise ValueError("invalid triage run or required cases")
+    actual = [record.case for record in records]
+    if len(set(actual)) != len(actual) or set(actual) != set(required_cases):
+        raise ValueError("triage records do not cover exactly the failed cases")
+    for record in records:
+        if (
+            record.run != run_id
+            or record.verdict not in TRIAGE_VERDICTS
+            or not record.reviewer.startswith("@")
+            or len(record.reviewer) < 2
+            or record.issue <= 0
+        ):
+            raise ValueError("triage needs a human reviewer, issue and valid classification")

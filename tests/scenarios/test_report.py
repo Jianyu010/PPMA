@@ -1,0 +1,193 @@
+"""Offline audit-report and human-triage evidence regressions (#1286)."""
+
+import json
+from dataclasses import replace
+from typing import Any, cast
+
+import pytest
+
+from tests.scenarios.report import (
+    TriageRecord,
+    render_scenario,
+    triage_templates,
+    validate_triage,
+)
+from tests.scenarios.test_vote import PIN, TODAY, attempt, case
+from tests.scenarios.vote import DEFAULT_HARD_INVARIANTS, vote_case, vote_scenario
+
+
+def test_report_records_every_repeat_and_discloses_denominator() -> None:
+    """A single case vote still exposes three attempts and median usage."""
+    original = case("held-out-world", (True, False, True))
+    vote = vote_case(original, PIN, tier="weekly", today=TODAY)
+    summary = vote_scenario((vote,), tier="weekly", expected_case_ids=(original.id,))
+    report = render_scenario(summary, (original,), PIN, run_id="weekly-2026-10-24")
+    assert report["vote"]["passed"] == 1
+    assert report["vote"]["counted"] == 1
+    assert report["cases"][0]["passed_repeats"] == 2
+    assert len(report["cases"][0]["attempts"]) == 3
+    assert report["cases"][0]["medians"]["input_tokens"] == 200
+    assert report["cases"][0]["attempts"][0]["pin"]["sha"] == PIN.sha
+    assert report["cases"][0]["attempts"][0]["transcript_digest"] == "c" * 64
+    assert "Tennis with Sam" not in json.dumps(report)
+
+
+def test_report_exposes_missing_cases_and_empty_denominator() -> None:
+    """A missing selected case cannot disappear from the serialized vote."""
+    original = case("only-present", (True, True, True))
+    vote = vote_case(original, PIN, tier="biweekly", today=TODAY)
+    summary = vote_scenario(
+        (vote,), tier="biweekly", expected_case_ids=(original.id, "absent-case")
+    )
+    report = render_scenario(summary, (original,), PIN, run_id="two-cases")
+    assert report["verdict"] == "BLOCKED"
+    assert report["vote"]["missing_cases"] == ["absent-case"]
+    assert report["vote"]["blocked"] == 1
+
+
+def test_scenario_specific_hard_invariants_are_pinned_in_report() -> None:
+    """Extra required ledger checks cannot show PASS in the audit if unreported."""
+    original = case("held-out-ledger", (True, True, True))
+    strict = DEFAULT_HARD_INVARIANTS | {"ledger_causality"}
+    vote = vote_case(original, PIN, tier="weekly", today=TODAY, required_invariants=strict)
+    assert vote.verdict == "BLOCKED"
+    summary = vote_scenario((vote,), tier="weekly", expected_case_ids=(original.id,))
+    report = render_scenario(summary, (original,), PIN, run_id="extra-invariant")
+    assert report["verdict"] == "BLOCKED"
+    assert "ledger_causality" in report["required_hard_invariants"]
+    assert all(item["verdict"] == "BLOCKED" for item in report["cases"][0]["attempts"])
+
+    valid = replace(
+        original,
+        attempts=tuple(
+            replace(item, hard_invariants={**item.hard_invariants, "ledger_causality": True})
+            for item in original.attempts
+        ),
+    )
+    valid_vote = vote_case(valid, PIN, tier="weekly", today=TODAY, required_invariants=strict)
+    valid_summary = vote_scenario((valid_vote,), tier="weekly", expected_case_ids=(valid.id,))
+    valid_report = render_scenario(valid_summary, (valid,), PIN, run_id="extra-invariant-ok")
+    assert valid_report["verdict"] == "PASS"
+    assert all(item["verdict"] == "PASS" for item in valid_report["cases"][0]["attempts"])
+
+    with pytest.raises(ValueError, match="disagree on required"):
+        render_scenario(
+            replace(valid_summary, required_invariants=DEFAULT_HARD_INVARIANTS),
+            (valid,),
+            PIN,
+            run_id="tampered-requirements",
+        )
+
+
+def test_unsafe_response_metadata_never_leaks_into_report() -> None:
+    """Unrecognized metadata blocks proof and the report omits its value."""
+    unsafe = replace(
+        attempt(1), response_metadata={"finish_reason": "stop", "authorization": "SECRET-TOKEN"}
+    )
+    original = replace(case("a", (True,)), attempts=(unsafe,))
+    vote = vote_case(original, PIN, tier="weekly", today=TODAY)
+    assert vote.verdict == "BLOCKED"
+    report = render_scenario(
+        vote_scenario((vote,), tier="weekly", expected_case_ids=(original.id,)),
+        (original,),
+        PIN,
+        run_id="unsafe-metadata",
+    )
+    assert "SECRET-TOKEN" not in json.dumps(report)
+    assert report["cases"][0]["attempts"][0]["response_metadata"] == {"finish_reason": "stop"}
+
+
+def test_nonfinite_metrics_refuse_serialization() -> None:
+    """A malformed metric remains BLOCKED but the audit is still produced."""
+    invalid = replace(attempt(1), wall_seconds=float("nan"))
+    original = replace(case("a", (True,)), attempts=(invalid,))
+    vote = vote_case(original, PIN, tier="weekly", today=TODAY)
+    assert vote.verdict == "BLOCKED"
+    report = render_scenario(
+        vote_scenario((vote,), tier="weekly", expected_case_ids=(original.id,)),
+        (original,),
+        PIN,
+        run_id="nan-metric",
+    )
+    assert report["verdict"] == "BLOCKED"
+    assert report["cases"][0]["attempts"][0]["metrics"]["wall_seconds"] is None
+    assert "NaN" not in json.dumps(report, allow_nan=False)
+
+
+def test_malformed_attempt_shapes_are_redacted_and_auditable() -> None:
+    """Every invalid JSON field is reported, never allowed to abort run.json."""
+    base = attempt(1)
+    malformed = (
+        replace(base, response_metadata=cast(Any, ["SECRET-METADATA"])),
+        replace(base, hard_invariants=cast(Any, ["SECRET-INVARIANT"])),
+        replace(base, pin=cast(Any, {"secret": "SECRET-PIN"})),
+        replace(base, transcript_digest=cast(Any, {"secret": "SECRET-DIGEST"})),
+        replace(base, input_tokens=cast(Any, "SECRET-TOKENS")),
+        replace(base, seed=cast(Any, {"secret": "SECRET-SEED"})),
+    )
+    for invalid in malformed:
+        original = replace(case("malformed", (True,)), attempts=(invalid,))
+        vote = vote_case(original, PIN, tier="weekly", today=TODAY)
+        assert vote.verdict in ("BLOCKED", "STALE")
+        report = render_scenario(
+            vote_scenario((vote,), tier="weekly", expected_case_ids=(original.id,)),
+            (original,),
+            PIN,
+            run_id="malformed",
+        )
+        rendered = json.dumps(report, allow_nan=False)
+        assert "SECRET-" not in rendered
+        assert report["verdict"] == "BLOCKED"
+        assert report["cases"][0]["attempts"][0]["verdict"] in ("BLOCKED", "STALE")
+
+
+def test_malformed_judge_object_is_blocked_without_report_crash() -> None:
+    """A non-dataclass judge cannot crash asdict or be counted as evidence."""
+    pinned = replace(PIN, judge_model="judge-A", rubric_version="1.0.0")
+    invalid = replace(attempt(1), pin=pinned, judge=cast(Any, {"secret": "SECRET-JUDGE"}))
+    original = replace(case("judge", (True,)), attempts=(invalid,))
+    vote = vote_case(original, pinned, tier="weekly", today=TODAY)
+    assert vote.verdict == "BLOCKED"
+    report = render_scenario(
+        vote_scenario((vote,), tier="weekly", expected_case_ids=(original.id,)),
+        (original,),
+        pinned,
+        run_id="invalid-judge",
+    )
+    assert report["cases"][0]["attempts"][0]["judge"] is None
+    assert "SECRET-JUDGE" not in json.dumps(report, allow_nan=False)
+
+
+def test_failed_votes_emit_unclassified_human_triage_template() -> None:
+    """No model or runner guesses whether the script or product broke."""
+    original = case("failure", (False, False, False))
+    vote = vote_case(original, PIN, tier="biweekly", today=TODAY)
+    summary = vote_scenario((vote,), tier="biweekly", expected_case_ids=(original.id,))
+    assert summary.triage_required
+    assert triage_templates("run-1", summary) == [
+        {
+            "run": "run-1",
+            "case": "failure",
+            "verdict": None,
+            "reviewer": None,
+            "issue": None,
+        }
+    ]
+
+
+def test_human_triage_requires_explicit_valid_classification() -> None:
+    """Missing, stale or duplicate human judgments are never accepted as a triage."""
+    valid = TriageRecord("run-1", "failure", "script_too_narrow", "@maintainer", 1360)
+    validate_triage("run-1", ("failure",), (valid,))
+    with pytest.raises(ValueError, match="cover exactly"):
+        validate_triage("run-1", ("failure",), ())
+    with pytest.raises(ValueError, match="cover exactly"):
+        validate_triage("run-1", ("failure",), (valid, valid))
+    with pytest.raises(ValueError, match="human reviewer"):
+        validate_triage("run-1", ("failure",), (replace(valid, reviewer="bot"),))
+    with pytest.raises(ValueError, match="human reviewer"):
+        validate_triage(
+            "run-1",
+            ("failure",),
+            (replace(valid, verdict=cast(Any, "not-a-category")),),
+        )
