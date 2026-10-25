@@ -42,30 +42,44 @@ class FakeApi:
 
 
 def review(
-    user: str = "maintainer", *, sha: str = "abc", state: str = "APPROVED",
-    kind: str = "User", submitted: str = "2026-10-25T00:00:00Z",
+    user: str = "maintainer",
+    *,
+    sha: str = "abc",
+    state: str = "APPROVED",
+    kind: str = "User",
+    submitted: str = "2026-10-25T00:00:00Z",
 ) -> dict[str, Any]:
     return {
-        "user": {"login": user, "type": kind}, "commit_id": sha, "state": state,
-        "submitted_at": submitted, "id": 1,
+        "user": {"login": user, "type": kind},
+        "commit_id": sha,
+        "state": state,
+        "submitted_at": submitted,
+        "id": 1,
     }
 
 
 def get(api: FakeApi, *, need_approval: bool = True) -> tuple[dict[int, set[str] | None], bool]:
     return gather(
-        api, closing={42}, pr=99, head_sha="abc", need_approval=need_approval,
+        api,
+        closing={42},
+        pr=99,
+        head_sha="abc",
+        need_approval=need_approval,
         api_error=ApiError,
     )
 
 
-@pytest.mark.parametrize(("actor", "kind", "role", "sha", "expected"), [
-    ("Jianyu010", "User", "write", "abc", True),
-    ("maintainer", "User", "maintain", "abc", True),
-    ("maintainer", "User", "admin", "abc", True),
-    ("maintainer", "User", "write", "abc", False),
-    ("maintainer", "User", "maintain", "old", False),
-    ("opencode[bot]", "Bot", "maintain", "abc", False),
-])
+@pytest.mark.parametrize(
+    ("actor", "kind", "role", "sha", "expected"),
+    [
+        ("Jianyu010", "User", "write", "abc", True),
+        ("maintainer", "User", "maintain", "abc", True),
+        ("maintainer", "User", "admin", "abc", True),
+        ("maintainer", "User", "write", "abc", False),
+        ("maintainer", "User", "maintain", "old", False),
+        ("opencode[bot]", "Bot", "maintain", "abc", False),
+    ],
+)
 def test_only_current_head_maintainer_approval_counts(
     actor: str, kind: str, role: str, sha: str, expected: bool
 ) -> None:
@@ -74,10 +88,12 @@ def test_only_current_head_maintainer_approval_counts(
 
 
 def test_latest_review_supersedes_earlier_approval() -> None:
-    api = FakeApi(reviews=[
-        review(submitted="2026-10-24T00:00:00Z"),
-        review(state="CHANGES_REQUESTED", submitted="2026-10-25T00:00:00Z"),
-    ])
+    api = FakeApi(
+        reviews=[
+            review(submitted="2026-10-24T00:00:00Z"),
+            review(state="CHANGES_REQUESTED", submitted="2026-10-25T00:00:00Z"),
+        ]
+    )
     assert get(api)[1] is False
 
 

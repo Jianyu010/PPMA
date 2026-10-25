@@ -18,9 +18,14 @@ class RacingApi:
     repo = "Jianyu010/PPMA"
 
     def __init__(
-        self, *, second_head: str = "abc", second_body: str = "Closes #42",
-        second_base: str = "baseabc", second_title: str = "ci(hygiene): policy",
-        reported_files: int | None = 1, listed_files: int = 1,
+        self,
+        *,
+        second_head: str = "abc",
+        second_body: str = "Closes #42",
+        second_base: str = "baseabc",
+        second_title: str = "ci(hygiene): policy",
+        reported_files: int | None = 1,
+        listed_files: int = 1,
         second_reported_files: int | None = None,
     ) -> None:
         self.calls = 0
@@ -38,7 +43,8 @@ class RacingApi:
             return {
                 "title": "ci(hygiene): policy" if self.calls == 1 else self.second_title,
                 "changed_files": (
-                    self.reported_files if self.calls == 1 or self.second_reported_files is None
+                    self.reported_files
+                    if self.calls == 1 or self.second_reported_files is None
                     else self.second_reported_files
                 ),
                 "body": "Closes #42" if self.calls == 1 else self.second_body,
@@ -99,10 +105,16 @@ def test_title_edit_without_head_move_is_hard_failure() -> None:
 
 
 def test_stable_event_head_and_base_pass(capsys: Any) -> None:
-    assert hygiene(
-        RacingApi(), 99, expected_head_sha="abc", expected_base_sha="baseabc",
-        expected_base_ref="main",
-    ) == 0
+    assert (
+        hygiene(
+            RacingApi(),
+            99,
+            expected_head_sha="abc",
+            expected_base_sha="baseabc",
+            expected_base_ref="main",
+        )
+        == 0
+    )
     assert "scenario policy (report-only)" in capsys.readouterr().out
 
 
@@ -137,8 +149,11 @@ def test_consistent_multi_file_list_passes(capsys: Any) -> None:
     ],
 )
 def test_cli_binds_pr_head_and_base_from_workflow_event(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-    event_number: int, base_sha: str, expected: int,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    event_number: int,
+    base_sha: str,
+    expected: int,
 ) -> None:
     event = {
         "number": event_number,

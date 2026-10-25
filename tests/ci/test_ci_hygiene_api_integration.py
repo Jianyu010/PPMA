@@ -19,9 +19,11 @@ class FakeApi:
     def json(self, path: str) -> dict[str, Any]:
         if path == "/pulls/99":
             return {
-                "title": "ci(hygiene): policy", "body": self.body,
+                "title": "ci(hygiene): policy",
+                "body": self.body,
                 "changed_files": len(self.files),
-                "head": {"sha": "abc"}, "base": {"ref": "main", "sha": "baseabc"},
+                "head": {"sha": "abc"},
+                "base": {"ref": "main", "sha": "baseabc"},
             }
         if path == "/issues/42":
             return {"labels": [{"name": "type/feature"}]}
@@ -36,19 +38,29 @@ class FakeApi:
 
 
 def test_real_case_path_from_api_satisfies_feature_policy(capsys: Any) -> None:
-    api = FakeApi("Closes #42\nUse cases: updated core-confidence/clear-command", [{
-        "filename": "tests/scenarios/core-confidence/cases/clear-command/case.yaml",
-        "status": "modified",
-    }])
+    api = FakeApi(
+        "Closes #42\nUse cases: updated core-confidence/clear-command",
+        [
+            {
+                "filename": "tests/scenarios/core-confidence/cases/clear-command/case.yaml",
+                "status": "modified",
+            }
+        ],
+    )
     assert hygiene(api, 99) == 0
     assert "scenario policy" not in capsys.readouterr().out
 
 
 def test_deleted_case_from_api_warns(capsys: Any) -> None:
-    api = FakeApi("Closes #42\nUse cases: updated core-confidence/clear-command", [{
-        "filename": "tests/scenarios/core-confidence/cases/clear-command/case.yaml",
-        "status": "removed",
-    }])
+    api = FakeApi(
+        "Closes #42\nUse cases: updated core-confidence/clear-command",
+        [
+            {
+                "filename": "tests/scenarios/core-confidence/cases/clear-command/case.yaml",
+                "status": "removed",
+            }
+        ],
+    )
     assert hygiene(api, 99) == 0
     output = capsys.readouterr().out
     assert "deletion loses retirement history" in output

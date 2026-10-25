@@ -365,10 +365,19 @@ def hygiene(
         maintainer_approved=approved,
     )
     ci_hygiene.changed_files = lambda _base: list(statuses)
-    return int(ci_hygiene.main(
-        ["--title", pr_info["title"], "--body", body, "--base", "origin/" + pr_info["base"]["ref"]],
-        scenario_context=context,
-    ))
+    return int(
+        ci_hygiene.main(
+            [
+                "--title",
+                pr_info["title"],
+                "--body",
+                body,
+                "--base",
+                "origin/" + pr_info["base"]["ref"],
+            ],
+            scenario_context=context,
+        )
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -409,15 +418,16 @@ def main(argv: list[str] | None = None) -> int:
                     or not pr_event.get("base", {}).get("sha")
                     or not pr_event.get("base", {}).get("ref")
                 ):
-                    raise ApiError(
-                        "hygiene: workflow event PR/head does not match requested PR"
-                    )
+                    raise ApiError("hygiene: workflow event PR/head does not match requested PR")
                 expected_head_sha = pr_event["head"]["sha"]
                 expected_base_sha = pr_event["base"]["sha"]
                 expected_base_ref = pr_event["base"]["ref"]
             return hygiene(
-                api, args.pr, expected_head_sha=expected_head_sha,
-                expected_base_sha=expected_base_sha, expected_base_ref=expected_base_ref,
+                api,
+                args.pr,
+                expected_head_sha=expected_head_sha,
+                expected_base_sha=expected_base_sha,
+                expected_base_ref=expected_base_ref,
             )
         else:
             pr_added(api, args.pr, args.out)

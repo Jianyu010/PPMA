@@ -22,8 +22,14 @@ TITLE = re.compile(
     r"(?:\([a-z0-9][a-z0-9,/._-]*\))?!?: \S.*$"
 )
 CI_SENSITIVE = (
-    ".github/", "Makefile", "scripts/ci_", "scripts/scenario_", "ci/", "uv.lock",
-    "pnpm-lock.yaml", ".pre-commit-config.yaml",
+    ".github/",
+    "Makefile",
+    "scripts/ci_",
+    "scripts/scenario_",
+    "ci/",
+    "uv.lock",
+    "pnpm-lock.yaml",
+    ".pre-commit-config.yaml",
 )
 
 # Issue #1370 is a permanent, canonical index view, not a feature implementation tracker.
@@ -35,9 +41,7 @@ CLOSING_REF = re.compile(
     r"(?:(?P<repo>[\w.-]+/[\w.-]+))?#(?P<issue>[1-9]\d*)\b",
     re.IGNORECASE,
 )
-USE_CASES_LINE = re.compile(
-    r"(?im)^\s*(?:[-*]\s*)?(?:\[[ xX]\]\s*)?Use cases\s*:\s*(.*?)\s*$"
-)
+USE_CASES_LINE = re.compile(r"(?im)^\s*(?:[-*]\s*)?(?:\[[ xX]\]\s*)?Use cases\s*:\s*(.*?)\s*$")
 CASE_REFERENCE = re.compile(r"[a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9_-]*\Z")
 YAML_STATUS_RETIRED = re.compile(r"(?m)^status:\s*[\"']?retired[\"']?\s*(?:#.*)?$")
 YAML_REASON = re.compile(r"(?m)^retired_reason:\s*(.+?)\s*$")
@@ -98,9 +102,7 @@ def _declared_fixture(case_yaml: str, relative_path: str) -> bool:
             continue
         value = match.group(1).strip()
         if value.startswith("[") and value.endswith("]"):
-            return relative_path in {
-                item.strip().strip("\"'") for item in value[1:-1].split(",")
-            }
+            return relative_path in {item.strip().strip("\"'") for item in value[1:-1].split(",")}
         if value:
             return False
         for item in lines[index + 1 :]:
@@ -143,14 +145,16 @@ def _scenario_case_change(path: str, status: str, root: Path) -> bool:
         return True
     # An arbitrary new file below fixtures/ is not a new/updated regression case:
     # it must be referenced by this case's canonical fixture list.
-    return len(parts) >= 7 and parts[5] == "fixtures" and _declared_fixture(
-        case_yaml, "/".join(parts[5:])
+    return (
+        len(parts) >= 7
+        and parts[5] == "fixtures"
+        and _declared_fixture(case_yaml, "/".join(parts[5:]))
     )
 
 
 def _reason_is_meaningful(reason: str) -> bool:
     """A template placeholder or generic waiver cannot count as a reviewed reason."""
-    clean = reason.strip().strip('"\' .')
+    clean = reason.strip().strip("\"' .")
     folded = clean.casefold()
     return (
         len(clean) >= 8
@@ -171,10 +175,7 @@ def use_case_declaration(body: str) -> tuple[str | None, str | None]:
             return "not needed", None
         return None, "Use cases: not needed, because needs a concrete non-placeholder reason."
     cases = re.fullmatch(r"(added|updated)\s+(.+)", value, re.IGNORECASE)
-    if cases and all(
-        CASE_REFERENCE.fullmatch(item.strip())
-        for item in cases.group(2).split(",")
-    ):
+    if cases and all(CASE_REFERENCE.fullmatch(item.strip()) for item in cases.group(2).split(",")):
         return cases.group(1).lower(), None
     return None, (
         "Use cases must be 'added <scenario/case>', 'updated <scenario/case>', "
@@ -206,8 +207,10 @@ def _retirement_problems(
                 and parts[-1] == "scenario.yaml"
             )
             or (
-                len(parts) == 6 and parts[:2] == ("tests", "scenarios")
-                and parts[3] == "cases" and parts[-1] == "case.yaml"
+                len(parts) == 6
+                and parts[:2] == ("tests", "scenarios")
+                and parts[3] == "cases"
+                and parts[-1] == "case.yaml"
             )
         ):
             continue
@@ -231,10 +234,12 @@ def _retirement_problems(
         content = file.read_text(encoding="utf-8")
         if YAML_STATUS_RETIRED.search(content):
             reason = YAML_REASON.search(content)
-            value = reason.group(1).strip().strip('"\' .') if reason else ""
-            if not value or value.startswith("#") or value.casefold() in {
-                "null", "none", "~", "todo", "tbd"
-            }:
+            value = reason.group(1).strip().strip("\"' .") if reason else ""
+            if (
+                not value
+                or value.startswith("#")
+                or value.casefold() in {"null", "none", "~", "todo", "tbd"}
+            ):
                 _policy_problem(report, f"{path}: retired entry needs retired_reason.", mode)
 
 
@@ -255,7 +260,9 @@ def check_scenarios(
         )
     _retirement_problems(report, changed, root, context.changed_statuses, context.mode)
     feature_closings = {
-        n for n in closing if context.issue_labels.get(n) is not None
+        n
+        for n in closing
+        if context.issue_labels.get(n) is not None
         and "type/feature" in (context.issue_labels[n] or set())
     }
     unknown = closing - context.issue_labels.keys() | {
@@ -273,9 +280,11 @@ def check_scenarios(
         _policy_problem(report, declaration_problem, context.mode)
     if feature_closings:
         declaration = USE_CASES_LINE.search(body)
-        declared = {
-            item.strip() for item in declaration.group(1).split(None, 1)[1].split(",")
-        } if declaration and action in {"added", "updated"} else set()
+        declared = (
+            {item.strip() for item in declaration.group(1).split(None, 1)[1].split(",")}
+            if declaration and action in {"added", "updated"}
+            else set()
+        )
         has_case = any(
             _scenario_case_change(p, context.changed_statuses.get(p, "modified"), root)
             and f"{PurePosixPath(p).parts[2]}/{PurePosixPath(p).parts[4]}" in declared
@@ -350,7 +359,10 @@ def changed_files(base: str) -> list[str]:
     """Paths changed on this branch since it left ``base`` (three-dot diff)."""
     result = subprocess.run(
         ["git", "diff", "--name-only", f"{base}...HEAD"],
-        cwd=ROOT, capture_output=True, text=True, check=False,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
     )
     if result.returncode != 0:
         raise SystemExit(f"hygiene: git diff {base}...HEAD failed: {result.stderr.strip()}")
@@ -366,7 +378,10 @@ def _from_event(path: str) -> tuple[str, str, str]:
 def _from_gh() -> tuple[str, str, str]:
     result = subprocess.run(
         ["gh", "pr", "view", "--json", "title,body,baseRefName"],
-        cwd=ROOT, capture_output=True, text=True, check=False,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
     )
     if result.returncode != 0:
         raise SystemExit(f"hygiene: gh pr view failed: {result.stderr.strip()}")

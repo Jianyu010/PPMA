@@ -58,14 +58,16 @@ def test_fixture_only_counts_when_declared_by_active_case(tmp_path: Path):
     case.write_text("status: retired\nretired_reason: replaced\n")
     assert any("Closing feature" in w for w in result(tmp_path, FIXTURE).warnings)
 
-@pytest.mark.parametrize("path", [
-    "tests/scenarios/feature-one/cases/safe-case/../other/case.yaml",
-    "tests/scenarios/feature-one/cases/safe-case/fixtures/../../../../../../secret",
-])
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "tests/scenarios/feature-one/cases/safe-case/../other/case.yaml",
+        "tests/scenarios/feature-one/cases/safe-case/fixtures/../../../../../../secret",
+    ],
+)
 def test_traversal_path_never_counts(tmp_path: Path, path: str):
     assert any("Closing feature" in w for w in result(tmp_path, path).warnings)
-
 
 
 def test_missing_changed_scenario_yaml_is_reported(tmp_path: Path):
@@ -82,14 +84,12 @@ def test_missing_changed_scenario_yaml_is_reported(tmp_path: Path):
     assert any("absent from the checked-out tree" in w for w in r.warnings)
 
 
-
 def test_unvalidated_manual_case_md_does_not_satisfy_feature(tmp_path: Path):
     manual = "tests/scenarios/feature-one/cases/safe-case/case.md"
     path = tmp_path / manual
     path.parent.mkdir(parents=True)
     path.write_text("---\nid: safe-case\nstatus: active\n---\n")
     assert any("Closing feature" in w for w in result(tmp_path, manual).warnings)
-
 
 
 def test_symlink_case_yaml_does_not_count(tmp_path: Path):
@@ -99,7 +99,6 @@ def test_symlink_case_yaml_does_not_count(tmp_path: Path):
     case.parent.mkdir(parents=True)
     case.symlink_to(external)
     assert any("Closing feature" in w for w in result(tmp_path, CASE).warnings)
-
 
 
 def test_symlink_fixture_does_not_count(tmp_path: Path):
@@ -114,7 +113,6 @@ def test_symlink_fixture_does_not_count(tmp_path: Path):
     assert any("Closing feature" in w for w in result(tmp_path, FIXTURE).warnings)
 
 
-
 def test_symlinked_case_directory_inside_repo_does_not_count(tmp_path: Path):
     real = tmp_path / "other-case"
     real.mkdir()
@@ -123,7 +121,6 @@ def test_symlinked_case_directory_inside_repo_does_not_count(tmp_path: Path):
     case.parent.parent.mkdir(parents=True)
     case.parent.symlink_to(real, target_is_directory=True)
     assert any("Closing feature" in w for w in result(tmp_path, CASE).warnings)
-
 
 
 def test_symlink_retirement_yaml_warns_without_following_link(tmp_path: Path):
@@ -136,7 +133,6 @@ def test_symlink_retirement_yaml_warns_without_following_link(tmp_path: Path):
     assert any("or is a symlink" in w for w in r.warnings)
 
 
-
 def test_unreferenced_fixture_does_not_satisfy_feature(tmp_path: Path):
     case = tmp_path / CASE
     case.parent.mkdir(parents=True)
@@ -147,26 +143,20 @@ def test_unreferenced_fixture_does_not_satisfy_feature(tmp_path: Path):
     assert any("Closing feature" in w for w in result(tmp_path, FIXTURE).warnings)
 
 
-
 def test_block_list_declared_fixture_counts(tmp_path: Path):
     case = tmp_path / CASE
     case.parent.mkdir(parents=True)
-    case.write_text(
-        "status: active\nfixtures:\n  - fixtures/payload.json\n", encoding="utf-8"
-    )
+    case.write_text("status: active\nfixtures:\n  - fixtures/payload.json\n", encoding="utf-8")
     fixture = tmp_path / FIXTURE
     fixture.parent.mkdir()
     fixture.write_text("{}", encoding="utf-8")
     assert not result(tmp_path, FIXTURE).warnings
 
 
-
 def test_fixture_mentioned_only_in_comment_does_not_count(tmp_path: Path):
     case = tmp_path / CASE
     case.parent.mkdir(parents=True)
-    case.write_text(
-        "status: active\nfixtures: []\n# fixtures/payload.json\n", encoding="utf-8"
-    )
+    case.write_text("status: active\nfixtures: []\n# fixtures/payload.json\n", encoding="utf-8")
     fixture = tmp_path / FIXTURE
     fixture.parent.mkdir()
     fixture.write_text("{}", encoding="utf-8")

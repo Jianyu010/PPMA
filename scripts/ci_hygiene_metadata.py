@@ -44,7 +44,8 @@ def gather(
         try:
             issue = api.json(f"/issues/{number}")
             labels[number] = {
-                str(label["name"]) for label in issue.get("labels", [])
+                str(label["name"])
+                for label in issue.get("labels", [])
                 if isinstance(label, dict) and isinstance(label.get("name"), str)
             }
         except api_error:
@@ -77,8 +78,9 @@ def gather(
             permission = api.json(f"/collaborators/{quote(login, safe='')}/permission")
         except api_error:
             continue
-        if permission.get("role_name") in {"admin", "maintain"} or permission.get(
-            "permission"
-        ) in {"admin", "maintain"}:
+        if permission.get("role_name") in {"admin", "maintain"} or permission.get("permission") in {
+            "admin",
+            "maintain",
+        }:
             return labels, True
     return labels, False

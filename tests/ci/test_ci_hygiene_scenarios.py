@@ -22,7 +22,10 @@ SCENARIO = "tests/scenarios/core-confidence/scenario.yaml"
 
 
 def context(
-    *, feature: bool = False, approved: bool = False, mode: str = "report-only",
+    *,
+    feature: bool = False,
+    approved: bool = False,
+    mode: str = "report-only",
     statuses: dict[str, str] | None = None,
     known: bool = True,
 ) -> ScenarioPolicyContext:
@@ -36,12 +39,21 @@ def context(
 
 
 def report(
-    body: str, files: list[str], root: Path, *, feature: bool = False,
-    approved: bool = False, mode: str = "report-only",
-    statuses: dict[str, str] | None = None, known: bool = True,
+    body: str,
+    files: list[str],
+    root: Path,
+    *,
+    feature: bool = False,
+    approved: bool = False,
+    mode: str = "report-only",
+    statuses: dict[str, str] | None = None,
+    known: bool = True,
 ) -> Report:
     return check(
-        TITLE, body, files, root,
+        TITLE,
+        body,
+        files,
+        root,
         scenario_context=context(
             feature=feature, approved=approved, mode=mode, statuses=statuses, known=known
         ),
@@ -55,9 +67,12 @@ def test_feature_close_without_case_warns_only_in_report_mode(tmp_path: Path) ->
     assert not report(
         "Closes #42", ["src/ppma/x.py"], tmp_path, feature=True, mode="enforce"
     ).warnings
-    assert any("Closing feature" in e for e in report(
-        "Closes #42", ["src/ppma/x.py"], tmp_path, feature=True, mode="enforce"
-    ).errors)
+    assert any(
+        "Closing feature" in e
+        for e in report(
+            "Closes #42", ["src/ppma/x.py"], tmp_path, feature=True, mode="enforce"
+        ).errors
+    )
 
 
 @pytest.mark.parametrize(
@@ -81,9 +96,10 @@ def test_scenario_metadata_only_does_not_count_as_case(tmp_path: Path) -> None:
     path = tmp_path / SCENARIO
     path.parent.mkdir(parents=True)
     path.write_text("status: active\n", encoding="utf-8")
-    assert any("Closing feature" in w for w in report(
-        "Closes #42", [SCENARIO], tmp_path, feature=True
-    ).warnings)
+    assert any(
+        "Closing feature" in w
+        for w in report("Closes #42", [SCENARIO], tmp_path, feature=True).warnings
+    )
 
 
 @pytest.mark.parametrize(
@@ -181,6 +197,7 @@ def test_report_only_warning_is_github_annotation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from scripts import ci_hygiene
+
     monkeypatch.setattr(ci_hygiene, "changed_files", lambda _base: [])
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     result = ci_hygiene.main(
@@ -206,15 +223,18 @@ def test_retiring_only_case_is_not_new_feature_coverage(tmp_path: Path) -> None:
     assert any("Closing feature" in w for w in r.warnings)
 
 
-@pytest.mark.parametrize("bad", [
-    "Use cases: TODO",
-    "Use cases: not needed, because <reason>",
-    "Use cases: not needed because metadata only",
-    "Use cases: added <scenario/case>",
-    "Use cases: added",
-    "Use cases: updated foo",
-    "Use cases: not needed, because TODO",
-])
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "Use cases: TODO",
+        "Use cases: not needed, because <reason>",
+        "Use cases: not needed because metadata only",
+        "Use cases: added <scenario/case>",
+        "Use cases: added",
+        "Use cases: updated foo",
+        "Use cases: not needed, because TODO",
+    ],
+)
 def test_invalid_or_placeholder_single_declaration_warns(tmp_path: Path, bad: str) -> None:
     r = report("Part of #42\n" + bad, [], tmp_path, feature=True)
     assert any("Use cases" in w for w in r.warnings)
@@ -248,7 +268,9 @@ def test_feature_declared_case_must_match_real_changed_case(tmp_path: Path) -> N
     case.parent.mkdir(parents=True)
     case.write_text("status: active\n", encoding="utf-8")
     r = report(
-        "Closes #42\nUse cases: updated unrelated/not-the-case", [CASE], tmp_path,
+        "Closes #42\nUse cases: updated unrelated/not-the-case",
+        [CASE],
+        tmp_path,
         feature=True,
     )
     assert any("Closing feature" in w for w in r.warnings)
@@ -256,6 +278,7 @@ def test_feature_declared_case_must_match_real_changed_case(tmp_path: Path) -> N
 
 def test_single_valid_use_cases_action_is_stable(tmp_path: Path) -> None:
     from scripts.ci_hygiene import use_case_action
+
     assert use_case_action(DECLARATION) == "not needed"
     assert use_case_action(COVERAGE) == "updated"
     assert use_case_action("Use cases: TODO") is None
