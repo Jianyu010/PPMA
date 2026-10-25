@@ -658,7 +658,7 @@ closed (§11.4).
 
 `python -m tests.scenarios index` renders every scenario and case (ID, title, tier, status,
 platforms, last verdict from the newest weekly `run.json` if given) as Markdown. The weekly
-workflow writes it into the body of one pinned, never-closing issue, labelled `type/test` and
+workflow writes it into the body of the protected **Issue #1370**, labelled `type/test` and
 `area/ci`. The repo is the source of truth; nobody edits the issue body. When the weekly index
 writer is implemented and enabled, it **must** read the pinned issue state before publishing;
 if closed (even by a direct/manual action), it reopens the issue using `issues: write` **before**

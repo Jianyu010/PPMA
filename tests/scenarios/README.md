@@ -37,6 +37,8 @@ vote behavior belong to #1286/#1284. Manual `case.md`/sign-off and distillation 
 headless GUI execution belongs to #1293; the feature-PR gate belongs to #1292, in report-only mode
 until #1283 approves the policy. Existing `make soak`, `make live`, and their strict proofs stay on.
 
-The future pinned, never-closing issue index should be generated from `index` on a known main SHA;
-the issue itself must never be closed by PR keywords. The current #1285 implementation issue is
-not the protected index and may close only when its acceptance evidence is complete.
+The pinned, never-closing scenario index is **Issue #1370**; generate its contents from
+`index` on a known main SHA. Never close it with PR body, title or commit-message keywords.
+#1285 is the completed implementation issue, **not** the permanent index. PR hygiene
+hard-fails closing #1370 from day one and reports feature-case declarations as warnings
+until the owner decides #1283 D2.

@@ -421,6 +421,8 @@ failure locally with the same target.
 |---|---|---|
 | hygiene: issue link | the PR body has no `Closes #n` / `Part of #n` | edit the PR body (re-runs only hygiene) |
 | hygiene: title | the title is not a Conventional Commit | edit the title |
+| hygiene: feature scenarios (#1292) | PR lacks a valid `Use cases:` declaration, feature-closing case/approved exception, or retirement reason | add/update real case or explain waiver; **warning only** pending #1283 D2; `make check` still enforces floor |
+| hygiene: protected reservoir #1370 | PR body, title or commit message would close the permanent scenario index | replace closing keywords with `Refs #1370`/`Part of #1370`; **always hard-fail** |
 | hygiene: generated | `contracts/generated/` changed without `contracts/src/` | change the models, `make contracts` |
 | hygiene: secrets | gitleaks finds a secret in the PR's commits | remove it from history, rotate the secret |
 | `ready` removed | not a maintainer / draft / conflicts (or not computed yet) / tier 1 not green / new commits / title, body or base edited | nothing to do: the automatic route judges the PR; fix what it names and push |
