@@ -8,11 +8,12 @@ other renders ``undefined`` on the card and passes both suites - a silently blan
 failure, which is the expensive kind, because nothing tells the owner the sentence is missing.
 
 So these two tests take the key list from the consumer rather than from the model. The JavaScript
-is parsed for the properties it reads off ``view``, ``settings``, ``local`` and ``job``; the first
-test serves that payload out of a composed app and asks for those keys, and the second asks the job
-model the same question. The install row needs a real downloader to reach over HTTP, so it is
-checked against ``InstallJob`` instead of a response: that is the model those endpoints serialise,
-and it is the half a rename would break.
+is parsed for the properties it reads off ``view``, ``settings``, ``local`` and ``job``, and each
+test asks a served answer for those keys: the first the composed app's ``GET /_local/routing``, the
+second the install endpoints' own record, walked to its settled state by a stand-in runtime so the
+gate still touches no daemon and no network. Asking a response rather than the model is the
+stronger question - an endpoint that returned some other shape, or dropped a field on the way out,
+would pass a model-level check and blank the row.
 
 A rename on either side fails here. A new read added to the card fails here until the payload
 carries it, which is the point: the card cannot ask for a field the server does not send.
@@ -29,8 +30,12 @@ from fastapi.testclient import TestClient
 
 from ppma.bootstrap import build
 from ppma.bootstrap.engine_runtime import EngineManager
-from ppma.hyper_agent.ports.local_install import InstallJob
 from ppma.hyper_agent.ports.settings import EngineUpdate
+from tests.hyper_agent.test_engine_routing_settings import (
+    _client_for,
+    _FakeRuntime,
+    _wait,
+)
 from tests.hyper_agent.test_engine_runtime import MemorySecrets
 
 ASSETS = Path(__file__).resolve().parents[2] / "src/ppma/api/gui_assets/js"
@@ -102,12 +107,37 @@ def test_the_payload_carries_every_key_the_card_reads(routing_client: TestClient
     )
 
 
-def test_the_install_row_reads_only_fields_the_job_carries() -> None:
-    """D06: the row that shows a download in flight reads a record that has those fields.
+@pytest.fixture
+def install_client(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[tuple[TestClient, _FakeRuntime]]:
+    """A settings client whose install runtime is a stand-in, so no walk touches a daemon."""
+    yield from _client_for(tmp_path, monkeypatch, _FakeRuntime())
 
-    Reached through the model, not a response: building a job means a downloader, and no test here
-    touches the network. ``GET /_local/routing/local/install/{job_id}`` serialises this model, so a
-    field the card reads and the model lacks is a blank cell on the owner's screen.
+
+def test_the_install_row_reads_only_fields_the_job_response_carries(
+    install_client: tuple[TestClient, _FakeRuntime],
+) -> None:
+    """D06: the row that shows a download in flight reads a record the server actually sends.
+
+    Both answers the card can hold are asked for: the 202 that opens the job, and the settled
+    record the poll lands on. A key missing from the first would blank the row for as long as the
+    download runs, which is the whole time the owner is watching it.
     """
-    missing = _reads("job") - set(InstallJob.model_fields)
-    assert not missing, f"the install row reads fields the job model does not carry: {missing}"
+    client, _ = install_client
+    started = client.post(
+        "/_local/routing/local/install",
+        json={"catalog_id": "qwen3-8b", "snapshot_id": "snap-fixed", "idempotency_key": "click-1"},
+    )
+    assert started.status_code == 202
+    opened = started.json()
+    done = _wait(client, opened["job_id"])
+
+    missing_opened = _reads("job") - set(opened)
+    assert not missing_opened, (
+        f"the install row reads fields the job's first answer does not carry: {missing_opened}"
+    )
+    missing_done = _reads("job") - set(done)
+    assert not missing_done, (
+        f"the install row reads fields the settled job does not carry: {missing_done}"
+    )
