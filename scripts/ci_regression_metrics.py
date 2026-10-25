@@ -155,8 +155,13 @@ def _finite_median(values: list[float]) -> float:
     middle = len(ordered) // 2
     if len(ordered) % 2:
         return _finite_computed(ordered[middle])
-    # (left + right) / 2 overflows for two large, valid floats.
-    return _finite_computed(ordered[middle - 1] / 2 + ordered[middle] / 2)
+    left, right = ordered[middle - 1], ordered[middle]
+    # Halving each first can underflow subnormal inputs to zero. Prefer the
+    # direct sum when representable; only split the operands on overflow.
+    total = left + right
+    if math.isfinite(total):
+        return _finite_computed(total / 2)
+    return _finite_computed(left / 2 + right / 2)
 
 
 def _read_json(path: Path) -> dict[str, Any]:
