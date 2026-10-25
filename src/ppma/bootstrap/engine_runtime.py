@@ -628,6 +628,8 @@ def _shadow_evidence(evidence: EngineEvidence) -> ShadowEvidence:
         lower_bound=evidence.lower_bound,
         blockers=evidence.blockers(),
         sufficient=evidence.sufficient(),
+        draw_rates=evidence.draw_rates,
+        unrated=evidence.unrated,
     )
 
 

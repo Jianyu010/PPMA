@@ -1055,7 +1055,12 @@ def test_the_diagnostics_say_why_no_shadow_pairs_exist(
 def test_the_diagnostics_carry_what_a_shadow_run_spent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """B08: a comparison's spend is part of the counts the owner reads, not only its coverage."""
+    """B08: a comparison's spend is part of the counts the owner reads, not only its coverage.
+
+    The same run pins H09's last hop: the rate the pair was drawn at is on the record, and the
+    report hands it on unchanged. A field that stopped between the store and the diagnostics route
+    would leave §18.3's sampling ratio published on paper only.
+    """
 
     class Counting:
         """A local engine that answers at once and reports a spend a reader can check."""
@@ -1105,6 +1110,10 @@ def test_the_diagnostics_carry_what_a_shadow_run_spent(
     assert (shadow.costed, shadow.uncosted) == (1, 0)
     # Non-vacuous: the same run is what the coverage counts, so the spend is not a stray number.
     assert (shadow.answered, shadow.settled) == (1, 1)
+    # H09: and the rate the pair was drawn at reaches the report beside the share it explains.
+    (profile,) = shadow.profiles.values()
+    assert profile.draw_rates == ((1.0, "warmup", 1),)
+    assert profile.unrated == 0
 
 
 def test_put_routing_saves_the_dial(client: TestClient) -> None:

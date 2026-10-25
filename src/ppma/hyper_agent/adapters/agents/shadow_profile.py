@@ -149,6 +149,32 @@ class EngineEvidence:
     unjudged: int = 0
     anchors: int = 0
     critical_failures: int | None = None
+    draw_rates: tuple[tuple[float, str, int], ...] = ()
+    """The rate each case was drawn at, with the window it was drawn in, counting cases (§18.3).
+
+    §18.3's last paragraph asks the report to carry the *sampling ratio* rather than a score alone,
+    and this is that ratio: one ``(probability, window, count)`` per rate the sample was actually
+    drawn under, most frequent rate first. The rate travels with the pair from ``decide`` (§10.3),
+    so this is read from what happened rather than recomputed from a configuration that may have
+    moved since.
+
+    It is here to be *reported*, never divided by. Dividing a sample by its draw chance estimates
+    the traffic it came from, and §18.3 refuses exactly that from this sample: the pairs held are
+    the asks the API answered first and the draw said yes to, so a harder-than-average request is
+    over-represented by construction and no rate can put back the easy ones nobody sampled. A
+    reader who wants a share of traffic quality has to come with a local-first audit sample, which
+    this build does not take. The two windows are kept apart for the same reason they exist: the
+    warmup rate is not the steady one, and pooling them would report a mixture as a ratio.
+    """
+    unrated: int = 0
+    """Cases whose own record carries no usable draw rate, so no ratio can be stated for them.
+
+    A rate of zero on a stored pair contradicts itself — nothing with a zero chance is drawn — and
+    a rate above one is not a probability; both are counted here rather than dropped, because a
+    sample that quietly loses the pairs it cannot explain reports a cleaner ratio than it has. A
+    hand-built or older record is what this is expected to catch; the live path always stamps the
+    rate ``decide`` answered (§10.3).
+    """
 
     @property
     def agreement(self) -> float | None:
@@ -284,9 +310,21 @@ def _evidence(
     A failure is a judged case and is checked first, because a run that failed has no verdict to
     read: §18.3 counts a technical failure as a known substitution failure, which is what keeps it
     out of ``unjudged`` while still keeping it out of ``equivalent``.
+
+    The draw rates are counted over the same cases — every pair in the sample was offered, so every
+    one of them has a ratio to report — and a case whose rate is not a probability in ``(0, 1]`` is
+    counted as unrated instead of being folded into a rate it was not drawn at.
     """
     equivalent = differs = failed = unjudged = 0
+    rates: dict[tuple[float, str], int] = {}
+    unrated = 0
     for record in records:
+        probability = record.pair.probability
+        if 0.0 < probability <= 1.0:
+            drawn_at = (probability, record.pair.window)
+            rates[drawn_at] = rates.get(drawn_at, 0) + 1
+        else:
+            unrated += 1
         if record.failure is not None:
             failed += 1
         elif record.verdict is not None and record.verdict.name == EQUIVALENT:
@@ -306,4 +344,11 @@ def _evidence(
         differs=differs,
         failed=failed,
         unjudged=unjudged,
+        draw_rates=tuple(
+            sorted(
+                ((rate, window, count) for (rate, window), count in rates.items()),
+                key=lambda item: (-item[0], item[1]),
+            )
+        ),
+        unrated=unrated,
     )

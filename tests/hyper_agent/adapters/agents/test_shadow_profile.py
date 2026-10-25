@@ -9,6 +9,12 @@ never pollute a new profile). It also carries §18.3's worked example: 50 refere
 2 unknown, one technical failure, and the three numbers that follow from them: 86%, a lower bound
 of 73.81%, and 96% judged coverage.
 
+H09 is here too: §18.3 asks a report to state the rate its sample was drawn at beside the share,
+and to say what that sample cannot stand for. The rate is reported with its window and never
+divided by, because these pairs are the hard asks the API answered first — so the tests below pin
+that no rate moves the share, and that a rate which is not a probability is counted as unrated
+rather than quietly dropped.
+
 The point of these tests is that the numbers cannot flatter a model. A build with no rubric and no
 price version must report blockers rather than a score it cannot support, and the middle of the
 dial must stay closed for a reason a reader can check, not because a constant happens to be false.
@@ -76,6 +82,8 @@ _DRAWN = object()
 def _pair(
     *,
     request_id: str = "req-1",
+    probability: float = 1.0,
+    window: str = "warmup",
     shape: Any = None,
     space: str | None = None,
     instructions: str = "reply",
@@ -90,8 +98,8 @@ def _pair(
     return ShadowPair(
         request_id=request_id,
         task="converse.reply",
-        probability=1.0,
-        window="warmup",
+        probability=probability,
+        window=window,
         created_at=NOW,
         request=request,
         api_text=api_text,
@@ -110,6 +118,8 @@ def _pair(
 def _record(
     *,
     request_id: str = "req-1",
+    probability: float = 1.0,
+    window: str = "warmup",
     shape: Any = None,
     space: str | None = None,
     instructions: str = "reply",
@@ -125,6 +135,8 @@ def _record(
     return ShadowRecord(
         pair=_pair(
             request_id=request_id,
+            probability=probability,
+            window=window,
             shape=shape,
             space=space,
             instructions=instructions,
@@ -559,3 +571,78 @@ def test_a_pair_with_no_recorded_runtime_is_never_pooled_with_a_known_one() -> N
     assert found[_row()].references == 1, "the unnamed build keeps the unrecorded row"
     assert found[_row()].runtime is None
     assert len(found) == 2, "an unknown runtime never joins a known one"
+
+
+def test_the_rate_a_sample_was_drawn_at_is_reported_beside_its_share() -> None:
+    """H09, §18.3: the ratio travels with the share, and a reader can see what it came from.
+
+    One row, three cases at a tenth and one at a whole: the report says so with counts, highest
+    rate first. The shares themselves are one agreement out of four either way — the ratio is
+    context for the number, not an input to it.
+    """
+    evidence = _one(
+        [
+            _differed(request_id="req-1", probability=0.1),
+            _differed(request_id="req-2", probability=0.1),
+            _differed(request_id="req-3", probability=0.1),
+            _agreed(request_id="req-4", probability=1.0),
+        ]
+    )
+    assert evidence.draw_rates == ((1.0, "warmup", 1), (0.1, "warmup", 3))
+    assert evidence.references == 4
+    assert evidence.agreement == pytest.approx(0.25), "the share is what happened, not a rate"
+    assert evidence.unrated == 0
+
+
+def test_a_rate_never_scales_the_share_it_was_drawn_at() -> None:
+    """H09, §18.3's last paragraph: the sampling ratio is reported, never divided by.
+
+    The same four cases drawn at a tenth and at a whole must report the same share. Weighting by
+    the draw chance would turn this sample into an estimate of all traffic, and §18.3 refuses that
+    estimate from a sample that only holds the asks the API answered first: the easy ones nobody
+    sampled would be counted as if the rate could conjure them back.
+    """
+    rare = [_agreed(request_id="req-1", probability=0.1), _differed(request_id="req-2")]
+    common = [_agreed(request_id="req-1", probability=1.0), _differed(request_id="req-2")]
+    assert _one(rare).agreement == _one(common).agreement
+    assert _one(rare).lower_bound == _one(common).lower_bound
+    assert _one(rare).sufficient() == _one(common).sufficient()
+    assert _one(rare).draw_rates != _one(common).draw_rates, "only the ratio differs"
+
+
+def test_the_warmup_rate_and_the_steady_rate_are_reported_apart() -> None:
+    """H09: two windows are two rates, and pooling them would report a mixture as one.
+
+    The same chance in both windows still counts twice, because it is two stages of the sampler:
+    warmup decides how much of the traffic gets drawn at all and the steady rate is the one that
+    governs a running build (§10.3). A reader who saw ``(0.5, 4)`` could not tell which stage that
+    came from, and §18.3 line 513 keeps the stages of a run apart for the same reason.
+    """
+    evidence = _one(
+        [
+            _agreed(request_id="req-1", probability=0.5, window="warmup"),
+            _differed(request_id="req-2", probability=0.5, window="steady"),
+            _differed(request_id="req-3", probability=0.5, window="steady"),
+        ]
+    )
+    assert evidence.draw_rates == ((0.5, "steady", 2), (0.5, "warmup", 1))
+    assert sum(count for _, _, count in evidence.draw_rates) == evidence.references
+
+
+def test_a_rate_that_is_not_a_probability_is_counted_rather_than_drawn() -> None:
+    """H09: a case whose record cannot state a ratio is counted, so the sample cannot look clean.
+
+    Zero is "never drawn" and nothing above one is a chance; a build that dropped both would report
+    the rate of the pairs it liked and say nothing about the rest. They stay in the sample's
+    references all the same — the case happened — and ``unrated`` is where a reader sees them.
+    """
+    evidence = _one(
+        [
+            _agreed(request_id="req-1"),
+            _agreed(request_id="req-2", probability=0.0),
+            _differed(request_id="req-3", probability=1.5),
+        ]
+    )
+    assert evidence.draw_rates == ((1.0, "warmup", 1),)
+    assert evidence.unrated == 2
+    assert evidence.references == 3, "an unstated rate does not remove the case from the sample"

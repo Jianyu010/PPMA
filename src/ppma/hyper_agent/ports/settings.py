@@ -429,6 +429,28 @@ class ShadowEvidence(BaseModel):
     blockers: tuple[str, ...] = ()
     sufficient: bool = False
     """Whether every precondition holds; false for every model today, by design (#773)."""
+    draw_rates: tuple[tuple[float, str, int], ...] = ()
+    """The rate each case was drawn at, with its window, counting cases (§18.3, §20 H09).
+
+    §18.3 asks a report to state the sampling ratio beside the share, and this is it: one
+    ``(probability, window, count)`` per rate this row was actually drawn under, highest rate
+    first. The rate is the one the sampler answered at the draw (§10.3) and the window says whether
+    that was the warmup or the steady rate, so the two are reported apart rather than pooled.
+
+    It is reported and never divided by. §18.3's last paragraph permits the ratio and refuses the
+    extrapolation: these pairs are the asks the API answered first and the draw then said yes to,
+    so the sample over-represents the hard ones by construction, and no rate restores the easy asks
+    nobody sampled. A share of traffic quality needs a local-first audit sample, which this build
+    does not take; a reader must not read these numbers as one.
+    """
+    unrated: int = 0
+    """Cases whose own record carries no usable draw rate, so no ratio can be stated for them.
+
+    Counted rather than dropped, so a sample cannot look cleaner than it is: a stored pair with a
+    rate of zero (nothing at no chance is ever drawn) or above one (not a probability) lands here
+    instead of in ``draw_rates``. The live path always stamps what ``decide`` answered, so this is
+    expected to catch hand-built and older records rather than current traffic.
+    """
 
 
 class ShadowCoverage(BaseModel):
