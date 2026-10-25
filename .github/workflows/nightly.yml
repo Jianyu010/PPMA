@@ -2,6 +2,9 @@
 # with `make nightly`.
 #
 # - check: tier 1 (`make check`) on main, reusing ci.yml.
+# - caps: the soak and live jobs' `timeout-minutes`, computed in a shell step: GitHub expressions
+#   have no arithmetic, and an arithmetic expression makes GitHub reject the whole workflow file,
+#   so no night starts at all (#1325).
 # - soak: the live-model soak (`make soak`, #330) on main (ADR-0021 Amendment 3 point 3, #442).
 #   OFF until the owner turns it on: the repository variable SOAK_NIGHTLY=true runs it every night;
 #   a dispatch with `soak: true` runs it once. Off, the job only says so and succeeds. The agent is
@@ -89,8 +92,8 @@ jobs:
   # A scheduled run is the fallback starter (#1304): it runs only when no other night run exists
   # for tonight, and otherwise cancels itself, so a cancelled run is no completed night for the
   # watchdog. It fails open: an error leaves `run` unset and the night goes ahead. A dispatch skips
-  # this job. The jobs below start on `run != 'false'` and not after a cancel; `live` and `report`
-  # follow `soak` and `check`, which a cancelled duplicate skips.
+  # this job. The jobs below that need it start on `run != 'false'` and not after a cancel; `live`
+  # and `report` follow `soak` and `check`, which a cancelled duplicate skips.
   night:
     if: ${{ github.event_name == 'schedule' }}
     runs-on: [self-hosted, ppma-gate] # main's code only (#342)
@@ -129,6 +132,46 @@ jobs:
             echo "::warning::could not fetch scripts/ci_nightly_watchdog.py; running the night"
           fi
 
+  # The night's job caps, computed in shell because GitHub expressions have no arithmetic and no
+  # max(): an arithmetic expression makes GitHub reject the whole workflow file, so no night
+  # started at all since 2026-10-22 (#1325). No `needs` and no `if` (the `night` job is skipped on
+  # a dispatch, so its outputs cannot carry this): it runs on schedule and dispatch alike, and the
+  # soak and live jobs read its outputs.
+  caps:
+    runs-on: [self-hosted, ppma-gate]
+    timeout-minutes: 2
+    permissions: {}
+    outputs:
+      soak: ${{ steps.caps.outputs.soak }}
+      live: ${{ steps.caps.outputs.live }}
+    steps:
+      - name: Compute the soak and live job caps
+        id: caps
+        shell: bash
+        env:
+          LIMIT: ${{ vars.SOAK_LLM_TIMEOUT || '120' }}
+        run: |
+          case "$LIMIT" in
+            ''|*[!0-9]*)
+              echo "::warning::SOAK_LLM_TIMEOUT is not a positive integer ($LIMIT); using 120"
+              LIMIT=120
+              ;;
+          esac
+          if [ "$LIMIT" -ge 180 ]; then
+            soak=$(( LIMIT + 120 ))
+          else
+            soak=300
+          fi
+          if [ "$LIMIT" -ge 84 ]; then
+            live=$(( (75 * LIMIT + 1860 + 59) / 60 + 20 ))
+          else
+            live=156
+          fi
+          {
+            echo "soak=$soak"
+            echo "live=$live"
+          } >> "$GITHUB_OUTPUT"
+
   check:
     needs: [night]
     if: ${{ !cancelled() && needs.night.outputs.run != 'false' }}
@@ -137,15 +180,15 @@ jobs:
       contents: read
 
   soak:
-    needs: [night]
+    needs: [night, caps]
     if: ${{ !cancelled() && needs.night.outputs.run != 'false' && github.ref == 'refs/heads/main' }}
     runs-on: ${{ fromJSON(vars.SOAK_RUNNER || '["self-hosted","ppma-gate"]') }}
     # The job must outlast both of the night's phases (history and operations), each with its own
     # phase and drain guard, or the driver's own guard can never fire before GitHub cancels it: 60
     # asks at the configured limit plus two hours of setup, 300 min when the guards' own floors
-    # (60 + 30 min, twice) already exceed that. Expressions have no max(), hence the comparison:
-    # 300 min at today's 120 s; 720 at 600 (#564 F11, F15).
-    timeout-minutes: ${{ fromJSON(vars.SOAK_LLM_TIMEOUT || '120') >= 180 && fromJSON(vars.SOAK_LLM_TIMEOUT || '120') + 120 || 300 }}
+    # (60 + 30 min, twice) already exceed that. The `caps` job computes it in shell (GitHub
+    # expressions have no arithmetic, #1325): 300 min at today's 120 s; 720 at 600 (#564 F11, F15).
+    timeout-minutes: ${{ fromJSON(needs.caps.outputs.soak || '300') }}
     permissions:
       contents: read
     outputs:
@@ -324,15 +367,16 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   live:
-    needs: [soak]
+    needs: [soak, caps]
     if: ${{ always() && github.ref == 'refs/heads/main' && needs.soak.result != 'skipped' }}
     runs-on: ${{ fromJSON(vars.SOAK_RUNNER || '["self-hosted","ppma-gate"]') }}
     # The job runs every live test in order, so it must outlast the sum of their own outer waits:
     # meal 3 x WAIT, request WAIT, language 3 x WAIT + SETTLE, moved reminder 6 x SETTLE, health
     # SETTLE, with WAIT = max(240, 5 * limit + 60) and SETTLE = max(600, 5 * limit + 180) seconds
     # (tests/live). That sum is 7 x WAIT + 8 x SETTLE, i.e. (75 * limit + 1860) / 60 minutes plus
-    # 20 min of setup; the comparison keeps the floor the guards set below 84 s (#564 F9, F12, F14).
-    timeout-minutes: ${{ fromJSON(vars.SOAK_LLM_TIMEOUT || '120') >= 84 && (75 * fromJSON(vars.SOAK_LLM_TIMEOUT || '120') + 1860) / 60 + 20 || 156 }}
+    # 20 min of setup; the `caps` job computes it in shell, rounded up (GitHub expressions have no
+    # arithmetic, #1325), keeping the floor the guards set below 84 s (#564 F9, F12, F14).
+    timeout-minutes: ${{ fromJSON(needs.caps.outputs.live || '201') }}
     permissions:
       contents: read
     outputs:

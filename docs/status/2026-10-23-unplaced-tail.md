@@ -1,1 +1,0 @@
-- 2026-10-23 — **Rule 12 keeps "none other than" and knows more leads (#1313)**: an `unplaced` item "none other than Alex accepted PPMA's invitation" is kept; "It's nothing", "That's none" and "I see nothing" are dropped. A "no" with its reason after a separator is still always dropped; reading that reason moved to #1326.
