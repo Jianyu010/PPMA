@@ -247,9 +247,11 @@ class ActionsTests(unittest.TestCase):
             EOFError("short read"),
         )
         for error in errors:
-            with self.subTest(error=type(error).__name__):
-                with patch.object(zipfile.ZipFile, "open", side_effect=error):
-                    assert self.assess_artifact(blob) == "BLOCKED"
+            with (
+                self.subTest(error=type(error).__name__),
+                patch.object(zipfile.ZipFile, "open", side_effect=error),
+            ):
+                assert self.assess_artifact(blob) == "BLOCKED"
 
     def test_safe_nonempty_nested_artifact_still_passes(self) -> None:
         blob = zip_members(
