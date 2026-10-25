@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import http.client
 import json
+import subprocess
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -256,8 +259,8 @@ def test_isolated_fake_server_uses_sanitized_env_and_always_stops(monkeypatch: A
 
     monkeypatch.setenv("OPENAI_API_KEY", "should-never-inherit")
     monkeypatch.setenv("PPMA_OWNER_TOKEN", "should-never-inherit")
-    monkeypatch.setattr(gui_browser.subprocess, "Popen", launch)
-    monkeypatch.setattr(gui_browser.http.client, "HTTPConnection", Connection)
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    monkeypatch.setattr(http.client, "HTTPConnection", Connection)
     with gui_browser.isolated_fake_server() as origin:
         assert origin.startswith("http://127.0.0.1:")
     assert processes[-1].stopped
@@ -279,7 +282,7 @@ def test_isolated_fake_server_exiting_early_is_not_pass(monkeypatch: Any) -> Non
         def wait(self, *, timeout: int) -> int:
             return 3
 
-    monkeypatch.setattr(gui_browser.subprocess, "Popen", lambda *a, **k: Exited())
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: Exited())
     with (
         pytest.raises(GuiCaseError, match="exited before becoming ready"),
         gui_browser.isolated_fake_server(startup_seconds=0.5),
@@ -325,9 +328,9 @@ def test_fake_readiness_refuses_http_redirect_even_with_ledger_shaped_body(
         def close(self) -> None:
             return None
 
-    monkeypatch.setattr(gui_browser.subprocess, "Popen", lambda *a, **k: Process())
-    monkeypatch.setattr(gui_browser.http.client, "HTTPConnection", Connection)
-    monkeypatch.setattr(gui_browser.time, "sleep", lambda _: None)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: Process())
+    monkeypatch.setattr(http.client, "HTTPConnection", Connection)
+    monkeypatch.setattr(time, "sleep", lambda _: None)
     with (
         pytest.raises(GuiCaseError, match="did not become ready"),
         gui_browser.isolated_fake_server(startup_seconds=0.01),
@@ -374,7 +377,7 @@ def test_owner_api_uses_direct_loopback_socket_and_never_redirects(
             self.closed = True
 
     monkeypatch.setenv("HTTPS_PROXY", "http://example.test:9999")
-    monkeypatch.setattr(gui_browser.http.client, "HTTPConnection", Connection)
+    monkeypatch.setattr(http.client, "HTTPConnection", Connection)
     assert _local_json("http://127.0.0.1:8765", "GET", "/_local/ledger") == {"head": 1}
     with pytest.raises(GuiCaseError, match="HTTP 302"):
         _local_json(
@@ -414,7 +417,7 @@ def test_owner_api_rejects_non_json_and_oversized_evidence(monkeypatch: Any) -> 
         def close(self) -> None:
             return None
 
-    monkeypatch.setattr(gui_browser.http.client, "HTTPConnection", Connection)
+    monkeypatch.setattr(http.client, "HTTPConnection", Connection)
     with pytest.raises(GuiCaseError, match="invalid JSON"):
         _local_json("http://127.0.0.1:8765", "GET", "/_local/ledger")
     with pytest.raises(GuiCaseError, match="size limit"):
