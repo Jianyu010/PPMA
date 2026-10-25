@@ -198,7 +198,9 @@ async def test_jiuwenswarm_test_waits_for_agent_card_before_one_bounded_ask(
     class OrderedReply(ReplyAgent):
         async def ask(self, request: AskRequest) -> AskAnswer:
             events.append("ask")
-            budgets.append(request.budget.max_seconds)
+            max_seconds = request.budget.max_seconds
+            assert max_seconds is not None
+            budgets.append(max_seconds)
             return await super().ask(request)
 
     manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
