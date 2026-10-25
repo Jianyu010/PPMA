@@ -333,16 +333,21 @@ def _stop_server_process(process: subprocess.Popen[bytes]) -> None:
             process.wait(timeout=5)
         return
 
-    # Non-POSIX and test doubles without a session PID.
+    # Non-POSIX and test doubles without a session PID. The child can exit
+    # between poll and terminate; teardown must preserve the first GUI error.
     if process.poll() is None:
-        process.terminate()
+        with suppress(OSError):
+            process.terminate()
     try:
         process.wait(timeout=5)
     except subprocess.TimeoutExpired:
-        process.kill()
+        with suppress(OSError):
+            process.kill()
         # A stubborn process must not mask the original GUI failure.
-        with suppress(subprocess.TimeoutExpired):
+        with suppress(OSError, subprocess.TimeoutExpired):
             process.wait(timeout=5)
+    except OSError:
+        pass
 
 
 @contextmanager
@@ -475,7 +480,10 @@ def main(argv: list[str] | None = None) -> int:
         # Both module and file CLI forms must validate through the reservoir.
         from tests.scenarios.schema import Case, _read_yaml
 
-        case = Case.model_validate(_read_yaml(args.case)).model_dump(mode="json")
+        # Preserve user-specified GUI step shape, without synthesized None values.
+        case = Case.model_validate(_read_yaml(args.case)).model_dump(
+            mode="json", exclude_none=True
+        )
         if args.spawn_fake:
             with isolated_fake_server() as origin:
                 result = run(
