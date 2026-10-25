@@ -1,0 +1,59 @@
+# Weekly observation only (#1284); no tag/ref writes, candidate cutoff or release gate.
+# The real full automated Weekly lane remains blocked on owner policy #1283.
+name: Cadence evidence (report-only)
+on:
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: ppma-cadence-evidence
+  cancel-in-progress: false
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  audit:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: [self-hosted, ppma-gate]
+    timeout-minutes: 10
+    steps:
+      - name: Fetch main's read-only audit scripts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.sha }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/cadence/scripts"
+          chmod 700 "$RUNNER_TEMP/cadence"
+          for name in ci_gate.py ci_cadence.py ci_cadence_actions.py ci_cadence_audit.py; do
+            # The bearer token must never appear in curl's argv or logs.
+            printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+              curl -fsSL --config - --connect-timeout 10 --max-time 30 --retry 2 \
+                -H "Accept: application/vnd.github.raw" \
+                -o "$RUNNER_TEMP/cadence/scripts/$name" \
+                "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/$name?ref=$REF"
+          done
+          touch "$RUNNER_TEMP/cadence/scripts/__init__.py"
+
+      - name: Inspect authenticated Nightly evidence without promotion
+        shell: bash
+        env:
+          PYTHONPATH: ${{ runner.temp }}/cadence
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          # Do not import a stale/untrusted scripts package from the runner workspace.
+          cd "$RUNNER_TEMP/cadence"
+          PYTHONSAFEPATH=1 python3 -m scripts.ci_cadence_audit \
+            --output "$RUNNER_TEMP/cadence-audit/audit.json"
+
+      - name: Publish redacted audit for inspection
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: cadence-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cadence-audit/audit.json
+          retention-days: 30
+          if-no-files-found: warn
