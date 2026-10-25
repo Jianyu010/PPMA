@@ -553,7 +553,7 @@ def test_process_group_cleanup_escalates_and_reaps_descendants(monkeypatch: Any)
     for timeout_once in (False, True):
         process = Process(timeout_once=timeout_once)
         gui_browser._stop_server_process(cast(subprocess.Popen[bytes], process))
-        assert process.wait_calls == 2
+        assert process.wait_calls == 1
         assert sent[-2:] == [(43210, signal.SIGTERM), (43210, signal.SIGKILL)]
 
 
@@ -573,6 +573,64 @@ def test_process_group_cleanup_handles_gone_group(monkeypatch: Any) -> None:
         raise ProcessLookupError
 
     monkeypatch.setattr(os, "killpg", missing_group)
+    gui_browser._stop_server_process(cast(subprocess.Popen[bytes], Process()))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process groups only")
+def test_reaped_leader_never_signals_recycled_process_group(monkeypatch: Any) -> None:
+    """F4: an already reaped session leader cannot prove PGID ownership."""
+    from tests.scenarios import gui_browser
+
+    class Process:
+        pid = 43213
+        returncode = 1
+
+    monkeypatch.setattr(
+        os, "killpg", lambda *_args: pytest.fail("reaped PGID may be recycled")
+    )
+    gui_browser._stop_server_process(cast(subprocess.Popen[bytes], Process()))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process groups only")
+def test_group_sweep_precedes_reap_and_ignores_signal_errors(monkeypatch: Any) -> None:
+    """F4: the leader reserves the PGID until after the final signal."""
+    from tests.scenarios import gui_browser
+
+    events: list[str] = []
+
+    class Process:
+        pid = 43214
+        returncode = None
+
+        def wait(self, *, timeout: int) -> int:
+            assert timeout == 5
+            events.append("wait")
+            return 0
+
+    def signal_group(_pid: int, sig: int) -> None:
+        events.append("term" if sig == signal.SIGTERM else "kill")
+        if sig == signal.SIGKILL:
+            raise PermissionError("mocked process-group error")
+
+    monkeypatch.setattr(os, "killpg", signal_group)
+    monkeypatch.setattr(gui_browser.time, "sleep", lambda _delay: None)
+    gui_browser._stop_server_process(cast(subprocess.Popen[bytes], Process()))
+    assert events == ["term", "kill", "wait"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process groups only")
+def test_group_term_error_is_not_replaced_by_teardown(monkeypatch: Any) -> None:
+    """F4: failed group signalling must not mask the initial case error."""
+    from tests.scenarios import gui_browser
+
+    class Process:
+        pid = 43215
+        returncode = None
+
+        def wait(self, *, timeout: int) -> int:
+            return 0
+
+    monkeypatch.setattr(os, "killpg", lambda *_args: (_ for _ in ()).throw(PermissionError()))
     gui_browser._stop_server_process(cast(subprocess.Popen[bytes], Process()))
 
 
