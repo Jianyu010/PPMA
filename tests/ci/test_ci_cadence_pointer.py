@@ -74,6 +74,20 @@ class PointerTests(unittest.TestCase):
         assert self.plan(proof=old_proof, current_pointer_sha=B).state == "BLOCKED"
         assert self.plan(checkpoint_refs={OLD: B, NEW: B}, current_pointer_sha=A).state == "BLOCKED"
 
+    def test_input_must_be_pre_filtered_after_complete_pagination(self) -> None:
+        # Raw GitHub refs also include nightly and the moving alias. The
+        # caller must filter only after a complete authenticated listing.
+        raw = {OLD: A, NEW: B, "ppma-v0.1.2": C, "latest-weekly-pass": A}
+        assert self.plan(checkpoint_refs=raw).state == "BLOCKED"
+        filtered = {OLD: A, NEW: B}
+        assert self.plan(checkpoint_refs=filtered, current_pointer_sha=B).state == "PASS"
+
+    def test_invalid_proof_object_is_blocked_without_throwing(self) -> None:
+        for proof in (None, {}, "invalid"):
+            with self.subTest(proof=proof):
+                assert self.plan(proof=proof).state == "BLOCKED"
+                assert self.plan(proof=proof, policy_approved=False).state == "BLOCKED"
+
     def test_missing_or_malformed_proof_rejected(self) -> None:
         for proof in (
             Decision("BLOCKED", "no", B, NEW, "f" * 64),
