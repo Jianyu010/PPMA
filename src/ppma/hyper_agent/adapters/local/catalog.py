@@ -48,6 +48,12 @@ A model whose guidance exceeds this is not offered: the figures are the publishe
 weights, and the window, the prompt and the rest of the app need the remainder.
 """
 
+_LIGHTEST = "lightweight"
+"""The only tier a machine short of memory may be offered (§8.5 line 210)."""
+
+_PRESSURE_TIGHT = "tight"
+"""The ``memory_pressure`` reading that narrows the offer; ``unknown`` deliberately does not."""
+
 _GIB = 1024**3
 
 # Where every figure below comes from, so a later build can tell what was observed from what was
@@ -164,6 +170,19 @@ def fits(
     return candidate.download_bytes <= snapshot.free_disk_bytes
 
 
+def _may_offer(candidate: Candidate, snapshot: HardwareSnapshot) -> bool:
+    """Whether this candidate may be offered at the pressure the machine is under *right now*.
+
+    §8.5 line 210 lets a machine whose memory is tight be offered only the lightweight model and the
+    API ("内存紧张可只给轻量及 API-only"), so a heavier tier waits for the pressure to clear instead
+    of being recommended and then thrashing — the same promise as the latency half of B12, made
+    before the first send rather than after the bound. An unknown pressure withholds nothing: a
+    platform this build cannot ask keeps the answer it gave before this rule existed, and an
+    unreadable reading is never spent as a refusal.
+    """
+    return snapshot.memory_pressure != _PRESSURE_TIGHT or candidate.tier == _LIGHTEST
+
+
 def recommend(
     snapshot: HardwareSnapshot,
     *,
@@ -173,7 +192,9 @@ def recommend(
     """The candidates worth offering this machine, at most ``limit`` of them.
 
     An empty answer is a normal outcome, not an error: the app keeps working on the API alone and
-    ``note`` says why in one sentence, without a stack trace or a demand to free disk.
+    ``note`` says why in one sentence, without a stack trace or a demand to free disk. Memory that
+    is tight right now narrows the offer to the lightweight model (:func:`_may_offer`); it never
+    widens it, so a snapshot written before that field existed is offered what it was before.
 
     Every offer carries ``trial_peak``: what the model's weights, its cache at the trial window and
     the runtime's own overheads add up to, so the chooser shows the footprint it is recommending
@@ -186,7 +207,7 @@ def recommend(
             update={"trial_peak": estimate_peak(candidate, context_tokens=window, slots=slots)}
         )
         for candidate in sorted(catalog, key=_order)
-        if fits(candidate, snapshot)
+        if fits(candidate, snapshot) and _may_offer(candidate, snapshot)
     )
     offered = tuple(priced)[:limit]
     return CandidateList(
@@ -218,4 +239,9 @@ def _no_candidates_note(snapshot: HardwareSnapshot) -> str:
         return "This system does not report its memory, so no local model can be sized safely."
     if snapshot.memory_bytes < 4 * _GIB:
         return "This machine has too little memory for the models this build reviewed."
+    if snapshot.memory_pressure == _PRESSURE_TIGHT:
+        return (
+            "Memory is tight right now, so only the lightweight model is offered, and it does not "
+            "fit this machine's free space."
+        )
     return "No reviewed model fits the free space and memory this machine reports."

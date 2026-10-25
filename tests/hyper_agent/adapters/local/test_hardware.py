@@ -151,3 +151,73 @@ def test_the_probe_accepts_the_volume_a_model_would_land_on(
     monkeypatch.setattr(shutil, "disk_usage", record)
     assert hardware.probe(volume=Path("/models")).free_disk_bytes == 1234
     assert seen == [Path("/models")]
+
+
+def test_the_pressure_reading_is_one_of_the_three_words() -> None:
+    """The probe answers "normal", "tight" or "unknown", never a fourth state or an exception."""
+    assert hardware.probe().memory_pressure in {"normal", "tight", "unknown"}
+
+
+def test_pressure_moving_alone_does_not_read_as_a_changed_machine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pressure is weather, like free disk: another app taking memory is not another machine.
+
+    Folding it into the id would refuse a confirmation as "the machine changed" because the owner
+    started a build in another window while the chooser was open.
+    """
+    monkeypatch.setattr(os, "sysconf", _sysconf(16 * GIB))
+    monkeypatch.setattr(platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(shutil, "disk_usage", _free(100 * GIB))
+    monkeypatch.setattr(hardware, "_memory_pressure", lambda _memory: "normal")
+    before = hardware.probe()
+    monkeypatch.setattr(hardware, "_memory_pressure", lambda _memory: "tight")
+    after = hardware.probe()
+    assert (before.memory_pressure, after.memory_pressure) == ("normal", "tight")
+    assert after.snapshot_id == before.snapshot_id
+
+
+def test_an_unknown_platform_reports_an_unknown_pressure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Windows and anything else this build does not read say so instead of guessing a level."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert hardware._memory_pressure(16 * GIB) == "unknown"
+
+
+def _meminfo(monkeypatch: pytest.MonkeyPatch, available: int | None) -> None:
+    lines = ["MemTotal:       16777216 kB", "MemFree:         1048576 kB"]
+    if available is not None:
+        lines.append(f"MemAvailable:   {available // 1024} kB")
+
+    def read(self: Path, *_args: object, **_kwargs: object) -> str:
+        return "\n".join(lines)
+
+    monkeypatch.setattr(Path, "read_text", read)
+
+
+def test_linux_pressure_is_free_memory_below_the_documented_reserve(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§8.5 line 208's reserve, ``max(4 GiB, 25% of RAM)``, is the line between the two answers.
+
+    A 16 GiB machine reserves 4 GiB, so 3 GiB free is tight and 5 GiB free is normal; the floor is
+    what keeps a small machine from calling 1 GiB free "normal" because a quarter of 2 GiB is 512
+    MiB.
+    """
+    _meminfo(monkeypatch, available=3 * GIB)
+    assert hardware._linux_pressure(16 * GIB) == "tight"
+    _meminfo(monkeypatch, available=5 * GIB)
+    assert hardware._linux_pressure(16 * GIB) == "normal"
+    _meminfo(monkeypatch, available=3 * GIB)
+    assert hardware._linux_pressure(2 * GIB) == "tight"
+
+
+def test_linux_without_an_available_figure_is_unknown_rather_than_assumed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A kernel too old for ``MemAvailable`` is a platform it cannot ask, not a tight one."""
+    _meminfo(monkeypatch, available=None)
+    assert hardware._linux_pressure(16 * GIB) == "unknown"
+    _meminfo(monkeypatch, available=8 * GIB)
+    assert hardware._linux_pressure(0) == "unknown"

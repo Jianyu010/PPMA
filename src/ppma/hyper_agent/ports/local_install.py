@@ -41,9 +41,10 @@ class HardwareSnapshot(BaseModel):
 
     ``snapshot_id`` names the machine, not its current weather: it is derived from the identity
     fields (platform, machine, CPU count, memory, accelerator), so two readings of an unchanged
-    machine agree and a real change gets a new id. Free disk is outside it — it moves on its own
-    while the chooser is open — and is re-checked against the chosen download at the moment of the
-    choice instead (§8.5, "重新核对磁盘/兼容性").
+    machine agree and a real change gets a new id. Free disk and memory pressure are outside it —
+    both move on their own while the chooser is open — and are read at the moment they are used
+    instead: disk against the chosen download (§8.5, "重新核对磁盘/兼容性"), pressure against what
+    may be offered right now (§8.5 line 210).
     """
 
     snapshot_id: str = Field(min_length=1)
@@ -60,6 +61,15 @@ class HardwareSnapshot(BaseModel):
     accelerator: Literal["apple-silicon", "cuda", "cpu", "unknown"]
     """What the platform *reports*, never what it was measured to do. ``unknown`` is honest and
     still allowed: it only withholds accelerator-specific candidates."""
+    memory_pressure: Literal["normal", "tight", "unknown"] = "unknown"
+    """Whether memory is short *right now*, which is weather rather than identity (§8.5 line 206).
+
+    ``tight`` is the machine's own judgement where the platform gives one (macOS's pressure level)
+    or free memory below the reserve §8.5 line 208 names; ``unknown`` is what a platform this build
+    cannot ask reports, and it withholds nothing. Defaulting to ``unknown`` keeps every reading
+    written before this field existed — and every caller that only names a machine — behaving
+    exactly as it did.
+    """
 
 
 class Candidate(BaseModel):

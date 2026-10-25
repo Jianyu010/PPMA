@@ -26,6 +26,7 @@ def _machine(
     memory: int = 16 * GIB,
     free: int = 100 * GIB,
     accelerator: str = "apple-silicon",
+    pressure: str = "unknown",
 ) -> HardwareSnapshot:
     return HardwareSnapshot(
         snapshot_id="snap-1",
@@ -35,6 +36,7 @@ def _machine(
         memory_bytes=memory,
         free_disk_bytes=free,
         accelerator=accelerator,
+        memory_pressure=pressure,
     )
 
 
@@ -185,3 +187,47 @@ def test_a_small_file_at_a_wide_window_is_refused_rather_than_offered() -> None:
     assert fits(llama, machine)
     assert not fits(llama, machine, context_tokens=131_072)
     assert memory_requirement(llama) < memory_requirement(llama, context_tokens=131_072)
+
+
+def test_memory_that_is_tight_right_now_offers_only_the_lightweight_model() -> None:
+    """§8.5 line 210: a machine short of memory gets the light model and the API, nothing heavier.
+
+    The machine is the same one that is offered all three sizes when pressure is normal, so the
+    narrow answer comes from the pressure reading alone and not from memory or disk.
+    """
+    assert len(recommend(_machine()).candidates) == 3
+    tight = recommend(_machine(pressure="tight"))
+    assert [candidate.tier for candidate in tight.candidates] == ["lightweight"]
+    assert tight.api_only is False
+    assert tight.note is None
+
+
+def test_an_unread_pressure_withholds_nothing() -> None:
+    """A platform that will not report its pressure keeps the answer it gave before the field.
+
+    ``unknown`` is a reading this build could not take, not a machine that is short of memory.
+    """
+    unread = recommend(_machine(pressure="unknown"))
+    normal = recommend(_machine(pressure="normal"))
+    assert unread.candidates == normal.candidates
+    assert (unread.api_only, unread.note) == (normal.api_only, normal.note)
+
+
+def test_tight_memory_with_nowhere_to_put_the_light_model_is_api_only_with_a_reason() -> None:
+    offered = recommend(_machine(pressure="tight", free=1 * GIB))
+    assert offered.candidates == ()
+    assert offered.api_only is True
+    assert offered.note is not None
+    assert "tight" in offered.note.lower()
+    assert "\n" not in offered.note
+
+
+def test_pressure_narrows_the_offer_without_changing_whether_a_model_fits() -> None:
+    """``fits`` stays a question about the machine; pressure only decides what may be shown.
+
+    Keeping the two apart is what lets a saved choice still be checked against the hardware it was
+    made on, instead of disappearing because the owner was busy in another app at the time.
+    """
+    tight = _machine(pressure="tight")
+    assert all(fits(candidate, tight) for candidate in CATALOG)
+    assert len(recommend(tight).candidates) == 1
