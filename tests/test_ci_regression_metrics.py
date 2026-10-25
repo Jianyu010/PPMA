@@ -191,6 +191,19 @@ class TestRegressionMetrics(unittest.TestCase):
         # The 4-repeat run cannot seed the three-repeat baseline, but is readable.
         assert self._compare(run(7))["state"] == "NO_BASELINE"
 
+    def test_subnormal_even_repeat_median_does_not_underflow_to_zero(self) -> None:
+        candidate = run(1, repeats=2)
+        tiny = 5e-324
+        for attempt in candidate["scenarios"][0]["cases"][0]["attempts"]:
+            attempt["metrics"]["cost_usd"] = None
+            attempt["metrics"]["input_tokens"] = tiny
+        record = extract(candidate, SHA)[0]
+        assert record["medians"]["input_tokens"] == tiny
+        assert record["medians"]["input_tokens"] > 0
+        assert self._ingest(candidate)["inserted"] == 1
+        # Read the stored median back through the semantic history validator.
+        assert self._compare(run(7))["state"] == "NO_BASELINE"
+
     def test_large_finite_signed_rss_growth_delta_fails_closed(self) -> None:
         for i in range(1, 6):
             historical = run(i)
