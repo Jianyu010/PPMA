@@ -143,7 +143,9 @@ def test_malformed_attempt_shapes_are_redacted_and_auditable() -> None:
 
 def test_malformed_judge_object_is_blocked_without_report_crash() -> None:
     """A non-dataclass judge cannot crash asdict or be counted as evidence."""
-    pinned = replace(PIN, judge_model="judge-A", rubric_version="1.0.0")
+    pinned = replace(
+        PIN, judge_model="judge-A", rubric_version="1.0.0", judge_prompt_version="1.0.0"
+    )
     invalid = replace(attempt(1), pin=pinned, judge=cast(Any, {"secret": "SECRET-JUDGE"}))
     original = replace(case("judge", (True,)), attempts=(invalid,))
     vote = vote_case(original, pinned, tier="weekly", today=TODAY)
@@ -156,6 +158,58 @@ def test_malformed_judge_object_is_blocked_without_report_crash() -> None:
     )
     assert report["cases"][0]["attempts"][0]["judge"] is None
     assert "SECRET-JUDGE" not in json.dumps(report, allow_nan=False)
+
+
+def test_stale_and_forged_votes_cannot_render_a_pass_report() -> None:
+    """Reports recompute both vote layers using exactly the saved sample evidence."""
+    original = case("a", (True, True, True))
+    vote = vote_case(original, PIN, tier="weekly", today=TODAY)
+    summary = vote_scenario((vote,), tier="weekly", expected_case_ids=(original.id,))
+    changed = replace(
+        original, attempts=(attempt(1, passes=False), attempt(2, passes=False), attempt(3))
+    )
+    with pytest.raises(ValueError, match="differs from current attempt"):
+        render_scenario(summary, (changed,), PIN, run_id="stale")
+    with pytest.raises(ValueError, match="disagree on evidence pin"):
+        render_scenario(summary, (original,), replace(PIN, sha="d" * 40), run_id="stale-pin")
+    with pytest.raises(ValueError, match="case vote differs"):
+        render_scenario(
+            replace(summary, cases=(replace(vote, passed_repeats=999),)),
+            (original,),
+            PIN,
+            run_id="forged",
+        )
+    with pytest.raises(ValueError, match="scenario vote differs"):
+        render_scenario(
+            replace(summary, verdict="FAIL"), (original,), PIN, run_id="forged-aggregate"
+        )
+
+
+def test_report_failure_reasons_never_echo_exception_content() -> None:
+    """Per-attempt and case vote reasons are constrained to known safe codes."""
+    secret = "provider error AUTH_SECRET private http://example.test"
+    raw = replace(attempt(1), failure_kind=secret)
+    original = replace(case("a", (True,)), attempts=(raw,))
+    vote = vote_case(original, PIN, tier="weekly", today=TODAY)
+    summary = vote_scenario((vote,), tier="weekly", expected_case_ids=(original.id,))
+    report = render_scenario(summary, (original,), PIN, run_id="unsafe-failure")
+    assert report["verdict"] == "BLOCKED"
+    assert report["cases"][0]["attempts"][0]["failure_kind"] is None
+    assert secret not in json.dumps(report)
+
+
+def test_extra_hard_invariant_failure_is_explained_even_if_not_required() -> None:
+    """Every well-named hard check is rendered when its false value vetoes success."""
+    bad = replace(
+        attempt(1), hard_invariants={**attempt(1).hard_invariants, "ledger_causality": False}
+    )
+    original = replace(case("a", (True,)), attempts=(bad,))
+    vote = vote_case(original, PIN, tier="weekly", today=TODAY)
+    assert vote.hard_failure
+    summary = vote_scenario((vote,), tier="weekly", expected_case_ids=(original.id,))
+    report = render_scenario(summary, (original,), PIN, run_id="extra-hard-fail")
+    assert report["verdict"] == "FAIL"
+    assert report["cases"][0]["attempts"][0]["hard_invariants"]["ledger_causality"] is False
 
 
 def test_failed_votes_emit_unclassified_human_triage_template() -> None:

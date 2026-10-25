@@ -11,11 +11,15 @@ from typing import Any, Literal
 
 from tests.scenarios.judge import JudgeEvidence
 from tests.scenarios.vote import (
+    SAFE_FAILURE_KINDS,
+    SAFE_REASON_CODES,
     SAFE_RESPONSE_METADATA,
     Case,
     EvidencePin,
     ScenarioVote,
     _attempt_result,
+    vote_case,
+    vote_scenario,
 )
 
 TriageVerdict = Literal["product_broke", "model_worse", "script_too_narrow", "infra"]
@@ -35,7 +39,7 @@ def _metric(value: object) -> int | float | None:
 
 def _reason(value: object) -> str | None:
     """Never copy an arbitrary exception or transcript string into an audit."""
-    return value if isinstance(value, str) and _SAFE_REASON.fullmatch(value) else None
+    return value if isinstance(value, str) and value in SAFE_REASON_CODES else None
 
 
 @dataclass(frozen=True)
@@ -71,6 +75,25 @@ def render_scenario(
         raise ValueError("case evidence and votes disagree")
     if any(vote.required_invariants != result.required_invariants for vote in result.cases):
         raise ValueError("report and case votes disagree on required hard invariants")
+    for vote in result.cases:
+        if vote.expected_pin != expected_pin:
+            raise ValueError("report and vote disagree on evidence pin")
+        computed = vote_case(
+            originals[vote.id],
+            expected_pin,
+            tier=result.tier,
+            today=vote.assessed_on,
+            required_invariants=result.required_invariants,
+        )
+        if computed != vote:
+            raise ValueError("case vote differs from current attempt evidence")
+    recomputed = vote_scenario(
+        result.cases,
+        tier=result.tier,
+        expected_case_ids=(*originals, *result.missing_cases),
+    )
+    if recomputed != result:
+        raise ValueError("scenario vote differs from current case votes")
     rows = []
     for vote in result.cases:
         case = originals[vote.id]
@@ -112,7 +135,7 @@ def render_scenario(
                             invariants.items() if isinstance(invariants, Mapping) else ()
                         )
                         if isinstance(key, str)
-                        and key in result.required_invariants
+                        and _SAFE_REASON.fullmatch(key)
                         and type(value) is bool
                     },
                     "predicates_passed": (
@@ -120,7 +143,12 @@ def render_scenario(
                         if type(attempt.predicates_passed) is bool
                         else None
                     ),
-                    "failure_kind": _reason(attempt.failure_kind),
+                    "failure_kind": (
+                        attempt.failure_kind
+                        if isinstance(attempt.failure_kind, str)
+                        and attempt.failure_kind in SAFE_FAILURE_KINDS
+                        else None
+                    ),
                     "budget": {
                         "calls": _metric(attempt.calls_budget),
                         "cost_usd": _metric(attempt.cost_budget_usd),
@@ -146,7 +174,7 @@ def render_scenario(
                 "status": case.status,
                 "differs_by": case.differs_by,
                 "verdict": vote.verdict,
-                "reason": vote.reason,
+                "reason": _reason(vote.reason),
                 "counted": vote.counted,
                 "passed_repeats": vote.passed_repeats,
                 "expected_repeats": vote.expected_repeats,

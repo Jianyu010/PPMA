@@ -39,6 +39,36 @@ DEFAULT_HARD_INVARIANTS = frozenset(
 )
 _HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 _HEX40 = re.compile(r"[0-9a-f]{40}\Z")
+_SAFE_INVARIANT = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
+MAX_METRIC = 2**63 - 1
+SAFE_FAILURE_KINDS = frozenset(
+    {"timeout", "transport_error", "provider_error", "model_error", "cancelled", "rate_limited"}
+)
+SAFE_REASON_CODES = SAFE_FAILURE_KINDS | frozenset(
+    {
+        "invalid_invariant_evidence",
+        "hard_invariant",
+        "invalid_predicate_evidence",
+        "invalid_numeric_evidence",
+        "evidence_pin",
+        "partial_evidence",
+        "judge_missing",
+        "judge_pin",
+        "unexpected_judge",
+        "invalid_failure_kind",
+        "predicate",
+        "judge",
+        "retired",
+        "quarantine_missing",
+        "invalid_repeat",
+        "unexpected_retry",
+        "not_counted",
+        "missing_repeat",
+        "illegal_retry",
+        "repeat_majority",
+        "invalid_evidence",
+    }
+)
 SAFE_RESPONSE_METADATA = frozenset(
     {"finish_reason", "stop_reason", "provider_response_id", "response_model", "backend_version"}
 )
@@ -57,6 +87,7 @@ class EvidencePin:
     prompt_version: str
     judge_model: str | None = None
     rubric_version: str | None = None
+    judge_prompt_version: str | None = None
 
     def valid(self) -> bool:
         """Reject abbreviated SHAs and missing model or judge pins."""
@@ -64,8 +95,13 @@ class EvidencePin:
             _HEX40.fullmatch(self.sha)
             and _HEX64.fullmatch(self.case_hash)
             and all((self.platform, self.backend, self.agent, self.model, self.prompt_version))
-            and (self.judge_model is None) == (self.rubric_version is None)
-            and (self.judge_model is None or bool(self.judge_model and self.rubric_version))
+            and (self.judge_model is None)
+            == (self.rubric_version is None)
+            == (self.judge_prompt_version is None)
+            and (
+                self.judge_model is None
+                or bool(self.judge_model and self.rubric_version and self.judge_prompt_version)
+            )
         )
 
 
@@ -116,6 +152,8 @@ class CaseVote:
     missing_repeats: int
     hard_failure: bool
     reason: str | None
+    expected_pin: EvidencePin
+    assessed_on: date
     medians: Mapping[str, float] = field(default_factory=dict)
     triage_required: bool = False
     required_invariants: frozenset[str] = DEFAULT_HARD_INVARIANTS
@@ -147,6 +185,14 @@ def validate_case_diversity(cases: Sequence[Case]) -> None:
         raise ValueError("each case must describe its distinct wording, state or route")
 
 
+def _bounded_metric(value: object) -> bool:
+    if type(value) is int:
+        return 0 <= value <= MAX_METRIC
+    if type(value) is float:
+        return math.isfinite(value) and 0 <= value <= MAX_METRIC
+    return False
+
+
 def _valid_metrics(attempt: Attempt) -> bool:
     if not isinstance(attempt.transcript_digest, str) or not isinstance(
         attempt.response_metadata, Mapping
@@ -171,11 +217,17 @@ def _valid_metrics(attempt: Attempt) -> bool:
             )
         )
         and (attempt.seed is None or type(attempt.seed) is int)
+        and all(
+            0 <= value <= MAX_METRIC
+            for value in (
+                attempt.calls_budget,
+                attempt.model_calls,
+                attempt.input_tokens,
+                attempt.output_tokens,
+            )
+        )
         and attempt.calls_budget > 0
-        and attempt.model_calls >= 0
-        and attempt.input_tokens >= 0
-        and attempt.output_tokens >= 0
-        and all(math.isfinite(value) and value >= 0 for value in values)
+        and all(_bounded_metric(value) for value in values)
         and attempt.cost_budget_usd > 0
     )
 
@@ -221,7 +273,10 @@ def _attempt_result(
         for value in (attempt.cost_usd, attempt.cost_budget_usd, attempt.wall_seconds)
     ):
         return "BLOCKED", "invalid_numeric_evidence", False
-    if any(not isinstance(name, str) or not name for name in attempt.hard_invariants):
+    if any(
+        not isinstance(name, str) or not _SAFE_INVARIANT.fullmatch(name)
+        for name in attempt.hard_invariants
+    ):
         return "BLOCKED", "invalid_invariant_evidence", False
     if not pin.valid() or attempt.pin != pin:
         return "STALE", "evidence_pin", False
@@ -233,12 +288,17 @@ def _attempt_result(
         if (
             attempt.judge.model != pin.judge_model
             or attempt.judge.rubric_version != pin.rubric_version
-            or attempt.judge.prompt_version != pin.prompt_version
+            or attempt.judge.prompt_version != pin.judge_prompt_version
         ):
             return "STALE", "judge_pin", False
     elif attempt.judge is not None:
         return "STALE", "unexpected_judge", False
     if attempt.failure_kind is not None:
+        if (
+            not isinstance(attempt.failure_kind, str)
+            or attempt.failure_kind not in SAFE_FAILURE_KINDS
+        ):
+            return "BLOCKED", "invalid_failure_kind", False
         return "FAIL", attempt.failure_kind, False
     if not attempt.predicates_passed:
         return "FAIL", "predicate", False
@@ -298,6 +358,8 @@ def vote_case(
             missing_repeats,
             hard_failure,
             reason,
+            pin,
+            today,
             medians or {},
             triage_required=triage_required,
             required_invariants=required_invariants,
@@ -407,6 +469,8 @@ def vote_scenario(
         case.required_invariants != required for case in cases
     ):
         raise ValueError("case votes use inconsistent required hard invariants")
+    if cases and any(case.expected_pin != cases[0].expected_pin for case in cases):
+        raise ValueError("case votes use inconsistent evidence pins")
     unexpected = {case.id for case in cases} - set(expected_case_ids)
     if unexpected:
         raise ValueError(f"unselected case evidence: {sorted(unexpected)}")
