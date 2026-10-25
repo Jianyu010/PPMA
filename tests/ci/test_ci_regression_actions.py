@@ -398,7 +398,6 @@ class TestActionsMetricsImport(unittest.TestCase):
             self._collect(1, gh, archive)
         assert not (self.history / "records").exists()
 
-
     def test_reader_waits_for_rollback_before_loading_baseline(self) -> None:
         gh, archive = self._fixture()
         gh.rerun = True
