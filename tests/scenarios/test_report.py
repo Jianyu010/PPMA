@@ -239,6 +239,53 @@ def test_tampered_judge_dataclass_is_blocked_and_redacted() -> None:
     assert "SECRET-UNTRUSTED" not in json.dumps(report, allow_nan=False)
 
 
+def test_failed_judge_fact_text_redacted_and_bad_pin_types_blocked() -> None:
+    """A failed judge cannot leak facts or crash a JSON audit on bad pin types."""
+    rubric = Rubric(("required fact",), (), 0.5)
+    response = {
+        "model": "judge-A",
+        "rubric_version": RUBRIC_VERSION,
+        "prompt_version": PROMPT_VERSION,
+        "score": 0.8,
+        "present_facts": ["required fact"],
+        "missing_facts": [],
+        "forbidden_found": [],
+        "ambiguous": False,
+    }
+    judge = verify_response(rubric, "answer", model="judge-A", response=response)
+    pinned = replace(
+        PIN,
+        judge_model="judge-A",
+        rubric_version=RUBRIC_VERSION,
+        judge_prompt_version=PROMPT_VERSION,
+    )
+
+    def audit(evidence: Any) -> tuple[str, dict[str, Any]]:
+        original = replace(
+            case("judge", (True,)),
+            attempts=(replace(attempt(1), pin=pinned, judge=evidence),),
+        )
+        vote = vote_case(original, pinned, tier="weekly", today=TODAY)
+        summary = vote_scenario((vote,), tier="weekly", expected_case_ids=(original.id,))
+        report = render_scenario(summary, (original,), pinned, run_id="judge-redaction")
+        json.dumps(report, allow_nan=False)
+        return vote.verdict, report["cases"][0]["attempts"][0]
+
+    for field in ("missing_facts", "forbidden_found"):
+        failed = replace(judge, passed=False, **{field: ("SECRET-JUDGE-TEXT",)})
+        verdict, row = audit(failed)
+        assert verdict == "FAIL"
+        assert row["judge"][f"{field}_count"] == 1
+        assert field not in row["judge"]
+        assert "SECRET-JUDGE-TEXT" not in json.dumps(row, allow_nan=False)
+
+    for field in ("model", "rubric_version", "prompt_version"):
+        malformed = replace(judge, **{field: cast(Any, datetime(2026, 10, 26))})
+        verdict, row = audit(malformed)
+        assert verdict == "BLOCKED"
+        assert row["judge"] is None
+
+
 def test_malformed_judge_object_is_blocked_without_report_crash() -> None:
     """A non-dataclass judge cannot crash asdict or be counted as evidence."""
     pinned = replace(
