@@ -355,12 +355,13 @@ def test_the_schedule_stays_as_a_guarded_fallback() -> None:
     assert "actions: write" in night
     assert 'python3 "$script" guard' in night
     assert "run: ${{ steps.guard.outputs.run }}" in night
-    # Every root job waits for it, starts unless it said `false`, and never after the cancel; a
-    # dispatch skips the guard and its unset output lets the run go ahead.
+    # Every root job but `caps` (which computes the soak and live caps and needs nothing, #1325)
+    # waits for it, starts unless it said `false`, and never after the cancel; a dispatch skips
+    # the guard and its unset output lets the run go ahead.
     go = "!cancelled() && needs.night.outputs.run != 'false'"
     for name in ("check", "soak", "status-summary"):
         job = _job(source, name)
-        assert "needs: [night]" in job, name
+        assert re.search(r"needs: \[night[^\]]*\]", job), name
         assert go in job, name
     # `live` and `report` run on `always()`; they follow `soak` and `check`, which a cancelled
     # duplicate skips, so a duplicate files no failure issue.

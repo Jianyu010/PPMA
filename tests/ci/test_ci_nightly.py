@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import os
+import re
+import subprocess
 from pathlib import Path
 from typing import Any
+
+import yaml  # type: ignore[import-untyped]  # dev toolchain provides PyYAML.
 
 from scripts.ci_nightly import (
     REPORT_LABELS,
@@ -94,46 +99,77 @@ def test_summaries_are_collected_and_trimmed(tmp_path: Path) -> None:
     assert collect_summaries(None) == ""
 
 
-def _timeout_line(source: str, job: str, next_job: str) -> str:
-    """The job's own ``timeout-minutes`` line, not a step's."""
-    section = source.split(f"\n  {job}:\n", 1)[1].split(f"\n  {next_job}:\n", 1)[0]
-    return next(line for line in section.splitlines() if line.startswith("    timeout-minutes:"))
+def _caps(script: str, limit: str, tmp_path: Path) -> tuple[int, int]:
+    """Run the caps step's script with ``LIMIT`` and read soak/live from its ``GITHUB_OUTPUT``."""
+    output = tmp_path / f"github-output-{limit}"
+    subprocess.run(
+        ["bash", "-c", script],
+        env={"LIMIT": limit, "GITHUB_OUTPUT": str(output), "PATH": os.environ["PATH"]},
+        check=True,
+    )
+    values: dict[str, str] = {}
+    for line in output.read_text().splitlines():
+        if "=" in line:
+            key, value = line.split("=", 1)
+            values[key] = value
+    return int(values["soak"]), int(values["live"])
 
 
-def test_the_nightly_job_caps_outlast_the_guards_inside_them() -> None:
+def test_the_nightly_job_caps_outlast_the_guards_inside_them(tmp_path: Path) -> None:
     """#564 F9, F11, F12, F14, F15: each job's cap outlasts every guarded unit it runs.
 
     The arithmetic is pinned, not only the expression's text: at the 120 s default the soak gets
     300 min (the guards' own floors) and the live job 201; at the 600 s the PR supports they are
-    720 and 801.
+    720 and 801. The `caps` job's shell computes them because GitHub expressions have no
+    arithmetic (#1325).
     """
     root = Path(__file__).resolve().parents[2]
-    source = (root / ".github" / "workflows" / "nightly.yml").read_text()
-    soak_line = _timeout_line(source, "soak", "live")
-    assert soak_line == (
-        "    timeout-minutes: ${{ fromJSON(vars.SOAK_LLM_TIMEOUT || '120') >= 180"
-        " && fromJSON(vars.SOAK_LLM_TIMEOUT || '120') + 120 || 300 }}"
-    )
-    # Two phases, each with 30 asks at the limit (20 + 10), plus two hours of setup; below 180 s the
-    # guards' floors (60 + 30 min, twice) plus setup are the larger bound (#564 F11, F15).
-    soak = [limit + 120 if limit >= 180 else 300 for limit in (120, 600)]
-    assert soak == [300, 720]
-    live_line = _timeout_line(source, "live", "status-summary")
-    assert live_line == (
-        "    timeout-minutes: ${{ fromJSON(vars.SOAK_LLM_TIMEOUT || '120') >= 84"
-        " && (75 * fromJSON(vars.SOAK_LLM_TIMEOUT || '120') + 1860) / 60 + 20 || 156 }}"
-    )
-    # Every live test runs in this job: 7 x WAIT + 8 x SETTLE (tests/live), plus 20 min of setup.
-    for limit, cap in zip((120, 600), (201, 801), strict=True):
-        wait = max(240, 5 * limit + 60)
-        settle = max(600, 5 * limit + 180)
-        assert cap >= (7 * wait + 8 * settle) / 60 + 20
-    assert [(75 * limit + 1860) / 60 + 20 for limit in (120, 600)] == [201.0, 801.0]
-    # GitHub expressions have no max(): a call would fail the whole nightly at evaluation.
-    assert "max(" not in soak_line
-    assert "max(" not in live_line
-    live = source.split("\n  live:\n", 1)[1].split("\n  status-summary:\n", 1)[0]
-    assert "timeout-minutes: 60" not in live
+    workflow = yaml.safe_load((root / ".github" / "workflows" / "nightly.yml").read_text())
+    jobs = workflow["jobs"]
+    script = jobs["caps"]["steps"][0]["run"]
+    # The caps formulas (#564 F11, F15, F9, F12, F14): soak 300 min, or LIMIT + 120 from 180 s;
+    # live (75 * LIMIT + 1860) / 60 + 20 min rounded up from 84 s, else the guards' 156 min floor.
+    expected = {
+        "120": (300, 201),
+        "600": (720, 801),
+        "84": (300, 156),  # (75 * 84 + 1860) / 60 is exactly 136, so ceil changes nothing
+        "83": (300, 156),
+        "180": (300, 276),
+        "179": (300, 275),  # (75 * 179 + 1860) / 60 = 254.75: the shell's rounding up matters
+        "abc": (300, 201),  # not a positive integer: a warning, then the 120 s default
+    }
+    for limit, caps in expected.items():
+        assert _caps(script, limit, tmp_path) == caps
+    # Every live test runs in the live job: 7 x WAIT + 8 x SETTLE (tests/live), plus 20 min of
+    # setup, with WAIT = max(240, 5 * limit + 60) and SETTLE = max(600, 5 * limit + 180) seconds.
+    for limit_s in (120, 600, 84):
+        wait = max(240, 5 * limit_s + 60)
+        settle = max(600, 5 * limit_s + 180)
+        assert expected[str(limit_s)][1] >= (7 * wait + 8 * settle) / 60 + 20
+    # The two jobs read their caps from the caps job's outputs, not from an expression (#1325).
+    assert "needs.caps.outputs" in jobs["soak"]["timeout-minutes"]
+    assert "needs.caps.outputs" in jobs["live"]["timeout-minutes"]
+    assert "caps" in jobs["soak"]["needs"]
+    assert "caps" in jobs["live"]["needs"]
+
+
+def test_workflow_expressions_have_no_arithmetic() -> None:
+    """GitHub rejects the whole workflow file at parse time, so no run starts (#1325).
+
+    Its expressions have no arithmetic operators and no ``max()``, so none of ``+``, ``*``,
+    ``/`` or ``max(`` may appear in any ``${{ }}`` in ``.github/workflows/``. A ``-`` is allowed
+    only inside identifiers (``ppma-gate``, ``status-summary``, …), so it is not checked.
+    """
+    root = Path(__file__).resolve().parents[2]
+    for path in sorted((root / ".github" / "workflows").glob("*.yml")):
+        text = path.read_text()
+        for match in re.finditer(r"\$\{\{(.*?)\}\}", text, re.DOTALL):
+            expression = re.sub(r"'(?:[^']|'')*'", "", match.group(1))  # drop '...' literals
+            for token in ("+", "*", "/", "max("):
+                assert token not in expression, (
+                    f"{path.name}: {token!r} in {match.group(1)!r} is arithmetic;"
+                    " GitHub would reject the whole file (#1325)"
+                )
 
 
 def test_the_nightly_fetches_no_git() -> None:
