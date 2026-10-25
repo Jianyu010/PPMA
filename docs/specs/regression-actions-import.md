@@ -36,9 +36,9 @@ origin and trusted workflow publisher are necessary**.
 From a trusted checkout, with a read-only Actions token:
 
 ```bash
-GITHUB_REPOSITORY=Jianyu010/PPMA GITHUB_TOKEN=... \\
-python scripts/ci_regression_actions.py \\
-  --run-id 123456789 --expected-sha FULL_40_CHARACTER_SHA \\
+GITHUB_REPOSITORY=Jianyu010/PPMA GITHUB_TOKEN=... \
+python scripts/ci_regression_actions.py \
+  --run-id 123456789 --expected-sha FULL_40_CHARACTER_SHA \
   --history /path/to/exported-metrics
 ```
 
