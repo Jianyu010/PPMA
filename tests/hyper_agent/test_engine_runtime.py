@@ -9,6 +9,7 @@ import subprocess
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -182,6 +183,178 @@ def test_test_connection_updates_health_without_dialling_real_engine(
     assert asyncio.run(manager.test("main")).status == "works"
     manager.agent.replace("main", ReplyAgent("failing", fail=True))
     assert asyncio.run(manager.test("main")).status == "failing"
+
+
+@pytest.mark.anyio
+async def test_jiuwenswarm_test_waits_for_agent_card_before_one_bounded_ask(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cold gateway is polled by its Agent Card before the single synthetic SendMessage."""
+    from ppma.bootstrap import engine_runtime
+
+    events: list[str] = []
+    budgets: list[float] = []
+
+    class OrderedReply(ReplyAgent):
+        async def ask(self, request: AskRequest) -> AskAnswer:
+            events.append("ask")
+            max_seconds = request.budget.max_seconds
+            assert max_seconds is not None
+            budgets.append(max_seconds)
+            return await super().ask(request)
+
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(
+        manager, "_build", lambda value, secret: OrderedReply("stub") if value["kind"] else None
+    )
+    card_results = iter(
+        [
+            (False, "A2A gateway could not be reached", True),
+            (True, "JiuwenSwarm gateway 0.1.0 reachable", False),
+        ]
+    )
+
+    def card_probe(
+        config: dict[str, Any], token: str | None, timeout: float
+    ) -> tuple[bool, str | None, bool]:
+        events.append("card")
+        assert token is None
+        return next(card_results)
+
+    monkeypatch.setattr(manager, "_a2a_card_probe", card_probe)
+    monkeypatch.setattr(engine_runtime, "A2A_READINESS_INTERVAL", 0.0)
+    manager.update(
+        "main",
+        EngineUpdate(
+            kind="jiuwenswarm-a2a",
+            base_url="http://127.0.0.1:19100/a2a",
+            allow_insecure_http=True,
+            a2a_attested=True,
+        ),
+    )
+
+    result = await manager.test("main")
+
+    assert result.status == "works"
+    assert events == ["card", "card", "ask"]
+    assert len(budgets) == 1
+    assert budgets[0] > 30
+
+
+@pytest.mark.anyio
+async def test_jiuwenswarm_test_does_not_send_an_ask_after_permanent_card_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bad auth/protocol/config is not retried as a cold start and never triggers inference."""
+    events: list[str] = []
+
+    class NoAsk(ReplyAgent):
+        async def ask(self, request: AskRequest) -> AskAnswer:
+            events.append("ask")
+            return await super().ask(request)
+
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(manager, "_build", lambda value, secret: NoAsk("stub"))
+    monkeypatch.setattr(
+        manager,
+        "_a2a_card_probe",
+        lambda config, token, timeout: (
+            False,
+            "A2A gateway refused the request (HTTP 401)",
+            False,
+        ),
+    )
+    manager.update(
+        "main",
+        EngineUpdate(
+            kind="jiuwenswarm-a2a",
+            base_url="http://127.0.0.1:19100/a2a",
+            allow_insecure_http=True,
+            a2a_attested=True,
+        ),
+    )
+
+    result = await manager.test("main")
+
+    assert result.status == "failing"
+    assert "HTTP 401" in (result.detail or "")
+    assert events == []
+
+
+@pytest.mark.anyio
+async def test_jiuwenswarm_draft_probe_uses_only_its_draft_token_for_readiness(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A draft URL/token is tested as entered; it never borrows a saved endpoint's token."""
+    tokens: list[str | None] = []
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(manager, "_build", lambda value, secret: ReplyAgent("draft"))
+
+    def card_probe(
+        config: dict[str, Any], token: str | None, timeout: float
+    ) -> tuple[bool, str | None, bool]:
+        tokens.append(token)
+        return True, "JiuwenSwarm gateway reachable", False
+
+    monkeypatch.setattr(manager, "_a2a_card_probe", card_probe)
+    view = await manager.probe(
+        "main",
+        EngineUpdate(
+            kind="jiuwenswarm-a2a",
+            base_url="http://127.0.0.1:19100/a2a",
+            api_key="draft-token",
+            allow_insecure_http=True,
+            a2a_attested=True,
+        ),
+    )
+
+    assert view.status == "works"
+    assert tokens == ["draft-token"]
+    assert manager.views()[0].status == "not_configured"
+
+
+@pytest.mark.anyio
+async def test_jiuwenswarm_test_stops_when_agent_card_never_becomes_ready(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Repeated transient readiness failures consume one deadline and do not submit a task."""
+    from ppma.bootstrap import engine_runtime
+
+    events: list[str] = []
+
+    class NoAsk(ReplyAgent):
+        async def ask(self, request: AskRequest) -> AskAnswer:
+            events.append("ask")
+            return await super().ask(request)
+
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(manager, "_build", lambda value, secret: NoAsk("stub"))
+    monkeypatch.setattr(
+        manager,
+        "_a2a_card_probe",
+        lambda config, token, timeout: (
+            False,
+            "A2A gateway could not be reached",
+            True,
+        ),
+    )
+    monkeypatch.setattr(engine_runtime, "A2A_CONNECTION_TEST_TIMEOUT", 0.01)
+    monkeypatch.setattr(engine_runtime, "A2A_READINESS_INTERVAL", 0.001)
+    manager.update(
+        "main",
+        EngineUpdate(
+            kind="jiuwenswarm-a2a",
+            base_url="http://127.0.0.1:19100/a2a",
+            allow_insecure_http=True,
+            a2a_attested=True,
+        ),
+    )
+
+    result = await manager.test("main")
+
+    assert result.status == "failing"
+    assert "did not become ready" in (result.detail or "")
+    assert events == []
 
 
 @pytest.mark.anyio

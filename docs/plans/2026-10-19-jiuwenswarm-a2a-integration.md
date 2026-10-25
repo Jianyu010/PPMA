@@ -277,7 +277,10 @@ API host (`#789`).
 
 **GUI.** Settings → Backend offers **JiuwenSwarm (A2A)** with the endpoint, bearer token, optional
 model, the required attestation checkbox and the loopback-HTTP switch. The connection light reads
-`/_local/engines/health` (Agent Card only); **Test connection** performs one bounded synthetic ask.
+`/_local/engines/health` (Agent Card only); **Test connection** waits for transiently unavailable
+Agent Cards under one shared 180-second deadline, then performs one bounded synthetic ask. Permanent
+endpoint, authentication, protocol or attestation failures stop immediately; no task is submitted
+if the Agent Card never becomes ready.
 
 **Wire shape fix.** The pinned gateway streams one text part per token and appends the assembled
 answer as a last part. `parse_final_response` used to join every part, so a reply was reported
