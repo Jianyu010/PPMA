@@ -6,6 +6,7 @@ import http.client
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -203,6 +204,7 @@ def test_stale_and_unordered_ledger_rows_fail_even_if_api_ignores_after(
             _check_ledger("http://127.0.0.1:8765", predicate, after=7)
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="listener identity requires Linux /proc")
 def test_isolated_fake_server_uses_sanitized_env_and_always_stops(monkeypatch: Any) -> None:
     """No inherited API keys; success and browser failure both terminate the child."""
     from tests.scenarios import gui_browser
@@ -264,6 +266,7 @@ def test_isolated_fake_server_uses_sanitized_env_and_always_stops(monkeypatch: A
     monkeypatch.setenv("PPMA_OWNER_TOKEN", "should-never-inherit")
     monkeypatch.setattr(subprocess, "Popen", launch)
     monkeypatch.setattr(http.client, "HTTPConnection", Connection)
+    monkeypatch.setattr(gui_browser, "_listener_owned_by_child", lambda _pid, _port: True)
     with gui_browser.isolated_fake_server() as origin:
         assert origin.startswith("http://127.0.0.1:")
     assert processes[-1].stopped
@@ -274,6 +277,7 @@ def test_isolated_fake_server_uses_sanitized_env_and_always_stops(monkeypatch: A
     assert processes[-1].waited
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="listener identity requires Linux /proc")
 def test_isolated_fake_server_exiting_early_is_not_pass(monkeypatch: Any) -> None:
     """Never accept an unrelated local service after our fake backend exits."""
     from tests.scenarios import gui_browser
@@ -293,6 +297,7 @@ def test_isolated_fake_server_exiting_early_is_not_pass(monkeypatch: Any) -> Non
         pytest.fail("a failed backend cannot yield an origin")
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="listener identity requires Linux /proc")
 def test_fake_readiness_refuses_http_redirect_even_with_ledger_shaped_body(
     monkeypatch: Any,
 ) -> None:
@@ -339,6 +344,101 @@ def test_fake_readiness_refuses_http_redirect_even_with_ledger_shaped_body(
         gui_browser.isolated_fake_server(startup_seconds=0.01),
     ):
         pytest.fail("a redirect cannot satisfy readiness")
+
+
+def _proc_address_for_host() -> str:
+    return f"{int.from_bytes(socket.inet_aton('127.0.0.1'), sys.byteorder):08X}"
+
+
+def test_proc_ipv4_address_is_endianness_aware() -> None:
+    from tests.scenarios.gui_browser import _proc_loopback_hex
+
+    assert _proc_loopback_hex("little") == "0100007F"
+    assert _proc_loopback_hex("big") == "7F000001"
+    assert _proc_loopback_hex(sys.byteorder) == _proc_address_for_host()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux /proc socket identity")
+def test_fake_listener_identity_requires_own_socket_inode(tmp_path: Path) -> None:
+    """F1: a foreign or absent listener cannot be mistaken for the child."""
+    from tests.scenarios.gui_browser import _listener_owned_by_child
+
+    (tmp_path / "net").mkdir()
+    fd = tmp_path / "43210" / "fd"
+    fd.mkdir(parents=True)
+    (fd / "3").symlink_to("socket:[54321]")
+    wrong_fd = tmp_path / "43211" / "fd"
+    wrong_fd.mkdir(parents=True)
+    (wrong_fd / "4").symlink_to("socket:[99999]")
+    (tmp_path / "net" / "tcp").write_text(
+        "sl local_address rem_address st tx_queue tr_queue retrnsmt uid timeout inode\n"
+        "\n"
+        "not a valid tcp row\n"
+        "0: BOGUS\n"
+        f"1: {_proc_address_for_host()}:2233 00000000:0000 0A 00000000:00000000 "
+        "00:00000000 00000000 1000 0 54321\n",
+        encoding="ascii",
+    )
+    assert _listener_owned_by_child(43210, 0x2233, proc_root=tmp_path)
+    assert not _listener_owned_by_child(43210, 0x2234, proc_root=tmp_path)
+    assert _listener_owned_by_child(43211, 0x2233, proc_root=tmp_path) is False
+    assert _listener_owned_by_child(0, 0x2233, proc_root=tmp_path) is False
+    (fd / "3").unlink()
+    (fd / "3").symlink_to("socket:[99999]")
+    assert _listener_owned_by_child(43210, 0x2233, proc_root=tmp_path) is False
+    assert _listener_owned_by_child(43210, 0x2233, proc_root=tmp_path / "missing") is None
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="listener identity requires Linux /proc")
+@pytest.mark.parametrize(
+    ("owner_result", "error"),
+    [(False, "not owned by spawned fake PPMA"), (None, "Linux /proc unavailable")],
+)
+def test_ledger_shaped_foreign_listener_is_rejected(
+    monkeypatch: Any, owner_result: bool | None, error: str
+) -> None:
+    """F1: valid-looking readiness data does not prove the launched process owns it."""
+    from tests.scenarios import gui_browser
+
+    class Process:
+        stopped = False
+
+        def poll(self) -> int | None:
+            return 0 if self.stopped else None
+
+        def terminate(self) -> None:
+            self.stopped = True
+
+        def wait(self, *, timeout: int) -> int:
+            return 0
+
+    class Response:
+        status = 200
+
+        def read(self, *_args: Any) -> bytes:
+            return b'{"head": 0, "entries": []}'
+
+    class Connection:
+        def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        def request(self, *_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        def getresponse(self) -> Response:
+            return Response()
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(subprocess, "Popen", lambda *_args, **_kwargs: Process())
+    monkeypatch.setattr(http.client, "HTTPConnection", Connection)
+    monkeypatch.setattr(gui_browser, "_listener_owned_by_child", lambda _pid, _port: owner_result)
+    with (
+        pytest.raises(GuiCaseError, match=error),
+        gui_browser.isolated_fake_server(startup_seconds=2),
+    ):
+        pytest.fail("a foreign listener must never be accepted as fake PPMA")
 
 
 def test_owner_api_uses_direct_loopback_socket_and_never_redirects(
@@ -718,6 +818,7 @@ def test_startup_failure_removes_stale_screenshot(tmp_path: Path) -> None:
     assert json.loads((out / "result.json").read_text(encoding="utf-8"))["status"] == "FAIL"
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="listener identity requires Linux /proc")
 def test_oversized_readiness_fails_immediately(monkeypatch: Any) -> None:
     """F8: oversize is a semantic safety error, not a transient retry."""
     from tests.scenarios import gui_browser
@@ -965,3 +1066,58 @@ def test_non_posix_teardown_kill_denied_preserves_failure() -> None:
     process = Process()
     gui_browser._stop_server_process(cast(subprocess.Popen[bytes], process))
     assert process.waits == 2
+
+
+def test_non_linux_fake_launcher_explicitly_blocks_before_spawn(monkeypatch: Any) -> None:
+    """F1: unsupported platforms do not start a server they cannot verify."""
+    from tests.scenarios import gui_browser
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(
+        subprocess,
+        "Popen",
+        lambda *_args, **_kwargs: pytest.fail("unsupported platform must not spawn"),
+    )
+    assert gui_browser._listener_owned_by_child(1234, 8765) is None
+    with (
+        pytest.raises(GuiCaseError, match="requires Linux /proc"),
+        gui_browser.isolated_fake_server(),
+    ):
+        pytest.fail("non-Linux listener must never be treated as ready")
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux /proc socket identity")
+@pytest.mark.parametrize("failure", ["all-denied", "partial-denied", "child-exited"])
+def test_listener_fd_unverifiable_is_not_classified_as_foreign(
+    tmp_path: Path, monkeypatch: Any, failure: str
+) -> None:
+    """F4: unreadable or vanished child fds cannot prove a foreign listener."""
+    from tests.scenarios.gui_browser import _listener_owned_by_child
+
+    (tmp_path / "net").mkdir()
+    fd = tmp_path / "43210" / "fd"
+    fd.mkdir(parents=True)
+    (fd / "3").symlink_to("socket:[99999]")
+    (fd / "4").symlink_to("socket:[54321]")
+    (tmp_path / "net" / "tcp").write_text(
+        "sl local_address rem_address st tx_queue tr_queue retrnsmt uid timeout inode\n"
+        f"1: {_proc_address_for_host()}:2233 00000000:0000 0A 00000000:00000000 "
+        "00:00000000 00000000 1000 0 54321\n",
+        encoding="ascii",
+    )
+
+    if failure == "child-exited":
+        fd.rename(tmp_path / "former-child-fds")
+        assert _listener_owned_by_child(43210, 0x2233, proc_root=tmp_path) is None
+        return
+
+    original_readlink = os.readlink
+
+    def readlink(path: Path) -> str:
+        if failure == "all-denied" or path.name == "4":
+            raise PermissionError("restricted procfs")
+        return original_readlink(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "readlink", readlink)
+        assert _listener_owned_by_child(43210, 0x2233, proc_root=tmp_path) is None

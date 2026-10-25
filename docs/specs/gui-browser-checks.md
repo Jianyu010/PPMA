@@ -16,8 +16,26 @@ leader keeps the PGID reserved against reuse. If an earlier readiness poll
 already reaped the leader, teardown deliberately does not signal that PGID,
 which might now belong to another process. This conservative fallback may
 leave orphaned descendants and must be accounted for in runner isolation;
-it is not a substitute for F1's separate instance-identity and port-collision
-proof. If process-group SIGTERM fails (for example ESRCH after the child moves to another group), teardown attempts `Popen.kill()` on the **owned child only** and waits for it; it must never escalate against an unverified PGID. Permission errors and bounded reap timeouts do not replace the original GUI error, but a failed child kill is not proof that the child exited. Offline regression tests cover both ESRCH and PermissionError. Cleanup errors must not overwrite the original browser failure.
+it is not a substitute for complete process lifecycle E2E. On the Linux runner,
+readiness now additionally checks that the spawned child's own /proc/<pid>/fd
+contains the inode of the 127.0.0.1 listening socket in /proc/net/tcp for the
+selected port. A different local server returning valid ledger-shaped JSON
+is rejected. The /proc/net/tcp parser skips empty/short/malformed records,
+compares loopback addresses using the host's byte order (including big-endian
+Linux), and still requires the exact IPv4 127.0.0.1 bind that --host requests:
+wildcard and IPv6 sockets are not accepted as proof. The identity result
+separates owned (True), unowned (False), and unverifiable (None); any
+unverifiable or foreign listener is fail-closed, never PASS. On unsupported
+non-Linux hosts the isolated launcher fails explicitly before starting a
+server; on Linux with unreadable /proc or its child fd symlinks it reports
+an explicit verification error rather than falsely accusing an unrelated
+listener. A readable but unrelated fd is sufficient for a confirmed mismatch
+only if no fd could be hidden by a readlink error. An empty or vanished child
+fd directory also remains unverifiable, never a PASS. Offline negatives cover
+endian conversion, malformed lines, wrong PID/inode, denied/partly denied
+readlink, child-exit races, missing /proc and non-Linux startup. This
+proves the listener identity at readiness, not absence of later process
+exit or all orphaned descendants. If process-group SIGTERM fails (for example ESRCH after the child moves to another group), teardown attempts `Popen.kill()` on the **owned child only** and waits for it; it must never escalate against an unverified PGID. Permission errors and bounded reap timeouts do not replace the original GUI error, but a failed child kill is not proof that the child exited. Offline regression tests cover both ESRCH and PermissionError. Cleanup errors must not overwrite the original browser failure.
 
 `gui:` supports only `action: click|fill|expect`, `role`, and a **complete accessible
 name**. `fill` additionally needs `value` and a `textbox` role. `name` may be a
@@ -97,5 +115,6 @@ An attempted localhost HTTP GUI run was rejected by this sandboxed browser
 (`ERR_BLOCKED_BY_ADMINISTRATOR`); it does not establish a product failure.
 The dedicated Linux `ppma-gate` E2E and a deliberate broken-route negative
 remain mandatory for promotion to `automated` and for closing #1293.
-The F5/F8/F9/F10 follow-up adds offline negative tests, but it needs its own
-full `make check` and Gate Queue before being called merged.
+The F5/F8/F9/F10 follow-up was merged as PR #1435 after exact-head
+`make check`, Hygiene, OpenCode Review and Gate Queue passed. That merge
+does not prove real browser E2E or permit closing #1293.
