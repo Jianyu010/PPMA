@@ -126,6 +126,64 @@ def test_a_shape_reask_uses_a_fresh_request_and_context() -> None:
     assert "### CORRECTION" in second["parts"][0]["text"]
 
 
+@pytest.mark.parametrize("expired_by", ["wall", "deadline"])
+def test_shape_reask_never_sends_after_one_ask_budget_expires(expired_by: str) -> None:
+    """One accepted but invalid answer must not buy a second wall/deadline allowance."""
+    now = [NOW]
+    tick = [0.0]
+    ids = count()
+
+    def handler(payload: Mapping[str, Any]) -> object:
+        if expired_by == "wall":
+            tick[0] = 6.0  # Exhaust the one-ask 5s budget after the first response.
+        else:
+            now[0] = NOW + timedelta(seconds=3)  # Past the 2s absolute deadline.
+            tick[0] = 1.0
+        return _response(payload, "maybe")  # Invalid OptionsShape -> re-ask.
+
+    fake = FakeTransport(handler)
+    agent = JiuwenSwarmAgent(
+        fake,
+        clock=lambda: now[0],
+        monotonic=lambda: tick[0],
+        new_id=lambda: f"request{next(ids)}",
+    )
+    deadline = NOW + timedelta(seconds=2 if expired_by == "deadline" else 20)
+    with pytest.raises(PermanentInferenceError, match="deadline or wall budget") as raised:
+        asyncio.run(agent.ask(_request(shape=OptionsShape(("yes", "no")), deadline=deadline)))
+    assert raised.value.calls == 1  # First completed POST; repair was refused before egress.
+    assert len(fake.calls) == 1
+    assert next(ids) == 1  # No second request/context identity was allocated.
+
+
+def test_shape_reask_is_allowed_when_ask_budget_remains() -> None:
+    """Budget admission must not disable the legitimate one-re-ask shape contract."""
+    now = [NOW]
+    tick = [0.0]
+    ids = count()
+
+    def handler(payload: Mapping[str, Any]) -> object:
+        if len(fake.calls) == 1:
+            tick[0] = 1.0
+            now[0] = NOW + timedelta(seconds=1)
+            return _response(payload, "maybe")
+        return _response(payload, "yes")
+
+    fake = FakeTransport(handler)
+    agent = JiuwenSwarmAgent(
+        fake,
+        clock=lambda: now[0],
+        monotonic=lambda: tick[0],
+        new_id=lambda: f"request{next(ids)}",
+    )
+    answer = asyncio.run(
+        agent.ask(_request(shape=OptionsShape(("yes", "no")), deadline=NOW + timedelta(seconds=4)))
+    )
+    assert answer.calls == 2
+    assert answer.options == {"yes": 1.0, "no": 0.0}
+    assert len(fake.calls) == 2
+
+
 def test_a_passed_deadline_reports_no_egress() -> None:
     fake = FakeTransport()
     with pytest.raises(PermanentInferenceError) as raised:
