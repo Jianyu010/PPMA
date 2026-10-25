@@ -570,6 +570,8 @@ class EngineManager:
         # The dispatch roster's check-ins (#855): {CLI kind or openai slot id: checked in}.
         # Only these booleans are persisted; no credential ever is.
         self._dispatch: dict[str, bool] = {}
+        self._dispatch_pins: dict[str, dict[str, Any]] = {}
+        self._dispatch_models: dict[str, str] = {}
         # Per CLI kind: (ready, detail, monotonic time checked), and opencode's model listing
         # with its time; reused for DISPATCH_PROBE_TTL so a dispatch spawns no probe (#855).
         self._cli_login: dict[str, tuple[bool, str | None, float]] = {}
@@ -695,6 +697,27 @@ class EngineManager:
                 for agent_id, checked in roster.items()
                 if isinstance(checked, bool)
             }
+            dispatch_pins = data.get("dispatch_pins", {})
+            if not isinstance(dispatch_pins, dict):
+                raise ValueError("Invalid dispatch authorization")
+            for kind, raw_pin in dispatch_pins.items():
+                if kind not in CLI_KINDS or not isinstance(raw_pin, dict):
+                    raise ValueError("Invalid dispatch authorization")
+                pin = _pinned(TrustUpdate(**raw_pin))
+                if pin:
+                    self._dispatch_pins[kind] = pin
+            dispatch_models = data.get("dispatch_models", {})
+            if not isinstance(dispatch_models, dict):
+                raise ValueError("Invalid dispatch models")
+            for kind, model in dispatch_models.items():
+                if (
+                    kind not in CLI_KINDS
+                    or not isinstance(model, str)
+                    or not model.strip()
+                    or len(model) > 256
+                ):
+                    raise ValueError("Invalid dispatch model")
+                self._dispatch_models[kind] = model.strip()
         except (OSError, ValueError, TypeError) as exc:
             # Do not mask malformed local configuration by silently using fake inference.
             self._status["main"] = "failing"
@@ -787,6 +810,8 @@ class EngineManager:
         dispatch: dict[str, bool],
         remembered: dict[str, dict[str, dict[str, Any]]] | None = None,
         pins: dict[str, dict[str, dict[str, Any]]] | None = None,
+        dispatch_pins: dict[str, dict[str, Any]] | None = None,
+        dispatch_models: dict[str, str] | None = None,
     ) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         payload = {
@@ -795,6 +820,10 @@ class EngineManager:
             "dispatch": dispatch,
             "remembered": self._remembered if remembered is None else remembered,
             "pins": self._pins if pins is None else pins,
+            "dispatch_pins": self._dispatch_pins if dispatch_pins is None else dispatch_pins,
+            "dispatch_models": self._dispatch_models
+            if dispatch_models is None
+            else dispatch_models,
         }
         fd, temporary = tempfile.mkstemp(prefix=".engines-", dir=self.path.parent)
         try:
@@ -855,13 +884,20 @@ class EngineManager:
                     available=self._cli_problem(kind) is None,
                     checked_in=self._dispatch.get(kind, False),
                     workspace=True,
-                    trust=self._trust(config) if config is not None else self._default_trust,
-                    # A claude-code slot's model is the main agent's: a mission picks its
-                    # alias by difficulty. codex lists no models, so its slot's model stays.
-                    model=(
+                    trust=(
+                        self._trust(self._dispatch_pins[kind])
+                        if kind in self._dispatch_pins
+                        else self._trust(config)
+                        if config is not None
+                        else self._default_trust
+                    ),
+                    # An explicit mission model wins, including on custom gateways.
+                    # Otherwise Claude uses tier aliases and other CLIs keep their slot model.
+                    model=self._dispatch_models.get(
+                        kind,
                         config.get("model")
                         if config is not None and kind != "claude-code"
-                        else None
+                        else None,
                     ),
                 )
             )
@@ -902,6 +938,17 @@ class EngineManager:
                         checked_in=entry.checked_in,
                         detail=detail,
                         workspace=entry.workspace,
+                        model=entry.model,
+                        trust=entry.trust.level.value,
+                        cleared=sorted(entry.trust.cleared),
+                        trust_source=(
+                            "owner"
+                            if entry.id in self._dispatch_pins
+                            else "slot"
+                            if entry.kind == "openai"
+                            or any(c["kind"] == entry.kind for c in self._config.values())
+                            else "default"
+                        ),
                     )
                 )
             return views
@@ -968,15 +1015,37 @@ class EngineManager:
             with self._guard:
                 if agent_id not in {entry.id for entry in self._dispatch_base()}:
                     raise ValueError(f"Unknown dispatch agent {agent_id!r}")
+                dispatch_pins = dict(self._dispatch_pins)
+                dispatch_models = dict(self._dispatch_models)
+                if "model" in change.model_fields_set:
+                    if agent_id not in CLI_KINDS:
+                        raise ValueError("API dispatch model belongs to its engine slot")
+                    model = (change.model or "").strip()
+                    if model:
+                        dispatch_models[agent_id] = model
+                    else:
+                        dispatch_models.pop(agent_id, None)
+                if change.authorization is not None:
+                    if agent_id not in CLI_KINDS:
+                        raise ValueError("API dispatch authorization belongs to its engine slot")
+                    pin = _pinned(change.authorization)
+                    if pin:
+                        dispatch_pins[agent_id] = pin
+                    else:
+                        dispatch_pins.pop(agent_id, None)
                 dispatch = dict(self._dispatch)
                 if change.checked_in:
                     dispatch[agent_id] = True
                 else:
                     dispatch.pop(agent_id, None)
                 config = dict(self._config)
-            self._persist(config, dispatch)
+            self._persist(
+                config, dispatch, dispatch_pins=dispatch_pins, dispatch_models=dispatch_models
+            )
             with self._guard:
                 self._dispatch = dispatch
+                self._dispatch_pins = dispatch_pins
+                self._dispatch_models = dispatch_models
                 # A new check-in is probed afresh: the owner may have just logged in.
                 self._cli_login.pop(agent_id, None)
                 if agent_id == "opencode":

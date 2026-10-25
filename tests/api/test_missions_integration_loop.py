@@ -118,7 +118,9 @@ async def test_default_path_executes_and_reviews_the_real_missions_peer(tmp_path
 
         staged = await v0.wait_for(reviewed)
         tasks = await v0.records(app, "mission_tasks/")
+        attempts = await v0.records(app, "mission_attempts/")
         assert tasks[f"mission_tasks/{task['task_id']}"]["lifecycle"] == "completed"
+        assert attempts[f"mission_attempts/{attempt_id}"]["condition"] == "stopped"
         assert staged["artifacts"][0]["name"] == "brief.md"
         await v0.wait_for(lambda: not workspace.exists())
         file_id = staged["artifacts"][0]["file_id"]
@@ -126,6 +128,48 @@ async def test_default_path_executes_and_reviews_the_real_missions_peer(tmp_path
         assert stored is not None
         assert b"deadline" in stored
         assert not await v0.records(app, "mission_resource_locks/")
+
+        # Keep a real committed PPMA trace beside pytest's retained temp data for manual review.
+        snapshot = {
+            "task": tasks[f"mission_tasks/{task['task_id']}"],
+            "attempt": attempts[f"mission_attempts/{attempt_id}"],
+            "staged_result": staged,
+            "resource_locks": await v0.records(app, "mission_resource_locks/"),
+            "artifact": {
+                "file_id": file_id,
+                "name": staged["artifacts"][0]["name"],
+                "content_utf8": stored.decode("utf-8"),
+                "workspace_reclaimed": not workspace.exists(),
+            },
+        }
+        ledger = await helpers.request(
+            app, "GET", f"/_local/ledger?space={v0.SPACE}&limit=10000", headers=v0.AUTH
+        )
+        missions = await helpers.request(
+            app, "GET", f"/_local/missions?space={v0.SPACE}", headers=v0.AUTH
+        )
+        export = await helpers.request(
+            app, "GET", f"/_local/export?space={v0.SPACE}", headers=v0.AUTH
+        )
+        assert ledger.status == missions.status == export.status == 200
+        trace_path = tmp_path / "missions-acceptance-trace.json"
+        trace_path.write_text(
+            json.dumps(
+                {
+                    "task_id": task["task_id"],
+                    "dispatch_id": task["source_dispatch_id"],
+                    "attempt_id": attempt_id,
+                    "mission_snapshot": missions.json(),
+                    "core_ledger": ledger.json(),
+                    "mission_state": snapshot,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "ppma-export.zip").write_bytes(export.body)
 
 
 @pytest.mark.anyio
