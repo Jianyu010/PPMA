@@ -273,4 +273,3 @@ def release_evidence(
         "candidate evidence complete; existing authorized release path still required",
         frozen.sha,
     )
-
