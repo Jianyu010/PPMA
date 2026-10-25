@@ -74,9 +74,7 @@ def create_weekly_checkpoint(
         or DIGEST.fullmatch(proof.manifest_digest) is None
     ):
         return Decision("BLOCKED", "invalid checkpoint ref, SHA or proof digest", desired_sha)
-    planned = immutable_ref(
-        name=name, desired_sha=desired_sha, current_sha=None, proof=proof
-    )
+    planned = immutable_ref(name=name, desired_sha=desired_sha, current_sha=None, proof=proof)
     if planned.state != "PASS":
         return planned
     try:
@@ -98,9 +96,7 @@ def create_weekly_checkpoint(
         after = _exact_ref(gh, name)
         if after is None:
             return Decision("BLOCKED", "checkpoint creation unconfirmed", desired_sha)
-        return immutable_ref(
-            name=name, desired_sha=desired_sha, current_sha=after, proof=proof
-        )
+        return immutable_ref(name=name, desired_sha=desired_sha, current_sha=after, proof=proof)
     except (OSError, ValueError, TypeError, urllib.error.HTTPError) as exc:
         return Decision(
             "BLOCKED",

@@ -57,11 +57,13 @@ class CheckpointTests(unittest.TestCase):
         self.gh = FakeRefs()
 
     def apply(
-        self, *, name: str = NAME, sha: str = A, proof: Decision = PROOF,
-        approved: bool = True
+        self, *, name: str = NAME, sha: str = A, proof: Decision = PROOF, approved: bool = True
     ) -> Decision:
         return create_weekly_checkpoint(
-            self.gh, name=name, desired_sha=sha, proof=proof,
+            self.gh,
+            name=name,
+            desired_sha=sha,
+            proof=proof,
             policy_approved=approved,
         )
 
