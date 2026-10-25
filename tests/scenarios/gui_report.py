@@ -60,6 +60,9 @@ def run_report(
         for broken in (False, True):
             label = "broken-route" if broken else "normal"
             slot = output_dir / language / label
+            slot.mkdir(parents=True, exist_ok=True)
+            # A stale successful artifact cannot stand in for the current invocation.
+            (slot / "result.json").unlink(missing_ok=True)
             argv = [
                 "--spawn-fake",
                 "--case",
