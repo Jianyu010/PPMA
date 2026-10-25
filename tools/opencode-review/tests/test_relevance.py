@@ -329,6 +329,51 @@ class E2E(unittest.TestCase):
         self.assertEqual(rp.RELEVANCE_RE.findall(gh.reviews[-1]["body"]),
                          [("current", SINCE)])
 
+    def test_a_binary_only_pr_is_judged_on_its_metadata(self):
+        # #1419: a PDF-only PR got no verdict, so merge-gate stayed pending with nothing to push.
+        gh = self.GH()
+        bundles = []
+        rp.run_opencode = lambda bundle, *a: bundles.append(bundle) or (
+            '{"summary": "s", "findings": [], "relevance": {"verdict": "current"}}')
+        gh.paginate = lambda path, limit=3000: (
+            [{"filename": "docs/deck.pdf", "status": "added", "changes": 0}]
+            if path.endswith("/files") else [])
+        rp.review_pr(gh, 7, False, Path("."), "m", "u")
+        self.assertEqual(len(bundles), 1)
+        self.assertIn("docs/deck.pdf (added, no textual diff)", bundles[0])
+        body = gh.reviews[0]["body"]
+        self.assertEqual([line for line in body.splitlines() if line.strip()][1],
+                         rp.verdict_line([]))
+        self.assertEqual(rp.RELEVANCE_RE.findall(body), [("current", "2026-09-01T00:00:00Z")])
+
+    def test_text_left_out_for_size_still_gets_no_verdict(self):
+        gh = self.GH()
+        saved = rp.BATCH_TOKENS
+        rp.BATCH_TOKENS = 10
+        rp.run_opencode = lambda *a: self.fail("nothing reviewable was sent to the model")
+        gh.paginate = lambda path, limit=3000: (
+            [{"filename": "docs/deck.pdf", "status": "added", "changes": 0},
+             {"filename": "src/a.py", "status": "modified", "patch": "@@ -1 +1 @@\n-a\n+b"}]
+            if path.endswith("/files") else [])
+        try:
+            rp.review_pr(gh, 7, False, Path("."), "m", "u")
+        finally:
+            rp.BATCH_TOKENS = saved
+        lines = [line for line in gh.reviews[0]["body"].splitlines() if line.strip()]
+        self.assertFalse(lines[1].startswith("**Verdict:"))
+
+    def test_a_text_diff_github_would_not_inline_gets_no_verdict(self):
+        # F1: the files API omits `patch` for an oversized text diff too; `changes` tells them apart.
+        gh = self.GH()
+        rp.run_opencode = lambda *a: self.fail("nothing reviewable was sent to the model")
+        gh.paginate = lambda path, limit=3000: (
+            [{"filename": "docs/deck.pdf", "status": "added", "changes": 0},
+             {"filename": "uv.lock", "status": "modified", "changes": 40000}]
+            if path.endswith("/files") else [])
+        rp.review_pr(gh, 7, False, Path("."), "m", "u")
+        lines = [line for line in gh.reviews[0]["body"].splitlines() if line.strip()]
+        self.assertFalse(lines[1].startswith("**Verdict:"))
+
 
 if __name__ == "__main__":
     unittest.main()
