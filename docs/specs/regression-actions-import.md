@@ -22,12 +22,19 @@ a passing offline fixture is not evidence that a real Nightly published metrics.
 The collector accepts only authenticated Actions run metadata and the artifact
 listing, including an unexpired ZIP SHA-256 digest and matching workflow
 run/SHA/attempt. It downloads via the same bounded HTTPS redirect-safe helper
-used by #1284, rechecks the latest attempt to defeat concurrent reruns, then
+used by #1284, checks the latest attempt before and after publishing, then
 validates *all* ZIP members and their semantic metric envelopes before any
 history write. Unexpected files, symlinks, traversal, duplicate members,
 invalid numeric values, private fields, changed SHA/run identity, and digest
 mismatches fail closed. A second runner importing the same record is idempotent;
-a conflicting identity cannot overwrite existing evidence. The content digest
+a conflicting identity cannot overwrite existing evidence. A failed multi-record
+write or detected post-write rerun rolls back files newly created by that import,
+without deleting pre-existing duplicates. Missing credentials return a bounded
+`BLOCKED` error instead of an uncaught traceback. These checks are best-effort
+failure recovery, **not a transactional history snapshot**: process termination,
+rollback I/O failure, external readers during a write, or a rerun beginning after
+the final check can still require an operator to quarantine and revalidate
+history. Do not use this incremental importer as a stable-release gate. The content digest
 is not a cryptographic attestation by itself; **the authenticated Actions
 origin and trusted workflow publisher are necessary**.
 
@@ -56,7 +63,8 @@ environment and cost revisions are comparable.
 `tests/ci/test_ci_regression_actions.py` exercises two-runner dedupe, five
 synthetic comparable runs, wrong workflow/SHA/origin, expiry, wrong digest,
 missing/ambiguous artifacts, hostile ZIP members, forged history, run-ID
-mismatch and a concurrent rerun. **All fixtures are synthetic** and involve
+mismatch, write rollback, a late concurrent rerun and missing CLI credentials.
+**All fixtures are synthetic** and involve
 no real model calls or live Actions network access.
 
 #1287 stays **Open** until a real runner emits complete three-repeat
