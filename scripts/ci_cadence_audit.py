@@ -94,10 +94,19 @@ def audit(gh: Any, download: Callable[[int], bytes]) -> dict[str, Any]:
         )
         if not isinstance(items, list):
             raise ValueError("invalid Nightly listing")
-        runs = [r for r in items[:_MAX_RUNS] if isinstance(r, Mapping)]
+        # Preserve listing positions: silently filtering a malformed newest
+        # record would make an older green run appear to be the latest one.
+        runs = items[:_MAX_RUNS]
         if not runs:
             return result
         for index, run in enumerate(runs):
+            if not isinstance(run, Mapping):
+                if index == 0:
+                    result["latest_observed"] = {
+                        "state": "BLOCKED",
+                        "reason": "invalid newest Nightly run record",
+                    }
+                continue
             run_id, sha, attempt = run.get("id"), run.get("head_sha"), run.get("run_attempt")
             if (
                 type(run_id) is not int
