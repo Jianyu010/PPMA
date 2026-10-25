@@ -799,13 +799,14 @@ class CliAgent:
                 # A session's input only grows; less means codex compacted it (#1199).
                 forget(current.thread_id)
                 current = None
-                _log_session(request.task, False, COMPACTED)
                 try:
                     remaining()
                 except TransientInferenceError:
                     # No time left to answer again: keep this answer, as before sessions, rather
                     # than turn it into a failure; the session is retired all the same (F3).
                     return replace(raw, usage=usage)
+                # Logged only once a fresh run follows, never for a kept answer (#1381 F1).
+                _log_session(request.task, False, COMPACTED)
                 again = await fresh(reask)
                 return replace(
                     again, usage=add_usage(usage, again.usage), calls=raw.calls + again.calls

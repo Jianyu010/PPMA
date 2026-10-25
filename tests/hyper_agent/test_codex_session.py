@@ -533,10 +533,11 @@ async def test_an_unreported_input_count_is_not_a_compaction(tmp_path: Path) -> 
 
 @pytest.mark.anyio
 async def test_a_compaction_with_no_time_left_keeps_its_answer(
-    tmp_path: Path, codex_home: Path
+    tmp_path: Path, codex_home: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Review F3: with the ask's time spent, the compacted turn's answer stands rather than a
-    failure; the session still retires."""
+    failure; the session still retires. No fresh start is logged for it (#1381 F1)."""
+    caplog.set_level(logging.INFO, logger=cli_agents.__name__)
     now = [datetime(2026, 10, 22, 12, tzinfo=UTC)]
     codex = FakeCodex()
     agent = CliAgent(
@@ -562,6 +563,7 @@ async def test_a_compaction_with_no_time_left_keeps_its_answer(
     assert ["resume" in call.argv for call in codex.calls] == [False, True]
     assert not old.exists()
     assert len(agent._sessions or ()) == 0
+    assert [why for _, _, why in _starts(caplog)] == ["none", "resumed"]
 
 
 @pytest.mark.anyio
