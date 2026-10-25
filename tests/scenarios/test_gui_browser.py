@@ -1079,6 +1079,8 @@ def test_non_linux_fake_launcher_explicitly_blocks_before_spawn(monkeypatch: Any
         lambda *_args, **_kwargs: pytest.fail("unsupported platform must not spawn"),
     )
     assert gui_browser._listener_owned_by_child(1234, 8765) is None
-    with pytest.raises(GuiCaseError, match="requires Linux /proc"):
-        with gui_browser.isolated_fake_server():
-            pytest.fail("non-Linux listener must never be treated as ready")
+    with (
+        pytest.raises(GuiCaseError, match="requires Linux /proc"),
+        gui_browser.isolated_fake_server(),
+    ):
+        pytest.fail("non-Linux listener must never be treated as ready")
