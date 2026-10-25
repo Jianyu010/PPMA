@@ -41,9 +41,14 @@ and, when a page exists, `failure.png` under the case results directory.
 
 The standalone CLI uses the canonical strict YAML loader and `Case` schema
 validator. Duplicate YAML keys, unknown fields, malformed steps and missing
-required predicates fail before the fake backend launches. Startup failures
-remove stale screenshots. Oversized readiness responses fail immediately,
-without retrying until the startup deadline.
+required predicates fail before the fake backend launches. Valid click/expect
+steps retain their input shape after validation (no synthesized `value: null`);
+an offline CLI regression verifies this without launching a browser. Startup
+failures remove stale screenshots. Oversized readiness responses fail immediately,
+without retrying until the startup deadline. Non-POSIX teardown also tolerates
+races where `terminate()`, `kill()` or the final reap raises, so cleanup cannot
+replace the original browser error. A failed signal is not evidence of successful
+cleanup; the isolated runner still needs real process-lifecycle E2E.
 
 ## Dependency and runner provisioning still required
 
