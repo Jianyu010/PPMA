@@ -535,13 +535,22 @@ class LocalRouterAgent:
         return index + 1 < len(order) and order[index + 1][0] == "local"
 
     def _over_window(self, request: AskRequest, view: RoutingView) -> bool:
-        """Whether this ask is bigger than the window the local engine reads (§20 R13).
+        """Whether this ask is bigger than the room the local engine really takes (§20 R13).
 
-        ``None`` is "PPMA did not choose this engine's window" — a runtime the owner started, or an
-        attach — and an unknown size never blocks anything: a guess is not evidence, and treating
-        one as a limit would silently stop using a local model that reads perfectly well.
+        Read through :attr:`LocalEngineView.context_room`, which is the measured room when the
+        install established one and the window it had otherwise. The two are different facts and
+        the smaller
+        is the one the engine enforces: a daemon charges a reserve of about half its window for the
+        answer and cuts a longer prompt in the middle, silently, so an ask that fits the window can
+        still arrive halved (§12). Holding the ask against the window alone was this check's old
+        reading, and it is the reason a 6K ask fit a 4K daemon's arithmetic.
+
+        ``None`` is "PPMA did not establish this engine's room" — a runtime the owner started that
+        never answered a probe, an attach, a record written before either number was kept — and an
+        unknown size never blocks anything: a guess is not evidence, and treating one as a limit
+        would silently stop using a local model that reads perfectly well.
         """
-        room = view.local.context_tokens
+        room = view.local.context_room
         return room is not None and request_tokens(request) > room
 
     def _lacking_media(self, request: AskRequest, view: RoutingView) -> str | None:
@@ -743,10 +752,10 @@ class LocalRouterAgent:
             # API peer there is nowhere to hand the ask, so the local target stays: refusing to
             # answer would be worse than the local engine's own refusal of an oversized prompt.
             logger.info(
-                "routing: %s needs ~%d tokens and the local window is %d; the API answers",
+                "routing: %s needs ~%d tokens and the local engine takes %d; the API answers",
                 request.task,
                 request_tokens(request),
-                view.local.context_tokens,
+                view.local.context_room,
             )
             dropped = "too-large"
             order = tuple(entry for entry in order if entry[0] != "local")

@@ -183,6 +183,7 @@ def _view(
     shadow_rate: float = 1.0,
     api_ready: bool = True,
     window: int | None = None,
+    room: int | None = None,
     media: tuple[str, ...] | None = None,
     runtime: str | None = None,
 ) -> RoutingView:
@@ -201,6 +202,7 @@ def _view(
             base_url="http://127.0.0.1:11434/v1" if local else None,
             model="qwen3:4b" if local else None,
             context_tokens=window,
+            context_room_tokens=room,
             media=media,
             runtime_version=runtime,
         ),
@@ -1343,6 +1345,45 @@ def test_the_window_is_a_ceiling_so_an_ask_that_exactly_fills_it_fits() -> None:
         _router(ApiLeg("api"), Leg("local"), _view(strictness=0, window=exact - 1)), request
     )
     assert over.provenance.adapter == "api"
+
+
+def test_an_ask_that_fits_the_window_but_not_the_room_goes_to_the_api() -> None:
+    """R13: the room is what the engine enforces, and it is about half the window it reports.
+
+    This is the case the window check could not see: a 4K-token ask against an 8192 window looks
+    comfortable and is twice the 4098 the runtime was measured to take, so the local leg would have
+    answered the first half of the question.
+    """
+    api, local, stats = ApiLeg("api"), Leg("local"), SwitchStats()
+    router = _router(api, local, _view(strictness=0, window=8192, room=2048), stats=stats)
+    answer = _run(router, _long_ask(4000))
+    assert (answer.provenance.adapter, answer.text) == ("api", "from api")
+    assert local.seen == [], "the request was never handed over to be cut"
+    assert stats.snapshot().reasons == {"too-large": 1}
+
+
+def test_the_room_is_a_ceiling_so_an_ask_that_exactly_fills_it_fits() -> None:
+    """The guard is "bigger than", never "as big as": an ask at the measured room is read whole."""
+    request = _ask()
+    exact = request_tokens(request)
+    fits = _run(
+        _router(ApiLeg("api"), Leg("local"), _view(strictness=0, window=8192, room=exact)), request
+    )
+    assert fits.provenance.adapter == "local"
+    over = _run(
+        _router(ApiLeg("api"), Leg("local"), _view(strictness=0, window=8192, room=exact - 1)),
+        request,
+    )
+    assert over.provenance.adapter == "api"
+
+
+def test_an_unmeasured_room_leaves_the_window_in_charge() -> None:
+    """No probe was read, so the ask is held against the window — what the router did before."""
+    api, local = ApiLeg("api"), Leg("local")
+    router = _router(api, local, _view(strictness=0, window=8192, room=None))
+    assert _run(router, _long_ask(2000)).provenance.adapter == "local"
+    smaller = _router(ApiLeg("api"), Leg("local"), _view(strictness=0, window=1024, room=None))
+    assert _run(smaller, _long_ask(4000)).provenance.adapter == "api"
 
 
 def test_an_unknown_window_never_blocks_the_local_engine() -> None:

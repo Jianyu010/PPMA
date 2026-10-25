@@ -1483,6 +1483,7 @@ class EngineManager:
             catalog_selection=self._local_selection,
             installed_model=installed.model if installed is not None else None,
             context_tokens=self._bound_window(installed),
+            context_room_tokens=self._bound_context_room(installed),
             media=self._bound_media(installed),
             runtime_version=self._bound_runtime_version(installed),
             removable=installed is not None and installed.already_present is False,
@@ -1522,6 +1523,33 @@ class EngineManager:
         if chosen is None:
             return measured
         return min(chosen, measured)
+
+    def _bound_context_room(self, installed: InstallJob | None) -> int | None:
+        """How much prompt the bound local engine really takes, when the install measured it (R13).
+
+        The window above is what the engine claims; this is what it was charged and cut to, and only
+        a measurement can say it — the reserve between the two is a property of the load that no
+        daemon publishes and that the delivered ask path cannot ask about, carrying no ``options``.
+        Measured on this build's runtime at 2050 prompt tokens behind a 4096 window and 4098 behind
+        an 8192 one, with the excess cut in the middle: an ask held against the window alone is an
+        ask already over the room (§12).
+
+        Like the media classes and unlike the window it does not depend on who started the daemon.
+        A window from ``context_tokens`` is a fact about a launch PPMA performed, so it is withheld
+        for a service the owner started; a room is a fact about the engine that answered a synthetic
+        prompt, and the install measured it whether or not PPMA launched anything. What it does
+        require is that the record names the model bound now, so a leftover record for a swapped
+        model cannot speak for the new one.
+
+        ``None`` is "not established" — no probe was read, the model was loaded with a larger
+        window than the install was verified against, or the record predates the field — and the
+        router then holds its ask against the window, which is what it did before there was a room.
+        """
+        if installed is None:
+            return None
+        if installed.model != (self._local_binding or {}).get("model"):
+            return None
+        return installed.context_room_measured
 
     def _bound_runtime_version(self, installed: InstallJob | None) -> str | None:
         """The runtime build the bound model's install was proved against (§20 E04).

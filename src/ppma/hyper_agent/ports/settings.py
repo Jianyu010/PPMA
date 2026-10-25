@@ -265,6 +265,23 @@ class LocalEngineView(BaseModel):
     With neither, this is ``None`` — a record written before the window was kept, a daemon that
     would not say, or a record for another model — which the router must not read as "small".
     """
+    context_room_tokens: int | None = None
+    """How many tokens of prompt the engine really takes, measured once at install (§20 R13).
+
+    A window is not a room: a daemon loads the context it is told to and keeps a slice back for the
+    answer, so a prompt at the window's size is cut in the middle and answered as if nothing had
+    been lost. Measured on this build's runtime, a 4096 window took 2050 prompt tokens and an 8192
+    window
+    4098; the reserve is a property of the load, nothing publishes it, and the delivered ask path
+    carries no ``options``, so PPMA can only measure it by asking for too much and reading back what
+    it was charged. It is kept beside the window rather than replacing it because they answer
+    different questions — what the engine claims, and what it did.
+
+    ``None`` is "not established", never "zero": a daemon that would not answer the probe, a model
+    loaded with a larger window than the install was verified against (so nothing was cut), or a
+    record written before this was measured. Read :attr:`context_room` rather than this field, so a
+    record that has no measurement still holds an ask against the window.
+    """
     media: tuple[str, ...] | None = None
     """The media classes the bound local model reads, when this build's catalog is where it came
     from (§20 R13).
@@ -300,6 +317,27 @@ class LocalEngineView(BaseModel):
     and what the record was opened for. ``None`` when that is unknown, which the GUI shows as
     unstated rather than as zero.
     """
+
+    @property
+    def context_room(self) -> int | None:
+        """The number of tokens of prompt to hold a local ask against (§20 R13).
+
+        The measured room where there is one, bounded by the window this view has established: the
+        room was measured against a particular load, and a daemon that has since been restarted with
+        a smaller window cannot read more than that window. The window itself when no room was
+        measured, which is exactly what the router did before there was a room to read.
+
+        ``None`` means this build has established neither, and the router must not read it as
+        "small" — the engine is used, with the risk §12 names, rather than refused on a number
+        nobody has.
+        """
+        room = self.context_room_tokens
+        window = self.context_tokens
+        if room is None:
+            return window
+        if window is None:
+            return room
+        return min(room, window)
 
 
 RouteTarget = Literal["local", "api"]

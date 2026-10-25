@@ -285,6 +285,20 @@ class InstallJob(BaseModel):
     describes what it is serving and no longer had this model loaded. It is never "zero", and a
     caller keeps the requested ``context_tokens`` when it is absent.
     """
+    context_room_measured: int | None = Field(default=None, ge=1)
+    """How many tokens of prompt the runtime really accepts once the window is set aside (R13).
+
+    Kept apart from ``window_measured`` because the two are different facts and only one of them is
+    published anywhere: the window is what the daemon says it loaded, and the room is what it turned
+    out to charge for a prompt — measured on this build's runtime at 2050 prompt tokens behind a
+    4096 window and 4098 behind an 8192 one, with everything above it cut in the middle and answered
+    as if nothing had been lost. The router holds an ask against this number when it is known, since
+    it is the number the engine actually enforces.
+
+    ``None`` is "not established", never "zero": no synthetic probe could be read, the model was
+    loaded with a *larger* window than the install was verified against (so nothing was cut), or the
+    record predates this field. A caller then falls back to the window, which is what it had before.
+    """
     runtime_version: str | None = None
     """The serving runtime's own version at the moment this install probed it; ``None``: not known.
 

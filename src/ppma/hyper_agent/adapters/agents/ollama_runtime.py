@@ -50,6 +50,15 @@ MAX_BODY_BYTES = 4 * 1024 * 1024
 REFUSAL_CHARS = 200
 """How much of a refused request's own words is quoted back; enough to act on, never a body dump."""
 
+ROOM_PROBE_CHARS_PER_TOKEN = 8
+"""Characters of ordinary prose per token, which is how the room probe is sized (§20 R13).
+
+The constant is a ratio of the *probe's own text*, not a claim about what the engine charges a
+class of prompt — that would be the guess round 79 proved wrong. The probe is plain prose, prose is
+charged about eight characters a token, and asking for eight times the window in characters is
+therefore enough to be cut by any room smaller than the window.
+"""
+
 _LOOPBACK = frozenset({"127.0.0.1", "::1", "localhost"})
 
 
@@ -195,6 +204,66 @@ class OllamaRuntime:
             # The daemon names the model but not its window: "did not say", never "zero".
             return None
         return None
+
+    def context_room(self, model: str, window: int) -> int | None:
+        """What this daemon really accepts at ``window``, measured by asking it too much (§20 R13).
+
+        A window is not a room, and the gap is not readable from anything the daemon says. Measured
+        on this build's runtime with ``qwen3:0.6b``, ``qwen2.5:3b`` and ``llama3.2:3b``: a 4096
+        window evaluated 2050 prompt tokens and a 8192 window 4098 — half, plus two — and the prompt
+        above that was cut in the middle and answered as if nothing had been lost. The reserve is a
+        property of the load, so ``/api/ps`` reports the window and stays silent about the room, and
+        the ask path this build actually delivers on (``/v1/chat/completions``) carries no
+        ``options``, so PPMA cannot ask for a window either. It can only ask for too much and read
+        back what the runtime charged.
+
+        The probe carries no ``num_ctx``, for the reason the ask path carries none: a window asked
+        for here would be a window PPMA created for its own measurement, and what the router needs
+        is the room a real ask will get. Measured, this is not a detail — asking with one window in
+        ``/api/ps`` and then sending a normal ask makes the daemon reload at its own default, which
+        is why a probe with no options describes the load the owner's questions actually land on.
+
+        It is sized from the caller's window at the ratio prose is charged at (eight characters a
+        token), so an honest window makes a prompt that only just fits and any room smaller than
+        the window cuts it. What comes back is the number of prompt tokens the runtime
+        evaluated: under the window means the prompt was cut, and the number it was cut to is the
+        room. At or above the window means nothing was hidden, so there is nothing to report —
+        which is also the answer when the model was loaded with a *larger* window than the caller
+        thought, and why an under-stated window is never widened by this call.
+
+        Detection therefore reaches every room below the window it is asked about, which covers the
+        case this round is about — a daemon at its 4K default under a catalogued 40K — and an
+        over-stated window is corrected while an under-stated one stays unknown. One synthetic call,
+        bounded like ``measure`` by the adapter's timeout: measured at 0.3-4.7 s across the three
+        models, first call included.
+        """
+        if not model.strip():
+            raise ValueError("a model tag cannot be blank")
+        if window < 1:
+            raise ValueError("a window cannot be smaller than one token")
+        body: dict[str, object] = {
+            "model": model,
+            "prompt": _too_much_for(window),
+            "stream": False,
+            # The same reason ``measure`` sends this: a model left to deliberate would spend the
+            # budget thinking, and the question here is what the runtime charged for the prompt.
+            "think": False,
+            # One token of answer is enough to make this a generation and not a tokenization call;
+            # the prompt is what is being measured and it is already far too big.
+            "options": {"num_predict": 1},
+        }
+        answer = self._json("POST", "/api/generate", body)
+        failure = answer.get("error")
+        if isinstance(failure, str) and failure.strip():
+            # A refusal in a 200 body is still a refusal, and its reason is worth logging: this is
+            # the one answer that might mean the daemon would rather say no than cut.
+            raise LocalRuntimeError(f"the local runtime failed the room probe: {failure.strip()}")
+        counted = _count(answer.get("prompt_eval_count"))
+        if counted is None or counted < 1 or counted >= window:
+            # "Not established": no count, no count worth a room (§20 R13 keeps a room above zero),
+            # or a prompt that came back whole, which says the window was under-stated.
+            return None
+        return counted
 
     # ------------------------------------------------------------------ changing
 
@@ -383,6 +452,24 @@ class OllamaRuntime:
 
 def _dump(body: dict[str, object]) -> bytes:
     return json.dumps(body).encode("utf-8")
+
+
+_PROBE_PROSE = (
+    "The owner asked for a summary of the term: the work that is still open, the material already "
+    "read, and what should come next.\n"
+)
+"""The prose the room probe repeats: plain running text, which is the shape charged closest to the
+eight characters a token the probe is sized at (§20 R13). Nothing about the owner's own work."""
+
+
+def _too_much_for(window: int) -> str:
+    """A prose prompt larger than ``window``, whole lines, sized by ``ROOM_PROBE_CHARS_PER_TOKEN``.
+
+    Whole lines so the probe's ratio stays the ratio it was measured at: a prompt cut mid-sentence
+    would spend its last tokens on a fragment no tokenizer counts the way it counts prose.
+    """
+    wanted = window * ROOM_PROBE_CHARS_PER_TOKEN
+    return _PROBE_PROSE * (-(-wanted // len(_PROBE_PROSE)))
 
 
 def _count(value: object) -> int | None:

@@ -95,6 +95,9 @@ class FakeRuntime:
         window: int | None = None,
         window_failure: LocalRuntimeError | None = None,
         on_window: Callable[[], None] | None = None,
+        room: int | None = None,
+        room_failure: LocalRuntimeError | None = None,
+        on_room: Callable[[], None] | None = None,
     ) -> None:
         self._version = version
         self._held = list(held)
@@ -113,10 +116,14 @@ class FakeRuntime:
         self._window = window
         self._window_failure = window_failure
         self._on_window = on_window
+        self._room = room
+        self._room_failure = room_failure
+        self._on_room = on_room
         self.pulls: list[str] = []
         self.asks: list[tuple[str, SyntheticAsk]] = []
         self.media_asks: list[str] = []
         self.window_asks: list[str] = []
+        self.room_asks: list[tuple[str, int]] = []
         self.removed: list[str] = []
         self.versions = 0
 
@@ -167,6 +174,15 @@ class FakeRuntime:
         if self._window_failure is not None:
             raise self._window_failure
         return self._window
+
+    def context_room(self, model: str, window: int) -> int | None:
+        """The room this fake accepts at ``window``; ``None`` stands for "not established"."""
+        self.room_asks.append((model, window))
+        if self._on_room is not None:
+            self._on_room()
+        if self._room_failure is not None:
+            raise self._room_failure
+        return self._room
 
     def measure(self, model: str, ask: SyntheticAsk) -> Measurement:
         self.asks.append((model, ask))
@@ -398,6 +414,101 @@ async def test_a_cancel_while_the_runtime_says_its_window_keeps_no_measurement()
     assert done.phase is InstallPhase.CANCELLED
     assert done.window_measured is None, "a cancelled record is not rewritten by a late answer"
     assert runtime.asks, "the checks had already run; the stop arrived at the last question"
+
+
+@pytest.mark.anyio
+async def test_the_room_the_engine_really_takes_is_measured_beside_its_window() -> None:
+    """§20 R13: the window is what the daemon loaded; the room is what it will actually take.
+
+    Measured on this build's runtime at about half the window, with everything above it cut in the
+    middle and answered anyway — which the window alone cannot show, and which the router holds an
+    ask against or the local engine answers a truncated question as if it were whole.
+    """
+    jobs = _jobs()
+    job = jobs.start(_request(context_tokens=8192))
+    runtime = FakeRuntime(pulled=_landed(), window=4096, room=2050)
+    done = await InstallRunner(jobs, runtime).run(job.job_id)
+
+    assert done.phase is InstallPhase.READY_UNPROFILED
+    assert done.window_measured == 4096
+    assert done.context_room_measured == 2050
+    assert done.context_tokens == 8192, "neither measurement rewrites what a restart is handed"
+    assert runtime.room_asks == [("qwen3:4b", 4096)], "sized from the window that is really there"
+
+
+@pytest.mark.anyio
+async def test_a_room_probe_is_sized_from_the_requested_window_when_the_daemon_kept_silent() -> (
+    None
+):
+    """No measurement to size from is not "ask about nothing": the request is still a belief."""
+    jobs = _jobs()
+    job = jobs.start(_request(context_tokens=8192))
+    runtime = FakeRuntime(pulled=_landed(), window=None, room=2050)
+    done = await InstallRunner(jobs, runtime).run(job.job_id)
+
+    assert done.context_room_measured == 2050
+    assert runtime.room_asks == [("qwen3:4b", 8192)]
+
+
+@pytest.mark.anyio
+async def test_a_job_that_names_no_window_is_not_probed_for_a_room() -> None:
+    """Nothing to size a probe from, so nothing is asked and no room is invented."""
+    jobs = _jobs()
+    job = jobs.start(_request())
+    runtime = FakeRuntime(pulled=_landed(), window=None, room=2050)
+    done = await InstallRunner(jobs, runtime).run(job.job_id)
+
+    assert done.phase is InstallPhase.READY_UNPROFILED
+    assert done.context_room_measured is None
+    assert runtime.room_asks == [], "an unsized probe would be a guess written into the record"
+
+
+@pytest.mark.anyio
+async def test_a_runtime_that_establishes_no_room_leaves_the_window_standing() -> None:
+    """``None`` is "not established" — a larger load, a silent daemon — and it narrows nothing."""
+    jobs = _jobs()
+    job = jobs.start(_request(context_tokens=8192))
+    runtime = FakeRuntime(pulled=_landed(), window=4096, room=None)
+    done = await InstallRunner(jobs, runtime).run(job.job_id)
+
+    assert done.phase is InstallPhase.READY_UNPROFILED
+    assert done.window_measured == 4096
+    assert done.context_room_measured is None
+    assert done.error is None
+
+
+@pytest.mark.anyio
+async def test_a_refused_room_probe_is_not_a_failed_install() -> None:
+    """A management call is not a check: the install is finished, and the window still stands."""
+    jobs = _jobs()
+    job = jobs.start(_request(context_tokens=8192))
+    runtime = FakeRuntime(
+        pulled=_landed(), window=4096, room_failure=LocalRuntimeError("no /api/generate")
+    )
+    done = await InstallRunner(jobs, runtime).run(job.job_id)
+
+    assert done.phase is InstallPhase.READY_UNPROFILED
+    assert done.context_room_measured is None
+    assert done.error is None
+    assert done.profile is not None
+    assert done.profile.verdict is BenchmarkVerdict.READY
+
+
+@pytest.mark.anyio
+async def test_a_cancel_while_the_runtime_measures_the_room_keeps_no_measurement() -> None:
+    """A stop landing during the last question belongs to the walk, not to the probe's write."""
+    jobs = _jobs()
+    job = jobs.start(_request(context_tokens=8192))
+
+    def cancel() -> None:
+        jobs.cancel(job.job_id)
+
+    runtime = FakeRuntime(pulled=_landed(), window=4096, room=2050, on_room=cancel)
+    done = await InstallRunner(jobs, runtime).run(job.job_id)
+
+    assert done.phase is InstallPhase.CANCELLED
+    assert done.context_room_measured is None, "a late answer does not rewrite a cancelled record"
+    assert done.window_measured == 4096, "the window was measured before the stop arrived"
 
 
 class _Recording(InstallJobs):

@@ -300,6 +300,10 @@ class InstallRunner:
         moved = self._unless_moved(job)
         if moved is not None:
             return moved
+        job = await self._probe_room(job)
+        moved = self._unless_moved(job)
+        if moved is not None:
+            return moved
         profile = run.profile()
         self._jobs.record_benchmark(job.job_id, profile)
         if profile.verdict is BenchmarkVerdict.UNSUITABLE:
@@ -370,6 +374,52 @@ class InstallRunner:
         if self._moved(job):
             return job
         return self._jobs.record_window_measured(job.job_id, window)
+
+    async def _probe_room(self, job: InstallJob) -> InstallJob:
+        """Ask the runtime how much prompt it really takes, and keep the answer (§20 R13).
+
+        The window probe before this one asks what the daemon loaded; this asks what it charges, and
+        the second number is the smaller one by a reserve nothing publishes — measured on this
+        build's runtime, 2050 prompt tokens behind a 4096 window and 4098 behind an 8192 one, with
+        the excess cut in the middle and answered as if nothing had been lost. That is the failure
+        §20 R13 exists to prevent, and the window alone cannot see it: the daemon reports a load it
+        is proud of and then truncates inside it.
+
+        Sized from the window the install now believes it has — the measured one when the daemon
+        gave one, the catalogued request otherwise — because the probe has to be a fixed multiple of
+        *that* window to be cut by a room smaller than it. When neither is known there is nothing to
+        size from, and the record keeps no room rather than inventing a window to ask about.
+
+        Like the two probes before it this is not a check and never fails an install: a daemon that
+        will not answer leaves ``context_room_measured`` empty, which the router reads as "not
+        established" and then falls back to the window. It runs last in ``benchmarking`` because it
+        is the most expensive synthetic call the walk makes — a prompt of eight times the window —
+        and a job that failed its checks should not have paid for it.
+        """
+        window = job.window_measured if job.window_measured is not None else job.context_tokens
+        if window is None:
+            logger.info(
+                "install %s: no window to size a prompt-room probe from for %s",
+                job.job_id,
+                job.model,
+            )
+            return job
+        try:
+            room = await asyncio.to_thread(self._runtime.context_room, job.model, window)
+        except LocalRuntimeError as exc:
+            logger.info(
+                "install %s: the runtime did not say how much prompt %s takes at %s tokens: %s",
+                job.job_id,
+                job.model,
+                window,
+                exc,
+            )
+            return job
+        if room is None:
+            return job
+        if self._moved(job):
+            return job
+        return self._jobs.record_context_room_measured(job.job_id, room)
 
     def _landed(self, job: InstallJob) -> PulledModel | None:
         """The model as the store holds it now, matched on the tag the job was opened for."""
