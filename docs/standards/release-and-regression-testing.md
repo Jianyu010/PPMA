@@ -578,8 +578,7 @@ The denominator is always **every** counted case. A counted case that is BLOCKED
 counted manual case without a current sign-off, is **not a pass** and stays in the denominator. A
 scenario's verdict is decided in this order:
 
-1. **FAIL** if the run exhausted its call cap (`FAIL (cap)`, including a case skipped at
-   pre-admission), if any counted case run failed a hard invariant (whatever the vote), if a
+1. **FAIL** if any counted case run failed a hard invariant (whatever the vote), if a
    counted manual case has a **current** FAIL sign-off for this SHA/case hash/row, or if the vote
    cannot be met even if every case that did not complete were to pass. A FAIL sign-off for another
    SHA, case hash, platform, backend, agent or model is STALE, not a failure of the current candidate.
@@ -592,9 +591,12 @@ A scenario with **no case that applies** to the run or row (no case of a selecte
 backend; for example a weekly-floor scenario on a nightly) is **omitted** from that run's verdict
 and listed as not applicable. Its floor (11.2) guarantees it is covered at the cadence it names.
 
-Missing evidence can therefore never make a scenario pass. A run passes when every scenario
-passes; **run-cap exhaustion is FAIL (cap) ahead of BLOCKED**, any other FAIL makes the run FAIL,
-and only otherwise does a BLOCKED scenario make the run BLOCKED.
+Missing evidence can therefore never make a scenario pass. **Call-cap exhaustion is a run-level
+failure**, not a reason to relabel unrelated scenarios that already passed: a scenario with a
+cap-skipped counted case records `NOT_RUN (cap)` and is BLOCKED unless a separate rule makes it
+FAIL. A run is **FAIL (cap) ahead of BLOCKED** if its cap is exhausted; otherwise any scenario
+FAIL makes the run FAIL and only then can a BLOCKED scenario make the run BLOCKED. Record
+case-level omissions separately from scenarios omitted entirely for this run row.
 
 ### 10.4 Manual cases at the biweekly
 
@@ -658,14 +660,15 @@ These run in every PR's checks, with no model calls and no network:
   non-empty `reason` and a valid **zero-based `predicate` index**. The referenced predicate must
   positively assert the failure on its actual source; an arbitrary predicate is not sufficient.
   Reject missing/out-of-range indices and negative/unrelated matchers; the dry run checks the same.
-- **Silent questions:** if `setup.user: silent`, require a questions-source predicate with a
-  specific selector for each expected **open** question with an **exact count**, plus a
-  separate questions-source predicate asserting the **exact total number** of open questions
-  with no content filter. Require disjoint selector matches whose counts sum to the total;
-  reject generic `>=1` or overlapping selectors. The runtime verifies coverage, so an
-  unexpected extra or missing expected question fails. The adapter maps this to its actual
-  question source and schema (PPMA uses `/_local/feed` with `kind: question`, `status: pending`,
-  and question text in `title`).
+- **Silent questions:** for `setup.user: silent`, require an unfiltered questions-source predicate
+  asserting the **exact non-negative integer total** `N` of open questions. For `N > 0`, require
+  a specific selector with an exact integer count for each expected open question; for `N = 0`,
+  no selectors are required and no waiver is needed. **Offline**, check shape, exact count types
+  and specific, non-generic/distinct selectors; matching-set overlap cannot be determined without
+  observations. **At runtime**, verify disjoint matches and full coverage of the actual
+  question set (exact selector counts summing to `N`), rejecting missing or extra questions.
+  Vague `>=1` totals are invalid. The adapter maps this to the actual question source; PPMA
+  uses `/_local/feed` (`kind: question`, `status: pending`, text in `title`).
 - **Dry run** of every case changed in the PR, on a fake model: setup restores, fakes register,
   every step is accepted, and predicates and invariants evaluate without raising. Its verdict is
   ignored; it proves the harness, not the behaviour.

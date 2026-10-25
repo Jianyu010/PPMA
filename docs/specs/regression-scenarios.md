@@ -305,10 +305,12 @@ a flag. Both go into `run.json`.
 A case is selected when all hold:
 
 1. its scenario and itself are not `retired`;
-2. its tier is at or below the run's tier (`nightly < weekly < biweekly`); `manual` cases are never
-   run by the runner, they are listed as `NOT_RUN (manual)` in the biweekly results;
+2. its tier is at or below the run's tier (`nightly < weekly < biweekly`); `manual` cases are not
+   executed by the runner. A counted manual case has a sign-off-based `PASS`, `FAIL` or `BLOCKED`
+   verdict in biweekly results; an old `STALE` sign-off counts as missing, not `NOT_RUN (manual)`;
 3. `--platform` is in its `platforms`; otherwise this case is **not applicable** to the row,
-   is omitted from its vote and listed in `run.json.not_applicable`;
+   is omitted from its vote and listed in `run.json.not_applicable` with a `case` key when
+   other cases from the same scenario do apply;
 4. `--backend` is in its `backends` or it says `any`; otherwise it is likewise **not applicable**.
    An applicable case with no available runner, reachable backend or judge is `BLOCKED`, not PASS;
 5. `status` is `active`, `probation` (runs, does not count) or `quarantined` (runs, does not
@@ -374,10 +376,15 @@ signoffs/<scenario>/<case>/<platform>-<backend>.yaml  biweekly only, copied from
     }]
   }],
   "blocked": [{"case": "…", "why": "runner"}],
-  "not_applicable": [{"scenario": "…", "why": "no case matches this tier/platform/backend row"}],
+  "not_applicable": [{"scenario": "…", "why": "no case matches this tier/platform/backend row"},
+                     {"scenario": "…", "case": "…", "why": "case platform/backend mismatch"}],
   "problems": []
 }
 ```
+
+`not_applicable` uses a scenario-only entry when no case applies on the run row. For
+partial scenario exclusion, each omitted case has an entry with `scenario`, `case` and `why`;
+omitted cases are never `BLOCKED` or counted in that scenario's vote.
 
 Metric names follow `tests/soak/metrics.py`; the soak's `measure` is reused per attempt. Baselines
 and the ±5% comparison are #1287's; this runner only writes the numbers.
@@ -566,16 +573,17 @@ No model calls, no network (invariant 12):
    calls and 45 minutes, §13 D5). The nightly passes `--max-calls NIGHTLY_CALL_BUDGET`, so the
    run's hard cap and the checked budget are the same number.
 8. **Expected failures:** validate each `expect_failures[].predicate` as a zero-based index into
-   `predicates` that positively asserts the named failure on its actual source; reject an unrelated
-   or non-positive predicate. For `setup.inbox_user: silent`, require at least one `feed` predicate selecting expected
-   open questions with `kind: question, status: pending, text: "~<expected-title-regex>"` and an
-   **exact integer count**, plus a separate unfiltered `feed: {kind: question, status: pending,
-   count: N}` predicate asserting the **exact total pending-question count**. Every expected
-   selector must have a disjoint match set and the sum of its exact counts must equal N; the
-   runner checks disjointness and coverage against the actual feed. `/_local/feed` calls these
-   items `question` (not `ask`), marks open questions `pending` (not `open`), and stores question
-   text in `title` (not `body`). Reject vague `>=1` totals and overlapping selectors: an
-   unexpected extra or missing expected question must fail.
+   `predicates` that positively asserts the named failure on its actual source; reject unrelated
+   or non-positive predicates. For `setup.inbox_user: silent`, require an unfiltered
+   `feed: {kind: question, status: pending, count: N}` assertion with an **exact non-negative
+   integer** total of pending questions. When `N > 0`, add specific expected-title selectors
+   (`kind: question, status: pending, text: "~<expected-title-regex>"`) with exact integer counts;
+   when `N = 0`, no title selectors are required and `no_open_asks` passes without a waiver.
+   **Offline**, validate predicate shape, exact count types, non-generic/distinct declarations
+   and duplicate selectors; overlap cannot be proved without actual Feed data. **At runtime**,
+   require selector matches to be disjoint and their exact counts to sum to `N`, using actual
+   `/_local/feed` items (`kind: question`, `status: pending`, question text in `title`).
+   An unexpected extra or missing question fails. Reject vague `>=1` totals.
 9. **Dry run** of every case changed in the PR (against `origin/main`), on the fake profile: setup
    restores, apps register, every step is accepted by the server, predicates and invariants
    evaluate without raising. Its verdict is ignored: it proves the harness, not behaviour.
@@ -627,8 +635,10 @@ closed (§11.4).
 `python -m tests.scenarios index` renders every scenario and case (ID, title, tier, status,
 platforms, last verdict from the newest weekly `run.json` if given) as Markdown. The weekly
 workflow writes it into the body of one pinned, never-closing issue, labelled `type/test` and
-`area/ci`. The repo is the source of truth; nobody edits the issue body. `ci_hygiene.py`'s
-`scenarios` rule also fails a PR whose body would close that issue.
+`area/ci`. The repo is the source of truth; nobody edits the issue body. The weekly index
+writer checks the pinned issue before publishing: if closed, it **reopens** that issue and
+then updates its body. Independently, `ci_hygiene.py`'s `scenarios` rule fails PRs that would
+close it. Both index-issue protections are enforcing from day one, not report-only.
 
 ## 12. Families and seed scenarios
 
