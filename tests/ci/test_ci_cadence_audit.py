@@ -7,6 +7,8 @@ import io
 import socket
 import unittest
 import urllib.request
+
+import pytest
 import zipfile
 from typing import Any
 from unittest.mock import patch
@@ -153,7 +155,7 @@ class CadenceAuditTests(unittest.TestCase):
         )
         assert next_request is not None
         assert next_request.get_header("Authorization") is None
-        with self.assertRaises(ValueError):
+        with pytest.raises(ValueError):
             redirect.redirect_request(
                 request, None, 302, "Found", {}, "http://unsafe.example.test/zip"
             )
