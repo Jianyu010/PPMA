@@ -280,9 +280,7 @@ def run(
                     browser.close()
                 except Exception as cleanup_error:
                     outcome["status"] = "FAIL"
-                    outcome.setdefault(
-                        "error", f"{type(cleanup_error).__name__}: {cleanup_error}"
-                    )
+                    outcome.setdefault("error", f"{type(cleanup_error).__name__}: {cleanup_error}")
                     if page is not None and not (output_dir / "failure.png").exists():
                         try:
                             page.screenshot(path=str(output_dir / "failure.png"), full_page=True)
