@@ -614,7 +614,7 @@ def test_group_sweep_precedes_reap_and_ignores_signal_errors(monkeypatch: Any) -
             raise PermissionError("mocked process-group error")
 
     monkeypatch.setattr(os, "killpg", signal_group)
-    monkeypatch.setattr(gui_browser.time, "sleep", lambda _delay: None)
+    monkeypatch.setattr(time, "sleep", lambda _delay: None)
     gui_browser._stop_server_process(cast(subprocess.Popen[bytes], Process()))
     assert events == ["term", "kill", "wait"]
 
@@ -875,3 +875,81 @@ def test_failed_group_and_child_kill_do_not_mask_original_error(monkeypatch: Any
 
     monkeypatch.setattr(os, "killpg", fail_group)
     gui_browser._stop_server_process(cast(subprocess.Popen[bytes], Process()))
+
+
+def test_valid_gui_click_cli_preserves_step_shape(monkeypatch: Any, tmp_path: Path) -> None:
+    """F6: a valid click survives canonical Case validation without a value key."""
+    from tests.scenarios import gui_browser
+
+    case = {
+        "id": "gui-click",
+        "title": "Click a named button",
+        "tier": "nightly",
+        "status": "active",
+        "implementation": "documented",
+        "differs_by": "route",
+        "platforms": ["linux"],
+        "backends": ["any"],
+        "budget": {"calls": 1, "minutes": 1},
+        "setup": {},
+        "steps": [{"gui": {"action": "click", "role": "button", "name": "Ask"}}],
+        "predicates": [{"ledger": {"kind": "event", "type": "user.request", "count": ">=1"}}],
+    }
+    source = tmp_path / "case.yaml"
+    source.write_text(json.dumps(case), encoding="utf-8")
+    received: list[dict[str, Any]] = []
+
+    def fake_run(_origin: str, validated: dict[str, Any], _out: Path, **_kwargs: Any) -> dict[str, Any]:
+        received.append(validated)
+        return {"status": "PASS"}
+
+    monkeypatch.setattr(gui_browser, "run", fake_run)
+    assert gui_browser.main(
+        ["--base-url", "http://127.0.0.1:8765", "--case", str(source), "--out", str(tmp_path / "out")]
+    ) == 0
+    assert received[0]["steps"] == case["steps"]
+    assert "value" not in received[0]["steps"][0]["gui"]
+
+
+def test_non_posix_teardown_terminate_race_preserves_failure() -> None:
+    """F7: a process exiting between poll and terminate must not mask a GUI error."""
+    from tests.scenarios import gui_browser
+
+    class Process:
+        def poll(self) -> None:
+            return None
+
+        def terminate(self) -> None:
+            raise ProcessLookupError("already exited")
+
+        def wait(self, *, timeout: int) -> int:
+            assert timeout == 5
+            return 0
+
+    gui_browser._stop_server_process(cast(subprocess.Popen[bytes], Process()))
+
+
+def test_non_posix_teardown_kill_denied_preserves_failure() -> None:
+    """F7: a denied kill and reap timeout must not mask the original error."""
+    from tests.scenarios import gui_browser
+
+    class Process:
+        waits = 0
+
+        def poll(self) -> None:
+            return None
+
+        def terminate(self) -> None:
+            raise PermissionError("terminate denied")
+
+        def kill(self) -> None:
+            raise PermissionError("kill denied")
+
+        def wait(self, *, timeout: int) -> int:
+            assert timeout == 5
+            self.waits += 1
+            raise subprocess.TimeoutExpired("fake-ppma", timeout)
+
+    process = Process()
+    gui_browser._stop_server_process(cast(subprocess.Popen[bytes], process))
+    assert process.waits == 2
