@@ -59,11 +59,7 @@ def nightly_from_actions(gh: Any, *, run_id: int, sha: str) -> Decision:
         return Decision("BLOCKED", "invalid requested run ID or full SHA")
     try:
         run = gh.call("GET", f"/actions/runs/{run_id}")
-        if (
-            not isinstance(run, Mapping)
-            or not _positive_int(run.get("id"))
-            or run["id"] != run_id
-        ):
+        if not isinstance(run, Mapping) or not _positive_int(run.get("id")) or run["id"] != run_id:
             return Decision("BLOCKED", "run API identity mismatch", sha)
         if (
             run.get("path") != _NIGHTLY_PATH
@@ -83,9 +79,9 @@ def nightly_from_actions(gh: Any, *, run_id: int, sha: str) -> Decision:
             return Decision(state, "Nightly workflow not successful", sha)
         # SHA...main is ahead or identical only when the proved SHA is on main's ancestry.
         ancestry = gh.call("GET", f"/compare/{sha}...main?per_page=1")
-        if (
-            not isinstance(ancestry, Mapping)
-            or ancestry.get("status") not in ("ahead", "identical")
+        if not isinstance(ancestry, Mapping) or ancestry.get("status") not in (
+            "ahead",
+            "identical",
         ):
             return Decision("STALE", "Nightly SHA is no longer on main's ancestry", sha)
         jobs = gh.pages(f"/actions/runs/{run_id}/attempts/{attempt}/jobs", key="jobs", limit=100)
@@ -97,10 +93,7 @@ def nightly_from_actions(gh: Any, *, run_id: int, sha: str) -> Decision:
             if len(matching) != 1:
                 return Decision("BLOCKED", f"missing or duplicate {key} job", sha)
             job = matching[0]
-            if (
-                job.get("run_id") != run_id
-                or job.get("run_attempt") != attempt
-            ):
+            if job.get("run_id") != run_id or job.get("run_attempt") != attempt:
                 return Decision("BLOCKED", "job belongs to another run/attempt", sha)
             states[key] = _job_state(job, _PROOF_STEPS.get(key))
         # A concurrent rerun invalidates earlier green proof, even mid-collection.
