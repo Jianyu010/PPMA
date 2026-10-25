@@ -502,9 +502,24 @@ def vote_scenario(
     )
     hard_failed = any(case.hard_failure for case in cases)
     rule = {"nightly": "all", "weekly": ">=1", "biweekly": ">=2/3"}[tier]
+    # Even if every incomplete or missing selected case eventually passed,
+    # a mathematically impossible vote is a genuine FAIL, not infrastructure
+    # BLOCKED. Keep missing cases as possible successes until proven otherwise.
+    possible = passed + sum(case.verdict in ("BLOCKED", "STALE") for case in counted)
+    possible += len(missing)
+    total = len(counted) + len(missing)
+    impossible = (
+        (tier == "nightly" and possible < total)
+        or (tier == "weekly" and possible < 1)
+        or (tier == "biweekly" and 3 * possible < 2 * total)
+    )
     if hard_failed:
         verdict: Verdict = "FAIL"
-    elif not counted or blocked:
+    elif not counted:
+        verdict = "BLOCKED"
+    elif impossible:
+        verdict = "FAIL"
+    elif blocked:
         verdict = "BLOCKED"
     elif tier == "nightly":
         verdict = "PASS" if passed == len(counted) else "FAIL"
