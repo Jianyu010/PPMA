@@ -121,16 +121,15 @@ def audit(gh: Any, download: Callable[[int], bytes]) -> dict[str, Any]:
                 }
             if night.state != "PASS":
                 continue
-            artifacts = gh.pages(
-                f"/actions/runs/{run_id}/artifacts", key="artifacts", limit=2
-            )
+            artifacts = gh.pages(f"/actions/runs/{run_id}/artifacts", key="artifacts", limit=2)
             if not isinstance(artifacts, list):
                 raise ValueError("invalid artifact listing")
             digests: dict[str, str] = {}
             for kind in ("soak", "live"):
                 wanted = f"{kind}-{run_id}-{attempt}"
                 matches = [
-                    item for item in artifacts
+                    item
+                    for item in artifacts
                     if isinstance(item, Mapping) and item.get("name") == wanted
                 ]
                 if len(matches) != 1:
