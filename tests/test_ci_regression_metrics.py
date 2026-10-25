@@ -213,7 +213,7 @@ class TestRegressionMetrics(unittest.TestCase):
         for attempt in candidate["scenarios"][0]["cases"][0]["attempts"]:
             attempt["metrics"]["input_tokens"] = 1.5e308
         metric = self._compare(candidate)["metrics"]["input_tokens"]
-        assert metric["delta_percent"] == 50
+        assert metric["delta_percent"] == pytest.approx(50)
         assert metric["state"] == "CRITICAL"
 
     def test_large_finite_token_percentage_fails_closed(self) -> None:
