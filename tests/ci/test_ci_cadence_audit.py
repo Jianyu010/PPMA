@@ -145,7 +145,39 @@ class CadenceAuditTests(unittest.TestCase):
         raced_report = audit(self.gh, raced)
         assert raced_report["latest_proven_nightly"]["state"] == "BLOCKED"
         assert raced_report["latest_observed"]["state"] == "BLOCKED"
-        assert "rerun or state changed" in raced_report["latest_observed"]["reason"]
+        # artifact_from_actions itself rechecks the run after the ZIP download,
+        # so this race fails during artifact proof, before audit's final refresh.
+        assert "artifacts missing" in raced_report["latest_observed"]["reason"]
+
+    def test_rerun_after_artifact_proof_blocks_final_refresh(self) -> None:
+        """A rerun after the final ZIP check must still block the audit."""
+        original_call = self.gh.call
+        original_download = self.gh.download
+        live_downloaded = False
+        calls_after_live_download = 0
+
+        def download(identifier: int) -> bytes:
+            nonlocal live_downloaded
+            blob = original_download(identifier)
+            if identifier == 101:
+                live_downloaded = True
+            return blob
+
+        def call(method: str, path: str) -> dict[str, Any]:
+            nonlocal calls_after_live_download
+            response = original_call(method, path)
+            if live_downloaded and path == "/actions/runs/12":
+                calls_after_live_download += 1
+                if calls_after_live_download == 2:
+                    self.gh.retried = True
+            return response
+
+        self.gh.call = call  # type: ignore[method-assign]  # per-test API fake
+        report = audit(self.gh, download)
+        assert calls_after_live_download == 3
+        assert report["latest_proven_nightly"]["state"] == "BLOCKED"
+        assert report["latest_observed"]["state"] == "BLOCKED"
+        assert "rerun or state changed" in report["latest_observed"]["reason"]
 
     def test_api_and_download_outages_do_not_pass(self) -> None:
         def outage(_identifier: int) -> bytes:
