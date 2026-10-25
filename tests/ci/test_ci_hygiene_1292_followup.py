@@ -77,9 +77,7 @@ def test_local_title_reservoir_close_is_always_hard_error(tmp_path: Path) -> Non
 
 
 def test_commit_reservoir_close_is_always_hard_error(tmp_path: Path) -> None:
-    result = check(
-        TITLE, BODY, [], tmp_path, scenario_context=_context("Resolves #1370")
-    )
+    result = check(TITLE, BODY, [], tmp_path, scenario_context=_context("Resolves #1370"))
     assert any("must never be closed" in error for error in result.errors)
 
 
