@@ -30,6 +30,17 @@ them verbatim to `docs/status-log.md` and deletes the files. The ten newest summ
 changes since the last night are in `docs/status/`. Each entry describes what was true on its
 date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-10-25 — **Since the last nightly** (138 changes, in `docs/status-log.md`): E2E evidence is
+  SHA-bound and budgeted, redacts secrets, and never closes Issues (#988). ADR-0045 sets
+  execution-policy defaults (#1031); send always asks (#1033); --agent-timeout sets per-ask limits
+  (#564). POST /_local/corrections gives Edit/That's wrong/Forget this (#1032); Settings→Privacy's
+  write-scope lets PPMA change chosen calendars (#1094). code coalesces a round into one report
+  (#1147); Codex Core asks resume per-task sessions, chunk over-limit prompts, and skip compaction
+  (#1199/#1261/#1238). Configure app lists and stops filters via POST /_local/filters/{id}/lift
+  (#1149); read-only EventKit items are not moved (#1092). make test uses -n 2 on Linux (#814).
+  Rolling devN builds count first-parent merges (#1337), nightly restarted (#1325), JiuwenSwarm A2A
+  engine (#807), dashboard (#1299), ADR-0046 per-app handles (#1319).
+
 - 2026-10-22 — **Since the last nightly** (52 changes, in `docs/status-log.md`): The PR relevance
   gate (#924, #1027) now waits twenty merges or linked Issue changes and lets main's OpenCode review
   re-judge; `pr/still-relevant` is an optional override. `PPMA_WORKERS` defaults on and
@@ -147,17 +158,6 @@ date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   extensible (ADR-0024): an unknown value reads as the enum's documented fallback, so adding a value
   is additive and `breaking.py` reports it as info. A demo drain barrier was added (gone with the
   demo since #113).
-
-- 2026-10-13 — **Since the last nightly** (16 changes, in `docs/status-log.md`): Real models behind
-  one OpenAI-compatible adapter (ADR-0022; the client is now
-  `hyper_agent/adapters/agents/llm_client.py`) with record/replay cassettes: the model proposes, the
-  Core gates, calibrates and commits. Still true from this day: a transient engine failure is
-  retried and a permanent one is recorded (`ppma.trigger_failed`, a NOOP decision);
-  `StatementOrigin.app` marks a record its owning app reported and is set only from a verified app,
-  never by a model; the Core itself pins a `user.correction` and acknowledges a `user.request`;
-  commands record the memory they relied on. Layered CI drafted (ADR-0021). The package layout
-  follows the component map (ADR-0023): `api/`, `runtime/`, `core/`, `missions/`, `storage/`,
-  `hyper_agent/`, `common/`, `bootstrap/`; `ARCHITECTURE.md` §2 has the system map.
 
 ## 3. Read before working
 
