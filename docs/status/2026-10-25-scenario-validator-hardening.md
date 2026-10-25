@@ -1,0 +1,1 @@
+- 2026-10-25 — **Scenario manifest guardrails tightened (#1285)**: Offline validation now rejects missing or malformed Python entrypoints and sibling cases that only differ by identity or scheduling metadata, with malformed step/predicate regression coverage. No model execution is introduced.
