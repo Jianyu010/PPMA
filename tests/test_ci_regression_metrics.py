@@ -181,6 +181,52 @@ class TestRegressionMetrics(unittest.TestCase):
         assert result["wall_seconds"]["state"] == "NOISY"
         assert result["input_tokens"]["state"] == "CRITICAL"
 
+    def test_even_repeat_extreme_finite_median_is_safe_to_store_and_read(self) -> None:
+        candidate = run(1, repeats=4)
+        for attempt in candidate["scenarios"][0]["cases"][0]["attempts"]:
+            attempt["metrics"]["input_tokens"] = 1e308
+        record = extract(candidate, SHA)[0]
+        assert record["medians"]["input_tokens"] == 1e308
+        assert self._ingest(candidate)["inserted"] == 1
+        # The 4-repeat run cannot seed the three-repeat baseline, but is readable.
+        assert self._compare(run(7))["state"] == "NO_BASELINE"
+
+    def test_large_finite_signed_rss_growth_delta_fails_closed(self) -> None:
+        for i in range(1, 6):
+            historical = run(i)
+            for attempt in historical["scenarios"][0]["cases"][0]["attempts"]:
+                attempt["metrics"]["rss_growth_bytes"] = -1e308
+            self._ingest(historical)
+        candidate = run(7)
+        for attempt in candidate["scenarios"][0]["cases"][0]["attempts"]:
+            attempt["metrics"]["rss_growth_bytes"] = 1e308
+        with pytest.raises(MetricsError, match="derived metric arithmetic"):
+            self._compare(candidate)
+
+    def test_large_finite_token_percentage_fails_closed(self) -> None:
+        for i in range(1, 6):
+            historical = run(i)
+            for attempt in historical["scenarios"][0]["cases"][0]["attempts"]:
+                attempt["metrics"]["input_tokens"] = 1e-300
+            self._ingest(historical)
+        candidate = run(7)
+        for attempt in candidate["scenarios"][0]["cases"][0]["attempts"]:
+            attempt["metrics"]["input_tokens"] = 1e308
+        with pytest.raises(MetricsError, match="derived metric arithmetic"):
+            self._compare(candidate)
+
+    def test_signed_rss_growth_mad_overflow_fails_closed(self) -> None:
+        for i in range(1, 6):
+            historical = run(i)
+            for attempt in historical["scenarios"][0]["cases"][0]["attempts"]:
+                attempt["metrics"]["rss_growth_bytes"] = -1e308 if i <= 3 else 1e308
+            self._ingest(historical)
+        candidate = run(7)
+        for attempt in candidate["scenarios"][0]["cases"][0]["attempts"]:
+            attempt["metrics"]["rss_growth_bytes"] = 0.0
+        with pytest.raises(MetricsError, match="derived metric arithmetic"):
+            self._compare(candidate)
+
     def test_exact_comparability_key_prevents_wrong_history(self) -> None:
         self._five()
         for field, new in (("backend", "cli"), ("model", "model-2"), ("platform", "windows")):
