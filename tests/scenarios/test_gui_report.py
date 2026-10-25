@@ -66,8 +66,7 @@ def _fake_driver(argv: list[str]) -> int:
 
 
 def test_bilingual_report_requires_both_languages_and_broken_route(tmp_path: Path) -> None:
-    case = tmp_path / "case.yaml"
-    case.write_text("a valid fixture is simulated by fake driver", encoding="utf-8")
+    case = gui_report._CASE  # Use the real strict reservoir manifest even with a fake driver.
     calls: list[list[str]] = []
 
     def driver(argv: list[str]) -> int:
@@ -118,7 +117,7 @@ def test_bilingual_report_fails_closed_on_unproven_evidence(tmp_path: Path, faul
         stale = output / "zh" / "normal" / "result.json"
         stale.parent.mkdir(parents=True)
         stale.write_text('{"status": "PASS", "language": "zh", "ledger_after": 7}')
-    report = gui_report.run_report(tmp_path / "case.yaml", output, driver=driver)
+    report = gui_report.run_report(gui_report._CASE, output, driver=driver)
     assert report["status"] == "FAIL"
     assert report["report_only"] is True
     assert any(not row["verified"] for row in report["checks"])
@@ -192,8 +191,9 @@ def test_unexercised_route_fault_is_never_reported_as_pass(
         def click(self, **_kwargs: Any) -> None:
             return None
 
-        def screenshot(self, **_kwargs: Any) -> None:
-            return None
+        def screenshot(self, *, path: str, full_page: bool) -> None:
+            assert full_page
+            Path(path).write_bytes(b"failure screenshot")
 
         def close(self) -> None:
             return None
@@ -212,3 +212,69 @@ def test_unexercised_route_fault_is_never_reported_as_pass(
     assert result["status"] == "FAIL"
     assert result["denied_request_count"] == 0
     assert "never exercised" in result["error"]
+    assert (tmp_path / "failure.png").read_bytes() == b"failure screenshot"
+
+
+def test_report_cli_outputs_one_json_document(monkeypatch: Any, tmp_path: Path, capsys: Any) -> None:
+    """F1: four inner results must not pollute the report's JSON stdout."""
+
+    def noisy_driver(argv: list[str]) -> int:
+        print('{"inner-driver": true}')
+        return _fake_driver(argv)
+
+    monkeypatch.setattr(gui_report.gui_browser, "main", noisy_driver)
+    rc = gui_report.main(["--case", str(gui_report._CASE), "--out", str(tmp_path)])
+    report = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert report["status"] == "PASS"
+    assert len(report["checks"]) == 4
+
+
+def test_generic_case_ledger_type_drives_negative_proof(tmp_path: Path) -> None:
+    """F2: any selected checked-in ledger predicate is accepted, not a hard-coded type."""
+    case = tmp_path / "case.yaml"
+    case.write_text(
+        gui_report._CASE.read_text(encoding="utf-8").replace(
+            "type: user.request", "type: test.synthetic-request"
+        ),
+        encoding="utf-8",
+    )
+
+    def driver(argv: list[str]) -> int:
+        code = _fake_driver(argv)
+        if "--deny-request-route" in argv:
+            result_path = Path(argv[argv.index("--out") + 1]) / "result.json"
+            result = json.loads(result_path.read_text(encoding="utf-8"))
+            result["error"] = (
+                "GuiCaseError: ledger event/test.synthetic-request: expected >=1, found 0"
+            )
+            result_path.write_text(json.dumps(result), encoding="utf-8")
+        return code
+
+    report = gui_report.run_report(case, tmp_path / "positive", driver=driver)
+    assert report["status"] == "PASS"
+    assert all(row["verified"] for row in report["checks"])
+
+    def wrong_ledger_driver(argv: list[str]) -> int:
+        return _fake_driver(argv)
+
+    mismatched = gui_report.run_report(case, tmp_path / "mismatched", driver=wrong_ledger_driver)
+    assert mismatched["status"] == "FAIL"
+    assert any(not row["verified"] for row in mismatched["checks"])
+
+
+def test_invalid_report_case_never_launches_backend(tmp_path: Path) -> None:
+    """A malformed manifest is FAIL, not a synthetic negative success."""
+    case = tmp_path / "case.yaml"
+    case.write_text("steps: []\\nsteps: []\\n", encoding="utf-8")
+
+    def never_run(_argv: list[str]) -> int:
+        pytest.fail("invalid cases must not launch fake PPMA or Chromium")
+
+    out = tmp_path / "report"
+    result = gui_report.run_report(case, out, driver=never_run)
+    assert result["status"] == "FAIL"
+    assert result["checks"] == []
+    assert result["release_evidence"] is False
+    assert "duplicate YAML key" in result["error"]
+    assert json.loads((out / "report.json").read_text(encoding="utf-8")) == result
