@@ -402,9 +402,12 @@ def _validate_stored_record(record: Any) -> None:
         valid = [_metric(value, name) for value in series]
         if name in REQUIRED and any(value is None for value in valid):
             raise MetricsError("missing required historical metric")
-        if name == "cost_usd" and any(value is not None for value in valid):
-            if key["cost_model_revision"] is None:
-                raise MetricsError("historical cost needs cost model revision")
+        if (
+            name == "cost_usd"
+            and any(value is not None for value in valid)
+            and key["cost_model_revision"] is None
+        ):
+            raise MetricsError("historical cost needs cost model revision")
         observed = [value for value in valid if value is not None]
         if observed:
             expected[name] = statistics.median(observed) if len(observed) == count else None
