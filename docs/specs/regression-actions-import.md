@@ -55,10 +55,14 @@ imports and baseline reads but are **not transactional snapshot isolation**:
 external readers/writers that bypass the shared lock, direct calls to the
 low-level `_write_once` primitive, filesystem tampering, process crashes,
 and a rerun beginning after the final API check still need operational
-controls. Direct offline multi-record `ingest` is not a transactional batch;
-its reader lock prevents transient observation, but operators must inspect
-a failed ingest before trusting the affected history. Do not use this incremental importer as a stable-release
-gate. The content digest is not a cryptographic attestation by itself; **the
+controls. Direct offline multi-record `ingest` now preflights collisions, marks the
+history incomplete, and rolls back its own published records after a failed
+batch; incomplete cleanup keeps the quarantine marker and blocks comparisons.
+Missing histories are read as `NO_BASELINE` without creating a directory.
+A read-only history that cannot acquire the shared lock fails with a bounded
+`MetricsError` rather than attempting an unsafe unlocked snapshot; export
+the archive to a writable isolated history before comparing it.
+Do not use this incremental importer as a stable-release gate. The content digest is not a cryptographic attestation by itself; **the
 authenticated Actions origin and trusted workflow publisher are necessary**.
 
 ## One-run import (only after the trusted producer exists)
@@ -89,7 +93,9 @@ missing/ambiguous artifacts, hostile ZIP members, forged history, run-ID
 mismatch, write rollback, a late concurrent rerun, concurrent importers,
 failed rollback quarantine, reader-vs-rollback concurrency, foreign writer
 ownership, already-missing rollback records, marker refusal and missing CLI
-credentials.
+credentials. The direct offline metric tests also cover failed multi-case
+rollback, quarantine on unlink failure, missing-history read behavior and
+read-only lock denial.
 **All fixtures are synthetic** and involve
 no real model calls or live Actions network access.
 
