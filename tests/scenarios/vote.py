@@ -491,15 +491,35 @@ def vote_scenario(
     blocked = (
         len(missing)
         + sum(case.verdict in ("BLOCKED", "STALE") for case in counted)
-        # Malformed lifecycle evidence must block even when that case is
-        # excluded from normal voting; otherwise a sibling PASS could hide it.
-        + sum(case.reason == "invalid_quarantine_date" for case in cases if not case.counted)
+        # Excluded lifecycle cases are benign only when explicitly retired or
+        # not counted. Corrupt/stale evidence in any other excluded case must
+        # block the scenario rather than be hidden by a sibling PASS.
+        + sum(
+            case.verdict in ("BLOCKED", "STALE") and case.reason not in ("retired", "not_counted")
+            for case in cases
+            if not case.counted
+        )
     )
     hard_failed = any(case.hard_failure for case in cases)
     rule = {"nightly": "all", "weekly": ">=1", "biweekly": ">=2/3"}[tier]
+    # Even if every incomplete or missing selected case eventually passed,
+    # a mathematically impossible vote is a genuine FAIL, not infrastructure
+    # BLOCKED. Keep missing cases as possible successes until proven otherwise.
+    possible = passed + sum(case.verdict in ("BLOCKED", "STALE") for case in counted)
+    possible += len(missing)
+    total = len(counted) + len(missing)
+    impossible = (
+        (tier == "nightly" and possible < total)
+        or (tier == "weekly" and possible < 1)
+        or (tier == "biweekly" and 3 * possible < 2 * total)
+    )
     if hard_failed:
         verdict: Verdict = "FAIL"
-    elif not counted or blocked:
+    elif not counted:
+        verdict = "BLOCKED"
+    elif impossible:
+        verdict = "FAIL"
+    elif blocked:
         verdict = "BLOCKED"
     elif tier == "nightly":
         verdict = "PASS" if passed == len(counted) else "FAIL"
