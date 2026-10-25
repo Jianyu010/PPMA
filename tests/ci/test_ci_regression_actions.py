@@ -5,15 +5,19 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
+import sys
 import tempfile
 import unittest
 import zipfile
 from copy import deepcopy
 from pathlib import Path
+from unittest.mock import patch
 from typing import Any
 
 import pytest
 
+from scripts import ci_regression_actions as actions
 from scripts.ci_regression_actions import collect
 from scripts.ci_regression_metrics import (
     MetricsError,
@@ -122,6 +126,7 @@ class FakeGitHub:
         ]
         self.calls = 0
         self.rerun = False
+        self.rerun_after_call = 1
         self.ancestry = "ahead"
 
     def call(self, method: str, path: str) -> dict[str, Any]:
@@ -131,7 +136,7 @@ class FakeGitHub:
         assert path == f"/actions/runs/{self.run['id']}"
         self.calls += 1
         answer = deepcopy(self.run)
-        if self.rerun and self.calls > 1:
+        if self.rerun and self.calls > self.rerun_after_call:
             answer["run_attempt"] = 2
         return answer
 
@@ -257,3 +262,53 @@ class TestActionsMetricsImport(unittest.TestCase):
         with pytest.raises(MetricsError):
             self._collect(1, FakeGitHub(1, archive), archive)
         assert not (self.history / "records").exists()
+
+    def test_second_record_io_failure_rolls_back_only_new_records(self) -> None:
+        run = synthetic_run(1)
+        other = deepcopy(run["scenarios"][0]["cases"][0])
+        other["id"] = "respond-twice"
+        run["scenarios"][0]["cases"].append(other)
+        records = extract(run, SHA)
+        members = {
+            f"records/{_identity(record)}.json": json.dumps(_envelope(record)).encode()
+            for record in records
+        }
+        archive = zip_members(members)
+        gh = FakeGitHub(1, archive)
+        original = actions._write_once
+        count = 0
+
+        def fail_second(path: Path, data: dict[str, Any]) -> bool:
+            nonlocal count
+            count += 1
+            if count == 2:
+                raise OSError("synthetic disk failure")
+            return original(path, data)
+
+        with patch.object(actions, "_write_once", side_effect=fail_second):
+            with pytest.raises(MetricsError, match="unavailable"):
+                self._collect(1, gh, archive)
+        assert not list((self.history / "records").glob("*.json"))
+
+    def test_rerun_after_publication_rolls_back_batch(self) -> None:
+        gh, archive = self._fixture()
+        gh.rerun = True
+        gh.rerun_after_call = 2  # Initial run and preflight pass, post-publish fails.
+        with pytest.raises(MetricsError, match="raced"):
+            self._collect(1, gh, archive)
+        assert gh.calls == 3
+        assert not list((self.history / "records").glob("*.json"))
+
+    def test_missing_cli_credentials_is_bounded_blocked_not_traceback(self) -> None:
+        argv = [
+            "ci_regression_actions.py", "--run-id", "1",
+            "--expected-sha", SHA, "--history", str(self.history),
+        ]
+        stderr = io.StringIO()
+        with patch.dict(os.environ, {}, clear=True), patch.object(sys, "argv", argv):
+            with patch.object(sys, "stderr", stderr):
+                with pytest.raises(SystemExit) as error:
+                    actions.main()
+        assert error.value.code == 1
+        assert stderr.getvalue().startswith("BLOCKED: GITHUB_REPOSITORY")
+        assert "Traceback" not in stderr.getvalue()
