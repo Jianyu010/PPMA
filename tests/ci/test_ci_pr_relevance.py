@@ -424,7 +424,8 @@ def test_ai_current_review_after_the_threshold_merges_clears_staleness() -> None
     gh.reviews[23] = [ai_review()]
     gh.review_runs["a" * 40] = [ai_run()]
     assert relevance_problems(gh, pr()) == []
-    assert checkpoint(gh, pr()) == AI_AT
+    # The verdict stands for what the reviewer read: its run's start, not the submission.
+    assert checkpoint(gh, pr()) == ai_run()["run_started_at"]
 
 
 def test_ai_current_review_on_an_old_head_does_not_clear_staleness() -> None:
@@ -534,3 +535,33 @@ def test_an_unreadable_ai_verdict_is_no_attestation_not_a_crash(error: Exception
 
     gh.pages = pages  # type: ignore[method-assign]  # a fake whose reads fail
     assert f"{MERGE_THRESHOLD}+ PRs" in relevance_problems(gh, pr())[0]
+
+
+def test_a_newer_unknown_verdict_does_not_hide_a_stale_one() -> None:
+    # F15: only a decided verdict counts; `unknown` neither attests nor clears `stale`.
+    gh = FakeGitHub()
+    gh.issues[17] = {"created_at": OPENED}
+    gh.reviews[23] = [
+        ai_review("stale", reason="#55 already does this"),
+        ai_review("unknown", at="2026-10-19T00:30:00Z"),
+    ]
+    gh.review_runs["a" * 40] = [ai_run()]
+    assert is_stale_verdict(relevance_problems(gh, pr())[0])
+
+
+def test_a_label_added_while_the_stale_re_check_ran_does_not_override_it() -> None:
+    # #1422 F1: the verdict's submission, not its run's start, is what a label must postdate.
+    gh = FakeGitHub()
+    gh.issues[17] = {"created_at": OPENED}
+    gh.reviews[23] = [ai_review("stale", reason="#55 already does this")]
+    gh.review_runs["a" * 40] = [ai_run()]  # started 2026-10-18T23:00, review at AI_AT
+    gh.events[23] = [
+        {
+            "event": "labeled",
+            "created_at": "2026-10-18T23:30:00Z",
+            "label": {"name": ATTEST},
+            "actor": {"login": "maintainer"},
+        }
+    ]
+    gh.committed = "2026-10-18T00:00:00Z"
+    assert is_stale_verdict(relevance_problems(gh, pr(attested=True))[0])

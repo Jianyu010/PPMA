@@ -106,7 +106,7 @@ def test_a_new_request_posts_once_and_re_runs_the_newest_completed_review() -> N
 def test_a_recent_request_for_the_same_checkpoint_is_not_reposted() -> None:
     gh = Fake()
     gh.comments = [request_comment(created="2026-10-19T23:00:00Z")]
-    gh.runs = [run(7)]
+    gh.runs = [run(7, run_started_at="2026-10-19T23:30:00Z")]
     note = request_relevance(cast(GitHub, gh), PULL, [PROBLEM], now=NOW)
     assert note == "relevance re-check requested"
     assert gh.posts == []
@@ -116,7 +116,7 @@ def test_a_recent_request_for_the_same_checkpoint_is_not_reposted() -> None:
 def test_three_requests_per_head_is_the_limit() -> None:
     gh = Fake()
     gh.comments = [request_comment() for _ in range(3)]
-    gh.runs = [run(7)]
+    gh.runs = [run(7, run_started_at="2026-10-19T00:30:00Z")]
     note = request_relevance(cast(GitHub, gh), PULL, [PROBLEM], now=NOW)
     assert note.startswith(ci_gate.RELEVANCE_EXHAUSTED)
     assert gh.posts == []
@@ -269,3 +269,15 @@ def test_an_unreadable_error_body_still_logs_the_bare_error(
     gh.runs = [run(7)]
     assert request_relevance(cast(GitHub, gh), PULL, [PROBLEM], now=NOW) == ""
     assert "failed at request comment: HTTP Error 403: Forbidden\n" in capsys.readouterr().out
+
+
+def test_a_request_whose_re_run_never_started_neither_blocks_nor_counts() -> None:
+    # F14: a leftover request (its cleanup failed) with no run started after it is ignored.
+    gh = Fake()
+    gh.comments = [request_comment(created="2026-10-19T23:00:00Z") for _ in range(3)]
+    gh.runs = [run(7)]  # started 2026-10-17, before every request
+    assert request_relevance(cast(GitHub, gh), PULL, [PROBLEM], now=NOW) == (
+        "relevance re-check requested"
+    )
+    assert len(gh.posts) == 1
+    assert len(gh.reruns) == 1

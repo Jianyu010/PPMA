@@ -596,6 +596,15 @@ def request_relevance(
             found = RELEVANCE_REQUEST.search(str(comment.get("body") or ""))
             if found and found.group(1) == sha:
                 requests.append((found.group(2), str(comment.get("created_at") or "")))
+        # A request counts only once a review run for this head started after it: one whose
+        # re-run never started (and whose cleanup failed) neither blocks a retry nor spends one.
+        started = [
+            str(r.get("run_started_at") or "")
+            for r in gh.review_runs(sha)
+            if r.get("event") == "pull_request_target" and r.get("head_sha") == sha
+        ]
+        latest = max(started, default="")
+        requests = [r for r in requests if latest >= r[1]]
         current = time.time() if now is None else now
         if any(
             marked >= since
