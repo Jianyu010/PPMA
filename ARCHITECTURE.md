@@ -349,9 +349,12 @@ the remaining commit/delivery interval without changing inference, retries or pe
 
 **Cache-reset attribution (#1380).** Two more no-prompt log lines say why a full-surface ask
 paid for its prompt again. Each Codex Core ask on a session logs `codex session task=…
-start=resume|fresh reason=…`, where the reason is one of `resumed`, `none` (no session kept),
-`busy` (another ask of the same partition holds it), `idle`, `max_turns`, `growth`, `delta`
-(the surface rebased), `too_large` or `compacted`. Each stable-layout render logs `surface
+start=resume|fresh reason=… slot=…`, where the reason is one of `resumed`, `none` (no session
+kept), `busy` (another ask of the same task holds its session or its slot 0), `idle` (expired,
+or swept as idle by another partition's ask), `max_turns`, `growth`, `delta` (the surface
+rebased), `too_large` or `compacted`. A Core CLI ask runs in a stable cwd slot (#951), and a
+codex session belongs to its slot; session-mode codex asks take the lowest free slot of **their
+task's own** directory (#1399), so another task's ask never pushes one off its warm session. Each stable-layout render logs `surface
 layout render task=… label=… reason=… appended=… log_lines=… base_tokens=…`, where the reason
 is `appended` or the rebase cause: `first`, `idle`, `left` (an entry left the surface),
 `settled` (answered open work settled), `costly` (rent or buy) or `long_log`. `core.surface`

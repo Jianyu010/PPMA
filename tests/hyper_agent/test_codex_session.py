@@ -793,3 +793,83 @@ def test_a_partition_another_ask_holds_is_busy_until_released(tmp_path: Path) ->
     store.release(key)
     assert store.take(key, 1.0) == (None, NO_SESSION)
     store.release(key)
+
+
+def _starts_with_slot(caplog: pytest.LogCaptureFixture) -> list[tuple[str, str, str, str]]:
+    """``(task, start, reason, slot)`` of every ``codex session`` line (#1399)."""
+    found = []
+    for message in caplog.messages:
+        if message.startswith("codex session "):
+            fields = dict(part.split("=", 1) for part in message.split()[2:])
+            found.append((fields["task"], fields["start"], fields["reason"], fields["slot"]))
+    return found
+
+
+@pytest.mark.anyio
+async def test_another_tasks_ask_on_its_slot_never_pushes_a_task_off_its_warm_session(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#1399: slots were shared by every task, so a gate or extract ask holding slot 0 sent the
+    next decide to slot 1, where it had no session (a fresh full-surface start). Each task now
+    has its own slots."""
+    caplog.set_level(logging.INFO, logger=cli_agents.__name__)
+    codex = FakeCodex()
+    agent = _agent(codex, tmp_path)
+    decide = "command.decide"
+    await agent.ask(_request(task=decide))
+    other = agent._core_path("ingest.jurisdiction")
+    _, held = cli_agents._acquire_core_slot(other)  # a jurisdiction ask in flight
+    try:
+        await agent.ask(_request(task=decide))
+    finally:
+        cli_agents._release_core_slot(other, held)
+    assert held == 0
+    assert codex.calls[0].cwd == codex.calls[1].cwd == agent._core_path(decide)
+    assert "resume" in codex.argv(1)
+    assert _starts_with_slot(caplog) == [
+        (decide, "fresh", "none", "0"),
+        (decide, "resume", "resumed", "0"),
+    ]
+
+
+@pytest.mark.anyio
+async def test_an_overlap_with_an_ask_of_the_same_task_logs_busy_and_its_slot(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#1382 F2: a second ask of a task while the first holds its slot 0 runs on slot 1 with no
+    session there; that is an overlap (``busy``), not ``none``."""
+    caplog.set_level(logging.INFO, logger=cli_agents.__name__)
+    codex = FakeCodex()
+    agent = _agent(codex, tmp_path)
+    await agent.ask(_request())
+    own = agent._core_path("ingest.jurisdiction")
+    _, held = cli_agents._acquire_core_slot(own)
+    try:
+        await agent.ask(_request())
+    finally:
+        cli_agents._release_core_slot(own, held)
+    await agent.ask(_request())
+    assert [(start, why, slot) for _, start, why, slot in _starts_with_slot(caplog)] == [
+        ("fresh", "none", "0"),
+        ("fresh", "busy", "1"),
+        ("resume", "resumed", "0"),
+    ]
+    assert codex.calls[1].cwd.name.endswith("-slot-1")
+
+
+def test_a_session_swept_as_idle_by_another_partition_reports_idle(tmp_path: Path) -> None:
+    """#1382 F3: another partition's ``take`` retires idle sessions; their next ask says why."""
+    store = SessionStore(SessionPolicy(idle_seconds=10.0))
+    first = session_key("me", tmp_path, None, _request())
+    second = session_key("me", tmp_path, None, _request(task="command.decide"))
+    for key, thread in ((first, "t1"), (second, "t2")):
+        store.keep(
+            key, CodexSession(thread_id=thread, shown={}, base_tokens=1, last_tokens=1, used_at=0)
+        )
+        store.release(key)
+    assert store.take(second, 100.0)[1] == "idle"  # its own expiry; sweeps ``first`` too
+    store.release(second)
+    assert store.take(first, 100.0) == (None, "idle")
+    store.release(first)
+    assert store.take(first, 101.0) == (None, NO_SESSION)
+    store.release(first)
