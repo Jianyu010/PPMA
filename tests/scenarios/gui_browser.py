@@ -350,6 +350,44 @@ def _stop_server_process(process: subprocess.Popen[bytes]) -> None:
         pass
 
 
+
+def _listener_owned_by_child(pid: int, port: int, *, proc_root: Path = Path("/proc")) -> bool:
+    """Prove the selected Linux loopback listener belongs to our spawned process.
+
+    A free-port probe releases the reservation before Uvicorn binds. A foreign
+    service can win that race and return ledger-shaped JSON; readiness alone
+    is not proof of process identity. Read Linux's socket inode and match it
+    against the child process's own file descriptors. Fail closed when /proc
+    is unavailable or the listener is not owned by this child.
+    """
+    if sys.platform != "linux" or pid <= 0 or not 0 < port <= 65535:
+        return False
+    try:
+        inodes: set[str] = set()
+        for row in (proc_root / "net" / "tcp").read_text(encoding="ascii").splitlines()[1:]:
+            fields = row.split()
+            if len(fields) < 10:
+                return False
+            address, raw_port = fields[1].split(":")
+            if (
+                address == "0100007F"
+                and fields[3] == "0A"
+                and int(raw_port, 16) == port
+            ):
+                inodes.add(fields[9])
+        if not inodes:
+            return False
+        for fd in (proc_root / str(pid) / "fd").iterdir():
+            try:
+                if os.readlink(fd) in {f"socket:[{inode}]" for inode in inodes}:
+                    return True
+            except OSError:
+                continue
+    except (OSError, ValueError):
+        return False
+    return False
+
+
 @contextmanager
 def isolated_fake_server(*, startup_seconds: float = 20.0) -> Iterator[str]:
     """Boot a disposable fake PPMA backend; never touch the user's live server.
@@ -446,6 +484,8 @@ def isolated_fake_server(*, startup_seconds: float = 20.0) -> Iterator[str]:
                     # A process that dies during readiness is not evidence.
                     if process.poll() is not None:
                         raise GuiCaseError("isolated fake PPMA died during readiness")
+                    if not _listener_owned_by_child(getattr(process, "pid", -1), port):
+                        raise GuiCaseError("readiness listener is not owned by spawned fake PPMA")
                     yield origin
                     return
                 time.sleep(0.1)
