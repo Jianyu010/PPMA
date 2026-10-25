@@ -1629,6 +1629,8 @@ class EngineManager:
             with self._guard:
                 return self._view(slot)
         token: str | None = None
+        valid: bool
+        reason: str | None
         if config["kind"] == JIUWENSWARM_KIND:
             try:
                 token = await asyncio.to_thread(self._token_for, slot, config["base_url"])
