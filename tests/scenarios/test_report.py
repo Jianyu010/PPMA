@@ -222,6 +222,7 @@ def test_tampered_judge_dataclass_is_blocked_and_redacted() -> None:
         judge_model="judge-A",
         rubric_version=RUBRIC_VERSION,
         judge_prompt_version=PROMPT_VERSION,
+        judge_min_score=rubric.min_score,
     )
     original = replace(
         case("judge", (True,)),
@@ -258,6 +259,7 @@ def test_failed_judge_fact_text_redacted_and_bad_pin_types_blocked() -> None:
         judge_model="judge-A",
         rubric_version=RUBRIC_VERSION,
         judge_prompt_version=PROMPT_VERSION,
+        judge_min_score=rubric.min_score,
     )
 
     def audit(evidence: Any) -> tuple[str, dict[str, Any]]:
@@ -292,7 +294,7 @@ def test_failed_judge_fact_text_redacted_and_bad_pin_types_blocked() -> None:
 def test_malformed_judge_object_is_blocked_without_report_crash() -> None:
     """A non-dataclass judge cannot crash asdict or be counted as evidence."""
     pinned = replace(
-        PIN, judge_model="judge-A", rubric_version="1.0.0", judge_prompt_version="1.0.0"
+        PIN, judge_model="judge-A", rubric_version="1.0.0", judge_prompt_version="1.0.0", judge_min_score=0.5
     )
     invalid = replace(attempt(1), pin=pinned, judge=cast(Any, {"secret": "SECRET-JUDGE"}))
     original = replace(case("judge", (True,)), attempts=(invalid,))
