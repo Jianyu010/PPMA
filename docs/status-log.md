@@ -168,6 +168,10 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   `inferred`), so an added value is additive; `breaking.py` lowers oasdiff's
   `response-property-enum-value-added` to `info` (`contracts/oasdiff-levels.txt`). `app` is back on
   the public `StatementOrigin` (reverting the #243 stopgap).
+- 2026-10-14 — **Since the last nightly** (2 changes, in `docs/status-log.md`): Enum values are
+  extensible (ADR-0024): an unknown value reads as the enum's documented fallback, so adding a value
+  is additive and `breaking.py` reports it as info. A demo drain barrier was added (gone with the
+  demo since #113).
 - 2026-10-15 — **Failed dispatch diagnostics (#253):** rejected results keep a bounded harness
   report, evidence, worker log and Gate verdict in the dispatch record and demo ledger. Worker
   rejection removes effects while preserving diagnostic text. `/_demo/status.failed_dispatches`
@@ -2583,4 +2587,103 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   (ADR-0033). Measured cause: 23 of 33 rebases were departures (#1380). Part of #677.
 - 2026-10-25 — **Scenario manifest guardrails tightened (#1285)**: Offline validation now rejects missing or malformed Python entrypoint selectors and sibling cases that only differ by identity, scheduling metadata or identical fixture renames, with malformed step/predicate regression coverage. No model execution is introduced.
 - 2026-10-25 — **Stochastic evidence review hardening (#1286)**: The pinned judge prompt requests all fields required by its strict verifier, and malformed case attempts now produce redacted, serializable BLOCKED/STALE audit evidence instead of crashing report generation. Targeted offline judge, vote, report and zero-network regressions pass; no new live release gate is enabled.
+- 2026-10-25 — **#1284 cadence evidence works without optional `_lzma` or `_zlib`**: ZIP verification imports on slim Python builds lacking either codec, still rejects unavailable/corrupt compression as `BLOCKED`, and retains positive stored-ZIP and supported LZMA evidence tests. This is read-only hardening; no Weekly schedule, rollback ref, release gate or owner-policy decision changes.
+- 2026-10-25 — **Imported release metric evidence is writer/reader compatible (#1287)**: the portable history writer refuses more than 1000 repeats, matching its reader; the full artifact envelope rejects private extra fields even when its digest is recomputed. Both findings were raised by OpenCode on PR #1432; release thresholds remain advisory.
+- 2026-10-25 — **Portable regression histories reject rewritten malformed evidence (#1287)**: imported metric records now require the exact redacted schema, safe identifiers, bounded finite samples, and reproducible medians even if a record's untrusted digest was recomputed; zero-network negatives cover private fields and numerical forgery. This is not Actions origin attestation or approval to enable a release gate.
+- 2026-10-25 — #1284: read-only Actions/Artifact provenance checks
+
+  Added `scripts/ci_cadence_actions.py` and zero-network regression tests. The adapter
+  reads authenticated Actions run, exact attempt, required `check / check`, `soak`,
+  `live` jobs and their actual proof steps, then rechecks the attempt to reject
+  concurrent reruns. Artifact validation requires a downloaded ZIP, current run
+  attempt, exact SHA, non-expired API metadata and matching `sha256:` bytes; unsafe
+  ZIP members and incomplete API responses are BLOCKED. It has **no tag writes,
+  release decisions, live model calls, or workflow activation**.
+
+  Read-only observed GitHub evidence (2026-10-25 UTC): Nightly run
+  `40174288749`, attempt 1, completed successfully at `07:57:55Z` on
+  `10ad066d721accc6cb83176aa9829069194b6807`; `check / check`, `soak` and
+  `live` jobs and both real proof steps were successful. Downloaded ZIP SHA-256
+  matched the Actions metadata for `soak-40174288749-1`
+  (`b10dc9ab6becc70fabbaa4f8dfc281d03ed1cf8893cd5f84276d48aedf1de2f4`)
+  and `live-40174288749-1`
+  (`4050cece7c8464678730fc7739c76f36d11a6462e6cded1bb65a648074d19929`).
+  The soak cassette's `synthetic` header was true. No artifact payload is committed.
+  This is **Nightly evidence only**, not a Weekly PASS or a release audit.
+
+  Focused offline tests run in an isolated workspace with a compatibility stub for
+  the existing `scripts.ci_cadence` import; they are not a substitute for the
+  repository-wide `make check` and CI verification on the PR's exact HEAD.
+
+  Remaining: authenticated production caller and retained report artifact, weekly
+  full automated lane, rollback tag + monotone pointer, Tuesday SHA/pins freeze,
+  #1288 platform/manual proof and #527 release PR binding. #1283 owner policy
+  remains unapproved; do not change release behavior. Part of #1284.
+- 2026-10-25 — Fail-closed cadence artifact ZIP evidence (#1284)
+
+  The read-only `scripts/ci_cadence_actions.py` verifier now rejects empty-evidence ZIPs, unsafe Windows drive/UNC/ADS paths, path aliases and duplicate members (including slash and case variants). ZIP decoding failures (including corrupt LZMA streams) are normalized to a structured `BLOCKED` decision instead of aborting the evidence collector; valid LZMA evidence remains readable.
+
+  Synthetic, offline regression cases exercise malformed/zero-byte archives, Windows paths, duplicate members, ZIP reader exceptions, and valid non-empty nested proof. Existing Nightly check/soak/live and release workflows, tag writes, candidate selection and Gate Queue remain unchanged. This validator authenticates ZIP provenance and bytes, **not** Weekly or release policy; #1283 owner approval and #1288 genuine platform/manual evidence remain required before any new stable-release gate can be enabled.
+
+  Use cases: not needed because this is a read-only CI evidence trust-boundary fix with no product capability change.
+- 2026-10-25 — **#1284 report-only cadence proofs reject malformed evidence**: boolean GitHub run identities, absent native-GUI requirements, and non-mapping matrix/sign-off records block safely; equivalent UTC candidate cutoffs hash identically. Release gates remain unchanged pending #1283.
+- 2026-10-25 — **Feature regression declarations inspect all GitHub closing sources (#1292)**: PR title, body and complete commit messages now contribute to the `type/feature` issue-label lookup and scenario coverage/maintainer-waiver rule. A protected #1370 close is still an unconditional hard error, including local title checks. Padded `<reason>`/TODO waivers are rejected. Local `--from-gh` now explicitly warns about incomplete commit/issue/approval evidence (and fails closed in future enforce mode), rather than certifying a partial view. The feature rule stays report-only until #1283 D2; no new live-model calls or release gates. Strict offline tests cover commit-only feature closes, Part of exemptions, waiver approval, placeholders and reservoir protection. Full `make check` and exact-HEAD CI are pending; this status does not claim either has passed.
+- 2026-10-25 — **Feature-closing PR scenario hygiene (#1292)**: The PR rules now distinguish `Closes` from `Part of`, check `type/feature` issue labels through read-only API metadata, require a current-HEAD maintainer approval for a concrete `Use cases: not needed, because` waiver, reject untouched TODO/duplicate declarations, and report unreasoned case retirement. The feature policy is **report-only** pending #1283 D2. The permanent regression index #1370 has a separate always-failing closing-keyword guard. The existing `make check` scenario schema/floor validation remains unchanged; no live-model PR calls or new release gate are introduced.
+- 2026-10-25 — **GUI browser driver prototype (#1293)**: An unmerged, report-only Playwright driver supports strict accessible-name click/fill/expect, English and Simplified Chinese labels, isolated fake server launch/cleanup with sanitized environment, loopback-only navigation and direct no-proxy/no-redirect owner API assertions, ledger-baseline evidence with strict ordered cursors, bounded settle, and failure artifacts. Its pure validation runs without Chromium in PR checks. Real /app/ E2E, locked browser provisioning, nightly/weekly orchestration and the owner-approved release policy remain outstanding; no gate changed.
+- 2026-10-25 — **JiuwenSwarm A2A shape re-asks share one time budget (#807)**: the second
+  physical SendMessage must be admitted against remaining monotonic wall time and the caller's
+  original deadline, or refused before egress; offline tests cover expiry and valid repairs.
+- 2026-10-25 — **An AI relevance verdict stands for what its run read (#1420)**: the checkpoint
+  is the producing review run's start, not the review's submission, and the reviewer sees each
+  linked Issue's labels, milestone and assignees; a re-check request counts only once a review
+  run started after it; an `unknown` verdict neither attests nor hides an earlier `stale` one.
+  Ports `63a0356d`, which never reached `main` (#1027).
+- 2026-10-25 — **A binary-only PR gets an OpenCode verdict (#1419)**: a PR whose files are all binary, pure renames or mode changes (such as a PDF deck in `docs/vision/`) is reviewed on its title, description and file list, so its review carries a verdict line and a relevance marker and `merge-gate` can turn green. Before this it stayed pending with nothing to push (#1383). A PR with text left out for size still gets no verdict. tweakie and GameSwarm use the same deployed `review-pr`.
+- 2026-10-25 — **Stochastic evidence audits are fail-closed (#1286)**: offline reports recheck
+  each case and scenario vote against pinned attempts, judge prompts have independent versions,
+  numeric overflows and arbitrary failure reasons cannot become successful or leaking evidence,
+  and all reported hard-invariant failures remain visible. No live release gate is activated.
 - 2026-10-26 — **JiuwenSwarm connection tests respect cold-start readiness (#807)**: saved and draft Test connection now poll the same-origin, pinned Agent Card only for transient startup failures, then spend the remaining shared 180-second deadline on one synthetic ask. Permanent endpoint/auth/protocol refusals fail immediately; background health remains a bounded non-generating GET. New regressions use fake agents and no network.
+- 2026-10-26 — Report-only immutable Weekly checkpoint transaction (#1284)
+
+  Add `scripts/ci_cadence_refs.py` as a **standalone, unconnected** GitHub REST
+  create-only implementation for `weekly/YYYY-MM-DD` tags. #1283 approval is
+  required as an explicit input and no scheduled/manual workflow calls this API.
+  This cannot change `latest-weekly-pass`, a candidate, release selection, or
+  existing `ppma-v*` tags. The only possible GitHub write when explicitly
+  approved is one atomic POST to create a previously absent lightweight ref;
+  it NEVER patches, deletes, force-updates or retries an uncertain write.
+
+  Synthetic offline negatives cover a red/foreign proof, malformed date,
+  duplicate events, an existing conflicting SHA, concurrent competing creation,
+  uncertain response, malicious object shape and guaranteed zero-network tests.
+
+  **No actual rollback tag has been created or authorized.** Real full Weekly
+  proof, runner safety, monotone pointer updates, owner policy, platform/manual
+  #1288 and release #527 audit remain pending.
+
+  Use cases: not needed because this is disconnected CI safety infrastructure.
+- 2026-10-26 — Read-only scheduled cadence provenance audit (#1284)
+
+  A separate, scheduled/manual, *report-only* workflow now inspects a bounded
+  window of authenticated Nightly runs, checks exact main SHA and check/soak/live
+  job steps, downloads soak/live ZIPs, validates byte-level SHA-256 and safe members,
+  and publishes a redacted run summary and JSON artifact. It drops bearer
+  credentials on every artifact redirect and rejects insecure redirects. The\nrunner imports only from its fetched trusted script directory and passes its\nGitHub bearer token to curl via stdin rather than exposing it in argv. Offline
+  tests cover negative/green evidence, missing/tampered archives, concurrent
+  reruns and zero-network behavior. Each failing run is isolated so a broken\nnewest artifact cannot hide an older independently proved Nightly; the latest\nobserved run remains visible with a redacted reason.
+
+  This is **not** the full Weekly lane: it performs no new scenarios or live
+  model calls. It cannot create weekly rollback tags, advance pointers, freeze a
+  Tuesday candidate, choose a release, publish a stable tag or alter Gate Queue.
+  Policy #1283 and real matrix/manual acceptance #1288 remain outstanding. A
+  Nightly audit PASS does not imply Weekly or release authorization.
+
+  Use cases: not needed because this is a report-only CI evidence collector.
+
+  The gate runner refuses new workflows until its exact main-only hook allowlist is
+  installed on every relevant host. The allowlist is updated in the same PR;
+  operators must redeploy the hook from merged main before trying this workflow
+  (e.g. the established tools/ci/install-nightly-timers route). Until then a queued
+  manual/scheduled audit may be refused; do not claim the real audit ran.
+- 2026-10-26 — **Cross-run metric arithmetic rejects non-finite derived values (#1287)**: the offline comparator uses overflow-safe even-repeat medians and refuses non-finite deltas, percentages and MAD from finite extreme inputs. Four synthetic negative/boundary tests pin the behavior; history still requires trusted Actions provenance, and all release metric thresholds remain advisory pending #1283.
