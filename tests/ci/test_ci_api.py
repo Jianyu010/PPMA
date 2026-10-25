@@ -257,7 +257,7 @@ def test_hygiene_uses_the_pr_files_from_the_api(
     event.write_text(json.dumps({"pull_request": pr}))
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
-    files = [{"filename": "contracts/generated/openapi.json"}]
+    files = [{"filename": "contracts/generated/openapi.json", "status": "modified"}]
     api = _FakeApi({"/pulls/7": pr, "/pulls/7/files?per_page=100": files})
     assert ci_api.hygiene(api, 7) == 1
     assert "contracts/generated/" in capsys.readouterr().out
