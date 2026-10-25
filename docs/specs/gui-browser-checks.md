@@ -20,8 +20,17 @@ it is not a substitute for complete process lifecycle E2E. On the Linux runner,
 readiness now additionally checks that the spawned child's own /proc/<pid>/fd
 contains the inode of the 127.0.0.1 listening socket in /proc/net/tcp for the
 selected port. A different local server returning valid ledger-shaped JSON
-is rejected, as are unreadable /proc data, absent socket ownership, and
-non-Linux environments: no unverified listener is promoted to PASS. This
+is rejected. The /proc/net/tcp parser skips empty/short/malformed records,
+compares loopback addresses using the host's byte order (including big-endian
+Linux), and still requires the exact IPv4 127.0.0.1 bind that --host requests:
+wildcard and IPv6 sockets are not accepted as proof. The identity result
+separates owned (True), unowned (False), and unverifiable (None); any
+unverifiable or foreign listener is fail-closed, never PASS. On unsupported
+non-Linux hosts the isolated launcher fails explicitly before starting a
+server; on Linux with unreadable /proc it reports an explicit verification
+error rather than falsely accusing an unrelated listener. Offline negatives
+cover endian conversion, malformed lines, wrong PID/inode, missing /proc and
+non-Linux startup. This
 proves the listener identity at readiness, not absence of later process
 exit or all orphaned descendants. If process-group SIGTERM fails (for example ESRCH after the child moves to another group), teardown attempts `Popen.kill()` on the **owned child only** and waits for it; it must never escalate against an unverified PGID. Permission errors and bounded reap timeouts do not replace the original GUI error, but a failed child kill is not proof that the child exited. Offline regression tests cover both ESRCH and PermissionError. Cleanup errors must not overwrite the original browser failure.
 
