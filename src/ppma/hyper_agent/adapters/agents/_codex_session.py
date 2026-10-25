@@ -78,6 +78,9 @@ partition held it (``BUSY``), it expired (``IDLE``, ``MAX_TURNS``, ``GROWTH``), 
 most of a fresh prompt (``DELTA``, a surface rebase) or too long for one turn (``TOO_LARGE``),
 or codex compacted it (``COMPACTED``). Names only: they are logged, never prompt text."""
 
+MAX_SWEPT = 256
+"""The most swept-as-idle partitions a store remembers for attribution; oldest go first."""
+
 MAX_DROPPED_LINES = 3
 """How many trailing lines of the previous version a grown block may rewrite (a list's
 closing bracket and its last item's comma) and still be sent as a continuation."""
@@ -339,6 +342,9 @@ class SessionStore:
         self.policy = policy or SessionPolicy()
         self._sessions: dict[SessionKey, CodexSession] = {}
         self._busy: dict[SessionKey, int] = {}
+        # Partitions whose session another partition's ``take`` retired as idle, oldest first,
+        # so their next ask says ``IDLE``, not ``NO_SESSION`` (#1382 F3).
+        self._swept: dict[SessionKey, None] = {}
         self._lock = threading.Lock()
         self._closed = False
 
@@ -356,7 +362,18 @@ class SessionStore:
                 if now - session.used_at > self.policy.idle_seconds
             ]
             retired = [self._sessions.pop(other) for other in stale]
-        reason = RESUMED if found is not None else BUSY if busy else NO_SESSION
+            for other in stale:
+                self._swept[other] = None
+            while len(self._swept) > MAX_SWEPT:
+                del self._swept[next(iter(self._swept))]
+            swept = key in self._swept or key in stale
+            self._swept.pop(key, None)
+        if found is not None:
+            reason = RESUMED
+        elif busy:
+            reason = BUSY
+        else:
+            reason = IDLE if swept else NO_SESSION
         if found is not None:
             expiry = found.expiry(self.policy, now)
             if expiry is not None:
