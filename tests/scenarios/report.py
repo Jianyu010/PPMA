@@ -21,6 +21,7 @@ from tests.scenarios.vote import (
     ScenarioVote,
     Tier,
     _attempt_result,
+    _valid_judge_evidence,
     vote_case,
     vote_scenario,
 )
@@ -182,7 +183,7 @@ def render_scenario(
                     "judge": (
                         asdict(attempt.judge)
                         if isinstance(attempt.judge, JudgeEvidence)
-                        and _metric(attempt.judge.score) is not None
+                        and _valid_judge_evidence(attempt.judge)
                         else None
                     ),
                 }
