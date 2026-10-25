@@ -1,0 +1,185 @@
+"""Offline, zero-network trust-boundary regression tests for #1284 Actions receipts."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import socket
+import unittest
+import zipfile
+from typing import Any
+from unittest.mock import patch
+
+from scripts.ci_cadence_actions import artifact_from_actions, nightly_from_actions
+
+A = "a" * 40
+B = "b" * 40
+RUN = 12
+
+
+def job(name: str, step: str | None = None, state: str = "success") -> dict[str, Any]:
+    return {
+        "name": name,
+        "run_id": RUN,
+        "run_attempt": 2,
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [{"name": step, "status": "completed", "conclusion": state}] if step else [],
+    }
+
+
+class FakeGitHub:
+    def __init__(self) -> None:
+        self.run: dict[str, Any] = {
+            "id": RUN,
+            "path": ".github/workflows/nightly.yml",
+            "event": "workflow_dispatch",
+            "head_branch": "main",
+            "head_sha": A,
+            "run_attempt": 2,
+            "status": "completed",
+            "conclusion": "success",
+            "updated_at": "2026-10-25T07:57:55Z",
+        }
+        self.compare: dict[str, str] = {"status": "ahead"}
+        self.jobs = [
+            job("check / check"),
+            job("soak", "Soak night (make soak)"),
+            job("live", "Live tests (make live)"),
+        ]
+        self.artifacts: list[dict[str, Any]] = []
+        self.fail = False
+
+    def call(self, method: str, path: str) -> dict[str, Any]:
+        if self.fail:
+            raise OSError("offline API outage")
+        assert method == "GET"
+        return self.compare if path.startswith("/compare/") else self.run
+
+    def pages(self, path: str, *, key: str, limit: int) -> list[dict[str, Any]]:
+        if self.fail:
+            raise OSError("offline API outage")
+        if key == "jobs":
+            assert path == "/actions/runs/12/attempts/2/jobs"
+            return self.jobs
+        assert key == "artifacts"
+        return self.artifacts
+
+
+def zipped(name: str = "summary.json") -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr(name, '{"state":"PASS","synthetic":true}')
+    return buf.getvalue()
+
+
+class ActionsTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.gh = FakeGitHub()
+
+    def test_exact_green_nightly(self) -> None:
+        assert nightly_from_actions(self.gh, run_id=RUN, sha=A).state == "PASS"
+
+    def test_wrong_sha_and_workflow_refuse(self) -> None:
+        assert nightly_from_actions(self.gh, run_id=RUN, sha=B).state == "STALE"
+        self.gh.run["path"] = ".github/workflows/ci.yml"
+        assert nightly_from_actions(self.gh, run_id=RUN, sha=A).state == "BLOCKED"
+
+    def test_pending_red_and_skipped_proof_never_pass(self) -> None:
+        self.gh.run["status"] = "in_progress"
+        assert nightly_from_actions(self.gh, run_id=RUN, sha=A).state == "BLOCKED"
+        self.gh.run.update(status="completed", conclusion="failure")
+        assert nightly_from_actions(self.gh, run_id=RUN, sha=A).state == "FAIL"
+        self.gh.run["conclusion"] = "success"
+        self.gh.jobs[1]["steps"][0]["conclusion"] = "skipped"
+        assert nightly_from_actions(self.gh, run_id=RUN, sha=A).state == "BLOCKED"
+
+    def test_missing_duplicate_and_attempt_mismatch(self) -> None:
+        self.gh.jobs.pop()
+        assert nightly_from_actions(self.gh, run_id=RUN, sha=A).state == "BLOCKED"
+        self.gh.jobs.append(job("live", "Live tests (make live)"))
+        self.gh.jobs.append(job("live", "Live tests (make live)"))
+        assert nightly_from_actions(self.gh, run_id=RUN, sha=A).state == "BLOCKED"
+        self.gh.jobs.pop()
+        self.gh.jobs[1]["run_attempt"] = 1
+        assert nightly_from_actions(self.gh, run_id=RUN, sha=A).state == "BLOCKED"
+
+    def test_ancestry_and_identity(self) -> None:
+        self.gh.compare["status"] = "diverged"
+        assert nightly_from_actions(self.gh, run_id=RUN, sha=A).state == "STALE"
+        self.gh.compare["status"] = "ahead"
+        self.gh.run["run_attempt"] = True
+        assert nightly_from_actions(self.gh, run_id=RUN, sha=A).state == "BLOCKED"
+        assert nightly_from_actions(self.gh, run_id=True, sha=A).state == "BLOCKED"
+
+    def test_rerun_race_refuses_old_success(self) -> None:
+        original = self.gh.call
+        count = 0
+
+        def race(method: str, path: str) -> dict[str, Any]:
+            nonlocal count
+            result = original(method, path)
+            if path == f"/actions/runs/{RUN}":
+                count += 1
+                if count == 2:
+                    return {**result, "run_attempt": 3, "status": "in_progress"}
+            return result
+
+        with patch.object(self.gh, "call", side_effect=race):
+            assert nightly_from_actions(self.gh, run_id=RUN, sha=A).state == "BLOCKED"
+
+    def test_api_outage_fail_closed(self) -> None:
+        self.gh.fail = True
+        assert nightly_from_actions(self.gh, run_id=RUN, sha=A).state == "BLOCKED"
+
+    def assess_artifact(self, blob: bytes) -> str:
+        return artifact_from_actions(
+            self.gh,
+            run_id=RUN,
+            attempt=2,
+            sha=A,
+            name="soak-12-2",
+            archive=blob,
+        ).state
+
+    def test_artifact_bytes_digest_and_provenance(self) -> None:
+        blob = zipped()
+        self.gh.artifacts = [
+            {
+                "id": 99,
+                "name": "soak-12-2",
+                "expired": False,
+                "digest": "sha256:" + hashlib.sha256(blob).hexdigest(),
+                "workflow_run": {"id": RUN, "head_sha": A, "head_branch": "main"},
+            }
+        ]
+        assert self.assess_artifact(blob) == "PASS"
+        assert self.assess_artifact(blob + b"x") == "BLOCKED"
+        self.gh.artifacts[0]["workflow_run"]["head_sha"] = B
+        assert self.assess_artifact(blob) == "BLOCKED"
+
+    def test_missing_duplicate_expired_and_unsafe_zip(self) -> None:
+        blob = zipped("../escape")
+        item = {
+            "id": 99,
+            "name": "soak-12-2",
+            "expired": False,
+            "digest": "sha256:" + hashlib.sha256(blob).hexdigest(),
+            "workflow_run": {"id": RUN, "head_sha": A, "head_branch": "main"},
+        }
+        assert self.assess_artifact(blob) == "BLOCKED"
+        self.gh.artifacts = [item]
+        assert self.assess_artifact(blob) == "BLOCKED"
+        self.gh.artifacts.append(item.copy())
+        assert self.assess_artifact(blob) == "BLOCKED"
+        self.gh.artifacts.pop()
+        self.gh.artifacts[0]["expired"] = True
+        assert self.assess_artifact(blob) == "BLOCKED"
+
+    def test_zero_network(self) -> None:
+        with patch.object(socket.socket, "connect", side_effect=AssertionError("network touched")):
+            assert nightly_from_actions(self.gh, run_id=RUN, sha=A).state == "PASS"
+
+
+if __name__ == "__main__":
+    unittest.main()
