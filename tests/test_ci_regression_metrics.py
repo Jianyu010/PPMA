@@ -203,6 +203,19 @@ class TestRegressionMetrics(unittest.TestCase):
         with pytest.raises(MetricsError, match="derived metric arithmetic"):
             self._compare(candidate)
 
+    def test_large_finite_percentage_is_reported_when_ratio_is_representable(self) -> None:
+        for i in range(1, 6):
+            historical = run(i)
+            for attempt in historical["scenarios"][0]["cases"][0]["attempts"]:
+                attempt["metrics"]["input_tokens"] = 1e308
+            self._ingest(historical)
+        candidate = run(7)
+        for attempt in candidate["scenarios"][0]["cases"][0]["attempts"]:
+            attempt["metrics"]["input_tokens"] = 1.5e308
+        metric = self._compare(candidate)["metrics"]["input_tokens"]
+        assert metric["delta_percent"] == 50
+        assert metric["state"] == "CRITICAL"
+
     def test_large_finite_token_percentage_fails_closed(self) -> None:
         for i in range(1, 6):
             historical = run(i)
@@ -223,7 +236,7 @@ class TestRegressionMetrics(unittest.TestCase):
             self._ingest(historical)
         candidate = run(7)
         for attempt in candidate["scenarios"][0]["cases"][0]["attempts"]:
-            attempt["metrics"]["rss_growth_bytes"] = 0.0
+            attempt["metrics"]["rss_growth_bytes"] = -1e308
         with pytest.raises(MetricsError, match="derived metric arithmetic"):
             self._compare(candidate)
 
