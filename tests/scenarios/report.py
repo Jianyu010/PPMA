@@ -7,10 +7,12 @@ import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
+from datetime import date
 from typing import Any, Literal
 
 from tests.scenarios.judge import JudgeEvidence
 from tests.scenarios.vote import (
+    DEFAULT_HARD_INVARIANTS,
     SAFE_FAILURE_KINDS,
     SAFE_REASON_CODES,
     SAFE_RESPONSE_METADATA,
@@ -59,22 +61,33 @@ def render_scenario(
     expected_pin: EvidencePin,
     *,
     run_id: str,
+    expected_case_ids: Sequence[str],
+    required_invariants: frozenset[str],
+    assessed_on: date,
 ) -> dict[str, Any]:
     """Include each execution and its vote; never include raw answers or transcript.
 
-    The future authorized runner can serialize this object in ``run.json``.
+    The future authorized runner must supply the independently trusted case
+    manifest, invariant set, and run date, *not* values read from the vote.
+    It can then serialize this object in ``run.json``.
     Unexpected response metadata keys are dropped, and the corresponding
     attempt is already classified BLOCKED by vote_case.
     """
-    if not run_id or not expected_pin.valid():
-        raise ValueError("run ID and full evidence pin are required")
+    if not run_id or not expected_pin.valid() or not isinstance(assessed_on, date):
+        raise ValueError("run ID, trusted assessment date and full evidence pin are required")
+    if not required_invariants >= DEFAULT_HARD_INVARIANTS:
+        raise ValueError("trusted hard invariant set may not waive defaults")
     originals = {case.id: case for case in cases}
     if len(originals) != len(cases):
         raise ValueError("duplicate input case IDs")
     if set(originals) != {vote.id for vote in result.cases}:
         raise ValueError("case evidence and votes disagree")
-    if any(vote.required_invariants != result.required_invariants for vote in result.cases):
+    if result.required_invariants != required_invariants or any(
+        vote.required_invariants != required_invariants for vote in result.cases
+    ):
         raise ValueError("report and case votes disagree on required hard invariants")
+    if any(vote.assessed_on != assessed_on for vote in result.cases):
+        raise ValueError("report and case votes disagree on assessment date")
     for vote in result.cases:
         if vote.expected_pin != expected_pin:
             raise ValueError("report and vote disagree on evidence pin")
@@ -82,15 +95,15 @@ def render_scenario(
             originals[vote.id],
             expected_pin,
             tier=result.tier,
-            today=vote.assessed_on,
-            required_invariants=result.required_invariants,
+            today=assessed_on,
+            required_invariants=required_invariants,
         )
         if computed != vote:
             raise ValueError("case vote differs from current attempt evidence")
     recomputed = vote_scenario(
         result.cases,
         tier=result.tier,
-        expected_case_ids=(*originals, *result.missing_cases),
+        expected_case_ids=expected_case_ids,
     )
     if recomputed != result:
         raise ValueError("scenario vote differs from current case votes")

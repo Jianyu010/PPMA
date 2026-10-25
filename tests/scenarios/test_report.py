@@ -1,19 +1,53 @@
 """Offline audit-report and human-triage evidence regressions (#1286)."""
 
 import json
+from collections.abc import Sequence
 from dataclasses import replace
+from datetime import date, timedelta
 from typing import Any, cast
 
 import pytest
 
 from tests.scenarios.report import (
     TriageRecord,
-    render_scenario,
     triage_templates,
     validate_triage,
 )
+from tests.scenarios.report import (
+    render_scenario as render_trusted_scenario,
+)
 from tests.scenarios.test_vote import PIN, TODAY, attempt, case
-from tests.scenarios.vote import DEFAULT_HARD_INVARIANTS, vote_case, vote_scenario
+from tests.scenarios.vote import (
+    DEFAULT_HARD_INVARIANTS,
+    Case,
+    EvidencePin,
+    ScenarioVote,
+    vote_case,
+    vote_scenario,
+)
+
+
+def render_scenario(
+    result: ScenarioVote,
+    cases: Sequence[Case],
+    expected_pin: EvidencePin,
+    *,
+    run_id: str,
+    expected_case_ids: Sequence[str] | None = None,
+    required_invariants: frozenset[str] = DEFAULT_HARD_INVARIANTS,
+    assessed_on: date = TODAY,
+) -> dict[str, Any]:
+    """Tests supply independent manifest, invariant set and date as runner inputs."""
+    manifest = tuple(case.id for case in cases) if expected_case_ids is None else expected_case_ids
+    return render_trusted_scenario(
+        result,
+        cases,
+        expected_pin,
+        run_id=run_id,
+        expected_case_ids=manifest,
+        required_invariants=required_invariants,
+        assessed_on=assessed_on,
+    )
 
 
 def test_report_records_every_repeat_and_discloses_denominator() -> None:
@@ -39,7 +73,13 @@ def test_report_exposes_missing_cases_and_empty_denominator() -> None:
     summary = vote_scenario(
         (vote,), tier="biweekly", expected_case_ids=(original.id, "absent-case")
     )
-    report = render_scenario(summary, (original,), PIN, run_id="two-cases")
+    report = render_scenario(
+        summary,
+        (original,),
+        PIN,
+        run_id="two-cases",
+        expected_case_ids=(original.id, "absent-case"),
+    )
     assert report["verdict"] == "BLOCKED"
     assert report["vote"]["missing_cases"] == ["absent-case"]
     assert report["vote"]["blocked"] == 1
@@ -52,7 +92,13 @@ def test_scenario_specific_hard_invariants_are_pinned_in_report() -> None:
     vote = vote_case(original, PIN, tier="weekly", today=TODAY, required_invariants=strict)
     assert vote.verdict == "BLOCKED"
     summary = vote_scenario((vote,), tier="weekly", expected_case_ids=(original.id,))
-    report = render_scenario(summary, (original,), PIN, run_id="extra-invariant")
+    report = render_scenario(
+        summary,
+        (original,),
+        PIN,
+        run_id="extra-invariant",
+        required_invariants=strict,
+    )
     assert report["verdict"] == "BLOCKED"
     assert "ledger_causality" in report["required_hard_invariants"]
     assert all(item["verdict"] == "BLOCKED" for item in report["cases"][0]["attempts"])
@@ -66,7 +112,13 @@ def test_scenario_specific_hard_invariants_are_pinned_in_report() -> None:
     )
     valid_vote = vote_case(valid, PIN, tier="weekly", today=TODAY, required_invariants=strict)
     valid_summary = vote_scenario((valid_vote,), tier="weekly", expected_case_ids=(valid.id,))
-    valid_report = render_scenario(valid_summary, (valid,), PIN, run_id="extra-invariant-ok")
+    valid_report = render_scenario(
+        valid_summary,
+        (valid,),
+        PIN,
+        run_id="extra-invariant-ok",
+        required_invariants=strict,
+    )
     assert valid_report["verdict"] == "PASS"
     assert all(item["verdict"] == "PASS" for item in valid_report["cases"][0]["attempts"])
 
@@ -76,6 +128,7 @@ def test_scenario_specific_hard_invariants_are_pinned_in_report() -> None:
             (valid,),
             PIN,
             run_id="tampered-requirements",
+            required_invariants=strict,
         )
 
 
@@ -182,6 +235,62 @@ def test_stale_and_forged_votes_cannot_render_a_pass_report() -> None:
     with pytest.raises(ValueError, match="scenario vote differs"):
         render_scenario(
             replace(summary, verdict="FAIL"), (original,), PIN, run_id="forged-aggregate"
+        )
+
+
+def test_report_cannot_drop_missing_cases_from_trusted_selection() -> None:
+    """A forged vote cannot redefine a,b,c's selection manifest as just a."""
+    original = case("a", (True, True, True))
+    vote = vote_case(original, PIN, tier="weekly", today=TODAY)
+    truthful = vote_scenario((vote,), tier="weekly", expected_case_ids=("a", "b", "c"))
+    assert truthful.verdict == "BLOCKED"
+    forged = replace(truthful, verdict="PASS", blocked=0, missing_cases=())
+    with pytest.raises(ValueError, match="scenario vote differs"):
+        render_scenario(
+            forged,
+            (original,),
+            PIN,
+            run_id="forged-missing-cases",
+            expected_case_ids=("a", "b", "c"),
+        )
+
+
+def test_report_cannot_waive_trusted_extra_hard_invariants() -> None:
+    """Stripping a required ledger check from both votes cannot produce PASS."""
+    original = case("a", (True, True, True))
+    strict = DEFAULT_HARD_INVARIANTS | {"ledger_causality"}
+    truthful = vote_case(original, PIN, tier="weekly", today=TODAY, required_invariants=strict)
+    assert truthful.verdict == "BLOCKED"
+    forged = vote_case(original, PIN, tier="weekly", today=TODAY)
+    forged_summary = vote_scenario((forged,), tier="weekly", expected_case_ids=("a",))
+    assert forged_summary.verdict == "PASS"
+    with pytest.raises(ValueError, match="disagree on required"):
+        render_scenario(
+            forged_summary,
+            (original,),
+            PIN,
+            run_id="forged-hard-requirements",
+            required_invariants=strict,
+        )
+
+
+def test_report_cannot_advance_quarantine_assessment_date() -> None:
+    """An attacker cannot make an unexpired quarantine count by forging as-of."""
+    original = replace(case("q", (True, True, True), status="quarantined"), quarantine_until=TODAY)
+    truthful = vote_case(original, PIN, tier="weekly", today=TODAY)
+    assert not truthful.counted
+    forged_date = TODAY + timedelta(days=1)
+    forged = vote_case(original, PIN, tier="weekly", today=forged_date)
+    assert forged.counted
+    forged_summary = vote_scenario((forged,), tier="weekly", expected_case_ids=("q",))
+    assert forged_summary.verdict == "PASS"
+    with pytest.raises(ValueError, match="disagree on assessment date"):
+        render_scenario(
+            forged_summary,
+            (original,),
+            PIN,
+            run_id="forged-date",
+            assessed_on=TODAY,
         )
 
 
