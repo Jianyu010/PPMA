@@ -186,7 +186,7 @@ def freeze_candidate(
     existing_manifest_digest: str | None = None,
 ) -> Decision:
     """Report-only Tuesday freeze; existing SHA, pins and cutoff are immutable."""
-    if not policy_approved:
+    if policy_approved is not True:
         return Decision("BLOCKED", "#1283 candidate-freeze policy not approved", sha)
     if not _valid_sha(sha) or night.state != "PASS" or night.sha != sha:
         return Decision("BLOCKED", "matching green Nightly required", sha)
@@ -230,7 +230,7 @@ def release_evidence(
     policy_approved: bool,
 ) -> Decision:
     """No publishing; reject partial or stale real-platform evidence."""
-    if not policy_approved:
+    if policy_approved is not True:
         return Decision("BLOCKED", "#1283 / #1288 stable-release policy not approved")
     if (
         frozen.state != "PASS"
