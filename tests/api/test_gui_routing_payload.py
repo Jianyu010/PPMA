@@ -15,22 +15,33 @@ gate still touches no daemon and no network. Asking a response rather than the m
 stronger question - an endpoint that returned some other shape, or dropped a field on the way out,
 would pass a model-level check and blank the row.
 
+A third seam has the same shape one level up. A preference file written by an older PPMA is not
+reinterpreted, it is shown (A09): the saved dial meant something else, so the answer carries
+``migration_required`` and the card answers it with a note and a button. That conversation crosses
+the wire twice - the state comes out of the file through the route, and the button's own body goes
+back in through it - so it is asked as a loop, from the file on disk to the note on the card and
+back to the file.
+
 A rename on either side fails here. A new read added to the card fails here until the payload
 carries it, which is the point: the card cannot ask for a field the server does not send.
 """
 
 from __future__ import annotations
 
+import json
 import re
+import shutil
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
 from ppma.bootstrap import build
 from ppma.bootstrap.engine_runtime import EngineManager
-from ppma.hyper_agent.ports.settings import EngineUpdate
+from ppma.hyper_agent.ports.settings import POLICY_VERSION, EngineUpdate
+from tests.api.test_gui_preference import STUB, _run_node
 from tests.hyper_agent.test_engine_routing_settings import (
     _client_for,
     _FakeRuntime,
@@ -141,3 +152,126 @@ def test_the_install_row_reads_only_fields_the_job_response_carries(
     assert not missing_done, (
         f"the install row reads fields the settled job does not carry: {missing_done}"
     )
+
+
+@pytest.fixture
+def migrating_client(tmp_path: Path) -> Iterator[tuple[TestClient, Path]]:
+    """A composed app whose saved preference was written by an older PPMA (A09).
+
+    The file is the point: the migration state does not exist in a fresh install, so a client built
+    the ordinary way can only ever serve ``migration_required: false``. The dial was saved at 0
+    under ``strict-two-end-v0``, whose ends forbade one target, and it was saved switched on -
+    exactly the configuration that must not be reinterpreted silently.
+    """
+    path = tmp_path / "engine-settings.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "slots": {"main": {"kind": "claude-code"}, "system1": {"kind": None}},
+                "routing": {
+                    "enabled": True,
+                    "policy_version": "strict-two-end-v0",
+                    "strictness": 0,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    app = build(
+        "default",
+        agent="configured",
+        data_dir=tmp_path / "data",
+        engine_secrets=MemorySecrets(),
+        engine_settings_path=path,
+    )
+    token = (tmp_path / "setup-token").read_text(encoding="ascii").strip()
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 1)) as client:
+        client.headers.update({"X-PPMA-Setup-Token": token})
+        yield client, path
+
+
+def _render_migration(served: dict[str, Any]) -> dict[str, Any]:
+    """Render one served payload under node and report the note, the button and what it saves.
+
+    The payload is the one the server sent, verbatim: nothing is hand-written into the view, which
+    is the difference between asking what the card can do and asking what it does with this answer.
+    """
+    module = (ASSETS / "local.js").as_uri()
+    script = f"""
+      {STUB}
+      const {{ localCard }} = await import({json.dumps(module)});
+      const view = {json.dumps(served)};
+      const changes = [];
+      const nodes = walk(localCard(view, {{ onChange: (change) => changes.push(change) }}));
+      const note = nodes.find((node) => "data-routing-migration" in node.attrs);
+      const save = nodes.find((node) => "data-routing-save" in node.attrs);
+      if (save) save.events.click[0]();
+      console.log(JSON.stringify({{
+        note: note ? text(note) : null,
+        label: save ? text(save) : null,
+        changes,
+      }}));
+    """
+    return _run_node(script)
+
+
+def test_an_older_preference_is_served_as_a_migration_and_saving_it_is_durable(
+    migrating_client: tuple[TestClient, Path],
+) -> None:
+    """A09: an old preference is shown, kept off, and made today's by an explicit save.
+
+    The migration state exists in ``EngineManager`` and was proved there, but no test had carried it
+    across the wire, and a ``response_model`` can drop a field the model holds. What must hold is
+    narrower and more important than the flag being present: the old file must not switch routing on
+    (its ends forbade one target, so switching it on silently would widen what leaves the machine),
+    the dial position must survive for the owner to look at, and the save must reach the disk - a
+    migration that lived only in this process would be asked again on the next start.
+    """
+    client, path = migrating_client
+    served = client.get("/_local/routing").json()
+    assert served["migration_required"] is True, (
+        "a preference written by an older PPMA is served as a migration, not reinterpreted"
+    )
+    assert served["legacy_policy_version"] == "strict-two-end-v0"
+    assert served["settings"]["enabled"] is False, (
+        "the old ends forbade one target, so an old config never switches routing on"
+    )
+    assert served["settings"]["strictness"] == 0, "the dial position is kept for the review"
+
+    saved = client.put("/_local/routing", json={})
+    assert saved.status_code == 200
+    body = saved.json()
+    assert (body["migration_required"], body["legacy_policy_version"]) == (False, None)
+    on_disk = json.loads(path.read_text(encoding="utf-8"))["routing"]
+    assert on_disk["policy_version"] == POLICY_VERSION, "the save is written, not just remembered"
+    reloaded = EngineManager(path=path, secrets=MemorySecrets()).routing()
+    assert reloaded.migration_required is False, (
+        "the next start does not ask the same question again"
+    )
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to render the card")
+def test_the_note_the_served_payload_earns_goes_away_when_its_button_is_pressed(
+    migrating_client: tuple[TestClient, Path],
+) -> None:
+    """§16: the card's note comes from the state the server sends, and its button clears that state.
+
+    The loop is the claim. The note is rendered from a payload the route produced, the button's own
+    body is posted back to the route, and the next answer is rendered again to see the note gone -
+    gone because the state went, not because the card hid it. Round 120 proved the note renders from
+    a fabricated flag and recorded that nothing produced the flag through the server's own
+    migration; this is that joint, closed from the file on disk to the sentence on the card.
+    """
+    client, _ = migrating_client
+    before = _render_migration(client.get("/_local/routing").json())
+    assert before["note"] is not None, "the served state is a state the card has words for"
+    assert "Saved by an older PPMA." in before["note"]
+    assert before["label"] == "Save this preference"
+    assert before["changes"] == [{}], "the card saves today's meaning and nothing else"
+
+    saved = client.put("/_local/routing", json=before["changes"][0])
+    assert saved.status_code == 200, "the server accepts the body the button actually sends"
+    quiet = _render_migration(client.get("/_local/routing").json())
+    assert quiet["note"] is None, "the note goes away because the state did"
+    assert quiet["label"] is None, "and so does the button that was the only way to clear it"
