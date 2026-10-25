@@ -703,6 +703,7 @@ def test_oversized_readiness_fails_immediately(monkeypatch: Any) -> None:
     assert requests == 1
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process groups only")
 def test_process_group_teardown_timeout_does_not_mask_original_error(monkeypatch: Any) -> None:
     """F1: even the post-KILL reap timeout must not mask the original error."""
     from tests.scenarios import gui_browser
