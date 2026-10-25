@@ -5,6 +5,7 @@ from __future__ import annotations
 import socket
 import unittest
 import urllib.error
+from email.message import Message
 from typing import Any
 from unittest.mock import patch
 
@@ -31,7 +32,7 @@ class FakeRefs:
         if method == "GET":
             assert path == f"/git/ref/tags/{NAME}"
             if self.ref is None:
-                raise urllib.error.HTTPError(path, 404, "missing", None, None)
+                raise urllib.error.HTTPError(path, 404, "missing", Message(), None)
             return {
                 "ref": f"refs/tags/{NAME}" if not self.bad_shape else "refs/tags/not-weekly",
                 "object": {
@@ -45,7 +46,7 @@ class FakeRefs:
         if self.race_sha is not None:
             self.ref = self.race_sha
         if self.ref is not None:
-            raise urllib.error.HTTPError(path, 422, "already exists", None, None)
+            raise urllib.error.HTTPError(path, 422, "already exists", Message(), None)
         self.ref = A
         if self.ambiguous:
             raise urllib.error.URLError("response lost after successful create")
