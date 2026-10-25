@@ -15,9 +15,17 @@ import os
 import re
 import sys
 import tempfile
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
+
+try:
+    import fcntl
+except ImportError:  # Windows has no POSIX advisory file locking.
+    fcntl = None  # type: ignore[assignment]  # Windows lacks this stdlib module.
 
 FORMAT = 1
 SHA_RE = re.compile(r"[0-9a-f]{40}\Z")
@@ -87,6 +95,135 @@ RECORD_FIELDS = frozenset(
 
 class MetricsError(ValueError):
     """Invalid, incomparable, or suspicious metric evidence."""
+
+
+def _format_metrics_error(exc: BaseException) -> str:
+    """Expose safe lock-cleanup diagnostics without masking the first failure."""
+    message = str(exc)
+    node: BaseException | None = exc
+    visited: set[int] = set()
+    while node is not None and id(node) not in visited and len(visited) < 16:
+        visited.add(id(node))
+        if any(
+            str(note).startswith("metric history lock release failed")
+            for note in getattr(node, "__notes__", ())
+        ):
+            message += " [metric history lock release failed; inspect the lock before retrying]"
+            break
+        node = node.__cause__ if node.__cause__ is not None else node.__context__
+    return message
+
+
+@contextmanager
+def _history_directory_lock(history: Path) -> Iterator[None]:
+    """Serialize portable history readers and writers across processes.
+
+    A stale lock is never removed automatically; an active import can make
+    authenticated API requests, so a short timeout is not evidence of abandonment.
+    """
+    try:
+        history.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise MetricsError("metric history directory unavailable") from exc
+    if history.is_symlink() or (history / "records").is_symlink():
+        raise MetricsError("unsafe metric history path")
+    lock = history / ".import-lock"
+    deadline = time.monotonic() + 60
+    while True:
+        try:
+            lock.mkdir()
+            break
+        except FileExistsError as exc:
+            if time.monotonic() >= deadline:
+                raise MetricsError(
+                    "metric history busy (60 s timeout); check for a live writer before recovery"
+                ) from exc
+            time.sleep(0.05)
+        except OSError as exc:
+            raise MetricsError("metric history lock unavailable") from exc
+    try:
+        yield
+    except BaseException as primary:
+        # Keep the evidence/rollback failure as the primary exception. A
+        # second failure while releasing the lock is diagnostic, not a reason
+        # to hide the original failure (including cancellation).
+        try:
+            lock.rmdir()
+        except OSError as cleanup:
+            primary.add_note(
+                "metric history lock release failed "
+                f"({type(cleanup).__name__}); inspect the lock before retrying"
+            )
+        raise
+    else:
+        # Never report a successful operation when exclusive-lock cleanup is
+        # uncertain: a non-cooperating writer may have changed the lock.
+        try:
+            lock.rmdir()
+        except OSError as exc:
+            raise MetricsError("metric history lock release failed") from exc
+
+
+@contextmanager
+def _history_flock(history: Path, *, shared: bool) -> Iterator[None]:
+    """Cross-process POSIX directory lock, readable without write permission.
+
+    Fail closed on unsupported filesystems; never fall back to unlocked reads.
+    Windows writers continue to use the directory lock below.
+    """
+    if fcntl is None:
+        if shared:
+            raise MetricsError("read-only POSIX history locking unavailable")
+        yield
+        return
+    try:
+        fd = os.open(history, os.O_RDONLY)
+    except OSError as exc:
+        raise MetricsError("metric history shared lock unavailable") from exc
+    try:
+        deadline = time.monotonic() + 60
+        mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+        while True:
+            try:
+                fcntl.flock(fd, mode | fcntl.LOCK_NB)
+                break
+            except BlockingIOError as exc:
+                if time.monotonic() >= deadline:
+                    raise MetricsError("metric history busy (60 s POSIX lock timeout)") from exc
+                time.sleep(0.05)
+            except OSError as exc:
+                raise MetricsError("metric history POSIX lock unavailable") from exc
+        yield
+    except BaseException as primary:
+        try:
+            os.close(fd)
+        except OSError as cleanup:
+            primary.add_note(
+                "metric history lock release failed "
+                f"({type(cleanup).__name__}); inspect the lock before retrying"
+            )
+        raise
+    else:
+        try:
+            os.close(fd)
+        except OSError as exc:
+            raise MetricsError("metric history lock release failed") from exc
+
+
+@contextmanager
+def _history_lock(history: Path) -> Iterator[None]:
+    """Writers take the POSIX exclusive lock and the portable directory lock."""
+    try:
+        history.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise MetricsError("metric history directory unavailable") from exc
+    if history.is_symlink() or (history / "records").is_symlink():
+        raise MetricsError("unsafe metric history path")
+    with (
+        _history_flock(history, shared=False),
+        _history_directory_lock(history),
+    ):
+        yield
 
 
 def _canonical(value: Any) -> bytes:
@@ -363,11 +500,68 @@ def _write_once(path: Path, data: dict[str, Any]) -> bool:
 
 
 def ingest(history: Path, run_file: Path, expected_sha: str) -> dict[str, int]:
-    """Persist only sanitized summary records in a portable artifact directory."""
+    """Persist sanitized records as one rollback-safe, locked offline batch."""
     records = extract(_read_json(run_file), expected_sha)
-    inserted = sum(
-        _write_once(history / "records" / f"{_identity(r)}.json", _envelope(r)) for r in records
-    )
+    with _history_lock(history):
+        marker = history / ".import-incomplete"
+        if marker.exists():
+            raise MetricsError("metric history has an incomplete import; quarantine and inspect")
+        # Detect conflicting identities before publishing the first record.
+        for record in records:
+            destination = history / "records" / f"{_identity(record)}.json"
+            if destination.exists() and _read_json(destination) != _envelope(record):
+                raise MetricsError("logical run collision with different evidence")
+        if not records:
+            return {"eligible": 0, "inserted": 0, "duplicate": 0}
+        try:
+            marker.touch(exist_ok=False)
+        except OSError as exc:
+            raise MetricsError("metric history quarantine marker unavailable") from exc
+        inserted_paths: list[Path] = []
+        rollback_uncertain = False
+        try:
+            for record in records:
+                destination = history / "records" / f"{_identity(record)}.json"
+                envelope = _envelope(record)
+                existed = destination.exists()
+                try:
+                    if _write_once(destination, envelope):
+                        inserted_paths.append(destination)
+                except BaseException:
+                    # _write_once may have linked a complete record before
+                    # failing to clean up its temporary file.
+                    if not existed and destination.exists():
+                        try:
+                            if _read_json(destination) == envelope:
+                                inserted_paths.append(destination)
+                            else:
+                                rollback_uncertain = True
+                        except (OSError, MetricsError):
+                            rollback_uncertain = True
+                    raise
+        except BaseException as error:
+            rollback_failed = rollback_uncertain
+            for destination in reversed(inserted_paths):
+                try:
+                    destination.unlink(missing_ok=True)
+                except OSError:
+                    rollback_failed = True
+            if rollback_failed:
+                raise MetricsError(
+                    "metric rollback incomplete; history quarantined for inspection"
+                ) from error
+            try:
+                marker.unlink(missing_ok=True)
+            except OSError as exc:
+                raise MetricsError("metric history quarantine marker could not be cleared") from exc
+            if isinstance(error, OSError):
+                raise MetricsError("metric history write failed") from error
+            raise
+        try:
+            marker.unlink(missing_ok=True)
+        except OSError as exc:
+            raise MetricsError("metric history quarantine marker could not be cleared") from exc
+        inserted = len(inserted_paths)
     return {"eligible": len(records), "inserted": inserted, "duplicate": len(records) - inserted}
 
 
@@ -442,7 +636,10 @@ def _validate_stored_record(record: Any) -> None:
             raise MetricsError("historical metric median disagrees with samples")
 
 
-def _load_history(history: Path) -> list[dict[str, Any]]:
+def _load_history_unlocked(history: Path) -> list[dict[str, Any]]:
+    """Read validated history while the caller holds the portable history lock."""
+    if (history / ".import-incomplete").exists():
+        raise MetricsError("metric history has an incomplete import; quarantine and inspect")
     records: list[dict[str, Any]] = []
     for file in sorted((history / "records").glob("*.json")):
         envelope = _read_json(file)
@@ -462,6 +659,22 @@ def _load_history(history: Path) -> list[dict[str, Any]]:
         _validate_stored_record(record)
         records.append(record)
     return records
+
+
+def _load_history(history: Path) -> list[dict[str, Any]]:
+    """Read a consistent snapshot; never observe an importer before rollback."""
+    if history.is_symlink():
+        raise MetricsError("unsafe metric history path")
+    if not history.exists():
+        return []
+    if fcntl is not None:
+        # POSIX readers can hold a shared lock even on read-only archives.
+        # All cooperating writers hold the corresponding exclusive lock.
+        with _history_flock(history, shared=True):
+            return _load_history_unlocked(history)
+    with _history_lock(history):
+        # No POSIX flock on Windows: require the portable writable dir lock.
+        return _load_history_unlocked(history)
 
 
 def _reset_cutoff(history: Path, key: dict[str, Any]) -> tuple[datetime | None, set[str]]:
@@ -713,8 +926,8 @@ def main(argv: list[str] | None = None) -> int:
                     args.markdown_out.write_text(markdown_summary(result), encoding="utf-8")
         print(json.dumps(result, sort_keys=True, allow_nan=False))
         return 0
-    except (MetricsError, KeyError, TypeError, OverflowError) as exc:
-        print(f"metrics: invalid evidence ({exc})", file=sys.stderr)
+    except (MetricsError, KeyError, TypeError, OverflowError, OSError) as exc:
+        print(f"metrics: invalid evidence ({_format_metrics_error(exc)})", file=sys.stderr)
         return 2
 
 

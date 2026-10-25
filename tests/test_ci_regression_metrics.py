@@ -1,6 +1,9 @@
 """Strict offline negative coverage for release metric baselines (#1287)."""
 
+import io
 import json
+import os
+import sys
 import tempfile
 import unittest
 from collections.abc import Callable
@@ -15,12 +18,14 @@ import pytest
 from scripts.ci_regression_metrics import (
     MetricsError,
     _digest,
+    _history_lock,
     compare,
     extract,
     ingest,
     markdown_summary,
     reset,
 )
+from scripts.ci_regression_metrics import main as metrics_main
 
 SHA = "a" * 40
 HASH = "b" * 64
@@ -106,12 +111,141 @@ class TestRegressionMetrics(unittest.TestCase):
         file.write_text(json.dumps(report))
         return ingest(self.history, file, SHA)
 
+    def test_lock_release_failure_preserves_primary_error(self) -> None:
+        # The cleanup failure must not replace the real import/compare failure.
+        with (
+            patch.object(Path, "rmdir", side_effect=PermissionError("synthetic release failure")),
+            pytest.raises(MetricsError, match="original evidence failure") as caught,
+            _history_lock(self.history),
+        ):
+            raise MetricsError("original evidence failure")
+        assert any(
+            "metric history lock release failed" in note
+            for note in getattr(caught.value, "__notes__", [])
+        )
+
+    def test_lock_release_failure_after_success_fails_closed(self) -> None:
+        # A lock that cannot be released is not proof of a safe committed state.
+        with (
+            patch.object(Path, "rmdir", side_effect=PermissionError("synthetic release failure")),
+            pytest.raises(MetricsError, match="metric history lock release failed"),
+            _history_lock(self.history),
+        ):
+            pass
+
+    def test_cli_surfaces_lock_cleanup_note_and_preserves_error(self) -> None:
+        failure = MetricsError("original evidence failure")
+        failure.add_note("metric history lock release failed (PermissionError)")
+        stderr = io.StringIO()
+        with (
+            patch("scripts.ci_regression_metrics.ingest", side_effect=failure),
+            patch.object(sys, "stderr", stderr),
+        ):
+            code = metrics_main(
+                [
+                    "ingest",
+                    "--history",
+                    str(self.history),
+                    "--run",
+                    str(self.path / "synthetic-run.json"),
+                    "--expected-sha",
+                    SHA,
+                ]
+            )
+        assert code == 2
+        output = stderr.getvalue()
+        assert "original evidence failure" in output
+        assert "metric history lock release failed" in output
+        assert "inspect the lock before retrying" in output
+
     def _five(self) -> None:
         for i in range(1, 6):
             assert self._ingest(run(i))["inserted"] == 1
 
     def _compare(self, candidate: dict[str, Any]) -> dict[str, Any]:
         return compare(self.history, extract(candidate, SHA)[0])
+
+    def test_missing_history_read_does_not_create_a_directory(self) -> None:
+        assert self._compare(run(7))["state"] == "NO_BASELINE"
+        assert not self.history.exists()
+
+    def test_read_only_history_uses_shared_lock_or_blocks_safely(self) -> None:
+        self.history.mkdir()
+        original_mkdir = Path.mkdir
+
+        def read_only_lock(path: Path, *args: Any, **kwargs: Any) -> None:
+            if path.name == ".import-lock":
+                raise PermissionError("synthetic read-only mount")
+            original_mkdir(path, *args, **kwargs)
+
+        with patch.object(Path, "mkdir", read_only_lock):
+            if os.name == "nt":
+                with pytest.raises(MetricsError, match="lock unavailable"):
+                    self._compare(run(7))
+            else:
+                assert self._compare(run(7))["state"] == "NO_BASELINE"
+        assert not (self.history / ".import-lock").exists()
+
+    def test_failed_multi_case_ingest_rolls_back_all_new_records(self) -> None:
+        candidate = run(1)
+        second = deepcopy(candidate["scenarios"][0]["cases"][0])
+        second["id"] = "respond-twice"
+        second["case_hash"] = "c" * 64
+        candidate["scenarios"][0]["cases"].append(second)
+        from scripts import ci_regression_metrics as metrics
+
+        original = metrics._write_once
+        calls = 0
+
+        def fail_second(path: Path, data: dict[str, Any]) -> bool:
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise OSError("synthetic disk full")
+            return original(path, data)
+
+        with (
+            patch.object(metrics, "_write_once", side_effect=fail_second),
+            pytest.raises(MetricsError, match="write failed"),
+        ):
+            self._ingest(candidate)
+        assert not list((self.history / "records").glob("*.json"))
+        assert not (self.history / ".import-incomplete").exists()
+        assert self._compare(run(7))["state"] == "NO_BASELINE"
+
+    def test_failed_rollback_quarantines_offline_history(self) -> None:
+        candidate = run(1)
+        second = deepcopy(candidate["scenarios"][0]["cases"][0])
+        second["id"] = "respond-twice"
+        second["case_hash"] = "c" * 64
+        candidate["scenarios"][0]["cases"].append(second)
+        from scripts import ci_regression_metrics as metrics
+
+        original_write = metrics._write_once
+        original_unlink = Path.unlink
+        calls = 0
+
+        def fail_second(path: Path, data: dict[str, Any]) -> bool:
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise OSError("synthetic disk full")
+            return original_write(path, data)
+
+        def deny_rollback(path: Path, *args: Any, **kwargs: Any) -> None:
+            if path.suffix == ".json" and path.parent.name == "records":
+                raise PermissionError("synthetic rollback denied")
+            original_unlink(path, *args, **kwargs)
+
+        with (
+            patch.object(metrics, "_write_once", side_effect=fail_second),
+            patch.object(Path, "unlink", deny_rollback),
+            pytest.raises(MetricsError, match="rollback incomplete"),
+        ):
+            self._ingest(candidate)
+        assert (self.history / ".import-incomplete").exists()
+        with pytest.raises(MetricsError, match="incomplete import"):
+            self._compare(run(7))
 
     def test_four_green_runs_are_no_baseline_five_are_exact_median(self) -> None:
         for i, metric in enumerate((90, 100, 500, 110), 1):
