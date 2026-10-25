@@ -491,9 +491,14 @@ def vote_scenario(
     blocked = (
         len(missing)
         + sum(case.verdict in ("BLOCKED", "STALE") for case in counted)
-        # Malformed lifecycle evidence must block even when that case is
-        # excluded from normal voting; otherwise a sibling PASS could hide it.
-        + sum(case.reason == "invalid_quarantine_date" for case in cases if not case.counted)
+        # Excluded lifecycle cases are benign only when explicitly retired or
+        # not counted. Corrupt/stale evidence in any other excluded case must
+        # block the scenario rather than be hidden by a sibling PASS.
+        + sum(
+            case.verdict in ("BLOCKED", "STALE") and case.reason not in ("retired", "not_counted")
+            for case in cases
+            if not case.counted
+        )
     )
     hard_failed = any(case.hard_failure for case in cases)
     rule = {"nightly": "all", "weekly": ">=1", "biweekly": ">=2/3"}[tier]
