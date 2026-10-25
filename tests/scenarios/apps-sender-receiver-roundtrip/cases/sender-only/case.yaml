@@ -1,0 +1,16 @@
+id: sender-only
+title: Sender-only facts enter without an outbound tool
+tier: nightly
+status: probation
+implementation: documented
+differs_by: route
+platforms: [linux, macos, windows]
+backends: [any]
+budget: {calls: 4, minutes: 2}
+setup: {apps: [{id: fake_sender, role: sender, events: [fake.note]}]}
+steps:
+  - event: {app: fake_sender, type: fake.note, payload: {text: synthetic}}
+  - wait: settled
+predicates:
+  - ledger: {kind: event, type: fake.note, count: ">=1"}
+source_tests: [tests/soak/test_apps.py]

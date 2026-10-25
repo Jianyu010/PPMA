@@ -1,0 +1,17 @@
+id: bidirectional
+title: One fake app sends facts and receives commands
+tier: biweekly
+status: probation
+implementation: documented
+differs_by: route
+platforms: [linux, macos, windows]
+backends: [openai-compat]
+budget: {calls: 6, minutes: 3}
+setup: {apps: [{id: fake_both, role: both, events: [fake.note], tools: [fake.act]}]}
+steps:
+  - event: {app: fake_both, type: fake.note, payload: {text: synthetic}}
+  - request: "Review the synthetic note, then use the fake app if needed."
+  - wait: settled
+predicates:
+  - ledger: {kind: event, type: fake.note, count: ">=1"}
+source_tests: [tests/soak/test_apps.py, tests/soak/test_night.py]

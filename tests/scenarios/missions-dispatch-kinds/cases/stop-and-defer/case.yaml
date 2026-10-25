@@ -1,0 +1,16 @@
+id: stop-and-defer
+title: Stop and defer a bounded synthetic mission
+tier: biweekly
+status: probation
+implementation: documented
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [openai-compat]
+budget: {calls: 8, minutes: 4}
+setup: {profile: fresh}
+steps:
+  - request: "Start a synthetic mission, then wait for my approval."
+  - wait: settled
+predicates:
+  - ledger: {kind: decision, count: ">=1"}
+source_tests: [tests/api/test_mission_workspaces.py]

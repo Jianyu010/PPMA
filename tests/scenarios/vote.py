@@ -183,8 +183,27 @@ def _valid_metrics(attempt: Attempt) -> bool:
 def _attempt_result(
     attempt: Attempt, pin: EvidencePin, required: frozenset[str]
 ) -> tuple[Verdict, str | None, bool]:
+    # A positive record of a hard failure is durable even when a different
+    # field in this attempt is malformed.  Never let corrupted optional proof
+    # downgrade a known FAIL into BLOCKED.
+    if attempt.failure_kind == "timeout":
+        return "FAIL", "timeout", True
     if not isinstance(attempt.hard_invariants, Mapping):
         return "BLOCKED", "invalid_invariant_evidence", False
+    if any(type(ok) is bool and not ok for ok in attempt.hard_invariants.values()):
+        return "FAIL", "hard_invariant", True
+    if (
+        type(attempt.model_calls) is int
+        and type(attempt.calls_budget) is int
+        and attempt.model_calls > attempt.calls_budget
+    ):
+        return "FAIL", "hard_invariant", True
+    if (
+        type(attempt.cost_usd) in (int, float)
+        and type(attempt.cost_budget_usd) in (int, float)
+        and attempt.cost_usd > attempt.cost_budget_usd
+    ):
+        return "FAIL", "hard_invariant", True
     if any(type(ok) is not bool for ok in attempt.hard_invariants.values()):
         return "BLOCKED", "invalid_invariant_evidence", False
     if type(attempt.predicates_passed) is not bool:
@@ -202,15 +221,6 @@ def _attempt_result(
         for value in (attempt.cost_usd, attempt.cost_budget_usd, attempt.wall_seconds)
     ):
         return "BLOCKED", "invalid_numeric_evidence", False
-    # A recorded hard failure is still a failure if another artifact is lost.
-    # In particular an incomplete transcript must not downgrade FAIL to BLOCKED.
-    if (
-        any(not ok for ok in attempt.hard_invariants.values())
-        or attempt.failure_kind == "timeout"
-        or attempt.model_calls > attempt.calls_budget
-        or attempt.cost_usd > attempt.cost_budget_usd
-    ):
-        return "FAIL", attempt.failure_kind or "hard_invariant", True
     if any(not isinstance(name, str) or not name for name in attempt.hard_invariants):
         return "BLOCKED", "invalid_invariant_evidence", False
     if not pin.valid() or attempt.pin != pin:

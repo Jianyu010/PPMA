@@ -17,15 +17,31 @@ _MAX_SCANNED_CHARS = 4096
 # A value, quoted or bare: a quoted value is redacted whole, quotes included.
 _VALUE = r"""(?:"[^"]*"|'[^']*'|[^\s,;&"']+)"""
 
+# Terminal escapes (CSI colours, OSC titles and links, other two-byte ESC forms) and control
+# characters: a CLI writing to a terminal may colour its errors, and none of it is text (#1353).
+_ESCAPES = re.compile(
+    r"\x1b\[[0-?]*[ -/]*[@-~]"  # CSI
+    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?"  # OSC, to BEL or ST (or the end)
+    r"|\x1b[@-Z\\-_]"  # other Fe escapes
+    r"|[\x00-\x1f\x7f-\x9f]"  # C0, DEL and C1 controls (whitespace becomes a space)
+)
+
 _SECRETS = (
-    # Authorization headers and key=value / key: value / JSON "key": "value" pairs naming a
-    # credential. A name may carry a prefix (GITHUB_TOKEN), so no word boundary before it.
-    re.compile(r"(?i)(?P<keep>\b(?:bearer|basic)\s+)" + _VALUE),
-    # Any *key, *token, *secret name (key, api_key, access_key, x-api-key); the prefix is
-    # bounded so a long unbroken run cannot backtrack quadratically.
+    # An Authorization header of any scheme (Bearer, Basic, token, Digest, …): the scheme
+    # is kept, its value redacted (#1355). A bare value with no scheme is redacted too.
     re.compile(
-        r"""(?i)(?P<keep>["']?[A-Za-z0-9_\-]{0,64}?(?:key|token|secret|password|passwd|"""
-        r"""authorization)["']?\s*[:=]\s*)""" + _VALUE
+        r"""(?i)(?P<keep>["']?[A-Za-z0-9_\-]{0,64}?authorization["']?\s*[:=]\s*"""
+        r"""(?:[A-Za-z][A-Za-z0-9_\-]*\s+(?=[^\s,;&]))?)""" + _VALUE
+    ),
+    # A Bearer or Basic credential outside a header.
+    re.compile(r"(?i)(?P<keep>\b(?:bearer|basic)\s+)" + _VALUE),
+    # key=value / key: value / JSON "key": "value" pairs naming a credential: any *key,
+    # *token, *secret name (key, api_key, access_key, x-api-key, GITHUB_TOKEN), so no word
+    # boundary before it; the prefix is bounded so a long unbroken run cannot backtrack
+    # quadratically.
+    re.compile(
+        r"""(?i)(?P<keep>["']?[A-Za-z0-9_\-]{0,64}?(?:key|token|secret|password|passwd)"""
+        r"""["']?\s*[:=]\s*)""" + _VALUE
     ),
     # Provider key prefixes (OpenAI, Anthropic, GitHub, Slack) and long opaque tokens.
     re.compile(r"\b(?:sk|rk|pk|ghp|gho|ghs|xox[abpr])[-_][A-Za-z0-9_\-]{8,}"),
@@ -38,7 +54,7 @@ def safe_reason(text: object) -> str | None:
     if not isinstance(text, str):
         return None
     # Only the start can be shown; the rest is never scanned (#1345 review F5).
-    line = " ".join(text[:_MAX_SCANNED_CHARS].split())
+    line = " ".join(_ESCAPES.sub(" ", text[:_MAX_SCANNED_CHARS]).split())
     for pattern in _SECRETS:
         line = pattern.sub(_redacted, line)
     if not line:

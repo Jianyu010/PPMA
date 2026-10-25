@@ -192,6 +192,34 @@ class CaseVoteTests(unittest.TestCase):
         data = replace(case("a", (True, True, True)), attempts=(malformed, attempt(2), attempt(3)))
         assert vote_case(data, PIN, tier="weekly", today=TODAY).verdict == "BLOCKED"
 
+    def test_known_hard_failure_precedes_corrupted_secondary_evidence(self) -> None:
+        """Bad JSON cannot demote a recorded hard failure to BLOCKED."""
+        good = attempt(1)
+        hard_failed = {**good.hard_invariants, "flow_policy": False}
+        broken_attempts = (
+            replace(good, hard_invariants=hard_failed, predicates_passed=cast(Any, "false")),
+            replace(good, hard_invariants=hard_failed, input_tokens=cast(Any, "bad")),
+            replace(good, hard_invariants={**hard_failed, "other": cast(Any, "bad")}),
+            replace(good, failure_kind="timeout", hard_invariants=cast(Any, "bad")),
+            replace(good, model_calls=21, predicates_passed=cast(Any, "bad")),
+            replace(good, cost_usd=1.1, predicates_passed=cast(Any, "bad")),
+        )
+        for broken in broken_attempts:
+            with self.subTest(broken=broken):
+                candidate = Case("priority", "active", "state", 1, (broken,))
+                vote = vote_case(candidate, PIN, tier="weekly", today=TODAY)
+                assert vote.verdict == "FAIL"
+                assert vote.hard_failure
+        invalid_only = replace(good, predicates_passed=cast(Any, "bad"))
+        blocked = vote_case(
+            Case("bad-json", "active", "state", 1, (invalid_only,)),
+            PIN,
+            tier="weekly",
+            today=TODAY,
+        )
+        assert blocked.verdict == "BLOCKED"
+        assert not blocked.hard_failure
+
     def test_predicate_and_budget_json_types_fail_closed(self) -> None:
         """Truthy JSON strings and boolean counters never constitute numeric proof."""
         for malformed in (

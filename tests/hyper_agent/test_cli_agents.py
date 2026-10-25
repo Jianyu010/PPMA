@@ -11,7 +11,11 @@ from typing import Literal
 
 import pytest
 
-from ppma.hyper_agent.adapters.agents._reason import MAX_REASON_CHARS, safe_reason
+from ppma.hyper_agent.adapters.agents._reason import (
+    MAX_REASON_CHARS,
+    safe_reason,
+    stderr_reason,
+)
 from ppma.hyper_agent.adapters.agents._subprocess import CompletedRun, Invocation
 from ppma.hyper_agent.adapters.agents.cli_agents import (
     MAX_CLI_ANSWER_CHARS,
@@ -1112,6 +1116,48 @@ async def test_cli_nonzero_exit_reason_is_its_last_stderr_line() -> None:
 def test_reason_redacts_quoted_and_prefixed_credentials(text: str, expected: str) -> None:
     """#1345 review F1, F4: quoted, JSON-style, prefixed and any *key pairs are redacted."""
     assert safe_reason(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("\x1b[31mError:\x1b[0m not logged in", "Error: not logged in"),
+        ("\x1b]0;codex\x07usage limit reached", "usage limit reached"),
+        ("\x1b]8;;https://example.com\x1b\\docs\x1b]8;;\x1b\\ here", "docs here"),
+        ("bad\x00\x08 model\x7f\x9b", "bad model"),
+        ("\x1b[0m", None),
+        ("\x1b[2K\r\x1b[1A", None),
+    ],
+)
+def test_reason_strips_terminal_escapes_and_controls(text: str, expected: str | None) -> None:
+    """#1353: colours, titles, links and control characters never reach the owner."""
+    assert safe_reason(text) == expected
+
+
+def test_reason_skips_a_stderr_line_that_is_only_escapes() -> None:
+    """#1353: a trailing colour reset is not the reason; the line above it is."""
+    assert stderr_reason(b"Error: not logged in\n\x1b[0m\n") == "Error: not logged in"
+
+
+@pytest.mark.parametrize("scheme", ["token", "Digest", "Bearer", "Basic", "AWS4-HMAC-SHA256"])
+def test_reason_redacts_any_authorization_scheme(scheme: str) -> None:
+    """#1355: the value of every Authorization scheme is redacted; the scheme is kept."""
+    secret = "abc" + "123" + "def"  # built at run time: no credential literal in the source
+    for text in (
+        f"Authorization: {scheme} {secret} rejected",
+        f'{{"Authorization": "{scheme} {secret}"}}',
+        f"proxy-authorization={scheme} {secret}",
+    ):
+        reason = safe_reason(text)
+        assert reason is not None
+        assert secret not in reason, text
+
+
+def test_reason_redacts_a_schemeless_authorization_value() -> None:
+    """#1355: a header carrying a bare value loses the value too."""
+    secret = "abc" + "123"
+    assert safe_reason(f"Authorization: {secret}") == "Authorization: [redacted]"
+    assert safe_reason(f"Authorization: token {secret}") == "Authorization: token [redacted]"
 
 
 def test_reason_scans_a_huge_unbroken_run_quickly() -> None:

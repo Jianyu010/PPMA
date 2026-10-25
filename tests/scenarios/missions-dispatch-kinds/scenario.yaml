@@ -1,0 +1,10 @@
+id: missions-dispatch-kinds
+title: Mission dispatch, stop and defer respect the Core
+goal: A mission is bounded and its results stay proposals until accepted by the Core.
+family: missions
+feature_issue: 169
+owner: "@Jianyu010"
+status: active
+floor: weekly
+floor_reason: Missions require bounded asynchronous runner controls beyond current soak phases.
+hard_invariants: default

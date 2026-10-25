@@ -1,1 +1,1 @@
-"""Offline quality evidence and voting primitives for live regression scenarios."""
+"""Versioned regression scenario reservoir (#1285)."""

@@ -1,0 +1,10 @@
+id: gui-controls
+title: Every key GUI control performs its advertised action
+goal: The web GUI controls remain accessible and correctly bound to the owner routes.
+family: gui
+feature_issue: 1293
+owner: "@Jianyu010"
+status: active
+floor: weekly
+floor_reason: Headless GUI executor is tracked in #1293; Electron remains manual.
+hard_invariants: default

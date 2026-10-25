@@ -1,0 +1,9 @@
+id: apps-sender-receiver-roundtrip
+title: Fake apps exchange facts and commands with outcomes
+goal: Sender facts reach PPMA and any directed receiver command has a correlated outcome.
+family: apps
+feature_issue: 1028
+owner: "@Jianyu010"
+status: active
+floor: nightly
+hard_invariants: default
