@@ -315,6 +315,12 @@ The restatement collapse is kept as it is: it fires only on an exact restatement
 dropped, and the recorded one-token reply (`["pong", "pong"]`) shows why a rule that kept short
 repeats would report the real answer twice.
 
+**Follow-up for #807 (2026-10-25):** A shape repair (one re-ask) must share its original
+ask's monotonic wall budget and absolute deadline. Each physical A2A POST checks the remaining
+allowance before egress; once spent, a second request is refused with zero *additional* calls.
+The first completed attempt still counts in the reported physical attempts. The focused fake
+transport regressions cover both expired deadline modes and a valid within-budget re-ask.
+
 **Still open.** Server-side effect-disablement is attested, not proven; usage is unknown; there
 is no task reconciliation, cancellation proof or recovery across restart, so ambiguous sends stay
 permanent failures. The offline gate was green (`ruff`, `mypy --strict`, `lint-imports`, full
