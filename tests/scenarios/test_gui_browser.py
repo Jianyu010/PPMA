@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import signal
 import subprocess
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -523,6 +525,7 @@ def test_invalid_case_yaml_writes_fail_artifact(tmp_path: Path, text: str) -> No
     assert "error" in result
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process groups only")
 def test_process_group_cleanup_escalates_and_reaps_descendants(monkeypatch: Any) -> None:
     """F5: TERM then KILL the whole group, even when the leader has exited."""
     from tests.scenarios import gui_browser
@@ -546,7 +549,7 @@ def test_process_group_cleanup_escalates_and_reaps_descendants(monkeypatch: Any)
         def poll(self) -> int:
             return 0
 
-    monkeypatch.setattr(gui_browser.os, "killpg", lambda pid, sig: sent.append((pid, sig)))
+    monkeypatch.setattr(os, "killpg", lambda pid, sig: sent.append((pid, sig)))
     for timeout_once in (False, True):
         process = Process(timeout_once=timeout_once)
         gui_browser._stop_server_process(cast(subprocess.Popen[bytes], process))
@@ -554,6 +557,7 @@ def test_process_group_cleanup_escalates_and_reaps_descendants(monkeypatch: Any)
         assert sent[-2:] == [(43210, signal.SIGTERM), (43210, signal.SIGKILL)]
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process groups only")
 def test_process_group_cleanup_handles_gone_group(monkeypatch: Any) -> None:
     """F5: already-exited group does not make cleanup fail."""
     from tests.scenarios import gui_browser
@@ -568,7 +572,7 @@ def test_process_group_cleanup_handles_gone_group(monkeypatch: Any) -> None:
     def missing_group(_pid: int, _signal: int) -> None:
         raise ProcessLookupError
 
-    monkeypatch.setattr(gui_browser.os, "killpg", missing_group)
+    monkeypatch.setattr(os, "killpg", missing_group)
     gui_browser._stop_server_process(cast(subprocess.Popen[bytes], Process()))
 
 
@@ -697,3 +701,59 @@ def test_oversized_readiness_fails_immediately(monkeypatch: Any) -> None:
     ):
         pytest.fail("oversized response must not become ready")
     assert requests == 1
+
+
+def test_process_group_teardown_timeout_does_not_mask_original_error(monkeypatch: Any) -> None:
+    """F1: even the post-KILL reap timeout must not mask the original error."""
+    from tests.scenarios import gui_browser
+
+    class Process:
+        pid = 43212
+
+        def wait(self, *, timeout: int) -> int:
+            raise subprocess.TimeoutExpired("fake-ppma", timeout)
+
+    monkeypatch.setattr(os, "killpg", lambda _pid, _sig: None)
+    gui_browser._stop_server_process(cast(subprocess.Popen[bytes], Process()))
+
+
+def test_fallback_teardown_timeout_does_not_mask_original_error() -> None:
+    """F1: a stubborn non-group child must not raise from final cleanup."""
+    from tests.scenarios import gui_browser
+
+    class Process:
+        pid = None
+
+        def poll(self) -> None:
+            return None
+
+        def terminate(self) -> None:
+            return None
+
+        def kill(self) -> None:
+            return None
+
+        def wait(self, *, timeout: int) -> int:
+            raise subprocess.TimeoutExpired("fake-ppma", timeout)
+
+    gui_browser._stop_server_process(cast(subprocess.Popen[bytes], Process()))
+
+
+def test_direct_file_cli_uses_strict_schema_from_other_working_dir(tmp_path: Path) -> None:
+    """F2: python path/to/gui_browser.py must reject duplicate YAML keys."""
+    case = tmp_path / "duplicate.yaml"
+    case.write_text("steps: []\nsteps: []\n", encoding="utf-8")
+    out = tmp_path / "out"
+    script = Path(__file__).with_name("gui_browser.py").resolve()
+    result = subprocess.run(
+        [sys.executable, str(script), "--spawn-fake", "--case", str(case), "--out", str(out)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert result.returncode == 1
+    payload = json.loads((out / "result.json").read_text(encoding="utf-8"))
+    assert payload["status"] == "FAIL"
+    assert "duplicate YAML key" in payload["error"]
