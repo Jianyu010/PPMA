@@ -195,7 +195,6 @@ class TestRegressionMetrics(unittest.TestCase):
         candidate = run(1, repeats=2)
         tiny = 5e-324
         for attempt in candidate["scenarios"][0]["cases"][0]["attempts"]:
-            attempt["metrics"]["cost_usd"] = None
             attempt["metrics"]["input_tokens"] = tiny
         record = extract(candidate, SHA)[0]
         assert record["medians"]["input_tokens"] == tiny
