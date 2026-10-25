@@ -15,6 +15,9 @@ import os
 import re
 import sys
 import tempfile
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -87,6 +90,34 @@ RECORD_FIELDS = frozenset(
 
 class MetricsError(ValueError):
     """Invalid, incomparable, or suspicious metric evidence."""
+
+
+@contextmanager
+def _history_lock(history: Path) -> Iterator[None]:
+    """Serialize portable history readers and writers across processes.
+
+    A stale lock is never removed automatically; an active import can make
+    authenticated API requests, so a short timeout is not evidence of abandonment.
+    """
+    history.mkdir(parents=True, exist_ok=True)
+    if history.is_symlink() or (history / "records").is_symlink():
+        raise MetricsError("unsafe metric history path")
+    lock = history / ".import-lock"
+    deadline = time.monotonic() + 60
+    while True:
+        try:
+            lock.mkdir()
+            break
+        except FileExistsError as exc:
+            if time.monotonic() >= deadline:
+                raise MetricsError(
+                    "metric history busy (60 s timeout); check for a live writer before recovery"
+                ) from exc
+            time.sleep(0.05)
+    try:
+        yield
+    finally:
+        lock.rmdir()
 
 
 def _canonical(value: Any) -> bytes:
@@ -365,9 +396,13 @@ def _write_once(path: Path, data: dict[str, Any]) -> bool:
 def ingest(history: Path, run_file: Path, expected_sha: str) -> dict[str, int]:
     """Persist only sanitized summary records in a portable artifact directory."""
     records = extract(_read_json(run_file), expected_sha)
-    inserted = sum(
-        _write_once(history / "records" / f"{_identity(r)}.json", _envelope(r)) for r in records
-    )
+    with _history_lock(history):
+        if (history / ".import-incomplete").exists():
+            raise MetricsError("metric history has an incomplete import; quarantine and inspect")
+        inserted = sum(
+            _write_once(history / "records" / f"{_identity(r)}.json", _envelope(r))
+            for r in records
+        )
     return {"eligible": len(records), "inserted": inserted, "duplicate": len(records) - inserted}
 
 
@@ -442,7 +477,8 @@ def _validate_stored_record(record: Any) -> None:
             raise MetricsError("historical metric median disagrees with samples")
 
 
-def _load_history(history: Path) -> list[dict[str, Any]]:
+def _load_history_unlocked(history: Path) -> list[dict[str, Any]]:
+    """Read validated history while the caller holds the portable history lock."""
     if (history / ".import-incomplete").exists():
         raise MetricsError("metric history has an incomplete import; quarantine and inspect")
     records: list[dict[str, Any]] = []
@@ -464,6 +500,12 @@ def _load_history(history: Path) -> list[dict[str, Any]]:
         _validate_stored_record(record)
         records.append(record)
     return records
+
+
+def _load_history(history: Path) -> list[dict[str, Any]]:
+    """Read a consistent snapshot; never observe an importer before rollback."""
+    with _history_lock(history):
+        return _load_history_unlocked(history)
 
 
 def _reset_cutoff(history: Path, key: dict[str, Any]) -> tuple[datetime | None, set[str]]:
