@@ -443,6 +443,8 @@ def _validate_stored_record(record: Any) -> None:
 
 
 def _load_history(history: Path) -> list[dict[str, Any]]:
+    if (history / ".import-incomplete").exists():
+        raise MetricsError("metric history has an incomplete import; quarantine and inspect")
     records: list[dict[str, Any]] = []
     for file in sorted((history / "records").glob("*.json")):
         envelope = _read_json(file)
