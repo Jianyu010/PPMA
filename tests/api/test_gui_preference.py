@@ -437,7 +437,7 @@ def test_the_counts_become_sentences_in_order() -> None:
     """
     answer = _run_node(script)
     assert answer["full"] == [
-        ["Since PPMA started: {n} replies answered.", {"n": 4}],
+        ["Since PPMA started: {n} went through routing.", {"n": 4}],
         ["The local model answered {n} of them.", {"n": 2}],
         ["The local model was not asked for {n} of them.", {"n": 1}],
         ["{n} switched to the other engine.", {"n": 2}],
@@ -447,21 +447,21 @@ def test_the_counts_become_sentences_in_order() -> None:
     assert answer["quiet"] == []
     assert answer["missing"] == []
     assert answer["unanswered"] == [
-        ["Since PPMA started: {n} replies answered.", {"n": 1}],
+        ["Since PPMA started: {n} went through routing.", {"n": 1}],
         ["{n} got no answer from either engine.", {"n": 1}],
         ["Last failure: returned an error.", {}],
     ]
     # A reason this build does not know is named, never hidden — and it is not called a failure
     # either, because whether it was one cannot be known from a name this build cannot read.
     assert answer["unknown"] == [
-        ["Since PPMA started: {n} replies answered.", {"n": 1}],
+        ["Since PPMA started: {n} went through routing.", {"n": 1}],
         ["Unknown routing reason: something-new.", {}],
     ]
     # The counts a filter really produces: `first` is the dial's target, so the API answering it is
     # a switch and nothing failed, and the local model was never handed the ask — the line says
     # that rather than "Last failure" (§16, §20 R13).
     assert answer["skipped"] == [
-        ["Since PPMA started: {n} replies answered.", {"n": 2}],
+        ["Since PPMA started: {n} went through routing.", {"n": 2}],
         ["The local model was not asked for {n} of them.", {"n": 2}],
         ["{n} switched to the other engine.", {"n": 2}],
         ["The local model was not asked: the text is longer than one message shows.", {}],
@@ -469,11 +469,53 @@ def test_the_counts_become_sentences_in_order() -> None:
     # The case no reason list could report: a filter dropped the local leg and the API then failed,
     # so the reason recorded is the failure. The skip is still true and is still counted.
     assert answer["filtered_failure"] == [
-        ["Since PPMA started: {n} replies answered.", {"n": 1}],
+        ["Since PPMA started: {n} went through routing.", {"n": 1}],
         ["The local model was not asked for {n} of them.", {"n": 1}],
         ["{n} got no answer from either engine.", {"n": 1}],
         ["Last failure: returned an error.", {}],
     ]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to check the counts' lines")
+def test_the_first_line_counts_asks_and_not_answers() -> None:
+    """#773 §16: an ask nobody answered is still one that went through routing.
+
+    ``record`` files every routed ask under exactly one of ``answered_local``, ``answered_api`` and
+    ``failed``, so ``asks`` is those three added up. The line that counts them therefore cannot say
+    "replies answered": with one answer and one ask that got none it would report two replies, and
+    the sentence below it would report no answer for one of the same two asks.
+    """
+    module = (ASSET / "preference.js").as_uri()
+    script = f"""
+      const dial = await import({json.dumps(module)});
+      const render = (counts) => dial.activityItems(counts)
+        .map((item) => Object.entries(item.vars).reduce(
+          (line, pair) => line.split("{{" + pair[0] + "}}").join(String(pair[1])), item.key));
+      console.log(JSON.stringify({{
+        mixed: render({{ asks: 2, answered_local: 1, failed: 1, reasons: {{ error: 1 }},
+          last_reason: "error" }}),
+        one: render({{ asks: 1, answered_api: 1 }}),
+        unanswered: render({{ asks: 1, failed: 1, last_reason: "error" }}),
+      }}));
+    """
+    answer = _run_node(script)
+    # Two asks, one answered: the first line says two, and a later line says one got no answer.
+    # Both are true of the same set, which is what every "of them" below refers to.
+    assert answer["mixed"] == [
+        "Since PPMA started: 2 went through routing.",
+        "The local model answered 1 of them.",
+        "1 got no answer from either engine.",
+        "Last failure: returned an error.",
+    ]
+    # Count before verb, so one ask needs no plural noun to disagree with it.
+    assert answer["one"] == ["Since PPMA started: 1 went through routing."]
+    # Nothing of this ask was answered, and no line here says it was.
+    assert answer["unanswered"] == [
+        "Since PPMA started: 1 went through routing.",
+        "1 got no answer from either engine.",
+        "Last failure: returned an error.",
+    ]
+    assert not any("answered" in line for line in answer["unanswered"])
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node to render the card")
@@ -509,7 +551,7 @@ def test_the_card_shows_what_routing_did_beside_the_dial() -> None:
     """
     answer = _run_node(script)
     assert answer["shown"] == (
-        "What PPMA did Since PPMA started: 3 replies answered. "
+        "What PPMA did Since PPMA started: 3 went through routing. "
         "The local model answered 2 of them. "
         "2 switched to the other engine. "
         "Last failure: was not cleared to answer."
@@ -520,7 +562,7 @@ def test_the_card_shows_what_routing_did_beside_the_dial() -> None:
     # line an owner sees when the ask was too big for the local window and the API answered it,
     # with no engine broken anywhere in the story.
     assert answer["skipped"] == (
-        "What PPMA did Since PPMA started: 2 replies answered. "
+        "What PPMA did Since PPMA started: 2 went through routing. "
         "2 switched to the other engine. "
         "The local model was not asked: the ask is bigger than the window it reads."
     )
@@ -606,7 +648,7 @@ def test_the_counts_line_speaks_the_owners_language() -> None:
     zh = (ASSET / "i18n" / "zh.js").read_text(encoding="utf-8")
     for text in (
         '"What PPMA did"',
-        '"自本次启动以来，已回答 {n} 条。"',  # noqa: RUF001
+        '"自本次启动以来，路由处理了 {n} 条。"',  # noqa: RUF001
         '"其中 {n} 条由本地模型回答。"',
         '"其中 {n} 条没有交给本地模型。"',
         # Nothing here says "after a failure": a switch the counters record may be a filter that

@@ -727,7 +727,7 @@ export default {
   "The preference is shown in today's meaning. Save it to keep this setting.": "这项偏好已按当前含义显示；保存后保留该设置。",
   "Save this preference": "保存这项偏好",
   "What PPMA did": "PPMA 实际做了什么",
-  "Since PPMA started: {n} replies answered.": "自本次启动以来，已回答 {n} 条。",
+  "Since PPMA started: {n} went through routing.": "自本次启动以来，路由处理了 {n} 条。",
   "The local model answered {n} of them.": "其中 {n} 条由本地模型回答。",
   "The local model was not asked for {n} of them.": "其中 {n} 条没有交给本地模型。",
   "{n} switched to the other engine.": "有 {n} 条由另一个模型回答。",

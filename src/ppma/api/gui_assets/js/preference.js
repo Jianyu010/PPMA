@@ -99,7 +99,12 @@ function count(value) {
 export function activityItems(counts) {
   const asks = count(counts?.asks);
   if (asks === null || asks < 1) return [];
-  const items = [{ key: "Since PPMA started: {n} replies answered.", vars: { n: asks } }];
+  // The count is every ask the router handled with routing engaged, answered or not: `record` puts
+  // each one in exactly one of three outcomes, so this number is `answered_local + answered_api +
+  // failed`, and the "of them" in the lines below refers to this set. Naming it "replies answered"
+  // claimed an answer for an ask that got none, one line under the sentence that says so — and
+  // "1 replies answered" was not a sentence either. Count then verb is true at every n.
+  const items = [{ key: "Since PPMA started: {n} went through routing.", vars: { n: asks } }];
   const local = count(counts?.answered_local);
   if (local) items.push({ key: "The local model answered {n} of them.", vars: { n: local } });
   const notAsked = count(counts?.not_asked);
