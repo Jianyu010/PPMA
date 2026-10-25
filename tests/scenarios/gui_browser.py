@@ -502,7 +502,9 @@ def isolated_fake_server(*, startup_seconds: float = 20.0) -> Iterator[str]:
                         raise GuiCaseError("isolated fake PPMA died during readiness")
                     ownership = _listener_owned_by_child(getattr(process, "pid", -1), port)
                     if ownership is None:
-                        raise GuiCaseError("cannot verify readiness listener: Linux /proc unavailable")
+                        raise GuiCaseError(
+                            "cannot verify readiness listener: Linux /proc unavailable"
+                        )
                     if not ownership:
                         raise GuiCaseError("readiness listener is not owned by spawned fake PPMA")
                     yield origin
