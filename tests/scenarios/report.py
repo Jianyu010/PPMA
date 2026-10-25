@@ -50,7 +50,7 @@ def _judge_audit(judge: object, pin: EvidencePin) -> dict[str, Any] | None:
     """Serialize only validated, pinned judge metadata, never free-text facts."""
     if (
         not isinstance(judge, JudgeEvidence)
-        or not _valid_judge_evidence(judge)
+        or not _valid_judge_evidence(judge, pin.judge_min_score)
         or judge.model != pin.judge_model
         or judge.rubric_version != pin.rubric_version
         or judge.prompt_version != pin.judge_prompt_version
