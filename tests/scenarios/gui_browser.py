@@ -391,12 +391,21 @@ def _listener_owned_by_child(
         if not inodes:
             return False
         owned_inodes = {f"socket:[{inode}]" for inode in inodes}
+        any_readable = False
+        any_unreadable = False
         for fd in (proc_root / str(pid) / "fd").iterdir():
             try:
-                if os.readlink(fd) in owned_inodes:
-                    return True
+                target = os.readlink(fd)
             except OSError:
+                any_unreadable = True
                 continue
+            any_readable = True
+            if target in owned_inodes:
+                return True
+        # A denied or vanished fd may have owned the socket. Likewise an
+        # empty fd directory cannot prove that a live child lacks the socket.
+        if any_unreadable or not any_readable:
+            return None
     except OSError:
         return None
     return False
