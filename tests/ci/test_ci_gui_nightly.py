@@ -89,11 +89,21 @@ def test_manual_report_is_reused_but_remains_strict() -> None:
     assert "advisory=true" not in strict_branch
     # Any other caller is refused rather than silently tolerated.
     assert "unexpected GUI report caller" in decide["run"]
-    assert job["runs-on"] == ["self-hosted", "ppma-gate"]
+    # A hosted runner, not ppma-gate: the pinned Playwright Chromium has no ubuntu26.04-x64
+    # download, so the lane cannot install its browser on the self-hosted host (#1553).
+    assert job["runs-on"] == "ubuntu-24.04"
+    assert any(step.get("uses") == "astral-sh/setup-uv@v7" for step in job["steps"])
     assert job["timeout-minutes"] == 90
     assert gui["permissions"] == {"contents": "read"}
     steps = job["steps"]
     assert "tarball/$GITHUB_SHA" in steps[0]["run"]  # trusted exact main tree.
+    provision = next(
+        step for step in steps if "Provision the locked Playwright" in step.get("name", "")
+    )
+    # `--with-deps` installs the browser's system libraries on the clean hosted image.
+    assert "--with-deps chromium" in provision["run"]
+    sync = next(step for step in steps if "Install locked PPMA workspace" in step.get("name", ""))
+    assert sync["timeout-minutes"] == 12  # a shared cache lock cannot eat the whole lane
     execute = next(step for step in steps if step.get("id") == "execute")
     assert execute.get("continue-on-error") is not True
     canonical = next(step for step in steps if step.get("id") == "canonical")
