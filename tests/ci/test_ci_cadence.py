@@ -107,6 +107,18 @@ class NightlyTests(unittest.TestCase):
     def test_green_nightly(self) -> None:
         assert nightly(night(), sha=A).state == "PASS"
 
+    def test_malformed_receipts_and_unhashable_steps_are_blocked(self) -> None:
+        """Corrupt JSON shapes must not crash or suppress a newer failed Nightly."""
+        with patch.object(socket.socket, "connect", side_effect=AssertionError("network")):
+            for bad in (None, [], "receipt", 42):
+                with self.subTest(receipt=bad):
+                    assert nightly(cast(Any, bad), sha=A).state == "BLOCKED"
+                    assert newest_nightly(cast(Any, [bad, night()]), sha=A).state == "BLOCKED"
+            for bad in (None, 42, "not-a-list"):
+                with self.subTest(receipts=bad):
+                    assert newest_nightly(cast(Any, bad), sha=A).state == "BLOCKED"
+            assert nightly(night(steps={"check": [], "soak": "success", "live": "success"}), sha=A).state == "BLOCKED"
+
     def test_wrong_sha_is_stale(self) -> None:
         assert nightly(night(), sha=B).state == "STALE"
 
@@ -167,6 +179,17 @@ class WeeklyTests(unittest.TestCase):
             checkpoint_date="2026-10-24",
         )
 
+    def test_malformed_weekly_decisions_block(self) -> None:
+        with patch.object(socket.socket, "connect", side_effect=AssertionError("network")):
+            assert weekly(week(), sha=A, night=cast(Any, {}), checkpoint_date="2026-10-24").state == "BLOCKED"
+            assert weekly(cast(Any, []), sha=A, night=self.green, checkpoint_date="2026-10-24").state == "BLOCKED"
+            assert immutable_ref(
+                name="weekly/2026-10-24",
+                desired_sha=A,
+                current_sha=None,
+                proof=cast(Any, {}),
+            ).state == "BLOCKED"
+
     def test_weekly_proposes_immutable_reference(self) -> None:
         result = self.assess()
         assert (result.state, result.planned_ref) == ("PASS", "weekly/2026-10-24")
@@ -213,6 +236,13 @@ class WeeklyTests(unittest.TestCase):
 
 
 class CandidateTests(unittest.TestCase):
+    def test_malformed_freeze_inputs_block_without_exception(self) -> None:
+        with patch.object(socket.socket, "connect", side_effect=AssertionError("network")):
+            for bad in (None, [], "invalid", 123):
+                with self.subTest(bad=bad):
+                    assert frozen(manifest=cast(Any, bad)).state == "BLOCKED"
+                    assert frozen(night=cast(Any, bad)).state == "BLOCKED"
+
     def test_freeze_is_report_only(self) -> None:
         result = frozen()
         assert (result.state, result.planned_ref) == ("PASS", "biweekly/candidate")
@@ -295,6 +325,28 @@ class ReleaseTests(unittest.TestCase):
             manual_signoff=manual if manual is not None else signoff(),
             policy_approved=approved,
         )
+
+    def test_malformed_release_proofs_and_rows_block(self) -> None:
+        proof = frozen()
+        with patch.object(socket.socket, "connect", side_effect=AssertionError("network")):
+            for bad in (None, {}, "bad", 123):
+                with self.subTest(bad=bad):
+                    assert release_evidence(
+                        frozen=cast(Any, bad),
+                        release_parent_sha=A,
+                        manifest_digest=proof.manifest_digest or "",
+                        required_rows=[row()],
+                        manual_signoff=signoff(),
+                        policy_approved=True,
+                    ).state == "BLOCKED"
+                    assert release_evidence(
+                        frozen=proof,
+                        release_parent_sha=A,
+                        manifest_digest=proof.manifest_digest or "",
+                        required_rows=cast(Any, bad),
+                        manual_signoff=signoff(),
+                        policy_approved=True,
+                    ).state == "BLOCKED"
 
     def test_full_synthetic_evidence(self) -> None:
         assert self.assess().state == "PASS"
