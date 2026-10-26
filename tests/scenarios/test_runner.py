@@ -344,6 +344,7 @@ def test_isolated_worker_imports_and_executes_from_pinned_root(
     assert result["state"] == "OBSERVED_PASS"
     assert result["calls_used"] == 0
 
+
 def test_custom_scenario_root_is_not_silently_ignored(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
