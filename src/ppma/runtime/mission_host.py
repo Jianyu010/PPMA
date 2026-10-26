@@ -13,6 +13,7 @@ from ppma.core.core import Core, Handled
 from ppma.core.mission_control import keys
 from ppma.core.mission_control.models import MissionAttempt, MissionControl, MissionOutbox
 from ppma.core.mission_control.operations import RESULT_ADAPTER, STAGED_PREFIX
+from ppma.core.mission_control.review_retry import review_due
 from ppma.core.triggers import TimerTrigger
 from ppma.core.workers.keys import parse_worker, worker_record_key
 from ppma.core.workers.replay import history
@@ -407,9 +408,23 @@ class MissionHost:
             return
 
         async def review() -> bool:
-            await self._send_staged(space, attempt_id)
             staged = await self.state.get(space, STAGED_PREFIX + attempt_id)
-            return staged is not None and bool(staged.value.get("reviewed"))
+            if staged is None or not review_due(staged.value, self.clock()):
+                return False
+            try:
+                await self._send_staged(space, attempt_id)
+            except Exception:
+                await self.operation(
+                    space, "review_failed", str(staged.value["task_id"]), attempt_id=attempt_id
+                )
+                raise
+            current = await self.state.get(space, STAGED_PREFIX + attempt_id)
+            if current is not None and current.value.get("reviewed"):
+                return True
+            await self.operation(
+                space, "review_failed", str(staged.value["task_id"]), attempt_id=attempt_id
+            )
+            return False
 
         task = asyncio.create_task(review())
         self._review_tasks[key] = task

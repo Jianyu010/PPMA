@@ -95,6 +95,15 @@ def wait_until(label: str, timeout: float, predicate: Any) -> Any:
     raise AcceptanceError(f"timed out waiting for {label}; last observation: {last!r}")
 
 
+PRESENTATION_COMPLETION_FORMS = (
+    "已经完成演示稿",
+    "演示稿已经完成",
+    "演示稿已完成",
+    "已完成演示稿",
+    "演示稿完成",
+)
+
+
 def assert_history_memory(api: Api, output: Path, filename: str) -> dict[str, Any]:
     views: dict[str, Any] = {}
     for view in ("about_me", "internal", "project:starbridge"):
@@ -121,12 +130,8 @@ def assert_history_memory(api: Api, output: Path, filename: str) -> dict[str, An
             ("已从 B 会议室", "改为 C 会议室"),
             ("B 会议室", "已改为 C 会议室"),
         ),
-        "Lin's presentation complete": (
-            ("林", "已经完成演示稿"),
-            ("林", "演示稿已经完成"),
-            ("林", "演示稿已完成"),
-            ("林", "已完成演示稿"),
-            ("林", "演示稿完成"),
+        "Lin's presentation complete": tuple(
+            ("林", form) for form in PRESENTATION_COMPLETION_FORMS
         ),
         "Zhou's data check pending": (("周", "数据核对", "未完成"),),
     }
@@ -176,14 +181,13 @@ def validate_trace(path: Path, dispatch_id: str, output: Path) -> dict[str, Any]
     if trace.get("artifact", {}).get("path") != "meeting-brief.md":
         raise AcceptanceError("Missions trace does not identify meeting-brief.md")
     artifact_text = trace.get("artifact", {}).get("content", "")
+    normalized = "".join(artifact_text.split()).translate(str.maketrans("", "", ":：*`_"))
     for label, alternatives in {
-        "current room C": ("C 会议室", "C会议室"),
-        "completed presentation": ("演示稿", "已完成"),
-        "pending data check": ("数据核对", "未完成"),
+        "current room C": (("C会议室",),),
+        "completed presentation": tuple((form,) for form in PRESENTATION_COMPLETION_FORMS),
+        "pending data check": (("数据核对", "未完成"),),
     }.items():
-        if not all(
-            term.replace(" ", "") in artifact_text.replace(" ", "") for term in alternatives
-        ):
+        if not any(all(term in normalized for term in terms) for terms in alternatives):
             raise AcceptanceError(f"meeting-brief.md is missing expected content: {label}")
     history_ids = {
         row["request_id"]

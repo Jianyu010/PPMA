@@ -655,6 +655,14 @@ intents receive non-retryable dispositions instead of an endless retry loop.
 - **Not here:** the Missions process itself, review verdicts and model questions (the Core's
   Commander), lanes and timers (the Runtime).
 
+Failed staged-result review is paced through Core-committed metadata on the existing staged
+record: `review_retry_count`, `review_retry_at` and `review_retry_blocked`. Host polling performs
+no model work before the due instant. The existing 1/2/4/8/16/30-second retry ladder determines
+pacing; after **three failures** the automatic review is blocked, with an owner-visible task
+reason where that attempt is still current. The proposal, receipt, artifacts and physical
+execution evidence remain intact; neither blocking nor restart fabricates a stop or resets the
+failure budget. General owner reconciliation remains #1492 L/A5. No new protocol record type.
+
 #### Managed-work authority and rollout follow-up (#1477 A1–A4)
 
 | Record | Authoritative fact | Link to the other records |

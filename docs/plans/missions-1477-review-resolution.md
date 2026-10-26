@@ -116,3 +116,14 @@ tests establish live acceptance. No failing test is skipped, xfailed or removed 
 
 The paid weekly case is configured but not run during PR repair. Offline passes do not establish
 live acceptance, probation promotion, default-on readiness or release attestation.
+
+## Round-5/6 suggestions (F21 and F22)
+
+| ID | Fix | Evidence |
+|---|---|---|
+| F21 | Artifact and history completion gates share positive presentation-completion forms, including `林已经完成演示稿` and `演示稿已经完成`. An unrelated completed data check cannot satisfy an unfinished presentation. | Fixture-wording and natural-wording positives failed before the fix; the unrelated-completion negative also failed before it. All acceptance checks now pass offline. |
+| F22 | Host retries obey durable Core-owned staged-result failure count and due time. The existing retry ladder paces failed attempts; after three failures automatic model review blocks and the current task exposes a reason. Proposals, artifacts and the same receipt remain retained. | Manual-clock integration covers early polls, 1s/2s due times, three-failure cap, a fresh Host retaining the cap and the same report id. Transient-retry regression advances to the committed due instant; physical stop remains independent of parked model review. |
+
+F12 remains the explicitly deferred lifecycle/cache redesign in #1492. F22 adds no Host cache
+and no protocol record type. A supported owner reconciliation interface is still #1492 L/A5;
+this patch does not clear blocked records by editing SQLite or claim that capability complete.

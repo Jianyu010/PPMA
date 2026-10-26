@@ -87,3 +87,60 @@ def test_local_request_runner_rejects_other_spaces() -> None:
         parser().parse_args(
             ["--space", "other", "--output", "out", "--mission-trace", "trace.json"]
         )
+
+
+@pytest.mark.parametrize(
+    "completion",
+    ["林已经完成演示稿", "演示稿已经完成", "林演示稿已完成", "**演示稿**:\n已经完成"],
+)
+def test_artifact_accepts_positive_fixture_completion(completion: str, tmp_path: Path) -> None:
+    from scripts.missions_acceptance import validate_trace
+
+    trace = _artifact_trace(tmp_path, completion)
+    assert validate_trace(trace, "dispatch", tmp_path)["artifact"]["path"] == "meeting-brief.md"
+
+
+@pytest.mark.parametrize(
+    "completion", ["林演示稿未完成", "林尚未完成演示稿", "林演示稿未完成;周已完成数据核对"]
+)
+def test_artifact_rejects_an_unfinished_presentation(completion: str, tmp_path: Path) -> None:
+    from scripts.missions_acceptance import validate_trace
+
+    trace = _artifact_trace(tmp_path, completion)
+    with pytest.raises(AcceptanceError, match="completed presentation"):
+        validate_trace(trace, "dispatch", tmp_path)
+
+
+def _artifact_trace(tmp_path: Path, completion: str) -> Path:
+    import json
+
+    stages = [
+        "host_committed_control",
+        "missions_proxy_received",
+        "task_manager_accepted",
+        "executor_started",
+        "harness_completed",
+        "result_staged",
+        "core_accepted_result",
+        "executor_released",
+        "workspace_reclaimed",
+    ]
+    trace = {
+        "dispatch_id": "dispatch",
+        "attempt_id": "attempt",
+        "task_id": "task",
+        "stages": [{"stage": stage} for stage in stages],
+        "artifact": {
+            "path": "meeting-brief.md",
+            "content": f"C会议室;{completion};周数据核对未完成",
+            "source_event_ids": ["history"],
+            "exists_after_workspace_cleanup": True,
+        },
+        "workspace": {"reclaimed": True},
+    }
+    (tmp_path / "history-map.json").write_text(
+        json.dumps([{"request_id": "history"}]), encoding="utf-8"
+    )
+    path = tmp_path / "trace.json"
+    path.write_text(json.dumps(trace), encoding="utf-8")
+    return path

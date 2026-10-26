@@ -12,7 +12,7 @@ import pytest
 from ppma.hyper_agent.adapters.harnesses.ask import AskHarness
 from ppma.hyper_agent.ports.harness import DispatchEnvelope, DispatchOutcome, DispatchResult
 from tests.api import system_helpers as v0
-from tests.api.test_missions_integration_loop import ControlledHarness, _agent, _start
+from tests.api.test_missions_integration_loop import ControlledHarness, _agent
 from tests.live.test_live import Counting
 from tests.live.test_live import _agent as live_agent
 from tests.scenarios.missions_observation import observe
@@ -43,7 +43,11 @@ async def test_managed_dispatch_with_real_engine_and_core_review(
     counter = Counting(live_agent())
     harness = LiveMissionHarness(counter)
     async with v0.v0_backend(tmp_path, _agent()) as app:
-        task = await _start(app, harness)
+        host = app.state.runtime.mission_host
+        assert host is not None
+        host.executor._harness = harness
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event("notes.page_saved", payload={"title": "Plan"}))
 
         async def reviewed() -> dict[str, Any] | None:
             return next(
@@ -61,7 +65,13 @@ async def test_managed_dispatch_with_real_engine_and_core_review(
         assert harness.results[0].outcome is DispatchOutcome.COMPLETED
         assert harness.results[0].report.strip()
         tasks = await v0.records(app, "mission_tasks/")
-        final = tasks["mission_tasks/" + task["task_id"]]
+        # A fast engine can complete before a startup observer samples RUNNING. Correlate the
+        # durable final task with the envelope instead of requiring that transient state.
+        final = next(
+            task
+            for task in tasks.values()
+            if task["source_dispatch_id"] == harness.envelopes[0].dispatch_id
+        )
         assert final["lifecycle"] == "completed"
         assert result["reviewed"]
         observe(

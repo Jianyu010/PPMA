@@ -1,5 +1,6 @@
 """PR #1477 F14/F20: a recorded report whose review failed is reviewed again under one id."""
 
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +51,9 @@ async def test_a_recorded_report_whose_review_failed_is_reviewed_under_the_same_
         }
         assert len(receipts) == 1
 
+        # F22: retry at the Core-committed due time, not by hammering recover in one instant.
+        retry_at = datetime.fromisoformat(next(iter(staged.values()))["review_retry_at"])
+        monkeypatch.setattr(host, "clock", lambda: retry_at)
         allow_retry = True
 
         async def reviewed() -> bool:

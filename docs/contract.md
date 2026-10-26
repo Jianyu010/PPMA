@@ -678,3 +678,9 @@ content. They do not consume the 1,000 pending-input capacity or eligible delive
 Before disabling Missions, reconcile any live/UNKNOWN attempt: off preserves records but does
 not hand those tasks to legacy execution, and legacy work does not consult managed locks.
 The remaining owner reconciliation interface is tracked in #1492 L/A5.
+
+For managed Mission report reviews, repeated failures are durably paced and stop automatically
+after three failures per staged attempt (#1477 F22). The owner Mission snapshot exposes the
+blocking reason for a current attempt; its proposal and receipt are retained for inspection.
+A Host restart does not reset this cap. This is an internal review policy, not a new App command
+or public wire schema. The broader owner reconciliation action remains #1492 L/A5.

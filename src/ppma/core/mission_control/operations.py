@@ -269,6 +269,12 @@ class MissionOperations:
             return await update_specification(
                 self.state, space, task, op.spec, now=now, ids=self.ids
             )
+        if op.kind == "mission.review_failed":
+            from ppma.core.mission_control.review_retry import record_review_failure
+
+            return await record_review_failure(
+                self.state, space, task, op.attempt_id or "", now=now
+            )
         if op.kind == "mission.reviewed":
             from ppma.core.mission_control.settlement import settle_result
 
