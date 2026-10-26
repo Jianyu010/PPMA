@@ -291,8 +291,11 @@ jobs:
       contents: read
     env:
       CANDIDATE_SHA: ${{ needs.audit.outputs.sha }}
+      SOURCE_RUN_ID: ${{ needs.audit.outputs.nightly_run_id }}
+      SOURCE_ATTEMPT: ${{ needs.audit.outputs.nightly_attempt }}
     steps:
       - name: Fetch exact proven SHA for fake cases
+        id: tree
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -310,28 +313,93 @@ jobs:
           rm -f "$RUNNER_TEMP/weekly-fake-tree.tar.gz"
 
       - uses: astral-sh/setup-uv@v7
+        id: uv
 
       - name: Install pinned fake-profile dependencies
-        run: uv sync ${PPMA_UV_LOCK:---locked}
-
-      - name: Execute zero-model-call Weekly fake cases
+        id: install
         shell: bash
         run: |
           set -euo pipefail
-          # The fake backend refuses nonzero calls. Strip inherited gateway
+          # Dependency installation also runs without inherited model credentials
+          # or a runner-controlled Python import path.
+          env -u PYTHONPATH -u PPMA_LLM_API_KEY -u OPENAI_API_KEY \
+            -u PPMA_LLM_BASE_URL -u OPENAI_BASE_URL -u ANTHROPIC_API_KEY \
+            -u GEMINI_API_KEY -u AZURE_OPENAI_API_KEY -u HF_TOKEN \
+            -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN \
+            -u GOOGLE_API_KEY -u PPMA_AGENT_MODEL -u PPMA_LLM_MODEL \
+            PYTHONSAFEPATH=1 uv sync ${PPMA_UV_LOCK:---locked}
+
+      - name: Execute zero-model-call Weekly fake cases
+        id: scenarios
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The fake backend refuses nonzero calls. Strip inherited provider
           # credentials and any Python path from this self-hosted runner.
           env -u PYTHONPATH -u PPMA_LLM_API_KEY -u OPENAI_API_KEY \
-            -u PPMA_LLM_BASE_URL \
-            uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios run \
+            -u PPMA_LLM_BASE_URL -u OPENAI_BASE_URL -u ANTHROPIC_API_KEY \
+            -u GEMINI_API_KEY -u AZURE_OPENAI_API_KEY -u HF_TOKEN \
+            -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN \
+            -u GOOGLE_API_KEY -u PPMA_AGENT_MODEL -u PPMA_LLM_MODEL \
+            PYTHONSAFEPATH=1 uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios run \
               --tier weekly --agent fake --agent-model fake \
               --backend fake --platform linux --max-calls 0 \
               --out "$RUNNER_TEMP/weekly-fake"
+
+      - name: Write redacted SHA-bound fake execution receipt
+        if: ${{ always() }}
+        shell: bash
+        env:
+          TREE: ${{ steps.tree.outcome }}
+          UV: ${{ steps.uv.outcome }}
+          INSTALL: ${{ steps.install.outcome }}
+          SCENARIOS: ${{ steps.scenarios.outcome }}
+        run: |
+          # Always write a provenance receipt even when fetch/install/runner fails.
+          # Never import scripts from the fetched candidate or reused workspace.
+          cd "$RUNNER_TEMP"
+          env -u PYTHONPATH python3 -I - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          sha = os.environ.get("CANDIDATE_SHA", "")
+          run_id = os.environ.get("SOURCE_RUN_ID", "")
+          attempt = os.environ.get("SOURCE_ATTEMPT", "")
+          steps = {name: os.environ[name] for name in
+                   ("TREE", "UV", "INSTALL", "SCENARIOS")}
+          evidence = Path(os.environ["RUNNER_TEMP"], "weekly-fake",
+                          "scenario-execution.json")
+          report = {
+              "schema_version": 1,
+              "mode": "report-only; no promotion",
+              "candidate_sha": sha if re.fullmatch(r"[0-9a-f]{40}", sha) else None,
+              "nightly_run_id": int(run_id) if run_id.isdigit() else None,
+              "nightly_attempt": int(attempt) if attempt.isdigit() else None,
+              "steps": steps,
+              "scenario_evidence_present": evidence.is_file() and evidence.stat().st_size > 0,
+              "state": "BLOCKED",
+              "reason": "fake observations are not authenticated Weekly release proof",
+              "weekly_checkpoint": "NOT_AUTHORIZED",
+              "stable_release": "NOT_AUTHORIZED",
+          }
+          Path(os.environ["RUNNER_TEMP"], "weekly-fake-execution.json").write_text(
+              json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+          )
+          PY
+          if [[ "$SCENARIOS" == "success" && ! -s "$RUNNER_TEMP/weekly-fake/scenario-execution.json" ]]; then
+            echo "::error::BLOCKED: successful fake runner produced no evidence"
+            exit 2
+          fi
 
       - name: Publish redacted fake observations (never a promotion receipt)
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
           name: weekly-fake-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/weekly-fake/scenario-execution.json
+          path: |
+            ${{ runner.temp }}/weekly-fake-execution.json
+            ${{ runner.temp }}/weekly-fake/scenario-execution.json
           retention-days: 30
-          if-no-files-found: warn
+          if-no-files-found: error
