@@ -20,6 +20,35 @@ explicit write flag:
 uv run --project connectors/obsidian ppma-obsidian --vault 'D:\Notes\My Vault' --allow-writes
 ~~~
 
+There is **no Obsidian GUI "Allow writing" switch** for this connector. The opt-in is
+`--allow-writes` on the **PPMA connector process** each time it starts. After restarting, the
+linked app's display name should be `Obsidian (writes enabled)`; otherwise PPMA is still
+seeing the read-only mode. A prompt, notification, or user request alone is not a write
+confirmation.
+
+When `obsidian.create_note` or `obsidian.update_note` actually finishes, its command outcome
+returns the selected vault label and vault-relative `.md` path, SHA-256 content hash and
+`verified_on_disk: true` **only after a bounded read-back of the landed file**. The receipt
+proves bytes at that path at that instant, not that Obsidian has refreshed its file explorer.
+A failed or missing command outcome must never be presented as "written". The paired
+`/_obsidian/status` route also reports `writes_enabled`, vault labels and scan freshness,
+without dumping content or full local filesystem paths.
+
+To check a note you believe PPMA created, use the actual approved vault and the returned
+relative path in PowerShell (replace these examples; do not copy them as your real vault):
+
+~~~powershell
+$vault = 'D:\Notes\My Vault'
+$relative = 'PPMA\created.md'
+Test-Path -LiteralPath (Join-Path $vault $relative)
+Get-Content -LiteralPath (Join-Path $vault $relative) -Encoding utf8
+~~~
+
+If the file exists but is not in Obsidian's explorer, confirm Obsidian is showing that
+same vault and reopen/switch the vault. If it does not exist, inspect the PPMA
+`command.outcome` and connector mode first: never retry an uncertain create blindly,
+because an interrupted write may already have landed.
+
 The flag is never remembered or implied by an earlier link. `create_note` refuses an existing
 path. `update_note` refuses a note that changed since the last scan, so a user's concurrent edit is
 not overwritten. Both tools stay within selected vaults, existing ordinary directories and the
