@@ -208,7 +208,10 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
 
   const artifactActions = (item, text) => {
     // Only the local artifact route becomes interactive; arbitrary model Markdown stays text.
-    const links = [...text.matchAll(/\[([^\]\n]{1,256})\]\((\/_local\/artifacts\/[^/\s)]+\/[0-9a-f]{64}(?:\?space=[^\s)]*)?)\)/g)];
+    // Model replies may escape Markdown punctuation, including the opening parenthesis and
+    // `_local`. Normalize only for action discovery; keep the displayed body unchanged.
+    const actionText = text.replace(/\\([\[\]()_])/g, "$1");
+    const links = [...actionText.matchAll(/\[([^\]\n]{1,256})\]\((\/_local\/artifacts\/[^/\s)]+\/[0-9a-f]{64}(?:\?space=[^\s)]*)?)\)/g)];
     const unique = [...new Map(links.map((match) => [match[2], match])).values()];
     return unique.length ? h("div", { class: "card-actions" }, unique.map(([, name, path]) =>
       h("button", { class: "btn", type: "button", onclick: async (event) => {
