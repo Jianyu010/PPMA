@@ -43,7 +43,8 @@ def test_weekly_executes_full_gate_and_fails_closed_without_scenario_runner() ->
     assert "make live" in steps["live"]["run"]
     assert "steps.scenarios.outcome == 'success'" in steps["soak"]["if"]
     assert "steps.scenarios.outcome == 'success'" in steps["live"]["if"]
-    assert "always()" in steps["live"]["if"]
+    assert "!cancelled()" in steps["live"]["if"]
+    assert "steps.soak.outcome == 'success'" in steps["live"]["if"]
     for name in ("check", "scenarios", "soak", "live"):
         assert steps[name].get("continue-on-error") is not True
 
@@ -66,3 +67,27 @@ def test_report_cannot_write_tags_or_authorize_release() -> None:
     upload = weekly["steps"][-1]
     assert upload["uses"] == "actions/upload-artifact@v4"
     assert upload["with"]["path"] == "${{ runner.temp }}/weekly-execution.json"
+
+
+def test_python_receipts_never_import_from_reused_workspace() -> None:
+    """Prevent self-hosted workspace files from shadowing stdlib modules."""
+    jobs = _jobs()
+    audit_select = next(step for step in jobs["audit"]["steps"] if step.get("id") == "select")
+    weekly_receipt = next(
+        step
+        for step in jobs["weekly"]["steps"]
+        if step.get("name") == "Write redacted SHA-bound execution receipt"
+    )
+    for step in (audit_select, weekly_receipt):
+        script = step["run"]
+        assert 'cd "$RUNNER_TEMP"' in script
+        assert "PYTHONSAFEPATH=1 python3 - <<'PY'" in script
+        assert script.index('cd "$RUNNER_TEMP"') < script.index("python3 - <<'PY'")
+
+
+def test_uv_bootstraps_on_self_hosted_runner() -> None:
+    """Do not silently skip uv installation on the only supported runner."""
+    weekly = _jobs()["weekly"]
+    assert "self-hosted" in weekly["runs-on"]
+    setup = next(step for step in weekly["steps"] if step.get("uses", "").startswith("astral-sh/setup-uv@"))
+    assert "if" not in setup
