@@ -104,7 +104,10 @@ def newest_nightly(receipts: Sequence[Mapping[str, Any]], *, sha: str) -> Decisi
     """Latest attempt per run wins; a failed retry never falls back to green."""
     if not isinstance(receipts, Sequence) or isinstance(receipts, (str, bytes)):
         return Decision("BLOCKED", "invalid Nightly receipt list", sha)
-    if any(not isinstance(item, Mapping) for item in receipts):
+    if any(
+        not isinstance(item, Mapping) or not _valid_sha(item.get("sha"))
+        for item in receipts
+    ):
         return Decision("BLOCKED", "malformed Nightly receipt in list", sha)
     candidates = [r for r in receipts if r.get("sha") == sha]
     if not candidates:
@@ -220,8 +223,10 @@ def freeze_candidate(
         not _valid_digest(manifest.get(key)) for key in required
     ):
         return Decision("BLOCKED", "candidate inputs incomplete or unpinned", sha)
+    # Accept Mapping implementations while serializing a canonical JSON object.
+    pins = dict(manifest)
     payload = json.dumps(
-        {"sha": sha, "cutoff": cutoff.isoformat(), "pins": manifest},
+        {"sha": sha, "cutoff": cutoff.isoformat(), "pins": pins},
         sort_keys=True,
         separators=(",", ":"),
     )
