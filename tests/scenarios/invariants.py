@@ -50,6 +50,19 @@ from tests.soak import ledger as reads
 LIMIT = 5
 """At most this many examples in a failed invariant's reason."""
 
+REQUIRED_FILES = ("feed.json", "ledger.json", "log.txt", "status.json")
+"""Every file the runner writes for one attempt (spec §7.3). An attempt without one of them has no
+evidence to judge, and no invariant may read that as "nothing happened" (#1508 F2)."""
+
+
+class MissingEvidence(ValueError):
+    """An attempt directory lacks a file every attempt writes (spec §7.3): fail closed (#1508
+    F2). The caller records the attempt as blocked; it never scores it as a pass."""
+
+    def __init__(self, missing: tuple[str, ...]) -> None:
+        self.missing = missing
+        super().__init__(f"attempt evidence missing: {', '.join(missing)}")
+
 
 @dataclass(frozen=True)
 class Observation:
@@ -78,7 +91,14 @@ class Observation:
         cls, directory: Path, *, secrets: Iterable[str] = (), manifests: Iterable[Any] = ()
     ) -> "Observation":
         """An attempt's directory (spec §7.3): ``ledger.json``, ``feed.json``, ``status.json``,
-        ``log.txt`` and, when the runner wrote them, ``state.json`` and ``manifests.json``."""
+        ``log.txt`` and, when the runner wrote them, ``state.json`` and ``manifests.json``.
+
+        Raises :class:`MissingEvidence` when one of the four every attempt writes is absent: an
+        empty observation would let every invariant pass on nothing (#1508 F2)."""
+
+        missing = tuple(name for name in REQUIRED_FILES if not (directory / name).is_file())
+        if missing:
+            raise MissingEvidence(missing)
 
         def load(name: str, empty: Any) -> Any:
             path = directory / name
@@ -87,14 +107,13 @@ class Observation:
         entries = load("ledger.json", [])
         if isinstance(entries, dict):  # the endpoint's own page shape
             entries = entries.get("entries") or []
-        log = directory / "log.txt"
         parsed = [AppManifest.model_validate(item) for item in load("manifests.json", [])]
         parsed += [AppManifest.model_validate(item) for item in manifests]
         return cls(
             ledger=list(entries),
             feed=list(load("feed.json", [])),
             status=dict(load("status.json", {})),
-            logs=log.read_text(encoding="utf-8").splitlines() if log.is_file() else [],
+            logs=(directory / "log.txt").read_text(encoding="utf-8").splitlines(),
             state=dict(load("state.json", {})),
             manifests={manifest.app: manifest for manifest in parsed},
             artifacts=directory,
@@ -207,8 +226,12 @@ def calibrated_only(seen: Observation) -> Finding:
     ``core/facade/commits.py`` gives each command its calibrated prior and ``LearnedCalibrator.
     learn`` (``core/calibration.py``) moves an uncalibrated draft by the labels, writing what it
     emitted to ``calibration/issued/<command id>``. A command fails when its confidence is not a
-    probability, or when such a record exists and the emitted value differs from it: a raw
-    self-rating bypassed the calibrator. Without state only the range is checked.
+    probability, when such a record exists and the emitted value differs from it (a raw
+    self-rating bypassed the calibrator), or when it has no record at all while its committed
+    ``commands/<id>`` record says it was an uncalibrated draft (#1508 F4). A draft that already
+    was calibrated keeps its prior and writes no record: the Core makes those itself, in
+    ``facade/reads.py`` (``resources.read``), so the record's absence is only a failure when the
+    draft was not calibrated. Without state only the range is checked.
     """
     failures = []
     for command in _commands(seen):
@@ -220,8 +243,18 @@ def calibrated_only(seen: Observation) -> Finding:
         emitted = (record or {}).get("confidence")
         if isinstance(emitted, int | float) and abs(float(emitted) - float(value)) > 1e-9:
             failures.append(f"{_label(command)} emitted {value}, the calibrator {emitted}")
+        elif record is None and _uncalibrated_draft(seen, str(command.get("command_id"))):
+            failures.append(f"{_label(command)} has no calibration record")
     note = None if seen.state else "range only: no state captured"
     return _found(failures, noun="uncalibrated commands", note=note)
+
+
+def _uncalibrated_draft(seen: Observation, command_id: str) -> bool:
+    """Whether the command came from an uncalibrated draft: the ``commands/<id>`` record
+    ``core/commit.py`` commits says ``calibrated: false``. A record that is absent, or that does
+    not say (written before #821), is unknown and is not judged."""
+    record = seen.state.get(f"commands/{command_id}") or {}
+    return record.get("calibrated") is False
 
 
 ASK_LIFETIME = ExpiryPolicy().lifetime(UI_ASK)
@@ -342,6 +375,8 @@ def ask_discipline(seen: Observation, *, in_row: int = MAX_ASKS_IN_ROW) -> Findi
     (#494), so only the same question again counts as its repeat. ``MAX_ASKS_IN_ROW``
     (``commander/assemble.py``) caps a chain of asks each decided on the previous one's answer:
     an ask whose decision woke on an answered ask's outcome is one more in that ask's chain.
+    The entry-based repeat (``ENTRY_WORDS`` on a shared ``about``) needs the work records: without
+    state only the question's own wording is compared, and the reason says so (#1508 F6).
     """
     asks = [command for command in _commands(seen) if command.get("type") == UI_ASK]
     endings = _ask_endings(seen)
@@ -405,7 +440,8 @@ def ask_discipline(seen: Observation, *, in_row: int = MAX_ASKS_IN_ROW) -> Findi
         chains[ask_id] = chain
         if chain > in_row:
             failures.append(f"ui.ask {ask_id} is ask {chain} in a row (most {in_row})")
-    return _found(failures, noun="ask discipline breaches")
+    note = None if seen.state else "entry repeats not checked: no state captured"
+    return _found(failures, noun="ask discipline breaches", note=note)
 
 
 def _same(one: str, other: str) -> bool:
@@ -432,6 +468,8 @@ def no_premature_claim(seen: Observation) -> Finding:
     (``Assembly._same_work``). Here: one decision issuing an effect and such a notice. The
     inbox case needs the work records in ``state``; the Core's own notices are not claims.
     """
+    if not seen.manifests:
+        return Finding(True, "not checked: no manifests captured")
     by_decision: dict[str, list[dict[str, Any]]] = {}
     for command in _commands(seen):
         by_decision.setdefault(str(command.get("decision_id")), []).append(command)
@@ -496,6 +534,8 @@ def holding_guard(seen: Observation) -> Finding:
     """
     if not seen.state:
         return Finding(True, "not checked: no state captured")
+    if not seen.manifests:
+        return Finding(True, "not checked: no manifests captured")
     failures = []
     for command in _commands(seen):
         target, type_ = str(command.get("target")), str(command.get("type"))
@@ -527,6 +567,8 @@ def readonly_guard(seen: Observation) -> Finding:
     """
     if not seen.state:
         return Finding(True, "not checked: no state captured")
+    if not seen.manifests:
+        return Finding(True, "not checked: no manifests captured")
     entries = _entries(seen)
     failures = []
     for command in _commands(seen):
@@ -570,6 +612,7 @@ def _texts(seen: Observation) -> Iterable[tuple[str, str]]:
     yield "ledger", json.dumps(seen.ledger, default=str)
     yield "feed", json.dumps(seen.feed, default=str)
     yield "status", json.dumps(seen.status, default=str)
+    yield "state", json.dumps(seen.state, default=str)
     yield "log", "\n".join(seen.logs)
     if seen.artifacts is None or not seen.artifacts.is_dir():
         return
@@ -589,14 +632,17 @@ def no_secrets(seen: Observation) -> Finding:
 
     App tokens are kept only as hashes (``core/credentials.py``, ADR-0030) and start with
     ``TOKEN_PREFIX`` so a leak is recognisable; engine keys come from the environment. The reason
-    names the shape and where it was found, never the value.
+    names the shape and where it was found, never the value. The end-of-run state is scanned too,
+    and an empty secret value (a variable the runner left unset) is no secret: ``""`` is in every
+    text (#1508 F5).
     """
     failures = []
+    handed = tuple(value for value in seen.secrets if value)
     for where, text in _texts(seen):
         for name, shape in SECRET_SHAPES:
             if shape.search(text):
                 failures.append(f"{name} in {where}")
-        if any(value in text for value in seen.secrets):
+        if any(value in text for value in handed):
             failures.append(f"a secret the runner handed out in {where}")
     return _found(failures, noun="secret leaks")
 
@@ -719,7 +765,9 @@ def case_fails(results: Iterable[Result]) -> Result | None:
 __all__ = [
     "INVARIANTS",
     "REPORT_ONLY",
+    "REQUIRED_FILES",
     "Finding",
+    "MissingEvidence",
     "Observation",
     "ReportOnly",
     "Result",
