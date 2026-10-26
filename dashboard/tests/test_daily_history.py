@@ -149,13 +149,21 @@ class TrendTests(unittest.TestCase):
         store['backfilled'] = True
         self.assertTrue(daily_history.trend(store, 'prs', '2026-10-23')['complete'])
 
+    def test_item_rows_read_to_the_end_are_complete_without_the_run_days(self):
+        # PPMA fans out thousands of runs a day, so its run read pages forever while the pull and
+        # issue lists finish in one go; the trend cards draw the item rows only.
+        store = self.store()
+        store['items_complete'] = True
+        self.assertTrue(daily_history.trend(store, 'prs', '2026-10-23')['complete'])
+        self.assertTrue(daily_history.totals(store)['items_complete'])
+
 
 class StoreTests(unittest.TestCase):
     def test_a_missing_file_loads_empty(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = daily_history.load(Path(tmp) / 'history.json')
-        self.assertEqual(set(store), {'schema', 'first_day', 'final_through', 'backfilled', 'runs_exhausted',
-                                      'runs', 'items', 'synced'})
+        self.assertEqual(set(store), {'schema', 'first_day', 'final_through', 'backfilled', 'items_complete',
+                                      'runs_exhausted', 'runs', 'items', 'synced'})
 
     def test_a_write_and_read_round_trip(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -189,8 +197,8 @@ class StoreTests(unittest.TestCase):
         store = frozen([run(1, '2026-10-20T01:00:00Z'), run(2, '2026-10-21T01:00:00Z')], date(2026, 10, 21))
         daily_history.record_items(store, 'issues', ItemTests().items(), zone=ZONE)
         self.assertEqual(daily_history.totals(store), {'first_day': '2026-10-20', 'final_through': '2026-10-21',
-                                                       'backfilled': False, 'run_days': 2, 'runs': 2,
-                                                       'prs': 0, 'issues': 2})
+                                                       'backfilled': False, 'items_complete': False,
+                                                       'run_days': 2, 'runs': 2, 'prs': 0, 'issues': 2})
 
 
 if __name__ == '__main__':
