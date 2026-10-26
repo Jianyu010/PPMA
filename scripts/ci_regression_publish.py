@@ -77,9 +77,10 @@ def stage_records(
     if any(record["repeat_count"] != 3 for record in records):
         raise MetricsError("metric publisher requires exactly three green repeats per case")
 
-    # Stage privately and move a complete records/ tree into place atomically.
-    # A crash or write failure leaves no upload directory containing partial
-    # evidence. The workflow uploads only if this command returns success.
+    # Stage privately, then reserve the output directory with an atomic mkdir.
+    # os.rename(temporary, target) could replace a concurrently created empty
+    # target on POSIX; never overwrite a destination, even in that race.
+    # The workflow must upload only on successful READY_FOR_UPLOAD.
     if output_dir.is_symlink() or output_dir.exists():
         raise MetricsError("metric output must be a new directory under a real parent")
     try:
@@ -92,6 +93,7 @@ def stage_records(
         temporary = Path(tempfile.mkdtemp(prefix=".regression-stage-", dir=parent))
     except OSError as exc:
         raise MetricsError("metric output directory unavailable") from exc
+    target_created = False
     try:
         record_dir = temporary / "records"
         record_dir.mkdir(mode=0o700)
@@ -102,17 +104,27 @@ def stage_records(
             if not re.fullmatch(HASH_RE, identity):
                 raise MetricsError("unsafe metric record identity")
             _write_once(record_dir / f"{identity}.json", _envelope(record))
-        if target.is_symlink() or target.exists():
-            raise MetricsError("metric output already exists")
-        os.rename(temporary, target)
+        # Exclusive directory creation is the no-clobber publication
+        # reservation on Linux, macOS and Windows alike. A crash may leave a
+        # quarantined output; only a successful CLI exit authorizes upload.
+        target.mkdir(mode=0o700)
+        target_created = True
+        incomplete = target / ".publish-incomplete"
+        incomplete.touch(exist_ok=False)
+        os.rename(record_dir, target / "records")
+        temporary.rmdir()
+        incomplete.unlink()
     except BaseException as exc:
-        try:
-            shutil.rmtree(temporary)
-        except OSError as cleanup_error:
-            exc.add_note(
-                f"metric staging cleanup failed at {temporary} "
-                f"({type(cleanup_error).__name__}); inspect before retrying"
-            )
+        for leftover in (target if target_created else None, temporary):
+            if leftover is None or not leftover.exists():
+                continue
+            try:
+                shutil.rmtree(leftover)
+            except OSError as cleanup_error:
+                exc.add_note(
+                    f"metric staging cleanup failed at {leftover} "
+                    f"({type(cleanup_error).__name__}); inspect before retrying"
+                )
         if isinstance(exc, OSError):
             # Never include a private source/destination filename in CI logs.
             # errno and strerror are enough to distinguish ENOSPC from EACCES.
