@@ -85,11 +85,17 @@ def test_writes_are_absent_by_default_and_explicitly_enabled() -> None:
     assert MANIFEST.tools == ()
     assert MANIFEST.display_name == "Obsidian (read-only)"
     enabled = manifest(allow_writes=True)
-    assert enabled.display_name == "Obsidian"
+    assert enabled.display_name == "Obsidian (writes enabled)"
     assert [tool.name for tool in enabled.tools] == [
         "obsidian.create_note",
         "obsidian.update_note",
     ]
+    for tool in enabled.tools:
+        schema = tool.output_schema
+        assert schema is not None
+        assert "verified_on_disk" in schema["required"]
+        assert "vault_label" in schema["required"]
+        assert schema["properties"]["verified_on_disk"]["const"] is True
 
 
 def test_create_and_update_are_bounded_and_causally_sensed(tmp_path: Path) -> None:
@@ -131,6 +137,13 @@ async def _create_and_update_are_bounded_and_causally_sensed(tmp_path: Path) -> 
         assert (vault / "PPMA" / "created.md").read_text(encoding="utf-8") == (
             "# Created by PPMA\n\nFirst version.\n"
         )
+        created_outcome = runtime.recorded_outcome(create.id)
+        assert created_outcome is not None
+        created_receipt = created_outcome.payload["result"]
+        assert created_receipt["verified_on_disk"] is True
+        assert created_receipt["vault_label"] == "vault"
+        assert created_receipt["path"] == "PPMA/created.md"
+        assert created_receipt["vault_id"] == scanner.vault_id
         assert await connector.sync_once() == 0
         assert await connector.sync_once() == 1
 
@@ -148,6 +161,13 @@ async def _create_and_update_are_bounded_and_causally_sensed(tmp_path: Path) -> 
         assert (vault / "PPMA" / "created.md").read_text(encoding="utf-8") == (
             "# Created by PPMA\n\nUpdated safely.\n"
         )
+        updated_outcome = runtime.recorded_outcome(update.id)
+        assert updated_outcome is not None
+        updated_receipt = updated_outcome.payload["result"]
+        assert updated_receipt["verified_on_disk"] is True
+        assert updated_receipt["vault_label"] == "vault"
+        assert updated_receipt["path"] == "PPMA/created.md"
+        assert updated_receipt["note_id"] == note.note_id
         assert await connector.sync_once() == 0
         assert await connector.sync_once() == 1
 
@@ -406,3 +426,65 @@ async def _stranded_cause_row(
         ).fetchone()
     assert left is not None
     assert left[0] == 0
+
+
+def test_create_readback_mismatch_never_reports_verified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The note may have landed; do not return a false receipt or erase it."""
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    with _writer_for(vault) as (_runtime, connector, scanner):
+        monkeypatch.setattr(tools, "_read_bounded", lambda _target, _cap: b"wrong bytes")
+        with pytest.raises(Refused, match="read-back did not match"):
+            VaultWriter(connector).create(
+                CreateNote(vault_id=scanner.vault_id, path="note.md", content="# Intended\n"),
+                new_ulid(),
+            )
+        assert (vault / "note.md").read_text(encoding="utf-8") == "# Intended\n"
+
+
+def test_create_unreadable_after_commit_is_uncertain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+
+    def unreadable(_target: Path, _cap: int) -> bytes:
+        raise OSError("read permission changed")
+
+    with _writer_for(vault) as (_runtime, connector, scanner):
+        monkeypatch.setattr(tools, "_read_bounded", unreadable)
+        with pytest.raises(Refused, match="could not verify"):
+            VaultWriter(connector).create(
+                CreateNote(vault_id=scanner.vault_id, path="note.md", content="# Intended\n"),
+                new_ulid(),
+            )
+        assert (vault / "note.md").exists()
+
+
+def test_update_readback_mismatch_never_reports_verified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "note.md").write_text("# Before\n", encoding="utf-8")
+    with _writer_for(vault) as (_runtime, connector, scanner):
+        _observe(connector)
+        note = connector.states[scanner.vault_id].notes["note.md"]
+        original = tools._read_bounded
+        reads = 0
+
+        def change_after_replace(target: Path, cap: int) -> bytes:
+            nonlocal reads
+            reads += 1
+            data = original(target, cap)
+            return b"wrong bytes" if reads == 3 else data
+
+        monkeypatch.setattr(tools, "_read_bounded", change_after_replace)
+        with pytest.raises(Refused, match="read-back did not match"):
+            VaultWriter(connector).update(
+                UpdateNote(vault_id=scanner.vault_id, note_id=note.note_id, content="# After\n"),
+                new_ulid(),
+            )
+        assert (vault / "note.md").read_text(encoding="utf-8") == "# After\n"
