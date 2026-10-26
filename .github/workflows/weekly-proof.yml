@@ -57,6 +57,7 @@ jobs:
             --out "$RUNNER_TEMP/weekly-proof-result/proof.json"
 
       - name: Write fail-closed receipt even when proof script or fetch fails
+        id: fallback
         if: ${{ always() }}
         shell: bash
         env:
@@ -136,11 +137,17 @@ jobs:
               return True
 
           valid = False
-          if os.environ.get("VERIFY_OUTCOME") == "success":
-              try:
-                  valid = trustworthy_shape(json.loads(target.read_text(encoding="utf-8")))
-              except (OSError, ValueError, TypeError, KeyError):
-                  pass
+          try:
+              candidate = json.loads(target.read_text(encoding="utf-8"))
+              # The verifier intentionally exits nonzero for valid BLOCKED/FAIL
+              # evidence. Preserve its specific reason; only OBSERVED_PASS
+              # requires a successful verifier step.
+              valid = trustworthy_shape(candidate) and (
+                  candidate["state"] != "OBSERVED_PASS"
+                  or os.environ.get("VERIFY_OUTCOME") == "success"
+              )
+          except (OSError, ValueError, TypeError, KeyError):
+              pass
           if not valid:
               blocked = {
                   "schema_version": 1,
@@ -158,6 +165,8 @@ jobs:
                   "stable_release": "NOT_AUTHORIZED",
               }
               target.parent.mkdir(parents=True, exist_ok=True)
+              # If replacement fails, never upload the invalid original.
+              target.unlink(missing_ok=True)
               temporary = None
               try:
                   with tempfile.NamedTemporaryFile(
@@ -176,7 +185,7 @@ jobs:
           PY
 
       - name: Upload redacted verified-run decision (no release authorization)
-        if: ${{ always() }}
+        if: ${{ always() && steps.fallback.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: weekly-proof-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
