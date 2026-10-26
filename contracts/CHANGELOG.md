@@ -4,6 +4,11 @@ Semver. While on 0.x, a breaking change bumps the minor version. Consumers must 
 fields and message types (tolerant reader), so additive changes are non-breaking.
 
 ## Unreleased
+Fix (PPMA#1480, ADR-0024): an unknown `Statement.origin` reads as `inferred`, as documented.
+- A well-formed origin this reader does not know (lowercase letters and `_`) is read as
+  `inferred` and logged, instead of failing validation; a wrong-case, empty or non-string origin
+  still fails, as for `ToolEffect`. Readers accept more; nothing they accepted before changes.
+
 Additive (PPMA#1278, ADR-0032 Amendment 3): an event type may say it never responds to PPMA.
 - `EventTypeDecl.responds_to_ppma` (bool, default `true`): `false` marks activity the app
   observes, never a response to something PPMA did; PPMA then never treats such an event as one
