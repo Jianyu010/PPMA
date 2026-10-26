@@ -13,6 +13,7 @@ from collections.abc import Callable
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 from tests.scenarios import gui_browser
@@ -20,6 +21,29 @@ from tests.scenarios.schema import Case, _read_yaml
 
 _CASE = Path(__file__).parent / "gui-controls/cases/web-request-box/case.yaml"
 _LANGUAGES = ("en", "zh")
+
+
+def _write_report(output_dir: Path, report: dict[str, Any]) -> None:
+    """Publish a complete report atomically; incomplete runs have no PASS artifact."""
+    with NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        prefix=".report-",
+        suffix=".tmp",
+        dir=output_dir,
+        delete=False,
+    ) as handle:
+        temp_path = Path(handle.name)
+        try:
+            json.dump(report, handle, indent=2, ensure_ascii=False)
+            handle.write("\n")
+        except Exception:
+            temp_path.unlink(missing_ok=True)
+            raise
+    try:
+        os.replace(temp_path, output_dir / "report.json")
+    finally:
+        temp_path.unlink(missing_ok=True)
 
 
 def _ledger_failure_prefixes(case: Path) -> tuple[str, ...]:
@@ -76,6 +100,8 @@ def run_report(
 ) -> dict[str, Any]:
     """Run EN/ZH positive and intentionally broken fake-browser cases separately."""
     output_dir.mkdir(parents=True, exist_ok=True)
+    # Never reuse a prior PASS after cancellation or an unexpected exception.
+    (output_dir / "report.json").unlink(missing_ok=True)
     invoke = driver if driver is not None else gui_browser.main
     # A malformed or unsupported case can never produce a valid negative proof.
     try:
@@ -91,9 +117,7 @@ def run_report(
             "checks": [],
             "error": f"{type(exc).__name__}: {exc}",
         }
-        (output_dir / "report.json").write_text(
-            json.dumps(invalid_report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-        )
+        _write_report(output_dir, invalid_report)
         return invalid_report
     rows: list[dict[str, Any]] = []
     for language in _LANGUAGES:
@@ -150,9 +174,7 @@ def run_report(
         "case": str(case),
         "checks": rows,
     }
-    (output_dir / "report.json").write_text(
-        json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-    )
+    _write_report(output_dir, report)
     return report
 
 
