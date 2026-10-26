@@ -3,10 +3,20 @@
 name: GUI controls browser report
 on:
   workflow_dispatch:
+    inputs:
+      # Declared so `inputs.soft_fail` always resolves: a job-level expression over an input the
+      # dispatch trigger does not declare made GitHub reject every dispatch at creation with no
+      # job at all (#1293). A dispatch value is ignored below; only the Nightly caller can make
+      # this report advisory, so a hand run cannot turn its own failures into a pass.
+      soft_fail:
+        description: Ignored for a direct dispatch; only the Nightly caller may be advisory
+        required: false
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       soft_fail:
-        description: Advisory fake GUI observation for the scheduled Nightly caller
+        description: Advisory fake GUI observation for the Nightly caller
         required: false
         type: boolean
         default: false
@@ -19,20 +29,49 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  report:
-    # Scheduled Nightly observation is advisory; manual dispatch remains strict.
-    continue-on-error: ${{ inputs.soft_fail }}
+  admission:
+    # Hard-failing, and the only place that decides whether the evidence job is advisory.
+    # Tolerance must not come from the dispatch input (a dispatch would then be able to turn
+    # its own failure into a pass, F1) and must not come from the inherited event name (a
+    # reusable workflow sees its caller's event, so a hand-dispatched Nightly would look like
+    # a hand dispatch of this file, F2). It comes from the caller's own workflow file instead:
+    # a dispatch cannot choose which file it is.
     runs-on: [self-hosted, ppma-gate]
-    timeout-minutes: 90
+    timeout-minutes: 5
+    outputs:
+      advisory: ${{ steps.decide.outputs.advisory }}
     steps:
-      - name: Reject dispatches outside main (fail, never skip)
+      - name: Decide admission and tolerance
+        id: decide
+        env:
+          CALLER: ${{ github.workflow_ref }}
+          SOFT_FAIL: ${{ inputs.soft_fail }}
         shell: bash
         run: |
+          set -euo pipefail
           if [[ "$GITHUB_REF" != refs/heads/main ]]; then
             echo "::error::GUI report only accepts refs/heads/main (got $GITHUB_REF)"
             exit 1
           fi
+          case "$CALLER" in
+            # A direct dispatch of this file is strict, whatever its input claims.
+            */.github/workflows/gui-report.yml@*) advisory=false ;;
+            # The Nightly caller owns the tolerance: scheduled or hand-dispatched night alike.
+            */.github/workflows/nightly.yml@*)
+              if [[ "$SOFT_FAIL" == true ]]; then advisory=true; else advisory=false; fi ;;
+            *)
+              echo "::error::unexpected GUI report caller: $CALLER"
+              exit 1 ;;
+          esac
+          echo "advisory=$advisory" >> "$GITHUB_OUTPUT"
 
+  report:
+    needs: [admission]
+    # Advisory only when the admitted caller asked for it; every direct dispatch is strict.
+    continue-on-error: ${{ needs.admission.outputs.advisory == 'true' }}
+    runs-on: [self-hosted, ppma-gate]
+    timeout-minutes: 90
+    steps:
       - name: Fetch exact main tree via GitHub API
         timeout-minutes: 5
         env:
@@ -50,6 +89,9 @@ jobs:
           rm -f "$RUNNER_TEMP/gui-tree.tar.gz"
 
       - name: Install locked PPMA workspace with the opt-in browser test group
+        # Bounded: an unbounded sync waiting on the runner's shared uv cache lock once held the
+        # whole 90-minute budget and never reached a browser step (#1293).
+        timeout-minutes: 12
         shell: bash
         run: |
           set -euo pipefail
