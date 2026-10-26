@@ -175,6 +175,33 @@ def test_failure_on_second_repeat_stops_remaining_paid_attempts(
     assert report["stable_release"] == "NOT_AUTHORIZED"
 
 
+
+def test_second_attempt_os_error_preserves_prior_evidence_and_unknown_cost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An interrupted worker may have spent calls; never claim zero or full proof."""
+    attempted = 0
+
+    def interrupted(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        nonlocal attempted
+        attempted += 1
+        if attempted == 2:
+            raise OSError("synthetic worker reaping failure")
+        return {"state": "OBSERVED_PASS", "calls_used": 1}
+
+    monkeypatch.setattr(runner, "_case_result", interrupted)
+    monkeypatch.setattr(socket, "socket", lambda *args, **kwargs: pytest.fail("network"))
+    report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite")])
+    assert attempted == 2
+    assert [item["state"] for item in report["cases"]] == ["OBSERVED_PASS", "BLOCKED"]
+    assert [item["repeat"] for item in report["cases"]] == [1, 2]
+    assert report["observed_calls_used"] == 1
+    assert report["observed_calls_complete"] is False
+    assert report["attempts_skipped"] == 1
+    assert "physical call count unknown" in report["cases"][1]["reason"]
+    assert report["weekly_checkpoint"] == "NOT_AUTHORIZED"
+
+
 def test_invalid_sha_is_never_reported_as_candidate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
