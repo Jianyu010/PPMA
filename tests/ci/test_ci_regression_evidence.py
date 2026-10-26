@@ -10,7 +10,7 @@ import sys
 import zipfile
 from copy import deepcopy
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from unittest.mock import patch
 
 import pytest
@@ -181,7 +181,7 @@ def test_untrusted_or_stale_actions_source_is_blocked(mutation: str) -> None:
 
 def test_invalid_ids_and_candidate_reuse_refuse_before_download() -> None:
     gh = FakeActions(range(1, 7))
-    for previous in ([1, 6], [0], [True], list(range(1, 66))):
+    for previous in ([1, 6], [0], cast(list[int], [True]), list(range(1, 66))):
         with pytest.raises(MetricsError):
             _compare(gh, previous)
 
