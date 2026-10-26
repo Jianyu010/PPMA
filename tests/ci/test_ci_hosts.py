@@ -10,9 +10,9 @@ import yaml  # type: ignore[import-untyped]
 WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
 CHECK_POOL = ["self-hosted", "ppma-ci-cn-check"]
 HYGIENE_POOL = ["self-hosted", "ppma-ci-cn-hygiene"]
-# Explicit, read-only reports that share the six-runner hygiene pool while hosted
-# Actions are unavailable. Do not add privileged jobs or arbitrary workflows here.
-READ_ONLY_REPORT_JOBS = {
+# Only these main-only read reports may use the trusted ppma-gate pool.
+# They never join the CN pools that execute PR-controlled code (#1163).
+GATE_REPORT_JOBS = {
     "ai-issue-queue.yml": {"candidates"},
     "dashboard.yml": {"collect"},
     "e2e-closure.yml": {"inventory"},
@@ -35,7 +35,7 @@ def test_tier_one_stages_have_their_own_pools() -> None:
 
 
 def test_no_other_job_joins_a_cn_pool() -> None:
-    moved = {"ci.yml": {"check"}, "hygiene.yml": {"hygiene"}, **READ_ONLY_REPORT_JOBS}
+    moved = {"ci.yml": {"check"}, "hygiene.yml": {"hygiene"}}
     for path in sorted(WORKFLOWS.glob("*.yml")):
         for name, job in jobs(path.name).items():
             if name in moved.get(path.name, set()):
@@ -44,8 +44,8 @@ def test_no_other_job_joins_a_cn_pool() -> None:
             assert not joined, f"{path.name}: {name} moved to the CN pools ({joined})"
 
 
-def test_auxiliary_hygiene_pool_reports_stay_bounded_read_only_and_main_only() -> None:
-    for workflow, names in READ_ONLY_REPORT_JOBS.items():
+def test_trusted_gate_reports_stay_bounded_read_only_and_main_only() -> None:
+    for workflow, names in GATE_REPORT_JOBS.items():
         source = (WORKFLOWS / workflow).read_text(encoding="utf-8")
         parsed = yaml.safe_load(source)
         assert all(value == "read" for value in parsed["permissions"].values()), workflow
@@ -55,7 +55,7 @@ def test_auxiliary_hygiene_pool_reports_stay_bounded_read_only_and_main_only() -
         assert set(jobs(workflow)) == names, workflow
         for name in names:
             job = jobs(workflow)[name]
-            assert labels(job) == HYGIENE_POOL, (workflow, name)
+            assert labels(job) == ["self-hosted", "ppma-gate"], (workflow, name)
             assert "github.ref == 'refs/heads/main'" in job["if"], workflow
             assert 0 < job["timeout-minutes"] <= 20, workflow
 
