@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -63,7 +64,7 @@ def _case_result(
         env = os.environ.copy()
         env.pop("PYTHONPATH", None)
         try:
-            process = subprocess.run(
+            process = subprocess.Popen(
                 [
                     sys.executable,
                     "-m",
@@ -75,20 +76,35 @@ def _case_result(
                 env=env,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                timeout=case.budget.minutes * 60,
-                check=False,
+                start_new_session=os.name == "posix",
             )
-        except subprocess.TimeoutExpired:
-            result["state"], result["reason"] = "FAIL", "entrypoint timeout"
-            return result
         except OSError:
             result["reason"] = "entrypoint process unavailable"
             return result
-        if process.returncode != 0:
+        try:
+            returncode = process.wait(timeout=case.budget.minutes * 60)
+        except subprocess.TimeoutExpired:
+            result["state"], result["reason"] = "FAIL", "entrypoint timeout"
+            return result
+        finally:
+            # Kill the whole isolated process group, not just the Python
+            # worker: a timed-out case may have spawned model subprocesses.
+            if os.name == "posix":
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            elif process.poll() is None:
+                process.kill()
+            process.wait()
+        if returncode != 0:
             result["state"], result["reason"] = "FAIL", "entrypoint failed"
             return result
         try:
-            receipt = json.loads((location / "output.json").read_text(encoding="utf-8"))
+            proof = location / "output.json"
+            if proof.stat().st_size > 65536:
+                raise ValueError("oversized evidence")
+            receipt = json.loads(proof.read_text(encoding="utf-8"))
         except (OSError, UnicodeError, ValueError):
             result["reason"] = "entrypoint evidence missing or malformed"
             return result
