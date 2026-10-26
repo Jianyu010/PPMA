@@ -256,8 +256,17 @@ def test_non_hex_identity_is_rejected_before_path_creation() -> None:
 def test_cli_scalar_json_returns_bounded_blocked(tmp_path: Path, capsys: Any) -> None:
     path = tmp_path / "scalar.json"
     path.write_text("null")
-    assert main([
-        "--run", str(path), "--out", str(tmp_path / "publish"),
-        "--expected-sha", SHA, "--actions-run-id", "42", "--attempt", "2",
-    ]) == 2
+    args = [
+        "--run",
+        str(path),
+        "--out",
+        str(tmp_path / "publish"),
+        "--expected-sha",
+        SHA,
+        "--actions-run-id",
+        "42",
+        "--attempt",
+        "2",
+    ]
+    assert main(args) == 2
     assert capsys.readouterr().err.startswith("BLOCKED:")
