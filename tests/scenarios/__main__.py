@@ -3,18 +3,38 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
 from tests.scenarios.schema import ValidationProblem, load_reservoir
+from tests.scenarios.runner import run
 
 
 def main(argv: list[str] | None = None) -> int:
     """Validate the checked-in manifest or print a reviewable Markdown index."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("check", "index"))
+    parser.add_argument("command", choices=("check", "index", "run"))
     parser.add_argument("--root", type=Path, default=Path(__file__).parent)
+    parser.add_argument("--tier", choices=("nightly", "weekly", "biweekly"))
+    parser.add_argument("--agent")
+    parser.add_argument("--agent-model")
+    parser.add_argument("--backend")
+    parser.add_argument("--platform")
+    parser.add_argument("--max-calls", type=int)
+    parser.add_argument("--out", type=Path)
     args = parser.parse_args(argv)
+    if args.command == "run":
+        if not all((args.tier, args.agent, args.agent_model, args.backend,
+                    args.platform, args.max_calls, args.out)):
+            parser.error("run requires --tier, --agent, --agent-model, --backend, "
+                         "--platform, --max-calls and --out")
+        return run(
+            root=args.root.resolve().parents[1], tier=args.tier,
+            agent=args.agent, model=args.agent_model, backend=args.backend,
+            platform=args.platform, max_calls=args.max_calls,
+            out=args.out, sha=os.environ.get("CANDIDATE_SHA", ""),
+        )
     try:
         entries = load_reservoir(args.root)
     except ValidationProblem as exc:
