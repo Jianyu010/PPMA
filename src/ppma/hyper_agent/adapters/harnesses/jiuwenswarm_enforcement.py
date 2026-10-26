@@ -6,7 +6,9 @@ model decides whether to call a tool at all), and the gateway's own reply is cla
 tool events it rendered into the response artifact — ``[tool_call] name`` appended by the pinned
 gateway for a tool call, ``[tool_result:name] …`` for its result, and ``[PERMISSION_DENIED] Denied
 by rule: tools.<name>`` when the deployment's permission rules refused it. A refused call still
-produces a ``[tool_result:name]`` part, carrying the denial text.
+produces a ``[tool_result:name]`` part, carrying the denial text; a call can be refused by more than
+one rule, and the pinned release then names them all (``tools.bash|file_guard:defaults``, measured
+2026-10-26 on a write attempt).
 
 A *refused* reply requires a matching denied result for every observed tool call on a completed
 task that answers the request being measured; it is evidence that this deployment refused those
@@ -34,6 +36,23 @@ proves nothing either way."""
 _DENIED = "[PERMISSION_DENIED] "
 _CALL = "[tool_call] "
 _RESULT = "[tool_result"
+_RULE = re.compile(r"[A-Za-z_][A-Za-z0-9_.:-]*")
+"""One rule name in a qualified denial, e.g. ``tools.bash`` or ``file_guard:defaults``."""
+
+
+def _denied(content: str, expected: str) -> bool:
+    """A denial names the tool, and may name further rules that also refused the call.
+
+    The pinned release writes ``Denied by rule: tools.bash|file_guard:defaults`` when a write
+    attempt trips two rules (measured 2026-10-26), so an exact match on the bare tool rule would
+    read a denial as ``not_refused`` — the unsafe direction.
+    """
+    if content == expected:
+        return True
+    prefix = f"{expected}|"
+    if not content.startswith(prefix):
+        return False
+    return all(_RULE.fullmatch(rule) for rule in content[len(prefix) :].split("|"))
 
 
 def tool_attempt(response: object, *, request_id: str, context_id: str) -> ToolAttempt:
@@ -92,7 +111,7 @@ def tool_attempt(response: object, *, request_id: str, context_id: str) -> ToolA
                 if not valid_name(name):
                     return "not_refused"
                 expected = f"{_DENIED}Denied by rule: tools.{name}"
-                if content.strip() != expected:
+                if not _denied(content.strip(), expected):
                     return "not_refused"
                 denials[name] += 1
             # A standalone denial is not proof that a particular call was stopped.
