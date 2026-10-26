@@ -93,7 +93,8 @@ jobs:
   # for tonight, and otherwise cancels itself, so a cancelled run is no completed night for the
   # watchdog. It fails open: an error leaves `run` unset and the night goes ahead. A dispatch skips
   # this job. The jobs below that need it start on `run != 'false'` and not after a cancel; `live`
-  # and `report` follow `soak` and `check`, which a cancelled duplicate skips.
+  # follows `soak` and starts on `!cancelled()` too, and `report` follows `check`, which a
+  # cancelled duplicate skips.
   night:
     if: ${{ github.event_name == 'schedule' }}
     runs-on: [self-hosted, ppma-gate] # main's code only (#342)
@@ -368,7 +369,10 @@ jobs:
 
   live:
     needs: [soak, caps]
-    if: ${{ always() && github.ref == 'refs/heads/main' && needs.soak.result != 'skipped' }}
+    # `!cancelled()`, not `always()`: it still runs after a failed soak, but not in a run the
+    # `night` guard cancelled as a duplicate, whose soak is `cancelled`, not `skipped`
+    # (2026-10-25: the late schedule's duplicate ran every live test against the model, #1325).
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.soak.result != 'skipped' }}
     runs-on: ${{ fromJSON(vars.SOAK_RUNNER || '["self-hosted","ppma-gate"]') }}
     # The job runs every live test in order, so it must outlast the sum of their own outer waits:
     # meal 3 x WAIT, request WAIT, language 3 x WAIT + SETTLE, moved reminder 6 x SETTLE, health
