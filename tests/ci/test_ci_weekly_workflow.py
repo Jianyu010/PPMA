@@ -328,9 +328,7 @@ def test_weekly_fake_candidate_import_with_poisoned_runner_safe_path(tmp_path: P
     package.mkdir(parents=True)
     (package.parent / "__init__.py").write_text("", encoding="utf-8")
     (package / "__init__.py").write_text("", encoding="utf-8")
-    (package / "__main__.py").write_text(
-        'print("PINNED_CANDIDATE_OK")\\n', encoding="utf-8"
-    )
+    (package / "__main__.py").write_text('print("PINNED_CANDIDATE_OK")\\n', encoding="utf-8")
     env = os.environ.copy()
     env.update(
         PYTHONPATH=str(tmp_path / "poisoned-runner-site"),
@@ -364,6 +362,7 @@ def test_weekly_fake_candidate_import_with_poisoned_runner_safe_path(tmp_path: P
     )
     assert recovered.returncode == 0, recovered.stderr
     assert recovered.stdout.strip() == "PINNED_CANDIDATE_OK"
+
 
 def test_weekly_fake_uploads_observation_not_release_proof() -> None:
     """Failure or missing fake coverage remains inspectable, never promoted."""
