@@ -607,8 +607,7 @@ def test_invalid_quarantine_date_blocks_even_with_another_pass() -> None:
         attempts=(replace(attempt(1), pin=pins["invalid"]),),
     )
     votes = tuple(
-        vote_case(item, pins[item.id], tier="weekly", today=TODAY)
-        for item in (valid, malformed)
+        vote_case(item, pins[item.id], tier="weekly", today=TODAY) for item in (valid, malformed)
     )
     summary = vote_scenario(
         votes,
