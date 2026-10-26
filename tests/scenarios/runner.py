@@ -81,6 +81,9 @@ def _case_result(
         env["HOME"] = str(location)
         env["TMPDIR"] = str(location)
         env["PYTHONSAFEPATH"] = "1"
+        # -m must resolve the reviewed repository-local worker even with
+        # PYTHONSAFEPATH=1. Never inherit an arbitrary runner PYTHONPATH.
+        env["PYTHONPATH"] = str(root.resolve())
         try:
             process = subprocess.Popen(
                 [
