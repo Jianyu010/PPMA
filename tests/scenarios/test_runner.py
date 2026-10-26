@@ -181,6 +181,7 @@ def test_successful_child_never_kills_reaped_process_and_strips_ci_secrets(
     monkeypatch.setenv("PYTHONPATH", "/untrusted/runner/site")
     monkeypatch.setenv("PPMA_LLM_BASE_URL", "http://127.0.0.1:18081/v1")
     monkeypatch.setenv("PPMA_LLM_MODEL", "pinned-model")
+    monkeypatch.setenv("PPMA_AGENT_MODEL", "pinned-agent-model")
     child_env: dict[str, str] = {}
 
     class Completed:
@@ -225,6 +226,7 @@ def test_successful_child_never_kills_reaped_process_and_strips_ci_secrets(
     assert result["calls_used"] == 1
     assert child_env["PPMA_LLM_BASE_URL"] == "http://127.0.0.1:18081/v1"
     assert child_env["PPMA_LLM_MODEL"] == "pinned-model"
+    assert child_env["PPMA_AGENT_MODEL"] == "pinned-agent-model"
     assert child_env["PYTHONSAFEPATH"] == "1"
     assert not {"GITHUB_TOKEN", "GH_TOKEN", "AWS_SECRET_ACCESS_KEY"} & set(child_env)
     assert child_env["PYTHONPATH"] == str(tmp_path.resolve())
@@ -237,14 +239,21 @@ def test_timeout_cleanup_failure_is_bounded_and_fail_closed(
 
     class Hung:
         pid = 12345
+        killed = False
 
         def wait(self, timeout: int | None = None) -> int:
+            if self.killed:
+                return -9
             raise subprocess.TimeoutExpired("worker", timeout or 0)
 
         def poll(self) -> None:
             return None
 
-    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: Hung())
+        def kill(self) -> None:
+            self.killed = True
+
+    hung = Hung()
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: hung)
 
     def denied(*args: Any) -> None:
         raise PermissionError("no signal permission")
@@ -261,7 +270,8 @@ def test_timeout_cleanup_failure_is_bounded_and_fail_closed(
         platform="linux",
     )
     assert result["state"] == "FAIL"
-    assert result["reason"] == "entrypoint cleanup failed"
+    assert result["reason"] == "entrypoint group cleanup unverified"
+    assert hung.killed
 
 
 def test_timed_out_case_kills_process_group(
@@ -333,3 +343,56 @@ def test_isolated_worker_imports_and_executes_from_pinned_root(
     )
     assert result["state"] == "OBSERVED_PASS"
     assert result["calls_used"] == 0
+
+def test_custom_scenario_root_is_not_silently_ignored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    custom = tmp_path / "custom-reservoir"
+    custom.mkdir()
+    seen: list[Path] = []
+    scenario = SimpleNamespace(id="synthetic-family", status="active")
+
+    def load(path: Path) -> list[Any]:
+        seen.append(path)
+        return [(scenario, [(_case(), "a" * 64)])]
+
+    monkeypatch.setattr(runner, "load_reservoir", load)
+    assert runner.run(
+        root=tmp_path,
+        scenario_root=custom,
+        tier="weekly",
+        agent="openai",
+        model="synthetic-model",
+        backend="openai-compat",
+        platform="linux",
+        max_calls=10,
+        out=tmp_path / "receipt",
+        sha="b" * 40,
+    ) == 2
+    assert seen == [custom.resolve()]
+
+
+def test_outside_pinned_repo_reservoir_blocks_without_loading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outside = tmp_path.parent / "untrusted-reservoir"
+    monkeypatch.setattr(
+        runner,
+        "load_reservoir",
+        lambda path: pytest.fail("untrusted reservoir must not be loaded"),
+    )
+    assert runner.run(
+        root=tmp_path,
+        scenario_root=outside,
+        tier="weekly",
+        agent="openai",
+        model="synthetic-model",
+        backend="openai-compat",
+        platform="linux",
+        max_calls=10,
+        out=tmp_path / "receipt",
+        sha="b" * 40,
+    ) == 2
+    report = json.loads((tmp_path / "receipt" / "scenario-execution.json").read_text())
+    assert report["reason"] == "scenario root outside pinned repository"
+    assert report["d9_invariants"] == "NOT_VERIFIED"
