@@ -104,7 +104,20 @@ async def _control(app: Any, task: dict[str, Any], operation: str, **extra: Any)
         ).encode(),
     )
     assert response.status == 200, response.body
-    return cast(dict[str, Any], response.json()["snapshot"])
+    read = response.json()
+    if read["snapshot"] is not None:
+        return cast(dict[str, Any], read["snapshot"])
+    assert read["status"] == "not_ready", read
+
+    async def ready_snapshot() -> dict[str, Any] | None:
+        # The operation already committed. Retry only the read, never the owner control.
+        listing = await helpers.request(
+            app, "GET", f"/_local/missions?space={v0.SPACE}", headers=v0.AUTH
+        )
+        assert listing.status == 200
+        return next((item for item in listing.json() if item["task_id"] == task["task_id"]), None)
+
+    return cast(dict[str, Any], await v0.wait_for(ready_snapshot))
 
 
 @pytest.mark.anyio

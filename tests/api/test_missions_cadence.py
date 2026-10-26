@@ -127,6 +127,9 @@ async def test_granted_route_copies_without_diverting_intake(tmp_path: Path) -> 
             return copied and ingested
 
         await v0.wait_for(copied_and_ingested)
+        # A surface commit can precede its coalesced Commander/background review. Keep the
+        # service alive until all accepted work settles rather than cancelling a SQLite write.
+        assert await app.state.runtime.settle(10)
         assert await v0.ledger_of(app).get(v0.SPACE, event.id) is not None
         observe(input_registered=True, normal_intake_seen=True)
         harness.finish.set()
