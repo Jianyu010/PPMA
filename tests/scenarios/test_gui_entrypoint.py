@@ -9,12 +9,12 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
 from tests.scenarios import gui_browser, gui_entrypoint, runner
-from tests.scenarios.schema import Case, _read_yaml, backend_applies
+from tests.scenarios.schema import BACKENDS, Case, Scenario, _read_yaml, backend_applies
 
 
 def _case() -> dict[str, Any]:
@@ -121,7 +121,7 @@ def test_live_row_is_rejected_before_browser_launch(
 def test_fake_backend_is_not_matched_by_any_and_requires_its_own_row() -> None:
     assert not backend_applies(["any"], "fake")
     assert backend_applies(["fake"], "fake")
-    assert "fake" in runner.BACKENDS
+    assert "fake" in BACKENDS
 
 
 def test_fake_runner_selects_only_explicit_fake_cases(
@@ -224,8 +224,8 @@ def test_fake_worker_strips_provider_credentials(
     monkeypatch.setattr(subprocess, "Popen", launch)
     result = runner._case_result(
         tmp_path,
-        SimpleNamespace(id="gui-controls"),
-        fake_case,
+        cast(Scenario, SimpleNamespace(id="gui-controls")),
+        cast(Case, fake_case),
         "a" * 64,
         agent="fake",
         model="fake",
