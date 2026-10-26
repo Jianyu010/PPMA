@@ -35,10 +35,16 @@ def fake_data() -> tuple[
     dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], dict[int, bytes]
 ]:
     run = {
-        "id": RUN_ID, "run_attempt": ATTEMPT, "name": "Cadence evidence (report-only)",
-        "path": ".github/workflows/cadence-evidence.yml", "event": "schedule",
-        "head_branch": "main", "head_sha": A, "head_repository": {"full_name": REPO},
-        "status": "completed", "conclusion": "success",
+        "id": RUN_ID,
+        "run_attempt": ATTEMPT,
+        "name": "Cadence evidence (report-only)",
+        "path": ".github/workflows/cadence-evidence.yml",
+        "event": "schedule",
+        "head_branch": "main",
+        "head_sha": A,
+        "head_repository": {"full_name": REPO},
+        "status": "completed",
+        "conclusion": "success",
     }
     jobs = []
     for name, steps in JOBS.items():
@@ -50,38 +56,61 @@ def fake_data() -> tuple[
             }
             for step in steps
         ]
-        jobs.append({"name": name, "run_id": RUN_ID, "run_attempt": ATTEMPT,
-                     "status": "completed", "conclusion": "success", "steps": steps_data})
+        jobs.append(
+            {
+                "name": name,
+                "run_id": RUN_ID,
+                "run_attempt": ATTEMPT,
+                "status": "completed",
+                "conclusion": "success",
+                "steps": steps_data,
+            }
+        )
 
     night = {"state": "PASS", "sha": B, "run_id": 11, "attempt": 3}
     receipt = {
-        "candidate_sha": B, "nightly_run_id": 11, "nightly_attempt": 3,
-        "mode": "report-only; no promotion", "state": "BLOCKED",
+        "candidate_sha": B,
+        "nightly_run_id": 11,
+        "nightly_attempt": 3,
+        "mode": "report-only; no promotion",
+        "state": "BLOCKED",
         "weekly_checkpoint": "NOT_AUTHORIZED",
     }
     scenario = {
-        "candidate_sha": B, "tier": "weekly", "state": "BLOCKED",
-        "weekly_checkpoint": "NOT_AUTHORIZED", "backend": "fake",
-        "planned_attempts": 1, "cases": [{"state": "OBSERVED_PASS"}],
-        "observed_calls_used": 0, "observed_calls_complete": True,
+        "candidate_sha": B,
+        "tier": "weekly",
+        "state": "BLOCKED",
+        "weekly_checkpoint": "NOT_AUTHORIZED",
+        "backend": "fake",
+        "planned_attempts": 1,
+        "cases": [{"state": "OBSERVED_PASS"}],
+        "observed_calls_used": 0,
+        "observed_calls_complete": True,
     }
     payloads = {
         "audit": {"audit.json": {"latest_proven_nightly": night}},
-        "weekly": {"weekly-execution.json": receipt,
-                   "weekly-scenarios/scenario-execution.json": scenario},
-        "weekly_fake": {"weekly-fake-execution.json": receipt,
-                        "weekly-fake/scenario-execution.json": scenario},
+        "weekly": {
+            "weekly-execution.json": receipt,
+            "weekly-scenarios/scenario-execution.json": scenario,
+        },
+        "weekly_fake": {
+            "weekly-fake-execution.json": receipt,
+            "weekly-fake/scenario-execution.json": scenario,
+        },
     }
     archives = {i: zipped(payloads[name]) for i, name in enumerate(ARTIFACTS, 1)}
     artifacts = []
     for i, name in enumerate(ARTIFACTS, 1):
         archive = archives[i]
-        artifacts.append({
-            "id": i, "name": f"{ARTIFACTS[name][0]}-{RUN_ID}-{ATTEMPT}",
-            "digest": "sha256:" + hashlib.sha256(archive).hexdigest(),
-            "expired": False,
-            "workflow_run": {"id": RUN_ID, "head_sha": A, "head_branch": "main"},
-        })
+        artifacts.append(
+            {
+                "id": i,
+                "name": f"{ARTIFACTS[name][0]}-{RUN_ID}-{ATTEMPT}",
+                "digest": "sha256:" + hashlib.sha256(archive).hexdigest(),
+                "expired": False,
+                "workflow_run": {"id": RUN_ID, "head_sha": A, "head_branch": "main"},
+            }
+        )
     return run, jobs, artifacts, archives
 
 
@@ -95,8 +124,7 @@ class MockGH:
         assert method == "GET", "write attempted by read-only evidence collector"
         assert path == f"/actions/runs/{RUN_ID}"
         self.calls += 1
-        return deepcopy(self.recheck if self.calls == 2 and self.recheck is not None
-                        else self.run)
+        return deepcopy(self.recheck if self.calls == 2 and self.recheck is not None else self.run)
 
     def pages(self, path: str, *, key: str, limit: int) -> list[dict[str, Any]]:
         assert limit <= 3
@@ -124,8 +152,15 @@ class WeeklyProofTests(unittest.TestCase):
         assert report["proven_nightly_sha"] == B
         assert set(report["artifact_sha256"]) == set(ARTIFACTS)
         assert gh.calls == 2
-        assert all(report[field] == "NOT_AUTHORIZED" for field in (
-            "weekly_checkpoint", "latest_weekly_pass", "biweekly_candidate", "stable_release"))
+        assert all(
+            report[field] == "NOT_AUTHORIZED"
+            for field in (
+                "weekly_checkpoint",
+                "latest_weekly_pass",
+                "biweekly_candidate",
+                "stable_release",
+            )
+        )
 
     def test_red_weekly_or_skipped_fake_cannot_count_as_complete(self) -> None:
         for state in ("failure", "cancelled", "skipped"):
@@ -143,8 +178,7 @@ class WeeklyProofTests(unittest.TestCase):
         gh = MockGH()
         # Simulates uploaded full-weekly receipt without a single real case attempt.
         with zipfile.ZipFile(io.BytesIO(gh.archives[2])) as source:
-            payload = {name: json.loads(source.read(name))
-                       for name in source.namelist()}
+            payload = {name: json.loads(source.read(name)) for name in source.namelist()}
         payload["weekly-scenarios/scenario-execution.json"]["cases"] = []
         gh.archives[2] = zipped(payload)
         gh.artifacts[1]["digest"] = "sha256:" + hashlib.sha256(gh.archives[2]).hexdigest()
