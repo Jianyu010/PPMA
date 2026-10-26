@@ -131,7 +131,9 @@ def test_projection_refuses_reply_not_bound_to_the_outgoing_request(field: str) 
         _project(raw)
 
 
-@pytest.mark.parametrize("state", ["TASK_STATE_WORKING", "TASK_STATE_FAILED", "TASK_STATE_CANCELED"])
+@pytest.mark.parametrize(
+    "state", ["TASK_STATE_WORKING", "TASK_STATE_FAILED", "TASK_STATE_CANCELED"]
+)
 def test_status_refusal_is_independent_of_valid_pong(state: str) -> None:
     raw = _reply()
     raw["result"]["task"]["status"]["state"] = state
@@ -139,7 +141,10 @@ def test_status_refusal_is_independent_of_valid_pong(state: str) -> None:
         _project(raw)
 
 
-@pytest.mark.parametrize("extra", [{"data": SECRET}, {"file": SECRET}, {"text": "pong", "metadata": {"thought": SECRET}}])
+@pytest.mark.parametrize(
+    "extra",
+    [{"data": SECRET}, {"file": SECRET}, {"text": "pong", "metadata": {"thought": SECRET}}],
+)
 def test_extra_part_fields_are_rejected_without_changing_valid_text(extra: dict[str, Any]) -> None:
     raw = _reply()
     raw["result"]["task"]["artifacts"][0]["parts"] = [{"text": "pong"}, extra]
