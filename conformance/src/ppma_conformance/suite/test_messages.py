@@ -247,14 +247,29 @@ def test_envelope_rules_are_enforced(client: ConformanceClient, space: str) -> N
     cases = {
         "naive occurred_at": bad_event(occurred_at="2026-10-26T09:00:00"),
         "bad ULID": bad_event(id="not-a-ulid"),
-        "expires_at at occurred_at": bad_event(
-            occurred_at="2026-10-26T09:00:00Z", expires_at="2026-10-26T09:00:00Z"
-        ),
-        "expires_at before occurred_at": bad_event(
-            occurred_at="2026-10-26T09:00:00Z", expires_at="2026-10-26T08:00:00Z"
-        ),
+        "event with expires_at": bad_event(expires_at="2026-10-26T10:00:00Z"),
         "uppercase source.app": bad_event(source={"app": "Conformance", "app_version": "0.1.0"}),
         "underscored source.app": bad_event(source={"app": "conf_ormance", "app_version": "0.1.0"}),
     }
     for name, bad in cases.items():
         _assert_rejects_and_records_nothing(client, space, bad, name)
+
+
+def test_a_command_expiring_at_or_before_it_occurred_is_malformed(
+    client: ConformanceClient, space: str
+) -> None:
+    # expires_at is command-only and /messages refuses every command, so the ordering rule shows
+    # in the code: a well-formed command is ``commands_not_accepted``, a malformed one a
+    # ``validation_error``.
+    occurred = "2026-10-26T09:00:00Z"
+    command = make_command(space, TOUCH_TOOL, target="conformance").model_dump(mode="json")
+    well_formed = client.post_messages(space, {"messages": [command]})
+    assert well_formed.status_code == 422, well_formed.text
+    assert ErrorResponse.model_validate_json(well_formed.text).error == COMMANDS_NOT_ACCEPTED
+
+    for name, expires in (("at", occurred), ("before", "2026-10-26T08:00:00Z")):
+        bad = {**command, "occurred_at": occurred, "expires_at": expires}
+        response = client.post_messages(space, {"messages": [bad]})
+        assert response.status_code == 422, f"expires_at {name} occurred_at: {response.text}"
+        error = ErrorResponse.model_validate_json(response.text).error
+        assert error == VALIDATION, f"expires_at {name} occurred_at: {error}"
