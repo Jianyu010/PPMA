@@ -251,7 +251,7 @@ def test_expected_case_must_be_strict_valid_manifest(tmp_path: Path) -> None:
     invalid.write_text("synthetic fixture", encoding="utf-8")
     report["case"] = str(invalid)
     path.write_text(json.dumps(report), encoding="utf-8")
-    with pytest.raises(ValueError, match="Input should be a valid dictionary"):
+    with pytest.raises(ValueError, match="expected YAML mapping"):
         validate(path, _SHA, invalid)
 
 
