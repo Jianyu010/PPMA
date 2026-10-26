@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
+import subprocess
+import sys
 import tempfile
+import textwrap
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
@@ -143,6 +147,45 @@ class CandidateSnapshotTests(unittest.TestCase):
         assert 'rm -f "$RUNNER_TEMP/candidate-pins-receipt.json"' in candidate
         assert "--run-created-at" in candidate
         assert "os.replace(temporary, target)" in candidate
+
+    def test_workflow_blocked_fallback_is_parseable_and_loss_is_visible(self) -> None:
+        # Exercise the exact embedded workflow Python, not a reimplementation.
+        workflow = Path(__file__).resolve().parents[2] / ".github/workflows/cadence-evidence.yml"
+        source = workflow.read_text(encoding="utf-8")
+        candidate = source.split("\n  candidate-inputs:\n", 1)[1]
+        preserve = candidate.split(
+            "      - name: Preserve a redacted BLOCKED receipt if earlier steps fail", 1
+        )[1].split("      - name: Publish candidate input observation", 1)[0]
+        embedded = preserve.split("python3 -I - <<'PY'\n", 1)[1].split("\n          PY", 1)[0]
+        env = {
+            "RUNNER_TEMP": str(self.root),
+            "CANDIDATE_SHA": SHA,
+            "NIGHTLY_RUN_ID": "123",
+            "NIGHTLY_ATTEMPT": "2",
+            "PIN_STEP": "failure",
+        }
+        result = subprocess.run(
+            [sys.executable, "-I", "-"],
+            input=textwrap.dedent(embedded),
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        receipt = json.loads(
+            (self.root / "candidate-pins-receipt.json").read_text(encoding="utf-8")
+        )
+        assert receipt["state"] == "BLOCKED"
+        assert receipt["candidate_sha"] == SHA
+        assert receipt["stable_release"] == "NOT_AUTHORIZED"
+        assert "id: upload" in candidate
+        assert "steps.upload.outcome" in candidate
+        assert "if: ${{ always() }}" in candidate.split(
+            "      - name: Surface missing or invalid candidate evidence", 1
+        )[1]
+        assert "::error::candidate-inputs evidence missing" in candidate
 
     def test_atomic_json_receipt_is_readable_and_never_exposes_model(self) -> None:
         dest = self.root / "out" / "receipt.json"
