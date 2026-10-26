@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import socket
 import subprocess
 from pathlib import Path
@@ -281,8 +282,6 @@ def test_isolated_worker_imports_and_executes_from_pinned_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Actual subprocess under -m + PYTHONSAFEPATH=1, no inherited site path."""
-    import shutil
-
     case = _executable_case()
     case.entrypoint = "tests/scenarios/synthetic_case.py::run"
     package = tmp_path / "tests" / "scenarios"
