@@ -69,7 +69,7 @@ class Observation:
     """Each linked app's manifest; optional."""
     artifacts: Path | None = None
     """The attempt's artifact directory; every text file in it is scanned by ``no_secrets``."""
-    secrets: tuple[str, ...] = ()
+    secrets: tuple[str, ...] = field(default=(), repr=False, compare=False)
     """Secret values the runner itself handed out (owner and app tokens, gateway keys): any of
     them appearing anywhere fails ``no_secrets``. Never rendered."""
 

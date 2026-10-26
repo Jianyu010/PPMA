@@ -622,6 +622,12 @@ def test_no_secrets() -> None:
     assert "AAAA" not in finding.reason
 
 
+def test_an_observation_never_prints_its_secrets() -> None:
+    seen = Observation(secrets=("3xA9-secret-value",))
+    assert "3xA9" not in repr(seen)
+    assert seen == Observation()
+
+
 def test_no_secrets_scans_artifacts_for_the_runners_own_secrets(tmp_path: Path) -> None:
     (tmp_path / "log.txt").write_text(
         "started with owner token 3xA9-secret-value\n", encoding="utf-8"
