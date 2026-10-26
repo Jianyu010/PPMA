@@ -1,14 +1,14 @@
 """Offline audit-report and human-triage evidence regressions (#1286)."""
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from typing import Any, cast
 
 import pytest
 
-from tests.scenarios.judge import PROMPT_VERSION, RUBRIC_VERSION, Rubric, verify_response
+from tests.scenarios.judge import PROMPT_VERSION, RUBRIC_VERSION, Rubric, TrustedJudgeSource, verify_response
 from tests.scenarios.report import (
     TriageRecord,
     triage_templates,
@@ -39,6 +39,9 @@ def render_scenario(
     required_invariants: frozenset[str] = DEFAULT_HARD_INVARIANTS,
     assessed_on: date = TODAY,
     tier: Tier | None = None,
+    trusted_judge_sources: Mapping[
+        str, Mapping[tuple[int, int], TrustedJudgeSource]
+    ] | None = None,
 ) -> dict[str, Any]:
     """Tests supply trusted runner inputs; default tier only for existing fixtures."""
     manifest = tuple(case.id for case in cases) if expected_case_ids is None else expected_case_ids
@@ -51,6 +54,7 @@ def render_scenario(
         required_invariants=required_invariants,
         assessed_on=assessed_on,
         tier=result.tier if tier is None else tier,
+        trusted_judge_sources=trusted_judge_sources,
     )
 
 
@@ -291,7 +295,7 @@ def test_tampered_judge_dataclass_is_blocked_and_redacted() -> None:
 
 def test_failed_judge_fact_text_redacted_and_bad_pin_types_blocked() -> None:
     """A failed judge cannot leak facts or crash a JSON audit on bad pin types."""
-    rubric = Rubric(("required fact",), (), 0.5)
+    rubric = Rubric(("required fact",), ("SECRET-JUDGE-TEXT",), 0.5)
     response = {
         "model": "judge-A",
         "rubric_version": RUBRIC_VERSION,
@@ -311,23 +315,49 @@ def test_failed_judge_fact_text_redacted_and_bad_pin_types_blocked() -> None:
         judge_min_score=rubric.min_score,
     )
 
-    def audit(evidence: Any) -> tuple[str, dict[str, Any]]:
+    def audit(
+        evidence: Any, source: TrustedJudgeSource | None = None
+    ) -> tuple[str, dict[str, Any]]:
         original = replace(
             case("judge", (True,)),
             attempts=(replace(attempt(1), pin=pinned, judge=evidence),),
         )
-        vote = vote_case(original, pinned, tier="weekly", today=TODAY)
+        source_map = {(1, 0): source} if source is not None else None
+        vote = vote_case(
+            original, pinned, tier="weekly", today=TODAY, trusted_judge_sources=source_map
+        )
         summary = vote_scenario((vote,), tier="weekly", expected_case_ids=(original.id,))
-        report = render_scenario(summary, (original,), pinned, run_id="judge-redaction")
+        report = render_scenario(
+            summary,
+            (original,),
+            pinned,
+            run_id="judge-redaction",
+            trusted_judge_sources={"judge": source_map} if source_map is not None else None,
+        )
         json.dumps(report, allow_nan=False)
         return vote.verdict, report["cases"][0]["attempts"][0]
 
-    failed_judges = (
-        ("missing_facts", replace(judge, passed=False, missing_facts=("SECRET-JUDGE-TEXT",))),
-        ("forbidden_found", replace(judge, passed=False, forbidden_found=("SECRET-JUDGE-TEXT",))),
-    )
-    for field, failed in failed_judges:
-        verdict, row = audit(failed)
+    # Tampered failures without original source are BLOCKED, never trusted judge FAIL.
+    for field in ("missing_facts", "forbidden_found"):
+        forged = replace(judge, passed=False, **{field: ("SECRET-JUDGE-TEXT",)})
+        verdict, row = audit(forged)
+        assert verdict == "BLOCKED"
+        assert row["judge"] is None
+        assert "SECRET-JUDGE-TEXT" not in json.dumps(row, allow_nan=False)
+
+    # Authenticated negative judge receipts still count FAIL; no raw facts are logged.
+    for field in ("missing_facts", "forbidden_found"):
+        negative_response = dict(response)
+        if field == "missing_facts":
+            negative_response["present_facts"] = []
+            negative_response["missing_facts"] = ["required fact"]
+        else:
+            negative_response["forbidden_found"] = ["SECRET-JUDGE-TEXT"]
+        verified = verify_response(
+            rubric, "answer", model="judge-A", response=negative_response
+        )
+        source = TrustedJudgeSource(rubric, "answer", negative_response)
+        verdict, row = audit(verified, source)
         assert verdict == "FAIL"
         assert row["judge"][f"{field}_count"] == 1
         assert field not in row["judge"]
