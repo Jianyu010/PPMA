@@ -169,7 +169,12 @@ def immutable_ref(
     *, name: str, desired_sha: str, current_sha: str | None, proof: Decision
 ) -> Decision:
     """Create-if-absent planning; never force-update a historical tag."""
-    if not isinstance(proof, Decision) or proof.state != "PASS" or proof.sha != desired_sha or proof.planned_ref != name:
+    if (
+        not isinstance(proof, Decision)
+        or proof.state != "PASS"
+        or proof.sha != desired_sha
+        or proof.planned_ref != name
+    ):
         return Decision("BLOCKED", "ref proof mismatch", desired_sha)
     if current_sha is None:
         return Decision(
@@ -194,7 +199,12 @@ def freeze_candidate(
     """Report-only Tuesday freeze; existing SHA, pins and cutoff are immutable."""
     if policy_approved is not True:
         return Decision("BLOCKED", "#1283 candidate-freeze policy not approved", sha)
-    if not _valid_sha(sha) or not isinstance(night, Decision) or night.state != "PASS" or night.sha != sha:
+    if (
+        not _valid_sha(sha)
+        or not isinstance(night, Decision)
+        or night.state != "PASS"
+        or night.sha != sha
+    ):
         return Decision("BLOCKED", "matching green Nightly required", sha)
     cutoff, completed = _time(cutoff_at), _time(nightly_completed_at)
     if cutoff is None or completed is None:
@@ -252,7 +262,11 @@ def release_evidence(
         return Decision(
             "STALE", "release parent or inputs do not match frozen candidate", frozen.sha
         )
-    if not isinstance(required_rows, Sequence) or isinstance(required_rows, (str, bytes)) or not required_rows:
+    if (
+        not isinstance(required_rows, Sequence)
+        or isinstance(required_rows, (str, bytes))
+        or not required_rows
+    ):
         return Decision("BLOCKED", "mandatory matrix missing or invalid", frozen.sha)
     seen: set[str] = set()
     for row in required_rows:
