@@ -329,6 +329,9 @@ class MainAggregateTests(unittest.TestCase):
         ci = self.ci_for(runs)
         self.assertEqual(ci['red_streak_main'], 1)
         self.assertEqual((ci['main']['total'], ci['main']['failure'], ci['main']['success_rate']), (2, 1, 50.0))
+        # The 7-day tile and the recent-failure list read the same set as the rate.
+        self.assertEqual(ci['failures_7d'], 1)
+        self.assertEqual([r['id'] for r in ci['recent_failures']], [2])
 
     def test_a_timed_out_trunk_run_does_not_end_the_red_streak(self):
         # rate() already counted a timed-out run as a failure; the streak broke on it.

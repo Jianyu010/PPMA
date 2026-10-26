@@ -1,4 +1,5 @@
 """Lightweight current views backed by the complete public history."""
+# Modified by PPMA (#1468): see dashboard/NOTICE and UPSTREAM.md for the change.
 from copy import deepcopy
 from datetime import timedelta
 import hashlib

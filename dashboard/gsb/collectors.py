@@ -471,7 +471,7 @@ def collect_ci(ctx: Context) -> dict:
             "id": wf.get("id"), "name": wf.get("name"), "path": wf.get("path"), "state": wf.get("state"),
             "url": wf.get("html_url"),
             "all": rate(wf_runs), "main": rate(main_runs), "pull_request": rate(pr_runs),
-            "failures_7d": sum(1 for r in wf_runs if r["conclusion"] == "failure" and (parse_ts(r["created_at"]) or week_ago) >= week_ago),
+            "failures_7d": sum(1 for r in wf_runs if r["conclusion"] in FAILED and (parse_ts(r["created_at"]) or week_ago) >= week_ago),
             "last_run": wf_runs[0] if wf_runs else None,
             "last_main_run": main_runs[0] if main_runs else None,
         })
@@ -561,14 +561,14 @@ def collect_ci(ctx: Context) -> dict:
         "overall": rate(runs),
         "main": rate(main_runs),
         "pull_request": rate([r for r in runs if r["event"] == "pull_request"]),
-        "failures_7d": sum(1 for r in runs if r["conclusion"] == "failure" and (parse_ts(r["created_at"]) or week_ago) >= week_ago),
+        "failures_7d": sum(1 for r in runs if r["conclusion"] in FAILED and (parse_ts(r["created_at"]) or week_ago) >= week_ago),
         "red_streak_main": streak,
         "main_timeline": main_timeline,
         "recent_runs": runs[:30],
         "job_history_runs": inspected,
         "job_health": job_health,
         "latest_main": latest_main_jobs,
-        "recent_failures": [r for r in runs if r["conclusion"] == "failure"][:15],
+        "recent_failures": [r for r in runs if r["conclusion"] in FAILED][:15],
     }
 
 

@@ -19,6 +19,8 @@ upstream and unchanged:
   .gitignore             .sync/ and site/ are ignored as well
   gsb/project.py         runs come from the lane run window; coverage is per lane
   gsb/collectors.py      the CI section reads the same merged window
+  gsb/incremental_project.py
+                         the incremental views pass the board's rules to that aggregate
   gsb/ci_lanes.py        each lane reports its own collected_since
   static/app.js          only empty days a lane did not reach are hatched
 
