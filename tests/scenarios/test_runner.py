@@ -157,6 +157,7 @@ def test_successful_child_never_kills_reaped_process_and_strips_ci_secrets(
     monkeypatch.setenv("GITHUB_TOKEN", "secret-gh")
     monkeypatch.setenv("GH_TOKEN", "secret-cli")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "secret-aws")
+    monkeypatch.setenv("PYTHONPATH", "/untrusted/runner/site")
     monkeypatch.setenv("PPMA_LLM_BASE_URL", "http://127.0.0.1:18081/v1")
     child_env: dict[str, str] = {}
 
@@ -202,7 +203,8 @@ def test_successful_child_never_kills_reaped_process_and_strips_ci_secrets(
     assert result["calls_used"] == 1
     assert child_env["PPMA_LLM_BASE_URL"] == "http://127.0.0.1:18081/v1"
     assert child_env["PYTHONSAFEPATH"] == "1"
-    assert not {"GITHUB_TOKEN", "GH_TOKEN", "AWS_SECRET_ACCESS_KEY", "PYTHONPATH"} & set(child_env)
+    assert not {"GITHUB_TOKEN", "GH_TOKEN", "AWS_SECRET_ACCESS_KEY"} & set(child_env)
+    assert child_env["PYTHONPATH"] == str(tmp_path.resolve())
 
 
 def test_timeout_cleanup_failure_is_bounded_and_fail_closed(
@@ -273,3 +275,40 @@ def test_timed_out_case_kills_process_group(
     assert result["state"] == "FAIL"
     assert result["reason"] == "entrypoint timeout"
     assert killed == [12345]
+
+
+def test_isolated_worker_imports_and_executes_from_pinned_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Actual subprocess under -m + PYTHONSAFEPATH=1, no inherited site path."""
+    import shutil
+
+    case = _executable_case()
+    case.entrypoint = "tests/scenarios/synthetic_case.py::run"
+    package = tmp_path / "tests" / "scenarios"
+    package.mkdir(parents=True)
+    (package.parent / "__init__.py").write_text("")
+    (package / "__init__.py").write_text("")
+    shutil.copyfile(Path(runner.__file__).parent / "case_worker.py", package / "case_worker.py")
+    (package / "synthetic_case.py").write_text(
+        "def run(case, context):\n"
+        "    return {'steps': [True], 'predicates': [True], "
+        "'hard_invariants': True, 'calls_used': 0}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PYTHONPATH", "/untrusted/runner/site")
+    monkeypatch.setenv("GITHUB_TOKEN", "never-pass-to-child")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("PPMA_LLM_API_KEY", raising=False)
+    result = runner._case_result(
+        tmp_path,
+        cast(Scenario, SimpleNamespace(id="synthetic-family")),
+        case,
+        "a" * 64,
+        agent="fake",
+        model="synthetic-model",
+        backend="openai-compat",
+        platform="linux",
+    )
+    assert result["state"] == "OBSERVED_PASS"
+    assert result["calls_used"] == 0
