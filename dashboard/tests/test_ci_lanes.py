@@ -163,6 +163,9 @@ class LaneLayoutTests(unittest.TestCase):
         self.assertIsNone(by_key['main']['collected_since'])
         _, by_key = lanes([run(1)], collected_since={'pr': '2026-01-01T00:00:00Z'})
         self.assertIsNone(by_key['pr']['collected_since'])
+        # A bound on the window's first day leaves part of that day unread, so it stays.
+        _, by_key = lanes([run(1)], collected_since={'pr': '2026-08-24T01:00:00Z'})
+        self.assertEqual(by_key['pr']['collected_since'], '2026-08-24')
         # A single instant still applies to every lane (the incremental path passes one).
         doc, _ = lanes([run(1)], collected_since='2026-09-10T00:00:00Z')
         self.assertEqual({lane['collected_since'] for lane in doc['lanes']}, {'2026-09-10'})

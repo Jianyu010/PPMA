@@ -21,11 +21,13 @@ from .github import GitHubError
 SLICES = (("schedule", 3), ("workflow_dispatch", 2), ("push", 6), ("merge_group", 1))
 RECENT_PAGES = 1
 PAGE_SIZE = 100
-# The trigger that sets each lane's cadence: a lane is read back as far as the trigger
-# it exists for. A night's lane follows the schedule, so a night that was read and did
-# not run stays an empty cell instead of being hatched as unread.
-LANE_CADENCE = {"pr": "recent", "main": "push", "merge_queue": "merge_group",
-                "daily": "schedule", "release": "push"}
+# Every trigger that can feed a lane. A lane's bound is the oldest of its feeds, so a
+# truncated manual dispatch cannot hide behind a complete schedule or push slice. A
+# night's lane follows the schedule, so a night that was read and did not run stays an
+# empty cell instead of being hatched as unread.
+LANE_CADENCE = {"pr": ("recent",), "main": ("push", "workflow_dispatch"),
+                "merge_queue": ("merge_group",), "daily": ("schedule", "workflow_dispatch"),
+                "release": ("push", "workflow_dispatch")}
 
 
 def _oldest(rows):
@@ -34,10 +36,12 @@ def _oldest(rows):
 
 
 def _page(gh, repo, *, event, since, pages, page_size, optional):
-    """Page one trigger's runs, newest first, and say whether the window was reached.
+    """Page one trigger's runs, newest first.
 
-    ``optional`` slices (the per-trigger ones) degrade to a gap when GitHub
-    refuses them; the repository's newest runs are required for the PR lane.
+    Returns ``(rows, complete, failed)``: ``complete`` means the window's start was
+    reached, and ``failed`` means GitHub refused a page (or answered without a run
+    list) before that. ``optional`` slices degrade to a gap; the repository's newest
+    runs are required for the PR lane.
     """
     rows, complete = [], False
     for page in range(1, pages + 1):
@@ -45,10 +49,13 @@ def _page(gh, repo, *, event, since, pages, page_size, optional):
         if event:
             params["event"] = event
         try:
-            found = gh.get(f"/repos/{repo}/actions/runs", params).get("workflow_runs") or []
+            payload = gh.get(f"/repos/{repo}/actions/runs", params)
+            if not isinstance(payload, dict) or not isinstance(payload.get("workflow_runs"), list):
+                raise GitHubError("runs response has no workflow_runs list")
+            found = payload["workflow_runs"]
         except GitHubError:
             if optional:
-                return rows, False
+                return rows, False, True
             raise
         rows.extend(found)
         if len(found) < page_size:
@@ -58,13 +65,17 @@ def _page(gh, repo, *, event, since, pages, page_size, optional):
         if oldest is not None and oldest < since:
             complete = True
             break
-    return rows, complete
+    return rows, complete, False
 
 
 def _displayed(row, patterns):
     """A push run only reaches a lane when its workflow is one the board draws."""
     name = row.get("name") or ""
-    return any(re.search(pattern, name, re.I) for pattern in patterns)
+    if any(re.search(pattern, name, re.I) for pattern in patterns):
+        return True
+    # GitHub names a run by its workflow path when the file fails to parse. Keep that
+    # startup failure: a broken workflow file must be visible, not filtered away.
+    return row.get("conclusion") == "startup_failure" and bool(re.search(r"\.ya?ml$", name, re.I))
 
 
 def collect(gh, repo, now, *, days=WINDOW_DAYS, slices=SLICES, recent_pages=RECENT_PAGES,
@@ -80,23 +91,27 @@ def collect(gh, repo, now, *, days=WINDOW_DAYS, slices=SLICES, recent_pages=RECE
     since = window_start(now, days)
     runs, reach = {}, {}
     for event, pages in slices:
-        rows, complete = _page(gh, repo, event=event, since=since, pages=pages,
-                               page_size=page_size, optional=True)
-        reach[event] = None if complete else _oldest(rows)
+        rows, complete, failed = _page(gh, repo, event=event, since=since, pages=pages,
+                                       page_size=page_size, optional=True)
+        bound = None if complete else _oldest(rows)
+        # A refused first page has no rows to bound; mark the whole window unread.
+        reach[event] = bound or (now if failed else None)
         for row in rows:
             if event == "push" and patterns and not _displayed(row, patterns):
                 continue
             if row.get("id") is not None:
                 runs.setdefault(row["id"], row)
-    rows, complete = _page(gh, repo, event=None, since=since, pages=recent_pages,
-                           page_size=page_size, optional=False)
+    rows, complete, _ = _page(gh, repo, event=None, since=since, pages=recent_pages,
+                              page_size=page_size, optional=False)
     reach["recent"] = None if complete else _oldest(rows)
     for row in rows:
         if row.get("id") is not None:
             runs.setdefault(row["id"], row)
     coverage = {}
-    for lane, cadence in LANE_CADENCE.items():
-        bound = reach.get(cadence)
-        # ISO text keeps the snapshot JSON-ready and matches the incremental path's input.
+    for lane, cadences in LANE_CADENCE.items():
+        bounds = [reach.get(cadence) for cadence in cadences]
+        # The earliest feed gap is the lane's gap; None only when every feed reached
+        # the window start. ISO text keeps the snapshot JSON-ready.
+        bound = min((value for value in bounds if value is not None), default=None)
         coverage[lane] = bound.isoformat() if bound else None
     return runs, coverage

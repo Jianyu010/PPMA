@@ -223,7 +223,8 @@
     if (!L) return empty('分层历史会在下一次采集后出现');
     const zone = L.zone || 'UTC+8';
     // Each lane pages its own trigger, so a lane hatches only the days it did not reach.
-    const uncollected = (lane, day) => lane.collected_since && day < lane.collected_since;
+    // The boundary day is only partly read, so it hatches too.
+    const uncollected = (lane, day) => lane.collected_since && day <= lane.collected_since;
     const gaps = L.lanes.some((lane) => lane.collected_since);
     const outcomes = (runs) => LANE_OUTCOMES.map(([key, name]) => [name, runs.filter((r) => r.outcome === key).length]).filter(([, count]) => count).map(([name, count]) => `${name} ${count}`).join(' · ');
     const rows = Object.keys(LANE_SOURCE).map((key) => L.lanes.find((lane) => lane.key === key)).filter(Boolean).map((lane) => {

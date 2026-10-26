@@ -175,7 +175,8 @@ def build_lanes(runs, *, default_branch, now, rules=None, prs=(), days=WINDOW_DA
         since = parse(bounds.get(key))
         since = since.astimezone(zone).date() if since else None
         rows.append({"key": key, "label": label,
-                     "collected_since": since.isoformat() if since and since > first else None,
+                     # A bound on the window's first day still leaves part of that day unread.
+                     "collected_since": since.isoformat() if since and since >= first else None,
                      "days": columns, "summary": {
                          "total": sum(counts.values()), **{name: counts[name] for name in ("success", "failure", "cancelled", "running", "other")},
                          "success_rate": round(counts["success"] * 100 / decided, 1) if decided else None,

@@ -90,7 +90,21 @@ class CollectTests(unittest.TestCase):
             (None, 1): [run(2, 0, 'pull_request')],
         })
         self.assertEqual(sorted(runs), [1, 2])
-        self.assertIsNone(coverage['daily'])
+        # A refused first page read none of the window: hatch all of it, never claim
+        # the night did not run.
+        self.assertEqual(coverage['daily'], NOW.isoformat())
+
+    def test_a_truncated_manual_slice_bounds_every_lane_it_feeds(self):
+        # The schedule is exhausted and push is a short page, but the dispatch page
+        # stopped early, so the lanes it feeds must still hatch their older days.
+        _, coverage, _ = collect_with({
+            ('workflow_dispatch', 1): [run(1, 1, 'workflow_dispatch'), run(2, 2, 'workflow_dispatch')],
+            ('push', 1): [run(3, 1, 'push')],
+            (None, 1): [run(4, 0, 'pull_request')],
+        })
+        self.assertEqual(coverage['main'], '2026-09-22T01:00:00+00:00')
+        self.assertEqual(coverage['daily'], '2026-09-22T01:00:00+00:00')
+        self.assertEqual(coverage['release'], '2026-09-22T01:00:00+00:00')
 
     def test_the_push_slice_keeps_only_the_board_workflows(self):
         # A branch pushing an unrelated workflow file must not flood the main lane.
@@ -98,6 +112,16 @@ class CollectTests(unittest.TestCase):
             ('push', 1): [run(1, 1, 'push'), {**run(2, 1, 'push'), 'name': '.github/workflows/nightly.yml'}],
         }, patterns=('^CI$',))
         self.assertEqual(list(runs), [1])
+
+    def test_a_path_named_startup_failure_stays_with_its_lane(self):
+        # GitHub names a run by its workflow path when the file fails to parse; the
+        # broken workflow must be visible, not filtered out as an unrelated push.
+        broken = {**run(2, 1, 'push'), 'name': '.github/workflows/broken.yml',
+                  'conclusion': 'startup_failure'}
+        runs, _, _ = collect_with({
+            ('push', 1): [run(1, 1, 'push'), broken],
+        }, patterns=('^CI$',))
+        self.assertEqual(sorted(runs), [1, 2])
 
     def test_the_newest_runs_are_required(self):
         with self.assertRaises(GitHubError):
