@@ -22,6 +22,7 @@ from tests.scenarios.vote import (
     ScenarioVote,
     Tier,
     _attempt_result,
+    _run_pin_identity,
     _trusted_judge_matches,
     _valid_judge_evidence,
     vote_case,
@@ -113,6 +114,7 @@ def render_scenario(
     assessed_on: date,
     tier: Tier,
     trusted_judge_sources: Mapping[str, Mapping[tuple[int, int], TrustedJudgeSource]] | None = None,
+    case_pins: Mapping[str, EvidencePin] | None = None,
 ) -> dict[str, Any]:
     """Include each execution and its vote; never include raw answers or transcript.
 
@@ -134,6 +136,18 @@ def render_scenario(
         raise ValueError("duplicate input case IDs")
     if set(originals) != {vote.id for vote in result.cases}:
         raise ValueError("case evidence and votes disagree")
+    if case_pins is not None:
+        if (
+            not isinstance(case_pins, Mapping)
+            or set(case_pins) != set(expected_case_ids)
+            or any(not isinstance(pin, EvidencePin) or not pin.valid() for pin in case_pins.values())
+            or any(_run_pin_identity(pin) != _run_pin_identity(expected_pin) for pin in case_pins.values())
+            or len({pin.case_hash for pin in case_pins.values()}) != len(case_pins)
+        ):
+            raise ValueError("trusted manifest needs one distinct, valid case pin per selected case")
+    trusted_pins = (
+        case_pins if case_pins is not None else {case.id: expected_pin for case in cases}
+    )
     if result.required_invariants != required_invariants or any(
         vote.required_invariants != required_invariants for vote in result.cases
     ):
@@ -141,7 +155,8 @@ def render_scenario(
     if any(vote.assessed_on != assessed_on for vote in result.cases):
         raise ValueError("report and case votes disagree on assessment date")
     for vote in result.cases:
-        if vote.expected_pin != expected_pin:
+        pin = trusted_pins[vote.id]
+        if vote.expected_pin != pin:
             raise ValueError("report and vote disagree on evidence pin")
         sources = (
             trusted_judge_sources.get(vote.id)
@@ -150,7 +165,7 @@ def render_scenario(
         )
         computed = vote_case(
             originals[vote.id],
-            expected_pin,
+            pin,
             tier=tier,
             today=assessed_on,
             required_invariants=required_invariants,
@@ -168,6 +183,7 @@ def render_scenario(
     rows = []
     for vote in result.cases:
         case = originals[vote.id]
+        pin = trusted_pins[vote.id]
         sources = (
             trusted_judge_sources.get(vote.id)
             if isinstance(trusted_judge_sources, Mapping)
@@ -178,7 +194,7 @@ def render_scenario(
             source = _source_for(attempt, sources)
             verdict, reason, hard_failure = _attempt_result(
                 attempt,
-                expected_pin,
+                pin,
                 result.required_invariants,
                 trusted_judge_source=source,
             )
@@ -192,7 +208,7 @@ def render_scenario(
                     "verdict": verdict,
                     "reason": None if reason is None else (_reason(reason) or "invalid_evidence"),
                     "hard_failure": hard_failure,
-                    "pin": asdict(expected_pin) if attempt.pin == expected_pin else None,
+                    "pin": asdict(pin) if attempt.pin == pin else None,
                     "seed": _metric(attempt.seed),
                     "response_metadata": {
                         key: value
@@ -241,12 +257,13 @@ def render_scenario(
                         "wall_seconds": _metric(attempt.wall_seconds),
                         "cost_usd": _metric(attempt.cost_usd),
                     },
-                    "judge": _judge_audit(attempt.judge, expected_pin, source),
+                    "judge": _judge_audit(attempt.judge, pin, source),
                 }
             )
         rows.append(
             {
                 "id": case.id,
+                "evidence_pin": asdict(pin),
                 "status": case.status,
                 "differs_by": case.differs_by,
                 "quarantine_until": (
@@ -272,7 +289,16 @@ def render_scenario(
         "tier": tier,
         "assessed_on": assessed_on.isoformat(),
         "required_hard_invariants": sorted(result.required_invariants),
-        "evidence_pin": asdict(expected_pin),
+        "evidence_pin": (
+            asdict(expected_pin)
+            if case_pins is None
+            else {**asdict(expected_pin), "case_hash": None}
+        ),
+        "case_evidence_pins": (
+            {case_id: asdict(pin) for case_id, pin in sorted(case_pins.items())}
+            if case_pins is not None
+            else None
+        ),
         "verdict": result.verdict,
         "vote": {
             "rule": result.rule,
