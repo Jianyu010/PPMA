@@ -268,7 +268,7 @@ def test_generic_case_ledger_type_drives_negative_proof(tmp_path: Path) -> None:
 def test_invalid_report_case_never_launches_backend(tmp_path: Path) -> None:
     """A malformed manifest is FAIL, not a synthetic negative success."""
     case = tmp_path / "case.yaml"
-    case.write_text("steps: []\\nsteps: []\\n", encoding="utf-8")
+    case.write_text("steps: []\nsteps: []\n", encoding="utf-8")
 
     def never_run(_argv: list[str]) -> int:
         pytest.fail("invalid cases must not launch fake PPMA or Chromium")
