@@ -202,7 +202,6 @@ def test_malformed_attempt_shapes_are_redacted_and_auditable() -> None:
         assert report["cases"][0]["attempts"][0]["verdict"] in ("BLOCKED", "STALE")
 
 
-
 def test_corrupt_attempt_judge_min_score_pin_cannot_abort_or_leak_json() -> None:
     """A stale, forged numeric pin cannot crash or leak into the report."""
     trusted = replace(
