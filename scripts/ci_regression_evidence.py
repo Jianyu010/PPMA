@@ -231,8 +231,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.out:
             _write_new(args.out, rendered.encode("utf-8"))
             created.append(args.out)
-        print(rendered, end="")
     except Exception as exc:
+        # Only failures during rendering/publication can invalidate the files.
+        # Console echo is best effort and must not delete committed evidence.
         for path in reversed(created):
             with suppress(OSError):
                 path.unlink()
@@ -240,6 +241,12 @@ def main(argv: list[str] | None = None) -> int:
             parser.exit(2, f"BLOCKED: {exc}\n")
         # Never include tokens, API response bodies or private runner paths.
         parser.exit(2, "BLOCKED: authenticated comparison evidence unavailable\n")
+    try:
+        print(rendered, end="")
+    except (OSError, UnicodeError):
+        # A closed pipe is not a reason to erase authenticated, fsynced reports.
+        # Preserve the nonzero CLI result for callers that require stdout.
+        parser.exit(2, "BLOCKED: report stdout unavailable; committed files retained\n")
     return 0
 
 
