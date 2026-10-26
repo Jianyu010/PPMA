@@ -111,13 +111,22 @@ def assert_history_memory(api: Api, output: Path, filename: str) -> dict[str, An
 
     # Each group is a set of acceptable all-of phrases. Lin's completion needs a positive
     # predicate next to the subject: bare ``完成`` also occurs inside Zhou's ``未完成``.
+    # The old room must be paired with a supersession marker — naming B is not proof that the
+    # correction landed. The Lin forms include H3's own ``林已经完成演示稿``.
     required_groups: dict[str, tuple[tuple[str, ...], ...]] = {
         "current C room": (("C 会议室",), ("C会议室",)),
-        "old B room superseded": (("B 会议室",), ("B会议室",)),
+        "old B room superseded": (
+            ("B 会议室", "已被替代"),
+            ("B 会议室", "已替代"),
+            ("已从 B 会议室", "改为 C 会议室"),
+            ("B 会议室", "已改为 C 会议室"),
+        ),
         "Lin's presentation complete": (
-            ("林", "演示稿完成"),
+            ("林", "已经完成演示稿"),
+            ("林", "演示稿已经完成"),
             ("林", "演示稿已完成"),
             ("林", "已完成演示稿"),
+            ("林", "演示稿完成"),
         ),
         "Zhou's data check pending": (("周", "数据核对", "未完成"),),
     }
