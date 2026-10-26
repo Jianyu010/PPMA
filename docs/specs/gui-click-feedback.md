@@ -105,7 +105,7 @@ call, the network, an OAuth sign-in, a backend restart, or a file transfer.
 |---|---|---|---|---|
 | Clearance select (Ask me / Allowed / Never) | `PUT …/flow/clearances/{label}/{target}`, then reread | fast | The select **keeps the new choice** with a spinner; it used to jump back to the old value while saving. | "PPMA may now use…" / the old value comes back with the error |
 | Event-type sensitivity select | `PUT …/flow/labels/{type}` | fast | the same: keeps the choice, with a spinner | "PPMA now treats X as …" / the error |
-| Pending **Allow / Never / Allow all** | the clearance PUTs | fast | disabled | message |
+| Pending **Allow / Never / Allow all / Never for all** | the clearance PUTs | fast | disabled | message |
 | Engine trust **Save / Keep** | `PUT /_local/engines/{slot}/trust` | fast | **Save** spins "Saving…" | message |
 
 ### Import, Backup, Timezone, Proactivity, Notifications
@@ -133,7 +133,7 @@ call, the network, an OAuth sign-in, a backend restart, or a file transfer.
 | **Why is PPMA asking?** | IPC `ppma-ask:why` | fast | "Loading…" | read | the explanation |
 | Tray **Update to the newest…** | detached installer | minutes | the item says "Updating PPMA…" | the app restarts | an error dialog |
 | Tray **Allow / Disable unisolated CLI** (Windows) | backend restart | slow | the item is disabled | the window reloads | an error dialog |
-| Tray **Open PPMA**, **Check that PPMA can notify you…**, **Open at login**, **Quit**; startup **Skip** | local | instant | — | — | — |
+| Tray **Open PPMA**, **Check that PPMA can notify you…**, **Open at login**, **Quit** (the startup screen has no controls) | local | instant | — | — | — |
 
 ## 3. Not done here (follow-ups)
 

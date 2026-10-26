@@ -40,6 +40,40 @@ def test_zh_catalog_names_each_key_once() -> None:
     assert repeated == []
 
 
+def test_every_gui_string_has_a_zh_entry() -> None:
+    """#1478: a key the GUI passes to t/tx/tn with no zh entry shows English to a zh user."""
+    missing = sorted(i18n_report.keys() - i18n_report.catalog("zh").keys())
+    assert missing == []
+
+
+def test_zh_keeps_different_controls_apart() -> None:
+    """#1479: controls that do different things must not share one accessible name in zh."""
+    zh = i18n_report.catalog("zh")
+    for one, other in (("Ask", "Send"), ("Link", "Link it"), ("Allow", "Allowed")):
+        assert zh[one] != zh[other], (one, other)
+
+
+SCOPED_LABELS = {
+    "Update the {slot}": "Update",
+    "Test connection for the {slot}": "Test connection",
+    "Save the {slot}": "Save",
+    "Cancel editing the {slot}": "Cancel",
+    "Save what the {engine} may see": "Save",
+    "Save timezone": "Save",
+    "Read again: app events": "Read again",
+    "Read again: {name}": "Read again",
+    "Configure app to link your first one": "Configure app",
+}
+
+
+def test_scoped_aria_labels_contain_the_visible_label() -> None:
+    """#1479 F1/F2: an aria-label must contain the button's visible text (WCAG 2.5.3)."""
+    zh = i18n_report.catalog("zh")
+    for scoped, visible in SCOPED_LABELS.items():
+        assert scoped.startswith(visible), scoped
+        assert zh[scoped].startswith(zh[visible]), (zh[scoped], zh[visible])
+
+
 def test_report_finds_t_tx_and_tn_keys() -> None:
     keys = i18n_report.keys()
     assert {"Language", "Settings", "{n} min ago"} <= keys

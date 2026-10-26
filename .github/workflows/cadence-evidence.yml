@@ -161,7 +161,7 @@ jobs:
               echo "::error::BLOCKED: non-default agent needs a pinned model"
               exit 2
             fi
-            SOAK_MODEL=$(uv run ${PPMA_UV_LOCK:---locked} python -c \
+            SOAK_MODEL=$(env -u PYTHONPATH uv run ${PPMA_UV_LOCK:---locked} python -I -c \
               'from ppma.bootstrap import DEFAULT_LLM_MODEL; print(DEFAULT_LLM_MODEL)')
           fi
           # GITHUB_ENV applies only to subsequent steps. Pin this step's

@@ -35,7 +35,7 @@ def test_strict_gui_actions_and_loopback_origin() -> None:
         {"action": "expect", "role": "heading", "name": "X", "value": "x"},
         {"action": "click", "role": ["button"], "name": "Ask"},
         {"action": "click", "role": "button", "name": {"en": "Ask"}},
-        {"action": "click", "role": "button", "name": {"en": "", "zh": "发送"}},
+        {"action": "click", "role": "button", "name": {"en": "", "zh": "提交"}},
     ):
         with pytest.raises(GuiCaseError):
             validate_gui_step(invalid)
@@ -80,7 +80,7 @@ def test_accessible_control_interactions_do_not_require_chromium() -> None:
 def test_localized_accessible_names_are_exact() -> None:
     class Page:
         def get_by_role(self, role: str, *, name: str, exact: bool) -> Any:
-            assert (role, name, exact) == ("button", "发送", True)
+            assert (role, name, exact) == ("button", "提交", True)
 
             class Locator:
                 def click(self, *, timeout: int) -> None:
@@ -90,7 +90,7 @@ def test_localized_accessible_names_are_exact() -> None:
 
     _perform(
         Page(),
-        {"action": "click", "role": "button", "name": {"en": "Ask", "zh": "发送"}},
+        {"action": "click", "role": "button", "name": {"en": "Ask", "zh": "提交"}},
         language="zh",
     )
 
@@ -114,8 +114,12 @@ def test_broken_backend_route_has_no_ledger_proof(monkeypatch: Any) -> None:
         "_read_json",
         lambda origin, path: {"head": 0, "first": 1, "entries": []},
     )
-    with pytest.raises(GuiCaseError, match="expected >=1, found 0"):
+    with pytest.raises(gui_browser.GuiLedgerError, match="expected >=1, found 0") as raised:
         _check_ledger("http://127.0.0.1:8765", predicate)
+    # The failure names the exact predicate and count shortfall, never a free-text guess
+    # (#1461 F5): the report and validator consume these structured fields.
+    assert raised.value.predicate == predicate
+    assert raised.value.found == 0
 
 
 class _Route:

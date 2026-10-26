@@ -129,7 +129,7 @@ export function renderTimezone(root) {
           h(
             "div",
             { class: "row" },
-            h("button", { class: "btn btn-primary", type: "button", disabled: state.busy || sources.timezone.mode !== "live", onclick: save }, busyLabel(state.busy, t("Save"), t("Saving…"))),
+            h("button", { class: "btn btn-primary", type: "button", "aria-label": t("Save timezone"), disabled: state.busy || sources.timezone.mode !== "live", onclick: save }, busyLabel(state.busy, t("Save"), t("Saving…"))),
           ),
         ),
       state.message && h("p", { class: `message ${state.message.tone}`, "data-zone-message": "" }, state.message.text),

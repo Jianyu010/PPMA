@@ -69,6 +69,9 @@ const DISPATCH_KIND_LABELS = {
   "jiuwenswarm-a2a": "JiuwenSwarm (A2A)",
 };
 
+// How a sentence names each slot ("Test connection for the main agent").
+const SLOT_NAME = { main: t("main agent"), system1: t("System-1 model") };
+
 export function renderModel(root) {
   const state = {
     loaded: false, main: null, system1: null, s1Enabled: false, busy: null,
@@ -659,6 +662,7 @@ export function renderModel(root) {
             class: "btn btn-primary", type: "button",
             disabled: state.busy !== null,
             "data-engine-update": slot,
+            "aria-label": t("Update the {slot}", { slot: SLOT_NAME[slot] }),
             onclick: () => {
               editing[slot] = true;
               editingSaved[slot] = true;
@@ -670,6 +674,7 @@ export function renderModel(root) {
             class: "btn", type: "button",
             disabled: state.busy !== null || !isTestable(slot),
             "data-engine-test": slot,
+            "aria-label": t("Test connection for the {slot}", { slot: SLOT_NAME[slot] }),
             onclick: () => test(slot),
           }, busyLabel(state.busy === `test-${slot}`, t("Test connection"), t("Testing…"))),
         ),
@@ -693,13 +698,14 @@ export function renderModel(root) {
       h(
         "div",
         { class: "row" },
-        h("button", { class: "btn btn-primary", type: "button", disabled: state.busy !== null, onclick: () => save(slot) }, busyLabel(state.busy === `save-${slot}`, t("Save"), t("Saving…"))),
+        h("button", { class: "btn btn-primary", type: "button", "aria-label": t("Save the {slot}", { slot: SLOT_NAME[slot] }), disabled: state.busy !== null, onclick: () => save(slot) }, busyLabel(state.busy === `save-${slot}`, t("Save"), t("Saving…"))),
         // Update opened this editor over a saved slot: Cancel drops the edits and goes back to
         // the read-only summary without saving (#818 F1).
         editing[slot] && editingSaved[slot] && h("button", {
           class: "btn", type: "button",
           disabled: state.busy !== null,
           "data-engine-cancel": slot,
+          "aria-label": t("Cancel editing the {slot}", { slot: SLOT_NAME[slot] }),
           onclick: () => {
             editing[slot] = false;
             editingSaved[slot] = false;
@@ -715,6 +721,7 @@ export function renderModel(root) {
           class: "btn", type: "button",
           disabled: state.busy !== null || !isTestable(slot),
           "data-engine-test": slot,
+          "aria-label": t("Test connection for the {slot}", { slot: SLOT_NAME[slot] }),
           onclick: () => test(slot),
         }, busyLabel(state.busy === `test-${slot}`, t("Test connection"), t("Testing…"))),
       ),
@@ -941,7 +948,6 @@ export function renderModel(root) {
   };
 
   // A test or save outlives the panel (#739): closed mid-way, its outcome shows on the home screen.
-  const SLOT_NAME = { main: t("main agent"), system1: t("System-1 model") };
   const OPEN_MODEL = { label: t("Open"), run: () => { window.location.hash = "model"; } };
   const outlive = (key, text, done, failed, action) =>
     track(key, { text, done, failed, action: OPEN_MODEL, visible: () => !disposed }, action);
