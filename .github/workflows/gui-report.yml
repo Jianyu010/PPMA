@@ -35,7 +35,8 @@ jobs:
     # its own failure into a pass, F1) and must not come from the inherited event name (a
     # reusable workflow sees its caller's event, so a hand-dispatched Nightly would look like
     # a hand dispatch of this file, F2). It comes from the caller's own workflow file instead:
-    # a dispatch cannot choose which file it is.
+    # a dispatch cannot choose which file it is. Requiring this repository and
+    # main-branch path also rejects another repo's identically named workflow.
     # The CN tier-1 pool, not `ppma-gate`: hp-laptop's `ppma-gate` runners are the only ones that
     # ever answered this lane and they now fail at `Set up runner` before any step runs
     # (run 40367573273, 2026-10-26), while the CN pool is online and needs nothing from this host.
@@ -56,11 +57,20 @@ jobs:
             echo "::error::GUI report only accepts refs/heads/main (got $GITHUB_REF)"
             exit 1
           fi
+          # Do not grant advisory mode to a foreign repository's nightly.yml or
+          # a tag/feature-ref version of this workflow. The dispatch input is never
+          # trusted as a source of authority.
+          if [[ "$GITHUB_REPOSITORY" != "Jianyu010/PPMA" ]]; then
+            echo "::error::GUI report requires Jianyu010/PPMA (got $GITHUB_REPOSITORY)"
+            exit 1
+          fi
+          expected_gui="Jianyu010/PPMA/.github/workflows/gui-report.yml@refs/heads/main"
+          expected_nightly="Jianyu010/PPMA/.github/workflows/nightly.yml@refs/heads/main"
           case "$CALLER" in
             # A direct dispatch of this file is strict, whatever its input claims.
-            */.github/workflows/gui-report.yml@*) advisory=false ;;
+            "$expected_gui") advisory=false ;;
             # The Nightly caller owns the tolerance: scheduled or hand-dispatched night alike.
-            */.github/workflows/nightly.yml@*)
+            "$expected_nightly")
               if [[ "$SOFT_FAIL" == true ]]; then advisory=true; else advisory=false; fi ;;
             *)
               echo "::error::unexpected GUI report caller: $CALLER"
@@ -81,6 +91,10 @@ jobs:
     # The step caps already sum to 76 minutes; the outer cap keeps its 20-minute headroom for
     # validation, receipts and the artifact upload on top of them.
     timeout-minutes: 100
+    # Separate this GUI invocation's uv cache from other jobs/attempts even if
+    # this job later returns to self-hosted. All uv commands share a private cache.
+    env:
+      UV_CACHE_DIR: ${{ runner.temp }}/ppma-gui-uv-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Fetch exact main tree via GitHub API
         timeout-minutes: 5
