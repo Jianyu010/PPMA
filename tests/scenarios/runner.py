@@ -291,9 +291,7 @@ def run(
         repeats = report["repeats_per_case"]
         # Reserve every repeat before starting any child or spending model calls.
         budget = (
-            0
-            if backend == "fake"
-            else sum(case.budget.calls * repeats for _, case, _ in selected)
+            0 if backend == "fake" else sum(case.budget.calls * repeats for _, case, _ in selected)
         )
         report["selected_cases"] = len(selected)
         report["planned_attempts"] = len(selected) * repeats
