@@ -3,6 +3,7 @@
 The parent accepts only a narrow, redacted assertion receipt. Stdout/stderr
 from the entrypoint never enter Actions artifacts.
 """
+
 from __future__ import annotations
 
 import json
