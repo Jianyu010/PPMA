@@ -462,6 +462,8 @@ jobs:
   # lanes finish. A fail/skip still yields BLOCKED evidence; no release write.
   candidate-inputs:
     needs: [audit, weekly, weekly_fake, missions-weekly]
+    # Artifact observation must not turn an otherwise green Weekly into a red run.
+    continue-on-error: true
     if: ${{ always() && needs.audit.result == 'success' && github.ref == 'refs/heads/main' }}
     runs-on: [self-hosted, ppma-gate]
     timeout-minutes: 15
