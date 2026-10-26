@@ -1,5 +1,6 @@
 """Offline regression for independent case votes and hard-invariant precedence."""
 
+import hashlib
 import unittest
 from collections.abc import Sequence
 from dataclasses import replace
@@ -78,7 +79,19 @@ def case(
 
 def scenario(cases: Sequence[CaseVote], *, tier: Tier) -> ScenarioVote:
     """Supply an explicit selection manifest to the aggregator in every test."""
-    return vote_scenario(cases, tier=tier, expected_case_ids=[case.id for case in cases])
+    # Older single-case fixtures share PIN; assign deterministic independent
+    # hashes only in this test helper, never in production aggregation.
+    distinct = tuple(
+        replace(
+            item,
+            expected_pin=replace(
+                item.expected_pin,
+                case_hash=hashlib.sha256(item.id.encode("utf-8")).hexdigest(),
+            ),
+        )
+        for item in cases
+    )
+    return vote_scenario(distinct, tier=tier, expected_case_ids=[case.id for case in cases])
 
 
 class CaseVoteTests(unittest.TestCase):
