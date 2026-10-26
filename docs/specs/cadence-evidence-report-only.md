@@ -20,8 +20,9 @@ checkout in this environment, and the full CI gate still must run remotely.
 | API | Job | External authorization still needed |
 | --- | --- | --- |
 | `nightly`, `newest_nightly` | Decide if one exact main SHA has complete `check`/`soak`/`live` evidence, latest attempt wins | Trusted Actions receipt collector, main ancestry, actual `ci_nightly_tag.py` |
-| `weekly` | Propose `weekly/YYYY-MM-DD` on a proven Nightly SHA, only after full automated evidence and artifact hashes | Approved scenario runner (#1285), full retained artifacts, live budget, scheduling |
+| `weekly` | Propose `weekly-YYYY-MM-DD` on a proven Nightly SHA, only after full automated evidence and artifact hashes | Approved scenario runner (#1285), full retained artifacts, live budget, scheduling |
 | `immutable_ref` | Plan create-if-absent or identical-ref no-op; reject tag conflict | Server-side atomic GitHub ref creation and collision re-read |
+| `advance_latest_weekly_pass` | Opt-in forward-only pointer on an existing immutable Weekly tag; reject off-main ancestry, rewind, race and unverifiable write | Authenticated complete Weekly PASS; trusted main-only runner; explicit activation PR |
 | `freeze_candidate` | Freeze SHA and all 6 input digests before cutoff | Explicit #1283 decision; immutable on-server manifest and cutoff schedule |
 | `release_evidence` | Refuse stale, partial, failed or unauthenticated required matrix/manual proof | #1288 physical GUI matrix, authorized human signers, current release PR and merge-gate |
 
