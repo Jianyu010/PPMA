@@ -164,14 +164,14 @@ never reads a pre-populated local history as proof, and duplicate prior run
 IDs cannot inflate the five-green baseline.
 
 ```bash
-GITHUB_REPOSITORY=Jianyu010/PPMA GITHUB_TOKEN=<read-only-token> \\
-  uv run --locked python -m scripts.ci_regression_evidence \\
-  --candidate-run-id <candidate-actions-run-id> \\
-  --candidate-sha <candidate-full-40-character-main-sha> \\
-  --prior-run-id <older-run-id-1> --prior-run-id <older-run-id-2> \\
-  --prior-run-id <older-run-id-3> --prior-run-id <older-run-id-4> \\
-  --prior-run-id <older-run-id-5> \\
-  --case core-confidence/respond-once \\
+GITHUB_REPOSITORY=Jianyu010/PPMA GITHUB_TOKEN=<read-only-token> \
+  uv run --locked python -m scripts.ci_regression_evidence \
+  --candidate-run-id <candidate-actions-run-id> \
+  --candidate-sha <candidate-full-40-character-main-sha> \
+  --prior-run-id <older-run-id-1> --prior-run-id <older-run-id-2> \
+  --prior-run-id <older-run-id-3> --prior-run-id <older-run-id-4> \
+  --prior-run-id <older-run-id-5> \
+  --case core-confidence/respond-once \
   --out report.json --markdown-out summary.md
 ```
 
