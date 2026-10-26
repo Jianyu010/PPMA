@@ -73,6 +73,7 @@ def _case_result(
             "SSL_CERT_FILE",
             "PPMA_LLM_BASE_URL",
             "PPMA_LLM_MODEL",
+            "PPMA_AGENT_MODEL",
             "PPMA_AGENT_TIMEOUT",
             "PPMA_LLM_API_KEY",
             "OPENAI_API_KEY",
@@ -111,19 +112,31 @@ def _case_result(
         # Never signal a reaped successful worker: its PID may have been
         # recycled. On timeout, terminate the entire isolated process group.
         if timed_out or process.poll() is None:
+            # A failed process-group signal must not leave a live child behind.
+            # A direct kill is a best-effort fallback, not a claim that the
+            # entire group was cleaned up.
+            group_kill_failed = False
             try:
-                with contextlib.suppress(ProcessLookupError):
-                    if os.name == "posix":
-                        os.killpg(process.pid, signal.SIGKILL)
-                    else:
-                        process.kill()
+                if os.name == "posix":
+                    os.killpg(process.pid, signal.SIGKILL)
+                else:
+                    process.kill()
             except OSError:
-                result["state"], result["reason"] = "FAIL", "entrypoint cleanup failed"
-                return result
+                group_kill_failed = True
+                with contextlib.suppress(OSError):
+                    process.kill()
             try:
                 process.wait(timeout=5)
             except (OSError, subprocess.TimeoutExpired):
-                result["state"], result["reason"] = "FAIL", "entrypoint cleanup failed"
+                with contextlib.suppress(OSError):
+                    process.kill()
+                try:
+                    process.wait(timeout=5)
+                except (OSError, subprocess.TimeoutExpired):
+                    result["state"], result["reason"] = "FAIL", "entrypoint cleanup failed"
+                    return result
+            if group_kill_failed:
+                result["state"], result["reason"] = "FAIL", "entrypoint group cleanup unverified"
                 return result
         if timed_out:
             result["state"], result["reason"] = "FAIL", "entrypoint timeout"
@@ -184,6 +197,7 @@ def run(
     max_calls: int,
     out: Path,
     sha: str,
+    scenario_root: Path | None = None,
 ) -> int:
     """Emit a bounded redacted receipt even when no case can be executed."""
     report: dict[str, Any] = {
@@ -200,6 +214,7 @@ def run(
         "state": "BLOCKED",
         "weekly_checkpoint": "NOT_AUTHORIZED",
         "stable_release": "NOT_AUTHORIZED",
+        "d9_invariants": "NOT_VERIFIED",
     }
     try:
         if (
@@ -214,7 +229,13 @@ def run(
         ):
             report["reason"] = "invalid pinned run identity or execution budget"
             return 2
-        entries = load_reservoir(root / "tests" / "scenarios")
+        selected_root = (
+            scenario_root if scenario_root is not None else root / "tests" / "scenarios"
+        ).resolve()
+        if not selected_root.is_relative_to(root.resolve()):
+            report["reason"] = "scenario root outside pinned repository"
+            return 2
+        entries = load_reservoir(selected_root)
         selected = [
             (scenario, case, digest)
             for scenario, cases in entries
