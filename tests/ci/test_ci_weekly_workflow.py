@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any, cast
 
@@ -307,12 +308,62 @@ def test_weekly_fake_lane_is_exact_sha_model_free_and_read_only() -> None:
     ):
         assert f"-u {secret}" in command
         assert f"-u {secret}" in install
-    assert "PYTHONSAFEPATH=1" in command
-    assert "PYTHONSAFEPATH=1" in install
+    # Unset even a poisoned inherited safe-path flag: -m must import tests
+    # from the authenticated candidate checkout, not from a global package.
+    assert "-u PYTHONSAFEPATH" in command
+    assert "-u PYTHONSAFEPATH" in install
+    assert "PYTHONSAFEPATH=1" not in command
+    assert "PYTHONSAFEPATH=1" not in install
     assert "make live" not in command
     assert "make soak" not in command
     assert "git push" not in command
 
+
+
+def test_weekly_fake_candidate_import_with_poisoned_runner_safe_path(tmp_path: Path) -> None:
+    """A runner-level -P must not hide the authenticated tests.scenarios module."""
+    if shutil.which("bash") is None:
+        pytest.skip("The production Actions lane uses bash on Linux")
+    package = tmp_path / "tests" / "scenarios"
+    package.mkdir(parents=True)
+    (package.parent / "__init__.py").write_text("", encoding="utf-8")
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "__main__.py").write_text(
+        'print("PINNED_CANDIDATE_OK")\\n', encoding="utf-8"
+    )
+    env = os.environ.copy()
+    env.update(
+        PYTHONPATH=str(tmp_path / "poisoned-runner-site"),
+        PYTHONSAFEPATH="1",
+        PYTHON_BIN=sys.executable,
+    )
+    # Negative control: stripping PYTHONPATH alone does not undo inherited -P.
+    blocked = subprocess.run(
+        ["bash", "-c", 'env -u PYTHONPATH "$PYTHON_BIN" -m tests.scenarios'],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert blocked.stdout.strip() != "PINNED_CANDIDATE_OK"
+
+    recovered = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'env -u PYTHONPATH -u PYTHONSAFEPATH "$PYTHON_BIN" -m tests.scenarios',
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert recovered.returncode == 0, recovered.stderr
+    assert recovered.stdout.strip() == "PINNED_CANDIDATE_OK"
 
 def test_weekly_fake_uploads_observation_not_release_proof() -> None:
     """Failure or missing fake coverage remains inspectable, never promoted."""
