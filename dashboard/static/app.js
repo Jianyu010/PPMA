@@ -414,6 +414,92 @@
       return { ...lane, days, collected_since: lane.collected_since && (!from || lane.collected_since >= from) ? lane.collected_since : null, summary: { total: runs.length, success, failure, cancelled: by('cancelled'), running: by('running'), other: by('other'), success_rate: success + failure ? Math.round((success * 1000) / (success + failure)) / 10 : null, median_duration_s: median } };
     }) });
 
+  // ------------------------------------------------------------ morning brief
+  // One card for the release manager: verdict, last night, release readiness and
+  // the deduplicated actions. Everything below it is the detailed evidence.
+  const MORNING_TONE = { critical: 'bad', warn: 'warn', good: 'good' };
+  const MORNING_LEVEL = { critical: '红', warn: '黄', good: '绿' };
+  const MORNING_STATE = { not_due: '未到期', blocked: '候选阻塞', ready: '候选就绪', pr_open: 'PR 待合并', pr_failing: 'PR 检查失败' };
+  const KIND_LABEL = { infra: '基础设施', flake: '不稳定', regression: '回归', model: '模型/网关', config: '配置', test: '测试缺口', security: '安全', perf: '性能', docs: '文档', unknown: '待定' };
+  const SEV_TONE = { critical: 'critical', high: 'warn', medium: 'info', low: 'info' };
+
+  const morningCard = (M, snap) => {
+    if (!M) return '';
+    const v = M.verdict || {}, nigh = M.nightly || {}, rel = M.release || {}, trends = M.trends || {};
+    const nt = trends.nightly || {}, ft = trends.findings || {}, latest = nigh.latest, triage = M.triage || [];
+    const tone = MORNING_TONE[v.level] || '';
+    const stageName = { check: 'check', soak: 'soak', live: 'live', 'status-summary': 'summary', report: 'report' };
+    const stageChip = (job) => {
+      const mark = job.conclusion === 'success' ? '✓' : job.conclusion === 'failure' || job.conclusion === 'timed_out' ? '✗' : job.conclusion === 'skipped' ? '–' : '·';
+      return `<span class="stage ${CONCLUSION_TONE[job.conclusion] || ''}" title="${esc(`${job.name}: ${CONCLUSION_NAME[job.conclusion] || job.conclusion || '未完成'}`)}">${esc(stageName[job.name] || job.name)} <b>${mark}</b></span>`;
+    };
+    const proofChip = (label, value) => `<span class="proof ${value === true ? 'good' : value === false ? 'bad' : 'unknown'}"${tip(value === true ? `${label} 已运行并通过` : value === false ? `${label} 没有运行` : `${label} 证据未采集`)}>${esc(label)} ${value === true ? '✓' : value === false ? '未运行' : '未知'}</span>`;
+    // The badge has to say what the release panel says. Proof alone is not enough: the
+    // backend's candidate is also green, on the default branch and newer than the last
+    // stable release, so a failed night with a finished soak must not wear the badge.
+    const isCandidate = (run, release) => Boolean(run && run.proof?.proved === true && release?.candidate?.id === run.id);
+    const reasonLine = (r) => `<li><span class="sev ${r.severity === 'critical' ? 'critical' : 'warn'}"></span><span>${esc(r.text)}</span>${r.href ? (r.href.startsWith('https://') ? link(r.href, '详情') : `<a href="${esc(r.href)}">详情</a>`) : ''}</li>`;
+    const triageRow = (t) => {
+      const href = t.href || '#ci';
+      const open = href.startsWith('https://') ? link(href, '打开') : `<a href="${esc(href)}">打开</a>`;
+      return `<li class="triage-row">
+        <span class="sev ${SEV_TONE[t.severity] || 'info'}"></span>
+        <div class="triage-body">
+          <div class="triage-title">${esc(t.title)}${(t.count || 1) > 1 ? `<span class="triage-count"${tip(`同一指纹已出现 ${t.count} 次`)}>×${n(t.count)}</span>` : ''}</div>
+          <div class="triage-meta"><span class="kind kind-${esc(t.kind || 'unknown')}">${esc(KIND_LABEL[t.kind] || t.kind || '待定')}</span><span>${esc(t.detail || '')}</span>${t.last_seen ? `<span>${ago(t.last_seen)}</span>` : ''}</div>
+          <div class="triage-action">${esc(t.action || '')}</div>
+        </div>${open}</li>`;
+    };
+    const kpi = (value, label, ktone = '') => `<div class="morning-kpi ${ktone}"><b>${value}</b><span>${esc(label)}</span></div>`;
+    const shown = triage.slice(0, 5), rest = triage.slice(5);
+    const nightly = `<section class="morning-block">
+      <h4>Nightly <span class="sub">${latest ? `${shortDateTime(latest.created_at)} · ${ago(latest.created_at)}` : '最近 30 天没有运行'}</span></h4>
+      ${latest ? `<div class="morning-line">${conclusionBadge(latest.conclusion || latest.status)}${latest.manual ? badge('手动', 'info') : ''}${link(latest.url, '运行')}<span class="muted">${esc(latest.sha || '')}</span></div>
+        <div class="stages">${(latest.jobs || []).length ? latest.jobs.map(stageChip).join('') : badge('job 明细未采集', 'warn')}</div>
+        <div class="evidence">${proofChip('soak', latest.proof?.soak)}${proofChip('live', latest.proof?.live)}${isCandidate(latest, rel) ? badge('可作发版候选', 'good') : ''}</div>
+        ${(latest.failed_jobs || []).length ? `<ul class="failed-jobs">${latest.failed_jobs.map((j) => `<li>${link(j.url || latest.url, esc(j.name))}${(j.failed_steps || []).length ? ` <span class="muted">${esc(j.failed_steps.join('、'))}</span>` : ''}</li>`).join('')}</ul>` : ''}`
+      : `<div class="muted">${esc(nigh.missing ? '计划时间已过，仍没有 Nightly 运行。' : '还没有 Nightly 记录。')}</div>`}
+      ${nigh.missing && latest ? `<div class="morning-alert">本期计划 ${shortDateTime(nigh.last_expected)}，最近一次早于计划。</div>` : ''}
+    </section>`;
+    const release = `<section class="morning-block">
+      <h4>发版 <span class="sub">按日程 ${esc(rel.next_due || '—')}</span></h4>
+      <div class="morning-line"><span class="release-state state-${esc(rel.status || '')}">${esc(MORNING_STATE[rel.status] || rel.status || '—')}</span><span class="muted">${esc(rel.summary || '')}</span></div>
+      <dl class="kv compact">
+        <dt>最新版本</dt><dd>${rel.last_tag ? `${link(rel.last_url, esc(rel.last_tag))} <span class="muted">${ago(rel.last_published_at)}</span>` : '—'}</dd>
+        <dt>下一版</dt><dd>${esc(rel.next_version || '—')}${rel.due ? ` <span class="muted">本期 ${esc(rel.due)}</span>` : ''}</dd>
+        <dt>候选</dt><dd>${rel.candidate ? `${link(rel.candidate.url, esc(rel.candidate.sha))} <span class="muted">${shortDateTime(rel.candidate.created_at)}</span>` : '—'}</dd>
+        <dt>Release PR</dt><dd>${rel.pr ? `${link(rel.pr.url, `#${rel.pr.number}`)} ${badge(rel.pr.checks === 'failure' ? '检查失败' : rel.pr.checks === 'success' ? '检查通过' : '检查未知', rel.pr.checks === 'failure' ? 'bad' : rel.pr.checks === 'success' ? 'good' : 'warn')}` : '—'}</dd>
+      </dl>
+      ${(rel.blockers || []).length ? `<ul class="blockers">${rel.blockers.map((b) => `<li>${esc(b)}</li>`).join('')}</ul>` : ''}
+    </section>`;
+    const trendPanel = `<section class="morning-block">
+      <h4>趋势 <span class="sub">近 ${n(M.window_days || 30)} 天</span></h4>
+      <div class="morning-kpis">
+        ${kpi(n(nt.green_streak), '连续通过', nt.green_streak >= 2 ? 'good' : '')}
+        ${kpi(pct(nt.success_rate), 'Nightly 通过率')}
+        ${kpi(hours(nt.mttr_hours), '失败恢复中位')}
+        ${kpi(dur(nt.median_duration_s), '中位耗时')}
+        ${kpi(n(ft.open), '开放 findings', ft.open ? 'warn' : 'good')}
+      </div>
+      <div class="morning-foot">主干通过率 ${pct(trends.main?.success_rate)}${trends.main?.green_streak != null ? ` · 连续通过 ${n(trends.main.green_streak)}` : ''}${ft.high ? ` · 高优 findings ${n(ft.high)}` : ''}</div>
+    </section>`;
+    return `<div class="card morning morning-${tone}">
+      <div class="morning-head">
+        <span class="morning-mark ${tone}">${esc(MORNING_LEVEL[v.level] || v.level || '—')}</span>
+        <div class="morning-title"><h3>${esc(v.headline || '晨报')}</h3><div class="sub">数据截至 ${date(M.generated_at || snap.generated_at)} · Nightly 下次计划 ${shortDateTime(nigh.next_expected)}</div></div>
+        <a class="btn small" href="#ci">CI 明细</a>
+      </div>
+      ${(v.reasons || []).length ? `<ul class="attention morning-reasons">${v.reasons.map(reasonLine).join('')}</ul>` : ''}
+      <div class="morning-grid">${nightly}${release}${trendPanel}</div>
+      <div class="morning-actions">
+        <h4>今天要做 <span class="sub">${triage.length ? `${n(triage.length)} 项，按严重度排序；同一指纹只出现一次` : '没有需要处理的事项'}</span></h4>
+        ${shown.length ? `<ul class="triage">${shown.map(triageRow).join('')}</ul>` : `<div class="muted">没有失败 job、开放 findings 或主干失败。</div>`}
+        ${rest.length ? `<details class="triage-more"><summary>还有 ${n(rest.length)} 项</summary><ul class="triage">${rest.map(triageRow).join('')}</ul></details>` : ''}
+      </div>
+      ${(M.notes || []).length ? `<ul class="notes morning-notes">${M.notes.map((note) => `<li>${esc(note)}</li>`).join('')}</ul>` : ''}
+    </div>`;
+  };
+
   function renderOverview(snap) {
     const S = snap.sections;
     const iss = S.issues?.data, prs = S.prs?.data, ci = S.ci?.data, tests = S.tests?.data, ops = S.ops?.data;
@@ -421,6 +507,7 @@
     const tagged = tests?.tagged, gate = tagged?.profiles?.find((p) => p.name === 'pr');
     const cov = tests?.coverage, lines = cov?.current?.totals?.lines?.percentage ?? cov?.value?.lines_pct;
     const releases = snap.releases || [], runsById = new Map((snap.quality?.runs || []).map((r) => [r.id, r]));
+    const morning = snap.sections?.morning?.data;
     const validation = (release) => (release.validation_run_ids || []).map((id) => runsById.get(id)).filter(Boolean)[0] || null;
     const hoursSince = (iso) => (iso ? (Date.now() - new Date(iso).getTime()) / 3600000 : Infinity);
 
@@ -452,9 +539,14 @@
     if (ops?.branches?.protection && !ops.branches.protection.enabled) hints.push(['info', `默认分支 ${esc(ops.branches.default)} 未启用分支保护`, `${snap.repo_url}/branches`]);
     const line = ([sev, text, href]) => `<li><span class="sev ${sev}"></span><span>${text} ${href.startsWith("https://") ? link(href, "详情") : `<a href="${esc(href)}">详情</a>`}</span></li>`;
     const serious = items.filter(([sev]) => sev === 'critical').length;
-    let html = `<div class="card health ${serious ? 'health-bad' : items.length ? 'health-warn' : 'health-good'}"><h3>${serious ? `${serious} 个流水线问题需要处理` : items.length ? `${items.length} 项需要关注` : '流水线与交付状态正常'}<span class="sub">数据截至 ${date(snap.generated_at)}（${ago(snap.generated_at)}）</span></h3>
+    const health = `<div class="card health ${serious ? 'health-bad' : items.length ? 'health-warn' : 'health-good'}"><h3>${serious ? `${serious} 个流水线问题需要处理` : items.length ? `${items.length} 项需要关注` : '流水线与交付状态正常'}<span class="sub">数据截至 ${date(snap.generated_at)}（${ago(snap.generated_at)}）</span></h3>
       ${items.length ? `<ul class="attention">${items.map(line).join('')}</ul>` : '<div class="muted">主干、每日构建和最新版本都没有失败；开放 PR 没有失败检查或超期评审。</div>'}
       ${hints.length ? `<details class="hints"><summary>其他提示（${hints.length}）</summary><ul class="attention">${hints.map(line).join('')}</ul></details>` : ''}</div>`;
+    // The morning card is the decision layer; the older health card is the full list behind it.
+    let html = morning ? morningCard(morning, snap) : '';
+    html += morning
+      ? (items.length || hints.length ? `<details class="morning-detail"><summary>完整关注列表（${items.length + hints.length}）</summary>${health}</details>` : '')
+      : health;
 
     // Pipelines: the latest run of each lane and its recent completion rate.
     const laneTile = (key, label, href) => {
