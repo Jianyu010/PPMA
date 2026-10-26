@@ -374,10 +374,22 @@ itself is ~172 MB at ~1 MB/s, so the provisioning step is bounded at 20
 minutes. A host without these packages fails at browser launch inside the
 case run, not at provisioning.
 
-**Remaining acceptance:** The first actual SHA-bound Chromium EN/ZH normal
-and broken-route run from the CN pool, and its artifact, have **not** been
-verified yet. The D7 scheduled fake Nightly wiring is code, not a successful
-Nightly run. Do not promote the probation GUI cases on the strength of PR CI
-or synthetic `OBSERVED_PASS`. The live engine configure → Test → request →
-feed-answer nightly main path, weekly all-controls state/effect assertions
-and Electron/native manual acceptance (#1288) remain outstanding.
+**First CN-pool execution (2026-10-27):** dispatch
+[40377307929](https://github.com/Jianyu010/PPMA/actions/runs/40377307929) on `main` at
+`4604498b4bcc77a67da107f085f375e4d39c9878` — the merge commit of #1579 — completed
+**success**. `admission` ran on `ppma-ci-cn-check-06` and `report` on
+`ppma-ci-cn-check-05`; every step passed, including the Chromium provision, both
+case executions and the exact-SHA validators. Its artifact
+`gui-report-4604498b…-1-40377307929` records `report_only: true`, that head SHA,
+and `verified: true` on all eight rows: `web-request-box` and `settings-controls`
+each PASS in `en`/`zh` normal with their `en`/`zh` broken-route runs in the
+expected FAIL state. The canonical `tests.scenarios` run reports 10/10
+`OBSERVED_PASS` at `observed_calls_used: 0`. This is a working fake-model browser
+observation on the runner platform above; it is not release evidence.
+
+**Remaining acceptance:** The D7 scheduled fake Nightly wiring is code, not a
+successful Nightly run, and the CN-pool evidence above came from a strict
+dispatch, not from a Nightly. Do not promote the probation GUI cases on the
+strength of PR CI or synthetic `OBSERVED_PASS`. The live engine configure → Test
+→ request → feed-answer nightly main path, weekly all-controls state/effect
+assertions and Electron/native manual acceptance (#1288) remain outstanding.
