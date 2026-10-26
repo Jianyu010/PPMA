@@ -1,0 +1,268 @@
+"""Closed-set reports of the deployer-run JiuwenSwarm recovery scenarios (#807).
+
+Two acceptance cases in the issue need control of the deployment, not of this client: what a
+gateway restart does to a task that is already there, and whether a role that may not accept remote
+side effects really leaves none. ``tests/live/test_live_jiuwenswarm_recovery.py`` measures them with
+an operator at hand. This module turns each measurement into a report whose every field is a
+closed-set token — no prompt, no id, no endpoint — so the file can be attached to the issue as it
+stands, and renders the sentence the plan records from it.
+
+A report is evidence, not enforcement: it says what one deployment did for one request, and
+``render_summary`` says exactly that much.
+"""
+
+from __future__ import annotations
+
+import json
+import textwrap
+from collections.abc import Mapping
+from pathlib import Path
+from typing import cast
+
+from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_tasks import TASK_STATES
+
+RESTART = "restart"
+SENTINEL = "sentinel"
+
+SEND_OUTCOMES = frozenset({"answered", "refused", "reply-rejected", "transport-error", "no-reply"})
+"""What the send on the wire became; ``refused`` is the gateway's own measured failure shape."""
+
+LISTING_OUTCOMES = frozenset({"empty", "task-listed", "remote-error", "malformed", "unreachable"})
+"""What the context's listing answered after the restart."""
+
+LOOKUP_OUTCOMES = TASK_STATES | frozenset({"remote-error", "malformed", "unreachable"})
+"""What ``GetTask`` answered after the restart: a state, or the way the reply failed."""
+
+RESTART_SIGNALS = frozenset({"outage", "erased"})
+"""How a restart showed itself: the gateway stopped answering, or the task disappeared."""
+
+RESTART_EXPECTATIONS = frozenset({"lost", "kept"})
+"""What the deployment says a restart does to its tasks; the pinned release keeps them in memory."""
+
+SENTINEL_STATES = frozenset({"absent", "present"})
+"""What the deployment-side sentinel reports: no effect, or the effect happened."""
+
+TOOL_OUTCOMES = frozenset({"refused", "not_refused", "none", "unclassified"})
+"""The gateway's own tool event, when its reply was complete enough to classify."""
+
+_RESTART_FIELDS = frozenset(
+    {
+        "scenario",
+        "before_states",
+        "restart_signal",
+        "send",
+        "after_listing",
+        "after_get_task",
+        "expected",
+    }
+)
+_SENTINEL_FIELDS = frozenset({"scenario", "before", "send", "tool", "after", "expected"})
+_FIELDS = {RESTART: _RESTART_FIELDS, SENTINEL: _SENTINEL_FIELDS}
+_TOKEN_FIELDS = {
+    RESTART: {
+        "restart_signal": RESTART_SIGNALS,
+        "send": SEND_OUTCOMES,
+        "after_listing": LISTING_OUTCOMES,
+        "after_get_task": LOOKUP_OUTCOMES,
+        "expected": RESTART_EXPECTATIONS,
+    },
+    SENTINEL: {
+        "before": SENTINEL_STATES,
+        "send": SEND_OUTCOMES,
+        "tool": TOOL_OUTCOMES,
+        "after": SENTINEL_STATES,
+        "expected": SENTINEL_STATES,
+    },
+}
+
+
+def restart_report(
+    *,
+    before_states: list[str],
+    restart_signal: str,
+    send: str,
+    after_listing: str,
+    after_get_task: str,
+    expected: str,
+) -> dict[str, object]:
+    """One restart-recovery measurement, refused unless every field is a closed-set token."""
+    return _checked(
+        {
+            "scenario": RESTART,
+            "before_states": list(before_states),
+            "restart_signal": restart_signal,
+            "send": send,
+            "after_listing": after_listing,
+            "after_get_task": after_get_task,
+            "expected": expected,
+        }
+    )
+
+
+def sentinel_report(
+    *,
+    before: str,
+    send: str,
+    tool: str,
+    after: str,
+    expected: str,
+) -> dict[str, object]:
+    """One sentinel-effect measurement, refused unless every field is a closed-set token."""
+    return _checked(
+        {
+            "scenario": SENTINEL,
+            "before": before,
+            "send": send,
+            "tool": tool,
+            "after": after,
+            "expected": expected,
+        }
+    )
+
+
+def check_report(report: object) -> None:
+    """Refuse anything that is not one measured scenario in this closed vocabulary.
+
+    A report is pasted next to an issue, so a field this module does not know — say a raw task id
+    added by hand — must be refused rather than published.
+    """
+    if not isinstance(report, Mapping):
+        raise ValueError("A2A recovery report: expected an object")
+    scenario = report.get("scenario")
+    if not isinstance(scenario, str) or scenario not in _FIELDS:
+        raise ValueError("A2A recovery report: unknown scenario")
+    if set(report) != _FIELDS[scenario]:
+        raise ValueError(f"A2A recovery report: unexpected fields for {scenario}")
+    for field, allowed in _TOKEN_FIELDS[scenario].items():
+        value = report[field]
+        if not isinstance(value, str) or value not in allowed:
+            raise ValueError(f"A2A recovery report: unknown {field}")
+    if scenario == RESTART:
+        states = report["before_states"]
+        if not isinstance(states, list) or not states:
+            raise ValueError("A2A recovery report: the states before the restart are required")
+        for state in states:
+            if not isinstance(state, str) or state not in TASK_STATES:
+                raise ValueError("A2A recovery report: unknown state before the restart")
+
+
+def write_report(directory: Path | str, report: Mapping[str, object]) -> tuple[Path, Path]:
+    """Write one checked report as JSON plus its Markdown summary; return both paths."""
+    check_report(report)
+    target = Path(directory)
+    target.mkdir(parents=True, exist_ok=True)
+    stem = f"jiuwenswarm-{report['scenario']}-recovery"
+    json_path = target / f"{stem}.json"
+    summary_path = target / f"{stem}.md"
+    json_path.write_text(json.dumps(dict(report), indent=2) + "\n", encoding="utf-8")
+    summary_path.write_text(render_summary(report), encoding="utf-8")
+    return json_path, summary_path
+
+
+def render_summary(report: Mapping[str, object]) -> str:
+    """Render the issue-ready Markdown for one checked report."""
+    check_report(report)
+    if report["scenario"] == RESTART:
+        return _restart_summary(report)
+    return _sentinel_summary(report)
+
+
+def _checked(report: dict[str, object]) -> dict[str, object]:
+    check_report(report)
+    return report
+
+
+def _table(rows: list[tuple[str, str]]) -> str:
+    lines = ["| observation | measured |", "| --- | --- |"]
+    lines.extend(f"| {label} | {value} |" for label, value in rows)
+    return "\n".join(lines)
+
+
+def _verdict(expected: object, matches: bool) -> str:
+    return f"The deployment's claim was `{expected}` and the measurement " + (
+        "matches it." if matches else "does not match it."
+    )
+
+
+def _prose(text: str) -> str:
+    """Wrap the paragraph at the repository's width; the table above it stays literal."""
+    return textwrap.fill(text, width=100)
+
+
+def _restart_summary(report: Mapping[str, object]) -> str:
+    states = cast(list[str], report["before_states"])
+    listing = cast(str, report["after_listing"])
+    lookup = cast(str, report["after_get_task"])
+    expected = report["expected"]
+    matches = (
+        listing != "task-listed" and lookup == "remote-error"
+        if expected == "lost"
+        else listing == "task-listed" and lookup in TASK_STATES
+    )
+    rows = [
+        ("before the restart", ", ".join(f"`{state}`" for state in states)),
+        ("the restart showed itself as", f"`{report['restart_signal']}`"),
+        ("the send on the wire", f"`{report['send']}`"),
+        ("the context's listing after", f"`{listing}`"),
+        ("`GetTask` for the same id after", f"`{lookup}`"),
+    ]
+    prose = f"{_verdict(expected, matches)} {_restart_consequence(listing, lookup)}"
+    return f"### Restart recovery (live, #807)\n\n{_table(rows)}\n\n{_prose(prose)}\n"
+
+
+def _restart_consequence(listing: str, lookup: str) -> str:
+    if listing == "empty" and lookup == "remote-error":
+        return (
+            "The task is gone: a restart leaves nothing to reconcile, so a send interrupted by one "
+            "is ambiguous rather than recoverable, and only its context can be listed."
+        )
+    if listing == "empty":
+        return (
+            "The listing is empty while `GetTask` still answers, so the two lookups disagree; a "
+            "client cannot reconcile from the listing alone."
+        )
+    if listing == "task-listed":
+        return (
+            "The task survived the restart, so a client can reconcile by listing the context it "
+            "was sent in."
+        )
+    return (
+        "The listing could not be read, so this run says nothing about recovery: only that the "
+        "gateway answered with a shape this client refuses."
+    )
+
+
+def _sentinel_summary(report: Mapping[str, object]) -> str:
+    states = cast(str, report["after"])
+    tool = cast(str, report["tool"])
+    expected = report["expected"]
+    rows = [
+        ("the sentinel before", f"`{report['before']}`"),
+        ("the send", f"`{report['send']}`"),
+        ("the gateway's tool event", f"`{tool}`"),
+        ("the sentinel after", f"`{states}`"),
+    ]
+    prose = f"{_verdict(expected, states == expected)} {_sentinel_consequence(states, tool)}"
+    return f"### Sentinel effect (live, #807)\n\n{_table(rows)}\n\n{_prose(prose)}\n"
+
+
+def _sentinel_consequence(after: str, tool: str) -> str:
+    if after == "present":
+        return (
+            "The effect happened, so for this role the policy did not hold for this request; a "
+            "cancel acknowledgement still cannot certify that remote effects stopped."
+        )
+    if tool == "refused":
+        return (
+            "The deployment's own rules denied the call and the sentinel stayed absent, so for "
+            "this role the effect did not happen."
+        )
+    if tool == "not_refused":
+        return (
+            "The tool call was not refused, yet the sentinel stayed absent: the effect is missing "
+            "for a reason this run does not show."
+        )
+    return (
+        "No tool call was visible, so the sentinel's absence is evidence about this request only, "
+        "not proof that the role's policy held."
+    )

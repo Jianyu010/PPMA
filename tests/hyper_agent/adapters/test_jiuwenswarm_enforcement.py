@@ -70,6 +70,44 @@ def test_a_denial_without_a_matching_call_proves_nothing() -> None:
     assert _attempt(response) == "none"
 
 
+def test_a_denial_that_names_more_than_one_rule_is_still_a_refusal() -> None:
+    """The pinned release names every denying rule: ``tools.bash|file_guard:defaults``.
+
+    Measured on 2026-10-26 with a write attempt, which trips both the tool rule and the file guard.
+    """
+    response = _reply(
+        [
+            {"text": "[tool_call] bash"},
+            {
+                "text": (
+                    "[tool_result:bash] [PERMISSION_DENIED] "
+                    "Denied by rule: tools.bash|file_guard:defaults"
+                )
+            },
+        ]
+    )
+    assert _attempt(response) == "refused"
+
+
+@pytest.mark.parametrize(
+    "denial",
+    [
+        "Denied by rule: tools.bashx|file_guard:defaults",
+        "Denied by rule: tools.bash|",
+        "Denied by rule: tools.bash||file_guard",
+        "Denied by rule: tools.bash|file guard",
+        "Denied by rule: tools.bash| file_guard",
+        "Denied by rule: tools.bash|file_guard:defaults and more",
+        "Denied by rule: tools.bash -- but ran",
+    ],
+)
+def test_a_denial_with_an_unmeasured_suffix_is_not_a_refusal(denial: str) -> None:
+    response = _reply(
+        [{"text": "[tool_call] bash"}, {"text": f"[tool_result:bash] [PERMISSION_DENIED] {denial}"}]
+    )
+    assert _attempt(response) == "not_refused"
+
+
 @pytest.mark.parametrize(
     ("parts", "expected"),
     [
