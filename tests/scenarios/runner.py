@@ -192,6 +192,22 @@ def _case_result(
     return result
 
 
+def _write_report(out: Path, report: dict[str, Any]) -> None:
+    """Atomically persist a redacted BLOCKED receipt before and after paid work."""
+    out.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".scenario-execution-", suffix=".tmp", dir=out)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(report, stream, indent=2, sort_keys=True)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, out / "scenario-execution.json")
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temporary)
+
+
 def run(
     *,
     root: Path,
@@ -227,6 +243,7 @@ def run(
         "d9_invariants": "NOT_VERIFIED",
     }
     try:
+        _write_report(out, report)
         if (
             not SHA.fullmatch(sha)
             or tier not in TIERS[:3]
@@ -263,6 +280,7 @@ def run(
         report["planned_attempts"] = len(selected) * repeats
         report["reserved_call_ceiling"] = budget
         if not selected or budget > max_calls:
+            report["attempts_skipped"] = report["planned_attempts"]
             report["reason"] = "no applicable cases or cumulative budget exceeds cap"
             return 2
         # Fail before ANY entrypoint/model call if a required selected case is
@@ -276,15 +294,31 @@ def run(
                     "case_id": case.id,
                     "case_sha256": digest,
                     "implementation": case.implementation,
+                    "repeat": None,
+                    "attempted": False,
                     "state": "BLOCKED",
                     "reason": "suite contains documented-only cases",
                 }
                 for scenario, case, digest in selected
             ]
+            report["attempts_skipped"] = report["planned_attempts"]
             report["reason"] = "required scenario execution is not implemented"
             return 2
         for scenario, case, digest in selected:
             for repeat in range(1, repeats + 1):
+                # Persist the last completed observations *before* a paid child starts.
+                # SIGKILL cannot run finally; a surviving receipt must say that the
+                # current attempt and its physical call usage remain unverified.
+                report["inflight_attempt"] = {
+                    "scenario_id": scenario.id,
+                    "case_id": case.id,
+                    "case_sha256": digest,
+                    "repeat": repeat,
+                }
+                report["observed_calls_complete"] = False
+                report["attempts_skipped"] = report["planned_attempts"] - len(report["cases"]) - 1
+                report["reason"] = "attempt in progress; physical call usage unverified"
+                _write_report(out, report)
                 try:
                     observation = _case_result(
                         root,
@@ -312,9 +346,14 @@ def run(
                 used = observation.get("calls_used")
                 if type(used) is int and used >= 0:
                     report["observed_calls_used"] += used
-                else:
-                    report["observed_calls_complete"] = False
+                report["observed_calls_complete"] = all(
+                    type(item.get("calls_used")) is int and item["calls_used"] >= 0
+                    for item in report["cases"]
+                )
+                report.pop("inflight_attempt", None)
                 report["attempts_skipped"] = report["planned_attempts"] - len(report["cases"])
+                report["reason"] = "attempt observed; promotion evidence still unverified"
+                _write_report(out, report)
                 # A hard failure or missing evidence must stop further paid work.
                 # Do not vote away an unverified hard assertion.
                 if observation["state"] != "OBSERVED_PASS":
@@ -335,10 +374,7 @@ def run(
         report["reason"] = "reservoir validation or filesystem failed"
         return 2
     finally:
-        out.mkdir(parents=True, exist_ok=True)
-        (out / "scenario-execution.json").write_text(
-            json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-        )
+        _write_report(out, report)
         print(
             f"scenario execution: {report['state']} ({report.get('reason', 'blocked')})",
             file=sys.stderr,
