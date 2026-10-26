@@ -524,43 +524,128 @@ def test_outside_pinned_repo_reservoir_blocks_without_loading(
     assert report["d9_invariants"] == "NOT_VERIFIED"
 
 
-def test_attempt_wall_seconds_are_parent_measured_even_on_failure(
+def test_child_cannot_forge_wall_seconds_in_receipt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The child cannot forge timing; failures still retain measured duration."""
-    ticks = iter((0, 250_000_000, 1_000_000_000, 1_500_000_000))
+    """The child cannot claim a faster duration or alter the receipt schema."""
+    case = _executable_case()
+    ticks = iter((0, 250_000_000))
     monkeypatch.setattr(runner, "monotonic_ns", lambda: next(ticks))
     monkeypatch.setattr(
         socket, "socket", lambda *args, **kwargs: pytest.fail("no network in PR CI")
     )
-    attempts = 0
 
-    def observed(*args: Any, **kwargs: Any) -> dict[str, Any]:
-        nonlocal attempts
-        attempts += 1
-        # Even a malicious/misbehaving entrypoint cannot supply its own latency.
-        return {
-            "state": "OBSERVED_PASS" if attempts == 1 else "FAIL",
-            "calls_used": 1,
-            "wall_seconds": 0.0,
-        }
+    class Completed:
+        pid = 12345
 
-    monkeypatch.setattr(runner, "_case_result", observed)
-    report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite")])
-    assert attempts == 2
-    assert report["wall_measurement_source"] == "parent_monotonic_ns"
-    assert [item["wall_seconds"] for item in report["cases"]] == [0.25, 0.5]
-    assert report["attempts_skipped"] == 1
-    assert report["state"] == "BLOCKED"
-    assert report["weekly_checkpoint"] == "NOT_AUTHORIZED"
+        def wait(self, timeout: int | None = None) -> int:
+            return 0
+
+        def poll(self) -> int:
+            return 0
+
+    def launch(*args: Any, **kwargs: Any) -> Completed:
+        Path(args[0][-1]).write_text(
+            json.dumps(
+                {
+                    "steps": [True],
+                    "predicates": [True],
+                    "hard_invariants": True,
+                    "calls_used": 1,
+                    "wall_seconds": 0.0,
+                }
+            ),
+            encoding="utf-8",
+        )
+        return Completed()
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    result = runner._case_result(
+        tmp_path,
+        cast(Scenario, SimpleNamespace(id="family")),
+        case,
+        "a" * 64,
+        agent="openai",
+        model="fake",
+        backend="openai-compat",
+        platform="linux",
+    )
+    assert result["wall_seconds"] == 0.25
+    assert result["state"] == "BLOCKED"
+    assert "calls_used" not in result
 
 
-def test_attempt_os_error_keeps_wall_time_but_not_complete_cost(
+def test_timeout_cleanup_does_not_inflate_child_wall_seconds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A failed subprocess wait must not erase the measured elapsed time."""
-    ticks = iter((0, 2_000_000_000))
+    """Time after the initial timeout, including cleanup, is not latency."""
+    case = _executable_case()
+    ticks = iter((0, 60_000_000_000))
     monkeypatch.setattr(runner, "monotonic_ns", lambda: next(ticks))
+    monkeypatch.setattr(
+        socket, "socket", lambda *args, **kwargs: pytest.fail("no network in PR CI")
+    )
+
+    class Hung:
+        pid = 12345
+        waits = 0
+
+        def wait(self, timeout: int | None = None) -> int:
+            self.waits += 1
+            if self.waits == 1:
+                raise subprocess.TimeoutExpired("worker", timeout or 0)
+            return -9
+
+        def poll(self) -> None:
+            return None
+
+    hung = Hung()
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: hung)
+    monkeypatch.setattr(os, "killpg", lambda *args: None)
+    result = runner._case_result(
+        tmp_path,
+        cast(Scenario, SimpleNamespace(id="family")),
+        case,
+        "a" * 64,
+        agent="openai",
+        model="fake",
+        backend="openai-compat",
+        platform="linux",
+    )
+    assert result["state"] == "FAIL"
+    assert result["reason"] == "entrypoint timeout"
+    assert result["wall_seconds"] == 60.0
+    assert hung.waits == 2
+
+
+def test_spawn_failure_does_not_invent_child_wall_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A process that never started has no measurable child runtime."""
+    case = _executable_case()
+    monkeypatch.setattr(runner, "monotonic_ns", lambda: 0)
+    monkeypatch.setattr(
+        subprocess, "Popen", lambda *args, **kwargs: (_ for _ in ()).throw(OSError())
+    )
+    result = runner._case_result(
+        tmp_path,
+        cast(Scenario, SimpleNamespace(id="family")),
+        case,
+        "a" * 64,
+        agent="openai",
+        model="fake",
+        backend="openai-compat",
+        platform="linux",
+    )
+    assert result["state"] == "BLOCKED"
+    assert result["reason"] == "entrypoint process unavailable"
+    assert "wall_seconds" not in result
+
+
+def test_attempt_os_error_keeps_unknown_cost_without_fictitious_wall_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unobserved child failure cannot be promoted to measured latency."""
     monkeypatch.setattr(
         runner, "_case_result", lambda *args, **kwargs: (_ for _ in ()).throw(OSError())
     )
@@ -569,7 +654,7 @@ def test_attempt_os_error_keeps_wall_time_but_not_complete_cost(
     )
     report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite")])
     assert report["cases"][0]["state"] == "BLOCKED"
-    assert report["cases"][0]["wall_seconds"] == 2.0
+    assert "wall_seconds" not in report["cases"][0]
     assert report["observed_calls_complete"] is False
     assert "calls_used" not in report["cases"][0]
     assert report["attempts_skipped"] == 2
