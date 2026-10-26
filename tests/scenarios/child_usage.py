@@ -1,7 +1,8 @@
 """Parent-owned Linux child CPU/RSS evidence for #1287; never provider usage.
 
 Linux wait4 reaps the exact direct subprocess and returns kernel resource
-accounting. A pidfd lets the parent sleep until exit without adding polling
+accounting for that child, potentially including descendants it waited for.
+A pidfd lets the parent sleep until exit without adding polling
 jitter to short case wall times. Other platforms and unsupported/mock process
 wrappers keep optional metrics absent rather than borrowing another worker's.
 """
@@ -53,11 +54,12 @@ def _reap_once(
 def wait_with_child_usage(
     process: subprocess.Popen[bytes], *, timeout: float
 ) -> tuple[int, dict[str, float | int]]:
-    """Wait for one child and measure its CPU and peak RSS when supported.
+    """Wait for one child and measure kernel CPU and peak RSS when supported.
 
     The helper owns the child's wait, coordinating with Popen.poll()/wait().
-    It excludes grandchildren, long-session RSS growth, idle CPU and model
-    usage. Timeout never fabricates measurements or an exit status.
+    Linux wait4 may include descendants waited for by the child; it does not
+    account for unwaited descendants, long-session RSS growth, idle CPU or
+    model usage. Timeout never fabricates measurements or an exit status.
     """
     if sys.platform != "linux" or not hasattr(os, "wait4") or not hasattr(process, "_waitpid_lock"):
         return process.wait(timeout=timeout), {}
