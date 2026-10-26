@@ -237,7 +237,7 @@ def test_report_cli_outputs_one_json_document(
         print('{"inner-driver": true}')
         return _fake_driver(argv)
 
-    monkeypatch.setattr(gui_report.gui_browser, "main", noisy_driver)
+    monkeypatch.setattr(gui_browser, "main", noisy_driver)
     rc = gui_report.main(["--case", str(gui_report._CASE), "--out", str(tmp_path)])
     report = json.loads(capsys.readouterr().out)
     assert rc == 0
