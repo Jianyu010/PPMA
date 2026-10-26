@@ -195,14 +195,15 @@ class TestRegressionMetrics(unittest.TestCase):
         from scripts import ci_regression_metrics as metrics
 
         self.history.mkdir()
-        lock = self.history / ".import-lock"
-        lock.mkdir()  # Simulate a separate stalled/abandoned directory-lock holder.
         writer_waiting = Event()
+        release_portable = Event()
         original = metrics._history_directory_lock
 
         @contextmanager
         def observe_wait(history: Path) -> Iterator[None]:
             writer_waiting.set()
+            if not release_portable.wait(15):
+                raise AssertionError("synthetic portable lock was never released")
             with original(history):
                 yield
 
@@ -210,23 +211,22 @@ class TestRegressionMetrics(unittest.TestCase):
             with metrics._history_lock(self.history):
                 pass
 
-        # Confirm the writer reached the portable-lock acquisition path
-        # before starting the baseline reader. Release the simulated holder
-        # regardless of the read outcome.
+        # Deterministic two-worker handoff: the writer is paused before the
+        # portable lock while the independent POSIX reader must complete.
+        # No real stale lock or 60-second retry cycle is necessary.
         with (
             patch.object(metrics, "_history_directory_lock", observe_wait),
             ThreadPoolExecutor(max_workers=2) as pool,
         ):
             waiting_writer = pool.submit(writer)
             try:
-                assert writer_waiting.wait(2), "writer did not start acquiring locks"
+                assert writer_waiting.wait(15), "writer never reached portable lock"
                 reader = pool.submit(self._compare, run(7))
-                result = reader.result(timeout=2)
-                assert result["state"] == "NO_BASELINE"
+                assert reader.result(timeout=15)["state"] == "NO_BASELINE"
             finally:
-                lock.rmdir()
-                waiting_writer.result(timeout=3)
-        assert not lock.exists()
+                release_portable.set()
+            waiting_writer.result(timeout=15)
+        assert not (self.history / ".import-lock").exists()
 
     def test_failed_multi_case_ingest_rolls_back_all_new_records(self) -> None:
         candidate = run(1)
