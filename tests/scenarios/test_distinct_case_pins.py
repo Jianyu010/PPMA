@@ -4,7 +4,7 @@ import json
 import socket
 import urllib.request
 from dataclasses import replace
-from typing import NoReturn
+from typing import Any, NoReturn
 
 import pytest
 
@@ -13,7 +13,9 @@ from tests.scenarios.test_vote import PIN, TODAY, case
 from tests.scenarios.vote import (
     DEFAULT_HARD_INVARIANTS,
     Case,
+    CaseVote,
     EvidencePin,
+    Tier,
     vote_case,
     vote_scenario,
 )
@@ -37,8 +39,8 @@ def _cases() -> tuple[tuple[Case, EvidencePin], ...]:
 
 
 def _votes(
-    cases: tuple[tuple[Case, EvidencePin], ...], *, tier: str = "weekly"
-) -> tuple:
+    cases: tuple[tuple[Case, EvidencePin], ...], *, tier: Tier = "weekly"
+) -> tuple[CaseVote, ...]:
     """Make case votes without changing their independently pinned hashes."""
     return tuple(
         vote_case(sample, pin, tier=tier, today=TODAY) for sample, pin in cases
@@ -84,17 +86,19 @@ def test_mixed_model_sha_or_judge_pins_never_aggregate() -> None:
     samples = _cases()
     votes = _votes(samples)
     first = votes[0].expected_pin
-    for drift in (
-        {"sha": "d" * 40},
-        {"model": "different-model"},
-        {"backend": "new-backend"},
-        {"platform": "windows"},
-        {"prompt_version": "2.0.0"},
-        {"judge_model": "judge-X"},
-        {"judge_min_score": 0.5},
-    ):
+    other = votes[1].expected_pin
+    wrong_pins = (
+        replace(other, sha="d" * 40),
+        replace(other, model="different-model"),
+        replace(other, backend="new-backend"),
+        replace(other, platform="windows"),
+        replace(other, prompt_version="2.0.0"),
+        replace(other, judge_model="judge-X"),
+        replace(other, judge_min_score=0.5),
+    )
+    for wrong_pin in wrong_pins:
         with pytest.raises(ValueError, match="inconsistent run/model/judge"):
-            wrong = replace(votes[1], expected_pin=replace(votes[1].expected_pin, **drift))
+            wrong = replace(votes[1], expected_pin=wrong_pin)
             vote_scenario(
                 (votes[0], wrong, votes[2]),
                 tier="weekly",
@@ -111,7 +115,7 @@ def test_report_requires_one_trusted_manifest_pin_per_selected_case() -> None:
     summary = vote_scenario(votes, tier="weekly", expected_case_ids=selected)
     manifest = {sample.id: pin for sample, pin in samples}
 
-    def render(pins: dict[str, EvidencePin]) -> dict:
+    def render(pins: dict[str, EvidencePin]) -> dict[str, Any]:
         return render_scenario(
             summary,
             tuple(sample for sample, _ in samples),
@@ -143,6 +147,7 @@ def test_report_requires_one_trusted_manifest_pin_per_selected_case() -> None:
 
 def test_distinct_case_report_is_strictly_zero_network(monkeypatch: pytest.MonkeyPatch) -> None:
     """Authentic case mapping needs no GitHub/HTTP/model calls in PR CI."""
+
     def forbidden(*args: object, **kwargs: object) -> NoReturn:
         raise AssertionError("unapproved network connection")
 
