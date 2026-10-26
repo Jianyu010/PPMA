@@ -30,6 +30,8 @@ MAX_LINK_TARGET_CHARS = 240
 MAX_TAGS = 100
 MAX_IGNORE_BYTES = 64 * 1024
 _ALWAYS_SKIP = frozenset({".obsidian", ".trash", ".git", "node_modules", "__pycache__"})
+# The write tools' only temporary name: a bare ULID, so sweeping cannot match an owner's file.
+_TEMP_FILE = re.compile(r"\.ppma-[0-9A-HJKMNP-TV-Z]{26}\.tmp")
 _FRONTMATTER = re.compile(r"\A---\r?\n(.*?)\r?\n---\r?\n?", re.DOTALL)
 _PRIVATE_FRONTMATTER = re.compile(
     r"(?im)^\s*(?:private|ppma_private|exclude_from_ppma)\s*:\s*(?:true|yes|1)\s*(?:#.*)?$"
@@ -669,6 +671,78 @@ class Scanner:
         visit(self.root, "", ())
         return result
 
+    def indexable(self, relative: str) -> bool:
+        """Report whether a scan would ever observe this vault-relative path (#1521 F3).
+
+        The write tools ask before touching the filesystem: a note created in a directory the
+        walk never enters would be reported as executed and then never sensed, which would also
+        strand the row that makes its event causal.
+        """
+        parts = PurePosixPath(relative).parts
+        if not parts or Path(parts[-1]).suffix.casefold() != ".md":
+            return False
+        if self._private_path(relative):
+            return False
+        extra = _rules_from(self.excludes)
+        try:
+            rules = self._read_ignore_file(self.root, "")
+        except (OSError, ScanError):
+            return False
+        directory = self.root
+        base = ""
+        for index, part in enumerate(parts):
+            if part.startswith(".") or part in _ALWAYS_SKIP:
+                return False
+            candidate = f"{base}/{part}" if base else part
+            if self._ignored(candidate, rules, extra):
+                return False
+            if index == len(parts) - 1:
+                return True
+            directory = directory / part
+            if not directory.is_dir() or directory.is_symlink() or directory.is_junction():
+                return False
+            try:
+                rules = (*rules, *self._read_ignore_file(directory, candidate))
+            except (OSError, ScanError):
+                return False
+            base = candidate
+        return False
+
+    def sweep_temporary_files(self, *, max_directories: int = DEFAULT_MAX_FILES) -> int:
+        """Delete hidden write temps an interrupted command left in this vault (#1521 F7).
+
+        Only the connector's own ``.<name>.ppma-<command>.tmp`` names are removed, only below
+        ordinary directories, and only up to the scan's own directory bound, so a hostile or
+        enormous vault cannot turn startup into an unbounded walk.
+        """
+        removed = 0
+        visited = 0
+        stack = [self.root]
+        while stack and visited < max_directories:
+            directory = stack.pop()
+            visited += 1
+            try:
+                if directory.is_symlink() or directory.is_junction():
+                    continue
+                directory.resolve(strict=True).relative_to(self.root)
+                entries = list(os.scandir(directory))
+            except (OSError, ValueError):
+                continue
+            for entry in entries:
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        if not entry.name.startswith(".") and entry.name not in _ALWAYS_SKIP:
+                            stack.append(Path(entry.path))
+                        continue
+                    if not _TEMP_FILE.fullmatch(entry.name):
+                        continue
+                    if entry.is_file(follow_symlinks=False):
+                        os.unlink(entry.path)
+                        removed += 1
+                except OSError:
+                    continue
+        return removed
+
     def _read_ignore_file(self, directory: Path, base: str) -> tuple[IgnoreRule, ...]:
         """Read a bounded .gitignore only; Obsidian configuration is never opened."""
         path = directory / ".gitignore"
@@ -722,12 +796,19 @@ class Scanner:
             resolved = meta.path.resolve(strict=True)
             resolved.relative_to(self.root)
             before = meta.path.stat(follow_symlinks=False)
-            if _signature(before) != meta.signature:
+            if not _same_file_version(meta.signature, _signature(before)):
                 return None, None, False
             with meta.path.open("rb") as stream:
                 raw = stream.read(self.max_note_bytes + 1)
             after = meta.path.stat(follow_symlinks=False)
-            if _signature(after) != meta.signature or meta.path.is_symlink():
+            # Both of these come from Path.stat, so their identities are comparable even when
+            # the directory entry's is zero; a replacement during the read must be caught by
+            # the pair, not only against the entry (#1521 F11).
+            if (
+                _signature(before) != _signature(after)
+                or not _same_file_version(meta.signature, _signature(after))
+                or meta.path.is_symlink()
+            ):
                 return None, None, False
         except FileNotFoundError:
             return None, None, False
@@ -966,6 +1047,23 @@ def _signature(info: os.stat_result) -> Signature:
         int(info.st_dev),
         int(getattr(info, "st_ino", 0)),
     )
+
+
+def _same_file_version(expected: Signature, observed: Signature) -> bool:
+    """Compare one version even when a Windows directory entry lacks identity fields.
+
+    Some Windows Python/filesystem combinations return zero ``st_dev`` and ``st_ino`` from
+    ``DirEntry.stat()`` while ``Path.stat()`` returns real values for the same file. Size and
+    modification time still provide the stable-poll guard; compare identity only when both
+    observations actually supplied one.
+    """
+    if expected[:2] != observed[:2]:
+        return False
+    expected_identity = expected[2:]
+    observed_identity = observed[2:]
+    if expected_identity[1] == 0 or observed_identity[1] == 0:
+        return True
+    return expected_identity == observed_identity
 
 
 def _as_time(value: str) -> datetime:

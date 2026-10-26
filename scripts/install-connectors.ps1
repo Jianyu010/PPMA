@@ -25,8 +25,8 @@ $installed = Test-Path $codeExe
 # requested ones are reported together at the end.
 $failed = @()
 
-# Obsidian is a manual-start, read-only sensor: install the tool when requested or already
-# present, but never create a login task because the vault paths must be explicitly supplied.
+# Obsidian is a manual-start sensor: install the tool when requested or already present, but never
+# create a login task because vault paths and the optional write authority must be explicit.
 $obsidianExe = Join-Path $ToolBin 'ppma-obsidian.exe'
 $obsidianDir = Join-Path $SourceDir 'connectors\obsidian'
 $obsidianInstalled = Test-Path $obsidianExe
@@ -48,7 +48,7 @@ if ($obsidianInstalled -or 'obsidian' -in $requested) {
             throw 'Could not build the Obsidian connector or locate its PPMA dependencies.'
         }
         Invoke-Native $UvExecutable @('tool','install','--force','--python','3.12','--with',$contractWheel,'--with',$bridgeWheel,$connectorWheel)
-        Write-Host 'Obsidian connector installed. Start it with ppma-obsidian --vault PATH; excerpts stay off unless --include-excerpts is passed.'
+        Write-Host 'Obsidian connector installed. Start with ppma-obsidian --vault PATH; add --allow-writes only when wanted.'
     } catch {
         Write-Warning "The Obsidian connector could not be installed: $_"
         $failed += 'obsidian'
