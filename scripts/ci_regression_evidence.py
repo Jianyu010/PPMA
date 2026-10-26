@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from scripts.ci_regression_actions import collect
-from scripts.ci_regression_metrics import MetricsError, _load_history, compare, markdown_summary
+from scripts.ci_regression_metrics import MetricsError, _load_history, _timestamp, compare, markdown_summary
 
 _SHA = re.compile(r"[0-9a-f]{40}\Z")
 _MAX_SOURCE_RUNS = 64
@@ -103,12 +103,13 @@ def authenticated_report(
             (item["sha"], item["run_id"]): index
             for index, item in enumerate(report["baseline_runs"], start=1)
         }
-        candidate_time = selected[0]["finished_at"]
+        candidate_time = _timestamp(selected[0]["finished_at"])
+        records = _load_history(history)
         for source in sources:
             source_run_id = f"actions-{source['actions_run_id']}-{source['attempt']}"
             matching = [
                 item
-                for item in _load_history(history)
+                for item in records
                 if item["run_id"] == source_run_id
                 and item["sha"] == source["sha"]
                 and item["key"]["case_id"] == case_id
@@ -123,7 +124,7 @@ def authenticated_report(
                 item is not None
                 and item["key"] == selected[0]["key"]
                 and item["repeat_count"] == 3
-                and item["finished_at"] < candidate_time
+                and _timestamp(item["finished_at"]) < candidate_time
             )
             source["baseline_rank"] = rank
             source["role"] = (
