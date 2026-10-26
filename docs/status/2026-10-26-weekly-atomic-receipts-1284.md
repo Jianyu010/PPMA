@@ -1,0 +1,3 @@
+# #1284 — atomic report-only Weekly receipts (2026-10-26)
+
+- 2026-10-26 — **Weekly scenario interruption evidence is persisted before each paid attempt (#1284, Part of #1286)**: the report-only runner atomically replaces a redacted receipt before starting each child and after each observed result, retaining completed repeats, an explicit in-flight attempt with unknown physical usage on hard termination, and consistent skipped-attempt counts on budget/documented-only refusals. Strict zero-network tests inspect the on-disk in-flight snapshot before cleanup and verify early-return counts. This does **not** authenticate model calls/costs, certify D9 invariants, or authorize a Weekly checkpoint/release; F1 overall job timeout and real three-cadence E2E remain outstanding.

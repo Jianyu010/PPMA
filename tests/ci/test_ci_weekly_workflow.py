@@ -111,6 +111,66 @@ def test_weekly_scenario_step_isolation_model_pin_and_backend() -> None:
     assert 'cron: "0 15 * * 2"' in source
 
 
+def test_weekly_budget_pre_admission_reserves_all_lanes() -> None:
+    """Owner D8: 3 repeats plus soak/live share the bounded Weekly ceiling."""
+    weekly = _jobs()["weekly"]
+    assert weekly["env"]["WEEKLY_MAX_CALLS"] == "${{ vars.WEEKLY_MAX_CALLS || '1500' }}"
+    scenario = next(step["run"] for step in weekly["steps"] if step.get("id") == "scenarios")
+    assert (
+        "SCENARIO_MAX_CALLS=$((WEEKLY_MAX_CALLS - SOAK_MAX_CALLS - PPMA_LIVE_MAX_CALLS))"
+        in scenario
+    )
+    assert '--max-calls "$SCENARIO_MAX_CALLS"' in scenario
+    assert "SCENARIO_MAX_CALLS <= 0" in scenario
+    assert '[[ "$value" =~ ^[1-9][0-9]{0,5}$ ]]' in scenario
+
+
+@pytest.mark.parametrize(
+    ("weekly_cap", "soak_cap", "live_cap", "allowed"),
+    [
+        ("1500", "300", "60", True),
+        ("1501", "300", "60", False),
+        ("15000", "300", "60", False),
+        ("999999", "300", "60", False),
+        ("1500", "1501", "60", False),
+        ("1500", "300", "1501", False),
+        ("1500", "1490", "60", False),
+        ("0", "300", "60", False),
+    ],
+)
+def test_weekly_d8_hard_cap_rejects_overrides_before_paid_work(
+    weekly_cap: str, soak_cap: str, live_cap: str, allowed: bool
+) -> None:
+    """Execute the real pre-admission shell offline; reject oversized repo variables."""
+    if shutil.which("bash") is None:
+        pytest.skip("Production Weekly runner uses bash on Linux")
+    scenario = next(
+        step["run"] for step in _jobs()["weekly"]["steps"] if step.get("id") == "scenarios"
+    )
+    start = scenario.index('for value in "$WEEKLY_MAX_CALLS"')
+    end = scenario.index("# The checked-out candidate", start)
+    admission = scenario[start:end] + '\n          printf "%s" "$SCENARIO_MAX_CALLS"\n'
+    env = os.environ.copy()
+    env.update(
+        WEEKLY_MAX_CALLS=weekly_cap,
+        SOAK_MAX_CALLS=soak_cap,
+        PPMA_LIVE_MAX_CALLS=live_cap,
+    )
+    result = subprocess.run(
+        ["bash", "-e", "-u", "-o", "pipefail", "-c", admission],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+    assert (result.returncode == 0) is allowed
+    if allowed:
+        assert result.stdout == "1140"
+    else:
+        assert "BLOCKED:" in result.stdout or "BLOCKED:" in result.stderr
+
+
 def test_uv_bootstraps_on_self_hosted_runner() -> None:
     """Do not silently skip uv installation on the only supported runner."""
     weekly = _jobs()["weekly"]
