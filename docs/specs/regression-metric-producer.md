@@ -21,7 +21,10 @@ python scripts/ci_regression_publish.py \
 The command requires the source `run_id` to equal
 `actions-<GITHUB_RUN_ID>-<GITHUB_RUN_ATTEMPT>`, the exact 40-character
 SHA, PASS verdict, one or more valid active cases, exactly three green
-contiguous repeats, and no more than 256 sanitized records. It validates
+contiguous repeats, and no more than 256 sanitized records. A top-level PASS
+cannot hide a failed scenario or failed active case: the publisher refuses the
+entire run rather than uploading only the passing subset. Non-active cases
+remain excluded from baseline history. It validates
 numeric values and record identity with the same `extract()` as the
 historical comparator. It refuses an existing output directory, writes only into a fresh private
 `.regression-stage-*` sibling directory, and atomically renames that entire
