@@ -1,3 +1,0 @@
-# #1284 — retain interrupted Weekly attempt evidence (2026-10-26)
-
-- 2026-10-26 — **Weekly D8 partial-attempt evidence is fail-closed (#1284)**: the report-only scenario runner now appends each attempt immediately, keeps prior observed call counts on a later worker exception, marks unknown physical usage as incomplete rather than falsely reporting zero, and records skipped planned attempts. Strict zero-network fault injection covers a second-repeat OS failure. Also fix Ruff formatting that failed CI/check on PR #1522. This is **not** authenticated physical-request accounting or a full Weekly PASS; checkpoint, candidate, and stable-release promotion remain `NOT_AUTHORIZED` pending owner policy, full evidence, and #1288.
