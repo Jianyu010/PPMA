@@ -374,9 +374,7 @@ def test_passing_sibling_without_active_case_cannot_disappear() -> None:
         assert not (tmp / "publish").exists()
 
 
-def test_io_failure_reports_errno_without_private_path(
-    tmp_path: Path, capsys: Any
-) -> None:
+def test_io_failure_reports_errno_without_private_path(tmp_path: Path, capsys: Any) -> None:
     """Expose ENOSPC while never leaking private paths into Nightly logs."""
     source = _write(tmp_path, example_run())
     with patch(
