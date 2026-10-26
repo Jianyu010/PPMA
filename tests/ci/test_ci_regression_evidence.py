@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 import pytest
 
-from scripts.ci_regression_evidence import authenticated_report, main
+from scripts.ci_regression_evidence import _provenance_markdown, _write_new, authenticated_report, main
 from scripts.ci_regression_metrics import MetricsError, _envelope, _identity, extract
 
 SHA = "a" * 40
@@ -240,18 +240,12 @@ def test_provenance_marks_only_the_five_selected_prior_actions_runs() -> None:
         )
     sources = report["evidence"]["sources"]
     assert report["baseline_count"] == 5
-    assert [source["actions_run_id"] for source in sources if source["baseline_rank"]] == [
-        3, 4, 5, 6, 7
-    ]
-    assert [source["baseline_rank"] for source in sources] == [
-        None, None, 5, 4, 3, 2, 1, None
-    ]
+    assert [source["actions_run_id"] for source in sources if source["baseline_rank"]] == [3, 4, 5, 6, 7]
+    assert [source["baseline_rank"] for source in sources] == [None, None, 5, 4, 3, 2, 1, None]
     assert all(source["case_comparable"] for source in sources[:-1])
     assert sources[-1]["role"] == "CANDIDATE"
     assert sources[-1]["baseline_rank"] is None
     assert all(source["case_finished_at"] for source in sources)
-    from scripts.ci_regression_evidence import _provenance_markdown
-
     markdown = _provenance_markdown(report)
     assert "### Authenticated Actions provenance" in markdown
     assert "ZIP SHA-256" in markdown
@@ -283,8 +277,6 @@ def test_noncomparable_source_is_visible_but_never_selected_as_baseline() -> Non
 def test_cli_serialization_failure_leaves_no_outputs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any
 ) -> None:
-    from scripts.ci_regression_evidence import main
-
     monkeypatch.setenv("GITHUB_REPOSITORY", "test/repo")
     monkeypatch.setenv("GITHUB_TOKEN", "test-token")
     report = {"invalid_float": float("inf")}
@@ -293,10 +285,18 @@ def test_cli_serialization_failure_leaves_no_outputs(
         patch("scripts.ci_regression_evidence.authenticated_report", return_value=report),
         pytest.raises(SystemExit) as error,
     ):
-        main([
-            "--candidate-run-id", "6", "--candidate-sha", SHA,
-            "--case", CASE, "--out", str(tmp_path / "report.json"),
-        ])
+        main(
+            [
+                "--candidate-run-id",
+                "6",
+                "--candidate-sha",
+                SHA,
+                "--case",
+                CASE,
+                "--out",
+                str(tmp_path / "report.json"),
+            ]
+        )
     assert error.value.code == 2
     assert capsys.readouterr().err.startswith("BLOCKED:")
     assert not (tmp_path / "report.json").exists()
@@ -305,8 +305,6 @@ def test_cli_serialization_failure_leaves_no_outputs(
 def test_cli_second_output_failure_rolls_back_first(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any
 ) -> None:
-    from scripts.ci_regression_evidence import _write_new, main
-
     monkeypatch.setenv("GITHUB_REPOSITORY", "test/repo")
     monkeypatch.setenv("GITHUB_TOKEN", "test-token")
     report = _compare(FakeActions(range(1, 7)), [1, 2, 3, 4, 5])
@@ -325,11 +323,20 @@ def test_cli_second_output_failure_rolls_back_first(
         patch("scripts.ci_regression_evidence._write_new", side_effect=fail_second),
         pytest.raises(SystemExit) as error,
     ):
-        main([
-            "--candidate-run-id", "6", "--candidate-sha", SHA,
-            "--case", CASE, "--out", str(tmp_path / "report.json"),
-            "--markdown-out", str(tmp_path / "report.md"),
-        ])
+        main(
+            [
+                "--candidate-run-id",
+                "6",
+                "--candidate-sha",
+                SHA,
+                "--case",
+                CASE,
+                "--out",
+                str(tmp_path / "report.json"),
+                "--markdown-out",
+                str(tmp_path / "report.md"),
+            ]
+        )
     assert error.value.code == 2
     assert capsys.readouterr().err.startswith("BLOCKED:")
     assert not (tmp_path / "report.json").exists()
@@ -350,11 +357,20 @@ def test_cli_broken_stdout_rolls_back_both_outputs(
         patch("builtins.print", side_effect=BrokenPipeError("closed stdout")),
         pytest.raises(SystemExit) as error,
     ):
-        main([
-            "--candidate-run-id", "6", "--candidate-sha", SHA,
-            "--case", CASE, "--out", str(tmp_path / "report.json"),
-            "--markdown-out", str(tmp_path / "report.md"),
-        ])
+        main(
+            [
+                "--candidate-run-id",
+                "6",
+                "--candidate-sha",
+                SHA,
+                "--case",
+                CASE,
+                "--out",
+                str(tmp_path / "report.json"),
+                "--markdown-out",
+                str(tmp_path / "report.md"),
+            ]
+        )
     assert error.value.code == 2
     assert not (tmp_path / "report.json").exists()
     assert not (tmp_path / "report.md").exists()
