@@ -41,7 +41,8 @@ def main(argv: list[str] | None = None) -> int:
                 "--platform, --max-calls and --out"
             )
         return run(
-            root=args.root.resolve().parents[1],
+            root=Path(__file__).resolve().parents[2],
+            scenario_root=args.root.resolve(),
             tier=args.tier,
             agent=args.agent,
             model=args.agent_model,
