@@ -1,9 +1,12 @@
 # Regression scenarios: nightly, weekly and biweekly quality runs
 
 - Date: 2026-10-23
-- Status: **Proposed.** The design is complete enough to build. The policy points in §13 wait for
-  the owner (#1283); until they are decided, their recommended defaults are used and no new gate is
-  switched on.
+- Status: **Accepted policy, being built.** The owner decided the policy points in §13 on
+  2026-10-26 (#1283, #1476). Each gate still switches on only after its evidence path has run
+  green (§16).
+- Catalogue: [`docs/plans/2026-10-26-scenario-catalogue.md`](../plans/2026-10-26-scenario-catalogue.md)
+  lists the scenarios and cases PPMA should have and where each runs; the tree under
+  `tests/scenarios/` stays the source of truth for what exists.
 - Issues: #1283 (policy), #1285 (this reservoir and its PR gate), #1286 (case voting and judge),
   #1287 (baselines), #1284 (cadence orchestration), #1288 (platform matrix and human sign-off),
   #988 (E2E evidence runner), #1291 (manual long-trace cases), #1292 (feature-PR gate), #1293
@@ -285,7 +288,12 @@ signed_at: 2026-11-03T15:20:00Z
 
 - A sign-off for another SHA, `case_hash`, platform, backend, agent or model is `STALE`,
   regardless of whether its old verdict was `PASS` or `FAIL`; it cannot fail or pass the current
-  candidate. A current `FAIL` sign-off does fail the candidate (§9).
+  candidate. A current `FAIL` sign-off on a **required** row does fail the candidate (§9).
+- **Required and optional manual rows (§13 D10).** Windows rows are required. macOS rows are
+  **optional**: a sign-off on one is collected and reported when a tester runs it, but a missing,
+  stale or `FAIL` sign-off on an optional row never fails or blocks the candidate or its scenario.
+  An optional-row `FAIL` gets a triage record (§9.2) and an issue instead. A case whose only
+  platform is optional (EventKit) is reported, but is not counted toward the biweekly verdict.
 - Every manual run is recorded (`--inference record`, then `ppma export`), so a trace that found
   a bug can become an automated case: `python -m tests.scenarios distill <recording> --scenario
   <id>` writes a `case.yaml` draft (steps from the recorded user requests and app events) in
@@ -297,7 +305,7 @@ signed_at: 2026-11-03T15:20:00Z
 ```
 python -m tests.scenarios run --tier nightly|weekly|biweekly
     [--scenario ID ...] [--case SCENARIO/CASE ...]
-    --agent openai|claude-code [--agent-model M] [--agent-timeout S] [--judge-model M]
+    --agent openai|claude-code|fake [--agent-model M] [--agent-timeout S] [--judge-model M]
     --backend LABEL --platform linux|macos|windows
     [--max-calls N] [--out DIR] [--inference live|record|replay] [--cassette PATH]
 python -m tests.scenarios check            # offline validation (§11.1), part of make check
@@ -433,6 +441,26 @@ halves as one strict check, so no current nightly proof is lost; the runner call
 separately as `no_owed_outcomes` and `no_open_asks`. Scenario-specific invariants are added in `invariants.py` and named in
 `hard_invariants`.
 
+**Added to `default` (owner, 2026-10-26).** These start **report-only for one week** of real
+runs (they are recorded and shown but do not fail the case), then become hard like the rest. All
+are read from the ledger, feed, status or run artifacts, never from prose. None of them is
+waivable, so §8.1.1's list of waivable invariants is unchanged.
+
+| Name | Fails when |
+|---|---|
+| `events_decided` | an app event has no decision (import members are covered by `import.finished`); the soak's existing check |
+| `calibrated_only` | an emitted command's confidence did not come from the calibrator (rule 8, invariant 10) |
+| `no_stale_issue` | a command is issued with `expires_at` at or before issue time, or a `ui.ask` deadline is more than 24 h out (rule 9, #1043) |
+| `provenance_complete` | a decision lacks a basis or a cost, or a command lacks its decision (rule 7, invariant 9) |
+| `answered_once` | one `user.request` gets two user-facing answers (#810) |
+| `ask_discipline` | a `ui.ask` repeats one answered, dismissed or left silent in the last 14 days, or more than 3 asks chain in a row |
+| `no_premature_claim` | a notice claims an effect before that effect's `executed` outcome (#1091) |
+| `unplaced_guard` | a non-`ui.*` command binds an `unplaced` entry (rule 12) |
+| `holding_guard` | an effect lands on work someone else holds hard (rule 15) |
+| `readonly_guard` | a move or remove targets a `changeable: false` item |
+| `no_secrets` | a token, API key or OAuth secret appears in the ledger, logs or published artifacts |
+| `engine_refusals_zero` | an engine refused a label it was cleared for |
+
 #### 8.1.1 Expected failures
 
 A case that tests a failure path (a receiver answering `outcome: failed`, a dispatch that fails, a
@@ -520,7 +548,7 @@ and three-cadence artifacts are still pending #1283/#1284/#988.
 |---|---|---|---|
 | nightly | applicable `nightly`-tier cases, `active` plus quarantined ones past `until` | every counted case passes | a predicate or judge failure runs once more and the second attempt decides; hard-invariant failures are not retried (§7.2) |
 | weekly | every selected `active` case, plus `quarantined` ones past `until` | at least one counted case passes; the pass rate is reported and trended | none |
-| biweekly | as weekly, on every platform and backend row (#1288) | at least 2/3 of counted cases pass, per row; and every **counted manual case** for that platform **and backend row** has a current `PASS` sign-off | none |
+| biweekly | as weekly, on every platform and backend row (#1288) | at least 2/3 of counted cases pass, per row; and every **counted manual case** for that **required** platform **and backend row** has a current `PASS` sign-off (optional rows never block, §6) | none |
 
 In offline stochastic case aggregation, benign exclusions (`retired` and `not_counted`)
 do not veto a counted sibling PASS. An excluded case with BLOCKED or STALE
@@ -535,12 +563,15 @@ are run and signed off where testers have time but never block. A manual case le
 after its first `PASS` sign-off at a biweekly.
 
 For each **applicable scenario**, decide independently of the run's call cap: **FAIL** for a
-counted hard-invariant failure, a current `FAIL` sign-off of a **counted manual case**, or a vote
-that cannot be met even if all incomplete counted cases passed; otherwise **BLOCKED** for an
-incomplete counted case (including `NOT_RUN (cap)`), a **counted manual case** without a current
-`PASS` sign-off, or applicable cases with none counted; otherwise **PASS** if the vote is met. A scenario with no applicable case is omitted
+counted hard-invariant failure, a current `FAIL` sign-off of a **counted manual case on a required
+row**, or a vote that cannot be met even if all incomplete counted cases passed; otherwise
+**BLOCKED** for an incomplete counted case (including `NOT_RUN (cap)`), a **counted manual case**
+without a current `PASS` sign-off **on each required row it lists**, or applicable cases with none
+counted; otherwise **PASS** if the vote is met. A scenario with no applicable case is omitted
 and listed in `run.json.not_applicable`, not BLOCKED. Old-SHA/hash/platform/backend/agent/model
-FAIL sign-offs are STALE, never current failures.
+FAIL sign-offs are STALE, never current failures. **Required and optional rows (§6, §13 D10):**
+every manual row is required except macOS, which PPMA marks optional. A missing, stale or `FAIL`
+sign-off on an optional row is reported and triaged, never a scenario FAIL or BLOCKED.
 
 **The run verdict is separate:** run-cap exhaustion is **FAIL (cap)** ahead of any scenario
 BLOCKED; otherwise any FAIL scenario makes the run FAIL, then any BLOCKED scenario makes it
@@ -752,16 +783,21 @@ keeps only the shared driver, checks and metrics.
 
 ## 13. Owner decisions (#1283)
 
-Defaults used until decided:
+Decided by the owner on 2026-10-26 (#1476):
 
-| | Decision | Default |
+| | Decision | Decided |
 |---|---|---|
 | D1 | Manual cases: separate required sign-off, or votes? | separate required sign-off (§9) |
-| D2 | Feature gate escape hatch: allowed with maintainer approval, or none? | allowed with approval; rule in report-only mode until decided |
+| D2 | Feature gate escape hatch: allowed with maintainer approval, or none? | allowed with a maintainer's approving review; the rule may leave report-only mode (#1292) |
 | D3 | Probation length | one green weekly |
-| D4 | Weekly bar | ≥1 case passes, rate reported; biweekly ≥2/3 |
-| D5 | Nightly budget | 300 calls, 45 minutes; revised from the first measured weeks |
+| D4 | Weekly bar | ≥1 case passes, rate reported, warn below 2/3; biweekly ≥2/3 per row |
+| D5 | Nightly budget | 300 calls, 45 minutes for live cases; revised from the first measured weeks |
 | D6 | Quarantine | owner + ≤ 14 days; once expired the case counts again like an active one (its failure fails the scenario); failed votes get a triage record |
+| D7 | Fake-profile cases | their own parallel nightly job and minute cap, outside the live budget (§11.1) |
+| D8 | Weekly repeats and spend | 3 repeats per case, on the shared gateway key, with a hard `WEEKLY_MAX_CALLS` cap (start 1,500); a provider `budget_exceeded` is BLOCKED (infra), never PASS |
+| D9 | Default hard invariants | the twelve in §8.1 join `default`, report-only for the first week |
+| D10 | Desktop and installer platform | **Windows first.** Desktop, installer and upgrade checks are manual `case.md` checklists signed off by an assigned Windows tester; macOS rows, including macOS-only features such as EventKit, are optional and never block a release. Automation on a Windows runner comes after the Linux cases are green |
+| D11 | Cadence day | **Tuesday night** (§15): the weekly runs every Tuesday night; in a release week the biweekly on the candidate replaces it; Wednesday and Thursday are for fixes and sign-off; Friday releases `X.(Y+1).0` or skips |
 
 ## 14. Data and privacy
 
@@ -774,12 +810,25 @@ case's data is synthetic.
 ## 15. Workflows
 
 - `nightly.yml`: the `soak` job calls `make scenarios TIER=nightly` once §12's migration is done;
-  until then both run. Same runner, agent, model and cap variables (`SOAK_*`).
-- `weekly.yml` (new, #1284): Saturday, on the latest green nightly SHA, `TIER=weekly`, call cap
+  until then both run. Same runner, agent, model and cap variables (`SOAK_*`). It runs live
+  cases only: `--backend openai-compat`, call cap `NIGHTLY_CALL_BUDGET`.
+- **A `fake` job in every cadence** (new, §13 D7): `nightly.yml`, `weekly.yml` and
+  `biweekly.yml` each run, in parallel with their live job and on the same SHA,
+  `python -m tests.scenarios run --tier <that cadence> --platform linux --backend fake --agent fake`.
+  No call cap is needed (the fake agent makes no model calls). The nightly's wall time is bounded
+  by `NIGHTLY_FAKE_MINUTE_BUDGET`, and the weekly and biweekly by their own job timeout. These
+  are the only jobs that run `backends: [fake]` cases, and the live jobs never select them (§7.1).
+  Each fake job's verdict is part of its cadence's: a red fake job is a red nightly (no patch
+  tag), a red weekly (no rollback tag) or a red biweekly row.
+- `weekly.yml` (new, #1284; today's `cadence-evidence.yml` moves here): **every Tuesday night**,
+  after that night's nightly, on the latest green nightly SHA, `TIER=weekly`, call cap
   `WEEKLY_MAX_CALLS`; writes the reservoir index; opens the probation-promotion PR; on green, tags
-  the SHA as the weekly rollback point.
-- `biweekly.yml` (new, #1284, #1288): on the second Tuesday's green nightly SHA, `TIER=biweekly`
-  on each platform/backend row; collects sign-offs; the verdict feeds the release PR.
+  the SHA as the weekly rollback point (§13 D11).
+- `biweekly.yml` (new, #1284, #1288): on the cutoff Tuesday night, on that day's green nightly SHA
+  (the frozen candidate), `TIER=biweekly` on each automated platform/backend row. It replaces that
+  week's weekly and, when green, also tags the rollback point. The Windows tester's sign-offs on
+  the same SHA are collected Wednesday and Thursday; Thursday stamps the candidate; Friday's
+  release PR cuts `X.(Y+1).0` from it or the release is skipped.
 - Every run uploads its results directory as an artifact (30 days), as the nightly does today
   (#900).
 
