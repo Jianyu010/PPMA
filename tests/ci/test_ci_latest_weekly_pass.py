@@ -80,9 +80,7 @@ class CrossModuleCadenceTests(unittest.TestCase):
             def call(self, *args: object, **kwargs: object) -> object:
                 raise AssertionError("unexpected API call")
 
-        result = create_weekly_checkpoint(
-            NoNetwork(), name=NAME, desired_sha=B, proof=PROOF
-        )
+        result = create_weekly_checkpoint(NoNetwork(), name=NAME, desired_sha=B, proof=PROOF)
         assert result.state == "BLOCKED"
 
 
