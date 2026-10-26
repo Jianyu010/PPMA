@@ -10,6 +10,13 @@ import yaml  # type: ignore[import-untyped]
 WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
 CHECK_POOL = ["self-hosted", "ppma-ci-cn-check"]
 HYGIENE_POOL = ["self-hosted", "ppma-ci-cn-hygiene"]
+# Only these main-only read reports may use the trusted ppma-gate pool.
+# They never join the CN pools that execute PR-controlled code (#1163).
+GATE_REPORT_JOBS = {
+    "ai-issue-queue.yml": {"candidates"},
+    "dashboard.yml": {"collect"},
+    "e2e-closure.yml": {"inventory"},
+}
 
 
 def jobs(workflow: str) -> dict[str, dict[str, Any]]:
@@ -35,6 +42,22 @@ def test_no_other_job_joins_a_cn_pool() -> None:
                 continue
             joined = [label for label in labels(job) if label.startswith("ppma-ci-cn")]
             assert not joined, f"{path.name}: {name} moved to the CN pools ({joined})"
+
+
+def test_trusted_gate_reports_stay_bounded_read_only_and_main_only() -> None:
+    for workflow, names in GATE_REPORT_JOBS.items():
+        source = (WORKFLOWS / workflow).read_text(encoding="utf-8")
+        parsed = yaml.safe_load(source)
+        assert all(value == "read" for value in parsed["permissions"].values()), workflow
+        assert "pull_request" not in parsed[True], workflow
+        assert "pull_request_target" not in parsed[True], workflow
+        assert "actions/checkout" not in source, workflow
+        assert set(jobs(workflow)) == names, workflow
+        for name in names:
+            job = jobs(workflow)[name]
+            assert labels(job) == ["self-hosted", "ppma-gate"], (workflow, name)
+            assert "github.ref == 'refs/heads/main'" in job["if"], workflow
+            assert 0 < job["timeout-minutes"] <= 20, workflow
 
 
 def test_the_nightly_check_reuses_tier_one() -> None:

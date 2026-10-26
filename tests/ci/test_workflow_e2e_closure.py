@@ -12,6 +12,8 @@ def test_workflow_is_manual_main_only_and_read_only() -> None:
     parsed = yaml.safe_load(source)
     assert parsed[True] == {"workflow_dispatch": None}
     assert "github.ref == 'refs/heads/main'" in source
+    assert "runs-on: [self-hosted, ppma-gate]" in source
+    assert "runs-on: [self-hosted, ppma-ci-cn-hygiene]" not in source
     assert parsed["permissions"]
     assert all(value == "read" for value in parsed["permissions"].values())
     assert "issues: write" not in source
@@ -24,7 +26,10 @@ def test_workflow_fetches_the_trusted_workflow_sha_without_git() -> None:
     assert "tarball" not in source
     assert "contents/scripts/$file?ref=$REF" in source
     assert "ci_api.py ci_e2e_closure.py" in source
-    assert "--connect-timeout 10 --max-time 120 --retry 5" in source
+    assert "--connect-timeout 10 --max-time 30" in source
+    assert "--retry 2 --retry-delay 2" in source
+    assert "curl -sSfL --config -" in source
+    assert "Authorization: Bearer %s" in source
     assert 'mkdir -p "$RUNNER_TEMP/source/scripts"' in source
 
 
