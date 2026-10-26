@@ -205,6 +205,41 @@ def test_the_installer_reads_the_floor_only_from_the_project_table(tmp_path: Pat
     assert floor('[project]\nname = "ppma"\ndynamic = ["version"]\n') == ""
 
 
+def test_the_installer_takes_a_tag_version_when_the_module_cannot_run() -> None:
+    """#1559 F1: a ``ppma-vX.Y.Z`` install is that version without asking anyone (ADR-0021
+    Amendment 13 point 5), and a tag older than ``version.py`` — the current stable — has no
+    module to run. The fallback block runs as the shell does, from stdin (no argument quoting)."""
+    text = INSTALL.read_text(encoding="utf-8")
+    block = re.search(r'case "\$VERSION" in\n  "" \| \*\+unknown\).*?\nesac\n', text, re.S)
+    assert block is not None
+    script = "\n".join(
+        ('warn() { printf "warn: %s\\n" "$1" >&2; }', block.group(0), 'printf "%s" "$VERSION"')
+    )
+
+    def version(ref: str, found: str = "", floor: str = "0.1.0") -> tuple[str, str]:
+        done = subprocess.run(
+            ["sh", "-s"],
+            input=script,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+            env={**os.environ, "REF": ref, "VERSION": found, "FLOOR": floor},
+        )
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip(), done.stderr
+
+    assert version("ppma-v0.1.0") == ("0.1.0", "")  # no warning: the tag is the answer
+    assert version("ppma-v0.2.10")[0] == "0.2.10"
+    assert version("ppma-v0.1.0", found="0.1.0+unknown")[0] == "0.1.0"
+    assert version("ppma-v0.1.0", found="0.1.4.dev8")[0] == "0.1.4.dev8"  # the module wins
+    assert version("main") == ("0.1.0+unknown", version("main")[1])
+    assert version("main")[1].startswith("warn: couldn't read")
+    assert version("main", floor="")[0] == "0.0.0+unknown"
+    assert version("ppma-v0.2.0-rc1")[0] == "0.1.0+unknown"
+    assert version("ppma-v0.1.0.1")[0] == "0.1.0+unknown"
+
+
 needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
 
 

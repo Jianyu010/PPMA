@@ -901,6 +901,10 @@ version of its own.
   `common.version` rule `install.sh` asks and writes the tool environment's `install.json`, so a
   Windows install of `ppma-vX.Y.Z` reads `X.Y.Z` there as well, and one whose history is out of
   reach reads `<floor>+unknown` as on the other platforms.
+- Both installers take a `ppma-vX.Y.Z` tag as its own version when the module cannot run
+  (#1559 F1, Amendment 13 point 5): a tag from before `common.version` — the current stable
+  `ppma-v0.1.0` is one — has no module to ask, and reading its `<floor>+unknown` would name a
+  build PEP 440 orders above the release it is.
 
 ## Amendment 15 (Proposed 2026-10-24, #1337): `devN` counts merges into `main`
 

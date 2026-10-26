@@ -89,9 +89,10 @@ function Get-ProjectFloor([string]$PyprojectPath) {
 function Get-BuildVersion([string]$UvExecutable, [string]$Python, [string]$SourceDir, [string]$Repo, [string]$Commit, [string]$Ref) {
     # The build version (ADR-0021 Amendments 14 and 15), not pyproject.toml's floor: a
     # ppma-vX.Y.Z tag is its own version, otherwise git for a source with history, otherwise the
-    # compare API for the shallow clone's commit (#1315). The one rule lives in
+    # compare API for the shallow clone's commit (#1315). The rule lives in
     # src/ppma/common/version.py, so Windows asks the module install.sh asks instead of reading
-    # the floor and naming a stable number for a nightly build.
+    # the floor and naming a stable number for a nightly build; the tag is also the fallback
+    # when that module cannot run, which is every tag older than it (#1559 F1).
     $versionScript = Join-Path $SourceDir 'src\ppma\common\version.py'
     $version = ''
     if (Test-Path $versionScript) {
@@ -101,7 +102,13 @@ function Get-BuildVersion([string]$UvExecutable, [string]$Python, [string]$Sourc
         if ($Ref) { $arguments += @('--ref',$Ref) }
         try { $version = Invoke-UvCapture -UvExecutable $UvExecutable -Arguments $arguments } catch { $version = '' }
     }
-    if (-not $version) {
+    if (-not $version -or $version -like '*+unknown') {
+        # A ppma-vX.Y.Z install is that version without asking anyone (Amendment 13 point 5),
+        # which is all a tag from before version.py can say: the current stable is one, so its
+        # tree has no module to run and needs the tag itself (#1559 F1).
+        if ($Ref -match '^ppma-v([0-9]+\.[0-9]+\.[0-9]+)$') { $version = $Matches[1] }
+    }
+    if (-not $version -or $version -like '*+unknown') {
         $floor = Get-ProjectFloor (Join-Path $SourceDir 'pyproject.toml')
         $version = if ($floor) { "$floor+unknown" } else { '0.0.0+unknown' }
     }

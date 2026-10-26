@@ -6,4 +6,7 @@
   `<floor>+unknown`. It now asks `src/ppma/common/version.py` the way `install.sh` does (a
   `ppma-vX.Y.Z` ref is its own version, else git, else the compare API, else the floor marked
   `+unknown`) and writes both records with the same values. The floor fallback reads `[project]`
-  only, as `install.sh`'s `awk` does (#1269 F4).
+  only, as `install.sh`'s `awk` does (#1269 F4). Both installers also take a `ppma-vX.Y.Z` tag as
+  its own version when the module cannot run: a tag older than `version.py` — the current stable
+  `ppma-v0.1.0` is one — has no module to ask, and `<floor>+unknown` would name a build PEP 440
+  orders above that release (#1559 F1).
