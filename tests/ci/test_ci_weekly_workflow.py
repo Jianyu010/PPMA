@@ -287,8 +287,28 @@ def test_weekly_fake_lane_is_exact_sha_model_free_and_read_only() -> None:
     assert "--tier weekly" in command
     assert "--agent fake --agent-model fake" in command
     assert "--backend fake --platform linux --max-calls 0" in command
-    for secret in ("PYTHONPATH", "PPMA_LLM_API_KEY", "OPENAI_API_KEY", "PPMA_LLM_BASE_URL"):
+    install = next(
+        step["run"] for step in fake["steps"] if "Install pinned fake" in step.get("name", "")
+    )
+    for secret in (
+        "PYTHONPATH",
+        "PPMA_LLM_API_KEY",
+        "OPENAI_API_KEY",
+        "PPMA_LLM_BASE_URL",
+        "OPENAI_BASE_URL",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+        "AZURE_OPENAI_API_KEY",
+        "HF_TOKEN",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "GOOGLE_API_KEY",
+    ):
         assert f"-u {secret}" in command
+        assert f"-u {secret}" in install
+    assert "PYTHONSAFEPATH=1" in command
+    assert "PYTHONSAFEPATH=1" in install
     assert "make live" not in command
     assert "make soak" not in command
     assert "git push" not in command
@@ -300,8 +320,20 @@ def test_weekly_fake_uploads_observation_not_release_proof() -> None:
     upload = fake["steps"][-1]
     assert upload["if"] == "${{ always() }}"
     assert upload["uses"] == "actions/upload-artifact@v4"
-    assert upload["with"]["if-no-files-found"] == "warn"
+    assert upload["with"]["if-no-files-found"] == "error"
     assert "weekly-fake/scenario-execution.json" in upload["with"]["path"]
+    assert "weekly-fake-execution.json" in upload["with"]["path"]
+    assert fake["env"]["SOURCE_RUN_ID"] == "${{ needs.audit.outputs.nightly_run_id }}"
+    assert fake["env"]["SOURCE_ATTEMPT"] == "${{ needs.audit.outputs.nightly_attempt }}"
+    receipt = next(
+        step for step in fake["steps"] if "Write redacted SHA-bound fake" in step.get("name", "")
+    )
+    assert receipt["if"] == "${{ always() }}"
+    assert "python3 -I" in receipt["run"]
+    assert "nightly_run_id" in receipt["run"]
+    assert "nightly_attempt" in receipt["run"]
+    assert '"state": "BLOCKED"' in receipt["run"]
+    assert "successful fake runner produced no evidence" in receipt["run"]
     assert all("contents: write" not in str(step) for step in fake["steps"])
     assert "weekly_checkpoint" not in str(fake)
     assert "stable_release" not in str(fake)
