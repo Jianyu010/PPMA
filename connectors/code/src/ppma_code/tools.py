@@ -76,6 +76,17 @@ class RepositoryTarget(ContractModel):
         return value
 
 
+def _safe_repository_path(value: str) -> str:
+    if value and (
+        value.startswith("/")
+        or any(part in {"", ".", ".."} for part in value.split("/"))
+        or any(char in value for char in ("\\", "?", "#", "%"))
+        or any(ord(char) < 32 or ord(char) == 127 for char in value)
+    ):
+        raise ValueError("path must be a relative slash-separated repository path")
+    return value
+
+
 class RepositoryDirectory(RepositoryTarget):
     path: str = Field(default="", max_length=1024)
     offset: int = Field(default=0, ge=0, le=999)
@@ -84,20 +95,19 @@ class RepositoryDirectory(RepositoryTarget):
     @field_validator("path")
     @classmethod
     def _safe_path(cls, value: str) -> str:
-        if value and (
-            value.startswith("/")
-            or any(part in {"", ".", ".."} for part in value.split("/"))
-            or any(char in value for char in ("\\", "?", "#", "%"))
-            or any(ord(char) < 32 or ord(char) == 127 for char in value)
-        ):
-            raise ValueError("path must be a relative slash-separated repository path")
-        return value
+        return _safe_repository_path(value)
 
 
-class RepositoryFile(RepositoryDirectory):
-    path: NonEmptyStr
+class RepositoryFile(RepositoryTarget):
+    path: NonEmptyStr = Field(max_length=1024)
     start_line: int = Field(default=1, ge=1)
+    start_column: int = Field(default=1, ge=1)
     max_lines: int = Field(default=120, ge=1, le=200)
+
+    @field_validator("path")
+    @classmethod
+    def _safe_path(cls, value: str) -> str:
+        return _safe_repository_path(value)
 
 
 class RepositorySearch(ContractModel):
@@ -256,6 +266,7 @@ class Tools:
             args.path,
             ref=args.ref,
             start_line=args.start_line,
+            start_column=args.start_column,
             max_lines=args.max_lines,
         )
 

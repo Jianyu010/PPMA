@@ -204,11 +204,12 @@ class GitHub:
         *,
         ref: str | None = None,
         start_line: int = 1,
+        start_column: int = 1,
         max_lines: int = 120,
     ) -> dict[str, Any]:
-        """Read bounded UTF-8 source text; line windows avoid flooding the model context."""
-        if start_line < 1 or not 1 <= max_lines <= 200:
-            raise GitHubError("Invalid line window; start_line >= 1, max_lines 1..200.")
+        """Read a bounded UTF-8 window, with column pagination for minified single lines."""
+        if start_line < 1 or start_column < 1 or not 1 <= max_lines <= 200:
+            raise GitHubError("Invalid source window; line/column >= 1 and max_lines 1..200.")
         endpoint = _contents_url(repo, path)
         raw = await self._call("GET", endpoint, params=_contents_params(ref))
         if not isinstance(raw, dict) or raw.get("type") != "file":
@@ -233,17 +234,34 @@ class GitHub:
         lines = content.splitlines(keepends=True)
         if start_line > max(1, len(lines)):
             raise GitHubError("start_line is beyond the end of the repository file.")
+        if lines and start_column > len(lines[start_line - 1]):
+            raise GitHubError("start_column is beyond the end of the source line.")
+        if not lines and start_column != 1:
+            raise GitHubError("start_column is beyond the end of the empty file.")
+
         selected: list[str] = []
         chars = 0
-        for line in lines[start_line - 1 : start_line - 1 + max_lines]:
-            if chars + len(line) > MAX_REPOSITORY_OUTPUT_CHARS:
-                if not selected:
-                    raise GitHubError("A source line exceeds the 16000-character output cap.")
+        index = start_line - 1
+        column = start_column - 1
+        visited = 0
+        end_line = 0
+        end_column = 0
+        while index < len(lines) and visited < max_lines and chars < MAX_REPOSITORY_OUTPUT_CHARS:
+            line = lines[index]
+            part = line[column : column + MAX_REPOSITORY_OUTPUT_CHARS - chars]
+            selected.append(part)
+            chars += len(part)
+            end_line = index + 1
+            end_column = column + len(part)
+            if end_column < len(line):
+                # A partial long line stays on the same line; next_column makes progress.
+                column = end_column
                 break
-            selected.append(line)
-            chars += len(line)
-        end_line = start_line + len(selected) - 1
-        next_line = end_line + 1 if end_line < len(lines) else None
+            index += 1
+            column = 0
+            visited += 1
+        next_line = index + 1 if index < len(lines) else None
+        next_column = column + 1 if next_line is not None else None
         return {
             "repo": repo,
             "path": path,
@@ -251,10 +269,13 @@ class GitHub:
             "sha": str(raw.get("sha", "")),
             "size": size,
             "total_lines": len(lines),
-            "start_line": start_line,
+            "start_line": start_line if lines else 0,
+            "start_column": start_column if lines else 0,
             "end_line": end_line,
+            "end_column": end_column,
             "content": "".join(selected),
             "next_line": next_line,
+            "next_column": next_column,
             "truncated": next_line is not None,
         }
 
@@ -266,7 +287,7 @@ class GitHub:
             first = await self._http.get(path, params={**params, "page": 1})
         except httpx.HTTPError as exc:
             raise GitHubError(f"GitHub is unreachable ({type(exc).__name__}).") from exc
-        if first.status_code >= 400:
+        if first.status_code >= 300:
             raise GitHubError(
                 f"GitHub refused GET {path} ({first.status_code}).", status=first.status_code
             )

@@ -294,12 +294,15 @@ MANIFEST = AppManifest(
         _tool(
             "read_repository_file",
             "Read a UTF-8 source file from a GitHub repository with the linked account's "
-            "access. Accepts optional branch, tag or commit ref and 1-based line windows. "
-            "At most 200 lines or 16000 characters per call; use next_line to continue. "
+            "access. Accepts optional branch, tag or commit ref and 1-based line/column "
+            "windows. At most 200 lines or 16000 characters per call; use next_line and "
+            "next_column together to continue, even through minified long lines. "
             "Binary files, >1 MiB files and unsupported content are refused.",
             {
                 **_CONTENTS_TARGET,
+                "path": {**_CONTENTS_TARGET["path"], "minLength": 1},
                 "start_line": {"type": "integer", "minimum": 1},
+                "start_column": {"type": "integer", "minimum": 1},
                 "max_lines": {"type": "integer", "minimum": 1, "maximum": 200},
             },
             ["repo", "path"],
