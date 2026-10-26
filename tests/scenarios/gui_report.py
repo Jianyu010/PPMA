@@ -83,7 +83,7 @@ def run_report(
         if not ledger_prefixes:
             raise ValueError("GUI report requires at least one ledger predicate")
     except (OSError, ValueError) as exc:
-        report: dict[str, Any] = {
+        invalid_report: dict[str, Any] = {
             "status": "FAIL",
             "report_only": True,
             "release_evidence": False,
@@ -92,9 +92,9 @@ def run_report(
             "error": f"{type(exc).__name__}: {exc}",
         }
         (output_dir / "report.json").write_text(
-            json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+            json.dumps(invalid_report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )
-        return report
+        return invalid_report
     rows: list[dict[str, Any]] = []
     for language in _LANGUAGES:
         for broken in (False, True):
