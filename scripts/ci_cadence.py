@@ -61,6 +61,8 @@ def _time(value: Any) -> datetime | None:
 def _sha_and_provenance(receipt: Mapping[str, Any], sha: str) -> Decision | None:
     if not _valid_sha(sha):
         return Decision("BLOCKED", "invalid expected full SHA")
+    if not isinstance(receipt, Mapping):
+        return Decision("BLOCKED", "malformed provenance receipt", sha)
     if receipt.get("sha") != sha:
         return Decision("STALE", "evidence does not match candidate SHA", sha)
     if receipt.get("verified") is not True:
@@ -78,7 +80,7 @@ def _steps(receipt: Mapping[str, Any], names: Sequence[str], sha: str) -> Decisi
     steps = receipt.get("steps")
     if not isinstance(steps, dict) or set(steps) != set(names):
         return Decision("BLOCKED", "mandatory steps missing or extra/ambiguous", sha)
-    if any(state not in VALID_STATES for state in steps.values()):
+    if any(not isinstance(state, str) or state not in VALID_STATES for state in steps.values()):
         return Decision("BLOCKED", "invalid step state", sha)
     if any(state in ("failure", "cancelled") for state in steps.values()):
         return Decision("FAIL", "mandatory step failed or was cancelled", sha)
@@ -100,6 +102,10 @@ def nightly(receipt: Mapping[str, Any], *, sha: str) -> Decision:
 
 def newest_nightly(receipts: Sequence[Mapping[str, Any]], *, sha: str) -> Decision:
     """Latest attempt per run wins; a failed retry never falls back to green."""
+    if not isinstance(receipts, Sequence) or isinstance(receipts, (str, bytes)):
+        return Decision("BLOCKED", "invalid Nightly receipt list", sha)
+    if any(not isinstance(item, Mapping) for item in receipts):
+        return Decision("BLOCKED", "malformed Nightly receipt in list", sha)
     candidates = [r for r in receipts if r.get("sha") == sha]
     if not candidates:
         return Decision("BLOCKED", "no Nightly receipt for candidate", sha)
@@ -124,7 +130,7 @@ def weekly(
     receipt: Mapping[str, Any], *, sha: str, night: Decision, checkpoint_date: str
 ) -> Decision:
     """Report eligibility to create an immutable weekly/YYYY-MM-DD tag."""
-    if night.state != "PASS" or night.sha != sha:
+    if not isinstance(night, Decision) or night.state != "PASS" or night.sha != sha:
         return Decision("BLOCKED", "matching green Nightly is required", sha)
     guard = _sha_and_provenance(receipt, sha)
     if guard:
@@ -163,7 +169,7 @@ def immutable_ref(
     *, name: str, desired_sha: str, current_sha: str | None, proof: Decision
 ) -> Decision:
     """Create-if-absent planning; never force-update a historical tag."""
-    if proof.state != "PASS" or proof.sha != desired_sha or proof.planned_ref != name:
+    if not isinstance(proof, Decision) or proof.state != "PASS" or proof.sha != desired_sha or proof.planned_ref != name:
         return Decision("BLOCKED", "ref proof mismatch", desired_sha)
     if current_sha is None:
         return Decision(
@@ -188,7 +194,7 @@ def freeze_candidate(
     """Report-only Tuesday freeze; existing SHA, pins and cutoff are immutable."""
     if policy_approved is not True:
         return Decision("BLOCKED", "#1283 candidate-freeze policy not approved", sha)
-    if not _valid_sha(sha) or night.state != "PASS" or night.sha != sha:
+    if not _valid_sha(sha) or not isinstance(night, Decision) or night.state != "PASS" or night.sha != sha:
         return Decision("BLOCKED", "matching green Nightly required", sha)
     cutoff, completed = _time(cutoff_at), _time(nightly_completed_at)
     if cutoff is None or completed is None:
@@ -198,6 +204,8 @@ def freeze_candidate(
     if existing_sha is not None and existing_sha != sha:
         return Decision("BLOCKED", "candidate already frozen to a different SHA", sha)
     required = ("fixtures", "scenarios", "dependencies", "backend", "model", "judge")
+    if not isinstance(manifest, Mapping):
+        return Decision("BLOCKED", "candidate pin manifest is not a mapping", sha)
     if set(manifest) != set(required) or any(
         not _valid_digest(manifest.get(key)) for key in required
     ):
@@ -233,7 +241,8 @@ def release_evidence(
     if policy_approved is not True:
         return Decision("BLOCKED", "#1283 / #1288 stable-release policy not approved")
     if (
-        frozen.state != "PASS"
+        not isinstance(frozen, Decision)
+        or frozen.state != "PASS"
         or not _valid_sha(frozen.sha)
         or frozen.planned_ref != "biweekly/candidate"
         or not _valid_digest(frozen.manifest_digest)
@@ -243,8 +252,8 @@ def release_evidence(
         return Decision(
             "STALE", "release parent or inputs do not match frozen candidate", frozen.sha
         )
-    if not required_rows:
-        return Decision("BLOCKED", "mandatory matrix missing", frozen.sha)
+    if not isinstance(required_rows, Sequence) or isinstance(required_rows, (str, bytes)) or not required_rows:
+        return Decision("BLOCKED", "mandatory matrix missing or invalid", frozen.sha)
     seen: set[str] = set()
     for row in required_rows:
         if not isinstance(row, Mapping):
