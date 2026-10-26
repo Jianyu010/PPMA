@@ -30,12 +30,15 @@ runner defines an explicit, verifiable not-applicable state (OpenCode F6). Non-a
 remain excluded from baseline history. It validates
 numeric values and record identity with the same `extract()` as the
 historical comparator. It refuses an existing output directory, writes only into a fresh private
-`.regression-stage-*` sibling directory, and atomically renames that entire
-complete `records/` tree into the requested output path **only on success**.
-A failed stage is BLOCKED and must **never** be uploaded; it removes its
-temporary tree (or raises a cleanup diagnostic). A process crash can leave
-an untrusted hidden staging directory requiring operator inspection, but
-cannot publish a partial output directory itself. The source `run.json`
+`.regression-stage-*` sibling directory, then atomically reserves the final
+output with exclusive `mkdir` (not an overwriting directory rename). The
+complete `records/` directory moves into the reserved output while a
+`.publish-incomplete` marker exists; the marker is removed only after the
+temporary directory is cleaned. A failed stage is BLOCKED and must **never**
+be uploaded; it attempts to remove both reserved output and temporary tree
+(or raises a cleanup diagnostic). A process crash may leave an incomplete
+output directory or a hidden staging directory requiring quarantine. Only
+a successful CLI exit and READY_FOR_UPLOAD authorize an upload. The source `run.json`
 is never copied into the output. Identity names are checked as full SHA-256
 hex components before any record path is opened.
 
@@ -60,10 +63,10 @@ PR merge gate is changed by this incremental producer staging support.
 
 An ordinary write/rename OSError emits a bounded errno and system error description
 without including the source or destination path, so a full disk and permission
-failure can be distinguished without leaking private runner filenames. The
-create-only final rename still has a concurrent-empty-directory replacement
-race on POSIX (OpenCode F11); do not stage to a shared writable parent while
-that hardening is pending.
+failure can be distinguished without leaking private runner filenames. The exclusive final-directory reservation prevents the POSIX
+empty-directory rename replacement race (OpenCode F11). Stage under a private
+runner directory; the design does not promise safety against a malicious
+same-user process modifying an already-reserved directory.
 
 If temporary staging cleanup also fails, the CLI emits a separate `BLOCKED cleanup:`
 line identifying the hidden directory to inspect; this never permits upload.
