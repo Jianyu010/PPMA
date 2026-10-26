@@ -25,15 +25,31 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path)
     args = parser.parse_args(argv)
     if args.command == "run":
-        if not all((args.tier, args.agent, args.agent_model, args.backend,
-                    args.platform, args.max_calls, args.out)):
-            parser.error("run requires --tier, --agent, --agent-model, --backend, "
-                         "--platform, --max-calls and --out")
+        if not all(
+            (
+                args.tier,
+                args.agent,
+                args.agent_model,
+                args.backend,
+                args.platform,
+                args.max_calls,
+                args.out,
+            )
+        ):
+            parser.error(
+                "run requires --tier, --agent, --agent-model, --backend, "
+                "--platform, --max-calls and --out"
+            )
         return run(
-            root=args.root.resolve().parents[1], tier=args.tier,
-            agent=args.agent, model=args.agent_model, backend=args.backend,
-            platform=args.platform, max_calls=args.max_calls,
-            out=args.out, sha=os.environ.get("CANDIDATE_SHA", ""),
+            root=args.root.resolve().parents[1],
+            tier=args.tier,
+            agent=args.agent,
+            model=args.agent_model,
+            backend=args.backend,
+            platform=args.platform,
+            max_calls=args.max_calls,
+            out=args.out,
+            sha=os.environ.get("CANDIDATE_SHA", ""),
         )
     try:
         entries = load_reservoir(args.root)
