@@ -196,7 +196,7 @@ class WeeklyTests(unittest.TestCase):
             )
             assert bad_receipt.state == "BLOCKED"
             bad_ref = immutable_ref(
-                name="weekly/2026-10-24",
+                name="weekly-2026-10-24",
                 desired_sha=A,
                 current_sha=None,
                 proof=cast(Any, {}),
@@ -205,7 +205,7 @@ class WeeklyTests(unittest.TestCase):
 
     def test_weekly_proposes_immutable_reference(self) -> None:
         result = self.assess()
-        assert (result.state, result.planned_ref) == ("PASS", "weekly/2026-10-24")
+        assert (result.state, result.planned_ref) == ("PASS", "weekly-2026-10-24")
 
     def test_wrong_nightly_cannot_upgrade(self) -> None:
         assert self.assess(night_decision=Decision("PASS", "other", B)).state == "BLOCKED"
@@ -237,13 +237,13 @@ class WeeklyTests(unittest.TestCase):
         for existing, expected in ((None, "PASS"), (A, "PASS"), (B, "BLOCKED")):
             with self.subTest(existing=existing):
                 result = immutable_ref(
-                    name="weekly/2026-10-24", desired_sha=A, current_sha=existing, proof=proof
+                    name="weekly-2026-10-24", desired_sha=A, current_sha=existing, proof=proof
                 )
                 assert result.state == expected
 
     def test_ref_proof_cannot_swap_target(self) -> None:
         result = immutable_ref(
-            name="weekly/2026-10-25", desired_sha=A, current_sha=None, proof=self.assess()
+            name="weekly-2026-10-25", desired_sha=A, current_sha=None, proof=self.assess()
         )
         assert result.state == "BLOCKED"
 
@@ -259,7 +259,7 @@ class CandidateTests(unittest.TestCase):
 
     def test_freeze_is_report_only(self) -> None:
         result = frozen()
-        assert (result.state, result.planned_ref) == ("PASS", "biweekly/candidate")
+        assert (result.state, result.planned_ref) == ("PASS", "biweekly-candidate")
         assert len(result.manifest_digest or "") == 64
 
     def test_policy_unapproved_blocks(self) -> None:
@@ -394,7 +394,7 @@ class ReleaseTests(unittest.TestCase):
         assert (
             self.assess(
                 frozen_decision=Decision(
-                    "PASS", proof.reason, A, "biweekly/candidate", "not-a-digest"
+                    "PASS", proof.reason, A, "biweekly-candidate", "not-a-digest"
                 )
             ).state
             == "BLOCKED"
