@@ -228,6 +228,7 @@ _CONTENTS_TARGET = {
     "path": {"type": "string", "maxLength": 1024},
     "ref": {"type": ["string", "null"], "minLength": 1, "maxLength": 255},
 }
+_FILE_PATH = {"type": "string", "minLength": 1, "maxLength": 1024}
 _PR = {"repo": _REPO, "number": _N}
 _WORK = {
     "work": {
@@ -300,7 +301,7 @@ MANIFEST = AppManifest(
             "Binary files, >1 MiB files and unsupported content are refused.",
             {
                 **_CONTENTS_TARGET,
-                "path": {**_CONTENTS_TARGET["path"], "minLength": 1},
+                "path": _FILE_PATH,
                 "start_line": {"type": "integer", "minimum": 1},
                 "start_column": {"type": "integer", "minimum": 1},
                 "max_lines": {"type": "integer", "minimum": 1, "maximum": 200},
