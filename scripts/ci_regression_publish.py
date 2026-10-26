@@ -89,7 +89,7 @@ def stage_records(
     except BaseException as exc:
         try:
             shutil.rmtree(temporary)
-        except OSError as cleanup:
+        except OSError:
             exc.add_note(
                 "metric staging cleanup failed; inspect temporary directory before retrying"
             )
