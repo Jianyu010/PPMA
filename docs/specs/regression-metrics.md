@@ -175,6 +175,32 @@ GITHUB_REPOSITORY=Jianyu010/PPMA GITHUB_TOKEN=<read-only-token> \
   --out report.json --markdown-out summary.md
 ```
 
+The optional `--discover-prior` mode avoids manually collecting run IDs.
+It scans **at most the latest 100** successful main Nightly Actions run
+metadata records, filters for earlier completed Nightlies with an unexpired
+`regression-metrics-<run-id>-<attempt>` artifact, and selects at most 64
+newest source run IDs. It then invokes the **same** strict `collect()`
+authenticator on each selected source; discovery metadata alone is never
+PASS evidence. Missing/expired artifacts are counted and excluded, while
+ambiguous, malformed or tampered selected evidence is BLOCKED. The report
+records scan/source caps and missing/expired counts so a bounded scan cannot
+be misrepresented as an exhaustive archive. A capped or sparse window may
+correctly return NO_BASELINE; older than 30-day artifacts require a separate
+durable authenticated archive, not a local cache substitution.
+
+```bash
+GITHUB_REPOSITORY=Jianyu010/PPMA GITHUB_TOKEN=<read-only-token> \\
+  uv run --locked python -m scripts.ci_regression_evidence \\
+  --candidate-run-id <candidate-actions-run-id> \\
+  --candidate-sha <candidate-full-40-character-main-sha> \\
+  --discover-prior --case core-confidence/respond-once \\
+  --out discovered-report.json --markdown-out discovered-summary.md
+```
+
+`--discover-prior` and explicit `--prior-run-id` cannot be combined.
+The source list is authenticated again when records are imported; neither
+this command nor the synthetic tests claim that a live producer exists.
+
 The historical SHA comes from the authenticated Actions API, not a local
 manifest. The candidate SHA is caller-pinned; all runs must be completed,
 successful main Nightlies with a single unexpired
