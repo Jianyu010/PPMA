@@ -32,10 +32,9 @@ def main(argv: list[str] | None = None) -> int:
                 args.agent_model,
                 args.backend,
                 args.platform,
-                args.max_calls,
                 args.out,
             )
-        ):
+        ) or args.max_calls is None:
             parser.error(
                 "run requires --tier, --agent, --agent-model, --backend, "
                 "--platform, --max-calls and --out"

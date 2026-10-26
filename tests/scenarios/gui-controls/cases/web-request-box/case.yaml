@@ -1,15 +1,15 @@
 id: web-request-box
 title: Request box submits a synthetic user request
 # Planned nightly main-path core of #1293: the owner's words reach the ledger through /app/.
-# Keep this seed weekly until the scenario runner can actually execute gui steps;
-# a probation/documented case cannot establish nightly coverage.
+# Keep this seed weekly until trusted ppma-gate evidence and live main-path coverage;
+# a probation/automated fake case cannot establish live nightly coverage.
 tier: weekly
 status: probation
-# Still NOT_RUN in the scenario runner; local WSL Chromium proof is not a ppma-gate workflow run.
-implementation: documented
+# Executable by the Linux fake scenario worker, but probation is not trusted ppma-gate PASS.
+implementation: automated
 differs_by: route
 platforms: [linux]
-backends: [any]
+backends: [fake]
 budget: {calls: 2, minutes: 2}
 setup: {profile: fake, ui: web, languages: [en, zh]}
 steps:
@@ -18,4 +18,5 @@ steps:
   - wait: settled
 predicates:
   - ledger: {kind: event, type: user.request, count: ">=1"}
-source_tests: [tests/api/test_gui.py, tests/api/test_inbox_request.py]
+source_tests: [tests/api/test_gui.py, tests/api/test_inbox_request.py, tests/scenarios/test_gui_entrypoint.py]
+entrypoint: tests/scenarios/gui_entrypoint.py::run_case

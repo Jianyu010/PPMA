@@ -18,7 +18,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from tests.scenarios.schema import TIERS, Case, Scenario, load_reservoir
+from tests.scenarios.schema import BACKENDS, TIERS, Case, Scenario, backend_applies, load_reservoir
 
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 
@@ -33,6 +33,7 @@ def _case_result(
     model: str,
     backend: str,
     platform: str,
+    evidence_dir: Path | None = None,
 ) -> dict[str, Any]:
     result: dict[str, Any] = {
         "scenario_id": scenario.id,
@@ -49,16 +50,23 @@ def _case_result(
     # and function selector. The child is bounded by the case's own time budget.
     with tempfile.TemporaryDirectory(prefix="ppma-case-") as directory:
         location = Path(directory)
+        artifact_dir = (
+            evidence_dir / scenario.id / case.id
+            if evidence_dir is not None
+            else location / "gui"
+        )
         request = {
             "entrypoint": case.entrypoint,
             "case": case.model_dump(mode="json"),
             "context": {
                 "agent": agent,
                 "model": model,
+                "artifact_dir": str(artifact_dir),
+                "model": model,
                 "backend": backend,
                 "platform": platform,
                 "case_sha256": digest,
-                "max_calls": case.budget.calls,
+                "max_calls": 0 if backend == "fake" else case.budget.calls,
             },
         }
         (location / "input.json").write_text(json.dumps(request), encoding="utf-8")
@@ -79,6 +87,15 @@ def _case_result(
             "OPENAI_API_KEY",
         )
         env = {key: os.environ[key] for key in allowed if key in os.environ}
+        if backend == "fake":
+            # D7 is model-free. A fake GUI worker must not inherit model credentials,
+            # even if the host runner uses those credentials for the live soak.
+            for secret in (
+                "PPMA_LLM_BASE_URL",
+                "PPMA_LLM_API_KEY",
+                "OPENAI_API_KEY",
+            ):
+                env.pop(secret, None)
         env["HOME"] = str(location)
         env["TMPDIR"] = str(location)
         env["PYTHONSAFEPATH"] = "1"
@@ -172,6 +189,7 @@ def _case_result(
         or type(receipt["hard_invariants"]) is not bool
         or type(receipt["calls_used"]) is not int
         or not 0 <= receipt["calls_used"] <= case.budget.calls
+        or (backend == "fake" and receipt["calls_used"] != 0)
     ):
         result["reason"] = "incomplete or over-budget executable evidence"
     else:
@@ -226,10 +244,13 @@ def run(
             or tier not in TIERS[:3]
             or not agent
             or not model
-            or backend not in ("openai-compat", "claude-code", "jiuwenswarm")
+            or backend not in BACKENDS - {"any"}
+            or (backend == "fake" and (agent != "fake" or model != "fake" or platform != "linux"))
+            or (backend != "fake" and agent == "fake")
             or platform not in ("linux", "macos", "windows")
             or type(max_calls) is not int
-            or max_calls <= 0
+            or (backend == "fake" and max_calls != 0)
+            or (backend != "fake" and max_calls <= 0)
         ):
             report["reason"] = "invalid pinned run identity or execution budget"
             return 2
@@ -248,9 +269,9 @@ def run(
             if case.status not in ("retired", "quarantined")
             and TIERS.index(case.tier) <= TIERS.index(tier)
             and platform in case.platforms
-            and (backend in case.backends or "any" in case.backends)
+            and backend_applies(case.backends, backend)
         ]
-        budget = sum(case.budget.calls for _, case, _ in selected)
+        budget = 0 if backend == "fake" else sum(case.budget.calls for _, case, _ in selected)
         report["selected_cases"] = len(selected)
         report["reserved_call_ceiling"] = budget
         if not selected or budget > max_calls:
@@ -284,6 +305,7 @@ def run(
                 model=model,
                 backend=backend,
                 platform=platform,
+                evidence_dir=out / "cases",
             )
             for scenario, case, digest in selected
         ]
