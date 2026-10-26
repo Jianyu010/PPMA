@@ -63,7 +63,9 @@ class CandidateSnapshotTests(unittest.TestCase):
         assert one == two
         assert one["state"] == "OBSERVED_INPUTS"
         assert one["candidate_sha"] == SHA
-        assert set(one["pins"]) == {
+        pins = one["pins"]
+        assert isinstance(pins, dict)
+        assert set(pins) == {
             "fixtures",
             "scenarios",
             "dependencies",
