@@ -136,8 +136,11 @@ evidence        replicas: event id, when, a one-line summary   ← never rendere
   No ordering is required: the surface is the full context every decision is based on.
 - **No budget.** The surface is kept small by design (no replicas, entries leave when they stop
   mattering), never by a hard cap on what a call may see. Size has a trigger instead (§10).
-  The one exception is the gate, which reads only the slice of the surface closest to the event
-  under a token budget (§6.1, #950); extract, jurisdiction and the Commander are uncapped.
+  Two kinds of ask read a slice instead of the whole surface, both picked by the same
+  deterministic ranking: the gate, closest to the event under `GATE_SLICE_TOKENS` (§6.1, #950),
+  and the stages that create entries — jurisdiction, burst, batch and the one-ask intake —
+  closest to the events and records under `JURISDICTION_SLICE_TOKENS` (§6.2a, §6.3, #1114). A
+  surface within either budget is still read whole. Extract and the Commander are uncapped.
 - **Memory views.** `about_me` becomes a rendering of the external surface. The wire statement
   shape is unchanged (§16).
 
@@ -632,9 +635,9 @@ Growth meets two soft forces, never a wall: trims that compress, and resistance 
   copy, in slice order. A slice whose ask fails is noted in the rationale and the others still
   apply; the pass is skipped only when every ask failed and nothing changed.
 - **Base threshold:** configurable, default **64k tokens** (owner decision): the first trigger,
-  and the unit of the resistance levels. Every jurisdiction and Commander call carries the whole
-  surface (the gate reads a budgeted slice, §6.1, #950), so the base sets where the soft forces
-  start.
+  and the unit of the resistance levels. The gate reads a budgeted slice (§6.1, #950) and so do
+  jurisdiction, burst, batch and the one-ask intake (§6.2a, §6.3, #1114); only the Commander still
+  carries the whole surface. The base sets where the soft forces start.
 - **The trigger moves** (#953): each trimming pass whose every ask answered records the size it left
   (`surface/size`, `{"after": tokens, "complete": true}`), also when it changed nothing. The next
   trigger is the base or that size plus 25% (`TRIM_HEADROOM`), whichever is larger. A surface made
