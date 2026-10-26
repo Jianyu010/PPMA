@@ -55,7 +55,12 @@ def validate(path: Path, head_sha: str) -> None:
         _require(isinstance(raw_result, str), "missing GUI result path")
         result_path = Path(raw_result)
         expected_path = path.parent / language / mode / "result.json"
-        _require(result_path == expected_path, "unexpected GUI result path")
+        # Compare resolved paths: the workflow passes a relative report path while a
+        # producer may record resolved result paths (#1461 F6).
+        _require(
+            result_path.resolve() == expected_path.resolve(),
+            "unexpected GUI result path",
+        )
         _require(
             result_path.resolve().is_relative_to(path.parent.resolve()),
             "GUI result escapes report directory",
@@ -69,6 +74,14 @@ def validate(path: Path, head_sha: str) -> None:
             _require(
                 isinstance(hits, int) and not isinstance(hits, bool) and hits > 0,
                 "broken route was not intercepted",
+            )
+            # An intercepted route is not a negative proof by itself: the failure must be
+            # the selected case's ledger predicate, not a crash or unrelated driver error
+            # that happened after the interception (#1461 F5).
+            error = evidence.get("error")
+            _require(
+                isinstance(error, str) and "ledger " in error,
+                "broken-route failure was not the case's ledger predicate",
             )
         else:
             cursor = evidence.get("ledger_after")

@@ -26,17 +26,15 @@ def _report(tmp_path: Path) -> tuple[Path, dict[str, Any]]:
             expected = "PASS" if mode == "normal" else "FAIL"
             result = root / language / mode / "result.json"
             result.parent.mkdir(parents=True)
-            result.write_text(
-                json.dumps(
-                    {
-                        "language": language,
-                        "status": expected,
-                        "ledger_after": 0,
-                        "denied_request_count": 1,
-                    }
-                ),
-                encoding="utf-8",
-            )
+            evidence: dict[str, Any] = {
+                "language": language,
+                "status": expected,
+                "ledger_after": 0,
+                "denied_request_count": 1,
+            }
+            if mode == "broken-route":
+                evidence["error"] = "GuiCaseError: ledger event/user.request: expected >=1, found 0"
+            result.write_text(json.dumps(evidence), encoding="utf-8")
             rows.append(
                 {
                     "language": language,
@@ -78,6 +76,7 @@ def test_complete_bilingual_report_is_valid(tmp_path: Path) -> None:
         "wrong_observed",
         "wrong_result_path",
         "route_not_intercepted",
+        "broken_without_ledger_error",
         "invalid_ledger_cursor",
     ],
 )
@@ -108,6 +107,11 @@ def test_invalid_gui_report_fails_closed(tmp_path: Path, defect: str) -> None:
         evidence = json.loads(broken.read_text(encoding="utf-8"))
         evidence["denied_request_count"] = 0
         broken.write_text(json.dumps(evidence), encoding="utf-8")
+    elif defect == "broken_without_ledger_error":
+        broken = Path(checks[1]["result"])
+        evidence = json.loads(broken.read_text(encoding="utf-8"))
+        evidence["error"] = "BrowserTypeError: target closed"
+        broken.write_text(json.dumps(evidence), encoding="utf-8")
     elif defect == "invalid_ledger_cursor":
         normal = Path(checks[0]["result"])
         evidence = json.loads(normal.read_text(encoding="utf-8"))
@@ -116,6 +120,18 @@ def test_invalid_gui_report_fails_closed(tmp_path: Path, defect: str) -> None:
     path.write_text(json.dumps(report), encoding="utf-8")
     with pytest.raises(ValueError, match=r"GUI|report|broken"):
         validate(path, _SHA)
+
+
+def test_relative_report_path_matches_absolute_result_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The workflow validates a relative report path; a producer may record absolute results."""
+    path, report = _report(tmp_path)
+    for row in report["checks"]:
+        row["result"] = str(Path(row["result"]).resolve())
+    path.write_text(json.dumps(report), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    validate(Path("gui/report.json"), _SHA)
 
 
 def test_python_optimized_mode_does_not_disable_report_validation(tmp_path: Path) -> None:

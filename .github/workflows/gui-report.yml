@@ -68,8 +68,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Pinned interpreter: validation must not depend on the runner's system python3.
           # Explicit checks stay active under python -O / PYTHONOPTIMIZE.
-          python3 scripts/ci/validate_gui_report.py .ppma/gui-results/request-box/report.json
+          uv run ${PPMA_UV_LOCK:---locked} python scripts/ci/validate_gui_report.py \
+            .ppma/gui-results/request-box/report.json
 
       - name: Upload synthetic browser evidence (not release evidence)
         if: always()
