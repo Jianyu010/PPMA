@@ -27,7 +27,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          REF: ${{ github.sha }}
+          REF: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/weekly-proof/scripts"
@@ -54,6 +54,45 @@ jobs:
           PYTHONPATH="$RUNNER_TEMP/weekly-proof" PYTHONSAFEPATH=1 python3 -m scripts.ci_weekly_proof \
             --run-id "$SOURCE_RUN_ID" --attempt "$SOURCE_ATTEMPT" --sha "$SOURCE_SHA" \
             --out "$RUNNER_TEMP/weekly-proof-result/proof.json"
+
+      - name: Write fail-closed receipt even when proof script or fetch fails
+        if: ${{ always() }}
+        shell: bash
+        env:
+          SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
+          SOURCE_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          python3 -I - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          target = Path(os.environ["RUNNER_TEMP"], "weekly-proof-result", "proof.json")
+          if not target.is_file():
+              target.parent.mkdir(parents=True, exist_ok=True)
+              target.write_text(
+                  json.dumps(
+                      {
+                          "schema_version": 1,
+                          "source_run_id": os.environ.get("SOURCE_RUN_ID"),
+                          "source_attempt": os.environ.get("SOURCE_ATTEMPT"),
+                          "source_sha": os.environ.get("SOURCE_SHA"),
+                          "state": "BLOCKED",
+                          "reason": "verifier could not complete; no trusted evidence",
+                          "weekly_checkpoint": "NOT_AUTHORIZED",
+                          "latest_weekly_pass": "NOT_AUTHORIZED",
+                          "biweekly_candidate": "NOT_AUTHORIZED",
+                          "stable_release": "NOT_AUTHORIZED",
+                      },
+                      indent=2,
+                      sort_keys=True,
+                  ) + "\\n",
+                  encoding="utf-8",
+              )
+          PY
 
       - name: Upload redacted verified-run decision (no release authorization)
         if: ${{ always() }}
