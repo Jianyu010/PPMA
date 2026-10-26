@@ -48,9 +48,17 @@ from ppma_contracts.converse import ConverseRequest
 from ppma_contracts.dispatches import DispatchList, DispatchView
 from ppma_contracts.errors import (
     APP_MISMATCH,
+    BAD_REQUEST,
+    CONFLICT,
     FORBIDDEN,
+    INTERNAL,
+    METHOD_NOT_ALLOWED,
     NOT_FOUND,
+    PAYLOAD_TOO_LARGE,
+    TIMEOUT,
     UNAUTHORIZED,
+    UNAVAILABLE,
+    UNSUPPORTED_MEDIA_TYPE,
     VALIDATION,
     ErrorResponse,
 )
@@ -253,12 +261,21 @@ async def post_messages(
 
 
 def _parse_last_event_id(value: str | None) -> int:
-    if value is None:
+    """The ledger cursor to resume after; absent or blank means from the start.
+
+    Anything else that is not a non-negative integer is a cursor PPMA never issued: refuse it
+    rather than replay the whole stream to a client whose stored cursor is wrong (#1481).
+    """
+    if value is None or not value.strip():
         return 0
-    try:
-        return int(value.strip())
-    except ValueError:
-        return 0
+    cursor = value.strip()
+    if not cursor.isascii() or not cursor.isdigit():
+        raise ApiError(
+            422,
+            VALIDATION,
+            f"Last-Event-ID must be a stream event id (a non-negative integer); got {cursor!r}",
+        )
+    return int(cursor)
 
 
 async def _delivery_bytes(
@@ -502,11 +519,24 @@ HANDLERS: dict[str, Callable[..., Any]] = {
 # ------------------------------------------------------------------ exception mapping
 
 _STATUS_CODES: dict[int, str] = {
+    400: BAD_REQUEST,
     401: UNAUTHORIZED,
     403: FORBIDDEN,
     404: NOT_FOUND,
+    405: METHOD_NOT_ALLOWED,
+    409: CONFLICT,
+    413: PAYLOAD_TOO_LARGE,
+    415: UNSUPPORTED_MEDIA_TYPE,
     422: VALIDATION,
+    500: INTERNAL,
+    503: UNAVAILABLE,
+    504: TIMEOUT,
 }
+
+
+def _code_for(status: int) -> str:
+    """The contract code for an HTTP status: its own, else the generic one of its class (#1482)."""
+    return _STATUS_CODES.get(status, INTERNAL if status >= 500 else BAD_REQUEST)
 
 
 async def _api_error_handler(request: Request, exc: Exception) -> JSONResponse:
@@ -526,7 +556,7 @@ async def _validation_handler(request: Request, exc: Exception) -> JSONResponse:
 
 async def _http_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     http = cast(StarletteHTTPException, exc)
-    code = _STATUS_CODES.get(http.status_code, VALIDATION)
+    code = _code_for(http.status_code)
     return _error_response(http.status_code, code, str(http.detail))
 
 

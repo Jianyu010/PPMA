@@ -11,6 +11,7 @@ from ppma_conformance.sse import SseEvent, parse_sse
 from ppma_conformance.suite._helpers import stream_messages
 from ppma_contracts.converse import ConverseRequest
 from ppma_contracts.envelope import Message
+from ppma_contracts.errors import VALIDATION, ErrorResponse
 from ppma_contracts.ingest import MessageBatch
 from ppma_contracts.standard import PPMA_MEMORY_UPDATED, USER_CORRECTION
 
@@ -132,6 +133,21 @@ def test_stream_resume(client: ConformanceClient, space: str) -> None:
         "the first re-delivered message after Last-Event-ID was not the message that followed "
         f"the cursor: {resumed[0][1].id!r} != {second_message_id!r}"
     )
+
+
+@pytest.mark.parametrize("cursor", ["not-a-cursor", "-1"])
+def test_stream_refuses_a_malformed_cursor(
+    client: ConformanceClient, space: str, cursor: str
+) -> None:
+    """A ``Last-Event-ID`` the stream never issued is 422, never a silent replay (contract §8)."""
+    with client.stream(space, app="conformance", last_event_id=cursor) as response:
+        assert response.status_code == 422, (
+            f"Last-Event-ID {cursor!r} is not a stream event id; expected 422, got "
+            f"{response.status_code} (a backend that replays from the start re-sends every command)"
+        )
+        error = ErrorResponse.model_validate_json(response.read())
+    assert error.error == VALIDATION
+    assert "Last-Event-ID" in error.detail
 
 
 def test_stream_every_event_carries_sse_id(client: ConformanceClient, space: str) -> None:

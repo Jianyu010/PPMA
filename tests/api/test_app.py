@@ -9,6 +9,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from fastapi import HTTPException
 
 from ppma_conformance.sse import SseEvent
 from ppma_contracts.converse import ConverseDone, ConverseRequest
@@ -16,9 +17,17 @@ from ppma_contracts.dispatches import DispatchList
 from ppma_contracts.envelope import Message
 from ppma_contracts.errors import (
     APP_MISMATCH,
+    BAD_REQUEST,
     COMMANDS_NOT_ACCEPTED,
+    CONFLICT,
+    INTERNAL,
+    METHOD_NOT_ALLOWED,
     NOT_FOUND,
+    PAYLOAD_TOO_LARGE,
+    TIMEOUT,
     UNAUTHORIZED,
+    UNAVAILABLE,
+    UNSUPPORTED_MEDIA_TYPE,
     VALIDATION,
     ErrorResponse,
 )
@@ -119,6 +128,64 @@ async def test_validation_error_shape(tmp_path: Path) -> None:
         error = ErrorResponse.model_validate_json(response.body)
         assert error.error == VALIDATION
         assert error.detail
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        (400, BAD_REQUEST),
+        (405, METHOD_NOT_ALLOWED),
+        (409, CONFLICT),
+        (413, PAYLOAD_TOO_LARGE),
+        (415, UNSUPPORTED_MEDIA_TYPE),
+        (503, UNAVAILABLE),
+        (504, TIMEOUT),
+        (418, BAD_REQUEST),
+        (500, INTERNAL),
+    ],
+)
+async def test_each_http_status_has_its_own_error_code(
+    tmp_path: Path, status: int, code: str
+) -> None:
+    """A conflict or a timeout is not a ``validation_error`` (#1482)."""
+    app = helpers.build_app(tmp_path).app
+
+    async def refuse() -> None:
+        raise HTTPException(status_code=status, detail="refused")
+
+    app.add_api_route("/_test/refuse", refuse)
+    response = await helpers.request(app, "GET", "/_test/refuse")
+    assert response.status == status
+    error = ErrorResponse.model_validate_json(response.body)
+    assert (error.error, error.detail) == (code, "refused")
+
+
+@pytest.mark.anyio
+async def test_a_wrong_method_is_method_not_allowed(tmp_path: Path) -> None:
+    app = helpers.build_app(tmp_path).app
+    response = await helpers.request(
+        app, "DELETE", f"/v0/spaces/{_SPACE}/memory/views", headers=helpers.AUTH
+    )
+    assert response.status == 405
+    assert ErrorResponse.model_validate_json(response.body).error == METHOD_NOT_ALLOWED
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("cursor", ["abc", "01JABCDEFGHJKMNPQRSTVWXYZ0", "-1", "1.5"])
+async def test_a_malformed_last_event_id_is_refused(tmp_path: Path, cursor: str) -> None:
+    """A cursor PPMA never issued is a 422 naming the header, not a replay from 0 (#1481)."""
+    async with helpers.running_backend(tmp_path) as built:
+        response = await helpers.request(
+            built.app,
+            "GET",
+            f"/v0/spaces/{_SPACE}/stream?app=notes",
+            headers=helpers.AUTH | {"Last-Event-ID": cursor},
+        )
+        assert response.status == 422
+        error = ErrorResponse.model_validate_json(response.body)
+        assert error.error == VALIDATION
+        assert "Last-Event-ID" in error.detail
 
 
 @pytest.mark.anyio
