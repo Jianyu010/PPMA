@@ -1,5 +1,5 @@
 # Read-only candidate report (#689). This does NOT launch a coding agent,
-# claim issues, or use a privileged ppma-gate runner. The worker is not deployed.
+# claim issues. Only trusted main code runs on the guarded ppma-gate pool.
 name: AI issue queue
 
 on:
@@ -14,7 +14,7 @@ permissions:
 jobs:
   candidates:
     if: ${{ github.ref == 'refs/heads/main' }}
-    runs-on: [self-hosted, ppma-ci-cn-hygiene] # existing non-privileged CI pool; hosted billing blocked
+    runs-on: [self-hosted, ppma-gate] # main-only host hook protects the private read token
     timeout-minutes: 5
     steps:
       - name: Fetch trusted main eligibility script without git
