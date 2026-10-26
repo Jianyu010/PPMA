@@ -259,7 +259,12 @@ class WeeklyProofTests(unittest.TestCase):
         gh = MockGH()
         for kwargs in ({"attempt": True}, {"run_id": 0}, {"sha": B}):
             with self.subTest(kwargs=kwargs):
-                options: dict[str, Any] = {"repo": REPO, "run_id": RUN_ID, "attempt": ATTEMPT, "sha": A}
+                options: dict[str, Any] = {
+                    "repo": REPO,
+                    "run_id": RUN_ID,
+                    "attempt": ATTEMPT,
+                    "sha": A,
+                }
                 options.update(kwargs)
                 report = inspect(gh, gh.download, **options)
                 assert report["state"] == "BLOCKED"
