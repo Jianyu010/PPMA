@@ -141,8 +141,6 @@ def test_report_requires_one_trusted_manifest_pin_per_selected_case() -> None:
         render(changes[4])
 
 
-
-
 def test_distinct_ids_reusing_one_physical_case_hash_are_rejected() -> None:
     """One physical case relabeled as several IDs never becomes a majority."""
     samples = _cases()
@@ -234,6 +232,7 @@ def test_trusted_selection_mismatch_and_malformed_pin_fail_closed() -> None:
     ):
         with pytest.raises(ValueError, match="trusted manifest"):
             audit(selected, {**manifest, selected[1]: bad})
+
 
 def test_distinct_case_report_is_strictly_zero_network(monkeypatch: pytest.MonkeyPatch) -> None:
     """Authentic case mapping needs no GitHub/HTTP/model calls in PR CI."""
