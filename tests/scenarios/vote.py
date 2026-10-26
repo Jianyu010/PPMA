@@ -561,7 +561,7 @@ def vote_case(
 
 
 def _run_pin_identity(pin: EvidencePin) -> tuple[object, ...]:
-    """Common trusted run identity; case hashes are intentionally independent."""
+    """Only execution environment is common; each case owns its judge/rubric pins."""
     return (
         pin.sha,
         pin.platform,
@@ -569,10 +569,6 @@ def _run_pin_identity(pin: EvidencePin) -> tuple[object, ...]:
         pin.agent,
         pin.model,
         pin.prompt_version,
-        pin.judge_model,
-        pin.rubric_version,
-        pin.judge_prompt_version,
-        pin.judge_min_score,
     )
 
 
