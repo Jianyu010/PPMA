@@ -66,9 +66,16 @@ def _case_result(
         # GitHub tokens, cloud credentials and arbitrary secrets are not needed
         # by reviewed scenario entrypoints. Provider keys are explicit exceptions.
         allowed = (
-            "PATH", "SYSTEMROOT", "WINDIR", "VIRTUAL_ENV", "SSL_CERT_FILE",
-            "PPMA_LLM_BASE_URL", "PPMA_LLM_MODEL", "PPMA_AGENT_TIMEOUT",
-            "PPMA_LLM_API_KEY", "OPENAI_API_KEY",
+            "PATH",
+            "SYSTEMROOT",
+            "WINDIR",
+            "VIRTUAL_ENV",
+            "SSL_CERT_FILE",
+            "PPMA_LLM_BASE_URL",
+            "PPMA_LLM_MODEL",
+            "PPMA_AGENT_TIMEOUT",
+            "PPMA_LLM_API_KEY",
+            "OPENAI_API_KEY",
         )
         env = {key: os.environ[key] for key in allowed if key in os.environ}
         env["HOME"] = str(location)
