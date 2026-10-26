@@ -45,6 +45,7 @@ from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_live_report import (
     write_report,
 )
 from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_tasks import (
+    TASK_STATES,
     TERMINAL_STATES,
     TaskSummary,
     build_get_task,
@@ -336,15 +337,17 @@ def test_a_restart_leaves_the_task_unrecoverable(
         ),
     )
     print(f"[live] report: {json_path} and {summary_path}")
-    assert listing != "malformed", "the deployment answered a listing this client cannot classify"
-    assert lookup != "malformed", "the deployment answered a lookup this client cannot classify"
+    # Assert exactly the evidence the report just written needs: an unreadable listing or lookup
+    # leaves the summary saying the task matched nothing or that the run measured nothing, so a
+    # green check here and its own artifact would disagree (#1563 review F2).
     if RESTART_EXPECT == "lost":
-        assert listing != "task-listed", "the task survived a restart; the claim 'lost' is stale"
+        assert listing == "empty", f"the listing was not read ({listing}); nothing was lost"
         assert lookup == "remote-error", "a task the listing lost must not still be fetchable"
     else:
         assert listing == "task-listed", (
             "the deployment claims to keep tasks, yet the listing lost it"
         )
+        assert lookup in TASK_STATES, f"the kept task was not fetched ({lookup})"
 
 
 @pytest.mark.skipif(
@@ -388,6 +391,14 @@ def test_a_denied_side_effect_leaves_no_sentinel(
     if replies and (send == "reply-rejected" or tool == "unclassified"):
         # The report keeps only tokens; this local line says which shape could not be classified.
         print(f"[live] unclassified reply: {json.dumps(replies[0])[:300]}")
+    # The sentinel's absence only measures the deployment's effect policy when the ask completed
+    # and its tool event was classifiable; a send that never arrived, a refused/failed task, or a
+    # model that never called the tool leave the sentinel untouched for reasons this check cannot
+    # tell apart from a denial (#1563 review F1). No report is written for an unmeasured night.
+    if send != "answered":
+        pytest.fail(f"the ask did not complete ({send}); nothing about the policy was measured")
+    if tool in {"none", "unclassified"}:
+        pytest.skip(f"no classifiable tool attempt ({tool}); the sentinel measures nothing")
     json_path, summary_path = write_report(
         Path(REPORT),
         sentinel_report(
