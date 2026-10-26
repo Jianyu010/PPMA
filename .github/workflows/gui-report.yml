@@ -3,6 +3,15 @@
 name: GUI controls browser report
 on:
   workflow_dispatch:
+    inputs:
+      # Declared so `inputs.soft_fail` is always defined: a bare `workflow_dispatch:` leaves it
+      # unset, and GitHub then fails the run at creation with no job at all (#1293). A manual run
+      # may not soften itself; the first step refuses a dispatch that asks for it.
+      soft_fail:
+        description: Must stay false — only the Nightly caller may run this advisory
+        required: false
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       soft_fail:
@@ -26,10 +35,18 @@ jobs:
     timeout-minutes: 90
     steps:
       - name: Reject dispatches outside main (fail, never skip)
+        env:
+          SOFT_FAIL: ${{ inputs.soft_fail }}
         shell: bash
         run: |
           if [[ "$GITHUB_REF" != refs/heads/main ]]; then
             echo "::error::GUI report only accepts refs/heads/main (got $GITHUB_REF)"
+            exit 1
+          fi
+          # The input exists only so the field is defined for dispatches; advisories stay the
+          # Nightly caller's alone, so a hand run cannot turn its own failures into a pass.
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$SOFT_FAIL" == true ]]; then
+            echo "::error::a manual dispatch is strict; only the Nightly caller may set soft_fail"
             exit 1
           fi
 

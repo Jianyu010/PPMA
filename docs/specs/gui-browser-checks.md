@@ -287,7 +287,11 @@ release-proof dependencies. Neither browser dependencies nor real-model calls
 enter PR `make check`, and this workflow does not change `merge-gate`.
 
 For a strict manual run, select **GUI controls browser report** in Actions,
-choose `main`, and dispatch. Inspect the run's
+choose `main`, and dispatch. The dispatch trigger declares the same
+`soft_fail` input the Nightly caller passes, because a bare
+`workflow_dispatch:` leaves `inputs.soft_fail` undefined and GitHub then rejects
+the run before any job exists; the first step refuses `soft_fail: true` from a
+hand run, so a dispatch stays strict. Inspect the run's
 `gui-report-<sha>-<run-attempt>-<run-id>` artifact: the two case reports,
 per-language `result.json` files and failure screenshots. Verify the exact
 SHA, `status`, `verified`, denied-route counts and canonical zero-call

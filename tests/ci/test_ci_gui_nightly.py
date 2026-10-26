@@ -61,13 +61,21 @@ def test_manual_report_is_reused_but_remains_strict() -> None:
     assert call_inputs["soft_fail"]["type"] == "boolean"
     assert call_inputs["soft_fail"]["default"] is False
     assert call_inputs["soft_fail"]["required"] is False
-    assert triggers["workflow_dispatch"] is None
+    # A bare `workflow_dispatch:` leaves `inputs.soft_fail` unset, so GitHub fails every manual
+    # dispatch at creation with no job at all (#1293, first real dispatch). The trigger declares
+    # the input too, and the first step refuses a hand run that tries to use it.
+    dispatch_input = triggers["workflow_dispatch"]["inputs"]["soft_fail"]
+    assert dispatch_input["type"] == "boolean"
+    assert dispatch_input["default"] is False
+    assert dispatch_input["required"] is False
     assert "github.workflow" not in job["continue-on-error"]
     assert job["runs-on"] == ["self-hosted", "ppma-gate"]
     assert job["timeout-minutes"] == 90
     assert gui["permissions"] == {"contents": "read"}
     steps = job["steps"]
     assert "exit 1" in steps[0]["run"]  # non-main manual dispatch is a hard error.
+    assert steps[0]["env"]["SOFT_FAIL"] == "${{ inputs.soft_fail }}"
+    assert 'GITHUB_EVENT_NAME" == workflow_dispatch && "$SOFT_FAIL" == true' in steps[0]["run"]
     assert "tarball/$GITHUB_SHA" in steps[1]["run"]  # trusted exact main tree.
     execute = next(step for step in steps if step.get("id") == "execute")
     assert execute.get("continue-on-error") is not True
