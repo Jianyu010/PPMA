@@ -31,13 +31,20 @@ PULL: dict[str, Any] = {
 
 
 class Fake:
-    """Comments, review runs and the writes the request makes."""
+    """Comments, review runs, check runs and the writes the request makes."""
 
     repo = "owner/project"
 
     def __init__(self) -> None:
         self.comments: list[dict[str, Any]] = []
         self.runs: list[dict[str, Any]] = []
+        self.check: dict[str, Any] = {
+            "name": "check",
+            "id": 1,
+            "status": "completed",
+            "conclusion": "success",
+            "started_at": "2026-10-14T00:00:00Z",
+        }
         self.posts: list[tuple[int, str]] = []
         self.reruns: list[str] = []
         self.deleted: list[str] = []
@@ -47,6 +54,9 @@ class Fake:
         if path.endswith("/comments"):
             return self.comments
         return []
+
+    def check_runs(self, sha: str) -> list[dict[str, Any]]:
+        return [self.check]
 
     def review_runs(self, sha: str) -> list[dict[str, Any]]:
         return self.runs
@@ -101,6 +111,43 @@ def test_a_new_request_posts_once_and_re_runs_the_newest_completed_review() -> N
     assert body.splitlines()[0] == marker
     assert "Asking the OpenCode reviewer to re-check" in body
     assert gh.reruns == ["/actions/runs/9/rerun"]
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        {"status": "in_progress", "conclusion": None},
+        {"status": "queued", "conclusion": None},
+        {"status": "completed", "conclusion": "failure"},
+        {"status": "completed", "conclusion": "cancelled"},
+    ],
+)
+def test_no_request_is_spent_before_the_static_check_passed(check: dict[str, Any]) -> None:
+    """The preflight refuses such a run: a request now would spend an attempt on nothing."""
+    gh = Fake()
+    gh.runs = [run(7)]
+    gh.check = {**gh.check, **check}
+    note = request_relevance(cast(GitHub, gh), PULL, [PROBLEM], now=NOW)
+    assert note == ""
+    assert gh.posts == []
+    assert gh.reruns == []
+
+
+def test_an_unreadable_check_read_does_not_escape_the_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F3: a failed read logs and returns, so the sweep keeps evaluating the other PRs."""
+    gh = Fake()
+    gh.runs = [run(7)]
+
+    def check_runs(sha: str) -> list[dict[str, Any]]:
+        raise urllib.error.URLError("connection reset")
+
+    monkeypatch.setattr(gh, "check_runs", check_runs)
+    note = request_relevance(cast(GitHub, gh), PULL, [PROBLEM], now=NOW)
+    assert note == ""
+    assert gh.posts == []
+    assert gh.reruns == []
 
 
 def test_a_recent_request_for_the_same_checkpoint_is_not_reposted() -> None:
