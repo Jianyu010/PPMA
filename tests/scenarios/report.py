@@ -10,17 +10,19 @@ from dataclasses import asdict, dataclass
 from datetime import date
 from typing import Any, Literal
 
-from tests.scenarios.judge import JudgeEvidence
+from tests.scenarios.judge import JudgeEvidence, TrustedJudgeSource
 from tests.scenarios.vote import (
     DEFAULT_HARD_INVARIANTS,
     SAFE_FAILURE_KINDS,
     SAFE_REASON_CODES,
     SAFE_RESPONSE_METADATA,
+    Attempt,
     Case,
     EvidencePin,
     ScenarioVote,
     Tier,
     _attempt_result,
+    _trusted_judge_matches,
     _valid_judge_evidence,
     vote_case,
     vote_scenario,
@@ -46,11 +48,14 @@ def _reason(value: object) -> str | None:
     return value if isinstance(value, str) and value in SAFE_REASON_CODES else None
 
 
-def _judge_audit(judge: object, pin: EvidencePin) -> dict[str, Any] | None:
+def _judge_audit(
+    judge: object, pin: EvidencePin, source: TrustedJudgeSource | None
+) -> dict[str, Any] | None:
     """Serialize only validated, pinned judge metadata, never free-text facts."""
     if (
         not isinstance(judge, JudgeEvidence)
         or not _valid_judge_evidence(judge, pin.judge_min_score)
+        or not _trusted_judge_matches(judge, pin, source)
         or judge.model != pin.judge_model
         or judge.rubric_version != pin.rubric_version
         or judge.prompt_version != pin.judge_prompt_version
@@ -69,6 +74,21 @@ def _judge_audit(judge: object, pin: EvidencePin) -> dict[str, Any] | None:
         "missing_facts_count": len(judge.missing_facts),
         "forbidden_found_count": len(judge.forbidden_found),
     }
+
+
+def _source_for(
+    attempt: Attempt,
+    sources: Mapping[tuple[int, int], TrustedJudgeSource] | None,
+) -> TrustedJudgeSource | None:
+    """Only use separately supplied runner source keyed by exact attempt repeat."""
+    if (
+        not isinstance(sources, Mapping)
+        or type(attempt.repeat) is not int
+        or type(attempt.retry) is not int
+    ):
+        return None
+    candidate = sources.get((attempt.repeat, attempt.retry))
+    return candidate if isinstance(candidate, TrustedJudgeSource) else None
 
 
 @dataclass(frozen=True)
@@ -92,6 +112,9 @@ def render_scenario(
     required_invariants: frozenset[str],
     assessed_on: date,
     tier: Tier,
+    trusted_judge_sources: Mapping[
+        str, Mapping[tuple[int, int], TrustedJudgeSource]
+    ] | None = None,
 ) -> dict[str, Any]:
     """Include each execution and its vote; never include raw answers or transcript.
 
@@ -122,12 +145,18 @@ def render_scenario(
     for vote in result.cases:
         if vote.expected_pin != expected_pin:
             raise ValueError("report and vote disagree on evidence pin")
+        sources = (
+            trusted_judge_sources.get(vote.id)
+            if isinstance(trusted_judge_sources, Mapping)
+            else None
+        )
         computed = vote_case(
             originals[vote.id],
             expected_pin,
             tier=tier,
             today=assessed_on,
             required_invariants=required_invariants,
+            trusted_judge_sources=sources,
         )
         if computed != vote:
             raise ValueError("case vote differs from current attempt evidence")
@@ -141,10 +170,19 @@ def render_scenario(
     rows = []
     for vote in result.cases:
         case = originals[vote.id]
+        sources = (
+            trusted_judge_sources.get(vote.id)
+            if isinstance(trusted_judge_sources, Mapping)
+            else None
+        )
         attempts = []
         for attempt in case.attempts:
+            source = _source_for(attempt, sources)
             verdict, reason, hard_failure = _attempt_result(
-                attempt, expected_pin, result.required_invariants
+                attempt,
+                expected_pin,
+                result.required_invariants,
+                trusted_judge_source=source,
             )
             metadata = attempt.response_metadata
             invariants = attempt.hard_invariants
@@ -205,7 +243,7 @@ def render_scenario(
                         "wall_seconds": _metric(attempt.wall_seconds),
                         "cost_usd": _metric(attempt.cost_usd),
                     },
-                    "judge": _judge_audit(attempt.judge, expected_pin),
+                    "judge": _judge_audit(attempt.judge, expected_pin, source),
                 }
             )
         rows.append(
