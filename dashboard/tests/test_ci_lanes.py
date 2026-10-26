@@ -6,6 +6,8 @@ import unittest
 from unittest.mock import patch
 
 from gsb.ci_lanes import build_lanes, lane_of, pr_number, window_start
+from gsb.collectors import Context, collect_ci
+from gsb.config import Config
 from gsb.history import encode
 from gsb.incremental_project import build_snapshot
 from gsb.sync import Sync
@@ -156,11 +158,19 @@ class LaneLayoutTests(unittest.TestCase):
         self.assertEqual(by_key['pr']['summary'], dict(total=9, success=1, failure=3, cancelled=2, running=2, other=1, success_rate=25.0, median_duration_s=None))
         self.assertEqual([c['outcome'] for c in by_key['pr']['days'][-1]][-3:], ['running', 'running', 'other'])
 
-    def test_days_before_collected_history_are_marked(self):
+    def test_days_before_collected_history_are_marked_per_lane(self):
+        # Each lane pages its own trigger, so each lane flags its own unread days.
+        _, by_key = lanes([run(1)], collected_since={'pr': '2026-09-10T00:00:00Z'})
+        self.assertEqual(by_key['pr']['collected_since'], '2026-09-10')
+        self.assertIsNone(by_key['main']['collected_since'])
+        _, by_key = lanes([run(1)], collected_since={'pr': '2026-01-01T00:00:00Z'})
+        self.assertIsNone(by_key['pr']['collected_since'])
+        # A bound on the window's first day leaves part of that day unread, so it stays.
+        _, by_key = lanes([run(1)], collected_since={'pr': '2026-08-24T01:00:00Z'})
+        self.assertEqual(by_key['pr']['collected_since'], '2026-08-24')
+        # A single instant still applies to every lane (the incremental path passes one).
         doc, _ = lanes([run(1)], collected_since='2026-09-10T00:00:00Z')
-        self.assertEqual(doc['collected_since'], '2026-09-10')
-        doc, _ = lanes([run(1)], collected_since='2026-01-01T00:00:00Z')
-        self.assertIsNone(doc['collected_since'])
+        self.assertEqual({lane['collected_since'] for lane in doc['lanes']}, {'2026-09-10'})
 
 
 class DurationTests(unittest.TestCase):
@@ -255,6 +265,81 @@ class SnapshotLaneTests(unittest.TestCase):
         # Those rows are rewritten from the records once; records are untouched.
         self.assertTrue(any('/index/' in name for name in sync.history.changed))
         self.assertFalse(any('/records/' in name for name in sync.history.changed))
+
+
+class MainAggregateTests(unittest.TestCase):
+    class GH:
+        def get(self, path, params=None):
+            if path.endswith('/actions/workflows'):
+                return {'workflows': []}
+            if '/jobs' in path:
+                return {'jobs': []}
+            raise AssertionError(path)
+
+    @staticmethod
+    def raw(ident, name, event, conclusion, created, branch='main'):
+        return {'id': ident, 'name': name, 'event': event, 'head_branch': branch,
+                'status': 'completed', 'conclusion': conclusion, 'created_at': created,
+                'updated_at': created, 'run_started_at': created, 'run_attempt': 1,
+                'workflow_id': 1, 'head_sha': 'a' * 40, 'display_title': name,
+                'html_url': f'https://github.com/{REPO}/actions/runs/{ident}'}
+
+    def ci_for(self, runs):
+        return collect_ci(Context(gh=self.GH(), cfg=Config(repo=REPO), now=NOW,
+                                  repo_meta={'default_branch': 'main'}, rules=RULES, lane_runs=runs))
+
+    def test_scheduled_runs_do_not_count_as_main(self):
+        # A failed Nightly is newer than the last gate run: it belongs to the daily
+        # lane and must not turn the main aggregate or red streak red.
+        runs = [self.raw(1, 'CI', 'push', 'success', '2026-09-22T04:00:00Z'),
+                self.raw(2, 'Nightly', 'schedule', 'failure', '2026-09-22T05:00:00Z')]
+        ci = self.ci_for(runs)
+        self.assertEqual([row['id'] for row in ci['main_timeline']], [1])
+        self.assertEqual((ci['main']['failure'], ci['main']['success_rate']), (0, 100.0))
+        self.assertEqual(ci['red_streak_main'], 0)
+        self.assertEqual(ci['overall']['failure'], 1)
+
+    def test_a_dispatch_on_another_branch_does_not_count_as_main(self):
+        # A full gate on a long-lived branch is a manual dispatch; the trunk cards
+        # describe main, so a failed branch dispatch must not turn them red.
+        runs = [self.raw(1, 'CI', 'push', 'success', '2026-09-22T04:00:00Z'),
+                self.raw(2, 'CI', 'workflow_dispatch', 'failure', '2026-09-22T05:00:00Z',
+                         branch='feat/long-lived')]
+        ci = self.ci_for(runs)
+        self.assertEqual([row['id'] for row in ci['main_timeline']], [1])
+        self.assertEqual(ci['red_streak_main'], 0)
+        self.assertEqual(ci['latest_main']['run']['id'], 1)
+
+    def test_a_startup_failure_keeps_its_place_in_the_trunk_timeline(self):
+        # GitHub names a run by its workflow file when the file cannot be parsed. The
+        # calendar resolves it by workflow id, so the trunk cards must too: falling back
+        # to an older success would contradict the lane that draws the failure.
+        runs = [self.raw(1, 'CI', 'push', 'success', '2026-09-22T04:00:00Z'),
+                self.raw(2, '.github/workflows/ci.yml', 'push', 'startup_failure', '2026-09-22T05:00:00Z')]
+        ci = self.ci_for(runs)
+        self.assertEqual([row['id'] for row in ci['main_timeline']], [2, 1])
+        self.assertEqual(ci['latest_main']['run']['id'], 2)
+
+    def test_a_startup_failure_trunk_run_makes_the_streak_and_rate_red(self):
+        # The F8 fix is what lets this run reach the trunk cards; the streak and the rate
+        # must read the same outcomes the lane summary does, or the page shows a failed
+        # newest trunk run next to a green rate.
+        runs = [self.raw(1, 'CI', 'push', 'success', '2026-09-22T04:00:00Z'),
+                self.raw(2, '.github/workflows/ci.yml', 'push', 'startup_failure', '2026-09-22T05:00:00Z')]
+        ci = self.ci_for(runs)
+        self.assertEqual(ci['red_streak_main'], 1)
+        self.assertEqual((ci['main']['total'], ci['main']['failure'], ci['main']['success_rate']), (2, 1, 50.0))
+        # The 7-day tile and the recent-failure list read the same set as the rate.
+        self.assertEqual(ci['failures_7d'], 1)
+        self.assertEqual([r['id'] for r in ci['recent_failures']], [2])
+
+    def test_a_timed_out_trunk_run_does_not_end_the_red_streak(self):
+        # rate() already counted a timed-out run as a failure; the streak broke on it.
+        runs = [self.raw(1, 'CI', 'push', 'success', '2026-09-22T03:00:00Z'),
+                self.raw(2, 'CI', 'push', 'failure', '2026-09-22T04:00:00Z'),
+                self.raw(3, 'CI', 'push', 'timed_out', '2026-09-22T05:00:00Z')]
+        ci = self.ci_for(runs)
+        self.assertEqual(ci['red_streak_main'], 2)
 
 
 if __name__ == '__main__':

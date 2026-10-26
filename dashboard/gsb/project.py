@@ -1,4 +1,5 @@
 """Build a public, read-only project management snapshot from GitHub evidence."""
+# Modified by PPMA (#1468): see dashboard/NOTICE and UPSTREAM.md for the change.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
@@ -15,6 +16,7 @@ from .collectors import Context, collect_issues, collect_prs
 from .config import Config
 from .github import GitHubError
 from .reports import artifact_layer, parse_report_zip
+from .run_window import collect as collect_run_window
 
 REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 
@@ -186,10 +188,16 @@ def build_project(gh, repo, settings=None):
             except GitHubError:
                 doc["notices"].append({"section": section, "message": "GitHub 数据读取失败；未将缺失数据计为零。"})
     rules = settings.get("workflows", {})
+    # The CI aggregate classifies runs into the same lanes as the calendar.
+    context.rules = rules
     tagged = TaggedStore()
+    raw_runs, coverage = {}, {}
     try:
-        raw_runs = gh.get(f"/repos/{repo}/actions/runs", {"per_page": 100}).get("workflow_runs", [])
-        runs = sorted([slim_run(r, rules) for r in raw_runs], key=lambda r: r.get("created_at") or "", reverse=True)
+        # Every displayed lane's own trigger is paged back over the calendar window; the
+        # repository's newest runs stay in the list so the PR lane and live activity match.
+        raw_runs, coverage = collect_run_window(gh, repo, now,
+                                                patterns=[pattern for values in rules.values() for pattern in values])
+        runs = sorted([slim_run(r, rules) for r in raw_runs.values()], key=lambda r: r.get("created_at") or "", reverse=True)
         workflows = gh.get(f"/repos/{repo}/actions/workflows").get("workflows", [])
         doc["quality"]["workflows"] = [{k: w.get(k) for k in ("id", "name", "path", "state", "html_url")} for w in workflows]
         # Inspect latest per lane/workflow first, then fill remaining slots with recent runs.
@@ -236,14 +244,17 @@ def build_project(gh, repo, settings=None):
         doc["notices"].append({"section": "releases", "message": "版本列表读取失败。"})
     # Never accidentally include the collector credential in public output.
     from .public_sections import extend_project
+    # The CI section reads the same merged window instead of paging the newest runs again.
+    context.lane_runs = list(raw_runs.values()) or None
     extend_project(doc, context)
     ci = doc["sections"]["ci"].get("data")
     if ci is not None:
         runs = doc["quality"]["runs"]
-        # This export reads a single page of runs; earlier days are marked uncollected.
+        # Each lane knows how far its own trigger was read; a lane that reached the
+        # window start flags nothing, one that stopped early hatches the days it lacks.
         ci["lanes"] = build_lanes(runs, default_branch=meta["default_branch"], now=now, rules=rules,
                                   prs=[pr for key in ("items", "recent_merged", "recent_closed_unmerged") for pr in (doc["prs"] or {}).get(key, [])],
-                                  collected_since=runs[-1]["created_at"] if len(runs) >= 100 else None)
+                                  collected_since=coverage)
         ci["gates"] = gate_summary(runs)
     try:
         # The vocabulary only fills defaults; an unreadable copy must not hide Actions data.

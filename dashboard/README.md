@@ -45,11 +45,16 @@ GSB_ALLOW_PRIVATE=1 python3 dashboard/publish.py \
 python3 dashboard/server.py
 ```
 
-Every run uses the template's compatibility mode: one page of Actions runs, plus the current
-issues, PRs and releases. Upstream's incremental mode (`--incremental`) keeps `.sync/` and
-`site/data/history/` between runs through its publisher, which commits them to a target
-repository; this copy never publishes, so that path is off and there is no checkpoint to resume
-from. The server binds loopback only.
+A run collects the current issues, PRs and releases, then pages each lane's own trigger back over
+the 30-day calendar (`gsb/run_window.py`, #1468): `schedule`, `workflow_dispatch`, `push` and
+`merge_group` are separate run lists, so `Nightly` and `Release` show a cell per night while the
+PR lane follows the busy newest page. Each lane reports how far it reached and hatches only the
+empty days it did not. Reading the newest page alone covers minutes on a repository that fans out
+per PR push — that is the defect #1468 fixes.
+
+Upstream's incremental mode (`--incremental`) keeps `.sync/` and `site/data/history/` between runs
+through its publisher, which commits them to a target repository; this copy never publishes, so
+that path is off and there is no checkpoint to resume from. The server binds loopback only.
 
 Separate commands, if you prefer:
 

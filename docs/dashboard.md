@@ -8,7 +8,8 @@ is private, what it reads, and how it fits the repository.
 ## What it shows
 
 - Issues and pull requests, with daily trends, age buckets and a table/board switch;
-- Actions runs split into PR, main, merge-queue, daily and release lanes;
+- Actions runs split into PR, main, merge-queue, daily and release lanes, each read back over the
+  30-day calendar from its own trigger;
 - test and coverage reports, and E2E records that source workflows publish as artifacts;
 - recent releases and the default branch's health.
 
@@ -42,11 +43,21 @@ make dashboard-test     # the vendored collector's unit tests
 From a `Dashboard` run, download the `ppma-dashboard` artifact, unzip it and run
 `python3 dashboard/server.py --directory <unzipped-directory>`.
 
-Every run uses the template's compatibility mode: one page of Actions runs, plus the current
-issues, PRs and releases. The template's incremental history keeps `.sync/` state and
-`site/data/history/` between runs through its publisher, which writes to a target repository;
-since this board is never published, that path is off (#1299 follow-up), so there is no `.sync`
-checkpoint or cache yet.
+A run collects the current issues, PRs and releases, and pages each lane's own trigger
+(`schedule`, `workflow_dispatch`, `push`, `merge_group`) back over the calendar instead of reading
+the newest page of runs (#1468). That difference is what fills the lanes: on a repository that
+fans out into several workflows per PR push, the newest 100 runs cover minutes, so only the PR
+lane ever had cells, and `Nightly` never appeared at all. Each lane now reports how far it got and
+hatches only the empty days it did not reach — the daily and release lanes cover the window, the
+main lane a few days, the PR lane the current day — so an empty cell is never mistaken for a night
+that did not run. A lane fed by two triggers (a push and a manual dispatch, say) is read only as
+deep as the shallower of them: if the push page stopped at three days, the days before that stay
+hatched even when the dispatch page reached the window start, because that day's push runs were
+never read; a refused page marks the whole window unread.
+
+The template's incremental history keeps `.sync/` state and `site/data/history/` between runs
+through its publisher, which writes to a target repository; since this board is never published,
+that path is off (#1299 follow-up), so there is no `.sync` checkpoint or cache yet.
 
 ## Configuration
 
