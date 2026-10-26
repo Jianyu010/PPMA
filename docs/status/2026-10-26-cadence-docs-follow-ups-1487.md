@@ -1,10 +1,12 @@
 - 2026-10-26 — **The cadence documents match the decisions and the code again (#1487)**: the
   spec, the standard and the scenario catalogue stop disagreeing with each other. Spec §13 gains
   **D12**, recording the placement exceptions the owner accepted in the catalogue (§5.1): the GUI
-  main path runs nightly on the fake profile once that job has run it green, and
-  `core-intake-filters`/`core-surface-size` keep a weekly `floor_reason`; §12's GUI note and the
-  catalogue's `web-request-box` row now say the case is still weekly and on probation. §8.1
-  states the **report-only mechanism** it already implements (`REPORT_ONLY` in
+  main path runs nightly on the fake profile, which means its case is set to the nightly tier in
+  `case.yaml` while it stays `probation` — a run selects cases at or below its own tier (§7.1),
+  so a weekly-tier case would never be selected by the nightly — and the weekly promotion makes
+  it count; `core-intake-filters`/`core-surface-size` keep a weekly `floor_reason`. §12's GUI
+  note and the catalogue's `web-request-box` row now say the case is still weekly and on
+  probation. §8.1 states the **report-only mechanism** it already implements (`REPORT_ONLY` in
   `tests/scenarios/invariants.py`: name → `since`/`until`, a failing `Result` recorded as
   `report_only` in `run.json`, removal by PR), and §8.1's `events_decided` row now says a held
   event counts as decided (its hold is a ledger decision naming it as trigger,

@@ -838,7 +838,7 @@ Decided by the owner on 2026-10-26 (#1476):
 | D9 | Default hard invariants | the twelve in §8.1 join `default`, report-only for the first week |
 | D10 | Desktop and installer platform | **Windows first.** Desktop, installer and upgrade checks are manual `case.md` checklists signed off by an assigned Windows tester; macOS rows, including macOS-only features such as EventKit, are optional and never block a release. Automation on a Windows runner comes after the Linux cases are green |
 | D11 | Cadence day | **Tuesday night** (§15): the weekly runs every Tuesday night; in a release week the biweekly on the candidate replaces it; Wednesday and Thursday are for fixes and sign-off; Friday releases `X.(Y+1).0` or skips |
-| D12 | Placement exceptions | the GUI main path runs **nightly on the fake profile** (its case moves to the nightly tier in `scenario.yaml` once the fake nightly job has run it green); `core-intake-filters` and `core-surface-size` keep a **weekly floor** with a `floor_reason` (the nightly cannot afford their event counts). Both are catalogue decisions (§5.1) and change only the placement, never a pass bar |
+| D12 | Placement exceptions | the GUI main path runs **nightly on the fake profile** (its case is set to the nightly tier in `case.yaml` while its status stays `probation`, so the fake nightly job executes it — a run selects cases at or below its own tier (§7.1) — and the weekly promotion in §13.1 makes it count); `core-intake-filters` and `core-surface-size` keep a **weekly floor** with a `floor_reason` (the nightly cannot afford their event counts). Both are catalogue decisions (§5.1) and change only the placement, never a pass bar |
 
 ### 13.1 The promotion matrix
 

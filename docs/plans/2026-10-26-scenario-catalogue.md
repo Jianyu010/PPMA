@@ -85,7 +85,10 @@ scenarios and cases to add, and where each one runs.
 Invariants are named by **PPMA's** names (spec §8.1), not the standard's generic ones:
 `flow_policy` is the standard's `policy_kept`, `no_owed_outcomes` is `no_lost_work`,
 `requests_answered` is `inputs_answered`, `no_open_asks` is `no_open_questions`, and
-`no_failed_triggers` plus `no_failed_dispatches` together are `no_failed_internals`.
+`no_failed_triggers` plus `no_failed_dispatches` together are `no_failed_internals`. The mapping
+is one-way and every pair is narrower on PPMA's side: `flow_policy` covers `policy_kept`'s
+data-flow half only, so a case claiming a permission or filesystem boundary must assert it
+itself (see `cli-engine-request-sandboxed`, §3.7).
 
 
 The spec's default set stays:
@@ -162,7 +165,7 @@ failed same-origin requests and focus traps. It fails on:
 
 | Case | Tier | Mode | Steps → pass |
 |---|---|---|---|
-| ★ `web-request-box` (exists) | N (now W) | A·fake | Fill "Ask PPMA" and click Ask. A `user.request` appears in the ledger, a "Received" card shows, and the box clears. **Move to N** (D12): today it is weekly and on probation, so it is not a nightly case yet; the move is a `tier` change in `case.yaml` once the fake nightly job has run it green. |
+| ★ `web-request-box` (exists) | N (now W) | A·fake | Fill "Ask PPMA" and click Ask. A `user.request` appears in the ledger, a "Received" card shows, and the box clears. **Move to N** (D12): it is weekly and on probation today. Set `tier: nightly` in `case.yaml` while `status` stays `probation` — a run selects cases at or below its own tier (§7.1), so a weekly case is never picked by the fake nightly. A nightly-tier case still runs at the weekly, so its promotion to `active` is the normal probation path (a green weekly's promotion PR, §15). |
 | `answer-option-button` | N | A·fake | A fake question is in the feed. Click the first option. `POST …/answer` is sent, the card becomes "You answered", and the ledger has the outcome. |
 | `answer-free-text` | W | A·fake | Answer in the textarea and click Send. `option_index:null` is sent. The draft survives a redraw. |
 | `dismiss-question` | W | A·fake | Click Dismiss. The card shows "Dismissed…" and the question is never re-asked. |
@@ -493,7 +496,7 @@ on each row; the rows are `openai-compat` (pinned), `claude-code`, `codex`, `ope
 |---|---|---|---|
 | ★ `url-key-request` (exists) | N on pinned, B on all | A·live | Kept. Promote to the nightly on the pinned row. |
 | `jiuwenswarm-request` (exists) | B | A·live (jiuwenswarm row) | Kept. |
-| `cli-engine-request-sandboxed` | B | A·live (claude-code, codex, opencode) | A request is answered, and the agent process cannot read the token or data dir (`flow_policy`). |
+| `cli-engine-request-sandboxed` | B | A·live (claude-code, codex, opencode) | A request is answered, and a probe the agent runs cannot read the token or the data dir. The filesystem reach is the case's own `status`/`artifact` predicate on what the probe printed, **not** an invariant: `flow_policy` judges a command crossing a flow pair (ADR-0033) and `no_secrets` catches a value that reaches a log or an artifact, so neither can see a sandbox escape by itself. |
 | `meal-photo-on-each-backend` | B | A·live | The image reaches each vision-capable backend. A backend without vision is BLOCKED (backend), never PASS. |
 
 #### `tests/scenarios/backends-switching/`
