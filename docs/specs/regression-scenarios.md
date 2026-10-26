@@ -156,6 +156,7 @@ entrypoint: null                # "tests/scenarios/<scenario>/cases/<case>/case.
 | `id`, `title` | yes | |
 | `tier` | yes | `nightly`, `weekly` or `biweekly`; `manual` cases use `case.md` (§6) |
 | `status` | yes | lifecycle in §10 |
+| `implementation` | no; defaults to `documented` | `documented` / `automated` / `in-suite` describe execution readiness. `documented` is **not** a waiver of §7/§9 selection or a PASS verdict; probation cases do not count. Only promote a `gui` case after the scenario runner actually executes it and required runner evidence is available. |
 | `quarantine` | when quarantined | `owner`, `since` (the date it was set or renewed), `until` (at most 14 days after `since`), `reason` |
 | `differs_by` | yes | forces the author to say why this is a separate case, not a repeat |
 | `platforms` | yes | values: `linux`, `macos`, `windows` |
@@ -707,7 +708,7 @@ all cases being in probation:
 | `backends` | `backends-same-answer` on openai-compat and jiuwenswarm | the soak's agent options | nightly on one pinned backend; all at biweekly |
 | `missions` | `missions-dispatch-kinds` (investigation, execution, cron, custom trigger; stop; postpone) | `tests/live` dispatch tests | weekly |
 | `install` | `install-clean`, `install-upgrade` | an automated weekly case on Linux from `scripts/ci_upgrade.py`, plus a manual `case.md` per platform | weekly (floor_reason: platforms) |
-| `gui` | `gui-controls` | `/app/` in a headless browser (#1293): main path nightly, every control weekly; Electron and native windows manual | nightly |
+| `gui` | `gui-controls` | `/app/` headless-browser seeds (#1293): request box and controls currently weekly/documented; nightly live main path is a **target**, not yet enforced; Electron and native windows manual | weekly (provisional until executable runner and #1283 owner approval) |
 | `linking` | `linking-native-app` | `tests/native_app`, `make conformance-linking` | weekly |
 
 The soak's two phases move into `history-import-then-operate`; once that scenario has been green
