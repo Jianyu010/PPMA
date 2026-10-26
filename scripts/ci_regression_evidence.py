@@ -145,7 +145,6 @@ def authenticated_report(
         return report
 
 
-
 def _provenance_markdown(report: dict[str, Any]) -> str:
     """Show exactly which authenticated Actions sources built the baseline."""
     lines = [
