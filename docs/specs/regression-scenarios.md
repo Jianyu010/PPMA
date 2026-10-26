@@ -487,7 +487,9 @@ derived from its manifest and checked-in fixtures. `vote_scenario` accepts diffe
 per-case hashes only when every other pin matches the same candidate SHA, platform,
 backend, agent/model and scenario prompt. Judge model, rubric, prompt and threshold
 are independently pinned and verified **per case**, including cases with no judge.
-The trusted runner supplies a complete `case_pins` map keyed by **all selected case IDs**
+The vote layer also rejects duplicate or malformed case hashes even when called
+without a report manifest; three aliases of one physical case never count as
+three independent votes. The trusted runner supplies a complete `case_pins` map keyed by **all selected case IDs**
 to `render_scenario`. The reporter rejects duplicate hashes, omitted/extra cases,
 tampered votes, mixed run pins and stale attempt hashes; it emits a sanitized full pin
 for each case and a `case_evidence_pins` audit map. The scenario-level common
