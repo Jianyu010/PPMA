@@ -14,8 +14,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from tests.scenarios.schema import Case, _read_yaml
-
 _EXPECTED = {
     ("en", "normal"): "PASS",
     ("en", "broken-route"): "FAIL",
@@ -39,6 +37,13 @@ def validate(path: Path, head_sha: str, expected_case: Path | None = None) -> No
     expected_ledger: list[dict[str, str]] | None = None
     if expected_case is not None:
         _require(expected_case.is_file(), "expected GUI case is missing")
+        # The workflow invokes this file as a script; its directory, not the repo root,
+        # is sys.path[0]. Import the canonical schema from the checked-out root.
+        root = str(Path(__file__).resolve().parents[2])
+        if root not in sys.path:
+            sys.path.insert(0, root)
+        from tests.scenarios.schema import Case, _read_yaml
+
         # Revalidate the checked-in case itself: the report's `case` field is not proof.
         selected_case = Case.model_validate(_read_yaml(expected_case)).model_dump(
             mode="json", exclude_none=True
