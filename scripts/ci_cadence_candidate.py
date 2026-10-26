@@ -109,7 +109,10 @@ def snapshot(
         or now.tzinfo is None
         or now.utcoffset() != timedelta(0)
         or set(upstream) != {"audit", "weekly", "weekly_fake", "missions-weekly"}
-        or any(value not in {"success", "failure", "skipped", "cancelled"} for value in upstream.values())
+        or any(
+            value not in {"success", "failure", "skipped", "cancelled"}
+            for value in upstream.values()
+        )
     ):
         result["reason"] = "invalid exact-SHA, Actions identity, UTC clock or upstream statuses"
         return result
@@ -214,7 +217,10 @@ def main() -> int:
         with open(summary, "a", encoding="utf-8") as output:
             output.write("## Tuesday candidate input snapshot (#1284, report-only)\n\n")
             output.write(f"Candidate SHA: `{report['candidate_sha'] or 'BLOCKED'}`\n\n")
-            output.write(f"Nightly ID/attempt: {report['source_nightly_run_id']}/{report['source_nightly_attempt']}\n\n")
+            output.write(
+                f"Nightly ID/attempt: {report['source_nightly_run_id']}/"
+                f"{report['source_nightly_attempt']}\n\n"
+            )
             output.write(f"Observation: {report['state']} — {report['reason']}\n\n")
             output.write("**Freeze, tags, candidate release: NOT AUTHORIZED.**\n")
     # This is never a release gate, including for missing optional pin vars.
