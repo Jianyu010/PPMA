@@ -1,0 +1,81 @@
+"""#1293: offline contract for the synthetic Nightly GUI lane (owner D7)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import yaml  # type: ignore[import-untyped]
+
+ROOT = Path(__file__).resolve().parents[2]
+NIGHTLY = ROOT / ".github/workflows/nightly.yml"
+GUI = ROOT / ".github/workflows/gui-report.yml"
+
+
+def _workflow(path: Path) -> dict[str, Any]:
+    result = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert isinstance(result, dict)
+    return result
+
+
+def test_fake_browser_runs_on_real_main_nightly_only() -> None:
+    nightly = _workflow(NIGHTLY)
+    job = nightly["jobs"]["gui-fake"]
+    assert job["needs"] == ["night"]
+    condition = job["if"]
+    assert "!cancelled()" in condition
+    assert "needs.night.outputs.run != 'false'" in condition
+    assert "github.ref == 'refs/heads/main'" in condition
+    assert "github.event_name == 'schedule' || inputs.night" in condition
+    assert job["uses"] == "./.github/workflows/gui-report.yml"
+    assert job["permissions"] == {"contents": "read"}
+    events = NIGHTLY.read_text(encoding="utf-8").split("jobs:", 1)[0]
+    assert "pull_request" not in events
+
+
+def test_fake_browser_evidence_never_promotes_release() -> None:
+    nightly = _workflow(NIGHTLY)["jobs"]
+    # The synthetic probe is deliberately absent from both existing proof consumers.
+    for name in ("report", "tag"):
+        assert "gui-fake" not in nightly[name]["needs"]
+    assert "gui-fake" not in nightly["check"]["needs"]
+    assert nightly["tag"]["permissions"]["contents"] == "write"
+
+
+def test_manual_report_is_reused_but_remains_strict() -> None:
+    gui = _workflow(GUI)
+    # PyYAML 1.1 treats the key "on" as True.
+    triggers = gui.get("on", gui.get(True, {}))
+    assert "workflow_dispatch" in triggers
+    assert "workflow_call" in triggers
+    job = gui["jobs"]["report"]
+    assert job["continue-on-error"] == "${{ github.workflow == 'Nightly' }}"
+    assert job["runs-on"] == ["self-hosted", "ppma-gate"]
+    assert job["timeout-minutes"] == 60
+    assert gui["permissions"] == {"contents": "read"}
+    steps = job["steps"]
+    assert "exit 1" in steps[0]["run"]  # non-main manual dispatch is a hard error.
+    assert "tarball/$GITHUB_SHA" in steps[1]["run"]  # trusted exact main tree.
+    execute = next(step for step in steps if step.get("id") == "execute")
+    assert execute.get("continue-on-error") is not True
+    for case in ("web-request-box", "settings-controls"):
+        assert case in execute["run"]
+    for locale in ("EN/ZH", "fake"):
+        assert locale in GUI.read_text(encoding="utf-8")
+    assert "PPMA_LLM_API_KEY" not in GUI.read_text(encoding="utf-8")
+
+
+def test_missing_or_failed_gui_evidence_is_reported_not_passed() -> None:
+    steps = _workflow(GUI)["jobs"]["report"]["steps"]
+    validate = next(step for step in steps if step.get("id") == "validate")
+    upload = next(step for step in steps if step.get("id") == "upload")
+    summary = steps[-1]
+    assert validate["if"] == "always()"
+    assert upload["if"] == "always()"
+    assert upload["with"]["if-no-files-found"] == "error"
+    assert summary["if"] == "always()"
+    assert "BLOCKED/FAIL" in summary["run"]
+    assert '"$EXECUTE_OUTCOME" == success' in summary["run"]
+    assert '"$VALIDATE_OUTCOME" == success' in summary["run"]
+    assert '"$UPLOAD_OUTCOME" == success' in summary["run"]
+    assert "No real-model" in summary["run"]
