@@ -34,10 +34,6 @@ from typing import Any
 import pytest
 
 from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_a2a import JiuwenSwarmA2AHarness
-from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_live_fixture import (
-    project_card,
-    project_completed_reply,
-)
 from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_http import (
     PROTOCOL_VERSION,
     A2AEndpoint,
@@ -47,6 +43,10 @@ from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_http import (
     _admit_timeout,
     fetch_agent_card,
     get_card_json,
+)
+from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_live_fixture import (
+    project_card,
+    project_completed_reply,
 )
 from ppma.hyper_agent.ports.harness import Budget, DispatchEnvelope, DispatchOutcome
 from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel

@@ -191,7 +191,7 @@ def test_existing_real_wire_fixtures_are_projectable_without_copying_history() -
 
 
 @pytest.mark.parametrize(
-    "field,value",
+    ("field", "value"),
     [
         ("url", "https://unrelated.example/a2a"),
         (
