@@ -7,9 +7,10 @@
   newer review run covers it, and a manual dispatch came from the default branch. Refusals end the
   green with no review, and a refused review is not a passed one: `merge-gate` stays pending until
   a review of that exact head exists. Incomplete data and API failures fail the run closed with
-  `::error::`; the sweep re-runs it later. The gate's review re-run now also waits for the head's
-  `check` to pass (`ci_gate.rerun_review`), so an attempt is never spent on a review the preflight
-  would refuse. Required checks (`check`, `hygiene`) and every `merge-gate` decision are unchanged.
+  `::error::`; the sweep re-runs it later. The gate's review re-run and its relevance re-check
+  request now also wait for the head's `check` to pass (`ci_gate.rerun_review`,
+  `ci_gate.request_relevance`), so an attempt is never spent on a review the preflight would
+  refuse. Required checks (`check`, `hygiene`) and every `merge-gate` decision are unchanged.
   Residual limitation: `check` can still turn red after the preflight read it (a re-run, or a later
   step of the same run), so one model call can overlap a failure that started afterwards; closing
   that needs a second guard immediately before each paid batch.

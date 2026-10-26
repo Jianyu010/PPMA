@@ -51,7 +51,9 @@ success only when a fresh read shows the head and base it judged. The sweep does
 starts, and stops after ``SWEEP_BUDGET_S``, so it ends inside its job's timeout. When the head has
 no review because its review run ended without one (the reviewer could not run, #927), the sweep
 re-runs that run, at most until its ``REVIEW_RERUNS``-th attempt (``rerun_review``), and only once
-the head's static ``check`` passed: the review's preflight refuses a red one (#1529).
+the head's static ``check`` passed: the review's preflight refuses a red one (#1529). The
+relevance re-check request (``request_relevance``) waits for the same ``check``, so neither path
+spends a review attempt the preflight would refuse.
 
 ``merge-gate`` is a commit status. Because a status belongs to one commit, a new push leaves the
 new head without a green ``merge-gate``, which is what makes it safe to require. For the same
@@ -588,11 +590,17 @@ def request_relevance(
 
     Called by the sweep only, for a PR whose problems an AI relevance re-check can clear. It
     posts one request comment per head and re-runs the head's newest completed review run, at
-    most ``RELEVANCE_REQUESTS`` times, and never twice within ``RELEVANCE_WINDOW_S``.
+    most ``RELEVANCE_REQUESTS`` times, and never twice within ``RELEVANCE_WINDOW_S``. Like
+    ``rerun_review`` it waits for the head's static ``check``: the review's preflight refuses a
+    run whose ``check`` has not passed, so a request made earlier spends an attempt on nothing
+    (#805, #1529).
     """
     number = int(pull["number"])
     sha = str((pull.get("head") or {}).get("sha") or "")
     if not problems or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        return ""
+    if tier1_problems(gh.check_runs(sha), [STATIC_CHECK]):
+        print(f"auto: {sha[:7]}: no relevance re-check; `{STATIC_CHECK}` has not passed")
         return ""
     step = "checkpoint"
     try:
