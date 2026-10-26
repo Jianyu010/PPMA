@@ -1,0 +1,99 @@
+"""Validate the SHA-bound, report-only bilingual GUI browser artifact (#1293).
+
+This is an offline deterministic check, not a release gate. It must work with
+Python assertions disabled and reject missing, stale, or synthetic PASS evidence.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+_EXPECTED = {
+    ("en", "normal"): "PASS",
+    ("en", "broken-route"): "FAIL",
+    ("zh", "normal"): "PASS",
+    ("zh", "broken-route"): "FAIL",
+}
+
+
+def _require(condition: bool, message: str) -> None:
+    if not condition:
+        raise ValueError(message)
+
+
+def validate(path: Path, head_sha: str) -> None:
+    """Fail closed unless all four exact-SHA browser results are present and valid."""
+    _require(len(head_sha) == 40, "missing or invalid GITHUB_SHA")
+    report: Any = json.loads(path.read_text(encoding="utf-8"))
+    _require(isinstance(report, dict), "report is not an object")
+    _require(report.get("head_sha") == head_sha, "stale or unbound report")
+    _require(report.get("status") == "PASS", "GUI browser proof failed")
+    _require(
+        report.get("report_only") is True and report.get("release_evidence") is False,
+        "report-only evidence flags invalid",
+    )
+    checks = report.get("checks")
+    _require(isinstance(checks, list) and len(checks) == 4, "expected four GUI checks")
+    seen: set[tuple[str, str]] = set()
+    for row in checks:
+        _require(isinstance(row, dict), "invalid GUI check")
+        language = row.get("language")
+        mode = row.get("mode")
+        _require(isinstance(language, str) and isinstance(mode, str), "invalid GUI case key")
+        key = (language, mode)
+        _require(key in _EXPECTED and key not in seen, "duplicate or unexpected GUI case")
+        seen.add(key)
+        expected = _EXPECTED[key]
+        _require(row.get("expect") == expected, "incorrect expected GUI outcome")
+        _require(row.get("observed") == expected, "incorrect observed GUI outcome")
+        _require(row.get("verified") is True, "unverified GUI case")
+        raw_result = row.get("result")
+        _require(isinstance(raw_result, str), "missing GUI result path")
+        result_path = Path(raw_result)
+        expected_path = path.parent / language / mode / "result.json"
+        _require(result_path == expected_path, "unexpected GUI result path")
+        _require(
+            result_path.resolve().is_relative_to(path.parent.resolve()),
+            "GUI result escapes report directory",
+        )
+        evidence: Any = json.loads(result_path.read_text(encoding="utf-8"))
+        _require(isinstance(evidence, dict), "GUI result is not an object")
+        _require(evidence.get("language") == language, "GUI result language mismatch")
+        _require(evidence.get("status") == expected, "GUI result status mismatch")
+        if mode == "broken-route":
+            hits = evidence.get("denied_request_count")
+            _require(
+                isinstance(hits, int) and not isinstance(hits, bool) and hits > 0,
+                "broken route was not intercepted",
+            )
+        else:
+            cursor = evidence.get("ledger_after")
+            _require(
+                isinstance(cursor, int) and not isinstance(cursor, bool) and cursor >= 0,
+                "normal GUI result lacks a valid ledger cursor",
+            )
+    _require(seen == set(_EXPECTED), "incomplete GUI language/mode matrix")
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Return nonzero on any missing, invalid or unbound evidence."""
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) != 1:
+        print("usage: validate_gui_report.py REPORT_JSON", file=sys.stderr)
+        return 2
+    try:
+        sha = os.environ.get("GITHUB_SHA", "")
+        validate(Path(args[0]), sha)
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        print(f"GUI_REPORT_ONLY_FAIL: {exc}", file=sys.stderr)
+        return 1
+    print("GUI_REPORT_ONLY_PASS:", sha)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
