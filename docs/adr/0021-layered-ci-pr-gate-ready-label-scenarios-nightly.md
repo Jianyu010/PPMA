@@ -630,7 +630,9 @@ covers the nightly, and points 2 and 3 apply to it as follows:
   (`source/nightly`, `type/ci`, `priority/high`) naming the last run and the expected night, or
   comments once per further missed night on the open one. Only the next completed night closes it,
   not one that merely started, so a nightly that starts every night and never finishes still
-  alarms.
+  alarms. The timer and the fallback share no lock, so both can open one within seconds: `check`
+  closes the duplicates it finds, keeping the lowest number, and a write whose response was lost
+  is never repeated — the state is re-read instead (#1312).
 - **Install.** `sh tools/ci/install-nightly-timers` from a checkout of `main` copies the script,
   the units and main's `gate-job-started` hook (which admits `nightly-watch.yml`) to hp-laptop
   over ssh. Until then `nightly.yml`'s schedule starts the night as before, best-effort, and the
