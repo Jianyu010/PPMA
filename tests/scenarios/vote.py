@@ -90,6 +90,8 @@ class EvidencePin:
     judge_model: str | None = None
     rubric_version: str | None = None
     judge_prompt_version: str | None = None
+    # Trusted runner/rubric policy; never infer this from a judge response.
+    judge_min_score: float | None = None
 
     def valid(self) -> bool:
         """Reject abbreviated SHAs and missing model or judge pins."""
@@ -100,9 +102,21 @@ class EvidencePin:
             and (self.judge_model is None)
             == (self.rubric_version is None)
             == (self.judge_prompt_version is None)
+            == (self.judge_min_score is None)
             and (
                 self.judge_model is None
-                or bool(self.judge_model and self.rubric_version and self.judge_prompt_version)
+                or bool(
+                    self.judge_model
+                    and self.rubric_version
+                    and self.judge_prompt_version
+                    and isinstance(self.judge_min_score, (int, float))
+                    and not isinstance(self.judge_min_score, bool)
+                    and 0 <= self.judge_min_score <= 1
+                    and (
+                        not isinstance(self.judge_min_score, float)
+                        or math.isfinite(self.judge_min_score)
+                    )
+                )
             )
         )
 
@@ -234,8 +248,8 @@ def _valid_metrics(attempt: Attempt) -> bool:
     )
 
 
-def _valid_judge_evidence(judge: JudgeEvidence) -> bool:
-    """Reject tampered judge evidence before its pass flag influences a vote."""
+def _valid_judge_evidence(judge: JudgeEvidence, min_score: float | None) -> bool:
+    """Bind the judge pass flag to a trusted rubric threshold, not model claims."""
     if (
         type(judge.passed) is not bool
         or type(judge.ambiguous) is not bool
@@ -260,8 +274,17 @@ def _valid_judge_evidence(judge: JudgeEvidence) -> bool:
         or any(type(fact) is not str for fact in (*judge.missing_facts, *judge.forbidden_found))
     ):
         return False
-    return not judge.passed or (
-        not judge.ambiguous and not judge.missing_facts and not judge.forbidden_found
+    if (
+        not isinstance(min_score, (int, float))
+        or isinstance(min_score, bool)
+        or not 0 <= min_score <= 1
+    ):
+        return False
+    return judge.passed == (
+        judge.score >= min_score
+        and not judge.ambiguous
+        and not judge.missing_facts
+        and not judge.forbidden_found
     )
 
 
@@ -329,7 +352,7 @@ def _attempt_result(
     if pin.judge_model:
         if not isinstance(attempt.judge, JudgeEvidence):
             return "BLOCKED", "judge_missing", False
-        if not _valid_judge_evidence(attempt.judge):
+        if not _valid_judge_evidence(attempt.judge, pin.judge_min_score):
             return "BLOCKED", "invalid_judge_evidence", False
         if (
             attempt.judge.model != pin.judge_model

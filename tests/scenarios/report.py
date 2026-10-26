@@ -50,7 +50,7 @@ def _judge_audit(judge: object, pin: EvidencePin) -> dict[str, Any] | None:
     """Serialize only validated, pinned judge metadata, never free-text facts."""
     if (
         not isinstance(judge, JudgeEvidence)
-        or not _valid_judge_evidence(judge)
+        or not _valid_judge_evidence(judge, pin.judge_min_score)
         or judge.model != pin.judge_model
         or judge.rubric_version != pin.rubric_version
         or judge.prompt_version != pin.judge_prompt_version
@@ -156,7 +156,7 @@ def render_scenario(
                     "verdict": verdict,
                     "reason": None if reason is None else (_reason(reason) or "invalid_evidence"),
                     "hard_failure": hard_failure,
-                    "pin": asdict(attempt.pin) if isinstance(attempt.pin, EvidencePin) else None,
+                    "pin": asdict(expected_pin) if attempt.pin == expected_pin else None,
                     "seed": _metric(attempt.seed),
                     "response_metadata": {
                         key: value
