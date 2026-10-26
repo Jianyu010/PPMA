@@ -55,7 +55,7 @@ def test_report_cannot_write_tags_or_authorize_release() -> None:
     report = next(
         step
         for step in weekly["steps"]
-        if step["name"] == "Write redacted SHA-bound execution receipt"
+        if step.get("name") == "Write redacted SHA-bound execution receipt"
     )
     assert "always()" in report["if"]
     assert '"state": "BLOCKED"' in report["run"]
