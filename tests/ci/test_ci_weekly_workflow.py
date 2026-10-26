@@ -91,6 +91,24 @@ def test_python_receipts_never_import_from_reused_workspace() -> None:
         assert script.index('cd "$RUNNER_TEMP"') < script.index("python3 -I - <<'PY'")
 
 
+def test_weekly_scenario_step_isolation_model_pin_and_backend() -> None:
+    """An old runner environment must not replace the reviewed candidate or model."""
+    source = WORKFLOW.read_text(encoding="utf-8")
+    scenario = next(
+        step["run"] for step in _jobs()["weekly"]["steps"]
+        if step.get("id") == "scenarios"
+    )
+    assert "env -u PYTHONPATH uv run" in scenario
+    assert 'export PPMA_LLM_MODEL="$SOAK_MODEL" PPMA_AGENT_MODEL="$SOAK_MODEL"' in scenario
+    assert scenario.index("export PPMA_LLM_MODEL=") < scenario.index("python -m tests.scenarios")
+    assert "openai) BACKEND=openai-compat" in scenario
+    assert "claude-code) BACKEND=claude-code" in scenario
+    assert "jiuwenswarm) BACKEND=jiuwenswarm" in scenario
+    assert '--backend "$BACKEND"' in scenario
+    assert "--backend openai-compat" not in scenario
+    assert 'cron: "0 15 * * 2"' in source
+
+
 def test_uv_bootstraps_on_self_hosted_runner() -> None:
     """Do not silently skip uv installation on the only supported runner."""
     weekly = _jobs()["weekly"]
