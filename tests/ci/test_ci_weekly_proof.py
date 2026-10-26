@@ -405,12 +405,10 @@ class WeeklyReceiptTests(unittest.TestCase):
         assert blocked["state"] == "BLOCKED"
         assert blocked["artifact_sha256"] == {}
 
-
     def test_failed_verifier_preserves_valid_blocked_and_fail_reasons(self) -> None:
         """A deliberate negative verdict is evidence, not a verifier crash (F1)."""
-        verified = inspect(
-            MockGH(), MockGH().download, repo=REPO, run_id=RUN_ID, attempt=ATTEMPT, sha=A
-        )
+        gh = MockGH()
+        verified = inspect(gh, gh.download, repo=REPO, run_id=RUN_ID, attempt=ATTEMPT, sha=A)
         for state in ("BLOCKED", "FAIL"):
             with self.subTest(state=state):
                 report = {
