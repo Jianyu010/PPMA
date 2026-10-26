@@ -635,12 +635,13 @@ jobs:
               ) as stream:
                   temporary = Path(stream.name)
                   json.dump(blocked, stream, sort_keys=True, indent=2)
-                  stream.write('\\n')
+                  stream.write('\n')
                   stream.flush()
                   os.fsync(stream.fileno())
               os.replace(temporary, target)
           PY
       - name: Publish candidate input observation (never a freeze or release)
+        id: upload
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
@@ -648,3 +649,20 @@ jobs:
           path: ${{ runner.temp }}/candidate-pins-receipt.json
           retention-days: 30
           if-no-files-found: error
+      - name: Surface missing or invalid candidate evidence
+        if: ${{ always() }}
+        shell: bash
+        env:
+          UPLOAD_OUTCOME: ${{ steps.upload.outcome }}
+        run: |
+          set -euo pipefail
+          if [ "$UPLOAD_OUTCOME" != "success" ] || [ ! -s "$RUNNER_TEMP/candidate-pins-receipt.json" ]; then
+            echo "::error::candidate-inputs evidence missing or artifact upload failed"
+            echo "Candidate inputs: BLOCKED (missing evidence or failed upload)" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          if ! python3 -I -c 'import json,os,pathlib; d=json.loads(pathlib.Path(os.environ["RUNNER_TEMP"], "candidate-pins-receipt.json").read_text(encoding="utf-8")); assert isinstance(d,dict) and d.get("state") in ("BLOCKED","NOT_DUE","OBSERVED_INPUTS")'; then
+            echo "::error::candidate-inputs receipt is invalid JSON or has an invalid state"
+            echo "Candidate inputs: BLOCKED (invalid receipt)" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
