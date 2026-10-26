@@ -12,6 +12,7 @@ from tests.scenarios.judge import (
     PROMPT_VERSION,
     RUBRIC_VERSION,
     Rubric,
+    TrustedJudgeSource,
     verify_response,
 )
 from tests.scenarios.vote import (
@@ -348,10 +349,15 @@ class CaseVoteTests(unittest.TestCase):
             judge_prompt_version=PROMPT_VERSION,
             judge_min_score=rubric.min_score,
         )
+        source = TrustedJudgeSource(rubric, "no fact", response)
         judged = replace(attempt(1), pin=pinned, judge=judge)
         assert (
             vote_case(
-                Case("a", "active", "wording", 1, (judged,)), pinned, tier="weekly", today=TODAY
+                Case("a", "active", "wording", 1, (judged,)),
+                pinned,
+                tier="weekly",
+                today=TODAY,
+                trusted_judge_sources={(1, 0): source},
             ).verdict
             == "FAIL"
         )
@@ -372,6 +378,7 @@ class CaseVoteTests(unittest.TestCase):
                 independent_scenario_prompt,
                 tier="weekly",
                 today=TODAY,
+                trusted_judge_sources={(1, 0): source},
             ).verdict
             == "FAIL"
         )
@@ -400,6 +407,7 @@ class CaseVoteTests(unittest.TestCase):
             "ambiguous": False,
         }
         judge = verify_response(rubric, "answer", model="judge-A", response=response)
+        source = TrustedJudgeSource(rubric, "answer", response)
         pinned = replace(
             PIN,
             judge_model="judge-A",
@@ -415,6 +423,7 @@ class CaseVoteTests(unittest.TestCase):
                 pinned,
                 tier="weekly",
                 today=TODAY,
+                trusted_judge_sources={(1, 0): source},
             )
 
         assert voted(judge).verdict == "PASS"
@@ -438,21 +447,23 @@ class CaseVoteTests(unittest.TestCase):
     def test_trusted_rubric_threshold_rejects_forged_zero_score_pass(self) -> None:
         """A forged PASS cannot lower the trusted rubric threshold to zero."""
         rubric = Rubric(("required fact",), (), 0.8)
+        source_response = {
+            "model": "judge-A",
+            "rubric_version": RUBRIC_VERSION,
+            "prompt_version": PROMPT_VERSION,
+            "score": 0.8,
+            "present_facts": ["required fact"],
+            "missing_facts": [],
+            "forbidden_found": [],
+            "ambiguous": False,
+        }
         judge = verify_response(
             rubric,
             "answer",
             model="judge-A",
-            response={
-                "model": "judge-A",
-                "rubric_version": RUBRIC_VERSION,
-                "prompt_version": PROMPT_VERSION,
-                "score": 0.8,
-                "present_facts": ["required fact"],
-                "missing_facts": [],
-                "forbidden_found": [],
-                "ambiguous": False,
-            },
+            response=source_response,
         )
+        source = TrustedJudgeSource(rubric, "answer", source_response)
         pinned = replace(
             PIN,
             judge_model="judge-A",
@@ -468,6 +479,7 @@ class CaseVoteTests(unittest.TestCase):
                 expected,
                 tier="weekly",
                 today=TODAY,
+                trusted_judge_sources={(1, 0): source},
             )
 
         assert voted(judge).verdict == "PASS"  # exact trusted boundary

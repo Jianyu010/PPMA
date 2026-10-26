@@ -73,6 +73,20 @@ class JudgeEvidence:
     passed: bool
 
 
+@dataclass(frozen=True)
+class TrustedJudgeSource:
+    """Ephemeral source from the trusted runner, never from saved attempt evidence.
+
+    The runner must receive `response` directly from its authorized judge
+    adapter and supply the pinned `rubric` and original `answer` separately.
+    These raw fields must never enter the redacted run.json audit.
+    """
+
+    rubric: Rubric
+    answer: str
+    response: dict[str, Any]
+
+
 def build_request(rubric: Rubric, answer: str, *, model: str) -> dict[str, Any]:
     """Prepare a pinned request for an *external authorized* judge adapter."""
     if not model.strip():
