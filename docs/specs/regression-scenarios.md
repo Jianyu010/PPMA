@@ -295,11 +295,25 @@ signed_at: 2026-11-03T15:20:00Z
   stale or `FAIL` sign-off on an optional row never fails or blocks the candidate or its scenario.
   An optional-row `FAIL` gets a triage record (§9.2) and an issue instead. A case whose only
   platform is optional (EventKit) is reported, but is not counted toward the biweekly verdict.
-- Every manual run is recorded (`--inference record`, then `ppma export`), so a trace that found
-  a bug can become an automated case: `python -m tests.scenarios distill <recording> --scenario
-  <id>` writes a `case.yaml` draft (steps from the recorded user requests and app events) in
-  `status: probation`, for the author to add predicates.
+- Every manual run is recorded, so a trace that found a bug can become an automated case. A
+  tester records a synthetic run and distils it with these commands:
+
+  ```
+  ppma serve --inference record --synthetic --data-dir <temp>   # then run the checklist
+  ppma export <recording>.zip --data-dir <temp>
+  python -m tests.scenarios distill <recording>.zip --synthetic --scenario <id> \
+      --case-id <case> --out tests/scenarios/<id>/cases/<case>/case.yaml
+  ```
+
+  `--synthetic` on `distill` is the consent step: a recording of a real trace may be replayed but
+  never becomes a checked-in case (§14). The draft is `status: probation` and `implementation:
+  documented` (steps from the recorded user requests and app events), so the runner refuses it
+  until its author adds an entrypoint and sharpens the predicates.
 - Manual cases count as a **separate required sign-off** at the biweekly, not as votes (§13 D1).
+- Implemented by `tests/scenarios/manual.py` (checklist parsing, `case_hash`, sign-off staleness and
+  the D10 required/optional rows) and `tests/scenarios/distill.py`
+  (`python -m tests.scenarios distill <export.zip> --synthetic --scenario <id> --case-id <id> --out
+  <path>`, which refuses a recording not marked synthetic and never overwrites a case).
 
 ## 7. The runner
 

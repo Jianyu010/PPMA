@@ -427,7 +427,8 @@ def load_reservoir(root: Path) -> list[tuple[Scenario, list[tuple[Case, str]]]]:
                     else:
                         nightly_calls += 2 * case.budget.calls
                         nightly_minutes += 2 * case.budget.minutes
-            if not entries:
+            manual = list(scenario_path.parent.glob("cases/*/case.md"))
+            if not entries and not manual:
                 raise ValidationProblem(f"{scenario.id}: no cases")
             if scenario.status != "retired":
                 covered = [
@@ -445,7 +446,7 @@ def load_reservoir(root: Path) -> list[tuple[Scenario, list[tuple[Case, str]]]]:
                         f"{sorted(case.id for case in covered)} cannot meet a manual floor; "
                         "manual coverage needs case.md cases (#1291)"
                     )
-                if not covered:
+                if not (manual if scenario.floor == "manual" else covered):
                     raise ValidationProblem(
                         f"{scenario.id}: no non-retired case meets {scenario.floor} floor"
                     )
