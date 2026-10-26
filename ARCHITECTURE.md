@@ -1133,7 +1133,8 @@ an ingestion commit is two calls, one commit each, and never a second commit per
 - **North contract.** The only thing app repos share with this repo (`docs/contract.md`): events in,
   commands out, over one ingestion path. Apps report facts; PPMA decides. Registering a manifest grants
   event receipt, resource reads and the right to *propose* tools; executing effectful tools stays guarded
-  by the app's execution policy (ADR-0011). Additive changes only; breaking changes need a version bump.
+  by the app's execution policy (ADR-0011), whose manifest defaults follow the tool's effect
+  (ADR-0045). Additive changes only; breaking changes need a version bump.
 - **Missions.** Delegated work launched on `DISPATCH`, sandboxed, possibly long-lived (§3, #172). Its
   results are proposals until the Core accepts them. Missions propose, never commit.
 - **Bridge** (planned, #137). `ppma-bridge` is a package in this repo that imports only

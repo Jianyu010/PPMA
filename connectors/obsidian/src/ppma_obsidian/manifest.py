@@ -183,8 +183,9 @@ _WRITE_TOOLS = (
         ),
         effect=ToolEffect.UPDATE,
         # Nothing retains the replaced body, so a whole-note update cannot be undone (#1521 F9).
+        # ADR-0045: an irreversible update is seeded 0.85, above the cold-start ceiling, so the
+        # default it inherits is the strict one; this tool states no threshold of its own.
         reversible=False,
-        default_threshold=0.5,
     ),
 )
 

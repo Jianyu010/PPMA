@@ -1,3 +1,5 @@
+from typing import cast
+
 import pytest
 from pydantic import ValidationError
 
@@ -7,6 +9,7 @@ from ppma_contracts.manifest import (
     ToolDecl,
     ToolEffect,
     apply_learned_threshold,
+    effect_default_threshold,
     should_auto_execute,
 )
 
@@ -33,6 +36,59 @@ def test_from_tool_seeds_threshold_and_default_origin() -> None:
     assert entry.tool == "calendar.add_block"
     assert entry.threshold == 0.7
     assert entry.origin == PolicyOrigin.DEFAULT
+
+
+@pytest.mark.parametrize(
+    ("effect", "reversible", "expected"),
+    [
+        (ToolEffect.NONE, True, 0.0),
+        (ToolEffect.CREATE, True, 0.6),
+        (ToolEffect.UPDATE, True, 0.7),
+        (ToolEffect.UPDATE, False, 0.85),
+        (ToolEffect.DELETE, False, 0.85),
+        (ToolEffect.EXTERNAL, False, 0.85),
+        (ToolEffect.SEND, False, 0.85),
+    ],
+)
+def test_a_tool_without_a_threshold_gets_its_effect_default(
+    effect: ToolEffect, reversible: bool, expected: float
+) -> None:
+    # ADR-0045 point 1: creating is cheaper to undo than deleting, so each effect seeds its own
+    # threshold; `none` and `send` carry a value but the rule never consults it.
+    tool = ToolDecl(
+        name="calendar.effect_tool",
+        description="x",
+        input_schema={},
+        effect=effect,
+        reversible=reversible,
+    )
+    assert tool.default_threshold == expected
+    assert effect_default_threshold(effect, reversible) == expected
+    assert PolicyEntry.from_tool(tool).threshold == expected
+
+
+def test_a_wire_form_string_still_gets_the_irreversible_default() -> None:
+    # A hand-built manifest can hold the raw string; an `is` comparison would have read it as
+    # reversible and seeded 0.7 for an irreversible update.
+    assert effect_default_threshold(cast("ToolEffect", "update"), False) == 0.85
+    assert effect_default_threshold(cast("ToolEffect", "update"), True) == 0.7
+
+
+def test_an_explicit_threshold_wins_over_the_effect_default() -> None:
+    tool = _tool(effect=ToolEffect.DELETE, default_threshold=0.7)
+    assert tool.default_threshold == 0.7
+    assert PolicyEntry.from_tool(tool).threshold == 0.7
+
+
+def test_an_unknown_effect_gets_the_send_default() -> None:
+    # ADR-0024's fallback is `send`; its default threshold is the strictest routed one, though
+    # `should_auto_execute` never lets a send run unasked.
+    tool = ToolDecl.model_validate_json(
+        '{"name": "calendar.broadcast", "description": "x", "input_schema": {},'
+        ' "effect": "broadcast", "reversible": false}'
+    )
+    assert tool.effect is ToolEffect.SEND
+    assert tool.default_threshold == 0.85
 
 
 def test_auto_executes_at_or_above_threshold() -> None:

@@ -143,7 +143,7 @@ AppManifest {
   emits:     [ { type, description, payload_schema, sensitivity?, responds_to_ppma? } ],
   tools:     [ { name, description, input_schema, output_schema?,
                  effect: none|create|update|delete|external|send,
-                 reversible, requires_confirmation, default_threshold,
+                 reversible, requires_confirmation, default_threshold?,
                  holding?: claim|release } ],
   resources: [ { uri_template, name, description, mime_type? } ],
   acts_as?:  user|own_account,
@@ -160,6 +160,8 @@ AppManifest {
   private draft). Fallback (ADR-0024): an unknown, well-formed `effect` (lowercase letters and
   `_`) is read as `send`, so it is always asked; a malformed one fails validation. A reader from
   before `send` (contracts ≤ 0.6.0) rejects the tool rather than reading it as `external`.
+- `default_threshold` seeds the app's execution-policy table (§6). A manifest that sets it keeps
+  it; a tool that omits it gets its effect's default (ADR-0045).
 - `sensitivity` (`health | financial | personal | general`, optional) labels the information an
   event type carries, for flow policy (§6a). An event type without one is unlabelled, which PPMA
   treats as `health`, `financial` and `personal` at once: a connector or app that wants its
@@ -200,7 +202,9 @@ PPMA emits instructions + confidence. **The app decides auto-execute vs ask** (A
 
 - Policy table per (space, app, tool): `threshold ∈ [0,1]`, `always_ask`, `pinned`, `origin: default|learned|user`.
 - Rule: auto-execute iff `confidence ≥ threshold` and not `always_ask` and not the tool's
-  `requires_confirmation`. Otherwise render as a suggestion (with `rationale`) and ask.
+  `requires_confirmation`. Otherwise render as a suggestion (with `rationale`) and ask. A command
+  that carries no confidence asks, whatever the threshold (the absence is a producer mistake, not
+  a licence to run); `effect: none` still runs.
 - Tools with `effect: none` (e.g. `resources.read`) are always auto-executed.
 - Tools with `effect: send` are **always asked**, whatever the confidence, a learned threshold or
   a user-pinned entry (PPMA#1033, ADR-0006 Amendment 1: PPMA never sends in the user's name
@@ -209,8 +213,22 @@ PPMA emits instructions + confidence. **The app decides auto-execute vs ask** (A
   rule applies only to `create`, `update`, `delete` and `external`: any other effect is asked.
 - Always report a `command.outcome`, including `path: auto|asked`. Outcomes are the labels
   PPMA calibrates confidence and learns thresholds from.
-- Defaults come from the manifest. PPMA updates learned entries with `policy.set_threshold`.
-  **User-pinned entries are never changed by PPMA**; `requires_confirmation` is a hard floor.
+- Defaults by effect (ADR-0045 point 1): a manifest's `default_threshold` wins; a tool that
+  omits it gets the effect's default.
+
+  | effect | default threshold |
+  |---|---|
+  | `none` | 0.0 (always runs; the value is never consulted) |
+  | `create` | 0.6 |
+  | `update`, reversible | 0.7 |
+  | `update`, irreversible | 0.85 |
+  | `delete` | 0.85 |
+  | `external` | 0.85 |
+  | `send` | 0.85 (never consulted: a send is always asked) |
+
+  A row still at `origin: default` follows a changed manifest default; `learned`, `user` and
+  pinned rows do not. PPMA updates learned entries with `policy.set_threshold`. **User-pinned
+  entries are never changed by PPMA**; `requires_confirmation` and `send` are hard floors.
 - **Confidence semantics are part of the contract:** a calibrated probability that the command
   is correct as issued. A backend whose confidence is not calibrated (e.g. raw LLM self-report)
   must calibrate before emitting. This keeps user thresholds meaningful across backend swaps.
