@@ -7,6 +7,8 @@ import io
 import json
 import socket
 import unittest
+
+import pytest
 import zipfile
 from copy import deepcopy
 from typing import Any
@@ -197,11 +199,12 @@ class WeeklyProofTests(unittest.TestCase):
         assert self.assess(gh)["state"] == "BLOCKED"
 
     def test_zip_traversal_and_duplicate_are_rejected(self) -> None:
-        for unsafe in ("../secrets.json", "/absolute", "C:evil", "a\\b", "./x"):
-            with self.subTest(unsafe=unsafe):
-                with self.assertRaises(ValueError):
-                    _zip_json(zipped({"audit.json": {"ok": True},
-                                      unsafe: {"secret": False}}), "audit.json")
+        for unsafe in ("../secrets.json", "/absolute", "C:evil", "a\\\\b", "./x"):
+            with self.subTest(unsafe=unsafe), pytest.raises(ValueError):
+                _zip_json(
+                    zipped({"audit.json": {"ok": True}, unsafe: {"secret": False}}),
+                    "audit.json",
+                )
 
     def test_bad_run_attempt_and_input_sha_block(self) -> None:
         gh = MockGH()
