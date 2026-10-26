@@ -1,0 +1,166 @@
+"""Fail-closed, SHA-bound Weekly scenario execution (not release authorization).
+
+Documented and unsupported cases cannot become green merely because pytest or
+make check passed. Only explicitly reviewed executable entrypoints are run.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from tests.scenarios.schema import TIERS, Case, Scenario, load_reservoir
+
+SHA = re.compile(r"[0-9a-f]{40}\Z")
+
+
+def _case_result(
+    root: Path, scenario: Scenario, case: Case, digest: str,
+    *, agent: str, model: str, backend: str, platform: str,
+) -> dict[str, Any]:
+    result: dict[str, Any] = {
+        "scenario_id": scenario.id, "case_id": case.id, "case_sha256": digest,
+        "implementation": case.implementation, "state": "BLOCKED",
+    }
+    if case.implementation == "documented" or not case.entrypoint:
+        result["reason"] = "documented case has no executable evidence"
+        return result
+
+    # The manifest loader has already statically validated the repo-local path
+    # and function selector. The child is bounded by the case's own time budget.
+    with tempfile.TemporaryDirectory(prefix="ppma-case-") as directory:
+        location = Path(directory)
+        request = {
+            "entrypoint": case.entrypoint,
+            "case": case.model_dump(mode="json"),
+            "context": {
+                "agent": agent, "model": model, "backend": backend,
+                "platform": platform, "case_sha256": digest,
+                "max_calls": case.budget.calls,
+            },
+        }
+        (location / "input.json").write_text(json.dumps(request), encoding="utf-8")
+        env = os.environ.copy()
+        env.pop("PYTHONPATH", None)
+        try:
+            process = subprocess.run(
+                [sys.executable, "-m", "tests.scenarios.case_worker",
+                 str(location / "input.json"), str(location / "output.json")],
+                cwd=root, env=env, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, timeout=case.budget.minutes * 60,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            result["state"], result["reason"] = "FAIL", "entrypoint timeout"
+            return result
+        except OSError:
+            result["reason"] = "entrypoint process unavailable"
+            return result
+        if process.returncode != 0:
+            result["state"], result["reason"] = "FAIL", "entrypoint failed"
+            return result
+        try:
+            receipt = json.loads((location / "output.json").read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, ValueError):
+            result["reason"] = "entrypoint evidence missing or malformed"
+            return result
+
+    # These assertions come from checked-in test code, not independently
+    # authenticated Actions or physical-model cost accounting. They can only
+    # become an execution observation, NEVER a promotion PASS.
+    if (
+        not isinstance(receipt, dict)
+        or set(receipt) != {"steps", "predicates", "hard_invariants", "calls_used"}
+        or not isinstance(receipt["steps"], list)
+        or len(receipt["steps"]) != len(case.steps)
+        or any(type(value) is not bool for value in receipt["steps"])
+        or not isinstance(receipt["predicates"], list)
+        or len(receipt["predicates"]) != len(case.predicates)
+        or any(type(value) is not bool for value in receipt["predicates"])
+        or type(receipt["hard_invariants"]) is not bool
+        or type(receipt["calls_used"]) is not int
+        or not 0 <= receipt["calls_used"] <= case.budget.calls
+    ):
+        result["reason"] = "incomplete or over-budget executable evidence"
+    elif not all(receipt["steps"]) or not all(receipt["predicates"]) or not receipt["hard_invariants"]:
+        result["state"], result["reason"] = "FAIL", "declared hard assertion failed"
+    else:
+        result["state"] = "OBSERVED_PASS"
+        result["reason"] = "local assertions only; trusted Weekly proof not established"
+    return result
+
+
+def run(
+    *, root: Path, tier: str, agent: str, model: str, backend: str,
+    platform: str, max_calls: int, out: Path, sha: str,
+) -> int:
+    """Emit a bounded redacted receipt even when no case can be executed."""
+    report: dict[str, Any] = {
+        "schema_version": 1, "mode": "report-only; no promotion",
+        "candidate_sha": sha if SHA.fullmatch(sha) else None,
+        "tier": tier, "platform": platform, "backend": backend,
+        "model_sha256": hashlib.sha256(model.encode()).hexdigest(),
+        "cases": [], "state": "BLOCKED",
+        "weekly_checkpoint": "NOT_AUTHORIZED",
+        "stable_release": "NOT_AUTHORIZED",
+    }
+    try:
+        if (
+            not SHA.fullmatch(sha) or tier not in TIERS[:3]
+            or not agent or not model or backend not in
+            ("openai-compat", "claude-code", "jiuwenswarm")
+            or platform not in ("linux", "macos", "windows")
+            or type(max_calls) is not int or max_calls <= 0
+        ):
+            report["reason"] = "invalid pinned run identity or execution budget"
+            return 2
+        entries = load_reservoir(root / "tests" / "scenarios")
+        selected = [
+            (scenario, case, digest)
+            for scenario, cases in entries if scenario.status == "active"
+            for case, digest in cases
+            if case.status not in ("retired", "quarantined")
+            and TIERS.index(case.tier) <= TIERS.index(tier)
+            and platform in case.platforms
+            and (backend in case.backends or "any" in case.backends)
+        ]
+        budget = sum(case.budget.calls for _, case, _ in selected)
+        report["selected_cases"] = len(selected)
+        report["reserved_call_ceiling"] = budget
+        if not selected or budget > max_calls:
+            report["reason"] = "no applicable cases or cumulative budget exceeds cap"
+            return 2
+        # Fail before ANY entrypoint/model call if a required selected case is
+        # documented. No partial success or budget leakage on known-incomplete suites.
+        if any(case.implementation == "documented" for _, case, _ in selected):
+            report["cases"] = [
+                {"scenario_id": scenario.id, "case_id": case.id,
+                 "case_sha256": digest, "implementation": case.implementation,
+                 "state": "BLOCKED", "reason": "suite contains documented-only cases"}
+                for scenario, case, digest in selected
+            ]
+            report["reason"] = "required scenario execution is not implemented"
+            return 2
+        report["cases"] = [
+            _case_result(root, scenario, case, digest,
+                         agent=agent, model=model, backend=backend, platform=platform)
+            for scenario, case, digest in selected
+        ]
+        report["reason"] = "observations require authenticated Actions/Artifact and policy evidence"
+        return 2  # Never return a successful Weekly promotion from self-reported results.
+    except (OSError, ValueError) as exc:
+        report["reason"] = "reservoir validation or filesystem failed"
+        return 2
+    finally:
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "scenario-execution.json").write_text(
+            json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        print(f"scenario execution: {report['state']} ({report.get('reason', 'blocked')})",
+              file=sys.stderr)
