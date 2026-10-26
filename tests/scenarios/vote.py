@@ -560,6 +560,18 @@ def vote_case(
     )
 
 
+def _run_pin_identity(pin: EvidencePin) -> tuple[object, ...]:
+    """Only execution environment is common; each case owns its judge/rubric pins."""
+    return (
+        pin.sha,
+        pin.platform,
+        pin.backend,
+        pin.agent,
+        pin.model,
+        pin.prompt_version,
+    )
+
+
 def vote_scenario(
     cases: Sequence[CaseVote], *, tier: Tier, expected_case_ids: Sequence[str]
 ) -> ScenarioVote:
@@ -573,8 +585,22 @@ def vote_scenario(
         case.required_invariants != required for case in cases
     ):
         raise ValueError("case votes use inconsistent required hard invariants")
-    if cases and any(case.expected_pin != cases[0].expected_pin for case in cases):
-        raise ValueError("case votes use inconsistent evidence pins")
+    # Cases in a genuine stochastic scenario have *different* case_hash values.
+    # The old full-pin equality made real multi-case voting impossible.
+    if cases and any(
+        not isinstance(item.expected_pin, EvidencePin)
+        or _run_pin_identity(item.expected_pin) != _run_pin_identity(cases[0].expected_pin)
+        for item in cases
+    ):
+        raise ValueError("case votes use inconsistent evidence pins: inconsistent run/model/judge")
+    # Case IDs alone cannot prove independent stochastic coverage: one physical
+    # case hash reused under several IDs must never inflate the numerator.
+    hashes = [item.expected_pin.case_hash for item in cases]
+    if len(cases) > 1 and (
+        any(not isinstance(h, str) or not _HEX64.fullmatch(h) for h in hashes)
+        or len(set(hashes)) != len(hashes)
+    ):
+        raise ValueError("case votes reuse or corrupt one case hash")
     if cases and any(
         type(case.assessed_on) is not date or case.assessed_on != cases[0].assessed_on
         for case in cases
