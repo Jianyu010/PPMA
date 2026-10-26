@@ -264,3 +264,44 @@ def test_weekly_model_lookup_strips_poisoned_runner_pythonpath(tmp_path: Path) -
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_weekly_fake_lane_is_exact_sha_model_free_and_read_only() -> None:
+    """Owner D7: a separate fake row cannot spend calls or authorize release."""
+    jobs = _jobs()
+    fake = jobs["weekly_fake"]
+    live = jobs["weekly"]
+    assert fake["needs"] == "audit"
+    assert "needs.audit.result == 'success'" in fake["if"]
+    assert fake["env"]["CANDIDATE_SHA"] == "${{ needs.audit.outputs.sha }}"
+    assert fake["permissions"] == {"actions": "read", "contents": "read"}
+    assert fake["timeout-minutes"] == 45
+    assert "weekly_fake" not in str(live.get("needs", ""))
+    fetch = next(step["run"] for step in fake["steps"] if "Fetch exact" in step.get("name", ""))
+    assert "tarball/$CANDIDATE_SHA" in fetch
+    assert "tarball/main" not in fetch
+    assert "--config -" in fetch
+    command = next(
+        step["run"] for step in fake["steps"] if "Execute zero-model-call" in step.get("name", "")
+    )
+    assert "--tier weekly" in command
+    assert "--agent fake --agent-model fake" in command
+    assert "--backend fake --platform linux --max-calls 0" in command
+    for secret in ("PYTHONPATH", "PPMA_LLM_API_KEY", "OPENAI_API_KEY", "PPMA_LLM_BASE_URL"):
+        assert f"-u {secret}" in command
+    assert "make live" not in command
+    assert "make soak" not in command
+    assert "git push" not in command
+
+
+def test_weekly_fake_uploads_observation_not_release_proof() -> None:
+    """Failure or missing fake coverage remains inspectable, never promoted."""
+    fake = _jobs()["weekly_fake"]
+    upload = fake["steps"][-1]
+    assert upload["if"] == "${{ always() }}"
+    assert upload["uses"] == "actions/upload-artifact@v4"
+    assert upload["with"]["if-no-files-found"] == "warn"
+    assert "weekly-fake/scenario-execution.json" in upload["with"]["path"]
+    assert all("contents: write" not in str(step) for step in fake["steps"])
+    assert "weekly_checkpoint" not in str(fake)
+    assert "stable_release" not in str(fake)
