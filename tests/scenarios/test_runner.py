@@ -357,18 +357,21 @@ def test_custom_scenario_root_is_not_silently_ignored(
         return [(scenario, [(_case(), "a" * 64)])]
 
     monkeypatch.setattr(runner, "load_reservoir", load)
-    assert runner.run(
-        root=tmp_path,
-        scenario_root=custom,
-        tier="weekly",
-        agent="openai",
-        model="synthetic-model",
-        backend="openai-compat",
-        platform="linux",
-        max_calls=10,
-        out=tmp_path / "receipt",
-        sha="b" * 40,
-    ) == 2
+    assert (
+        runner.run(
+            root=tmp_path,
+            scenario_root=custom,
+            tier="weekly",
+            agent="openai",
+            model="synthetic-model",
+            backend="openai-compat",
+            platform="linux",
+            max_calls=10,
+            out=tmp_path / "receipt",
+            sha="b" * 40,
+        )
+        == 2
+    )
     assert seen == [custom.resolve()]
 
 
@@ -381,18 +384,21 @@ def test_outside_pinned_repo_reservoir_blocks_without_loading(
         "load_reservoir",
         lambda path: pytest.fail("untrusted reservoir must not be loaded"),
     )
-    assert runner.run(
-        root=tmp_path,
-        scenario_root=outside,
-        tier="weekly",
-        agent="openai",
-        model="synthetic-model",
-        backend="openai-compat",
-        platform="linux",
-        max_calls=10,
-        out=tmp_path / "receipt",
-        sha="b" * 40,
-    ) == 2
+    assert (
+        runner.run(
+            root=tmp_path,
+            scenario_root=outside,
+            tier="weekly",
+            agent="openai",
+            model="synthetic-model",
+            backend="openai-compat",
+            platform="linux",
+            max_calls=10,
+            out=tmp_path / "receipt",
+            sha="b" * 40,
+        )
+        == 2
+    )
     report = json.loads((tmp_path / "receipt" / "scenario-execution.json").read_text())
     assert report["reason"] == "scenario root outside pinned repository"
     assert report["d9_invariants"] == "NOT_VERIFIED"
