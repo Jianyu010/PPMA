@@ -6,6 +6,7 @@ make check passed. Only explicitly reviewed executable entrypoints are run.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -101,12 +102,11 @@ def _case_result(
         # recycled. On timeout, terminate the entire isolated process group.
         if timed_out or process.poll() is None:
             try:
-                if os.name == "posix":
-                    os.killpg(process.pid, signal.SIGKILL)
-                else:
-                    process.kill()
-            except ProcessLookupError:
-                pass
+                with contextlib.suppress(ProcessLookupError):
+                    if os.name == "posix":
+                        os.killpg(process.pid, signal.SIGKILL)
+                    else:
+                        process.kill()
             except OSError:
                 result["state"], result["reason"] = "FAIL", "entrypoint cleanup failed"
                 return result
