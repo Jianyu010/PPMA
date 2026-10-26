@@ -319,7 +319,6 @@ def test_weekly_fake_lane_is_exact_sha_model_free_and_read_only() -> None:
     assert "git push" not in command
 
 
-
 def test_weekly_fake_candidate_import_with_poisoned_runner_safe_path(tmp_path: Path) -> None:
     """A runner-level -P must not hide the authenticated tests.scenarios module."""
     if shutil.which("bash") is None:
