@@ -8,6 +8,7 @@ The shared scenario runner can call ``run`` after its own setup and evidence adm
 from __future__ import annotations
 
 import argparse
+import hashlib
 import http.client
 import json
 import os
@@ -292,7 +293,16 @@ def run(
     output_dir.mkdir(parents=True, exist_ok=True)
     # A successful rerun must not inherit an earlier attempt's failure artifact.
     (output_dir / "failure.png").unlink(missing_ok=True)
-    outcome: dict[str, Any] = {"status": "FAIL", "language": language}
+    # Hash the validated mapping actually executed, not the report wrapper's case path.
+    # This is a consistency binding, not a signed provenance attestation.
+    case_digest = hashlib.sha256(
+        json.dumps(case, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    outcome: dict[str, Any] = {
+        "status": "FAIL",
+        "language": language,
+        "case_sha256": case_digest,
+    }
     denied_hits = [0]
     page: Any | None = None
     try:

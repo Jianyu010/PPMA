@@ -139,6 +139,26 @@ unit-test stubs as actual GUI proof. The scenario remains `documented/NOT_RUN`
 until a real Linux `/app/` run proves both positive and broken-route cases,
 with a verified runner and exact SHA.
 
+## Dual-case route-fault and manifest binding (#1511)
+
+Both checked-in GUI seeds intentionally finish with a bilingual request-box
+`fill` and `click` followed by `wait: settled` and a `user.request >=1`
+ledger predicate. Consequently the `/_local/requests` fault is exercised by
+**both** seeds, including `settings-controls` after its settings walk. An
+offline manifest contract test rejects removal or renaming of that final
+request sequence; if a future case does not submit a request, it needs its
+own declared negative rather than borrowing this route-fault protocol.
+
+The manual report validator strictly parses the expected case YAML and
+compares its normalized SHA-256 digest and ledger predicates with **each**
+browser driver's `result.json`, not just the report wrapper's `case` path.
+The digest is calculated from the schema-validated mapping actually executed
+by the browser driver. This catches accidental cross-case result substitution
+and mismatched artifacts, including a copied report with its path relabeled;
+it is a consistency check, **not** a signed provenance attestation against an
+attacker able to rewrite the whole artifact. Evidence remains report-only and
+must be obtained from the trusted, exact-SHA Linux runner before promotion.
+
 ## Coverage and remaining work
 
 Two seeds declare the planned split from #1293: `web-request-box` currently at
@@ -198,10 +218,16 @@ does not prove real browser E2E or permit closing #1293.
 on `main`. It fetches the exact `GITHUB_SHA` tree via the GitHub API, uses
 the Linux `ppma-gate` runner, installs the locked `gui` dependency group
 (Playwright `1.57.0`) and its matching Chromium **only for this workflow**.
-It runs the four isolated EN/ZH normal and broken-route request-box cases,
-checks that `report.json` binds to the run SHA and contains four verified
-results using an explicit fail-closed validator (also under `python -O`), and
-uploads synthetic evidence with seven-day retention. Missing upload paths fail
+It runs **both** checked-in `web-request-box` and `settings-controls` cases.
+Each has its own four isolated EN/ZH normal and broken-route executions
+(eight disposable fake servers in total), with a distinct
+`.ppma/gui-results/<case>/report.json`. The validator checks both the exact
+run SHA and the expected checked-in case path: a report copied from the other
+case fails even when its four result rows appear valid. Explicit fail-closed
+checks also work under `python -O`. The two cases are independent: a failing
+case does not stop the other from running and being validated, and the job
+fails at the end if either did. Both case reports and synthetic failure
+screenshots are uploaded with seven-day retention. Missing upload paths fail
 the job; non-`main` dispatches fail rather than producing a green skipped job.
 The job has a 60-minute outer timeout to leave time for evidence upload. An absent
 runner, package download, browser dependency, actual click, route intercept,
@@ -209,10 +235,11 @@ or ledger assertion fails or blocks the run; no skipped/missing browser is PASS.
 The workflow never calls a real model and does not change PR CI, nightly,
 weekly, release promotion or `merge-gate`.
 
-From the Actions tab, select **GUI request-box browser report (manual)**,
+From the Actions tab, select **GUI controls browser report (manual)**,
 choose `main`, and dispatch. The run page's
-`gui-report-<sha>-<run-id>` artifact contains `report.json`, each language's
-`result.json`, and screenshots for failed browser cases where a page existed.
+`gui-report-<sha>-<run-id>` artifact contains a separate `<case>/report.json` for each seeded case, each language's
+`<case>/<language>/<mode>/result.json`, and screenshots for failed browser cases
+where a page existed.
 Inspect the exact SHA, `status`, `verified`, and denied-route count; a
 workflow success is still **report-only**, not a release acceptance decision.
 
@@ -228,6 +255,8 @@ weaken the hook or allow PR-sourced workflows to run on `ppma-gate`.
 **Remaining:** The `gui` group and this workflow are still report-only; a real
 Linux run on `ppma-gate` must actually succeed (and the host hook must admit the
 workflow) before promoting
-`web-request-box` from `documented/NOT_RUN`. The nightly live main path,
+either seeded case from `documented/NOT_RUN`. Owner D7 assigns future fake GUI
+execution to a separate budgeted nightly job; this manual workflow does **not**
+activate that job or add browser execution to PR `make check`. The nightly live main path,
 weekly full control inventory and #1283 owner release policy remain separate
 acceptance work. Electron/native windows remain manual under #1288.
