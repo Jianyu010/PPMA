@@ -608,7 +608,12 @@ case-level omissions separately from scenarios omitted entirely for this run row
 ### 10.4 Manual cases at the biweekly
 
 Counted manual cases (active, or quarantine expired) need a current PASS sign-off for each
-platform and backend row they list. A missing sign-off is BLOCKED, never a pass (10.3). Testers run probation and in-quarantine manual cases when they
+**required** platform and backend row they list. A missing sign-off on a required row is BLOCKED,
+never a pass (10.3). Every row is required unless the repository marks it **optional** (12.2):
+sign-offs on an optional row are collected and reported when a tester runs it, and a FAIL there
+gets a triage record (10.5), but a missing, stale or FAIL sign-off on an optional row never
+fails or blocks the scenario or the candidate. The FAIL and BLOCKED rules of 10.3 apply to
+required rows only. Testers run probation and in-quarantine manual cases when they
 have time, but those never block. A manual case leaves probation after its first PASS sign-off.
 Retired manual cases are not selected. Counted manual cases appear as sign-off-derived
 PASS/FAIL/BLOCKED, never `NOT_RUN (manual)` votes.
@@ -791,6 +796,7 @@ the scenarios replacing them have proved themselves.
 - Where results and baselines are stored and shown.
 - The pinned backend and model per cadence, and the judge model.
 - The days of the cycle, if the team's week differs.
+- Which manual platform rows are **optional** (10.4). Every row not named is required.
 
 ## 13. Tunables and defaults
 

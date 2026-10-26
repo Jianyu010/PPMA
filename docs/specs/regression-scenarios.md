@@ -532,12 +532,15 @@ are run and signed off where testers have time but never block. A manual case le
 after its first `PASS` sign-off at a biweekly.
 
 For each **applicable scenario**, decide independently of the run's call cap: **FAIL** for a
-counted hard-invariant failure, a current `FAIL` sign-off of a **counted manual case**, or a vote
-that cannot be met even if all incomplete counted cases passed; otherwise **BLOCKED** for an
-incomplete counted case (including `NOT_RUN (cap)`), a **counted manual case** without a current
-`PASS` sign-off, or applicable cases with none counted; otherwise **PASS** if the vote is met. A scenario with no applicable case is omitted
+counted hard-invariant failure, a current `FAIL` sign-off of a **counted manual case on a required
+row**, or a vote that cannot be met even if all incomplete counted cases passed; otherwise
+**BLOCKED** for an incomplete counted case (including `NOT_RUN (cap)`), a **counted manual case**
+without a current `PASS` sign-off **on each required row it lists**, or applicable cases with none
+counted; otherwise **PASS** if the vote is met. A scenario with no applicable case is omitted
 and listed in `run.json.not_applicable`, not BLOCKED. Old-SHA/hash/platform/backend/agent/model
-FAIL sign-offs are STALE, never current failures.
+FAIL sign-offs are STALE, never current failures. **Required and optional rows (§6, §13 D10):**
+every manual row is required except macOS, which PPMA marks optional. A missing, stale or `FAIL`
+sign-off on an optional row is reported and triaged, never a scenario FAIL or BLOCKED.
 
 **The run verdict is separate:** run-cap exhaustion is **FAIL (cap)** ahead of any scenario
 BLOCKED; otherwise any FAIL scenario makes the run FAIL, then any BLOCKED scenario makes it
