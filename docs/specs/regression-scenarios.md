@@ -187,6 +187,11 @@ Nothing carries over between cases or repeats.
   answers every question with its first option, `dismiss` dismisses, `silent` never answers.
 - `engine_clear`: the sensitivity labels the engine is cleared for; default: every label, as the
   soak does.
+- `profile`, `ui`, `languages`: a `gui` case runs `/app/` in a headless browser against an
+  isolated `ppma serve --profile fake --agent fake --auth dev` process (`ui: web`). `languages`
+  lists the interface languages the case runs in (`en`, `zh`), one browser run per language; a
+  translated control names both. Chromium and Playwright come from the opt-in `gui` dependency
+  group and a manual Linux runner workflow, never from `make check` (#1293).
 - **No clock moves.** The default path runs on the wall clock (ADR-0031). Times in steps and
   payloads are relative to the run's start: `at: -2d`, `at: +3h`, `at: now`.
 
@@ -203,6 +208,7 @@ Steps run in order. Each is one key:
 | `wait: settled` | the soak's settle barrier, repeated until idle and the ledger stops growing | `POST /_local/settle` |
 | `wait: {seconds: n}` | wall wait, for `until` and plan-step cases; at most `budget.minutes` | — |
 | `parallel: [<step>, …]` | posts the listed steps at once | as above |
+| `gui: {action, role, name, value?}` | one control in `/app/`, by ARIA role and **exact** accessible name; `action` is `click`, `fill` (a `textbox` plus `value`) or `expect` (waits for it to be visible). `role` is one of `button`, `menuitem`, `textbox`, `heading`, `dialog`, `checkbox`, `link`, `status`; `name` is one string or `{en, zh}` | the case's browser run (`tests/scenarios/gui_browser.py`), never an HTTP route |
 
 A case ends with an implicit `wait: settled`. A step the server rejects (non-2xx) makes the case
 `FAIL` with reason `step_rejected`, not `BLOCKED`.

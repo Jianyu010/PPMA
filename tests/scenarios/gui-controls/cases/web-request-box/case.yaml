@@ -1,6 +1,8 @@
 id: web-request-box
 title: Request box submits a synthetic user request
-tier: weekly
+# Main-path core of #1293: the owner's own words reach the ledger through /app/ at the fastest
+# cadence; the fake profile keeps it deterministic and browser-only, no model calls.
+tier: nightly
 status: probation
 # Still NOT_RUN until a complete fake-profile /app/ run on the Linux gate runner.
 implementation: documented

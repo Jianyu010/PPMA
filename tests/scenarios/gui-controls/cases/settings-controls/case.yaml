@@ -1,0 +1,53 @@
+id: settings-controls
+title: Every Settings, Privacy, Backup and Apps page opens its advertised controls
+tier: weekly
+status: probation
+# Still NOT_RUN until the scenario runner executes gui cases on the Linux gate runner.
+implementation: documented
+differs_by: route
+platforms: [linux]
+backends: [any]
+budget: {calls: 2, minutes: 3}
+setup: {profile: fake, ui: web, languages: [en, zh]}
+steps:
+  # Gear menu → General page. Each menu item's advertised action is opening its sheet, and each
+  # General row opens its own page; the names below are the exact accessible names in both
+  # languages (#946), so a renamed label or a broken route fails this case.
+  - gui: {action: click, role: button, name: {en: Settings, zh: 设置}}
+  - gui: {action: expect, role: menuitem, name: {en: "General Timezone, language, privacy", zh: "通用 时区、语言、隐私"}}
+  - gui: {action: click, role: menuitem, name: {en: "General Timezone, language, privacy", zh: "通用 时区、语言、隐私"}}
+  - gui: {action: expect, role: dialog, name: {en: General, zh: 通用}}
+  - gui: {action: expect, role: button, name: {en: "Privacy What apps and engines may see", zh: "隐私 应用和模型能看到什么"}}
+  # Privacy page: the owner's decision surface and the engine trust section must render.
+  - gui: {action: click, role: button, name: {en: "Privacy What apps and engines may see", zh: "隐私 应用和模型能看到什么"}}
+  - gui: {action: expect, role: dialog, name: {en: Privacy, zh: 隐私}}
+  - gui: {action: expect, role: heading, name: {en: "What your AI engines may see", zh: "AI 模型能看到什么"}}
+  - gui: {action: click, role: button, name: {en: "Back to General", zh: 返回通用}}
+  - gui: {action: expect, role: dialog, name: {en: General, zh: 通用}}
+  - gui: {action: click, role: button, name: {en: "Close settings", zh: 关闭设置}}
+  # Backup and export: the export control and its unencrypted-copy warning live here.
+  - gui: {action: click, role: button, name: {en: Settings, zh: 设置}}
+  - gui: {action: click, role: menuitem, name: {en: "Backup and export Keep a copy, take your data out", zh: "备份与导出 留一份副本，或把数据带走"}}
+  - gui: {action: expect, role: dialog, name: {en: "Backup and export", zh: 备份与导出}}
+  - gui: {action: expect, role: heading, name: {en: Export, zh: 导出}}
+  - gui: {action: expect, role: button, name: {en: "Export as zip", zh: 导出为 zip}}
+  - gui: {action: click, role: button, name: {en: "Close settings", zh: 关闭设置}}
+  # Apps: linking is offered from the Configure app sheet.
+  - gui: {action: click, role: button, name: {en: Settings, zh: 设置}}
+  - gui: {action: click, role: menuitem, name: {en: "Configure app Connect apps through the bridge", zh: "配置应用 通过桥接程序连接你的应用"}}
+  - gui: {action: expect, role: dialog, name: {en: "Configure app", zh: 配置应用}}
+  - gui: {action: expect, role: button, name: {en: "Link an app", zh: 连接应用}}
+  - gui: {action: click, role: button, name: {en: "Close settings", zh: 关闭设置}}
+  # Engines: the model page names the main agent slot the owner configures.
+  - gui: {action: click, role: button, name: {en: Settings, zh: 设置}}
+  - gui: {action: click, role: menuitem, name: {en: "Configure your model Main agent and System-1", zh: "配置模型 主智能体与 System-1"}}
+  - gui: {action: expect, role: dialog, name: {en: "Configure your model", zh: 配置模型}}
+  - gui: {action: expect, role: heading, name: {en: "Main agent", zh: 主智能体}}
+  - gui: {action: click, role: button, name: {en: "Close settings", zh: 关闭设置}}
+  # The walk must not wedge the app: the request box still submits a real ledger event.
+  - gui: {action: fill, role: textbox, name: {en: "Ask PPMA", zh: 交给 PPMA}, value: "Summarize fictional project Atlas."}
+  - gui: {action: click, role: button, name: {en: Ask, zh: 发送}}
+  - wait: settled
+predicates:
+  - ledger: {kind: event, type: user.request, count: ">=1"}
+source_tests: [tests/api/test_gui.py, tests/api/test_gui_auth.py]

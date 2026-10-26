@@ -137,14 +137,26 @@ with a verified runner and exact SHA.
 
 ## Coverage and remaining work
 
-The single request-box seed remains `implementation: documented`, tier weekly,
-until a real isolated `/app/` browser run and a broken backend-route negative
-are green on the Linux runner. Then extend the *nightly* main path (configure
-model, Test, request, answer a feed question) with a live engine, and *weekly*
-Settings/Privacy/Backup and export/Apps/Engines control inventory, in both
-languages. Do not treat the synthetic request-box case as full main-path
-coverage. Electron and native question windows remain manual under #1288.
-The full CI (`make check`) and Gate Queue must pass before closing #1293.
+Two seeds declare the split from #1293: `web-request-box` at `tier: nightly`
+(the main path's request box) and `settings-controls` at `tier: weekly` (the
+Settings menu, General, Privacy, Backup and export, Apps and model pages, each
+asserted by its exact bilingual accessible name). Both stay `implementation:
+documented` until the scenario runner executes `gui` cases; the driver CLI has
+run both, in English and 简体中文, against real Chromium and an isolated fake
+server, and the broken-route negative is green in the manual report workflow.
+That is local Linux evidence, not a `ppma-gate` run.
+
+Not yet expressible, so deliberately unseeded rather than faked: the model
+page's Test button needs an engine route and a `Backend` choice, and `Backend`,
+`Sessions`, `Trust`, the clearance grid and holding choices are `combobox`/
+`radio` elements outside the driver's allowed roles; answering a feed question
+needs an `ui.ask` command no fake-profile control or `/_local/*` route can
+create; and answer/dismiss outcomes are recorded as `outcome` rows whose
+`command_type` the ledger predicate does not match. The live-engine main path
+(all four steps end to end) belongs to the nightly row once those exist.
+Do not treat either seed as full main-path coverage. Electron and native
+question windows remain manual under #1288. The full CI (`make check`) and
+Gate Queue must pass before closing #1293.
 PR #1417 passed CI, hygiene, OpenCode Review and `merge-gate` before its
 automatic merge; that is evidence for the foundation only, not GUI E2E.
 
