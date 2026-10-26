@@ -31,6 +31,7 @@ from pydantic import ValidationError
 from ppma.common.mission_protocol import (
     MissionErrorCode,
     MissionProtocolError,
+    MissionReportPayload,
     MissionToCore,
     SnapshotRead,
     SnapshotReadStatus,
@@ -240,7 +241,16 @@ class MissionBridge:
         recorded = await self._core.mission_receipt(
             message.space, message.message_id, sender_key=sender, body_hash=digest
         )
-        if recorded is not None:
+        # A report's receipt is committed RECORDED before its review runs; only the review
+        # upgrades it to COMMITTED. Answering that id as a plain duplicate would strand the
+        # staged result, so a REPORTED-but-unreviewed report is queued again: the Core keeps the
+        # one receipt and re-runs the review. Every other stored receipt is final.
+        review_owed = (
+            recorded is not None
+            and recorded.status is SubmitStatus.RECORDED
+            and isinstance(message.payload, MissionReportPayload)
+        )
+        if recorded is not None and not review_owed:
             # A stored refusal is returned as it was committed; a stored acceptance is the answer
             # to a retry of the same content, so only that one reads as a duplicate. Neither
             # queues anything: the id already has its answer (§9.1).

@@ -63,6 +63,21 @@ def _status() -> MissionToCore:
     )
 
 
+def _report() -> MissionToCore:
+    """One ``mission.report`` that names a Core-staged result, so its review is the work."""
+    pair = fixtures.binding()
+    report = fixtures.mission_report(
+        task_id=_TASK, dispatch_id=pair.dispatch_id, attempt_id=pair.attempt_id
+    )
+    return report.model_copy(
+        update={
+            "payload": report.payload.model_copy(
+                update={"dispatch_result_ref": "staged_mission_results/" + pair.attempt_id}
+            )
+        }
+    )
+
+
 class FakeCore:
     """The Core reads the bridge is allowed: the durable receipt record and snapshot reads."""
 
@@ -290,6 +305,51 @@ async def test_a_replayed_envelope_is_a_duplicate_without_a_second_queue(
     assert answer.duplicate is True
     assert answer.status is SubmitStatus.COMMITTED
     assert sink.queued == [], "a replay that already has a receipt is never queued again"
+
+
+@pytest.mark.anyio
+async def test_a_recorded_report_is_queued_again_so_its_review_can_finish(
+    clock: ManualClock,
+) -> None:
+    """RECORDED means accepted-but-unreviewed: reusing its id must re-drive the review.
+
+    The receipt is committed before the review runs, so answering a retry as a plain duplicate
+    would strand the staged result. Re-queueing the same id keeps one durable receipt per report.
+    """
+    core = FakeCore()
+    message = _report()
+    recorded = SubmitReceipt(message_id=message.message_id, status=SubmitStatus.RECORDED)
+    core.receipts[(message.space, message.message_id)] = recorded
+    core.digests[(message.space, message.message_id)] = body_digest(message)
+    committed = recorded.model_copy(
+        update={"status": SubmitStatus.COMMITTED, "commit_ref": "commit-2"}
+    )
+    sink = FakeSink(core, receipt=committed)
+    bridge = _bridge(core, sink, clock)
+
+    answer = await bridge.submit(message)
+
+    assert [queued for _, queued in sink.queued] == [message], "the report is re-driven"
+    assert answer.status is SubmitStatus.COMMITTED
+
+
+@pytest.mark.anyio
+async def test_a_committed_report_is_still_a_duplicate_without_a_second_queue(
+    clock: ManualClock,
+) -> None:
+    """Once the review upgraded the receipt, the id is answered: retries must not re-queue it."""
+    core = FakeCore()
+    message = _report()
+    core.receipts[(message.space, message.message_id)] = SubmitReceipt(
+        message_id=message.message_id, status=SubmitStatus.COMMITTED, commit_ref="commit-1"
+    )
+    sink = FakeSink(core)
+    bridge = _bridge(core, sink, clock)
+
+    answer = await bridge.submit(message)
+
+    assert answer.duplicate is True
+    assert sink.queued == []
 
 
 @pytest.mark.anyio

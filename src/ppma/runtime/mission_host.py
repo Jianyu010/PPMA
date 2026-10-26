@@ -436,20 +436,6 @@ class MissionHost:
             raise ValueError("staged result lost its task")
         key = (space, str(staged.value["task_id"]), attempt_id, "mission.report")
         message = self.reports.get(key)
-        if message is not None:
-            receipt = await self.core.mission_receipt(
-                space,
-                message.message_id,
-                sender_key="task:" + str(staged.value["task_id"]),
-                body_hash=wire.body_digest(message),
-            )
-            if receipt is not None and receipt.status is wire.SubmitStatus.RECORDED:
-                # The Core commits the report's receipt before ``_review_mission`` runs, so a
-                # failed review leaves it RECORDED, not COMMITTED. Re-submitting that id would be
-                # answered as a duplicate and the review would never run again; re-drive under a
-                # fresh id. A REJECTED receipt is a terminal answer to this content and is kept.
-                self.reports.pop(key, None)
-                message = None
         if message is None:
             message = wire.MissionToCore(
                 message_id=new_ulid(),
