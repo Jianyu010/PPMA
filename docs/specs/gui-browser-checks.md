@@ -37,11 +37,13 @@ zero observed model calls and the exact Actions SHA. Since 2026-10-27 it runs on
 the CN tier-1 pool and has produced a successful SHA-bound artifact ("First
 CN-pool execution" below), so the lane is evidence-producing; what that run is
 not is cadence evidence (see above).
-Promotion from probation and live configure → Test → request → feed answer
-require real SHA-bound Linux evidence from that same trusted lane (ADR-0021
-Amendment 17). Owner D7 also requires
-an independent, bounded fake Nightly observation; scheduling alone is not
-execution evidence.
+The fake GUI cases require SHA-bound evidence from that trusted, main-only
+browser lane (ADR-0021 Amendment 17); the live configure → Test → request →
+feed-answer path needs a *model-bearing* trusted runner instead, since the CN
+host of that browser lane holds no model credential (Amendment 11 point 2) and
+the browser jobs run `--profile fake --agent fake` at zero model calls. Owner D7
+also requires an independent, bounded fake Nightly observation; scheduling alone
+is not execution evidence.
 A missing Chromium, a run outside the admitted main-only lane, missing
 screenshot/ledger or broken route is a failure, not a skip or implied success.
 
@@ -218,13 +220,16 @@ asserted by its exact bilingual accessible name). The settings walk also opens
 Import, Proactivity, Timezone, Language and About, and reads their value
 controls: the category `combobox` is changed by `select`, the language `radio` is
 set by `check`, and the proactivity `slider`, the interruption `spinbutton`, the
-quiet-hour `textbox` and the export/backup buttons are asserted by name. Both
-stay `implementation: documented` until the owner's policy promotes them; the
-scenario runner has now executed both `gui` cases on the trusted lane, in English
-and 简体中文, against real Chromium and an isolated fake server. The positive and
-the broken-route negative both come from the SHA-bound CN-pool artifact of run
-40377307929 ("First CN-pool execution"), which supersedes the earlier **local WSL
-`gui_report`** observation; nothing here depends on the retired `ppma-gate` hook.
+quiet-hour `textbox` and the export/backup buttons are asserted by name. Both are
+already `implementation: automated` in their manifests (§"Scenario-worker adapter"
+above); what is still pending is their **probation** status, which only #1283's
+owner policy lifts. The scenario runner has now executed both `gui` cases on the
+trusted lane, in English and 简体中文, against real Chromium and an isolated fake
+server. The positive and the broken-route negative both come from the SHA-bound
+CN-pool artifact of run 40377307929 ("First CN-pool execution"), which supersedes
+the earlier **local WSL `gui_report`** observation; nothing here depends on the
+`ppma-gate` job-started hook, which still exists and is still tested for the jobs
+that remain on that host.
 
 Not yet expressible, so deliberately unseeded rather than faked: the model
 page's **Test connection** control is only asserted to render, because a real
@@ -236,9 +241,9 @@ can create; and answer/dismiss outcomes are recorded as `outcome` rows whose
 `command_type` the ledger predicate does not match. The live-engine main path
 (all four steps end to end) belongs to the nightly row once those exist.
 Do not treat either seed as full main-path coverage. The `gui-controls` scenario
-keeps `floor: weekly` until the scenario runner can execute `gui` cases and
-#1283's owner policy is approved; `implementation: documented` does not waive
-§9 verdicts, and a probation case cannot be counted as nightly PASS.
+keeps `floor: weekly` until #1283's owner policy is approved; `implementation:
+automated` does not waive §9 verdicts, and a probation case cannot be counted as
+nightly PASS.
 Promote the case tier and floor to nightly together, with fail-closed runner
 negatives, only after actual execution evidence. Electron and native
 question windows remain manual under #1288. The full CI (`make check`) and
