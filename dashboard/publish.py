@@ -135,6 +135,8 @@ def main():
     parser.add_argument("--repo", default="Jianyu010/PPMA")
     parser.add_argument("--output", default=str(ROOT / "dist"))
     parser.add_argument("--settings", default=str(ROOT / "board-config.json"))
+    parser.add_argument("--history", default=str(ROOT / ".cache" / "history.json"),
+                        help="per-day store kept between collections; pass an empty string to disable it")
     parser.add_argument("--publish-repo")
     parser.add_argument("--branch", default="main")
     parser.add_argument("--incremental", action="store_true", help="resume .sync/ from this checkout")
@@ -161,7 +163,7 @@ def main():
             snapshot = build_snapshot(sync)
             records = e2e_run_records(sync, snapshot)
         else:
-            snapshot = build_project(gh, args.repo, settings)
+            snapshot = build_project(gh, args.repo, settings, history=args.history or None)
         if deployment:
             snapshot["deployment"] = deployment
         export_site(args.output, snapshot)

@@ -1,0 +1,169 @@
+"""Per-day history kept between collections.
+
+One collection reads the newest minutes of a busy repository, so the lane chart and
+the Issue/PR trend cards need the days *earlier* collections read. This store keeps
+exactly what those two views need, on disk under ``dashboard/.cache``:
+
+- ``runs``: per local day, per lane, per outcome counts. A day's bucket is written
+  only from a batch that read the day completely (every run newer than its start),
+  so a short window can never shrink a day that is already stored;
+- ``items``: one row per pull request and issue with its created, closed and merged
+  days, so ``work_trend.daily_trend`` builds the series the template's trend cards
+  expect — the same series upstream builds from its incremental aggregate.
+
+Item rows are keyed by number and replaced on every read, so re-reading an item is
+idempotent. Nothing here talks to GitHub; ``history_sync`` does that.
+
+Modified by PPMA (#1468): see dashboard/NOTICE and UPSTREAM.md for the change.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from .ci_lanes import DISPLAY_ZONE, lane_of, outcome, parse
+from .work_trend import daily_trend
+
+SCHEMA = 1
+OUTCOMES = ("success", "failure", "cancelled", "running", "other")
+KINDS = ("prs", "issues")
+FIELDS = {"prs": ("created", "closed", "merged"), "issues": ("created", "closed")}
+
+
+def empty():
+    return {"schema": SCHEMA, "first_day": None, "final_through": None, "backfilled": False,
+            "runs": {}, "items": {kind: {} for kind in KINDS}, "synced": {}}
+
+
+def load(path):
+    """Read the store, or an empty one when the file is missing or unreadable."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return empty()
+    if not isinstance(data, dict) or data.get("schema") != SCHEMA:
+        return empty()
+    store = empty()
+    for key in ("first_day", "final_through"):
+        if isinstance(data.get(key), str):
+            store[key] = data[key]
+    store["backfilled"] = bool(data.get("backfilled"))
+    for day, lanes in (data.get("runs") or {}).items():
+        if not isinstance(lanes, dict):
+            continue
+        store["runs"][str(day)] = {
+            str(lane): {name: int(count) for name, count in counts.items() if isinstance(count, int)}
+            for lane, counts in lanes.items() if isinstance(counts, dict)}
+    for kind in KINDS:
+        rows = (data.get("items") or {}).get(kind) or {}
+        store["items"][kind] = {str(number): row for number, row in rows.items()
+                                if isinstance(row, dict) and isinstance(row.get("created"), str)}
+    store["synced"] = {str(key): str(value) for key, value in (data.get("synced") or {}).items()}
+    return store
+
+
+def save(path, store):
+    """Write the store back, replacing the file in one rename."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(target.name + ".tmp")
+    temporary.write_text(json.dumps(store, ensure_ascii=False, sort_keys=True, separators=(",", ":")), encoding="utf-8")
+    temporary.replace(target)
+
+
+def local_day(value, zone=DISPLAY_ZONE):
+    stamp = parse(value)
+    return stamp.astimezone(zone).date() if stamp else None
+
+
+def _attempt(run):
+    return run.get("attempt") or run.get("run_attempt") or 1
+
+
+def _view(run):
+    """One record shape for a raw Actions run and for an already slimmed one."""
+    return {"id": run.get("id"), "name": run.get("name") or "", "event": run.get("event"),
+            "status": run.get("status"), "conclusion": run.get("conclusion"),
+            "created_at": run.get("created_at"), "branch": run.get("branch") or run.get("head_branch"),
+            "pull_requests": run.get("pull_requests") or [], "attempt": _attempt(run)}
+
+
+def freeze(store, runs, *, through, rules=None, default_branch="main", zone=DISPLAY_ZONE):
+    """Store the buckets of every day up to ``through``; later days are left alone.
+
+    ``runs`` has to be the complete run list from ``through`` to now — the caller
+    paged past the start of ``through``. Replacing a stored day is what keeps a
+    rerun from counting the same run twice.
+    """
+    latest = {}
+    for run in runs:
+        view = _view(run)
+        if view["id"] is None:
+            continue
+        previous = latest.get(view["id"])
+        if previous is None or view["attempt"] >= previous["attempt"]:
+            latest[view["id"]] = view
+    buckets = {}
+    for view in latest.values():
+        day = local_day(view["created_at"], zone)
+        if day is None or day > through:
+            continue
+        key = lane_of(view, rules, default_branch)
+        if key is None:
+            continue
+        bucket = buckets.setdefault(day.isoformat(), {}).setdefault(key, dict.fromkeys(OUTCOMES, 0))
+        bucket[outcome(view)] += 1
+    for day, lanes in buckets.items():
+        store["runs"][day] = lanes
+    if buckets:
+        store["first_day"] = min(store["first_day"] or min(buckets), min(buckets))
+    stored = through.isoformat()
+    store["final_through"] = max(store["final_through"] or stored, stored)
+    return buckets
+
+
+def record_items(store, kind, items, *, zone=DISPLAY_ZONE):
+    """Replace the rows of the given pull requests / issues; returns how many changed."""
+    rows, changed = store["items"][kind], 0
+    for item in items:
+        number, created = item.get("number"), local_day(item.get("created_at"), zone)
+        if number is None or created is None:
+            continue
+        row = {"created": created.isoformat()}
+        for field in FIELDS[kind][1:]:
+            day = local_day(item.get(f"{field}_at"), zone)
+            if day is not None:
+                row[field] = day.isoformat()
+        if rows.get(str(number)) != row:
+            rows[str(number)] = row
+            changed += 1
+    return changed
+
+
+def aggregate(store, kind):
+    """The ``<kind>:<field>:<day>`` counts ``work_trend.daily_trend`` reads."""
+    counts = {}
+    for row in store["items"][kind].values():
+        for field in FIELDS[kind]:
+            day = row.get(field)
+            if day:
+                key = f"{kind}:{field}_at:{day}"
+                counts[key] = counts.get(key, 0) + 1
+    return counts
+
+
+def trend(store, kind, today, *, zone=DISPLAY_ZONE):
+    """The series the trend cards read: complete once the whole history was backfilled."""
+    series = daily_trend(aggregate(store, kind), kind, today, complete=bool(store.get("backfilled")))
+    if series:
+        # The store keeps its days in the board's display zone, not in UTC as upstream does.
+        series["timezone"] = zone.tzname(None)
+    return series
+
+
+def totals(store):
+    """What the store holds, for the board's own note about where its history ends."""
+    return {"first_day": store.get("first_day"), "final_through": store.get("final_through"),
+            "backfilled": bool(store.get("backfilled")), "run_days": len(store["runs"]),
+            "runs": sum(sum(counts.values()) for lane in store["runs"].values() for counts in lane.values()),
+            "prs": len(store["items"]["prs"]), "issues": len(store["items"]["issues"])}

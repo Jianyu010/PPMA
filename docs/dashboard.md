@@ -9,7 +9,8 @@ is private, what it reads, and how it fits the repository.
 
 - Issues and pull requests, with daily trends, age buckets and a table/board switch;
 - Actions runs split into PR, main, merge-queue, daily and release lanes, each read back over the
-  30-day calendar from its own trigger;
+  30-day calendar from its own trigger, with a local per-day history so earlier days keep their
+  counts;
 - test and coverage reports, and E2E records that source workflows publish as artifacts;
 - recent releases and the default branch's health.
 
@@ -35,9 +36,10 @@ Therefore:
 
 ```bash
 export GITHUB_TOKEN="$(gh auth token)"
-make dashboard        # collect, then serve http://127.0.0.1:8790/
-make dashboard-collect  # collect only
-make dashboard-test     # the vendored collector's unit tests
+make dashboard-backfill  # once: read the whole repo history into dashboard/.cache
+make dashboard           # collect, then serve http://127.0.0.1:8790/
+make dashboard-collect   # collect only (extends the stored history by the new days)
+make dashboard-test      # the vendored collector's unit tests
 ```
 
 From a `Dashboard` run, download the `ppma-dashboard` artifact, unzip it and run
@@ -55,9 +57,28 @@ deep as the shallower of them: if the push page stopped at three days, the days 
 hatched even when the dispatch page reached the window start, because that day's push runs were
 never read; a refused page marks the whole window unread.
 
-The template's incremental history keeps `.sync/` state and `site/data/history/` between runs
-through its publisher, which writes to a target repository; since this board is never published,
-that path is off (#1299 follow-up), so there is no `.sync` checkpoint or cache yet.
+### History between collections
+
+A collection reads only the window it pages back, so without stored history the calendar knows
+nothing before that window and no trend card has a series at all. `dashboard/gsb/daily_history.py`
+keeps it in `dashboard/.cache/history.json` (ignored by git, re-creatable at any time):
+
+- **runs** — per local day, per lane, per outcome counts. A day is written only from a read that
+  saw every run newer than its start, and a later read replaces the day instead of adding to it, so
+  a rerun is never counted twice and a short window never shrinks a stored day;
+- **items** — one row per pull request and issue with its created, closed and merged days, which
+  the trend cards read as daily series.
+
+`make dashboard-backfill` (`dashboard/backfill.py`) walks every Actions run and every pull request
+and issue back to the repository's first day — one time, ~450 requests for a three-week-old
+repository. Each collection after that stops as soon as it reaches the stored frontier, so it pays
+for the days since the previous one (a page or two of runs) and nothing more. Days the collection
+did not re-read are drawn from the stored counts (a proportional block per lane, no run links) and
+are hatched only when neither a run nor a stored count exists.
+
+The template's own incremental history keeps `.sync/` state and publishes `site/data/history/` to a
+target repository; since this board is never published, that path stays off (#1299 follow-up) and
+the local store above is what carries history instead.
 
 ## Configuration
 

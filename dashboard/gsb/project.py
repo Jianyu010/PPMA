@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import re
 import zipfile
 from urllib.parse import quote
 
-from .ci_lanes import build_lanes
+from . import daily_history, history_sync
+from .ci_lanes import DISPLAY_ZONE, WINDOW_DAYS, build_lanes, parse
 from .ci_gates import parse_artifact as parse_gate_artifact, summary as gate_summary
 from .tagged import TaggedStore
 from .collectors import Context, collect_issues, collect_prs
@@ -159,7 +160,7 @@ def run_details(gh, cfg, run, *, cache=None, parser_version=None):
     return run
 
 
-def build_project(gh, repo, settings=None):
+def build_project(gh, repo, settings=None, *, history=None):
     if not REPO_RE.fullmatch(repo):
         raise ValueError("expected owner/repository")
     settings = settings or {}
@@ -169,6 +170,12 @@ def build_project(gh, repo, settings=None):
     if (meta.get("private") or meta.get("visibility", "public") != "public") and not cfg.allow_private:
         raise ValueError("public dashboard export only accepts public source repositories")
     now = datetime.now(timezone.utc)
+    today = now.astimezone(DISPLAY_ZONE).date()
+    # The calendar never starts before the repository existed: an empty cell then means
+    # "nothing ran", not "nothing existed".
+    created = parse(meta.get("created_at"))
+    window_days = min(WINDOW_DAYS, (today - created.astimezone(DISPLAY_ZONE).date()).days + 1) if created else WINDOW_DAYS
+    window_days = max(1, window_days)
     context = Context(gh, cfg, now, meta)
     doc = {"schema_version": 1, "generated_at": now.isoformat(), "repository": {
         "name": repo, "url": meta["html_url"], "description": meta.get("description"),
@@ -217,6 +224,23 @@ def build_project(gh, repo, settings=None):
     except GitHubError:
         doc["quality"]["status"] = "unavailable"
         doc["notices"].append({"section": "quality", "message": "Actions 数据不可读取，构建与测试结果未知。"})
+    # The daily store carries the days this collection did not re-read; the walk stops at
+    # what it already holds, so a collection only pays for the days since the last one.
+    history_store, history_note = None, None
+    if history:
+        try:
+            history_store = daily_history.load(history)
+            summary = history_sync.sync(gh, repo, history_store, rules=rules,
+                                        default_branch=meta["default_branch"], now=now)
+            daily_history.save(history, history_store)
+            if summary["runs_stop"] not in ("end", "done"):
+                # The stored days are still drawn; the note says where the history ends.
+                history_note = (f"历史采集停在 {summary['runs_stop']}"
+                                f"{'（' + summary['through'] + ' 之前）' if summary['through'] else ''}，"
+                                "再采集一次会接着往回读。")
+        except (OSError, ValueError) as error:
+            history_store = None
+            history_note = f"本地历史不可读写（{type(error).__name__}），看板只显示这次采集的窗口。"
     try:
         branch = quote(meta["default_branch"], safe="")
         branch_meta = gh.get(f"/repos/{repo}/branches/{branch}")
@@ -247,15 +271,29 @@ def build_project(gh, repo, settings=None):
     # The CI section reads the same merged window instead of paging the newest runs again.
     context.lane_runs = list(raw_runs.values()) or None
     extend_project(doc, context)
+    # History read to yesterday means every day on the axis was read, by this collection
+    # or by an earlier one, so no lane needs its unread days hatched.
+    complete = bool(history_store) and (history_store.get("final_through") or "") >= (today - timedelta(days=1)).isoformat()
     ci = doc["sections"]["ci"].get("data")
     if ci is not None:
         runs = doc["quality"]["runs"]
         # Each lane knows how far its own trigger was read; a lane that reached the
         # window start flags nothing, one that stopped early hatches the days it lacks.
-        ci["lanes"] = build_lanes(runs, default_branch=meta["default_branch"], now=now, rules=rules,
+        ci["lanes"] = build_lanes(runs, default_branch=meta["default_branch"], now=now, rules=rules, days=window_days,
                                   prs=[pr for key in ("items", "recent_merged", "recent_closed_unmerged") for pr in (doc["prs"] or {}).get(key, [])],
-                                  collected_since=coverage)
+                                  collected_since=None if complete else coverage,
+                                  history=history_store["runs"] if history_store else None)
         ci["gates"] = gate_summary(runs)
+        if history_store is not None:
+            ci["history"] = daily_history.totals(history_store)
+    if history_note:
+        doc["notices"].append({"section": "ci", "message": history_note})
+    if history_store is not None:
+        # The trend cards read the same per-day counts the template's incremental path builds.
+        for kind in ("issues", "prs"):
+            data = (doc["sections"].get(kind) or {}).get("data")
+            if isinstance(data, dict):
+                data["trend"] = daily_history.trend(history_store, kind, today.isoformat())
     try:
         # The vocabulary only fills defaults; an unreadable copy must not hide Actions data.
         tagged.refresh_schema(gh.get_text_file, repo)

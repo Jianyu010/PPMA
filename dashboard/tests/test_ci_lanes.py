@@ -173,6 +173,35 @@ class LaneLayoutTests(unittest.TestCase):
         self.assertEqual({lane['collected_since'] for lane in doc['lanes']}, {'2026-09-10'})
 
 
+class StoredHistoryTests(unittest.TestCase):
+    """Days the daily store holds (#1468) carry counts where this collection has no runs."""
+
+    BUCKET = dict(success=3, failure=1, cancelled=0, running=0, other=0)
+
+    def test_each_day_carries_the_bucket_the_store_holds(self):
+        doc, by_key = lanes([run(1)], history={'2026-09-20': {'pr': dict(self.BUCKET)}})
+        # The axis is 30 days ending 9/22, so 9/20 is its third day from the end.
+        self.assertEqual(by_key['pr']['history'][-3], self.BUCKET)
+        self.assertIsNone(by_key['pr']['history'][-1])
+        # A day without a stored bucket stays null so the page can hatch it instead.
+        self.assertEqual(by_key['main']['history'], [None] * 30)
+        self.assertEqual(len(doc['days']), 30)
+
+    def test_no_store_leaves_the_lanes_as_they_were(self):
+        _, by_key = lanes([run(1)])
+        self.assertNotIn('history', by_key['pr'])
+
+    def test_stored_counts_join_the_summary_only_where_no_runs_were_read(self):
+        _, by_key = lanes([run(1)], history={'2026-09-20': {'pr': dict(self.BUCKET)}})
+        self.assertEqual(by_key['pr']['summary']['total'], 5)
+        self.assertEqual(by_key['pr']['summary']['success'], 4)
+        self.assertEqual(by_key['pr']['summary']['success_rate'], 80.0)
+
+    def test_a_day_with_runs_is_not_counted_twice(self):
+        _, by_key = lanes([run(1)], history={'2026-09-22': {'pr': dict(self.BUCKET)}})
+        self.assertEqual(by_key['pr']['summary']['total'], 1)
+
+
 class DurationTests(unittest.TestCase):
     def test_each_run_carries_its_duration_and_each_lane_the_median(self):
         runs = [run(1, duration_s=600), run(2, conclusion='failure', duration_s=300),

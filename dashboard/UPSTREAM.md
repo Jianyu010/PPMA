@@ -38,6 +38,15 @@ file also carries a one-line notice naming the change (Apache-2.0 section 4(b)).
    the board's rules to the same aggregate, so the class of a run does not depend on which of the
    two entry points built the page; the push slice keeps only the workflows the board's patterns
    name, so a branch pushing an unrelated workflow file cannot drown the main lane.
+8. `gsb/daily_history.py` (new module): the per-day store — per lane and outcome run counts for
+   whole days only, and one row per pull request and issue with its created / closed / merged days.
+   It replaces the day-count part of upstream's incremental aggregate, which only exists while the
+   publisher keeps `.sync/` in a target repository; this copy never publishes.
+9. `gsb/history_sync.py` (new module) and `backfill.py` (new script): read the store back from
+   GitHub. A collection reads the days since the stored frontier; the backfill reads everything to
+   the repository's first day. `gsb/project.py`, `gsb/ci_lanes.py`, `static/app.js`,
+   `static/style.css` and `publish.py` then draw the stored counts where a collection has no runs,
+   and set the Issue / PR trend cards from the stored item rows.
 
 ## Added, not patched
 
@@ -47,6 +56,8 @@ file also carries a one-line notice naming the change (Apache-2.0 section 4(b)).
 - `gsb/run_window.py`: PPMA's lane run window (patch 6 above); upstream has no equivalent module.
 - `tests/test_run_window.py`: the tests for that module (its paging, the per-trigger bound, the
   refused and truncated slices, and the feeds each lane reads).
+- `gsb/daily_history.py`, `gsb/history_sync.py`, `backfill.py`: the local per-day store and the
+  reads that fill it (patches 8 and 9 above).
 - `README.md`: upstream's template README is replaced by PPMA's integration notes (how to run
   this copy, what stays private). `UPSTREAM.md` (this file) and `NOTICE` are new.
 

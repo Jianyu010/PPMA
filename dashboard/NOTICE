@@ -10,20 +10,26 @@ Files PPMA changed, and how. Every change is ours; the rest of each file is
 upstream and unchanged:
 
   publish.py             --repo defaults to Jianyu010/PPMA; board-config.json
-                         is read as UTF-8
+                         is read as UTF-8; a --history store is read and extended
+                         on every collection (readable by PPMA, #1468)
   gsb/config.py          Config.repo defaults to Jianyu010/PPMA
   collection_context.py  board-config.json is read as UTF-8
   gsb/history.py         history JSON is read as UTF-8
   gsb/run_changes.py     the run-changes file is read as UTF-8
   gsb/e2e_records.py     bundle.json is written as UTF-8
   .gitignore             .sync/ and site/ are ignored as well
-  gsb/project.py         runs come from the lane run window; coverage is per lane
+  gsb/project.py         runs come from the lane run window; coverage is per lane;
+                         the per-day store fills the lanes and the trend cards
   gsb/collectors.py      the CI section reads the same merged window
+  gsb/ci_lanes.py        each lane reports its own collected_since and the
+                         per-day counts the store holds
   gsb/incremental_project.py
                          the incremental views pass the board's rules to that aggregate
-  gsb/ci_lanes.py        each lane reports its own collected_since
-  static/app.js          only empty days a lane did not reach are hatched
+  static/app.js          only empty days a lane did not reach are hatched; stored
+                         days draw their counts instead of runs
+  static/style.css       the stored days' proportional blocks and legend
 
 README.md replaces the template's own README with PPMA's integration notes.
-board-config.ppma.json, gsb/run_window.py, UPSTREAM.md and this NOTICE are new files.
+board-config.ppma.json, gsb/run_window.py, gsb/daily_history.py,
+gsb/history_sync.py, backfill.py, UPSTREAM.md and this NOTICE are new files.
 UPSTREAM.md records the pin, the copied files and the patches for re-vendoring.

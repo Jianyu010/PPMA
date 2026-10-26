@@ -226,6 +226,14 @@
     // The boundary day is only partly read, so it hatches too.
     const uncollected = (lane, day) => lane.collected_since && day <= lane.collected_since;
     const gaps = L.lanes.some((lane) => lane.collected_since);
+    // Days the stored history holds instead of this collection's runs: same colours, no run links.
+    const hasHistory = L.lanes.some((lane) => (lane.history || []).some(Boolean));
+    const histCell = (lane, day, hist) => {
+      const total = LANE_OUTCOMES.reduce((n, [key]) => n + (hist[key] || 0), 0);
+      const parts = LANE_OUTCOMES.filter(([key]) => hist[key]).map(([key, name]) => `${name} ${hist[key]}`).join(' · ');
+      const text = `${laneDay(day)} · ${lane.label} ${total} 次（每日汇总）\n${parts}\n逐次明细只保留本机最近回读的日期。`;
+      return `<div class="ci-lane-day aggregate" role="cell"${tip(text)}><div class="ci-day-bar">${LANE_OUTCOMES.filter(([key]) => hist[key]).map(([key]) => `<i class="ci-run ${key}" style="flex:${hist[key]}"></i>`).join('')}</div></div>`;
+    };
     const outcomes = (runs) => LANE_OUTCOMES.map(([key, name]) => [name, runs.filter((r) => r.outcome === key).length]).filter(([, count]) => count).map(([name, count]) => `${name} ${count}`).join(' · ');
     const rows = Object.keys(LANE_SOURCE).map((key) => L.lanes.find((lane) => lane.key === key)).filter(Boolean).map((lane) => {
       const s = lane.summary;
@@ -236,6 +244,8 @@
         + `<span class="ci-lane-sum">${s.total ? counts.map(([name, count]) => `<span>${name} ${count}</span>`).join(' · ') : '窗口内没有 run'}</span></div>`;
       const days = lane.days.map((runs, i) => {
         const day = L.days[i];
+        const hist = (lane.history || [])[i];
+        if (!runs.length && hist) return histCell(lane, day, hist);
         if (!runs.length && uncollected(lane, day)) return `<div class="ci-lane-day uncollected" role="cell"${tip(`${laneDay(day)} 未采集`)}></div>`;
         const more = runs.length > LANE_STACK ? `<span class="ci-day-more">${runs.length}</span>` : '';
         const note = runs.length ? tip(`${laneDay(day)} · ${lane.label} ${runs.length} 次\n${outcomes(runs)}`) : '';
@@ -244,13 +254,16 @@
       return `<div class="ci-lane-row" role="row" data-lane="${esc(lane.key)}">${head}${days}</div>`;
     }).join('');
     const axis = L.days.map((day, i) => `<div class="ci-axis-day" role="columnheader">${i === 0 || day.endsWith('-01') ? laneDay(day) : Number(day.slice(8))}</div>`).join('');
+    const history = L.history;
     const notes = [
       '成功率 = 成功 ÷（成功 + 失败/超时），取消、运行中与其他不计入；重跑按最后一次尝试着色，仍放在 run 创建的那天。',
       '耗时为最后一次尝试从开始到结束的时间；中位耗时只统计成功与失败的运行，运行中的没有耗时。',
       '按 run ID 展示 PR、分支门禁、合并队列、Daily、版本五层；merge_group 优先归入合并队列。',
       gaps ? '斜纹空格表示该层那天还没有采集到（各层按自己的触发事件各自回读），不代表没有运行；有格子的日期不受影响。' : '',
+      hasHistory ? '色块格是该日本地历史保存的逐层结论分布（一次运行一块，悬停可看数量），没有逐次链接；有 run 的日期仍显示逐次记录。' : '',
+      history && history.first_day ? `本地历史从 ${history.first_day} 起记录${history.final_through ? `，已冻结到 ${history.final_through}` : ''}（${history.run_days} 天 · ${history.runs} 次运行；PR ${history.prs} 个 · Issue ${history.issues} 个）。` : '',
     ].filter(Boolean);
-    const legendItems = LANE_OUTCOMES.map(([key, name]) => `<span><i class="ci-run ${key}"></i>${esc(name)}</span>`).join('') + (gaps ? '<span><i class="ci-lane-day uncollected"></i>未采集</span>' : '');
+    const legendItems = LANE_OUTCOMES.map(([key, name]) => `<span><i class="ci-run ${key}"></i>${esc(name)}</span>`).join('') + (gaps ? '<span><i class="ci-lane-day uncollected"></i>未采集</span>' : '') + (hasHistory ? '<span><span class="ci-day-bar ci-legend-bar"><i class="ci-run success" style="flex:1"></i><i class="ci-run failure" style="flex:1"></i></span>每日汇总（历史）</span>' : '');
     return `<div class="ci-lanes-scroll"><div class="ci-lanes" role="table" aria-label="CI 分层历史" style="--days:${L.days.length}">${rows}<div class="ci-lane-row ci-axis" role="row"><div class="ci-lane-head" role="rowheader"></div>${axis}</div></div></div>`
       + `<div class="legend ci-legend">${legendItems}</div>${withNotes ? `<ul class="notes ci-lane-notes">${notes.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}`;
   };
@@ -406,12 +419,16 @@
   const recentLanes = (L, count) => L && ({ ...L, days: L.days.slice(-count),
     lanes: L.lanes.map((lane) => {
       const days = lane.days.slice(-count), runs = days.flat(), by = (o) => runs.filter((r) => r.outcome === o).length;
-      const success = by('success'), failure = by('failure');
+      const history = lane.history ? lane.history.slice(-count) : null;
+      // A day the stored history holds instead of runs contributes its saved counts.
+      const extra = { success: 0, failure: 0, cancelled: 0, running: 0, other: 0 };
+      (history || []).forEach((hist, i) => { if (hist && !days[i].length) Object.keys(extra).forEach((key) => { extra[key] += hist[key] || 0; }); });
+      const success = by('success') + extra.success, failure = by('failure') + extra.failure;
       const times = runs.filter((r) => (r.outcome === 'success' || r.outcome === 'failure') && r.duration_s != null).map((r) => r.duration_s).sort((a, b) => a - b);
       const median = times.length ? Math.floor(times.length % 2 ? times[(times.length - 1) / 2] : (times[times.length / 2 - 1] + times[times.length / 2]) / 2) : null;
       const from = L.days[L.days.length - count];
       // The boundary day is only partly read, so keep the bound when it lands on it.
-      return { ...lane, days, collected_since: lane.collected_since && (!from || lane.collected_since >= from) ? lane.collected_since : null, summary: { total: runs.length, success, failure, cancelled: by('cancelled'), running: by('running'), other: by('other'), success_rate: success + failure ? Math.round((success * 1000) / (success + failure)) / 10 : null, median_duration_s: median } };
+      return { ...lane, days, ...(history ? { history } : {}), collected_since: lane.collected_since && (!from || lane.collected_since >= from) ? lane.collected_since : null, summary: { total: runs.length + extra.success + extra.failure + extra.cancelled + extra.running + extra.other, success, failure, cancelled: by('cancelled') + extra.cancelled, running: by('running') + extra.running, other: by('other') + extra.other, success_rate: success + failure ? Math.round((success * 1000) / (success + failure)) / 10 : null, median_duration_s: median } };
     }) });
 
   function renderOverview(snap) {
@@ -563,7 +580,7 @@
     const charts = (flow.length ? chart(flow, 180, '每日数量') : '') + (stock.length ? chart(stock, 140, '存量（当天结束时仍开放）') : '')
       || `<div class="muted trend-none">所有数据都已关闭显示，点上方的按钮重新打开。</div>`;
     const rows = Array.from({ length: hi - lo + 1 }, (_, offset) => hi - offset).map((index) => `<tr><td>${day(index)}</td>${all.map((item) => `<td class="num">${n(trend[item.key][index])}</td>`).join('')}</tr>`).join('');
-    const note = `按 UTC 日期统计。存量按每个 ${kind === 'prs' ? 'PR' : 'Issue'} 当前的创建和关闭时间回推，关闭后又重开的从创建起都算开放${kind === 'prs' ? '；合入的 PR 不计入“关闭未合入”' : ''}。${trend.complete ? '' : ' 历史仍在回填，较早日期的数量可能偏少。'}`;
+    const note = `按 ${esc(trend.timezone || 'UTC')} 日期统计。存量按每个 ${kind === 'prs' ? 'PR' : 'Issue'} 当前的创建和关闭时间回推，关闭后又重开的从创建起都算开放${kind === 'prs' ? '；合入的 PR 不计入“关闭未合入”' : ''}。${trend.complete ? '' : ' 历史仍在回填，较早日期的数量可能偏少。'}`;
     body.innerHTML = `${controls}${charts}<p class="muted trend-note">${note}</p><details class="trend-table"><summary>按日数据（${n(hi - lo + 1)} 天）</summary><div class="table-wrap"><table><thead><tr><th>日期（UTC）</th>${all.map((item) => `<th class="num">${item.label}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div></details>`;
     // Hover or arrow keys pick a day; every chart shows the crosshair and the tooltip lists the shown series.
     const pick = (index, hit) => {

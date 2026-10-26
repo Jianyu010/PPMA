@@ -123,12 +123,15 @@ def pr_number(run, prs=()):
 
 
 def build_lanes(runs, *, default_branch, now, rules=None, prs=(), days=WINDOW_DAYS, zone=DISPLAY_ZONE,
-                collected_since=None, lanes=LANES):
+                collected_since=None, lanes=LANES, history=None):
     """Group the latest attempt of each run into lanes aligned on one day axis.
 
     ``default_branch`` is the branch whose pushes form the "main" lane; a branch
     line passes its own branch and labels its push / manual lane with that ref.
-    Runs outside the displayed lanes remain in history, without a fallback row."""
+    Runs outside the displayed lanes remain in history, without a fallback row.
+    ``history`` maps a day to per-lane outcome counts kept by the daily store: a
+    day it holds but this collection did not re-read gets counts instead of runs,
+    so the calendar reaches past the pages one collection can afford."""
     first = now.astimezone(zone).date() - timedelta(days=days - 1)
     axis = [first + timedelta(days=offset) for offset in range(days)]
     position = {day: index for index, day in enumerate(axis)}
@@ -166,7 +169,14 @@ def build_lanes(runs, *, default_branch, now, rules=None, prs=(), days=WINDOW_DA
     bounds = collected_since if isinstance(collected_since, dict) else {key: collected_since for key, _ in lanes}
     for key, label in lanes:
         columns = [[cell for _, _, cell in sorted(column, key=lambda item: item[:2])] for column in cells[key]]
+        # A day this collection did not hold runs for keeps the counts its earlier read stored;
+        # a day that did hold them is recounted from the runs, never added to its own bucket.
+        buckets = [((history.get(day.isoformat()) or {}).get(key)) for day in axis] if history is not None else None
         counts = Counter(cell["outcome"] for column in columns for cell in column)
+        for column, bucket in zip(columns, buckets or [None] * len(axis)):
+            if column or not bucket:
+                continue
+            counts.update({name: bucket.get(name, 0) for name in ("success", "failure", "cancelled", "running", "other")})
         decided = counts["success"] + counts["failure"]
         # Cancelled runs stop early; the median is over runs that ran to a result.
         durations = [cell["duration_s"] for column in columns for cell in column
@@ -174,13 +184,17 @@ def build_lanes(runs, *, default_branch, now, rules=None, prs=(), days=WINDOW_DA
         # Each lane pages its own trigger, so each lane flags its own unread days.
         since = parse(bounds.get(key))
         since = since.astimezone(zone).date() if since else None
-        rows.append({"key": key, "label": label,
-                     # A bound on the window's first day still leaves part of that day unread.
-                     "collected_since": since.isoformat() if since and since >= first else None,
-                     "days": columns, "summary": {
-                         "total": sum(counts.values()), **{name: counts[name] for name in ("success", "failure", "cancelled", "running", "other")},
-                         "success_rate": round(counts["success"] * 100 / decided, 1) if decided else None,
-                         "median_duration_s": int(statistics.median(durations)) if durations else None}})
+        row = {"key": key, "label": label,
+               # A bound on the window's first day still leaves part of that day unread.
+               "collected_since": since.isoformat() if since and since >= first else None,
+               "days": columns, "summary": {
+                   "total": sum(counts.values()), **{name: counts[name] for name in ("success", "failure", "cancelled", "running", "other")},
+                   "success_rate": round(counts["success"] * 100 / decided, 1) if decided else None,
+                   "median_duration_s": int(statistics.median(durations)) if durations else None}}
+        if buckets is not None:
+            # Aligned with the day axis: the counts that day's bucket held, or null.
+            row["history"] = buckets
+        rows.append(row)
     return {"days": [day.isoformat() for day in axis], "window_days": days, "zone": zone.tzname(None),
             "order": "earliest_first",
             "branch": default_branch, "lanes": rows}
