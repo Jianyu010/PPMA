@@ -224,7 +224,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
       ),
       h("p", { class: "empty-title", role: "status" }, modelCopy()?.title ?? t("PPMA is listening.")),
       h("p", { class: "empty-text" }, modelCopy()?.detail ?? t("Link an app and what PPMA notices, suggests and asks will show up here.")),
-      h("button", { class: "btn btn-primary", type: "button", onclick: openApps }, icon("link", 16), t("Configure app")),
+      h("button", { class: "btn btn-primary", type: "button", "aria-label": t("Configure app to link your first one"), onclick: openApps }, icon("link", 16), t("Configure app")),
       sources.feed.mode === "preview" &&
         h("p", { class: "fineprint" }, ...tx("Feed not connected yet: {reason}.", { reason: sources.feed.reason })),
     );

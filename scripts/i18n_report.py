@@ -5,7 +5,7 @@ Every string the GUI writes itself goes through ``t("…")``, ``tx("…", parts)
 ``src/ppma/api/gui_assets/js``, keyed by its English text. A catalog ``js/i18n/<code>.js`` maps
 those keys to the language. This lists keys with no translation (they show in English) and
 catalog entries no code uses any more (an English text changed: move the translation over).
-It only reports; a missing translation never fails a build.
+It only reports; tests/api/test_i18n.py fails the build on a missing zh translation (#1478).
 """
 
 from __future__ import annotations

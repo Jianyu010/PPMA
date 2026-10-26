@@ -307,7 +307,8 @@ Corrections are not an endpoint: they are `user.correction` events on `/messages
 - `POST /v0/spaces/{space}/messages` takes a `MessageBatch` — always a batch of 1..100
   `Message`s, never a bare `Message` (one schema, no union). It returns `202
   IngestResult{accepted, duplicates}`: `accepted` lists ids newly recorded, `duplicates` lists
-  ids already seen. Duplicates are still a success (at-least-once delivery; PPMA dedupes on
+  ids already seen (an id repeated inside one batch is recorded once: `accepted` lists it, `duplicates`
+  its repeat). Duplicates are still a success (at-least-once delivery; PPMA dedupes on
   `id`). A batch containing any `kind: command` message is rejected as a whole (422) and nothing
   is recorded.
 - Acceptance records an observation independently of model availability (#679). With configured

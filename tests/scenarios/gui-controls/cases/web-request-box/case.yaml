@@ -14,7 +14,7 @@ budget: {calls: 2, minutes: 2}
 setup: {profile: fake, ui: web, languages: [en, zh]}
 steps:
   - gui: {action: fill, role: textbox, name: {en: Ask PPMA, zh: 交给 PPMA}, value: "Summarize fictional project Atlas."}
-  - gui: {action: click, role: button, name: {en: Ask, zh: 发送}}
+  - gui: {action: click, role: button, name: {en: Ask, zh: 提交}}
   - wait: settled
 predicates:
   - ledger: {kind: event, type: user.request, count: ">=1"}
