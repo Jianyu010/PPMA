@@ -112,9 +112,7 @@ def render_scenario(
     required_invariants: frozenset[str],
     assessed_on: date,
     tier: Tier,
-    trusted_judge_sources: Mapping[
-        str, Mapping[tuple[int, int], TrustedJudgeSource]
-    ] | None = None,
+    trusted_judge_sources: Mapping[str, Mapping[tuple[int, int], TrustedJudgeSource]] | None = None,
 ) -> dict[str, Any]:
     """Include each execution and its vote; never include raw answers or transcript.
 
