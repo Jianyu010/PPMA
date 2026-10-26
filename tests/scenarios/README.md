@@ -62,3 +62,10 @@ The pinned, never-closing scenario index is **Issue #1370**; generate its conten
 #1285 is the completed implementation issue, **not** the permanent index. PR hygiene
 hard-fails closing #1370 from day one and reports feature-case declarations as warnings
 until the owner decides #1283 D2.
+
+`invariants.py` holds the twelve hard invariants the owner added to `default` (spec §8.1, §13 D9;
+#1490) as pure functions of one case run's `Observation` (ledger, feed, status, log, and optionally
+the end-of-run state, the manifests and the artifact directory). Each cites the Core rule it
+guards. They are report-only until the date in `REPORT_ONLY`: a failure is recorded and shown but
+does not fail the case. Renewing or removing an entry is a PR. `events_decided` shares its ledger
+reads with the soak (`tests/soak/ledger.py`). The runner (#1284) calls `invariants.check`.
