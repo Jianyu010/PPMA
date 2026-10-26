@@ -1068,8 +1068,9 @@ install there (docs/specs/gui-browser-checks.md, "Runner platform").
 4. **Acceptance.** A dispatch of `gui-report.yml` on `main` lands on a CN runner, downloads the
    pinned Chromium and produces the SHA-bound EN/ZH artifact. **Met on 2026-10-27**: run
    [40377307929](https://github.com/Jianyu010/PPMA/actions/runs/40377307929) on `main` at
-   `4604498b` succeeded end to end on `ppma-ci-cn-check-05`, with both cases `PASS` in `en`/`zh`
-   normal and broken-route and `verified: true` on all eight rows
+   `4604498b` succeeded end to end — `admission` on `ppma-ci-cn-check-06`, `report` on
+   `ppma-ci-cn-check-05` — with both cases `PASS` in `en`/`zh` normal, their `en`/`zh`
+   broken-route runs in the expected `FAIL` state, and `verified: true` on all eight rows
    (docs/specs/gui-browser-checks.md, "First CN-pool execution"). What remains Proposed is the
    *policy* — that this lane, alone among main-only jobs, may share a CN pool — not the plumbing.
 
