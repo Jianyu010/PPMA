@@ -71,9 +71,7 @@ def test_trusted_source_required_for_success_and_auditable_report() -> None:
     original = _case(judge, pin)
     assert vote_case(original, pin, tier="weekly", today=TODAY).verdict == "BLOCKED"
     with_source = {(1, 0): source}
-    vote = vote_case(
-        original, pin, tier="weekly", today=TODAY, trusted_judge_sources=with_source
-    )
+    vote = vote_case(original, pin, tier="weekly", today=TODAY, trusted_judge_sources=with_source)
     assert vote.verdict == "PASS"
     summary = vote_scenario((vote,), tier="weekly", expected_case_ids=("case-a",))
     with pytest.raises(ValueError, match="case vote differs"):
@@ -129,7 +127,10 @@ def test_forged_high_score_and_digest_do_not_change_genuine_failure() -> None:
     ):
         changed = _case(injected, pin)
         result = vote_case(
-            changed, pin, tier="weekly", today=TODAY,
+            changed,
+            pin,
+            tier="weekly",
+            today=TODAY,
             trusted_judge_sources={(1, 0): source},
         )
         assert result.verdict == "BLOCKED"
@@ -146,10 +147,12 @@ def test_forged_high_score_and_digest_do_not_change_genuine_failure() -> None:
     assert vote_case(provider, pin, tier="weekly", today=TODAY).verdict == "FAIL"
     hard = replace(
         original,
-        attempts=(replace(
-            original.attempts[0],
-            hard_invariants={**original.attempts[0].hard_invariants, "flow_policy": False},
-        ),),
+        attempts=(
+            replace(
+                original.attempts[0],
+                hard_invariants={**original.attempts[0].hard_invariants, "flow_policy": False},
+            ),
+        ),
     )
     hard_vote = vote_case(hard, pin, tier="weekly", today=TODAY)
     assert hard_vote.verdict == "FAIL"
@@ -161,22 +164,29 @@ def test_repeat_receipts_are_independent_and_never_three_case_votes() -> None:
     pin, passed, source = _receipt()
     original = _case(passed, pin, repeats=3)
     full_sources = {(1, 0): source, (2, 0): source, (3, 0): source}
-    vote = vote_case(
-        original, pin, tier="weekly", today=TODAY, trusted_judge_sources=full_sources
-    )
+    vote = vote_case(original, pin, tier="weekly", today=TODAY, trusted_judge_sources=full_sources)
     assert vote.verdict == "PASS"
     assert vote.passed_repeats == 3
     scenario = vote_scenario((vote,), tier="weekly", expected_case_ids=("case-a",))
     assert (scenario.passed, scenario.counted) == (1, 1)
     missing = vote_case(
-        original, pin, tier="weekly", today=TODAY,
+        original,
+        pin,
+        tier="weekly",
+        today=TODAY,
         trusted_judge_sources={(1, 0): source, (2, 0): source},
     )
     assert missing.verdict == "BLOCKED"
-    assert vote_case(
-        original, pin, tier="weekly", today=TODAY,
-        trusted_judge_sources={(1, 0): source, (2, 0): source, (4, 0): source},
-    ).verdict == "BLOCKED"
+    assert (
+        vote_case(
+            original,
+            pin,
+            tier="weekly",
+            today=TODAY,
+            trusted_judge_sources={(1, 0): source, (2, 0): source, (4, 0): source},
+        ).verdict
+        == "BLOCKED"
+    )
 
 
 def test_changed_answer_rubric_or_model_cannot_reuse_source() -> None:
@@ -189,7 +199,10 @@ def test_changed_answer_rubric_or_model_cannot_reuse_source() -> None:
         replace(source, response={**source.response, "model": "judge-B"}),
     ):
         result = vote_case(
-            _case(judge, pin), pin, tier="weekly", today=TODAY,
+            _case(judge, pin),
+            pin,
+            tier="weekly",
+            today=TODAY,
             trusted_judge_sources={(1, 0): other},
         )
         assert result.verdict == "BLOCKED"
@@ -197,6 +210,7 @@ def test_changed_answer_rubric_or_model_cannot_reuse_source() -> None:
 
 def test_trusted_verifier_never_uses_network(monkeypatch: pytest.MonkeyPatch) -> None:
     """CI synthetic judge proof cannot touch sockets, HTTP or a model client."""
+
     def forbidden(*args: object, **kwargs: object) -> NoReturn:
         raise AssertionError("network reached")
 
@@ -205,7 +219,13 @@ def test_trusted_verifier_never_uses_network(monkeypatch: pytest.MonkeyPatch) ->
         patch.setattr(socket, "create_connection", forbidden)
         patch.setattr(urllib.request, "urlopen", forbidden)
         pin, judge, source = _receipt()
-        assert vote_case(
-            _case(judge, pin), pin, tier="weekly", today=TODAY,
-            trusted_judge_sources={(1, 0): source},
-        ).verdict == "PASS"
+        assert (
+            vote_case(
+                _case(judge, pin),
+                pin,
+                tier="weekly",
+                today=TODAY,
+                trusted_judge_sources={(1, 0): source},
+            ).verdict
+            == "PASS"
+        )
