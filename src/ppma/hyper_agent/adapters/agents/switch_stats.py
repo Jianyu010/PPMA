@@ -20,6 +20,7 @@ from collections import Counter
 from collections.abc import Callable
 from datetime import UTC, datetime
 
+from ppma.hyper_agent.ports.ask import AskAnswer
 from ppma.hyper_agent.ports.errors import BudgetExhaustedError, NotClearedError
 from ppma.hyper_agent.ports.settings import RouteTarget, RoutingCounts, SwitchReason
 
@@ -58,6 +59,41 @@ class SwitchStats:
         self._last_reason: SwitchReason | None = None
         self._last_at: datetime | None = None
         self._last_latency_ms: int | None = None
+        self._local_only_answers = 0
+        self._estimated_api_tokens_saved = 0
+        self._unestimated_answers = 0
+
+    def record_local_answer(self, answer: AskAnswer) -> None:
+        """Estimate the API work a direct local reply replaced, never an actual API bill.
+
+        The caller proves no API attempt was made and an API peer exists. Replays and shadows
+        are not savings. A repaired/retried total cannot identify the final answer's own usage,
+        so it is counted as unestimated; zero usage defaults are likewise not measured zeroes.
+        Local and API tokenizers/cache discounts differ, so the UI must label this an estimate.
+        """
+        if answer.provenance.adapter.startswith("replay:"):
+            return
+        tokens = (answer.usage.input_tokens, answer.usage.output_tokens)
+        known = (
+            answer.calls == 1
+            and all(type(value) is int and value >= 0 for value in tokens)
+            and sum(tokens) > 0
+        )
+        with self._lock:
+            self._local_only_answers += 1
+            if known:
+                self._estimated_api_tokens_saved += sum(tokens)
+            else:
+                self._unestimated_answers += 1
+
+    def savings(self) -> dict[str, int]:
+        """Content-free cumulative estimates since this process started; restart resets them."""
+        with self._lock:
+            return {
+                "local_only_answers": self._local_only_answers,
+                "estimated_api_tokens_saved": self._estimated_api_tokens_saved,
+                "unestimated_answers": self._unestimated_answers,
+            }
 
     def record(
         self,

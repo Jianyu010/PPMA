@@ -1039,6 +1039,30 @@ usage passed threshold of N" and sits right of the greeting on windows at least 
 threshold reached; it returns only at the next whole multiple (2×, 3×, …). A new session resets
 that to zero.
 
+### Local installation buttons and estimated API tokens avoided (#773)
+
+The GUI client gives downloading a new model (`localInstall.start(payload)`) and restarting an
+existing managed runtime (`localInstall.startLocal()`) different method names. They send
+`POST /_local/routing/local/install` with the selected catalog/snapshot/idempotency key and
+`POST /_local/routing/local/start` without an install payload, respectively. A duplicate object
+key would silently replace the installer with the restart action; rendered-button tests execute
+the real client and check the method, path, payload and owner header.
+
+The home screen's bottom-right token dock adds **Local saved**, explicitly labelled an estimate.
+`/_local/status` supplies `inference.local_savings`: `estimated_api_tokens_saved`,
+`local_only_answers`, and `unestimated_answers`. The router only records a direct live local
+answer when an actual HTTP API peer exists and no API attempt was made. API-first answers,
+API-outage backups, local failures followed by API, shadow runs and cassette replay add no savings.
+Single-call reported local input plus output tokens estimate the avoided API work; missing/zero
+usage defaults or multiple-call repair/retry totals add an unestimated answer instead. The dock
+shows that coverage gap and never deducts an estimate from actual Session/Total usage.
+
+These counters start at zero with PPMA and remain cumulative for that process, independent of the
+browser's main-engine session baseline. They are diagnostic metadata only, not business memory,
+calibration, API billing or a quality score. Local/API tokenizers and cache prices differ; an
+avoided-call estimate is not proof of monetary savings. An older/malformed payload hides this row;
+a failed poll keeps the last value visibly stale. No new model call or polling endpoint is added.
+
 ### Saved connection summary with Update (#780)
 
 The provider selector is labelled **Backend** and its API choice is **API**. A

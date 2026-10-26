@@ -1297,7 +1297,7 @@ def test_the_restart_button_reaches_the_start_route() -> None:
     """The one button on a stopped engine posts the start route, not a probe or a re-save."""
     model = (ASSET / "model.js").read_text(encoding="utf-8")
     assert "onStart: startLocal" in model
-    assert "localInstall.start()" in model
+    assert "localInstall.startLocal()" in model
     client = (ASSET / "client.js").read_text(encoding="utf-8")
     assert '"/_local/routing/local/start"' in client
     zh = (ASSET / "i18n" / "zh.js").read_text(encoding="utf-8")

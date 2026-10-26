@@ -122,12 +122,13 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .usage-display-note { max-width: 220px; white-space: normal; color: var(--faint); font-size: 11px; }
 .usage-display-row { display: flex; align-items: baseline; gap: 8px; white-space: nowrap; }
 .usage-display-label { width: 52px; color: var(--faint); text-transform: uppercase; letter-spacing: 0.04em; font-size: 10.5px; }
+.usage-display-local .usage-display-label { width: auto; flex-shrink: 0; }
 .usage-display-value { color: var(--ink); font-variant-numeric: tabular-nums; }
 
 /* ---------------------------------------------------------------- feed */
 
 /* Reserve space below the final card for the stacked warning, counters and stale note (#870). */
-.feed { max-width: 660px; margin: 0 auto; padding: 28px 24px 200px; }
+.feed { max-width: 660px; margin: 0 auto; padding: 28px 24px 280px; }
 .feed-head { margin: 20px 0 28px; text-align: center; }
 .eyebrow { margin: 0 0 4px; font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); }
 /* The greeting stays centered and no longer shares its row with usage warnings. */
@@ -730,7 +731,7 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .in-shell.os-darwin .sheet-head { padding-top: 56px; }
 
 @media (max-width: 560px) {
-  .feed { padding: 16px 16px 200px; }
+  .feed { padding: 16px 16px 280px; }
   .greeting { font-size: 32px; }
   .sheet-head, .sheet-body { padding-left: 18px; padding-right: 18px; }
   .facts { grid-template-columns: 110px 1fr; }

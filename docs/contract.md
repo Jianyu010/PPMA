@@ -424,6 +424,14 @@ One line per module of `ppma_contracts`:
 
 ## 11. Local operational surface (NOT part of the contract)
 
+The `inference` block of `GET /_local/status` may include `local_savings` (#773):
+`estimated_api_tokens_saved`, `local_only_answers`, and `unestimated_answers`. These are
+process-local diagnostic counts, reset when PPMA restarts. Only direct live local answers with
+an available HTTP API peer and no API attempt qualify; fallback, shadow and replay do not. The
+token estimate uses single-call reported local input/output, and is separate from actual usage
+and billing. Unknown usage or multiple-call totals count as unestimated answers. This remains
+outside the versioned north contract; the GUI tolerates its absence on older installations.
+
 Every profile mounts the local operational routes under `/_local` (ADR-0031, ADR-0035),
 next to the GUI's local routes (docs/specs/ppma-app.md). They are **outside the north
 contract**: not in the route table, not versioned, not part of the published spec.

@@ -105,6 +105,18 @@ export function completedLiveCalls(snapshot) {
   return count(calls);
 }
 
+// A counterfactual estimate, separate from actual use: only direct live local replies with
+// no API attempt qualify. Older backends and malformed counters are unknown, never zero.
+export function localSavings(snapshot) {
+  const saved = snapshot?.local_savings;
+  if (!saved || typeof saved !== "object") return null;
+  const tokens = count(saved.estimated_api_tokens_saved);
+  const replies = count(saved.local_only_answers);
+  const unknown = count(saved.unestimated_answers);
+  if (tokens === null || replies === null || unknown === null || unknown > replies) return null;
+  return { tokens, replies, unknown };
+}
+
 // #677: Prompt-cache read tokens the live side's engines reported; null when the backend
 // does not report cache use at all (an older backend). input_tokens includes these tokens.
 export function completedLiveCacheRead(snapshot) {
@@ -145,6 +157,7 @@ function liveCounts(tally) {
     output: split?.output ?? null,
     cache_read: completedLiveCacheRead(tally),
     unreported_read: completedLiveCacheUnreportedRead(tally),
+    savings: localSavings(tally),
   };
 }
 
@@ -448,6 +461,21 @@ export function renderUsage({ display = null, warning = null } = {}) {
         : [
             usageRow(t("Session"), counters.session),
             usageRow(t("Total"), counters.total),
+            lastKnown?.savings && h("div", {
+              class: "usage-display-row usage-display-local", "data-local-savings": "",
+            },
+              h("span", { class: "usage-display-label" }, t("Local saved")),
+              h("span", { class: "usage-display-value" }, t("{tokens} API tokens (estimate)", {
+                tokens: formatCompact(lastKnown.savings.tokens),
+              }))),
+            lastKnown?.savings && h("div", { class: "usage-display-note" },
+              t("{count} direct local replies since PPMA started; fallback and shadow runs excluded. Local tokenization estimates API work, not actual billing.", {
+                count: lastKnown.savings.replies.toLocaleString(locale()),
+              })),
+            lastKnown?.savings?.unknown > 0 && h("div", { class: "usage-display-note" },
+              t("Local replies not estimated: {count} (usage unknown or multiple calls).", {
+                count: lastKnown.savings.unknown.toLocaleString(locale()),
+              })),
             (counters.session.split || counters.total.split)
               // Why cached input is cheap, as a visible line: the dock takes no pointer events,
               // so a title tooltip would never show (#1051 F1).

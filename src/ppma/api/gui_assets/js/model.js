@@ -504,7 +504,7 @@ export function renderModel(root) {
     state.message = null;
     draw();
     try {
-      const local = await localInstall.start();
+      const local = await localInstall.startLocal();
       state.routing = { ...state.routing, local };
       if (local.status !== "stopped") {
         try {

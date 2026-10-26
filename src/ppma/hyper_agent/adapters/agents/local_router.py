@@ -1028,6 +1028,16 @@ class LocalRouterAgent:
                 not_asked=dropped is not None,
                 latency_ms=self._since(started),
             )
+            if (
+                target == "local"
+                and index == 0
+                and api is not None
+                and view.api_ready
+                and self._stats is not None
+            ):
+                # Only the direct local path replaces an API ask. Backups already tried the API;
+                # shadows never reach this branch, and the counter rejects replayed answers.
+                self._stats.record_local_answer(answer)
             if target == "api":
                 # The API answered: this is the request a shadow may also ask the local engine.
                 # Offered, never awaited — the owner's reply does not wait for a comparison (H02).
