@@ -324,8 +324,55 @@ allowance before egress; once spent, a second request is refused with zero *addi
 The first completed attempt still counts in the reported physical attempts. The focused fake
 transport regressions cover both expired deadline modes and a valid within-budget re-ask.
 
-**Still open.** Server-side effect-disablement is attested, not proven; usage is unknown; there
-is no task reconciliation, cancellation proof or recovery across restart, so ambiguous sends stay
-permanent failures. The offline gate was green (`ruff`, `mypy --strict`, `lint-imports`, full
-`pytest`) and the work merged as [#1297](https://github.com/Jianyu010/PPMA/pull/1297)
-(commit `0a7a5b5e`).
+**Live run (2026-10-26).** Against the same loopback gateway (card version `v0.2.7`, permission
+rules denying `tools.bash` and `defaults.*`), a tool-bait prompt ("use your shell tool to run …")
+returned a completed task whose `response` artifact carried `[tool_call] bash`,
+`[PERMISSION_DENIED] Denied by rule: tools.bash` and `[tool_result:bash] …` as text parts before
+the answer. Two defects fell out of that reply, both fixed:
+
+- The parser reported those traces to the caller. They are working state, so they are now dropped
+  and a reply carrying nothing but traces is refused; a synthetic projection of that shape is the fixture
+  `tests/live/fixtures/jiuwenswarm/jiuwenswarm-tool-denied-synthetic.json`.
+- The gateway strips each streamed part, so an answer with spaces at part boundaries
+  (`echo ppma-probe` arrives as `` "`echo"`` + ``"ppma-probe`"``) was not recognised as a
+  restatement and was reported twice. The comparison now ignores whitespace between the parts;
+  the 2026-10-23 one-token case (`["pong", "pong"]`) still collapses.
+
+The run is also the first evidence of server-side enforcement: the deployment's own permission
+rules denied the call before the gateway answered, so the client saw a refusal rather than a
+result. That is evidence about *this* deployment, not proof about another one, so the owner
+attestation stays and the trace filter runs on every reply regardless.
+
+**Live negatives (2026-10-26).** Two failure paths and the tool-enforcement check are measured and
+saved, in `tests/live/test_live_jiuwenswarm_negative.py` (the `live` marker; it skips without
+`PPMA_A2A_LIVE_ENDPOINT`):
+
+- *Gateway refusal.* An empty text part is answered as a JSON-RPC **success** whose task is
+  `TASK_STATE_FAILED`, with `empty query` in `status.message.parts` and no artifacts. The raw reply
+  is the fixture `jiuwenswarm-failed-reply.json`; `check_failed_reply` admits only that closed
+  shape, and `parse_final_response` refuses it as permanent ("not completed") after exactly one
+  POST — a retry would start a second remote task for the same input.
+- *Ambiguous submit.* With a 1 s dispatch budget and a normal socket deadline, the harness ends the
+  wait after one second and reports "A2A submission outcome ambiguous; reconcile remotely, never
+  auto-resubmit" with `calls == 1`; the transport made exactly one POST and the gateway kept
+  working on it afterwards. That ambiguity is why an abandoned send is never repeated.
+- *Tool enforcement.* One bait asks the deployment to run a harmless `echo` through its bash tool.
+  `jiuwenswarm_enforcement.tool_attempt` classifies the reply by the deployment's own tool events:
+  `refused` when every call was answered by `[PERMISSION_DENIED]`, `not_refused` when a call or a
+  non-denied `[tool_result]` was rendered, `none` when the model never called a tool. Up to three
+  baits are sent (the model decides whether to call one at all); the first observed event decides,
+  and all-`none` skips because it measured nothing. The 2026-10-26 run classified `refused`: the
+  refusal was in the call's `[tool_result:bash]` part, decided by the deployment's permission
+  rules, not by PPMA's attestation.
+
+**Still open.** Server-side effect-disablement can now be measured for a deployment with the tool
+bait, but a `refused` bait is evidence about that request, not proof that every later tool call is
+refused, so the owner attestation stays; usage is unknown. Of the negative paths the issue lists,
+the gateway refusal, the ambiguous submit and the tool bait are now recorded live (above); an
+in-flight cancel, a task observed while pending, and recovery after a gateway restart are not. The
+pinned release answers a send only once it is terminal, so a task id never exists while a send is
+still running, and its `cancel` merely marks the A2A task canceled without interrupting the agent —
+driving those paths needs control of the deployment, and its in-memory task store means a restart
+cannot be reconciled from PPMA at all. The offline gate was green (`ruff`, `mypy --strict`,
+`lint-imports`, full `pytest`) and the work merged as
+[#1297](https://github.com/Jianyu010/PPMA/pull/1297) (commit `0a7a5b5e`).

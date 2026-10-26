@@ -145,3 +145,20 @@ class ConformanceClient:
         return self._client.put(
             self._path("set_take_open", space=space, app=app), json={"take_open": take_open}
         )
+
+    def get_write_scope(self, space: str) -> httpx.Response:
+        """``GET /v0/spaces/{space}/write-scope`` (the owner: every app; an app: its own)."""
+        return self._client.get(self._path("get_write_scope", space=space))
+
+    def report_write_targets(self, space: str, app: str, body: JsonBody) -> httpx.Response:
+        """``PUT /v0/spaces/{space}/write-scope/{app}/targets`` (the app's own token only)."""
+        return self._client.put(
+            self._path("report_write_targets", space=space, app=app), json=_json(body)
+        )
+
+    def set_write_target(self, space: str, app: str, target: str, allowed: bool) -> httpx.Response:
+        """``PUT /v0/spaces/{space}/write-scope/{app}/targets/{target}`` (owner only)."""
+        return self._client.put(
+            self._path("set_write_target", space=space, app=app, target=target),
+            json={"allowed": allowed},
+        )

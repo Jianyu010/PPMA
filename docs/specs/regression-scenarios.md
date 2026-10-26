@@ -159,6 +159,7 @@ entrypoint: null                # "tests/scenarios/<scenario>/cases/<case>/case.
 | `id`, `title` | yes | |
 | `tier` | yes | `nightly`, `weekly` or `biweekly`; `manual` cases use `case.md` (§6) |
 | `status` | yes | lifecycle in §10 |
+| `implementation` | no; defaults to `documented` | `documented` / `automated` / `in-suite` describe execution readiness. `documented` is **not** a waiver of §7/§9 selection or a PASS verdict; probation cases do not count. Only promote a `gui` case after the scenario runner actually executes it and required runner evidence is available. |
 | `quarantine` | when quarantined | `owner`, `since` (the date it was set or renewed), `until` (at most 14 days after `since`), `reason` |
 | `differs_by` | yes | forces the author to say why this is a separate case, not a repeat |
 | `platforms` | yes | values: `linux`, `macos`, `windows` |
@@ -190,6 +191,11 @@ Nothing carries over between cases or repeats.
   answers every question with its first option, `dismiss` dismisses, `silent` never answers.
 - `engine_clear`: the sensitivity labels the engine is cleared for; default: every label, as the
   soak does.
+- `profile`, `ui`, `languages`: a `gui` case runs `/app/` in a headless browser against an
+  isolated `ppma serve --profile fake --agent fake --auth dev` process (`ui: web`). `languages`
+  lists the interface languages the case runs in (`en`, `zh`), one browser run per language; a
+  translated control names both. Chromium and Playwright come from the opt-in `gui` dependency
+  group and a manual Linux runner workflow, never from `make check` (#1293).
 - **No clock moves.** The default path runs on the wall clock (ADR-0031). Times in steps and
   payloads are relative to the run's start: `at: -2d`, `at: +3h`, `at: now`.
 
@@ -206,6 +212,10 @@ Steps run in order. Each is one key:
 | `wait: settled` | the soak's settle barrier, repeated until idle and the ledger stops growing | `POST /_local/settle` |
 | `wait: {seconds: n}` | wall wait, for `until` and plan-step cases; at most `budget.minutes` | — |
 | `parallel: [<step>, …]` | posts the listed steps at once | as above |
+| `restart: true` or `restart: {signal: term \| kill}` | stops the server and starts it again on the same data directory; `term` (the default, and `true`) is a graceful stop, `kill` a crash (`SIGKILL`) | the runner's own process control, never an HTTP route |
+| `engine: {set: <kind> \| dead_url \| restore}` | switches the main engine to `openai`, `claude-code`, `codex`, `opencode`, `jiuwenswarm` or `fake`; `dead_url` points it at an address nothing answers (an outage); `restore` puts back the engine saved before the case's first `engine` step | `PUT /_local/engines/main` |
+| `wait: {until: <predicate>, seconds?: n}` | polls one predicate (§8.2) until it holds; fails `FAIL` with reason `wait_timeout` after `seconds` (default: the case's remaining `budget.minutes`) | the predicate's own read |
+| `gui: {action, role, name, value?}` | one control in `/app/`, by ARIA role and **exact** accessible name; `action` is `click`, `fill` (a `textbox` plus `value`) or `expect` (waits for it to be visible). `role` is one of `button`, `menuitem`, `textbox`, `heading`, `dialog`, `checkbox`, `link`, `status`; `name` is one string or `{en, zh}` | the case's browser run (`tests/scenarios/gui_browser.py`), never an HTTP route |
 
 A case ends with an implicit `wait: settled`. A step the server rejects (non-2xx) makes the case
 `FAIL` with reason `step_rejected`, not `BLOCKED`.
@@ -475,6 +485,8 @@ Predicates read state, never prose. Each is one key and a matcher:
 | `app_received` | commands a stand-in app received | `app`, `tool`, `args` (dotted path → value), `count` |
 | `surface` | the external surface (`about_me`) | `category`, `text` (`~regex`), `count` |
 | `order` | ledger order | `before: <predicate>`, `after: <predicate>` |
+| `status` | `/_local/status` | `path` (dotted path, e.g. `backup.last.state`), `value` (scalar, `null` or `~regex`); both required |
+| `artifact` | the run's artifact directory (ledger export, logs, report), as a regex grep | `pattern` (regex, required), `files` (glob inside the artifact directory; default every file), `count`. `artifact: {pattern: …, count: 0}` is the shape of `no_secrets`-style checks |
 | `absent` | any of the above | wraps one predicate; passes when it matches nothing |
 
 `count` is an integer or a comparison string (`">=1"`, `"0"`, `"<=2"`); default `">=1"`.
@@ -512,6 +524,25 @@ part of #988/#1284. No real model calls occur in PR CI and no release gate chang
 #1283 approval.
 
 ## 9. From cases to a scenario verdict
+
+Before voting, each genuinely different case is pinned to its own immutable `case_hash`
+derived from its manifest and checked-in fixtures. `vote_scenario` accepts different
+per-case hashes only when every other pin matches the same candidate SHA, platform,
+backend, agent/model and scenario prompt. Judge model, rubric, prompt and threshold
+are independently pinned and verified **per case**, including cases with no judge.
+The vote layer also rejects duplicate or malformed case hashes even when called
+without a report manifest; three aliases of one physical case never count as
+three independent votes. The trusted runner supplies a complete `case_pins` map keyed by **all selected case IDs**
+to `render_scenario`. The reporter rejects duplicate hashes, omitted/extra cases,
+tampered votes, mixed run pins and stale attempt hashes; it emits a sanitized full pin
+for each case and a `case_evidence_pins` audit map. The scenario-level common
+`evidence_pin.case_hash` is `null` for this true multi-case format; no single
+case's hash or Judge configuration may masquerade as the scenario-wide pin. Existing single-case offline reports
+remain compatible. Distinct-case semantic diversity is separately enforced by the
+checked-in reservoir validator (#1285). The actual authorized, budgeted live runner
+and three-cadence artifacts are still pending #1283/#1284/#988.
+
+
 
 | Run | Cases counted | Scenario passes when | Retry |
 |---|---|---|---|
@@ -651,8 +682,10 @@ No model calls, no network (invariant 12):
    calls and 45 minutes, §13 D5). The nightly passes `--max-calls NIGHTLY_CALL_BUDGET`, so the
    run's hard cap and the checked budget are the same number. **Fake-profile cases** (every
    listed backend is `fake`, §13 D7) are left out of both sums: they run in a separate nightly
-   job, and twice their summed `budget.minutes` is at most `NIGHTLY_FAKE_MINUTE_BUDGET` (start at
-   45). `schema.py` gains the `fake` backend label and the constant.
+   job, and twice the summed `budget.minutes` of the non-retired **nightly-tier** fake-only cases
+   (in non-retired scenarios) is at most `NIGHTLY_FAKE_MINUTE_BUDGET` (45, in `schema.py`).
+   Weekly- and biweekly-tier fake cases are not summed; their jobs are bounded by their own
+   timeouts (#1487).
 8. **Expected failures:** validate each `expect_failures[].predicate` as a zero-based index into
    `predicates` that positively asserts the named failure on its actual source; reject unrelated
    or non-positive predicates. For `setup.inbox_user: silent`, require an unfiltered
@@ -735,13 +768,13 @@ all cases being in probation:
 
 | Family | Seed scenario | Seeded from | Floor |
 |---|---|---|---|
-| `core` | `core-confidence`, `core-request-answered` | `tests/live/test_live.py` flows | nightly |
+| `core` | `core-confidence`; `core-request-answered` is planned, not yet seeded (cases proposed in `docs/plans/2026-10-26-scenario-catalogue.md` §3.4) | `tests/live/test_live.py` flows | nightly |
 | `apps` | `apps-sender-receiver-roundtrip` (sender-only, receiver-only, both) | soak stand-in apps | nightly |
 | `history` | `history-import-then-operate` | the soak's import + three parallel operations | nightly |
 | `backends` | `backends-same-answer` on openai-compat and jiuwenswarm | the soak's agent options | nightly on one pinned backend; all at biweekly |
 | `missions` | `missions-dispatch-kinds` (investigation, execution, cron, custom trigger; stop; postpone) | `tests/live` dispatch tests | weekly |
 | `install` | `install-clean`, `install-upgrade` | an automated weekly case on Linux from `scripts/ci_upgrade.py`, plus a manual `case.md` per platform | weekly (floor_reason: platforms) |
-| `gui` | `gui-controls` | `/app/` in a headless browser (#1293): main path nightly, every control weekly; Electron and native windows manual | nightly |
+| `gui` | `gui-controls` | `/app/` headless-browser seeds (#1293): request box and controls currently weekly/documented; nightly live main path is a **target**, not yet enforced; Electron and native windows manual | weekly (provisional until executable runner and #1283 owner approval) |
 | `linking` | `linking-native-app` | `tests/native_app`, `make conformance-linking` | weekly |
 
 The soak's two phases move into `history-import-then-operate`; once that scenario has been green

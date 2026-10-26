@@ -21,6 +21,26 @@ Two sibling cases that differ only by ID, title, tier, budget, a claimed `differ
 renamed identical fixture bytes are rejected as duplicates. The public `case_hash` still includes
 stable identity and fixture paths for run evidence.
 
+**Backends and the fake row (spec §7.1, §11.1, owner decision D7).** `backends` takes `any`,
+`openai-compat`, `claude-code`, `jiuwenswarm` and `fake`. `any` means any *live* backend and never
+matches `fake`. A case whose only backend is `fake` runs in the separate deterministic nightly
+job: it leaves the live call/minute sums. Nightly-tier fake-only cases are checked instead
+against `NIGHTLY_FAKE_MINUTE_BUDGET` (twice their summed minutes); weekly and biweekly fake cases
+are not summed, since their jobs have their own timeouts. A nightly or weekly floor is met only by
+a case that lists `linux` and either a live-row backend (`any`, `openai-compat`) or only `fake`.
+
+**Shaped steps and predicates** (`tests/scenarios/shapes.py`; the runner, #1284, executes them):
+
+| Kind | Shape | Meaning |
+|---|---|---|
+| step `restart` | `true` or `{signal: term\|kill}` | stop and start the server on the same data directory; `kill` is a crash |
+| step `engine` | `{set: <kind>\|dead_url\|restore}` | switch the main engine (`openai`, `claude-code`, `codex`, `opencode`, `jiuwenswarm`, `fake`), break it, or put the saved one back |
+| step `wait` | `settled`, `{seconds: n}` or `{until: <predicate>, seconds?: n}` | settle barrier, wall wait, or poll one predicate until it holds |
+| predicate `status` | `{path: a.b.c, value: <scalar\|null\|~regex>}` | a dotted path into `/_local/status` |
+| predicate `artifact` | `{pattern: <regex>, files?: <glob>, count?: n}` | grep of the run's artifacts; `count: 0` is a `no_secrets`-style check |
+
+Nested `absent` and `order` predicates get the same shape checks.
+
 Each initial seed is deliberately marked `implementation: documented`, despite linking the existing
 test assets it was inspired by with `source_tests`. The links establish a reproducible starting
 point, **not** that an end-to-end scenario has run. A reviewer must provide a real `entrypoint`,

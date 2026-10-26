@@ -4,6 +4,7 @@ A memory view is a rendered, user-facing snapshot of beliefs (``about_me``, ``pr
 Views are an extensible vocabulary, so ``view`` stays a plain string rather than an enum.
 """
 
+import logging
 import re
 from enum import StrEnum
 from typing import Self
@@ -11,6 +12,9 @@ from typing import Self
 from pydantic import Field, model_validator
 
 from ppma_contracts.base import ContractModel, NonEmptyStr, Probability, UtcDatetime
+
+logger = logging.getLogger(__name__)
+_ORIGIN_VALUE = re.compile(r"[a-z][a-z_]*")
 
 
 class StatementOrigin(StrEnum):
@@ -23,6 +27,19 @@ class StatementOrigin(StrEnum):
     USER = "user"
     APP = "app"
     INFERRED = "inferred"
+
+    @classmethod
+    def _missing_(cls, value: object) -> "StatementOrigin | None":
+        """ADR-0024 fallback: an origin this reader does not know is read as ``inferred``,
+        PPMA's adopted belief, never the user's or an app's own assertion (#1480).
+
+        Only a well-formed value (lowercase letters and ``_``) falls back, and it is logged; a
+        wrong-case, empty or non-string value still fails validation, as for ``ToolEffect``.
+        """
+        if not isinstance(value, str) or _ORIGIN_VALUE.fullmatch(value) is None:
+            return None
+        logger.warning("unknown statement origin %r read as 'inferred'", value)
+        return cls.INFERRED
 
 
 class Statement(ContractModel):
