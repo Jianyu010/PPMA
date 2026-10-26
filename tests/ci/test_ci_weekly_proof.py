@@ -324,7 +324,7 @@ class WeeklyReceiptTests(unittest.TestCase):
             Path(__file__).resolve().parents[2] / ".github" / "workflows" / "weekly-proof.yml"
         ).read_text(encoding="utf-8")
         assert "id: verify" in workflow
-        assert "VERIFY_OUTCOME: $" "{{ steps.verify.outcome }}" in workflow
+        assert "VERIFY_OUTCOME: ${{ steps.verify.outcome }}" in workflow
         code = workflow.split("python3 -I - <<'PY'\n", 1)[1].split("\n          PY", 1)[0]
         code = textwrap.dedent(code)
         with tempfile.TemporaryDirectory() as tmp:
@@ -348,9 +348,7 @@ class WeeklyReceiptTests(unittest.TestCase):
 
     def test_missing_truncated_wrong_types_and_partial_schema_block(self) -> None:
         gh = MockGH()
-        verified = inspect(
-            gh, gh.download, repo=REPO, run_id=RUN_ID, attempt=ATTEMPT, sha=A
-        )
+        verified = inspect(gh, gh.download, repo=REPO, run_id=RUN_ID, attempt=ATTEMPT, sha=A)
         cases = (
             None,
             '{"schema_version": 1, "source_run_id":',
