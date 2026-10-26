@@ -1,5 +1,8 @@
 """The daily issue report stays read-only on the existing non-privileged CI pool (#689)."""
 
+import json
+import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -29,3 +32,17 @@ def test_agent_instructions_require_the_same_fail_closed_policy() -> None:
     assert "scripts/ci_issue_autonomy.py" in instructions
     assert "Never auto-pick up `blocker`" in instructions
     assert "Recheck immediately before claiming" in instructions
+
+
+def test_candidate_script_needs_no_checkout_or_sibling_files(tmp_path: Path) -> None:
+    fixture = tmp_path / "empty-issues.json"
+    fixture.write_text(json.dumps([]), encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "scripts/ci_issue_autonomy.py"),
+         "--repo", "Jianyu010/PPMA", "--issue-file", str(fixture), "--format", "markdown"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "No eligible issues today." in result.stdout
