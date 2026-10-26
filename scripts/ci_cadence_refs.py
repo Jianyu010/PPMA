@@ -147,10 +147,7 @@ def advance_latest_weekly_pass(
             return Decision("PASS", "idempotent Weekly pointer", desired_sha, _LATEST_WEEKLY)
         # A descendant of a previous pointer still must be on main's ancestry.
         on_main = gh.call("GET", f"/compare/{desired_sha}...main?per_page=1")
-        if (
-            not isinstance(on_main, Mapping)
-            or on_main.get("status") not in ("ahead", "identical")
-        ):
+        if not isinstance(on_main, Mapping) or on_main.get("status") not in ("ahead", "identical"):
             return Decision("BLOCKED", "checkpoint no longer on main ancestry", desired_sha)
         if current is not None:
             forward = gh.call("GET", f"/compare/{current}...{desired_sha}?per_page=1")
@@ -165,13 +162,15 @@ def advance_latest_weekly_pass(
             if current is None:
                 # Atomic create, not update; concurrent creator makes POST fail.
                 gh.call(
-                    "POST", "/git/refs",
+                    "POST",
+                    "/git/refs",
                     {"ref": f"refs/tags/{_LATEST_WEEKLY}", "sha": desired_sha},
                 )
             else:
                 # NEVER force: concurrent newer tip makes this non-FF and rejects it.
                 gh.call(
-                    "PATCH", f"/git/refs/tags/{_LATEST_WEEKLY}",
+                    "PATCH",
+                    f"/git/refs/tags/{_LATEST_WEEKLY}",
                     {"sha": desired_sha, "force": False},
                 )
         except (OSError, ValueError, TypeError, urllib.error.HTTPError):
