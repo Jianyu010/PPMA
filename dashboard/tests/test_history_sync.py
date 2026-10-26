@@ -76,8 +76,11 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(sorted(store['runs']), ['2026-10-24', '2026-10-25'])
 
     def test_an_incremental_read_stops_at_what_the_store_holds(self):
+        # The store already reaches back past the displayed window, so the read only has to
+        # cover the days since its frontier.
         store = daily_history.empty()
-        daily_history.freeze(store, [run(9, 1), run(8, 2)], through=date(2026, 10, 25), zone=history_sync.DISPLAY_ZONE)
+        daily_history.freeze(store, [run(9, 1), run(8, 2), run(7, 35)], through=date(2026, 10, 25),
+                             zone=history_sync.DISPLAY_ZONE)
         gh = FakeGH(runs=[[run(1, 0), run(2, 1)], [run(3, 2), run(4, 3)]])
         summary, store = sync_with(gh, store)
         self.assertEqual([call[:2] for call in gh.calls if call[0] == 'runs'], [('runs', 1), ('runs', 2)])
@@ -119,7 +122,7 @@ class SyncTests(unittest.TestCase):
         # 10-24 was stored whole by an earlier read; this page holds only its tail. The day
         # keeps its stored count, while the days this read covered whole are recounted.
         store = daily_history.empty()
-        daily_history.freeze(store, [run(9, 1), run(8, 2), run(7, 2), run(6, 2)],
+        daily_history.freeze(store, [run(9, 1), run(8, 2), run(7, 2), run(6, 2), run(5, 35)],
                              through=date(2026, 10, 25), zone=history_sync.DISPLAY_ZONE)
         gh = FakeGH(runs=[[run(1, 0), run(2, 1)], [run(3, 1), run(4, 2)]])
         summary, store = sync_with(gh, store)
@@ -139,6 +142,40 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(summary['through'], '2026-10-25')
         self.assertEqual(store['final_through'], '2026-10-20')
         self.assertEqual(sorted(store['runs']), ['2026-10-20', '2026-10-25'])
+
+    def test_a_first_read_that_stopped_early_keeps_walking_to_the_window_start(self):
+        # The page budget ran out on a fresh store: the read covered the newest days only,
+        # yet the frontier moved to yesterday. The next read must still walk past that
+        # frontier down to the window start, or the older window is never read at all.
+        gh = FakeGH(runs=[[run(1, 1), run(2, 2)]])
+        summary, store = sync_with(gh, run_pages=1)
+        self.assertEqual(summary['runs_stop'], 'pages')
+        self.assertEqual(store['final_through'], '2026-10-25')
+        self.assertEqual(store['first_day'], '2026-10-25')
+        gh = FakeGH(runs=[[run(3, 3), run(4, 4)], [run(5, 5)]])
+        _, store = sync_with(gh, store)
+        # A read that stopped at the frontier would have asked for page 1 only.
+        self.assertEqual([call[:2] for call in gh.calls if call[0] == 'runs'], [('runs', 1), ('runs', 2)])
+        self.assertEqual(store['first_day'], '2026-10-21')
+        self.assertEqual(sorted(store['runs']), ['2026-10-21', '2026-10-22', '2026-10-23', '2026-10-25'])
+
+    def test_a_short_item_read_never_reports_the_history_complete(self):
+        # The run history finished, but a refused pulls page leaves the trend cards short:
+        # the read is not complete and the backfill flag must not be set.
+        gh = FakeGH(runs=[[run(1, 1)]], pulls=[GitHubError('boom')], issues=[[issue(5, 2)]])
+        summary, store = sync_with(gh, full=True)
+        self.assertEqual(summary['runs_stop'], 'end')
+        self.assertEqual(summary['prs_stop'], 'error')
+        self.assertFalse(summary['complete'])
+        self.assertFalse(store['backfilled'])
+
+    def test_a_short_issue_read_never_reports_the_history_complete(self):
+        gh = FakeGH(runs=[[run(1, 1)]], pulls=[[issue(7, 2)]], issues=[GitHubError('boom')])
+        summary, store = sync_with(gh, full=True)
+        self.assertEqual(summary['runs_stop'], 'end')
+        self.assertEqual(summary['issues_stop'], 'error')
+        self.assertFalse(summary['complete'])
+        self.assertFalse(store['backfilled'])
 
     def test_pull_requests_and_issues_are_stored_apart(self):
         gh = FakeGH(runs=[[run(1, 1)]], pulls=[[issue(7, 2), issue(8, 3)]],

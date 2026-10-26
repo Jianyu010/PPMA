@@ -85,13 +85,21 @@ def sync(gh, repo, store, *, rules=None, default_branch="main", zone=DISPLAY_ZON
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     today = now.astimezone(zone).date()
     target = today - timedelta(days=1)
+    floor = _day_start(today - timedelta(days=WINDOW_DAYS), zone)
     since_day = store.get("final_through")
     if full:
         stop_at = None
     elif since_day:
         stop_at = _day_start(datetime.fromisoformat(since_day).date(), zone)
+        # A first read can stop above the window floor (the page budget ran out, or a
+        # page was refused) after the frontier has already moved to yesterday. Stopping
+        # at the frontier from then on would never read the days below it, so keep
+        # walking to the floor until a read has actually reached it.
+        first_day = parse(store.get("first_day"))
+        if not store.get("backfilled") and (first_day is None or first_day.date() > floor.date()):
+            stop_at = floor
     else:
-        stop_at = _day_start(today - timedelta(days=WINDOW_DAYS), zone)
+        stop_at = floor
     done = (lambda rows: (_stamps(rows, "created_at") or now) < stop_at) if stop_at else None
     runs, runs_stop = _pager(gh, f"/repos/{repo}/actions/runs", {}, "workflow_runs", pages=run_pages, done=done)
     summary = {"runs": len(runs), "runs_stop": runs_stop, "through": None, "prs": 0, "prs_stop": None,
@@ -113,8 +121,6 @@ def sync(gh, repo, store, *, rules=None, default_branch="main", zone=DISPLAY_ZON
         # "end" is the whole list, so its oldest day needs no day below it to be complete.
         summary["complete"] = bool(finished and (covered or runs_stop == "end"))
         store["synced"]["runs"] = target.isoformat()
-        if full and finished:
-            store["backfilled"] = True
     else:
         # An empty list that was read to its end is a completed read of a repository
         # that has run nothing; anything else read nothing at all.
@@ -139,4 +145,11 @@ def sync(gh, repo, store, *, rules=None, default_branch="main", zone=DISPLAY_ZON
     if issues_stop in ("end", "done"):
         # A partial item read must be repeated, so the checkpoint only moves on a finished list.
         store["synced"]["issues"] = now.isoformat()
+    # The history is only whole when the item lists were read too: the trend cards draw
+    # them, and a refused or budget-limited pulls / issues read leaves series that a
+    # later collection retries. So "complete" and the backfilled flag wait for both.
+    items_finished = prs_stop in ("end", "done") and issues_stop in ("end", "done")
+    summary["complete"] = bool(summary["complete"] and items_finished)
+    if full and summary["complete"]:
+        store["backfilled"] = True
     return summary

@@ -233,11 +233,19 @@ def build_project(gh, repo, settings=None, *, history=None):
             summary = history_sync.sync(gh, repo, history_store, rules=rules,
                                         default_branch=meta["default_branch"], now=now)
             daily_history.save(history, history_store)
+            notes = []
             if summary["runs_stop"] not in ("end", "done"):
                 # The stored days are still drawn; the note says where the history ends.
-                history_note = (f"历史采集停在 {summary['runs_stop']}"
-                                f"{'（已存到 ' + summary['through'] + '）' if summary['through'] else ''}，"
-                                "再采集一次会接着往回读。")
+                notes.append(f"历史采集停在 {summary['runs_stop']}"
+                             f"{'（已存到 ' + summary['through'] + '）' if summary['through'] else ''}，"
+                             "再采集一次会接着往回读。")
+            # The item lists feed the Issue / PR trend cards: a short one is a gap in those
+            # cards, not a finished history, so say it instead of letting the cards lie.
+            if summary["prs_stop"] not in ("end", "done") or summary["issues_stop"] not in ("end", "done"):
+                notes.append("PR / Issue 列表没有读完"
+                             f"（PR {summary['prs_stop']}、Issue {summary['issues_stop']}），"
+                             "趋势卡可能缺项，再采集一次会补上。")
+            history_note = "".join(notes) or None
         except (OSError, ValueError) as error:
             history_store = None
             history_note = f"本地历史不可读写（{type(error).__name__}），看板只显示这次采集的窗口。"
