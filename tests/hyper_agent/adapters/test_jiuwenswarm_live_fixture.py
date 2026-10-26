@@ -75,9 +75,7 @@ def test_projection_never_persists_history_reasoning_or_ids() -> None:
     assert payload["result"]["task"]["artifacts"][0]["parts"] == [{"text": "pong"}]
 
 
-@pytest.mark.parametrize(
-    "mutation", ["missing", "pending", "duplicate", "invalid_parts"]
-)
+@pytest.mark.parametrize("mutation", ["missing", "pending", "duplicate", "invalid_parts"])
 def test_projection_refuses_unexpected_envelopes(mutation: str) -> None:
     raw = _reply()
     task = raw["result"]["task"]
@@ -125,9 +123,7 @@ def test_projection_refuses_reply_not_bound_to_the_outgoing_request(field: str) 
 def test_projection_refuses_auxiliary_tool_artifacts() -> None:
     """A tool-trace artifact must not be laundered into a pure successful fixture."""
     raw = _reply()
-    raw["result"]["task"]["artifacts"].append(
-        {"name": "tool_trace", "parts": [{"text": SECRET}]}
-    )
+    raw["result"]["task"]["artifacts"].append({"name": "tool_trace", "parts": [{"text": SECRET}]})
     with pytest.raises(ValueError, match="unexpected artifact"):
         _project(raw)
 
@@ -172,12 +168,8 @@ def test_card_projection_excludes_untrusted_descriptions() -> None:
 def test_existing_real_wire_fixtures_are_projectable_without_copying_history() -> None:
     """The synthetic projection must admit the previously captured v0.2.7 wire shape."""
     fixtures = Path(__file__).resolve().parents[2] / "live" / "fixtures" / "jiuwenswarm"
-    card = json.loads(
-        (fixtures / "jiuwenswarm-agent-card.json").read_text(encoding="utf-8")
-    )
-    reply = json.loads(
-        (fixtures / "jiuwenswarm-dispatch-reply.json").read_text(encoding="utf-8")
-    )
+    card = json.loads((fixtures / "jiuwenswarm-agent-card.json").read_text(encoding="utf-8"))
+    reply = json.loads((fixtures / "jiuwenswarm-dispatch-reply.json").read_text(encoding="utf-8"))
     projected_card = project_card(card, endpoint_url="http://127.0.0.1:19100/a2a")
     projected_reply = project_completed_reply(
         reply,
