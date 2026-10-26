@@ -412,3 +412,52 @@ def test_cli_broken_stdout_without_files_stays_bounded(
         )
     assert error.value.code == 2
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("failure_mode", ["buffered_flush", "closed_stream"])
+def test_cli_redirected_stdout_fails_with_exit_two_before_interpreter_shutdown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure_mode: str
+) -> None:
+    """A buffered pipe error must not escape only during interpreter shutdown."""
+    monkeypatch.setenv("GITHUB_REPOSITORY", "test/repo")
+    monkeypatch.setenv("GITHUB_TOKEN", "test-token")
+    report = _compare(FakeActions(range(1, 7)), [1, 2, 3, 4, 5])
+
+    class BufferedBrokenPipe(io.StringIO):
+        def flush(self) -> None:
+            raise BrokenPipeError("buffered reader closed")
+
+    stdout: io.StringIO = (
+        BufferedBrokenPipe() if failure_mode == "buffered_flush" else io.StringIO()
+    )
+    if failure_mode == "closed_stream":
+        stdout.close()
+
+    out = tmp_path / "report.json"
+    md = tmp_path / "report.md"
+    with (
+        patch("scripts.ci_gate.GitHub"),
+        patch("scripts.ci_regression_evidence.authenticated_report", return_value=report),
+        patch.object(sys, "stdout", stdout),
+        patch.object(socket, "socket", side_effect=AssertionError("network forbidden")),
+        pytest.raises(SystemExit) as error,
+    ):
+        main(
+            [
+                "--candidate-run-id",
+                "6",
+                "--candidate-sha",
+                SHA,
+                "--case",
+                CASE,
+                "--out",
+                str(out),
+                "--markdown-out",
+                str(md),
+            ]
+        )
+    assert error.value.code == 2
+    assert json.loads(out.read_text())["baseline_count"] == 5
+    assert "Authenticated Actions provenance" in md.read_text()
+    if failure_mode == "buffered_flush":
+        assert stdout.getvalue().endswith("\n")
