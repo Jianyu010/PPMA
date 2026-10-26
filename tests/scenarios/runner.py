@@ -349,7 +349,12 @@ def run(
                 report["attempts_skipped"] = report["planned_attempts"] - len(report["cases"]) - 1
                 report["reason"] = "attempt in progress; physical call usage unverified"
                 _write_report(out, report)
+                # An attempt is an independent observation, not a retry of another
+                # attempt's artifact directory. mkdir(exist_ok=False) also refuses
+                # stale evidence from an interrupted or repeated workflow run.
+                artifact_root = out / "cases" / f"attempt-{len(report['cases']) + 1:04d}"
                 try:
+                    artifact_root.mkdir(parents=True, exist_ok=False)
                     observation = _case_result(
                         root,
                         scenario,
@@ -359,8 +364,17 @@ def run(
                         model=model,
                         backend=backend,
                         platform=platform,
-                        evidence_dir=out / "cases",
+                        evidence_dir=artifact_root,
                     )
+                except FileExistsError:
+                    observation = {
+                        "scenario_id": scenario.id,
+                        "case_id": case.id,
+                        "case_sha256": digest,
+                        "implementation": case.implementation,
+                        "state": "BLOCKED",
+                        "reason": "existing attempt artifacts; stale evidence refused",
+                    }
                 except (OSError, ValueError, subprocess.SubprocessError):
                     # A worker may have spent real calls before an OS error.
                     # Preserve earlier receipts and mark this cost as unknown.
