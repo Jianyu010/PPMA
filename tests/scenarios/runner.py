@@ -75,6 +75,9 @@ def _case_result(
             "SYSTEMROOT",
             "WINDIR",
             "VIRTUAL_ENV",
+            # The trusted GUI job installs Chromium under a pinned runner-temp path.
+            # The worker has a private HOME, so the default Playwright cache is invisible.
+            "PLAYWRIGHT_BROWSERS_PATH",
             "SSL_CERT_FILE",
             "PPMA_LLM_BASE_URL",
             "PPMA_LLM_MODEL",
