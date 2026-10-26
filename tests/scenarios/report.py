@@ -136,12 +136,20 @@ def render_scenario(
         raise ValueError("duplicate input case IDs")
     if set(originals) != {vote.id for vote in result.cases}:
         raise ValueError("case evidence and votes disagree")
+    if not set(originals) <= set(expected_case_ids):
+        raise ValueError("case evidence is outside the trusted selection")
     candidate_pins = tuple(case_pins.values()) if isinstance(case_pins, Mapping) else ()
     common_run_pin = _run_pin_identity(expected_pin)
     if case_pins is not None and (
         not isinstance(case_pins, Mapping)
         or set(case_pins) != set(expected_case_ids)
-        or not all(isinstance(pin, EvidencePin) and pin.valid() for pin in candidate_pins)
+        or not all(
+            isinstance(pin, EvidencePin)
+            and isinstance(pin.sha, str)
+            and isinstance(pin.case_hash, str)
+            and pin.valid()
+            for pin in candidate_pins
+        )
         or any(_run_pin_identity(pin) != common_run_pin for pin in candidate_pins)
         or len({pin.case_hash for pin in candidate_pins}) != len(candidate_pins)
     ):
@@ -294,7 +302,14 @@ def render_scenario(
         "evidence_pin": (
             asdict(expected_pin)
             if case_pins is None
-            else {**asdict(expected_pin), "case_hash": None}
+            else {
+                **asdict(expected_pin),
+                "case_hash": None,
+                "judge_model": None,
+                "rubric_version": None,
+                "judge_prompt_version": None,
+                "judge_min_score": None,
+            }
         ),
         "case_evidence_pins": (
             {case_id: asdict(pin) for case_id, pin in sorted(trusted_pins.items())}
