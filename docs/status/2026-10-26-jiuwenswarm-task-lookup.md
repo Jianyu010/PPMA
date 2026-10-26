@@ -4,5 +4,7 @@
   unfiltered listing returns other callers' tasks, so a task of another context is a permanent
   error. Live against the pinned v0.2.7 gateway: a running send is listable as
   `TASK_STATE_WORKING` within a second, `CancelTask` is answered yet the task stays working and is
-  never `TASK_STATE_CANCELED`, and an unknown task id is a remote error. Recovery after a restart
-  is the only negative path still without live evidence.
+  never `TASK_STATE_CANCELED`, and an unknown task id is a remote error. The two measured replies
+  are committed as sanitized fixtures — state only, no prompt and no id — which the offline tests
+  parse through the same reader. Recovery after a restart is the only negative path still without
+  live evidence.

@@ -15,7 +15,8 @@ import json
 import os
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -29,6 +30,10 @@ from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_http import (
     DeploymentAttestation,
     post_json,
     request_headers,
+)
+from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_live_fixture import (
+    project_task_listing,
+    project_task_reply,
 )
 from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_tasks import (
     TaskSummary,
@@ -50,6 +55,7 @@ pytestmark = [
 
 ENDPOINT = os.environ.get("PPMA_A2A_LIVE_ENDPOINT", "")
 TOKEN = os.environ.get("PPMA_A2A_LIVE_TOKEN") or None
+RECORD = os.environ.get("PPMA_A2A_LIVE_RECORD")
 SLOW_GOAL = "Count slowly from one to two hundred, one number per line, with no other words."
 """Long enough that the task is still working while the test looks it up."""
 
@@ -107,12 +113,27 @@ def _poll(
     return seen
 
 
-def _only_task(endpoint: A2AEndpoint, context_id: str) -> TaskSummary | None:
-    """The first task of this test's own context, read through a scoped listing."""
+def _listing(endpoint: A2AEndpoint, context_id: str) -> tuple[TaskSummary | None, object]:
+    """The first task of this test's own context and the listing that carried it."""
     request_id = f"{context_id}-list"
     reply = _rpc(endpoint, build_list_tasks(request_id, context_id, page_size=1))
     known = tasks_in(reply, request_id, context_id)
-    return known[0] if known else None
+    return (known[0] if known else None), reply
+
+
+def _only_task(endpoint: A2AEndpoint, context_id: str) -> TaskSummary | None:
+    return _listing(endpoint, context_id)[0]
+
+
+def _record(name: str, payload: dict[str, object]) -> None:
+    """Keep a *projected* reply: the state alone, never a prompt, an id or a task's text."""
+    if not RECORD:
+        return
+    target = Path(RECORD)
+    target.mkdir(parents=True, exist_ok=True)
+    path = target / name
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    print(f"[live] recorded {path}")
 
 
 def test_a_running_send_is_visible_while_pending(
@@ -138,6 +159,17 @@ def test_a_running_send_is_visible_while_pending(
     thread.join(timeout=180)
     print(f"[live] pending states: {seen}; send replied: {bool(replies)}")
     if "TASK_STATE_WORKING" in seen:
+        pending, listing = _listing(endpoint, context_id)
+        if pending is not None and pending.state == "TASK_STATE_WORKING":
+            _record(
+                "jiuwenswarm-task-listing-working.json",
+                project_task_listing(
+                    listing,
+                    expected_request_id=f"{context_id}-list",
+                    expected_context_id=context_id,
+                    expected_page_size=1,
+                ),
+            )
         return
     if "TASK_STATE_COMPLETED" in seen:
         # A fast answer leaves no pending window to look at; nothing was measured, so not a pass.
@@ -175,12 +207,15 @@ def test_cancel_is_accepted_and_the_task_is_not_stopped(
     if task.state != "TASK_STATE_WORKING":
         pytest.skip(f"the task was already {task.state} before the cancel: {waiting}")
 
-    cancelled = task_in(
-        _rpc(endpoint, build_cancel_task("live-cancel-request", task.task_id)),
-        "live-cancel-request",
-        context_id,
-    )
+    cancel_reply = _rpc(endpoint, build_cancel_task("live-cancel-request", task.task_id))
+    cancelled = task_in(cancel_reply, "live-cancel-request", context_id)
     print(f"[live] cancel answered with: {cancelled.state}")
+    _record(
+        "jiuwenswarm-task-cancel-reply.json",
+        project_task_reply(
+            cancel_reply, expected_request_id="live-cancel-request", expected_context_id=context_id
+        ),
+    )
 
     def read() -> str:
         reply = _rpc(endpoint, build_get_task("live-cancel-get", task.task_id))
@@ -213,5 +248,10 @@ def test_an_unknown_task_is_refused_by_the_deployment(endpoint: A2AEndpoint) -> 
     cannot be recovered by guessing, only by listing the context it was sent in.
     """
     reply = _rpc(endpoint, build_get_task("live-unknown", str(uuid4())))
-    with pytest.raises(PermanentInferenceError):
+    print(f"[live] unknown task answered: {json.dumps(reply)[:200]}")
+    # The evidence is the wire shape: a JSON-RPC error member, not an empty or partial success.
+    assert isinstance(reply, Mapping), "an unknown task must not be answered with a bare value"
+    assert "error" in reply, "an unknown task must be a remote error"
+    assert "result" not in reply, "an unknown task must not be answered with a result"
+    with pytest.raises(PermanentInferenceError, match="refused the lookup"):
         task_in(reply, "live-unknown", "live-unknown-ctx")

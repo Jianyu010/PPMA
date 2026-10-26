@@ -6,14 +6,31 @@ wire captures and must never be presented as proof of server-side effect enforce
 A terminal *failure* is different: it carries no answer and no history, only the gateway's own
 status text, so the raw capture is kept as evidence and ``check_failed_reply`` admits that one
 measured shape and nothing else (#807).
+
+Task lookups are the same problem in a different place: a scoped listing is small, but its status
+messages carry the caller's ids and a ``CancelTask`` reply echoes the submitted prompt. The
+``project_task_*`` projections keep each task's state as the only fact and produce a synthetic
+reply the client's own ``jiuwenswarm_tasks`` reader still parses, so the offline regressions run
+against the measured wire shape without publishing anyone's prompt (#807).
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from typing import cast
 
 from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_a2a import parse_final_response
+from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_tasks import TASK_STATES
 from ppma.hyper_agent.ports.errors import PermanentInferenceError
+
+_LISTING_FIELDS = frozenset({"tasks", "pageSize", "totalSize", "nextPageToken"})
+_TASK_FIELDS = frozenset({"id", "contextId", "status", "artifacts", "history"})
+_TASK_STATUS_FIELDS = frozenset({"state", "message"})
+_TASK_MESSAGE_FIELDS = frozenset(
+    {"messageId", "contextId", "taskId", "role", "parts", "extensions", "referenceTaskIds"}
+)
+_TASK_HISTORY_FIELDS = frozenset({"messageId", "contextId", "taskId", "role", "parts"})
+_TASK_PART_FIELDS = frozenset({"text", "filename", "mediaType"})
 
 _FAILED_TASK_FIELDS = frozenset({"id", "contextId", "status"})
 _FAILED_STATUS_FIELDS = frozenset({"state", "message"})
@@ -110,6 +127,166 @@ def project_card(raw: object, *, endpoint_url: str) -> dict[str, object]:
             }
         ],
         "version": "synthetic",
+    }
+
+
+# The task-lookup projections below exist because the measured replies are not shareable as they
+# stand: a listing carries the caller's own prompt in ``history`` and its ids in every status
+# message. They keep one fact — the task's state — in a shape the client's own reader still parses.
+TASK_FIXTURE_REQUEST_ID = "synthetic-request"
+TASK_FIXTURE_CONTEXT_ID = "synthetic-context"
+TASK_FIXTURE_TASK_ID = "synthetic-task"
+
+
+def _task_state(task: object, *, expected_context_id: str) -> str:
+    """Validate one measured task object and return its state, keeping nothing else.
+
+    Every field is checked against the closed set observed on 2026-10-26. ``artifacts`` must be
+    empty: a task that already produced output is no longer evidence of a *pending* task, and its
+    artifacts are the model's answer rather than a state.
+    """
+    if not isinstance(task, Mapping):
+        raise ValueError("A2A task fixture: expected object")
+    if not set(task).issubset(_TASK_FIELDS) or not {"id", "contextId", "status"} <= set(task):
+        raise ValueError("A2A task fixture: unexpected task fields")
+    task_id = task.get("id")
+    if not isinstance(task_id, str) or not task_id:
+        raise ValueError("A2A task fixture: missing task identity")
+    if task.get("contextId") != expected_context_id:
+        raise ValueError("A2A task fixture: mismatched context")
+    status = task.get("status")
+    if not isinstance(status, Mapping) or not set(status).issubset(_TASK_STATUS_FIELDS):
+        raise ValueError("A2A task fixture: unexpected status fields")
+    state = status.get("state")
+    if state not in TASK_STATES:
+        raise ValueError("A2A task fixture: unknown task state")
+    message = status.get("message")
+    if message is not None:
+        if not isinstance(message, Mapping) or not set(message).issubset(_TASK_MESSAGE_FIELDS):
+            raise ValueError("A2A task fixture: unexpected status message fields")
+        if message.get("role") != "ROLE_AGENT":
+            raise ValueError("A2A task fixture: unexpected status author")
+        if message.get("contextId") != expected_context_id or message.get("taskId") != task_id:
+            raise ValueError("A2A task fixture: status message is not for this task")
+        _check_parts(message.get("parts"), "status message")
+    artifacts = task.get("artifacts")
+    if artifacts is not None and (not isinstance(artifacts, list) or artifacts):
+        raise ValueError("A2A task fixture: a task with artifacts is not a state to keep")
+    history = task.get("history")
+    if history is not None:
+        if not isinstance(history, list):
+            raise ValueError("A2A task fixture: unexpected history")
+        for entry in history:
+            if not isinstance(entry, Mapping) or set(entry) != _TASK_HISTORY_FIELDS:
+                raise ValueError("A2A task fixture: unexpected history fields")
+            if entry.get("contextId") != expected_context_id or entry.get("taskId") != task_id:
+                raise ValueError("A2A task fixture: history entry is not for this task")
+            if entry.get("role") not in {"ROLE_USER", "ROLE_AGENT"}:
+                raise ValueError("A2A task fixture: unexpected history author")
+            _check_parts(entry.get("parts"), "history entry")
+    return cast(str, state)
+
+
+def _check_parts(parts: object, where: str) -> None:
+    """Admit printable, short text parts only; the text itself is never kept."""
+    if not isinstance(parts, list) or not parts:
+        raise ValueError(f"A2A task fixture: missing {where} text")
+    texts: list[str] = []
+    for part in parts:
+        if not isinstance(part, Mapping) or not set(part).issubset(_TASK_PART_FIELDS):
+            raise ValueError(f"A2A task fixture: unsupported {where} part")
+        text = part.get("text")
+        if not isinstance(text, str) or not text or not text.isascii() or not text.isprintable():
+            raise ValueError(f"A2A task fixture: {where} text is not printable ASCII")
+        texts.append(text)
+    if len(" ".join(texts)) > MAX_FAILED_STATUS_TEXT:
+        raise ValueError(f"A2A task fixture: {where} text is too long")
+
+
+def _single_task(raw: object, expected_request_id: str) -> object:
+    """The task a ``GetTask`` or ``CancelTask`` reply carries as its result."""
+    if not isinstance(raw, Mapping):
+        raise ValueError("A2A task fixture: expected object")
+    if raw.get("jsonrpc") != "2.0" or raw.get("id") != expected_request_id:
+        raise ValueError("A2A task fixture: mismatched JSON-RPC identity")
+    if "error" in raw:
+        raise ValueError("A2A task fixture: remote error envelope")
+    result = raw.get("result")
+    if not isinstance(result, Mapping):
+        raise ValueError("A2A task fixture: unexpected result")
+    return result
+
+
+def project_task_reply(
+    raw: object, *, expected_request_id: str, expected_context_id: str
+) -> dict[str, object]:
+    """Project a ``GetTask`` or ``CancelTask`` reply to one synthetic task and its state (#807).
+
+    The measured ``CancelTask`` reply also echoes the submitted prompt in ``history``; that text and
+    every id are dropped here on purpose, which is what makes the fixture shareable.
+    """
+    state = _task_state(
+        _single_task(raw, expected_request_id), expected_context_id=expected_context_id
+    )
+    return {
+        "jsonrpc": "2.0",
+        "id": TASK_FIXTURE_REQUEST_ID,
+        "result": {
+            "id": TASK_FIXTURE_TASK_ID,
+            "contextId": TASK_FIXTURE_CONTEXT_ID,
+            "status": {"state": state},
+        },
+    }
+
+
+def project_task_listing(
+    raw: object, *, expected_request_id: str, expected_context_id: str, expected_page_size: int
+) -> dict[str, object]:
+    """Project a scoped ``ListTasks`` reply to synthetic tasks and their states (#807).
+
+    The page's own bookkeeping is kept as measured so the pagination shape stays visible, while
+    each task is reduced to its state. An empty page is admitted only with a zero total, which is
+    what this deployment answered for a context it holds nothing for.
+    """
+    if not isinstance(raw, Mapping):
+        raise ValueError("A2A listing fixture: expected object")
+    if raw.get("jsonrpc") != "2.0" or raw.get("id") != expected_request_id:
+        raise ValueError("A2A listing fixture: mismatched JSON-RPC identity")
+    if "error" in raw:
+        raise ValueError("A2A listing fixture: remote error envelope")
+    result = raw.get("result")
+    if not isinstance(result, Mapping) or set(result) != _LISTING_FIELDS:
+        raise ValueError("A2A listing fixture: unexpected result")
+    tasks = result["tasks"]
+    if not isinstance(tasks, list):
+        raise ValueError("A2A listing fixture: unexpected tasks")
+    page_size = result["pageSize"]
+    if isinstance(page_size, bool) or page_size != expected_page_size:
+        raise ValueError("A2A listing fixture: unexpected page size")
+    total = result["totalSize"]
+    if isinstance(total, bool) or not isinstance(total, int) or total < len(tasks):
+        raise ValueError("A2A listing fixture: unexpected total size")
+    if not isinstance(result["nextPageToken"], str):
+        raise ValueError("A2A listing fixture: unexpected page token")
+    if not tasks and (total != 0 or result["nextPageToken"]):
+        raise ValueError("A2A listing fixture: an empty page cannot be a partial one")
+    states = [_task_state(task, expected_context_id=expected_context_id) for task in tasks]
+    return {
+        "jsonrpc": "2.0",
+        "id": TASK_FIXTURE_REQUEST_ID,
+        "result": {
+            "tasks": [
+                {
+                    "id": f"{TASK_FIXTURE_TASK_ID}-{position}",
+                    "contextId": TASK_FIXTURE_CONTEXT_ID,
+                    "status": {"state": state},
+                }
+                for position, state in enumerate(states, start=1)
+            ],
+            "pageSize": page_size,
+            "totalSize": total,
+            "nextPageToken": result["nextPageToken"],
+        },
     }
 
 

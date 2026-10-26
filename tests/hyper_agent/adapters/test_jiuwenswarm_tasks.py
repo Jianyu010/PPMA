@@ -93,6 +93,8 @@ def test_a_task_of_another_context_is_a_failure_not_a_result() -> None:
         lambda r: r.update(id="another-request"),
         lambda r: r.pop("result"),
         lambda r: r.update(result="not an object"),
+        lambda r: r["result"].pop("tasks"),
+        lambda r: r["result"].update(tasks=None),
         lambda r: r["result"].update(tasks="not a list"),
         lambda r: r["result"].update(tasks=[_task("t1"), "not a task"]),
         lambda r: r["result"]["tasks"][0].pop("id"),
@@ -136,4 +138,5 @@ def test_the_terminal_states_are_the_ones_that_will_not_change() -> None:
         "TASK_STATE_COMPLETED",
         "TASK_STATE_FAILED",
         "TASK_STATE_CANCELED",
+        "TASK_STATE_REJECTED",
     } == TERMINAL_STATES
