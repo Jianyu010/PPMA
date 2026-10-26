@@ -436,13 +436,15 @@ jobs:
           tar -xzf "$RUNNER_TEMP/missions-tree.tar.gz" -C "$GITHUB_WORKSPACE" \
             --strip-components=1 --no-same-owner
       - name: Install locked dependencies
-        run: uv sync --locked
+        # PPMA_UV_LOCK is --frozen on the package-mirror runners (Makefile, #342); a hardcoded
+        # --locked fails there before the Weekly's own cases run (#1284).
+        run: uv sync ${PPMA_UV_LOCK:---locked}
       - name: Execute reservoir cases and committed-state predicates
         run: |
           set -euo pipefail
           if [ -n "$MISSION_MODEL" ]; then export PPMA_LLM_MODEL="$MISSION_MODEL"; fi
-          uv run python -m tests.scenarios check
-          uv run python -m tests.scenarios.missions_run \
+          uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios check
+          uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios.missions_run \
             --tier "$TIER" --backend "$BACKEND" --output .ppma/missions-cadence
       - name: Publish diagnostics (not release attestation)
         if: always()
