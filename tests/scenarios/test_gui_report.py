@@ -222,11 +222,7 @@ def test_fault_postprocessing_saves_screenshot_before_browser_close(
     result = gui_browser.run("http://127.0.0.1:8765", case, tmp_path, deny_request_route=True)
     assert result["status"] == "FAIL"
     assert result["denied_request_count"] == (1 if route_was_exercised else 0)
-    expected = (
-        "unexpectedly passed ledger assertions"
-        if route_was_exercised
-        else "never exercised"
-    )
+    expected = "unexpectedly passed ledger assertions" if route_was_exercised else "never exercised"
     assert expected in result["error"]
     assert (tmp_path / "failure.png").read_bytes() == b"failure screenshot"
     assert browser.closed
