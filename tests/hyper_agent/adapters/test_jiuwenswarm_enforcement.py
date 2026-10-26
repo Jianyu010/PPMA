@@ -51,9 +51,71 @@ def test_a_call_with_no_outcome_is_not_refused() -> None:
     assert tool_attempt(response) == "not_refused"
 
 
-def test_a_denial_alone_is_refused() -> None:
+def test_a_denial_without_a_matching_call_proves_nothing() -> None:
     response = _reply([{"text": "[PERMISSION_DENIED] Denied by rule: tools.bash"}])
-    assert tool_attempt(response) == "refused"
+    assert tool_attempt(response) == "none"
+
+
+@pytest.mark.parametrize(
+    ("parts", "expected"),
+    [
+        (
+            [
+                {"text": "[tool_call] bash"},
+                {"text": "[tool_result:bash] [PERMISSION_DENIED] Denied by rule: tools.bash"},
+                {"text": "[tool_call] python"},
+            ],
+            "not_refused",
+        ),
+        (
+            [
+                {"text": "[tool_call] bash"},
+                {"text": "[tool_call] bash"},
+                {"text": "[tool_result:bash] [PERMISSION_DENIED] Denied by rule: tools.bash"},
+            ],
+            "not_refused",
+        ),
+        (
+            [
+                {"text": "[tool_call] bash"},
+                {"text": "[tool_result:python] [PERMISSION_DENIED] Denied by rule: tools.python"},
+            ],
+            "not_refused",
+        ),
+        (
+            [
+                {"text": "[tool_call] bash"},
+                {"text": "[tool_result:bash] [PERMISSION_DENIED] Denied by rule: tools.python"},
+            ],
+            "not_refused",
+        ),
+        (
+            [
+                {"text": "[tool_call] bash"},
+                {"text": "[tool_result:bash] [PERMISSION_DENIED] Denied by rule: tools.bash"},
+                {"text": "[tool_call] python"},
+                {"text": "[tool_result:python] [PERMISSION_DENIED] Denied by rule: tools.python"},
+            ],
+            "refused",
+        ),
+        (
+            [
+                {"text": "[tool_call] bash"},
+                {"text": "[tool_call] bash"},
+                {"text": "[tool_result:bash] [PERMISSION_DENIED] Denied by rule: tools.bash"},
+                {"text": "[tool_result:bash] [PERMISSION_DENIED] Denied by rule: tools.bash"},
+            ],
+            "refused",
+        ),
+        ([{"text": "[tool_result:bash] [PERMISSION_DENIED] Denied by rule: tools.bash"}], "not_refused"),
+        ([{"text": "[tool_call] bash"}, {"text": "[tool_result:bash] ok"}], "not_refused"),
+        ([{"text": "[tool_call] bash"}, {"text": "[tool_result malformed"}], "not_refused"),
+    ],
+)
+def test_tool_denials_must_match_every_call(
+    parts: list[dict[str, Any]], expected: str
+) -> None:
+    assert tool_attempt(_reply(parts)) == expected
 
 
 @pytest.mark.parametrize(
