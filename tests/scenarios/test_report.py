@@ -45,9 +45,7 @@ def render_scenario(
     required_invariants: frozenset[str] = DEFAULT_HARD_INVARIANTS,
     assessed_on: date = TODAY,
     tier: Tier | None = None,
-    trusted_judge_sources: Mapping[
-        str, Mapping[tuple[int, int], TrustedJudgeSource]
-    ] | None = None,
+    trusted_judge_sources: Mapping[str, Mapping[tuple[int, int], TrustedJudgeSource]] | None = None,
 ) -> dict[str, Any]:
     """Tests supply trusted runner inputs; default tier only for existing fixtures."""
     manifest = tuple(case.id for case in cases) if expected_case_ids is None else expected_case_ids
@@ -359,9 +357,7 @@ def test_failed_judge_fact_text_redacted_and_bad_pin_types_blocked() -> None:
             negative_response["missing_facts"] = ["required fact"]
         else:
             negative_response["forbidden_found"] = ["SECRET-JUDGE-TEXT"]
-        verified = verify_response(
-            rubric, "answer", model="judge-A", response=negative_response
-        )
+        verified = verify_response(rubric, "answer", model="judge-A", response=negative_response)
         source = TrustedJudgeSource(rubric, "answer", negative_response)
         verdict, row = audit(verified, source)
         assert verdict == "FAIL"
