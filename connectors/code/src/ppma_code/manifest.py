@@ -218,6 +218,15 @@ def _tool(
     )
 
 
+_GH_REPO = {
+    "type": "string",
+    "description": "GitHub owner/name; private repos need the linked user's access.",
+}
+_CONTENTS_TARGET = {
+    "repo": _GH_REPO,
+    "path": {"type": "string", "maxLength": 1024},
+    "ref": {"type": ["string", "null"], "minLength": 1, "maxLength": 255},
+}
 _PR = {"repo": _REPO, "number": _N}
 _WORK = {
     "work": {
@@ -263,6 +272,36 @@ MANIFEST = AppManifest(
             "A pull request's state, assignees, head, checks and reviews (with their text), now.",
             _PR,
             ["repo", "number"],
+            ToolEffect.NONE,
+            threshold=0.0,
+        ),
+        _tool(
+            "list_repository_files",
+            "List one GitHub repository directory with the linked account's access, "
+            "including authorized private repositories. path defaults to the root; "
+            "ref is an optional branch, tag or commit. Returns up to 100 entries per "
+            "page, next_offset and an incomplete flag for GitHub's 1000-entry cap.",
+            {
+                **_CONTENTS_TARGET,
+                "offset": {"type": "integer", "minimum": 0, "maximum": 999},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+            },
+            ["repo"],
+            ToolEffect.NONE,
+            threshold=0.0,
+        ),
+        _tool(
+            "read_repository_file",
+            "Read a UTF-8 source file from a GitHub repository with the linked account's "
+            "access. Accepts optional branch, tag or commit ref and 1-based line windows. "
+            "At most 200 lines or 16000 characters per call; use next_line to continue. "
+            "Binary files, >1 MiB files and unsupported content are refused.",
+            {
+                **_CONTENTS_TARGET,
+                "start_line": {"type": "integer", "minimum": 1},
+                "max_lines": {"type": "integer", "minimum": 1, "maximum": 200},
+            },
+            ["repo", "path"],
             ToolEffect.NONE,
             threshold=0.0,
         ),

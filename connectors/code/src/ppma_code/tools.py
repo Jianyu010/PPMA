@@ -55,6 +55,55 @@ class OnIssue(OnPr):
         return {**raw, "repo": repo, "number": number}
 
 
+class RepositoryTarget(ContractModel):
+    """One GitHub repository addressed with the linked account's token."""
+
+    repo: NonEmptyStr = Field(
+        pattern=r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", max_length=200
+    )
+    ref: str | None = Field(default=None, min_length=1, max_length=255)
+
+    @field_validator("repo")
+    @classmethod
+    def _repo_not_dot_segments(cls, value: str) -> str:
+        if any(part in {".", ".."} for part in value.split("/")):
+            raise ValueError("repo must be owner/name")
+        return value
+
+    @field_validator("ref")
+    @classmethod
+    def _safe_ref(cls, value: str | None) -> str | None:
+        if value is not None and any(
+            ord(char) < 32 or ord(char) == 127 for char in value
+        ):
+            raise ValueError("ref must not contain control characters")
+        return value
+
+
+class RepositoryDirectory(RepositoryTarget):
+    path: str = Field(default="", max_length=1024)
+    offset: int = Field(default=0, ge=0, le=999)
+    limit: int = Field(default=100, ge=1, le=100)
+
+    @field_validator("path")
+    @classmethod
+    def _safe_path(cls, value: str) -> str:
+        if value and (
+            value.startswith("/")
+            or any(part in {"", ".", ".."} for part in value.split("/"))
+            or any(char in value for char in ("\\", "?", "#", "%"))
+            or any(ord(char) < 32 or ord(char) == 127 for char in value)
+        ):
+            raise ValueError("path must be a relative slash-separated repository path")
+        return value
+
+
+class RepositoryFile(RepositoryDirectory):
+    path: NonEmptyStr
+    start_line: int = Field(default=1, ge=1)
+    max_lines: int = Field(default=120, ge=1, le=200)
+
+
 class RepositorySearch(ContractModel):
     query: NonEmptyStr = Field(min_length=1, max_length=200)
     min_stars: int = Field(default=0, ge=0, le=100_000_000)
@@ -124,6 +173,14 @@ class Tools:
                 return "executed", await self.search_repositories(
                     RepositorySearch.model_validate(args)
                 )
+            if name == "list_repository_files":
+                return "executed", await self.list_repository_files(
+                    RepositoryDirectory.model_validate(args)
+                )
+            if name == "read_repository_file":
+                return "executed", await self.read_repository_file(
+                    RepositoryFile.model_validate(args)
+                )
         except ValidationError as exc:
             return "rejected", f"Invalid arguments: {exc.errors()}"
         except Refused as exc:
@@ -191,6 +248,20 @@ class Tools:
             "failing": list(item.failing),
             "reviews": [_review(r, s, bodies.get(i)) for i, r, s in item.reviews],
         }
+
+    async def list_repository_files(self, args: RepositoryDirectory) -> dict[str, Any]:
+        return await self.github.list_repository_files(
+            args.repo, args.path, ref=args.ref, offset=args.offset, limit=args.limit
+        )
+
+    async def read_repository_file(self, args: RepositoryFile) -> dict[str, Any]:
+        return await self.github.read_repository_file(
+            args.repo,
+            args.path,
+            ref=args.ref,
+            start_line=args.start_line,
+            max_lines=args.max_lines,
+        )
 
     async def search_repositories(self, args: RepositorySearch) -> dict[str, Any]:
         """Return bounded public GitHub candidates; GitHub errors propagate as failed commands."""

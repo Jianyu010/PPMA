@@ -123,6 +123,16 @@ Other flags: `--port` (default 8791), `--data-dir` (default `~/.local/share/ppma
   reopened, an assignment and a review request go out at once with whatever the item held.
   `python -m ppma_code.replay EVENTS.json` replays a day of ledger events through this and
   prints what PPMA would have heard.
+- **Browses source files on request (#1536):** `code.list_repository_files` lists one directory
+  (root by default) on GitHub; `code.read_repository_file` reads 1-based UTF-8 line windows.
+  Both use the linked GitHub token, including private repositories the user can access; they are
+  read-only (`effect: none`), do not search local disk or execute code, and accept an optional
+  branch, tag or commit ref. Directory pages are capped at 100 entries with `next_offset`; a
+  directory at GitHub's 1000-entry cap reports `incomplete`. Files are limited to 1 MiB total
+  and 200 lines / 16000 characters returned per call. Continue from `next_line` for more text;
+  binary/non-UTF-8 and oversize files fail clearly, as do missing files and GitHub authorization
+  failures. The connector does **not** clone into a dispatched agent's workspace; that remains
+  a separate environment capability.
 - **Searches public repositories on request:** `code.search_repositories` accepts a GitHub search
   query, optional minimum stars, and a sort order, and returns at most 30 repository candidates
   with metadata. Existing PPMA plans can call it on a cadence; the connector does not schedule
@@ -179,6 +189,10 @@ Other flags: `--port` (default 8791), `--data-dir` (default `~/.local/share/ppma
   Which pending reviews are its own is saved state (`Tools.dump`/`load`), since GitHub shows them as
   the user's. Apart from a claim, nothing is ever submitted, sent, merged, labelled, assigned,
   commented or closed.
+- **Repository directory/file reads** — `list_repository_files` and `read_repository_file`
+  are read-only and use the user's token, not a public-only search. No GitHub write happens for a
+  browse request. Paths are repo-relative and reject traversal or URL control characters;
+  responses contain only bounded metadata or source text and a blob SHA, never tokens.
 - **Public repository search** — `search_repositories` is read-only. It accepts `query` (up to 200
   characters), optional `min_stars`, `sort` (`stars` or `updated`) and `limit` (1–30). GitHub API
   failures fail the command; they are not reported as zero matches.
