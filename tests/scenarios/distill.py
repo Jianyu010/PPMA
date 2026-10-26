@@ -1,9 +1,10 @@
 """Turn a recorded manual run into a probation `case.yaml` draft (#1291, spec §6, §14).
 
 The input is an export zip (`ppma export`, spec `export-format.md` 1): its ledger rows hold the
-owner's `user.request` texts and the app events the run saw. The draft is deliberately a starting
-point, not a regression: it is `status: probation`, `implementation: documented`, and its
-predicates are obvious ledger counts for the author to sharpen. Only synthetic recordings may be
+owner's `user.request` texts and the app events the run saw. The draft is a starting point, not a
+regression: it is `status: probation`, its predicates are obvious ledger counts for the author to
+sharpen, and it replays those steps on the fake profile (`tests.scenarios.fake_entrypoint`), so
+the draft is executable from the start without a live backend. Only synthetic recordings may be
 distilled into a checked-in case; a recording with a real person's data stays on the tester's
 machine. No model, server or browser is contacted.
 """
@@ -21,6 +22,9 @@ from tests.scenarios.schema import ValidationProblem
 
 INTERNAL_PREFIXES = ("user.", "command.", "ui.", "system.")
 MAX_TITLE = 80
+# A distilled case replays the recording's own steps on the fake profile, so the draft is
+# executable from the first minute instead of waiting for an author to write an entrypoint.
+FAKE_ENTRYPOINT = "tests/scenarios/fake_entrypoint.py::run_case"
 
 
 def _ledger_rows(recording: Path) -> list[dict[str, Any]]:
@@ -109,15 +113,16 @@ def distill(
         "title": (title or f"Distilled: {first}")[:MAX_TITLE],
         "tier": "weekly",
         "status": "probation",
-        "implementation": "documented",
+        "implementation": "automated",
         "differs_by": "route",
         "platforms": ["linux"],
-        "backends": ["any"],
+        "backends": ["fake"],
         "budget": {"calls": 1, "minutes": 2},
         "setup": {},
         "steps": steps,
         "predicates": predicates,
         "source_tests": [],
+        "entrypoint": FAKE_ENTRYPOINT,
     }
 
 
@@ -127,8 +132,7 @@ def write_draft(draft: dict[str, Any], out: Path) -> None:
         raise ValidationProblem(f"{out}: refusing to overwrite an existing case")
     out.parent.mkdir(parents=True, exist_ok=True)
     header = (
-        "# Draft from a synthetic recording (#1291). Add an entrypoint and sharpen the\n"
-        "# predicates before activating: while it is `documented`, the runner refuses\n"
-        "# the whole run the case enters.\n"
+        "# Draft from a synthetic recording (#1291). It replays these steps on the fake\n"
+        "# profile already; sharpen the predicates, then promote a live case separately.\n"
     )
     out.write_text(header + yaml.safe_dump(draft, sort_keys=False, allow_unicode=True), "utf-8")

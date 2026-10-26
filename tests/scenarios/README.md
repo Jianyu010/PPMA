@@ -53,8 +53,10 @@ model, backend, platform and fixture revisions and fail closed on missing eviden
 To add a case, create a stable slug directory rather than a numbered file; give it `probation`
 status, different `differs_by`, and semantic predicates. Keep the original case with `retired_reason`
 if it is superseded. Use `check` and review the index diff. The weekly promotion and quarantined
-vote behavior belong to #1286/#1284. Manual `case.md`/sign-off and distillation belong to #1291;
-headless GUI execution belongs to #1293; the feature-PR gate belongs to #1292, in report-only mode
+vote behavior belong to #1286/#1284. Manual `case.md`/sign-off and distillation belong to #1291 —
+a distilled draft arrives `automated` with the `fake_entrypoint` rehearsal as its entrypoint, which
+is executable and inert (never live evidence); headless GUI execution belongs to #1293; the
+feature-PR gate belongs to #1292, in report-only mode
 until #1283 approves the policy. Existing `make soak`, `make live`, and their strict proofs stay on.
 
 The pinned, never-closing scenario index is **Issue #1370**; generate its contents from
