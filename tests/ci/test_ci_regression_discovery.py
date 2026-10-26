@@ -53,9 +53,7 @@ class FakeDiscovery:
 
     def pages(self, path: str, *, key: str, limit: int) -> list[dict[str, Any]]:
         if key == "workflow_runs":
-            assert path == (
-                "/actions/workflows/nightly.yml/runs?branch=main&status=success"
-            )
+            assert path == ("/actions/workflows/nightly.yml/runs?branch=main&status=success")
             assert limit == 1
             return [deepcopy(self.runs[number]) for number in self.listing]
         assert key == "artifacts"
