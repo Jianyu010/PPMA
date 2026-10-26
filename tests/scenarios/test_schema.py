@@ -12,7 +12,7 @@ import pytest
 import yaml  # type: ignore[import-untyped]  # dev toolchain provides PyYAML.
 
 from tests.scenarios.__main__ import main
-from tests.scenarios.schema import ValidationProblem, load_reservoir
+from tests.scenarios.schema import ValidationProblem, backend_applies, load_reservoir
 
 
 def _scenario() -> dict[str, Any]:
@@ -263,6 +263,14 @@ class ReservoirTests(unittest.TestCase):
                 self._broken_case(backends=invalid)
                 with pytest.raises(ValidationProblem, match="backends"):
                     load_reservoir(self.root)
+
+    def test_any_never_selects_fake(self) -> None:
+        assert backend_applies(["any"], "openai-compat")
+        assert backend_applies(["any"], "claude-code")
+        assert not backend_applies(["any"], "fake")
+        assert backend_applies(["fake"], "fake")
+        assert backend_applies(["fake", "openai-compat"], "fake")
+        assert not backend_applies(["fake"], "openai-compat")
 
     def test_fake_only_cases_leave_the_live_budget(self) -> None:
         # Twice 23 minutes breaks the live cap, but a fake-only case is not in that sum.

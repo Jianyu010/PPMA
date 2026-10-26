@@ -373,6 +373,13 @@ def fake_only(case: Case) -> bool:
     return set(case.backends) == {"fake"}
 
 
+def backend_applies(backends: list[str], backend: str) -> bool:
+    """§7.1 item 4: `any` covers every live backend and never `fake`."""
+    if backend == "fake":
+        return "fake" in backends
+    return backend in backends or "any" in backends
+
+
 def on_floor_row(case: Case, floor: str) -> bool:
     """Whether a case runs on a row its scenario's floor cadence actually runs (§11.1 item 4).
 

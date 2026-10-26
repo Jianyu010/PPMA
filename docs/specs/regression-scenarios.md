@@ -322,6 +322,9 @@ A case is selected when all hold:
    is omitted from its vote and listed in `run.json.not_applicable` with a `case` key when
    other cases from the same scenario do apply;
 4. `--backend` is in its `backends` or it says `any`; otherwise it is likewise **not applicable**.
+   `any` means any **live** backend and never matches `fake`; a `--backend fake` run selects only
+   cases that list `fake`, and `--agent fake` is valid only with `--backend fake` (the run then
+   starts `ppma serve --profile fake`, which makes no model calls).
    An applicable case with no available runner, reachable backend or judge is `BLOCKED`, not PASS;
 5. `status` is `active`, `probation` (runs, does not count) or `quarantined` (runs, does not
    count while today ≤ `quarantine.until`; after that the runner treats it exactly as `active`:
