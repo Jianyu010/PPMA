@@ -10,9 +10,13 @@ runner is #1285; cadence wiring and artifact collection are #1284/#1288. Objecti
 
 The Weekly scenario executor (`tests/scenarios/runner.py`) now writes
 `wall_seconds` on **each actually attempted case**, measured by the parent
-with `time.monotonic_ns()` around the child invocation. This elapsed duration
-is not accepted from an entrypoint's returned JSON; a failed or interrupted
-attempt also retains the measurement when the parent can finish recording.
+with `time.monotonic_ns()` immediately before process spawn through the
+initial child wait or timeout. It excludes temporary-directory/input-output
+file operations, evidence parsing, and timeout cleanup/reaping. No
+`wall_seconds` is invented if process spawn fails or the wait is interrupted
+before a valid duration can be returned. This elapsed duration is not accepted
+from an entrypoint's returned JSON; completed and timed-out child attempts
+retain the parent measurement when the parent can finish recording.
 The redacted `scenario-execution.json` names
 `wall_measurement_source: parent_monotonic_ns`. A hard-killed parent retains
 its earlier atomic BLOCKED/inflight receipt, **not** a fictitious duration.
