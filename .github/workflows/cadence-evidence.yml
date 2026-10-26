@@ -355,6 +355,7 @@ jobs:
           INSTALL: ${{ steps.install.outcome }}
           SCENARIOS: ${{ steps.scenarios.outcome }}
         run: |
+          set -euo pipefail
           # Always write a provenance receipt even when fetch/install/runner fails.
           # Never import scripts from the fetched candidate or reused workspace.
           cd "$RUNNER_TEMP"
