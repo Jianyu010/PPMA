@@ -1,0 +1,179 @@
+"""Fetch the previous soak report from Actions, so a night compares across runners (#563).
+
+Each ``ppma-gate`` runner has its own ``$HOME``, so a report written on one runner is invisible to
+the next night on another. The nightly already publishes the synthetic report as the
+``soak-<run id>-<attempt>`` artifact; this script reads the newest unexpired one from ``main``
+that holds a report for the same agent and model, and copies that report into the local
+``SOAK_DIR`` where ``tests.soak.report.previous_report`` finds it.
+
+Read-only. A missing token, artifact, or unreadable report is reported and never fails the night.
+"""
+
+from __future__ import annotations
+
+import argparse
+import http.client
+import io
+import json
+import os
+import re
+import sys
+import zipfile
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any
+
+from scripts.ci_cadence_audit import download_artifact
+from scripts.ci_gate import GitHub
+
+PREFIX = "soak-"
+# tests.soak writes ``soak-<YYYYMMDD>T<HHMMSS><ffffff>Z.json``; the tight shape also refuses the
+# neighbouring ``.cassette.json`` and anything else the artifact happens to hold.
+REPORT_NAME = re.compile(r"soak-\d{8}T\d{12}Z\.json\Z")
+MAX_REPORT = 8 * 1024 * 1024
+MAX_ENTRIES = 64
+MAX_UNCOMPRESSED = 64 * 1024 * 1024
+ARTIFACTS = 5  # pages of 100: more than a month of nightlies
+
+_READ_ERRORS = (
+    OSError,
+    ValueError,
+    KeyError,
+    RuntimeError,
+    EOFError,
+    http.client.HTTPException,
+    zipfile.BadZipFile,
+)
+
+
+def _report(archive: bytes, agent: str, model: str) -> tuple[str, bytes] | None:
+    """The newest matching ``soak-*.json`` in ``archive``, or ``None``."""
+    if not archive or len(archive) > MAX_UNCOMPRESSED:
+        return None
+    with zipfile.ZipFile(io.BytesIO(archive)) as zipped:
+        infos = zipped.infolist()
+        if not infos or len(infos) > MAX_ENTRIES:
+            return None
+        if sum(info.file_size for info in infos) > MAX_UNCOMPRESSED:
+            return None
+        for info in infos:
+            name = info.filename
+            # The artifact is ours, but a member name is still untrusted: only a plain report
+            # file name in the archive's root is a report.
+            if "/" in name or "\\" in name or not REPORT_NAME.fullmatch(name):
+                continue
+            if info.file_size > MAX_REPORT:
+                continue
+            data = zipped.read(info)
+            if len(data) > MAX_REPORT:
+                continue
+            try:
+                report = json.loads(data)
+            except (UnicodeDecodeError, ValueError):
+                continue
+            run = report.get("run") if isinstance(report, dict) else None
+            if not isinstance(run, Mapping):
+                continue
+            if run.get("agent") == agent and run.get("agent_model") == model:
+                return name, data
+    return None
+
+
+def fetch_previous(
+    gh: Any,
+    download: Callable[[int], bytes],
+    out: Path,
+    *,
+    agent: str,
+    model: str,
+    artifacts: int = 20,
+    run_id: int | None = None,
+) -> tuple[bool, str]:
+    """Copy the newest matching report artifact into ``out``; return ``(copied, message)``.
+
+    ``gh`` needs ``.pages`` (the artifact listing) and ``download`` takes an artifact ID. Only an
+    unexpired artifact from ``main`` counts. Ties sort by artifact ID, newest first.
+    ``run_id`` excludes this workflow run's own artifacts, so a re-run compares with the previous
+    night rather than with its own earlier attempt. ``False`` means nothing was written, so the
+    caller should warn rather than leave only a log line.
+    """
+    listing = gh.pages("/actions/artifacts?per_page=100", key="artifacts", limit=ARTIFACTS)
+    if not isinstance(listing, list):
+        return False, "soak previous: artifact listing was not a list"
+    candidates: list[tuple[str, int, Mapping[str, Any]]] = []
+    for item in listing:
+        if not isinstance(item, Mapping):
+            continue
+        name, artifact_id = item.get("name"), item.get("id")
+        source = item.get("workflow_run")
+        created = item.get("created_at")
+        if (
+            not isinstance(name, str)
+            or not name.startswith(PREFIX)
+            or item.get("expired") is not False
+            or not isinstance(source, Mapping)
+            or source.get("head_branch") != "main"
+            or (run_id is not None and source.get("id") == run_id)
+            or type(artifact_id) is not int
+            or artifact_id <= 0
+            or not isinstance(created, str)
+        ):
+            continue
+        candidates.append((created, artifact_id, item))
+    for _, artifact_id, _ in sorted(candidates, reverse=True)[:artifacts]:
+        try:
+            archive = download(artifact_id)
+            found = _report(archive, agent, model)
+        except _READ_ERRORS:
+            continue
+        if found is None:
+            continue
+        name, data = found
+        out.mkdir(parents=True, exist_ok=True)
+        target = out / name
+        if not target.exists():
+            partial = target.with_name(target.name + ".partial")
+            partial.write_bytes(data)
+            partial.replace(target)
+        return True, f"soak previous: {target} (artifact {artifact_id})"
+    return False, "soak previous: no unexpired matching report artifact on main"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--out", type=Path, required=True, help="the soak's SOAK_DIR")
+    parser.add_argument("--agent", required=True)
+    parser.add_argument("--model", required=True)
+    parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
+    args = parser.parse_args(argv)
+    try:
+        run_id = int(os.environ.get("GITHUB_RUN_ID", "0") or 0)
+    except ValueError:
+        run_id = 0
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
+    if not args.repo or not token:
+        print("::warning::soak previous: no GITHUB_REPOSITORY/token; comparing only local reports")
+        return 0
+    gh = GitHub(args.repo, token)
+    try:
+        copied, message = fetch_previous(
+            gh,
+            lambda artifact: download_artifact(args.repo, token, artifact),
+            args.out,
+            agent=args.agent,
+            model=args.model,
+            run_id=run_id or None,
+        )
+    except _READ_ERRORS as exc:  # a network hiccup must not cost the night its own report
+        print(
+            f"::warning::soak previous: unavailable ({type(exc).__name__}); "
+            "comparing only local reports"
+        )
+        return 0
+    # A miss is exactly the case the nightly must not hide: annotate it, but never fail the night.
+    print(message if copied else f"::warning::{message}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
