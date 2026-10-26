@@ -13,11 +13,18 @@ import os
 import re
 import tempfile
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
 from scripts.ci_regression_actions import collect
-from scripts.ci_regression_metrics import MetricsError, _load_history, _timestamp, compare, markdown_summary
+from scripts.ci_regression_metrics import (
+    MetricsError,
+    _load_history,
+    _timestamp,
+    compare,
+    markdown_summary,
+)
 
 _SHA = re.compile(r"[0-9a-f]{40}\Z")
 _MAX_SOURCE_RUNS = 64
@@ -229,10 +236,8 @@ def main(argv: list[str] | None = None) -> int:
         print(rendered, end="")
     except Exception as exc:
         for path in reversed(created):
-            try:
+            with suppress(OSError):
                 path.unlink()
-            except OSError:
-                pass
         if isinstance(exc, MetricsError):
             parser.exit(2, f"BLOCKED: {exc}\n")
         # Never include tokens, API response bodies or private runner paths.
