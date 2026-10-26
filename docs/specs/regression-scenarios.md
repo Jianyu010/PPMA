@@ -306,14 +306,19 @@ signed_at: 2026-11-03T15:20:00Z
   ```
 
   `--synthetic` on `distill` is the consent step: a recording of a real trace may be replayed but
-  never becomes a checked-in case (§14). The draft is `status: probation` and `implementation:
-  documented` (steps from the recorded user requests and app events), so the runner refuses it
-  until its author adds an entrypoint and sharpens the predicates.
+  never becomes a checked-in case (§14). The draft is `status: probation`, `backends: [fake]` and
+  `implementation: automated` with the steps from the recorded user requests and app events
+  replayed through `tests/scenarios/fake_entrypoint.py::run_case`: on the fake profile it posts
+  each step and evaluates the draft's ledger predicates with zero model calls, so a fresh draft
+  is executable immediately and any divergence is an ordinary `FAIL` for the author to triage. It
+  never stands in for live evidence — the draft stays off the live rows until its author sharpens
+  the predicates and adds a live case.
 - Manual cases count as a **separate required sign-off** at the biweekly, not as votes (§13 D1).
 - Implemented by `tests/scenarios/manual.py` (checklist parsing, `case_hash`, sign-off staleness and
-  the D10 required/optional rows) and `tests/scenarios/distill.py`
+  the D10 required/optional rows), `tests/scenarios/distill.py`
   (`python -m tests.scenarios distill <export.zip> --synthetic --scenario <id> --case-id <id> --out
-  <path>`, which refuses a recording not marked synthetic and never overwrites a case).
+  <path>`, which refuses a recording not marked synthetic and never overwrites a case) and
+  `tests/scenarios/fake_entrypoint.py` (the fake-profile rehearsal a draft is born with).
 
 ## 7. The runner
 

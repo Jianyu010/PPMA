@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import zipfile
 from pathlib import Path
 
@@ -65,7 +66,7 @@ def test_distill_turns_requests_and_app_events_into_steps(tmp_path: Path) -> Non
     )
     case = Case.model_validate(draft)
     assert case.status == "probation"
-    assert case.implementation == "documented"
+    assert case.implementation == "automated"
     assert case.steps == [
         {"request": "Summarise the synthetic week"},
         {"event": {"app": "fake_app", "type": "fake.note", "payload": {"text": "synthetic"}}},
@@ -117,7 +118,8 @@ def test_write_draft_is_schema_valid_and_refuses_to_overwrite(tmp_path: Path) ->
 
 
 def test_a_distilled_draft_is_accepted_by_the_reservoir(tmp_path: Path) -> None:
-    root = tmp_path / "reservoir"
+    # The reservoir sits where the checked-in one does, so an entrypoint resolves as it does there.
+    root = tmp_path / "tests" / "scenarios"
     scenario_dir = root / "core-demo"
     scenario_dir.mkdir(parents=True)
     (scenario_dir / "scenario.yaml").write_text(
@@ -138,12 +140,16 @@ def test_a_distilled_draft_is_accepted_by_the_reservoir(tmp_path: Path) -> None:
         _recording(tmp_path), case_id="long-trace", scenario="core-demo", synthetic=True
     )
     write_draft(draft, scenario_dir / "cases" / "long-trace" / "case.yaml")
+    # The reservoir resolves an entrypoint against the tree above the scenario tree, as the
+    # checked-in one resolves against the repository root.
+    entrypoint = root / "fake_entrypoint.py"
+    shutil.copy(Path(__file__).with_name("fake_entrypoint.py"), entrypoint)
     entries = load_reservoir(root)
     assert [
         (scenario.id, case.id, case.status, case.implementation)
         for scenario, cases in entries
         for case, _ in cases
-    ] == [("core-demo", "long-trace", "probation", "documented")]
+    ] == [("core-demo", "long-trace", "probation", "automated")]
     assert cli.main(["check", "--root", str(root)]) == 0
 
 
