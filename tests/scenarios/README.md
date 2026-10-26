@@ -42,3 +42,25 @@ The pinned, never-closing scenario index is **Issue #1370**; generate its conten
 #1285 is the completed implementation issue, **not** the permanent index. PR hygiene
 hard-fails closing #1370 from day one and reports feature-case declarations as warnings
 until the owner decides #1283 D2.
+
+## Weekly execution adapter (#1284; report-only)
+
+The `run` CLI now accepts the pinned Nightly SHA in `CANDIDATE_SHA` and the
+`--tier weekly --agent … --agent-model … --backend … --platform …
+--max-calls N --out DIR` arguments from `cadence-evidence.yml`. It loads
+the checked-in scenario manifest and writes a redacted `scenario-execution.json`
+with exact case hashes and a cumulative call ceiling. The current documented
+seeds **block before executing any entrypoint or spending model calls**.
+The command exits nonzero and reports `BLOCKED`; it never grants release
+authorization.
+
+A future case marked `automated` or `in-suite` must have a reviewed
+`entrypoint` of the form `path/to/file.py::function`. The bounded child
+calls `function(case_dict, context_dict)` and expects exactly
+`{"steps": [bool, …], "predicates": [bool, …],
+"hard_invariants": bool, "calls_used": int}`. Each boolean corresponds to
+one declared manifest step/predicate. The child cannot print raw prompts or
+transcripts into the redacted report. A successful local assertion is only
+`OBSERVED_PASS`: it is **not** trusted physical-request accounting, a
+verified Actions artifact, or a Weekly PASS. The suite remains BLOCKED until
+authenticated evidence, real scenarios, and #1283 policy are in place.
