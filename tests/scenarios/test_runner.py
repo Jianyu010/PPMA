@@ -164,9 +164,7 @@ def test_three_repeats_write_to_separate_attempt_artifact_roots(
         return {"state": "OBSERVED_PASS", "calls_used": 0}
 
     monkeypatch.setattr(runner, "_case_result", record)
-    monkeypatch.setattr(
-        socket, "socket", lambda *args, **kwargs: pytest.fail("unexpected network")
-    )
+    monkeypatch.setattr(socket, "socket", lambda *args, **kwargs: pytest.fail("unexpected network"))
     report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite")], expected_exit=0)
     assert report["repeats_per_case"] == 3
     assert len(observed) == len(set(observed)) == 3
@@ -186,22 +184,13 @@ def test_preexisting_attempt_artifacts_block_without_executing_child(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An interrupted or retried workflow cannot adopt a stale PASS artifact."""
-    stale = (
-        tmp_path
-        / "receipt"
-        / "cases"
-        / "attempt-0001"
-        / "synthetic-family"
-        / "synthetic"
-    )
+    stale = tmp_path / "receipt" / "cases" / "attempt-0001" / "synthetic-family" / "synthetic"
     stale.mkdir(parents=True)
     (stale / "marker.txt").write_text("old-pass", encoding="utf-8")
     monkeypatch.setattr(
         runner, "_case_result", lambda *args, **kwargs: pytest.fail("stale attempt ran")
     )
-    monkeypatch.setattr(
-        socket, "socket", lambda *args, **kwargs: pytest.fail("unexpected network")
-    )
+    monkeypatch.setattr(socket, "socket", lambda *args, **kwargs: pytest.fail("unexpected network"))
     report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite")])
     assert report["cases"][0]["state"] == "BLOCKED"
     assert report["cases"][0]["reason"] == "existing attempt artifacts; stale evidence refused"
