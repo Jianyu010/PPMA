@@ -59,8 +59,8 @@ def _report(archive: bytes, agent: str, model: str) -> tuple[str, bytes] | None:
         infos = zipped.infolist()
         if not infos or len(infos) > MAX_ENTRIES:
             return None
-        if sum(info.file_size for info in infos) > MAX_UNCOMPRESSED:
-            return None
+        # Only report members are ever read, and each is capped by MAX_REPORT below: the cassette
+        # and log beside the report neither count against it nor get decompressed (#563 review F11).
         best: tuple[str, bytes] | None = None
         for info in infos:
             name = info.filename

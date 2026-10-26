@@ -21,7 +21,7 @@ REPORT = {
 
 def _zip(files: dict[str, str]) -> bytes:
     buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as archive:
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for name, text in files.items():
             archive.writestr(name, text)
     return buffer.getvalue()
@@ -182,13 +182,18 @@ def test_the_newest_report_survives_a_failed_listing_of_one_run(tmp_path: Path) 
 
 
 def test_two_matching_reports_in_one_archive_pick_the_newest(tmp_path: Path) -> None:
-    """F9: ``infolist()`` follows upload order, so the name's stamp decides, not the position."""
+    """F9: ``infolist()`` follows upload order, so the name's stamp decides, not the position.
+
+    The older report is written first on purpose (#563 review F10): a first-match scan would then
+    return it, and only the newest-name rule passes.
+    """
+    newer = json.dumps(
+        {"run": {"agent": "openai", "agent_model": "m"}, "metrics": {"model_calls": 2}}
+    )
     archive = _zip(
         {
-            "soak-20261025T000000000000Z.json": json.dumps(
-                {"run": {"agent": "openai", "agent_model": "m"}, "metrics": {"model_calls": 2}}
-            ),
             "soak-20261024T000000000000Z.json": json.dumps(REPORT),
+            "soak-20261025T000000000000Z.json": newer,
         }
     )
     copied, message = fetch_previous(
@@ -200,7 +205,32 @@ def test_two_matching_reports_in_one_archive_pick_the_newest(tmp_path: Path) -> 
     )
     assert copied is True
     assert message.startswith(f"soak previous: {tmp_path / 'soak-20261025T000000000000Z.json'}")
-    assert sorted(path.name for path in tmp_path.iterdir()) == ["soak-20261025T000000000000Z.json"]
+    written = tmp_path / "soak-20261025T000000000000Z.json"
+    assert sorted(path.name for path in tmp_path.iterdir()) == [written.name]
+    assert json.loads(written.read_text())["metrics"]["model_calls"] == 2  # the newer content
+
+
+def test_a_large_cassette_beside_the_report_does_not_count_against_it(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """F11: only report members are read, so the cassette's size cannot block the fetch."""
+    monkeypatch.setattr(ci_soak_previous, "MAX_UNCOMPRESSED", 4096)
+    archive = _zip(
+        {
+            "soak-20261025T000000000000Z.json": json.dumps(REPORT),
+            "soak-20261025T000000000000Z.cassette.json": "a" * 1_000_000,
+        }
+    )
+    assert len(archive) < 4096  # the archive is small; only the cassette member is large
+    copied, message = fetch_previous(
+        Fake([_run(20)], {20: [_artifact(1, "2026-10-25T00:00:00Z")]}),
+        lambda _: archive,
+        tmp_path,
+        agent="openai",
+        model="m",
+    )
+    assert copied is True
+    assert message.endswith("(artifact 1)")
 
 
 def test_an_archive_without_a_matching_report_is_not_written(tmp_path: Path) -> None:
