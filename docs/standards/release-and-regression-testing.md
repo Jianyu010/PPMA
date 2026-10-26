@@ -103,7 +103,7 @@ Each higher cadence runs everything the lower ones run, plus more.
 | Cadence | Runs | Humans | On | Pass does | Fail does |
 |---|---|---|---|---|---|
 | Nightly | every nightly-tier case on the configured main platform and pinned backend | none | tip of main, every night | tags the build `X.Y.(Z+1)` (section 2) | no tag; fix forward the next working day |
-| Weekly | every nightly- and weekly-tier case, on the main platform and pinned backend | none | the latest green nightly, at the weekend | tags the build as a rollback point | firefight: a priority fix within the week |
+| Weekly | every nightly- and weekly-tier case, on the main platform and pinned backend | none | the latest green nightly, on the weekly day (section 13) | tags the build as a rollback point | firefight: a priority fix within the week |
 | Biweekly | every automated case (all three tiers) on every supported platform and backend, plus every counted manual case | testers sign off | the candidate (3.1) | the release PR tags `X.(Y+1).0` on that exact SHA | firefight Tue to Fri; if not re-proved by Friday, skip the release |
 
 The repository **pins and records the nightly platform, backend, agent and model**; the weekly
@@ -117,7 +117,7 @@ row labels (12.2); the standard does not assume a particular vendor or operating
 | When | What happens |
 |---|---|
 | Every night | Nightly on the tip of main. After a fix for a red nightly merges, someone starts the nightly by hand on the new tip, so the day's version is tagged the same day. |
-| Weekend | Weekly on the latest green nightly. Promotes probation cases that passed (11.1) and refreshes the reservoir index (11.5). |
+| Weekly day (section 13) | Weekly on the latest green nightly. Promotes probation cases that passed (11.1) and refreshes the reservoir index (11.5). A repository may put the weekly on the cutoff day: then, in a release week, the automated biweekly on the candidate is that week's weekly (it is a superset), and a green biweekly also tags the rollback point. |
 | Second Tuesday | **Cutoff:** that morning's green nightly becomes the candidate. Its SHA, dependency lock, fixture revision, backend and model pins and the case-tree revision are frozen. Later merges wait for the next cycle. |
 | Tue to Thu | Testers run the manual cases on the candidate; the automated biweekly runs on it in parallel on every platform row. |
 | Thursday evening | Someone stamps the candidate PASS or FAIL from the combined evidence. |
@@ -664,6 +664,10 @@ These run in every PR's checks, with no model calls and no network:
     retired. Twice that sum (one attempt plus one retry reserve) must stay within the nightly call
     and minute budgets.
   - The nightly uses the same call budget as its run cap.
+  - **Deterministic cases** (every backend they list is the repository's no-model backend, such as
+    a fake profile) make no model calls. A repository may run them in a separate nightly job with
+    its own minute budget; they then count against neither the call nor the minute budget above,
+    and twice their summed minutes must stay within that job's budget.
 - **Expected failures:** every `expect_failures[].invariant` is waivable (9.1), each entry has a
   non-empty `reason` and a valid **zero-based `predicate` index**. The referenced predicate must
   positively assert the failure on its actual source; an arbitrary predicate is not sufficient.
@@ -797,10 +801,11 @@ the scenarios replacing them have proved themselves.
 | latency bar | a 5% increase, widened only after measuring noise | that metric only |
 | baseline | median of last 5 green runs, same key | NO_BASELINE below 5 |
 | nightly budget | 300 model calls, 45 minutes (with retry reserve) | revise after the first measured weeks |
+| deterministic-case budget | none: deterministic cases share the nightly budget | a separate job and minute budget is allowed (11.2) |
 | quarantine | at most 14 days; expired counts again | renewal needs a new reason |
 | probation | one green weekly (automated), one PASS sign-off (manual) | |
 | nightly time | 02:00 local | |
-| weekly | Saturday, on the latest green nightly | |
+| weekly | Saturday, on the latest green nightly | may be moved, e.g. to the cutoff day (3.1) |
 | biweekly | candidate on the second Tuesday; stamp Thursday; release Friday | skip the release if not re-proved by Friday |
 | artifact retention | 30 days | |
 | PR gate mode | report-only until adopted | one switch for all rows except the reservoir-close rule, which always fails |
