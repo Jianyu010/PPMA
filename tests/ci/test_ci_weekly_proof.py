@@ -29,7 +29,9 @@ def zipped(members: dict[str, object]) -> bytes:
     return raw.getvalue()
 
 
-def fake_data() -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], dict[int, bytes]]:
+def fake_data() -> tuple[
+    dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], dict[int, bytes]
+]:
     run = {
         "id": RUN_ID, "run_attempt": ATTEMPT, "name": "Cadence evidence (report-only)",
         "path": ".github/workflows/cadence-evidence.yml", "event": "schedule",
@@ -38,9 +40,14 @@ def fake_data() -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, An
     }
     jobs = []
     for name, steps in JOBS.items():
-        steps_data = [{"name": step + (" Weekly cases" if step == "Execute zero-model-call" else ""),
-                       "status": "completed", "conclusion": "success"}
-                      for step in steps]
+        steps_data = [
+            {
+                "name": step + (" Weekly cases" if step == "Execute zero-model-call" else ""),
+                "status": "completed",
+                "conclusion": "success",
+            }
+            for step in steps
+        ]
         jobs.append({"name": name, "run_id": RUN_ID, "run_attempt": ATTEMPT,
                      "status": "completed", "conclusion": "success", "steps": steps_data})
 
