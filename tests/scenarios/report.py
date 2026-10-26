@@ -145,8 +145,9 @@ def render_scenario(
             or len({pin.case_hash for pin in case_pins.values()}) != len(case_pins)
         ):
             raise ValueError("trusted manifest needs one distinct, valid case pin per selected case")
+    # Snapshot the runner's manifest once; a mutable mapping cannot drift during rendering.
     trusted_pins = (
-        case_pins if case_pins is not None else {case.id: expected_pin for case in cases}
+        dict(case_pins) if case_pins is not None else {case.id: expected_pin for case in cases}
     )
     if result.required_invariants != required_invariants or any(
         vote.required_invariants != required_invariants for vote in result.cases
@@ -295,7 +296,7 @@ def render_scenario(
             else {**asdict(expected_pin), "case_hash": None}
         ),
         "case_evidence_pins": (
-            {case_id: asdict(pin) for case_id, pin in sorted(case_pins.items())}
+            {case_id: asdict(pin) for case_id, pin in sorted(trusted_pins.items())}
             if case_pins is not None
             else None
         ),
