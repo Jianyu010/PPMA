@@ -15,7 +15,7 @@ import os
 import re
 import sys
 import tempfile
-from datetime import UTC, date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -116,7 +116,7 @@ def snapshot(
     ):
         result["reason"] = "invalid exact-SHA, Actions identity, UTC clock or upstream statuses"
         return result
-    local = now.astimezone(timezone(timedelta(hours=8)))
+    # `now` is the authenticated Actions run creation time, not this job's\n    # completion clock: Weekly can finish after midnight Beijing.\n    local = now.astimezone(timezone(timedelta(hours=8)))
     # D11: release Fridays are anchored at 2026-10-23; the candidate is the preceding Tuesday.
     release_friday = local.date() + timedelta(days=3)
     if local.weekday() != 1 or local.hour < 22 or (release_friday - ANCHOR).days % 14 != 0:
@@ -179,6 +179,14 @@ def _atomic_json(destination: Path, value: dict[str, Any]) -> None:
     os.replace(temporary, destination)
 
 
+def _parse_run_created_at(value: str) -> datetime:
+    """Fail closed on invalid or non-UTC Actions run creation timestamps."""
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return datetime.min
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, type=Path)
@@ -186,6 +194,7 @@ def main() -> int:
     parser.add_argument("--nightly-run-id", required=True, type=int)
     parser.add_argument("--nightly-attempt", required=True, type=int)
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--run-created-at", required=True)
     args = parser.parse_args()
     upstream = {
         key: os.environ.get(name, "")
@@ -201,7 +210,7 @@ def main() -> int:
         sha=args.sha,
         nightly_run_id=args.nightly_run_id,
         nightly_attempt=args.nightly_attempt,
-        now=datetime.now(UTC),
+        now=_parse_run_created_at(args.run_created_at),
         upstream=upstream,
         agent=os.environ.get("SOAK_AGENT", ""),
         backend_revision=os.environ.get("SOAK_BACKEND_REVISION", ""),
