@@ -7,7 +7,7 @@ implementation: documented
 differs_by: route
 platforms: [linux]
 backends: [any]
-budget: {calls: 2, minutes: 3}
+budget: {calls: 2, minutes: 4}
 setup: {profile: fake, ui: web, languages: [en, zh]}
 steps:
   # Gear menu → General page. Each menu item's advertised action is opening its sheet, and each
@@ -22,27 +22,74 @@ steps:
   - gui: {action: click, role: button, name: {en: "Privacy What apps and engines may see", zh: "隐私 应用和模型能看到什么"}}
   - gui: {action: expect, role: dialog, name: {en: Privacy, zh: 隐私}}
   - gui: {action: expect, role: heading, name: {en: "What your AI engines may see", zh: "AI 模型能看到什么"}}
-  - gui: {action: click, role: button, name: {en: "Back to General", zh: 返回通用}}
+  - gui: {action: click, role: button, name: {en: "Back to General", zh: "返回通用"}}
   - gui: {action: expect, role: dialog, name: {en: General, zh: 通用}}
+  # Timezone page: the two exclusive choices are radios; the detected-zone label carries a
+  # machine-specific timezone, so only the fixed label is name-stable. Checking it must reveal
+  # the timezone picker, which is what that choice advertises.
+  - gui: {action: click, role: button, name: {en: "Timezone The time PPMA writes in", zh: "时区 PPMA 记录时间所用的时区"}}
+  - gui: {action: expect, role: dialog, name: {en: Timezone, zh: 时区}}
+  - gui: {action: expect, role: radio, name: {en: "Always use one timezone PPMA keeps it, wherever this computer is.", zh: "固定使用一个时区 无论电脑在哪里，PPMA 都用这个时区。"}}
+  - gui: {action: check, role: radio, name: {en: "Always use one timezone PPMA keeps it, wherever this computer is.", zh: "固定使用一个时区 无论电脑在哪里，PPMA 都用这个时区。"}}
+  - gui: {action: expect, role: combobox, name: {en: "Timezone to use", zh: "要使用的时区"}}
+  - gui: {action: click, role: button, name: {en: "Back to General", zh: "返回通用"}}
+  - gui: {action: expect, role: dialog, name: {en: General, zh: 通用}}
+  # Language page: choosing a language reloads the app, so the radios are asserted but not
+  # clicked; the check action is proven on the timezone radio above.
+  - gui: {action: click, role: button, name: {en: "Language · 语言 English · 简体中文", zh: "语言 · Language English · 简体中文"}}
+  - gui: {action: expect, role: dialog, name: {en: Language, zh: 语言}}
+  - gui: {action: expect, role: radio, name: {en: "Same as this computer Follows your browser's language.", zh: "跟随系统 跟随浏览器的语言设置。"}}
+  - gui: {action: expect, role: radio, name: {en: English, zh: English}}
+  - gui: {action: click, role: button, name: {en: "Back to General", zh: "返回通用"}}
+  - gui: {action: expect, role: dialog, name: {en: General, zh: 通用}}
+  # About page: the bug-report copy control that names versions only.
+  - gui: {action: click, role: button, name: {en: "About PPMA Version, for bug reports", zh: "关于 PPMA 版本信息，用于反馈问题"}}
+  - gui: {action: expect, role: dialog, name: {en: "About PPMA", zh: "关于 PPMA"}}
+  - gui: {action: expect, role: button, name: {en: "Copy for a bug report", zh: "复制，用于反馈问题"}}
+  - gui: {action: click, role: button, name: {en: "Back to General", zh: "返回通用"}}
+  - gui: {action: expect, role: dialog, name: {en: General, zh: 通用}}
+  - gui: {action: click, role: button, name: {en: "Close settings", zh: "关闭设置"}}
+  # Import: the category dropdown governs what every uploaded file is treated as. Choosing a
+  # category changes the pending selection only; nothing is uploaded.
+  - gui: {action: click, role: button, name: {en: Settings, zh: 设置}}
+  - gui: {action: click, role: menuitem, name: {en: "Import Bring in what you already have", zh: "导入 把已有的资料导进来"}}
+  - gui: {action: expect, role: dialog, name: {en: Import, zh: 导入}}
+  - gui: {action: expect, role: combobox, name: {en: "What do these files contain?", zh: "这些文件里是什么内容？"}}
+  - gui: {action: select, role: combobox, name: {en: "What do these files contain?", zh: "这些文件里是什么内容？"}, value: {en: "General / non-sensitive", zh: "一般 / 不敏感"}}
+  - gui: {action: click, role: button, name: {en: "Close settings", zh: 关闭设置}}
+  # Proactivity: the dial, its preset buttons and the interruption limits under it.
+  - gui: {action: click, role: button, name: {en: Settings, zh: 设置}}
+  - gui: {action: click, role: menuitem, name: {en: "Proactivity How readily PPMA acts on its own", zh: "主动程度 PPMA 主动做事的程度"}}
+  - gui: {action: expect, role: dialog, name: {en: Proactivity, zh: 主动程度}}
+  - gui: {action: expect, role: slider, name: {en: "How proactive PPMA is", zh: "PPMA 的主动程度"}}
+  - gui: {action: expect, role: button, name: {en: Balanced, zh: 适中}}
+  - gui: {action: expect, role: textbox, name: {en: "Quiet hours start", zh: "安静时段开始"}}
+  - gui: {action: expect, role: spinbutton, name: {en: "Daily interruption limit", zh: "每日打扰上限"}}
   - gui: {action: click, role: button, name: {en: "Close settings", zh: 关闭设置}}
   # Backup and export: the export control and its unencrypted-copy warning live here.
   - gui: {action: click, role: button, name: {en: Settings, zh: 设置}}
   - gui: {action: click, role: menuitem, name: {en: "Backup and export Keep a copy, take your data out", zh: "备份与导出 留一份副本，或把数据带走"}}
-  - gui: {action: expect, role: dialog, name: {en: "Backup and export", zh: 备份与导出}}
+  - gui: {action: expect, role: dialog, name: {en: "Backup and export", zh: "备份与导出"}}
   - gui: {action: expect, role: heading, name: {en: Export, zh: 导出}}
-  - gui: {action: expect, role: button, name: {en: "Export as zip", zh: 导出为 zip}}
+  - gui: {action: expect, role: button, name: {en: "Export as zip", zh: "导出为 zip"}}
   - gui: {action: click, role: button, name: {en: "Close settings", zh: 关闭设置}}
   # Apps: linking is offered from the Configure app sheet.
   - gui: {action: click, role: button, name: {en: Settings, zh: 设置}}
   - gui: {action: click, role: menuitem, name: {en: "Configure app Connect apps through the bridge", zh: "配置应用 通过桥接程序连接你的应用"}}
-  - gui: {action: expect, role: dialog, name: {en: "Configure app", zh: 配置应用}}
-  - gui: {action: expect, role: button, name: {en: "Link an app", zh: 连接应用}}
+  - gui: {action: expect, role: dialog, name: {en: "Configure app", zh: "配置应用"}}
+  - gui: {action: expect, role: button, name: {en: "Link an app", zh: "连接应用"}}
   - gui: {action: click, role: button, name: {en: "Close settings", zh: 关闭设置}}
-  # Engines: the model page names the main agent slot the owner configures.
+  # Engines: the model page's Backend dropdown, its test button and the usage-warning controls.
+  # Selecting the already-saved Backend proves the dropdown is bound without changing the engine.
   - gui: {action: click, role: button, name: {en: Settings, zh: 设置}}
   - gui: {action: click, role: menuitem, name: {en: "Configure your model Main agent and System-1", zh: "配置模型 主智能体与 System-1"}}
-  - gui: {action: expect, role: dialog, name: {en: "Configure your model", zh: 配置模型}}
-  - gui: {action: expect, role: heading, name: {en: "Main agent", zh: 主智能体}}
+  - gui: {action: expect, role: dialog, name: {en: "Configure your model", zh: "配置模型"}}
+  - gui: {action: expect, role: heading, name: {en: "Main agent", zh: "主智能体"}}
+  - gui: {action: expect, role: combobox, name: {en: Backend, zh: 接入方式}}
+  - gui: {action: select, role: combobox, name: {en: Backend, zh: 接入方式}, value: {en: "Claude Code", zh: "Claude Code"}}
+  - gui: {action: expect, role: button, name: {en: "Test connection for the main agent", zh: "测试连接：主智能体"}}
+  - gui: {action: expect, role: heading, name: {en: "Usage warning", zh: "用量提醒"}}
+  - gui: {action: expect, role: spinbutton, name: {en: "Billable tokens this session", zh: "本次会话的计费 token"}}
   - gui: {action: click, role: button, name: {en: "Close settings", zh: 关闭设置}}
   # The walk must not wedge the app: the request box still submits a real ledger event.
   - gui: {action: fill, role: textbox, name: {en: "Ask PPMA", zh: 交给 PPMA}, value: "Summarize fictional project Atlas."}

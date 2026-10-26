@@ -2,8 +2,9 @@ id: gui-controls
 title: Every key GUI control performs its advertised action
 goal: >
   The web GUI controls remain accessible and correctly bound to the owner routes: weekly
-  request-box and Settings/Privacy/Backup/export/Apps/model control seeds in English and 简体中文.
-  Nightly main-path coverage is a target, not an enforced guarantee until gui cases are executable.
+  request-box and Settings/General/Privacy/Import/Proactivity/Backup/export/Apps/model/About
+  control seeds in English and 简体中文. Nightly main-path coverage is a target, not an enforced
+  guarantee until gui cases are executable.
 family: gui
 feature_issue: 1293
 owner: "@Jianyu010"
