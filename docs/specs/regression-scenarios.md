@@ -808,14 +808,14 @@ and its `merge-gate` are unchanged (Amendment 4); the cadence policy itself is A
 
 | Cadence | Evidence on the exact SHA | Allows | Refuses, and what happens instead |
 |---|---|---|---|
-| nightly | PASS: `check`, soak and live all green, and no hard-invariant failure | the nightly tag `X.Y.(Z+1)` (Amendment 14) | — |
+| nightly | PASS: `check`, soak, live and the parallel fake-profile job all green, and no hard-invariant failure | the nightly tag `X.Y.(Z+1)` (Amendment 14) | — |
 | nightly | FAIL, BLOCKED, NOT_RUN or STALE | nothing | no tag; fix forward or wait for a later night that proves the same SHA; a newer failure is never replaced by an older PASS |
 | nightly | an LLM narrative finding | an advisory issue only | never vetoes a tag, checkpoint or release (Amendment 10) |
-| weekly | PASS: ≥1 counted case passes, the rate is reported with a warning below 2/3 (D4) | the immutable checkpoint tag `weekly-YYYY-MM-DD`, and a promotion PR for cases that passed probation | does not authorize a stable release or a nightly tag |
+| weekly | PASS: the live and fake-profile jobs green and ≥1 counted case passes, the rate is reported with a warning below 2/3 (D4) | the immutable checkpoint tag `weekly-YYYY-MM-DD`, and a promotion PR for cases that passed probation | does not authorize a stable release or a nightly tag |
 | weekly | FAIL (including 0 counted passes), BLOCKED, NOT_RUN or STALE | nothing | keep the previous checkpoint; triage the failed vote (D6); a rerun is a new run on the same SHA, never a relabelled PASS |
 | biweekly | PASS on every required automated row (§9, §15; ≥2/3 per row, D4) **and** every required manual sign-off current on the same SHA (D1, D10) | that week's `weekly-YYYY-MM-DD` checkpoint, and Friday's release PR cutting `X.(Y+1).0`; the PR merges behind `merge-gate` and `ppma-vX.(Y+1).0` follows its head (Amendment 4) | — |
 | biweekly | any required row FAIL, or a failing manual sign-off | nothing | skip the release, or fix on a new SHA that is proved again; never promote an unverified checkpoint |
-| biweekly | BLOCKED: a required runner, backend or judge is unavailable | nothing | no release that Friday; missing infrastructure is never a PASS |
+| biweekly | BLOCKED: a required runner, backend or judge is unavailable, or a required manual sign-off is missing (absent, not failing and not stale) | nothing | no release that Friday; missing infrastructure or a missing sign-off is never a PASS (§9; Amendment 16 point 4) |
 | biweekly | STALE: a row or sign-off for another SHA, `case_hash`, platform, backend, agent or model | nothing | the stale evidence counts as missing, not as `NOT_RUN (manual)` |
 | any cadence | a counted PASS plus any hard-invariant failure | nothing | the hard invariant fails the run whatever the vote or the judge says (§8.1); no probabilistic vote overrides it |
 | any cadence, optional macOS row | FAIL, BLOCKED or STALE | nothing | reported and triaged; never blocks a release, including a macOS-only feature case such as EventKit (D10) |
