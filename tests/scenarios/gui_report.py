@@ -9,9 +9,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+from collections.abc import Callable
 from contextlib import redirect_stdout
 from io import StringIO
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
