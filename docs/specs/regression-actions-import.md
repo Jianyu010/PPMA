@@ -28,11 +28,22 @@ history write. Unexpected files, symlinks, traversal, duplicate members,
 invalid numeric values, private fields, changed SHA/run identity, and digest
 mismatches fail closed. A second runner importing the same record is idempotent;
 a conflicting identity cannot overwrite existing evidence. The Actions importer,
-direct offline `ingest`, and baseline readers now share one portable-history
-atomic directory lock (`.import-lock`, 60-second bounded wait). Readers take
-a consistent snapshot and cannot consume records from an importer that later
+direct offline `ingest`, and Windows baseline readers share one portable-history
+atomic directory lock (`.import-lock`, 60-second bounded wait). POSIX baseline
+readers instead take a shared directory `flock`, coordinated with writers'
+exclusive `flock` after they acquire the portable lock. Readers take a
+consistent snapshot and cannot consume records from an importer that later
 rolls back. The lock spans the authenticated final run/attempt rechecks, so a
 busy timeout means **a writer may still be alive**, not an abandoned lock.
+On POSIX filesystems where readers use the shared `flock`, writers first
+acquire the portable `.import-lock`, then the exclusive `flock`.
+Therefore a writer stalled on the portable lock cannot hold the POSIX
+exclusive lock and block read-only snapshots. Windows readers still use the
+portable directory lock and can be blocked by its stale holder.
+A writer that has acquired both locks can still make authenticated Actions
+requests and temporarily block shared readers; a 60-second reader timeout is
+**BLOCKED**, never a fabricated green result. This is a bounded availability
+improvement, not proof of crash-safe distributed transactions.
 Non-cooperating external filesystem writers are outside this guarantee. Before writing, an `.import-incomplete` marker
 is created; it is removed only after a successful import or complete rollback.
 The baseline reader rejects any history retaining this marker. Rollback attempts
@@ -69,8 +80,8 @@ must inspect the lock and marker before retrying; neither is silently cleared.
 Missing histories are read as `NO_BASELINE` without creating a directory.
 On POSIX filesystems supporting advisory directory `flock`, readers now
 acquire a shared lock on the existing history directory **without writes**,
-while cooperating writers acquire the exclusive lock before the portable
-`.import-lock`; read-only exported archives can be compared without a
+while cooperating writers acquire the portable `.import-lock` **first** and
+the exclusive POSIX lock **second**; read-only exported archives can be compared without a
 writable mount and without an unlocked partial read. Unsupported POSIX
 filesystems fail closed. Windows (without POSIX `fcntl`) still requires a
 writable isolated history and its portable directory lock. Never bypass the

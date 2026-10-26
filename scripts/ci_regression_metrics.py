@@ -219,9 +219,12 @@ def _history_lock(history: Path) -> Iterator[None]:
         raise MetricsError("metric history directory unavailable") from exc
     if history.is_symlink() or (history / "records").is_symlink():
         raise MetricsError("unsafe metric history path")
+    # Wait for the portable lock *before* holding the POSIX exclusive lock.
+    # A stale/busy .import-lock must not prevent read-only baseline snapshots.
+    # No records are touched until both locks have been acquired.
     with (
-        _history_flock(history, shared=False),
         _history_directory_lock(history),
+        _history_flock(history, shared=False),
     ):
         yield
 

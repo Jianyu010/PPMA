@@ -6,10 +6,13 @@ import os
 import sys
 import tempfile
 import unittest
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import UTC, datetime, tzinfo
 from pathlib import Path
+from threading import Event
 from typing import Any, Self
 from unittest.mock import patch
 
@@ -184,6 +187,45 @@ class TestRegressionMetrics(unittest.TestCase):
                     self._compare(run(7))
             else:
                 assert self._compare(run(7))["state"] == "NO_BASELINE"
+        assert not (self.history / ".import-lock").exists()
+
+    @unittest.skipIf(os.name == "nt", "POSIX shared locks are required")
+    def test_stalled_portable_writer_does_not_block_read_only_baseline(self) -> None:
+        """F15: a stalled .import-lock must not hold a POSIX exclusive flock."""
+        from scripts import ci_regression_metrics as metrics
+
+        self.history.mkdir()
+        writer_waiting = Event()
+        release_portable = Event()
+        original = metrics._history_directory_lock
+
+        @contextmanager
+        def observe_wait(history: Path) -> Iterator[None]:
+            writer_waiting.set()
+            if not release_portable.wait(15):
+                raise AssertionError("synthetic portable lock was never released")
+            with original(history):
+                yield
+
+        def writer() -> None:
+            with metrics._history_lock(self.history):
+                pass
+
+        # Deterministic two-worker handoff: the writer is paused before the
+        # portable lock while the independent POSIX reader must complete.
+        # No real stale lock or 60-second retry cycle is necessary.
+        with (
+            patch.object(metrics, "_history_directory_lock", observe_wait),
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            waiting_writer = pool.submit(writer)
+            try:
+                assert writer_waiting.wait(15), "writer never reached portable lock"
+                reader = pool.submit(self._compare, run(7))
+                assert reader.result(timeout=15)["state"] == "NO_BASELINE"
+            finally:
+                release_portable.set()
+            waiting_writer.result(timeout=15)
         assert not (self.history / ".import-lock").exists()
 
     def test_failed_multi_case_ingest_rolls_back_all_new_records(self) -> None:
