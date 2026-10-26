@@ -10,10 +10,17 @@ from ppma.api.gui import ASSETS
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
-def test_feed_long_body_details_preserve_content_and_open_state_across_updates() -> None:
+@pytest.mark.parametrize("escaped", [False, True])
+def test_feed_long_body_details_preserve_content_and_open_state_across_updates(
+    escaped: bool,
+) -> None:
     feed = (ASSETS / "js" / "feed.js").as_uri()
     client = (ASSETS / "js" / "client.js").as_uri()
-    script = """
+    artifact_link = "[brief.md](/_local/artifacts/task/" + "a" * 64 + "?space=me)"
+    if escaped:
+        artifact_link = artifact_link.replace("(", r"\(").replace("_", r"\_")
+    script = (
+        """
       import assert from "node:assert/strict";
       class TestNode {
         constructor(tag, text = null) {
@@ -35,7 +42,8 @@ def test_feed_long_body_details_preserve_content_and_open_state_across_updates()
         createElementNS:(_,t)=>new TestNode(t), createTextNode:t=>new TestNode("text",t)};
       globalThis.CSS = {escape:v=>v};
       let streamController;
-      globalThis.window = {location:{search:""}, setTimeout, clearTimeout};
+      globalThis.window = {location:{search:""}, localStorage:{getItem:()=>"en"},
+        setTimeout, clearTimeout};
       const long = "A real pending question with enough context. " + "x".repeat(260) +
         "\\nSecond paragraph contains the full tail.";
       const short = {id:"short",kind:"notification",status:"done",severity:"info",
@@ -45,9 +53,11 @@ def test_feed_long_body_details_preserve_content_and_open_state_across_updates()
       const question = {id:"long",kind:"question",status:"pending",severity:"warning",
         title:"Choose a plan",body:long,options:["Keep it","Change it"],allow_free_text:false,
         decision_id:"d1",created_at:"2026-10-18T11:00:00Z"};
-      const artifact = {...short, id:"artifact", body:"[brief.md](/_local/artifacts/task/" +
-        "a".repeat(64) + "?space=me)"};
-      let upstream = [short, edge, html, question, artifact];
+      const artifact = {...short, id:"artifact", body:__ARTIFACT__};
+      const external = {...short, id:"external", body:"[evil](https://example.com" +
+        "/_local/artifacts/task/" + "a".repeat(64) + ")"};
+      const invalid = {...short, id:"invalid", body:"[bad](/_local/artifacts/task/not-a-hash)"};
+      let upstream = [short, edge, html, question, artifact, external, invalid];
       globalThis.fetch = async url => {
         if (url === "/_local/feed") return Response.json(upstream);
         if (url === "/_local/feed/events") return new Response(new ReadableStream({
@@ -64,6 +74,8 @@ def test_feed_long_body_details_preserve_content_and_open_state_across_updates()
       const button = (node,text) => node.flatten().find(n=>n.tag==="button"&&n.textContent===text);
       await flush(); await flush();
       assert.ok(button(card("artifact"),"Download brief.md"), "artifact action is accessible");
+      assert.equal(button(card("external"),"Download evil"),undefined);
+      assert.equal(button(card("invalid"),"Download bad"),undefined);
       assert.equal(button(card("short"),"Details"),undefined,"short body has no toggle");
       assert.equal(button(card("edge"),"Details"),undefined,"threshold itself has no toggle");
       assert.equal(button(card("html"),"Details"),undefined,"markup-looking text stays plain text");
@@ -92,7 +104,10 @@ def test_feed_long_body_details_preserve_content_and_open_state_across_updates()
       button(card("long"),"Show less").events.click();
       assert.ok(button(card("long"),"Details"));
       app.dispose(); streamController.close(); console.log("ok");
-    """.replace("__FEED__", json.dumps(feed)).replace("__CLIENT__", json.dumps(client))
+    """.replace("__FEED__", json.dumps(feed))
+        .replace("__CLIENT__", json.dumps(client))
+        .replace("__ARTIFACT__", json.dumps(artifact_link))
+    )
     result = subprocess.run(
         ["node", "--input-type=module"],
         input=script,

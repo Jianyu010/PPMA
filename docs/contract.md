@@ -642,3 +642,5 @@ attachment with `application/octet-stream`, `nosniff` and `no-store`, or 404 whe
 is not completed, the artifact is not committed to that dispatch, or its bytes are unavailable
 in that space. Paths on the owner's filesystem are not accepted. Request-box answers can cite
 these links; the GUI downloads them with the owner header and never puts credentials in a URL.
+Feed accepts both plain and Markdown-escaped artifact links and renders a download button.
+Use that button: opening the internal URL directly does not supply the owner header.

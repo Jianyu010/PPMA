@@ -1179,3 +1179,5 @@ space-scoped state and file read ports. The inbox conversation receives a bounde
 committed artifacts with availability and authenticated local download URLs. `GET
 /_local/artifacts/{dispatch_id}/{file_id}` is loopback and owner-only and always downloads
 as an attachment; temporary workspace paths are never presented as permanent artifact locations.
+Feed recognizes plain and Markdown-escaped local artifact links and exposes authenticated
+download buttons; copying the internal URL into a browser does not supply owner authentication.
