@@ -10,7 +10,7 @@ From a trusted main Nightly job *after* a real scenario runner has written a
 complete `run.json` with three completed PASS repeats per active case:
 
 ```bash
-python scripts/ci_regression_publish.py \
+uv run --locked python -m scripts.ci_regression_publish \
   --run /private/runner/run.json \
   --out "$RUNNER_TEMP/regression-publish" \
   --expected-sha "$GITHUB_SHA" \
@@ -22,8 +22,8 @@ The command requires the source `run_id` to equal
 `actions-<GITHUB_RUN_ID>-<GITHUB_RUN_ATTEMPT>`, the exact 40-character
 SHA, PASS verdict, one or more valid active cases, exactly three green
 contiguous repeats, and no more than 256 sanitized records. A top-level PASS
-cannot hide a failed scenario, an empty/incomplete scenario case list, or a failed
-active case: the publisher refuses the entire run rather than uploading only
+cannot hide a failed scenario, an empty/incomplete scenario case list, a
+scenario with no active measured cases, or a failed active case: the publisher refuses the entire run rather than uploading only
 the passing subset. The current scenario result contract has no authoritative
 "skipped scenario" representation; a non-PASS scenario is rejected until the
 runner defines an explicit, verifiable not-applicable state (OpenCode F6). Non-active cases
@@ -57,6 +57,13 @@ runner, long-session CPU/RSS, five green comparable historical Actions runs,
 a one-command verified candidate report, #1288 actual platform E2E/manual
 sign-off and #1283 owner-approved release policy remain open. No release or
 PR merge gate is changed by this incremental producer staging support.
+
+An ordinary write/rename OSError emits a bounded errno and system error description
+without including the source or destination path, so a full disk and permission
+failure can be distinguished without leaking private runner filenames. The
+create-only final rename still has a concurrent-empty-directory replacement
+race on POSIX (OpenCode F11); do not stage to a shared writable parent while
+that hardening is pending.
 
 If temporary staging cleanup also fails, the CLI emits a separate `BLOCKED cleanup:`
 line identifying the hidden directory to inspect; this never permits upload.
