@@ -1110,8 +1110,9 @@ class AppRuntime:
         if command.confidence is None:
             # ADR-0045 point 4: a hand-built command with no confidence fails safe. Reading the
             # absence as 0.0 would auto-run it on a threshold-0 (`Just do it`) row. A `none` tool
-            # always runs, so its missing confidence decides nothing.
-            return OutcomePath.AUTO if tool.effect is ToolEffect.NONE else OutcomePath.ASKED
+            # always runs, so its missing confidence decides nothing. `==`, like
+            # `should_auto_execute`: a wire-form string effect still reads as `none`.
+            return OutcomePath.AUTO if tool.effect == ToolEffect.NONE else OutcomePath.ASKED
         auto = should_auto_execute(command.confidence, entry, tool)
         return OutcomePath.AUTO if auto else OutcomePath.ASKED
 

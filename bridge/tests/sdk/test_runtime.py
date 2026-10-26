@@ -1029,6 +1029,10 @@ async def test_an_effect_none_command_without_confidence_still_runs(
     cmd = command("demo.query_thing", confidence=0.9).model_copy(update={"confidence": None})
     assert runtime._route(cmd, tool) is OutcomePath.AUTO
 
+    # A hand-built manifest can hold the wire-form string; it must read as `none` too.
+    raw = tool.model_copy(update={"effect": "none"})
+    assert runtime._route(cmd, raw) is OutcomePath.AUTO
+
 
 async def test_registered_standard_command_executes(
     runtime: AppRuntime, backend: Any, command: CommandFactory
