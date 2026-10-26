@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import socket
@@ -58,7 +59,7 @@ def _invoke(
     assert report["stable_release"] == "NOT_AUTHORIZED"
     assert report["candidate_sha"] == "b" * 40
     assert "synthetic-model" not in json.dumps(report)
-    assert report["agent_sha256"] == runner.hashlib.sha256(b"openai").hexdigest()
+    assert report["agent_sha256"] == hashlib.sha256(b"openai").hexdigest()
     return cast(dict[str, Any], report)
 
 
@@ -188,7 +189,7 @@ def test_successful_child_never_kills_reaped_process_and_strips_ci_secrets(
     )
     result = runner._case_result(
         tmp_path,
-        SimpleNamespace(id="family"),
+        cast(runner.Scenario, SimpleNamespace(id="family")),
         case,
         "a" * 64,
         agent="openai",
@@ -212,7 +213,7 @@ def test_timeout_cleanup_failure_is_bounded_and_fail_closed(
         pid = 12345
 
         def wait(self, timeout: int | None = None) -> int:
-            raise subprocess.TimeoutExpired("worker", timeout)
+            raise subprocess.TimeoutExpired("worker", timeout or 0)
 
         def poll(self) -> None:
             return None
@@ -225,7 +226,7 @@ def test_timeout_cleanup_failure_is_bounded_and_fail_closed(
     monkeypatch.setattr(os, "killpg", denied)
     result = runner._case_result(
         tmp_path,
-        SimpleNamespace(id="family"),
+        cast(runner.Scenario, SimpleNamespace(id="family")),
         case,
         "a" * 64,
         agent="openai",
@@ -250,7 +251,7 @@ def test_timed_out_case_kills_process_group(
         def wait(self, timeout: int | None = None) -> int:
             self.calls += 1
             if self.calls == 1:
-                raise subprocess.TimeoutExpired("worker", timeout)
+                raise subprocess.TimeoutExpired("worker", timeout or 0)
             return -9
 
         def poll(self) -> None:
@@ -260,7 +261,7 @@ def test_timed_out_case_kills_process_group(
     monkeypatch.setattr(os, "killpg", lambda pid, sig: killed.append(pid))
     result = runner._case_result(
         tmp_path,
-        SimpleNamespace(id="family"),
+        cast(runner.Scenario, SimpleNamespace(id="family")),
         case,
         "a" * 64,
         agent="openai",
