@@ -124,6 +124,7 @@ def test_weekly_budget_pre_admission_reserves_all_lanes() -> None:
     assert "SCENARIO_MAX_CALLS <= 0" in scenario
     assert '[[ "$value" =~ ^[1-9][0-9]{0,5}$ ]]' in scenario
 
+
 @pytest.mark.parametrize(
     ("weekly_cap", "soak_cap", "live_cap", "allowed"),
     [
@@ -168,7 +169,6 @@ def test_weekly_d8_hard_cap_rejects_overrides_before_paid_work(
         assert result.stdout == "1140"
     else:
         assert "BLOCKED:" in result.stdout or "BLOCKED:" in result.stderr
-
 
 
 def test_uv_bootstraps_on_self_hosted_runner() -> None:
