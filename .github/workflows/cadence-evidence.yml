@@ -100,7 +100,7 @@ jobs:
     needs: audit
     if: ${{ needs.audit.result == 'success' && github.ref == 'refs/heads/main' }}
     runs-on: [self-hosted, ppma-gate]
-    timeout-minutes: 900
+    timeout-minutes: 360
     permissions:
       actions: read
       contents: read
