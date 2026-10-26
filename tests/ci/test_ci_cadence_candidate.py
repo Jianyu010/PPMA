@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 
-from scripts.ci_cadence_candidate import _atomic_json, snapshot
+from scripts.ci_cadence_candidate import _atomic_json, _parse_run_created_at, snapshot
 
 SHA = "a" * 40
 TUESDAY = datetime(2026, 11, 3, 15, 20, tzinfo=UTC)
@@ -86,6 +86,15 @@ class CandidateSnapshotTests(unittest.TestCase):
         assert self.report(now=WEEKLY_ONLY)["state"] == "NOT_DUE"
         assert self.report(now=datetime(2026, 11, 3, 13, 59, tzinfo=UTC))["state"] == "NOT_DUE"
         assert self.report(now=datetime(2026, 11, 6, 15, 30, tzinfo=UTC))["state"] == "NOT_DUE"
+
+    def test_post_midnight_weekly_completion_uses_run_creation_time(self) -> None:
+        # The scheduled Tuesday 23:00 Beijing run may finish Wednesday 00:30.
+        # Candidate intent must use authenticated Actions created_at, not wall time.
+        created = _parse_run_created_at("2026-11-03T15:00:00Z")
+        assert self.report(now=created)["state"] == "OBSERVED_INPUTS"
+        finished = datetime(2026, 11, 3, 16, 30, tzinfo=UTC)
+        assert self.report(now=finished)["state"] == "NOT_DUE"
+        assert self.report(now=_parse_run_created_at("invalid"))["state"] == "BLOCKED"
 
     def test_failed_skipped_cancelled_lane_never_freezes_candidate(self) -> None:
         for state in ("failure", "skipped", "cancelled"):
