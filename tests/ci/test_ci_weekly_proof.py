@@ -53,14 +53,14 @@ def fake_data() -> tuple[
         jobs.append({"name": name, "run_id": RUN_ID, "run_attempt": ATTEMPT,
                      "status": "completed", "conclusion": "success", "steps": steps_data})
 
-    night = {"state": "PASS", "sha": A, "run_id": 11, "attempt": 3}
+    night = {"state": "PASS", "sha": B, "run_id": 11, "attempt": 3}
     receipt = {
-        "candidate_sha": A, "nightly_run_id": 11, "nightly_attempt": 3,
+        "candidate_sha": B, "nightly_run_id": 11, "nightly_attempt": 3,
         "mode": "report-only; no promotion", "state": "BLOCKED",
         "weekly_checkpoint": "NOT_AUTHORIZED",
     }
     scenario = {
-        "candidate_sha": A, "tier": "weekly", "state": "BLOCKED",
+        "candidate_sha": B, "tier": "weekly", "state": "BLOCKED",
         "weekly_checkpoint": "NOT_AUTHORIZED", "backend": "fake",
         "planned_attempts": 1, "cases": [{"state": "OBSERVED_PASS"}],
         "observed_calls_used": 0, "observed_calls_complete": True,
@@ -120,6 +120,8 @@ class WeeklyProofTests(unittest.TestCase):
         gh = MockGH()
         report = self.assess(gh)
         assert report["state"] == "OBSERVED_PASS", report
+        assert report["source_sha"] == A
+        assert report["proven_nightly_sha"] == B
         assert set(report["artifact_sha256"]) == set(ARTIFACTS)
         assert gh.calls == 2
         assert all(report[field] == "NOT_AUTHORIZED" for field in (
@@ -144,6 +146,16 @@ class WeeklyProofTests(unittest.TestCase):
             payload = {name: json.loads(source.read(name))
                        for name in source.namelist()}
         payload["weekly-scenarios/scenario-execution.json"]["cases"] = []
+        gh.archives[2] = zipped(payload)
+        gh.artifacts[1]["digest"] = "sha256:" + hashlib.sha256(gh.archives[2]).hexdigest()
+        assert self.assess(gh)["state"] == "BLOCKED"
+
+    def test_candidate_must_match_the_authenticated_nightly_not_workflow_main(self) -> None:
+        gh = MockGH()
+        assert self.assess(gh)["state"] == "OBSERVED_PASS"
+        with zipfile.ZipFile(io.BytesIO(gh.archives[2])) as source:
+            payload = {name: json.loads(source.read(name)) for name in source.namelist()}
+        payload["weekly-execution.json"]["candidate_sha"] = A
         gh.archives[2] = zipped(payload)
         gh.artifacts[1]["digest"] = "sha256:" + hashlib.sha256(gh.archives[2]).hexdigest()
         assert self.assess(gh)["state"] == "BLOCKED"
