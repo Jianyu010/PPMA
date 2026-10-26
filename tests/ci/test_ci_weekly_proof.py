@@ -7,12 +7,12 @@ import io
 import json
 import socket
 import unittest
-
-import pytest
 import zipfile
 from copy import deepcopy
 from typing import Any
 from unittest.mock import patch
+
+import pytest
 
 from scripts.ci_weekly_proof import ARTIFACTS, JOBS, _zip_json, inspect
 
@@ -200,7 +200,7 @@ class WeeklyProofTests(unittest.TestCase):
 
     def test_zip_traversal_and_duplicate_are_rejected(self) -> None:
         for unsafe in ("../secrets.json", "/absolute", "C:evil", "a\\\\b", "./x"):
-            with self.subTest(unsafe=unsafe), pytest.raises(ValueError):
+            with self.subTest(unsafe=unsafe), pytest.raises(ValueError, match="unsafe artifact member"):
                 _zip_json(
                     zipped({"audit.json": {"ok": True}, unsafe: {"secret": False}}),
                     "audit.json",
