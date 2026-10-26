@@ -227,11 +227,15 @@ def test_failed_or_noncontiguous_repeat_is_not_eligible() -> None:
         attempts = bad["scenarios"][0]["cases"][0]["attempts"]
         attempts[1]["verdict"] = "FAIL"
         with pytest.raises(MetricsError, match="non-passing"):
-            stage_records(_write(tmp, bad), tmp / "failed", expected_sha=SHA, actions_run_id=42, attempt=2)
+            stage_records(
+                _write(tmp, bad), tmp / "failed", expected_sha=SHA, actions_run_id=42, attempt=2
+            )
         bad = example_run()
         bad["scenarios"][0]["cases"][0]["attempts"][2]["repeat"] = 4
         with pytest.raises(MetricsError, match="contiguous"):
-            stage_records(_write(tmp, bad), tmp / "skipped", expected_sha=SHA, actions_run_id=42, attempt=2)
+            stage_records(
+                _write(tmp, bad), tmp / "skipped", expected_sha=SHA, actions_run_id=42, attempt=2
+            )
         assert not (tmp / "failed").exists()
         assert not (tmp / "skipped").exists()
 
