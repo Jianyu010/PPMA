@@ -262,7 +262,7 @@ def close_duplicates(gh: GitHub, same: list[dict[str, Any]]) -> list[int]:
             gh,
             "PATCH",
             f"/issues/{number}",
-            {"state": "closed", "state_reason": "not planned"},
+            {"state": "closed", "state_reason": "not_planned"},
         )
     return closed
 

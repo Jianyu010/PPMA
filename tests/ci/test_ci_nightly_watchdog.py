@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import email.message
 import os
 import re
 import shutil
@@ -87,6 +88,11 @@ class FakeGitHub(GitHub):
             return {"number": 42}
         if method == "PATCH" and path.startswith("/issues/"):
             number = int(path.rsplit("/", 1)[1])
+            # GitHub accepts only these three, and rejects anything else with a 422 (#1312 F1).
+            if (body or {}).get("state_reason") not in ("completed", "not_planned", "reopened"):
+                raise urllib.error.HTTPError(
+                    path, 422, "invalid state_reason", email.message.Message(), None
+                )
             self.alarms = [a for a in self.alarms if int(a["number"]) != number]
             return {}
         return None
@@ -177,9 +183,9 @@ def test_two_alarms_for_one_night_become_one() -> None:
     gh = FakeGitHub([], alarms=[alarm(9, "2026-10-22"), alarm(5, "2026-10-22")])
     said = check(gh, NOW)
     assert said.endswith("; closed duplicate #9")
-    assert [(method, path) for method, path, _ in gh.writes()] == [
-        ("POST", "/issues/9/comments"),
-        ("PATCH", "/issues/9"),
+    assert gh.writes() == [
+        ("POST", "/issues/9/comments", {"body": "Duplicate of #5; closed."}),
+        ("PATCH", "/issues/9", {"state": "closed", "state_reason": "not_planned"}),
     ]
     assert [a["number"] for a in gh.alarms] == [5]
 
