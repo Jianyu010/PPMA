@@ -35,7 +35,7 @@ def test_strict_gui_actions_and_loopback_origin() -> None:
         {"action": "expect", "role": "heading", "name": "X", "value": "x"},
         {"action": "click", "role": ["button"], "name": "Ask"},
         {"action": "click", "role": "button", "name": {"en": "Ask"}},
-        {"action": "click", "role": "button", "name": {"en": "", "zh": "发送"}},
+        {"action": "click", "role": "button", "name": {"en": "", "zh": "提交"}},
     ):
         with pytest.raises(GuiCaseError):
             validate_gui_step(invalid)
@@ -80,7 +80,7 @@ def test_accessible_control_interactions_do_not_require_chromium() -> None:
 def test_localized_accessible_names_are_exact() -> None:
     class Page:
         def get_by_role(self, role: str, *, name: str, exact: bool) -> Any:
-            assert (role, name, exact) == ("button", "发送", True)
+            assert (role, name, exact) == ("button", "提交", True)
 
             class Locator:
                 def click(self, *, timeout: int) -> None:
@@ -90,7 +90,7 @@ def test_localized_accessible_names_are_exact() -> None:
 
     _perform(
         Page(),
-        {"action": "click", "role": "button", "name": {"en": "Ask", "zh": "发送"}},
+        {"action": "click", "role": "button", "name": {"en": "Ask", "zh": "提交"}},
         language="zh",
     )
 
