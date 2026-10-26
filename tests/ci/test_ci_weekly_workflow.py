@@ -112,7 +112,7 @@ def test_sha_selector_rejects_workspace_stdlib_shadowing_and_bad_proof(
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     # If cwd is importable, this raises before any real proof verification.
-    (workspace / "json.py").write_text('raise RuntimeError("workspace poisoned")\\n')
+    (workspace / "json.py").write_text('raise RuntimeError("workspace poisoned")\n')
     runner_temp = tmp_path / "runner"
     (runner_temp / "cadence-audit").mkdir(parents=True)
     source = {
