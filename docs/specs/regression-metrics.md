@@ -153,3 +153,57 @@ usage, model/backend/spec/env mismatches, stale SHA, tampering, run deduplicatio
 prompt leak, reset-marker integrity/time skew and known-record snapshots, non-finite JSON exponents,
 common credential
 shapes and legitimate `task-model-v2`-style identifiers.
+
+## Authenticated cross-run one-command report (advisory)
+
+For a **real** main Nightly candidate and up to 64 explicitly selected prior
+Nightly Actions run IDs, the following command retrieves all source artifacts
+through authenticated GitHub Actions APIs, checks SHA/attempt/ZIP digests and
+imports them into a **fresh private temporary history** before comparing. It
+never reads a pre-populated local history as proof, and duplicate prior run
+IDs cannot inflate the five-green baseline.
+
+```bash
+GITHUB_REPOSITORY=Jianyu010/PPMA GITHUB_TOKEN=<read-only-token> \
+  uv run --locked python -m scripts.ci_regression_evidence \
+  --candidate-run-id <candidate-actions-run-id> \
+  --candidate-sha <candidate-full-40-character-main-sha> \
+  --prior-run-id <older-run-id-1> --prior-run-id <older-run-id-2> \
+  --prior-run-id <older-run-id-3> --prior-run-id <older-run-id-4> \
+  --prior-run-id <older-run-id-5> \
+  --case core-confidence/respond-once \
+  --out report.json --markdown-out summary.md
+```
+
+The historical SHA comes from the authenticated Actions API, not a local
+manifest. The candidate SHA is caller-pinned; all runs must be completed,
+successful main Nightlies with a single unexpired
+`regression-metrics-<run-id>-<attempt>` artifact and verifiable digest.
+Any missing, stale, ambiguous or malformed requested source is **BLOCKED**,
+not a fabricated baseline. If fewer than five comparable three-repeat
+records remain, the result is **NO_BASELINE**. The JSON report lists source run IDs, attempts, SHAs, artifact SHA-256
+digests, case completion timestamps and **the exact five baseline selections**
+(rank 1 = newest). Non-comparable or older unselected sources remain visible as
+NOT_SELECTED; the candidate is labeled CANDIDATE and never joins its own
+baseline. The Markdown report also includes the same authenticated provenance
+table, not just aggregate metric deltas. Both remain **ADVISORY** until #1283.
+
+CLI outputs are create-only (no replacement of prior report files). JSON and
+Markdown are fully rendered before writing; if report rendering or file
+publication fails, newly created output files are removed and the command
+returns BLOCKED/exit 2. **Once both report files have been committed, a
+closed stdout pipe does not delete valid authenticated evidence**: stdout
+echo failure still exits 2 with a bounded diagnostic, but the complete
+create-only files remain available for inspection or a separately authorized
+upload. The CLI explicitly flushes redirected/buffered stdout inside the guarded
+write so a broken pipe cannot fail later at interpreter shutdown with an
+unhandled exit 120; closed streams are treated as BLOCKED too. This protects against ordinary partial-report failures, not a power
+loss during publication; callers must check the process exit code **and**
+artifact completeness before uploading either file.
+
+This does **not** implement the real scenario runner or Nightly upload step:
+as of 2026-10-26 the seed cases remain documented/NOT_RUN, so the command
+cannot manufacture genuine Actions artifacts. Synthetic offline tests use
+fake GitHub responses and never count as acceptance evidence. A real
+five-run comparison, CPU/RSS measurement, #1288 physical E2E and #1283
+owner-approved policy remain required before #1287 can close.
