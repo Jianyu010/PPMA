@@ -133,9 +133,27 @@ def _event_ids(message: Message) -> frozenset[str]:
     return frozenset((message.id, *strings(message.payload)))
 
 
+def named_ids(messages: Sequence[Message], about: Sequence[str] = ()) -> frozenset[str]:
+    """Every id the ask names: each event's own id and payload strings, and the records' text
+    (``about``), which carries the ids they name. A stage reads it to decide which entries it
+    is wrong without (#1114, review F10)."""
+    return frozenset(about) | frozenset(
+        text for message in messages for text in (message.id, *strings(message.payload))
+    )
+
+
 def _entry_tokens(entry: Entry) -> frozenset[str]:
-    """What an entry talks about: its category, claim text and claim data."""
-    return content_words((entry.category, entry.claim.text, *strings(entry.claim.data)))
+    """What an entry talks about: its category, claim text and claim data, and the containers
+    its handles name (ADR-0046): an item another app filed under "Errands" is about that name
+    too, and an event or record that says it shares the word (#1114, review F10)."""
+    return content_words(
+        (
+            entry.category,
+            entry.claim.text,
+            *strings(entry.claim.data),
+            *(handle.container for handle in entry.handles if handle.container),
+        )
+    )
 
 
 def _score(
@@ -157,6 +175,8 @@ def _score(
         points += 3
     if entry.entry_id in ids:
         points += 4
+    if any(handle.item_id in ids for handle in entry.handles):
+        points += 4  # an item another app names is the entry that holds its handle (ADR-0046)
     if any(link.to in ids for link in entry.links):
         points += 3
     if entry.hold is not None and entry.hold.work in ids:
@@ -354,11 +374,25 @@ def part(
         kept = permitted(every(), allowed)
         entries = {entry_id: surfaces.entries[entry_id] for entry_id in kept}
         reduced = replace(surfaces, entries=entries)
-        external_kept, internal_kept = select(
-            reduced, messages, budget=budget, must=must, keep=keep, about=about
-        )
+        external_kept, internal_kept = reduced.split()
+        blocks = surface_blocks(external_kept, internal_kept, reduced.open_work)
+        # Measured on the blocks already rendered: a permitted surface that fits is shown whole,
+        # and rendering it again only to learn that is the cost this slice exists to avoid
+        # (#1114, review F11).
+        size = measure(blocks[0].content, blocks[1].content)
+        if size > budget:
+            external_kept, internal_kept = select(
+                reduced,
+                messages,
+                budget=budget,
+                must=must,
+                keep=keep,
+                about=about,
+                size=size,
+            )
+            blocks = surface_blocks(external_kept, internal_kept, reduced.open_work)
         return (
-            surface_blocks(external_kept, internal_kept, reduced.open_work),
+            blocks,
             kept_labels(kept),
             withheld_of(shown, every(), kept),
         )

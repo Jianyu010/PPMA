@@ -10,10 +10,11 @@ stage controls.
 These asks read the part of the surface closest to what they judge instead: the ranking is
 ``closeness``'s (the gate's, #950), scored against the extracted records as well as the events,
 with the entries a record may have no word in common with yet still has to reach ahead of the
-closest others — the work PPMA has open on an entry and the entries that hold work (ADR-0039)
-first and uncapped, then the durable ``profile`` tier, which takes half the slice at most so it
-cannot crowd out the entries the records name. A surface that fits the budget is shown whole, so
-a small space, a replay cassette and a test surface read exactly what they read before.
+closest others — the work PPMA has open on an entry, the entries that hold work (ADR-0039) and
+the entries that hold the handle of an item the ask names (ADR-0046), all first and uncapped,
+then the durable ``profile`` tier, which takes half the slice at most so it cannot crowd out the
+entries the records name. A surface that fits the budget is shown whole, so a small space, a
+replay cassette and a test surface read exactly what they read before.
 """
 
 from collections.abc import Iterable, Sequence
@@ -39,15 +40,21 @@ deciding their cost.
 """
 
 
-def _must(surfaces: Surfaces, entry: Entry) -> bool:
+def _must(surfaces: Surfaces, named: frozenset[str], entry: Entry) -> bool:
     """Whether the ask is wrong without ``entry``, whatever the events and records say.
 
     A command's outcome or a reply may settle the work on an entry; a claim or a release names
-    the entry that holds work (ADR-0039). Packed before everything and outside the profile's
-    share: there are only ever a few, and a record that cannot see one duplicates it or leaves
-    the work unsettled (#1114, review F1, F6).
+    the entry that holds work (ADR-0039); and an item an event or record names by id is the entry
+    that holds its handle, whichever app reported it (ADR-0046) — one entry per item, so a second
+    one is a duplicate. Packed before everything and outside the profile's share: there are only
+    ever a few, and a record that cannot see one duplicates it or leaves the work unsettled
+    (#1114, review F1, F6, F10).
     """
-    return bool(surfaces.open_work.get(entry.entry_id)) or entry.hold is not None
+    return (
+        bool(surfaces.open_work.get(entry.entry_id))
+        or entry.hold is not None
+        or any(handle.item_id in named for handle in entry.handles)
+    )
 
 
 def _keep(entry: Entry) -> bool:
@@ -96,13 +103,15 @@ def part(
     surfaces.measured = size
     if size <= JURISDICTION_SLICE_TOKENS:
         return replace(surfaces.part(labeller, now=now, task=task), size=size)
+    about = _about(records)
+    named = closeness.named_ids(messages, about)
     return closeness.part(
         surfaces,
         labeller,
         messages,
         budget=JURISDICTION_SLICE_TOKENS,
         keep=_keep,
-        must=lambda entry: _must(surfaces, entry),
-        about=_about(records),
+        must=lambda entry: _must(surfaces, named, entry),
+        about=about,
         size=size,
     )

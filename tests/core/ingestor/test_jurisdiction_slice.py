@@ -18,10 +18,11 @@ import pytest
 
 from ppma.core.decisions import Delta
 from ppma.core.flow.labels import Labeller
-from ppma.core.ingestor import jurisdiction_slice, prompts
+from ppma.core.ingestor import closeness, jurisdiction_slice, prompts
 from ppma.core.ingestor.jurisdiction_slice import JURISDICTION_SLICE_TOKENS
 from ppma.core.ingestor.surfaces import Surfaces, Thresholds
-from ppma.core.surface.entry import Entry, EventSource, Hold, Tier
+from ppma.core.surface.entry import Entry, EventSource, Handle, Hold, Tier
+from ppma.core.surface.render import render_surface
 from ppma.core.surface.size import measure
 from ppma_contracts.manifest import AppManifest, EventTypeDecl
 from tests.core.ingestor.helpers import (
@@ -378,6 +379,91 @@ async def test_the_surface_is_measured_once_for_the_ask(
     # The gate's slice, this ask's slice (its ``sliced`` flag and the resistance framing read
     # that one), and the proposal's basis after the answer is applied: one per stage.
     assert len(calls) == 3
+
+
+async def test_the_entry_holding_an_items_handle_is_in_the_slice() -> None:
+    """An item another app names is the entry that holds its handle (ADR-0046, #1114 F10).
+
+    The record names the item by id only, in its data; the entry that holds the handle shares no
+    word with it and is long enough that the fillers' slack cannot take it.
+    """
+    script = {
+        "ingest.gate": gate("digest", ["fact"], "a logged meal"),
+        "ingest.extract": extract(record("fact", "A parcel of books arrived", item="itm-77")),
+        "ingest.jurisdiction": jurisdiction(observe(0, 0.8)),
+    }
+    ingestor, agent, state = build(script)
+    await seed(
+        state,
+        _shaped(
+            entry("holder", text=f"A quiet errand {_body()}").model_copy(
+                update={
+                    "handles": (
+                        Handle(app="list", item_id="itm-77", event_id="e1", seen_at=at(-2)),
+                    )
+                }
+            ),
+            MEAL,
+        ),
+        *_sharing_fillers(80),
+    )
+
+    await ingestor.ingest(SPACE, message(), skip_gate=False, decision_id=DECISION)
+
+    _, shown = _asked(agent, prompts.JURISDICTION)
+    assert measure(shown, "") <= JURISDICTION_SLICE_TOKENS
+    assert '"id": "f0079"' not in shown, "the surface is past the budget, so this is a slice"
+    assert '"id": "holder"' in shown
+
+
+def test_a_handle_id_scores_like_the_entry_id() -> None:
+    """The gate's ranking has no ``must``: a handle id must lift its entry by score (#1114 F10)."""
+    holder = _shaped(
+        entry("holder", text=f"A quiet errand {_body()}").model_copy(
+            update={
+                "handles": (Handle(app="list", item_id="itm-77", event_id="e1", seen_at=at(-2)),)
+            }
+        ),
+        MEAL,
+    )
+    surfaces = _surface(holder, *_fillers(80))
+    named = message(payload={"item": "itm-77"})
+
+    external, internal = closeness.select(surfaces, (named,), budget=JURISDICTION_SLICE_TOKENS)
+    shown = render_surface(external, surfaces.open_work) + render_surface(
+        internal, surfaces.open_work
+    )
+
+    assert '"id": "holder"' in shown
+
+
+async def test_a_retry_does_not_measure_the_surface_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refused ask's retry renders the permitted entries once, without measuring the surface
+    again (#1114, review F11)."""
+    calls: list[int] = []
+    measured = Surfaces.size
+
+    def counted(self: Surfaces) -> int:
+        calls.append(1)
+        return measured(self)
+
+    monkeypatch.setattr(Surfaces, "size", counted)
+    surfaces = _surface(
+        _shaped(entry("health-note", text="Lunch of 1200 kcal", source_app="clinic"), VISIT),
+        _shaped(entry("meal-note", text="Lunch of 1200 kcal", source_app="diet"), MEAL),
+        *_fillers(80),
+    )
+    sliced = jurisdiction_slice.part(
+        surfaces, _labeller(), (message(),), now=at(), task=prompts.JURISDICTION
+    )
+    taken = len(calls)
+
+    blocks, _, _ = sliced.less(frozenset({"general"}))
+
+    assert len(calls) == taken, "the retry does not measure the surface"
+    assert "".join(block.content for block in blocks)
 
 
 def test_a_burst_slice_follows_every_event_of_the_burst() -> None:

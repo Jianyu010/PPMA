@@ -227,9 +227,10 @@ the event with each read resource re-pointed to its stored file, and deletes the
 
 - **In:** the extracted records, a relevant slice of both surfaces under
   `JURISDICTION_SLICE_TOKENS` (#1114; prompts doc §3 — the entries closest to the records, plus
-  the entries PPMA has work open on and the entries that hold work, packed first and uncapped,
-  then the durable `profile` tier, which takes half the slice at most; a surface within the
-  budget is read whole, stable layout and all), and the descriptions of the registered verbs.
+  the entries PPMA has work open on, the entries that hold work and the entries that hold the
+  handle of an item the ask names (ADR-0046), packed first and uncapped, then the durable
+  `profile` tier, which takes half the slice at most; a surface within the budget is read whole,
+  stable layout and all), and the descriptions of the registered verbs.
 - **Asks:** what does each record do to memory? Also: what in this deviates from what PPMA holds?
 - **Answer shape:** a list of verb applications, each `{"verb", "args", "reason"}` (verbs: §7.2).
 - The model chooses confidence, tier (override), `until` and links.
