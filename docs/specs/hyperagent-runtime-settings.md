@@ -1048,6 +1048,16 @@ existing managed runtime (`localInstall.startLocal()`) different method names. T
 key would silently replace the installer with the restart action; rendered-button tests execute
 the real client and check the method, path, payload and owner header.
 
+The local-model selector is a dropdown over reviewed candidates, matching verified install
+records, and the active binding. It marks current, installed and not installed separately and
+shows one candidate's details at a time. Choosing an option is a draft: the current-model/status
+row continues to name the saved engine until **Use this model** succeeds. Switching a verified
+download reuses the existing install-attach endpoint, which rechecks its digest and runtime;
+it neither downloads again nor changes the preferred engine dial. A refused switch keeps the
+previous binding visible. **Refresh status** uses the existing non-generating local probe.
+Busy installs/saves disable the selector and switch action; keyboard focus survives redraws.
+No new shared port, model-target API, arbitrary runtime discovery or Core router is introduced.
+
 The home screen's bottom-right token dock adds **Local saved**, marked with `≈` before the value.
 At the owner's request the dock stays compact: Session, Total and Local saved are numeric rows;
 only short unknown/stale indicators appear. No parenthesized estimate label or instructional

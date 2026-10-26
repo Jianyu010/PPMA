@@ -80,7 +80,7 @@ export function renderModel(root) {
   const state = {
     loaded: false, main: null, system1: null, s1Enabled: false, busy: null,
     message: null, dispatch: [], routing: null, diagnostics: null,
-    candidates: null, install: null,
+    candidates: null, install: null, installs: [], localSelection: null,
     // Deleting a model is permanent, so the first click only arms the second (§8.2). Kept outside
     // the view because it is the page's own transient state, not something PPMA answered.
     confirmDelete: false,
@@ -141,7 +141,9 @@ export function renderModel(root) {
     // are reads, and neither is a reason to fail the card. A job PPMA is still walking is picked up
     // again here, so closing the page does not lose sight of a download that continues without it.
     state.candidates = await localInstall.candidates();
-    state.install = watchedInstall(await localInstall.recent()) ?? state.install;
+    const installs = await localInstall.recent();
+    state.installs = Array.isArray(installs) ? installs : [];
+    state.install = watchedInstall(state.installs) ?? state.install;
   };
 
   const load = async () => {
@@ -313,6 +315,13 @@ export function renderModel(root) {
       localCard(state.routing, {
         diagnostics: state.diagnostics,
         candidates: state.candidates,
+        installs: state.installs,
+        selectedModel: state.localSelection,
+        onSelectModel: model => {
+          state.localSelection = model;
+          draw();
+          root.querySelector?.("[data-local-model-select]")?.focus?.();
+        },
         job: state.install,
         // A download PPMA is walking already owns the machine's disk and the runtime's queue, so the
         // card offers no second candidate until it ends (§8.4: one job at a time).
@@ -323,6 +332,7 @@ export function renderModel(root) {
         onCancel: cancelInstall,
         onResume: resumeInstall,
         onStart: startLocal,
+        onProbe: probeLocal,
         confirmDelete: state.confirmDelete,
         onDeleteAsk: askDelete,
         onDelete: deleteModel,
@@ -488,6 +498,22 @@ export function renderModel(root) {
     draw();
     try {
       state.routing = await localInstall.attach(jobId);
+      state.localSelection = state.routing.local?.model ?? null;
+    } catch (error) {
+      state.message = { slot: "routing", tone: "error", text: describe(error) };
+    }
+    state.busy = null;
+    draw();
+  };
+
+  const probeLocal = async () => {
+    if (state.busy !== null) return;
+    state.busy = "local";
+    state.message = null;
+    draw();
+    try {
+      const local = await localInstall.probeLocal();
+      state.routing = { ...state.routing, local };
     } catch (error) {
       state.message = { slot: "routing", tone: "error", text: describe(error) };
     }

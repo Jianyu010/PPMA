@@ -7,6 +7,7 @@
 // The card renders; it never calls PPMA. model.js owns the state, the saves and the messages.
 
 import { fill, h } from "./dom.js";
+import { localModelChoices, selectedLocalModel } from "./local-model-choice.js";
 import { t } from "./i18n.js";
 import {
   DIAL_MAX,
@@ -144,6 +145,9 @@ export function localCard(
     busy = false,
     diagnostics = null,
     candidates = null,
+    installs = [],
+    selectedModel = null,
+    onSelectModel = () => {},
     job = null,
     onChange = () => {},
     onInstall = () => {},
@@ -151,6 +155,7 @@ export function localCard(
     onCancel = () => {},
     onResume = () => {},
     onStart = () => {},
+    onProbe = () => {},
     confirmDelete = false,
     onDeleteAsk = () => {},
     onDelete = () => {},
@@ -201,13 +206,14 @@ export function localCard(
       ),
     ),
   );
-  body.push(localStateRow(view.local, { busy, onStart }));
+  body.push(localStateRow(view.local, { busy, onStart, onProbe }));
   // What PPMA put on disk, and the one way to get that space back. Shown only when an install
   // record says a model is there: an empty row would be a nag for an owner who never installed.
   body.push(removeModelRow(view.local, { busy, confirming: confirmDelete, onAsk: onDeleteAsk, onDelete, onKeep: onDeleteKeep }));
   // The optional half: this machine could take a model PPMA downloads itself, and a job that is
   // already running is shown here rather than being lost when the page is reopened (§8.4).
-  body.push(installBlock({ view, candidates, job, busy, onInstall, onAttach, onCancel, onResume }));
+  body.push(installBlock({ view, candidates, installs, selectedModel, onSelectModel,
+    job, busy, onInstall, onAttach, onCancel, onResume }));
   // What routing actually did, not what it is set to do (#773 §16). Absent when no routed reply has
   // happened yet or the counts were not readable: an empty line is better than a row of zeroes.
   const activity = activityItems(diagnostics);
@@ -338,7 +344,7 @@ function summarySwitch(position) {
 }
 
 /** The local model's state in the owner's words: a technical fact, never a verdict on quality. */
-function localStateRow(local, { busy = false, onStart = () => {} } = {}) {
+function localStateRow(local, { busy = false, onStart = () => {}, onProbe = () => {} } = {}) {
   if (!local) return null;
   const status = LOCAL_STATUS[local.status] ?? local.status;
   const mode = DEPLOYMENT[local.deployment_mode];
@@ -361,10 +367,14 @@ function localStateRow(local, { busy = false, onStart = () => {} } = {}) {
   return h(
     "div",
     { class: "field", "data-local-state": "" },
-    h("span", { class: "field-label" }, t("Local model")),
+    h("span", { class: "field-label" }, t("Current local model")),
     h("p", { class: "hint" }, sentence),
     local.detail ? h("p", { class: "hint", "data-local-detail": "" }, local.detail) : null,
     restart,
+    local.model && local.deployment_mode !== "none" ? h("button", {
+      class: "btn", type: "button", disabled: busy, "data-local-probe": "",
+      onclick: () => onProbe(),
+    }, t("Refresh status")) : null,
   );
 }
 
@@ -442,32 +452,56 @@ function activityRow(items) {
 // a recommendation: this build has measured nothing on this hardware (§8.2).
 
 /** The install block: the candidates this machine can take, and the one job PPMA is running. */
-function installBlock({ view, candidates, job, busy, onInstall, onAttach, onCancel, onResume }) {
+function installBlock({ view, candidates, installs, selectedModel, onSelectModel,
+  job, busy, onInstall, onAttach, onCancel, onResume }) {
   const offered = candidates?.candidates ?? [];
+  const choices = localModelChoices(view, candidates, job ? [job, ...installs] : installs);
+  const selected = selectedLocalModel(choices, selectedModel);
   const body = [
-    h("span", { class: "field-label" }, t("Add a local model")),
-    h("p", { class: "hint" }, t(
-      "PPMA can download and check one for you. Answering from the API engine alone works too.",
-    )),
+    h("span", { class: "field-label" }, t("Choose a local model")),
   ];
-  if (candidates === null) {
+  if (choices.length > 0) {
+    const chooser = h("select", {
+      class: "input", "aria-label": t("Local model"), "data-local-model-select": "",
+      disabled: busy, onchange: event => onSelectModel(event.target.value),
+    }, choices.map(choice => h("option", {
+      value: choice.model, selected: choice.model === selected?.model,
+    }, `${choice.model} · ${choice.current ? t("Current") : choice.job ? t("Installed") : t("Not installed")}`)));
+    chooser.value = selected.model;
+    body.push(chooser);
+    if (selected.current) {
+      body.push(h("button", {
+        class: "btn", type: "button", disabled: true, "data-local-switch": "",
+      }, t("Current model")));
+    } else if (selected.job) {
+      body.push(h("button", {
+        class: "btn", type: "button", disabled: busy,
+        "data-local-switch": selected.job.job_id,
+        "data-install-attach": selected.job.job_id,
+        onclick: () => onAttach(selected.job.job_id),
+      }, t("Use this model")));
+    } else if (selected.candidate) {
+      body.push(candidateRow(selected.candidate, { busy, onInstall }));
+    }
+  } else if (candidates === null) {
     body.push(h("p", { class: "hint", "data-install-unknown": "" },
       t("PPMA has not read what this machine could run.")));
   } else if (offered.length === 0) {
     body.push(h("p", { class: "hint", "data-install-none": "" },
       t("No model PPMA reviewed fits this machine, so the API engine answers alone.")));
-  } else {
-    body.push(offered.map((candidate) => candidateRow(candidate, { busy, onInstall })));
   }
   // A finished job is only "not attached" while the local binding is something else. Once it is
   // this model, the row says so and offers no second attempt at the same step (§8.5).
   const local = view?.local ?? null;
-  const attached = Boolean(
-    job && local && local.deployment_mode !== "none" && local.model === job.model,
-  );
-  const progress = job === null
+  const shownJob = job && (installRunning(job.phase) || job.model === selected?.model)
+    ? job : selected?.job ?? null;
+  const progress = shownJob === null
     ? null
-    : installJobRow(job, { attached, busy, onAttach, onCancel, onResume });
+    : installJobRow(shownJob, {
+        attached: shownJob.model === local?.model && local?.deployment_mode !== "none",
+        offerAttach: selected?.job?.job_id !== shownJob.job_id,
+        busy, onAttach, onCancel, onResume,
+      });
   if (progress) body.push(progress);
   return h("div", { class: "field", "data-local-install": "" }, body);
 }
@@ -524,7 +558,7 @@ function candidateRow(candidate, { busy, onInstall }) {
  * "100% downloaded" is never shown as ready (§8.4): the percentage belongs to the download line,
  * and the phase says whether anything has verified, started or answered yet.
  */
-function installJobRow(job, { attached, busy, onAttach, onCancel, onResume }) {
+function installJobRow(job, { attached, busy, onAttach, onCancel, onResume, offerAttach = true }) {
   const running = installRunning(job.phase);
   const resumable = installResumable(job.phase);
   const percent = installPercent(job);
@@ -578,7 +612,7 @@ function installJobRow(job, { attached, busy, onAttach, onCancel, onResume }) {
   }
   // §8.5's final wizard action: one press binds the verified model *and* switches routing on. It is
   // only offered while the model is not already the local engine, so the button cannot be a no-op.
-  if (job.phase === "ready_unprofiled" && !attached) {
+  if (job.phase === "ready_unprofiled" && !attached && offerAttach) {
     actions.push(h("button", {
       class: "btn",
       type: "button",
