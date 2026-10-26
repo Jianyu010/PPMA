@@ -38,6 +38,11 @@ all-phase fencing requirement. Per the owner's instruction, Jianyu010 takes prec
 current-pair RECEIVED ACK is accepted during PAUSING, but a paused/terminal task cannot change
 input state. This repair does not reopen failed assignments through an old execution.
 
+The F9 follow-up also checks failure scheduling: a failed or merely recorded review does not
+immediately wake its own producer. It remains durable for normal poll/retry scheduling; only an
+actually reviewed result signals immediate progress. Two negative callback regressions prevent
+an accidental hot loop while retaining the parked-review physical-stop guarantee.
+
 ## Jianyu010 merge blockers
 
 | ID | Requested minimum | Disposition | Evidence |

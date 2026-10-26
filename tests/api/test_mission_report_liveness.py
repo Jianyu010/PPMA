@@ -6,8 +6,34 @@ from typing import Any
 
 import pytest
 
+from ppma.bootstrap import _wire
 from tests.api import system_helpers as v0
 from tests.api.test_missions_integration_loop import ControlledHarness, _agent, _control, _start
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("failed", [False, True])
+async def test_unfinished_review_does_not_hot_loop_the_mechanical_drain(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failed: bool,
+) -> None:
+    monkeypatch.setenv("PPMA_MISSIONS", "on")
+    host = _wire(tmp_path).runtime.mission_host
+    assert host is not None
+    wakes: list[bool] = []
+    host.on_change = lambda: wakes.append(True)
+
+    async def unfinished(space: str, attempt_id: str) -> None:
+        if failed:
+            raise ConnectionError("review is still owed")
+
+    monkeypatch.setattr(host, "_send_staged", unfinished)
+    host._queue_review("me", "attempt")
+    await asyncio.gather(*tuple(host._review_tasks.values()), return_exceptions=True)
+    assert not host._review_tasks
+    assert wakes == [], "a failed or merely recorded report must await normal retry scheduling"
+    await host.close()
 
 
 @pytest.mark.anyio

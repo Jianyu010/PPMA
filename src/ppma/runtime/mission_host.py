@@ -74,7 +74,7 @@ class MissionHost:
         self._closing = False
         self._surveyed: set[tuple[str, str]] = set()
         self._waiting: set[tuple[str, str]] = set()
-        self._review_tasks: dict[tuple[str, str], asyncio.Task[None]] = {}
+        self._review_tasks: dict[tuple[str, str], asyncio.Task[bool]] = {}
 
     async def operation(self, space: str, kind: str, task_id: str, **values: Any) -> Handled:
         """All authoritative work enters Core.handle through the mechanical mission lane."""
@@ -405,14 +405,25 @@ class MissionHost:
         key = (space, attempt_id)
         if self._closing or key in self._review_tasks or len(self._review_tasks) >= 64:
             return
-        task = asyncio.create_task(self._send_staged(space, attempt_id))
+
+        async def review() -> bool:
+            await self._send_staged(space, attempt_id)
+            staged = await self.state.get(space, STAGED_PREFIX + attempt_id)
+            return staged is not None and bool(staged.value.get("reviewed"))
+
+        task = asyncio.create_task(review())
         self._review_tasks[key] = task
 
-        def finished(done: asyncio.Task[None]) -> None:
+        def finished(done: asyncio.Task[bool]) -> None:
             self._review_tasks.pop(key, None)
-            if not done.cancelled() and (error := done.exception()) is not None:
+            if done.cancelled():
+                return
+            if (error := done.exception()) is not None:
                 logger.warning("staged mission review remains owed: %s", error)
-            self.on_change()
+            elif done.result():
+                self.on_change()
+            # Failed or merely recorded review remains durable and uses normal poll/retry
+            # scheduling. Immediately waking its own producer would form an unbounded hot loop.
 
         task.add_done_callback(finished)
 
