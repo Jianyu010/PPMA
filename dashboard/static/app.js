@@ -434,6 +434,10 @@
       return `<span class="stage ${CONCLUSION_TONE[job.conclusion] || ''}" title="${esc(`${job.name}: ${CONCLUSION_NAME[job.conclusion] || job.conclusion || '未完成'}`)}">${esc(stageName[job.name] || job.name)} <b>${mark}</b></span>`;
     };
     const proofChip = (label, value) => `<span class="proof ${value === true ? 'good' : value === false ? 'bad' : 'unknown'}"${tip(value === true ? `${label} 已运行并通过` : value === false ? `${label} 没有运行` : `${label} 证据未采集`)}>${esc(label)} ${value === true ? '✓' : value === false ? '未运行' : '未知'}</span>`;
+    // The badge has to say what the release panel says. Proof alone is not enough: the
+    // backend's candidate is also green, on the default branch and newer than the last
+    // stable release, so a failed night with a finished soak must not wear the badge.
+    const isCandidate = (run, release) => Boolean(run && run.proof?.proved === true && release?.candidate?.id === run.id);
     const reasonLine = (r) => `<li><span class="sev ${r.severity === 'critical' ? 'critical' : 'warn'}"></span><span>${esc(r.text)}</span>${r.href ? (r.href.startsWith('https://') ? link(r.href, '详情') : `<a href="${esc(r.href)}">详情</a>`) : ''}</li>`;
     const triageRow = (t) => {
       const href = t.href || '#ci';
@@ -452,7 +456,7 @@
       <h4>Nightly <span class="sub">${latest ? `${shortDateTime(latest.created_at)} · ${ago(latest.created_at)}` : '最近 30 天没有运行'}</span></h4>
       ${latest ? `<div class="morning-line">${conclusionBadge(latest.conclusion || latest.status)}${latest.manual ? badge('手动', 'info') : ''}${link(latest.url, '运行')}<span class="muted">${esc(latest.sha || '')}</span></div>
         <div class="stages">${(latest.jobs || []).length ? latest.jobs.map(stageChip).join('') : badge('job 明细未采集', 'warn')}</div>
-        <div class="evidence">${proofChip('soak', latest.proof?.soak)}${proofChip('live', latest.proof?.live)}${latest.proof?.proved === true ? badge('可作发版候选', 'good') : ''}</div>
+        <div class="evidence">${proofChip('soak', latest.proof?.soak)}${proofChip('live', latest.proof?.live)}${isCandidate(latest, rel) ? badge('可作发版候选', 'good') : ''}</div>
         ${(latest.failed_jobs || []).length ? `<ul class="failed-jobs">${latest.failed_jobs.map((j) => `<li>${link(j.url || latest.url, esc(j.name))}${(j.failed_steps || []).length ? ` <span class="muted">${esc(j.failed_steps.join('、'))}</span>` : ''}</li>`).join('')}</ul>` : ''}`
       : `<div class="muted">${esc(nigh.missing ? '计划时间已过，仍没有 Nightly 运行。' : '还没有 Nightly 记录。')}</div>`}
       ${nigh.missing && latest ? `<div class="morning-alert">本期计划 ${shortDateTime(nigh.last_expected)}，最近一次早于计划。</div>` : ''}

@@ -4,4 +4,4 @@
   against the every-other-Friday schedule, a fingerprint-deduplicated action list classified as
   infra/flake/regression/model/config, and 30-day success/streak/MTTR/duration trends. Missing or
   unread data reads as red or unknown, never green, and the section fails soft. Detailed-run
-  collection is spent on the Nightly first. `dashboard/tests` grows to 219.
+  collection is spent on the Nightly first. `dashboard/tests` grows to 222.

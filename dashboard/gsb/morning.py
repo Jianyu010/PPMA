@@ -460,14 +460,18 @@ def _release_pr(prs):
     The repository runs more than one release train and they share the branch and
     title shape, so a contracts PR would otherwise be shown as PPMA's, and a red
     check on it would block the wrong release. A PR naming a ``ppma-v`` version
-    wins; the generic match is only a fallback for a differently named train.
+    wins; a PR naming another train is never used, and the generic match is only a
+    fallback for a PR that names no train at all.
     """
     generic = [item for item in prs
                if str(item.get("head") or "").startswith("release-pr/")
                or str(item.get("title") or "").startswith("chore(release):")]
-    own = [item for item in generic
-           if re.search(r"ppma-v\d", f"{item.get('head') or ''} {item.get('title') or ''}", re.I)]
-    return (own or generic or [None])[0]
+    def named(item, train):
+        return re.search(rf"{train}-v\d", f"{item.get('head') or ''} {item.get('title') or ''}", re.I)
+    own = [item for item in generic if named(item, "ppma")]
+    if own:
+        return own[0]
+    return next((item for item in generic if not named(item, "contracts")), None)
 
 
 def release_state(doc, nightly, now, anchor=DEFAULT_ANCHOR, period_days=DEFAULT_PERIOD_DAYS,
@@ -584,10 +588,18 @@ def _verdict(nightly, triage, release, main_trend, main_red_streak, now):
         # A due release with no proved candidate is a hard stop, not a hint.
         level = "critical"
         reasons.append({"severity": "critical", "text": release.get("summary"), "href": "#"})
-    # Count the blockers the reader is being sent to, not just the triage rows: a
-    # release blocker is a reason without necessarily being a duplicate of a row.
-    blockers = max(len(critical), len({reason["text"] for reason in reasons
-                                       if reason.get("severity") == "critical"}))
+    # One line per problem. A release blocker is both a critical row and its own
+    # reason, and a row title can repeat a reason already listed, so dedupe by text
+    # before counting: the headline number is distinct problems, not messages.
+    unique, seen = [], set()
+    for reason in reasons:
+        if reason["text"] in seen:
+            continue
+        seen.add(reason["text"])
+        unique.append(reason)
+    reasons = unique
+    blockers = len({reason["text"] for reason in reasons if reason.get("severity") == "critical"}
+                   | {item["title"] for item in critical})
     headline = {
         "critical": f"今天先处理 {max(1, blockers)} 个阻塞项",
         "warn": "Nightly 通过，但有事项需要确认" if nightly.get("outcome") == "success" else "Nightly 还没有结论",
@@ -738,6 +750,24 @@ def build_morning(doc, *, now, rules=None, default_branch="main", anchor=DEFAULT
         # ``decided`` is the newest *decided* run, not necessarily main[0]: a running or
         # cancelled run above it must not make the failure its own "previous" run.
         triage.extend(_failed_job_items(decided, main[decided_at + 1:], "main"))
+        if not any(item.get("source") == "main" for item in triage):
+            # The run's jobs were not collected (a newer running run took the lane's
+            # detail slot, or the jobs API failed). A red trunk is still a red trunk:
+            # say so without waiting for red_streak_main, which does not count every
+            # trigger and is 0 when the CI section could not be read.
+            triage.append({
+                "fingerprint": f"main-failed-{decided.get('id')}",
+                "source": "main",
+                "severity": "critical",
+                "kind": "unknown",
+                "title": f"主干 {decided.get('sha', '')[:7] or ''} 运行失败，job 明细未采集".strip(),
+                "detail": "打开运行查看失败 job；下一轮采集会补上明细。",
+                "href": decided.get("url"),
+                "count": 1,
+                "first_seen": decided.get("created_at"),
+                "last_seen": decided.get("created_at"),
+                "action": "打开最近一次主干运行看失败 job",
+            })
     if main_red_streak and not any(item.get("source") == "main" for item in triage):
         triage.append({
             "fingerprint": "main-red-streak",
@@ -787,6 +817,9 @@ def build_morning(doc, *, now, rules=None, default_branch="main", anchor=DEFAULT
         "release": release,
         "triage": triage,
         "trends": {"nightly": trend(nightly, now), "main": main_trend,
-                   "findings": _findings_trend(findings, now)},
+                   # After the dedupe: two issues sharing a marker are one row in the
+                   # action list, so they must be one finding in the KPI too.
+                   "findings": _findings_trend([item for item in triage
+                                                if item.get("source") == "finding"], now)},
         "notes": notes,
     }
