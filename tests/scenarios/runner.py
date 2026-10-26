@@ -62,7 +62,6 @@ def _case_result(
                 "agent": agent,
                 "model": model,
                 "artifact_dir": str(artifact_dir),
-                "model": model,
                 "backend": backend,
                 "platform": platform,
                 "case_sha256": digest,
