@@ -4,6 +4,18 @@ Semver. While on 0.x, a breaking change bumps the minor version. Consumers must 
 fields and message types (tolerant reader), so additive changes are non-breaking.
 
 ## Unreleased
+Additive (PPMA#1482): every HTTP status has its own `ErrorResponse.error` code.
+- New code constants in `ppma_contracts.errors`: `BAD_REQUEST` (`bad_request`, 400 and any
+  other 4xx), `METHOD_NOT_ALLOWED` (405), `CONFLICT` (409), `PAYLOAD_TOO_LARGE` (413),
+  `UNSUPPORTED_MEDIA_TYPE` (415), `INTERNAL` (`internal_error`, 500 and any other 5xx),
+  `UNAVAILABLE` (503), `TIMEOUT` (504). These statuses used to carry `validation_error`.
+  Additive: codes are extensible (ADR-0024); a client acts on the status for a code it does not
+  know.
+
+Behaviour (PPMA#1481): a `Last-Event-ID` on `/stream` that is not a non-negative integer is
+refused with 422 `validation_error` naming the header, instead of silently replaying the whole
+stream. A blank header still means "from the start".
+
 Fix (PPMA#1480, ADR-0024): an unknown `Statement.origin` reads as `inferred`, as documented.
 - A well-formed origin this reader does not know (lowercase letters and `_`) is read as
   `inferred` and logged, instead of failing validation; a wrong-case, empty or non-string origin

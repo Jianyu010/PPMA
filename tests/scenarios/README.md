@@ -68,4 +68,48 @@ until the owner decides #1283 D2.
 the end-of-run state, the manifests and the artifact directory). Each cites the Core rule it
 guards. They are report-only until the date in `REPORT_ONLY`: a failure is recorded and shown but
 does not fail the case. Renewing or removing an entry is a PR. `events_decided` shares its ledger
-reads with the soak (`tests/soak/ledger.py`). The runner (#1284) calls `invariants.check`.
+reads with the soak (`tests/soak/ledger.py`). The current #1284 runner does **not yet** call `invariants.check`; its `hard_invariants` receipt is entrypoint-declared and **not D9 verification**. The redacted report explicitly says `d9_invariants: NOT_VERIFIED` and never authorizes a rollback checkpoint or stable release. This gap must be closed before Weekly PASS.
+
+## Weekly execution adapter (#1284; report-only)
+
+The `run` CLI now accepts the pinned Nightly SHA in `CANDIDATE_SHA` and the
+`--tier weekly --agent … --agent-model … --backend … --platform …
+--max-calls N --out DIR` arguments from `cadence-evidence.yml`. It loads
+the checked-in scenario manifest and writes a redacted `scenario-execution.json`
+with exact case hashes and a cumulative call ceiling. The current documented
+seeds **block before executing any entrypoint or spending model calls**.
+The command exits nonzero and reports `BLOCKED`; it never grants release
+authorization.
+
+A future case marked `automated` or `in-suite` must have a reviewed
+`entrypoint` of the form `path/to/file.py::function`. The bounded child
+calls `function(case_dict, context_dict)` and expects exactly
+`{"steps": [bool, …], "predicates": [bool, …],
+"hard_invariants": bool, "calls_used": int}`. Each boolean corresponds to
+one declared manifest step/predicate. The child cannot print raw prompts or
+transcripts into the redacted report. A successful local assertion is only
+`OBSERVED_PASS`: it is **not** trusted physical-request accounting, a
+verified Actions artifact, or a Weekly PASS. The command exits **0** only
+when every selected scenario returned a validated `OBSERVED_PASS`, so the
+separate `make soak` and `make live` steps can run; any failed or missing
+case still exits nonzero. The JSON report remains `BLOCKED` and both
+promotion fields remain `NOT_AUTHORIZED` regardless of exit status.
+
+The receipt includes hashed agent/model identity, per-case validated
+`calls_used` and aggregate `observed_calls_used` (observations, **not**
+authenticated provider usage). Scenario children receive only explicitly
+allowlisted runtime/model configuration; unrelated CI tokens and cloud
+credentials are not inherited. To keep the reviewed worker importable with
+`PYTHONSAFEPATH=1`, the child receives an explicit `PYTHONPATH` pinned to
+the candidate source root; the self-hosted runner's ambient `PYTHONPATH`
+is never inherited. A real subprocess regression checks this isolation on
+the test machine. A timed-out child is terminated with bounded
+process-group cleanup, while a successfully reaped worker is never signaled.
+The suite remains promotion-BLOCKED until authenticated evidence, real
+scenarios, and #1283 policy are in place.
+
+The `run --root` option selects the requested scenario directory within the SHA-pinned
+repository; an external directory is refused instead of silently loading the default.
+The sanitized worker forwards `PPMA_AGENT_MODEL` along with `PPMA_LLM_MODEL`.
+If process-group termination fails, direct worker termination and bounded reap are
+attempted, but the observation remains FAIL because descendants may survive.
