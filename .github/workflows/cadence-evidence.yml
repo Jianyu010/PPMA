@@ -126,7 +126,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          rm -f "$RUNNER_TEMP/candidate-inputs.json"
+          rm -f "$RUNNER_TEMP/candidate-pins-receipt.json"
           [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 2
           [[ "$SOURCE_RUN_ID" =~ ^[1-9][0-9]*$ ]] || exit 2
           [[ "$SOURCE_ATTEMPT" =~ ^[1-9][0-9]*$ ]] || exit 2
@@ -518,7 +518,7 @@ jobs:
             --root "$GITHUB_WORKSPACE" --sha "$CANDIDATE_SHA" \
             --nightly-run-id "$NIGHTLY_RUN_ID" \
             --nightly-attempt "$NIGHTLY_ATTEMPT" \
-            --out "$RUNNER_TEMP/candidate-inputs.json"
+            --out "$RUNNER_TEMP/candidate-pins-receipt.json"
       - name: Preserve a redacted BLOCKED receipt if earlier steps fail
         if: ${{ always() }}
         shell: bash
@@ -532,7 +532,7 @@ jobs:
           import os
           import re
           from pathlib import Path
-          target = Path(os.environ['RUNNER_TEMP'], 'candidate-inputs.json')
+          target = Path(os.environ['RUNNER_TEMP'], 'candidate-pins-receipt.json')
           sha = os.environ.get('CANDIDATE_SHA', '')
           run_id = os.environ.get('NIGHTLY_RUN_ID', '')
           attempt = os.environ.get('NIGHTLY_ATTEMPT', '')
@@ -591,6 +591,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: candidate-inputs-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/candidate-inputs.json
+          path: ${{ runner.temp }}/candidate-pins-receipt.json
           retention-days: 30
           if-no-files-found: error
