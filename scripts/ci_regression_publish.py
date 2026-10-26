@@ -15,7 +15,6 @@ from typing import Any
 
 from scripts.ci_regression_metrics import (
     MetricsError,
-    _canonical,
     _envelope,
     _identity,
     _read_json,
