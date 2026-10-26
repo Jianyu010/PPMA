@@ -62,9 +62,7 @@ def test_gui_driver_imports_playwright_lazily() -> None:
 
 def test_gui_report_workflow_covers_both_seeded_cases_without_promotion() -> None:
     """The manual gate must not accidentally validate one case twice."""
-    workflow = (_ROOT / ".github" / "workflows" / "gui-report.yml").read_text(
-        encoding="utf-8"
-    )
+    workflow = (_ROOT / ".github" / "workflows" / "gui-report.yml").read_text(encoding="utf-8")
     assert "workflow_dispatch:" in workflow
     assert "schedule:" not in workflow
     assert "pull_request:" not in workflow
