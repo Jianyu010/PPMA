@@ -52,6 +52,30 @@ PR lane follows the busy newest page. Each lane reports how far it reached and h
 empty days it did not. Reading the newest page alone covers minutes on a repository that fans out
 per PR push — that is the defect #1468 fixes.
 
+## Morning brief
+
+The overview opens with one card meant to replace the morning Nightly review (`gsb/morning.py`):
+
+- **Verdict** — 红 / 黄 / 绿 plus the headline reason; a missing, late or cancelled Nightly is never
+  green.
+- **Nightly** — latest run, age, stage chips, and whether soak and live actually ran. Proof is the
+  `Soak night (make soak)` / `Live tests (make live)` step conclusion, not the job conclusion: the
+  soak and live jobs still succeed when the night is switched off.
+- **Release readiness** — every-other-Friday schedule (anchor `2026-10-23`, 14 days), last tag,
+  next version, candidate commit (newest Nightly with soak + live proof), open release PR, and the
+  blockers.
+- **Triage** — one row per distinct problem, deduplicated by fingerprint, with kind (infra / flake
+  / regression / model / config), seen count, last-seen age, suggested action and link.
+- **Trends** — Nightly success rate, green streak, MTTR, median/p95 duration, open findings, and
+  the main branch's red streak.
+
+It is a read-only projection over the snapshot: no extra API calls and no writes. The section is
+enveloped like the others, so a failure shows as `sections.morning.status = "error"` and the rest
+of the board still renders. Detailed runs are chosen Nightly-first (`select_detailed_runs`), so a
+busy PR day no longer spends the whole detail budget on gate runs. `release_anchor` and
+`release_period_days` are optional settings in `board-config.ppma.json`; the defaults above apply
+when they are absent.
+
 Upstream's incremental mode (`--incremental`) keeps `.sync/` and `site/data/history/` between runs
 through its publisher, which commits them to a target repository; this copy never publishes, so
 that path is off and there is no checkpoint to resume from. The server binds loopback only.
