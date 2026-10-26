@@ -71,7 +71,7 @@ def test_documented_cases_block_before_process_or_network(
     def forbidden(*args: Any, **kwargs: Any) -> None:
         raise AssertionError("documented-only suite must not execute or call a model")
 
-    monkeypatch.setattr(subprocess, "run", forbidden)
+    monkeypatch.setattr(subprocess, "Popen", forbidden)
     monkeypatch.setattr(socket, "socket", forbidden)
     report = _invoke(tmp_path, monkeypatch, [_case()])
     assert report["cases"][0]["state"] == "BLOCKED"
@@ -83,11 +83,31 @@ def test_over_budget_blocks_before_execution(
 ) -> None:
     monkeypatch.setattr(
         subprocess,
-        "run",
+        "Popen",
         lambda *args, **kwargs: pytest.fail("over-budget entrypoint executed"),
     )
     report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite", calls=11)])
     assert report["reason"] == "no applicable cases or cumulative budget exceeds cap"
+
+
+def test_missing_entrypoint_blocks_before_any_other_case_executes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    executable = _case(implementation="in-suite")
+    missing = _case(implementation="in-suite")
+    missing.id = "missing-entrypoint"
+    missing.entrypoint = None
+
+    def forbidden(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("incomplete suite must not start a child")
+
+    monkeypatch.setattr(subprocess, "Popen", forbidden)
+    monkeypatch.setattr(socket, "socket", forbidden)
+    report = _invoke(tmp_path, monkeypatch, [executable, missing])
+    assert report["reason"] == "required scenario execution is not implemented"
+    assert report["observed_calls_used"] == 0
+    assert len(report["cases"]) == 2
+    assert all(case["state"] == "BLOCKED" for case in report["cases"])
 
 
 def test_failed_local_assertion_cannot_unblock_soak(
