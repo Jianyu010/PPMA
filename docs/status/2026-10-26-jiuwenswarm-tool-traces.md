@@ -1,9 +1,11 @@
-- 2026-10-26 — **JiuwenSwarm replies never surface tool traces (#807)**: against the pinned gateway
+- 2026-10-26 — **JiuwenSwarm standalone tool Parts and answer reassembly (#807)**: against the pinned gateway
   a tool call lands in the `response` artifact as text (`[tool_call] bash`, `[tool_result:bash] …`,
   and `[PERMISSION_DENIED] Denied by rule: tools.bash` when the deployment denies it). The parser
-  now drops those parts and refuses a reply that carries nothing else, so a denied tool call no
-  longer appears in a mission report; the recorded wire reply is a new offline fixture. The same
-  run showed the gateway strips each streamed part, so the assembled answer is now recognised even
+  now drops leading standalone tool-event Parts, refuses replies carrying only traces, and
+  fails closed if a marker appears after answer text begins. Embedded marker substrings inside
+  otherwise ordinary answer text remain an F2 limitation. The offline regression uses a
+  fixed-ID, fixed-text **synthetic projection** of the observed part sequence, not a raw gateway
+  capture or standalone proof of server-side enforcement. The same live run showed the gateway strips each streamed part, so the assembled answer is now recognised even
   when whitespace between tokens is lost — before this, a multi-token Chinese answer was reported
   twice. Server-side enforcement is still the deployment's: this run's gateway denies `tools.bash`
   and `defaults.*`, which is evidence, not proof; a bounded tool bait now classifies the

@@ -388,13 +388,11 @@ def test_the_recorded_wire_reply_is_read_as_one_answer() -> None:
     assert parse_final_response(response, response["id"], task["contextId"]) == "pong"
 
 
-def test_the_recorded_denied_tool_reply_reports_only_the_answer() -> None:
-    """The wire shows a refused tool call; PPMA reports the answer, never the trace (#807).
+def test_the_synthetic_denied_tool_reply_reports_only_the_answer() -> None:
+    """Synthetic regression: leading tool Parts are filtered, then the answer is assembled.
 
-    Recorded on 2026-10-26 against the pinned gateway whose permission rules deny ``tools.bash``
-    and ``defaults.*``: the response artifact opens with ``[tool_call]``, the
-    ``[PERMISSION_DENIED]`` text and ``[tool_result:…]``, then streams the answer one stripped
-    token per part.
+    This fixed-ID, fixed-text projection models the 2026-10-26 gateway's observed part
+    sequence; it is not a recorded wire reply or proof of server-side enforcement.
     """
     path = (
         Path(__file__).parents[2]
