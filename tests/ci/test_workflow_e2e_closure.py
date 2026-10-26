@@ -12,6 +12,8 @@ def test_workflow_is_manual_main_only_and_read_only() -> None:
     parsed = yaml.safe_load(source)
     assert parsed[True] == {"workflow_dispatch": None}
     assert "github.ref == 'refs/heads/main'" in source
+    assert "runs-on: [self-hosted, ppma-ci-cn-hygiene]" in source
+    assert "ppma-gate" not in source
     assert parsed["permissions"]
     assert all(value == "read" for value in parsed["permissions"].values())
     assert "issues: write" not in source
