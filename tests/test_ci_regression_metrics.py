@@ -6,13 +6,13 @@ import os
 import sys
 import tempfile
 import unittest
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from threading import Event
-from collections.abc import Callable, Iterator
 from copy import deepcopy
 from datetime import UTC, datetime, tzinfo
 from pathlib import Path
+from threading import Event
 from typing import Any, Self
 from unittest.mock import patch
 
