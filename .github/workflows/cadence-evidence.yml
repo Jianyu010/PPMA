@@ -191,7 +191,7 @@ jobs:
           fi
           # The checked-out candidate is the only import root. Never inherit
           # PYTHONPATH from the persistent self-hosted runner.
-          env -u PYTHONPATH uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios run --tier weekly \
+          env -u PYTHONPATH -u PYTHONSAFEPATH uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios run --tier weekly \
             --agent "$SOAK_AGENT" --agent-model "$SOAK_MODEL" \
             --backend "$BACKEND" --platform linux \
             --max-calls "$SCENARIO_MAX_CALLS" --out "$RUNNER_TEMP/weekly-scenarios"
