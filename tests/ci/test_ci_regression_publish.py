@@ -82,23 +82,20 @@ def _write(tmp: Path, report: dict[str, Any]) -> Path:
 
 
 def test_green_three_repeat_stage_is_exactly_redacted_records_only() -> None:
-    with tempfile.TemporaryDirectory() as root, patch.object(
-        socket, "socket", side_effect=AssertionError("no network in PR CI")
+    with (
+        tempfile.TemporaryDirectory() as root,
+        patch.object(socket, "socket", side_effect=AssertionError("no network in PR CI")),
     ):
         tmp = Path(root)
         report = _write(tmp, example_run())
         output = tmp / "publish"
-        ready = stage_records(
-            report, output, expected_sha=SHA, actions_run_id=42, attempt=2
-        )
+        ready = stage_records(report, output, expected_sha=SHA, actions_run_id=42, attempt=2)
         assert ready["state"] == "READY_FOR_UPLOAD"
         assert ready["artifact_name"] == "regression-metrics-42-2"
         assert ready["record_count"] == 1
         assert not (output / ".publish-incomplete").exists()
         emitted = sorted(
-            path.relative_to(output).as_posix()
-            for path in output.rglob("*")
-            if path.is_file()
+            path.relative_to(output).as_posix() for path in output.rglob("*") if path.is_file()
         )
         assert len(emitted) == 1
         assert emitted[0].startswith("records/")
@@ -150,8 +147,11 @@ def test_two_repeats_and_nonfinite_metrics_never_publish() -> None:
         report["scenarios"][0]["cases"][0]["attempts"][0]["metrics"]["input_tokens"] = float("inf")
         with pytest.raises(MetricsError):
             stage_records(
-                _write(tmp, report), tmp / "nonfinite",
-                expected_sha=SHA, actions_run_id=42, attempt=2,
+                _write(tmp, report),
+                tmp / "nonfinite",
+                expected_sha=SHA,
+                actions_run_id=42,
+                attempt=2,
             )
         assert not (tmp / "nonfinite").exists()
 
@@ -201,13 +201,20 @@ def test_write_failure_quarantines_stage_and_does_not_claim_ready() -> None:
 
 
 def test_cli_reports_blocked_for_missing_real_run(tmp_path: Path, capsys: Any) -> None:
-    result = main([
-        "--run", str(tmp_path / "missing-run.json"),
-        "--out", str(tmp_path / "publish"),
-        "--expected-sha", SHA,
-        "--actions-run-id", "42",
-        "--attempt", "2",
-    ])
+    result = main(
+        [
+            "--run",
+            str(tmp_path / "missing-run.json"),
+            "--out",
+            str(tmp_path / "publish"),
+            "--expected-sha",
+            SHA,
+            "--actions-run-id",
+            "42",
+            "--attempt",
+            "2",
+        ]
+    )
     assert result == 2
     assert capsys.readouterr().err.startswith("BLOCKED:")
     assert not (tmp_path / "publish").exists()
