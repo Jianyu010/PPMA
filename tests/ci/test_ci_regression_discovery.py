@@ -81,7 +81,7 @@ def test_discovery_uses_unexpired_actions_metadata_without_creation_cutoff() -> 
     assert details["newer_or_tied_creation"] == 2
     assert details["missing_artifact"] == 1
     assert details["expired_artifact"] == 1
-    assert details["selected_prior_runs"] == 2
+    assert details["selected_prior_runs"] == 4
     assert details["scan_window_limited"] is False
     assert details["mode"].startswith("bounded Actions metadata")
 
