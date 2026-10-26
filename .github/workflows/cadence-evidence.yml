@@ -1,9 +1,10 @@
 # Weekly observation only (#1284); no tag/ref writes, candidate cutoff or release gate.
-# The real full automated Weekly lane remains blocked on owner policy #1283.
+# This lane runs checks but cannot promote without trusted Weekly proof and approved release policy.
 name: Cadence evidence (report-only)
 on:
   schedule:
-    - cron: "0 3 * * 1"
+    # Owner D11 (#1283): Tuesday 23:00 Asia/Shanghai, after Tuesday 02:00 nightly.
+    - cron: "0 15 * * 2"
   workflow_dispatch:
 
 concurrency:
@@ -163,10 +164,21 @@ jobs:
             SOAK_MODEL=$(uv run ${PPMA_UV_LOCK:---locked} python -c \
               'from ppma.bootstrap import DEFAULT_LLM_MODEL; print(DEFAULT_LLM_MODEL)')
           fi
+          # GITHUB_ENV applies only to subsequent steps. Pin this step's
+          # worker and its children to the same model before any paid call.
+          export PPMA_LLM_MODEL="$SOAK_MODEL" PPMA_AGENT_MODEL="$SOAK_MODEL"
           printf 'PPMA_LLM_MODEL=%s\nPPMA_AGENT_MODEL=%s\n' "$SOAK_MODEL" "$SOAK_MODEL" >> "$GITHUB_ENV"
-          uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios run --tier weekly \
+          case "$SOAK_AGENT" in
+            openai) BACKEND=openai-compat ;;
+            claude-code) BACKEND=claude-code ;;
+            jiuwenswarm) BACKEND=jiuwenswarm ;;
+            *) echo "::error::BLOCKED: unsupported pinned Weekly agent"; exit 2 ;;
+          esac
+          # The checked-out candidate is the only import root. Never inherit
+          # PYTHONPATH from the persistent self-hosted runner.
+          env -u PYTHONPATH uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios run --tier weekly \
             --agent "$SOAK_AGENT" --agent-model "$SOAK_MODEL" \
-            --backend openai-compat --platform linux \
+            --backend "$BACKEND" --platform linux \
             --max-calls "$SOAK_MAX_CALLS" --out "$RUNNER_TEMP/weekly-scenarios"
 
       - name: Full live-model soak (make soak)
