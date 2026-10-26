@@ -35,14 +35,15 @@ class FakeGithub:
             ref = path.removeprefix("/git/ref/tags/")
             if ref not in self.refs:
                 raise urllib.error.HTTPError(path, 404, "missing", Message(), None)
-            return {"ref": "refs/tags/" + ref,
-                    "object": {"type": "commit", "sha": self.refs[ref]}}
+            return {"ref": "refs/tags/" + ref, "object": {"type": "commit", "sha": self.refs[ref]}}
         if method == "GET" and path.startswith("/compare/"):
             if path == f"/compare/{NEW}...main?per_page=1":
                 return {"status": "ahead" if self.on_main else "diverged"}
             if path == f"/compare/{OLD}...{NEW}?per_page=1":
-                return {"status": "ahead" if self.forward else "behind",
-                        "ahead_by": 1 if self.forward else 0}
+                return {
+                    "status": "ahead" if self.forward else "behind",
+                    "ahead_by": 1 if self.forward else 0,
+                }
             raise AssertionError("unexpected comparison: " + path)
         if method == "POST":
             assert path == "/git/refs"
@@ -69,13 +70,18 @@ class ForwardPointerTests(unittest.TestCase):
     def setUp(self) -> None:
         self.gh = FakeGithub()
 
-    def apply(self, *, approved: bool = True, proof: Decision = PROOF,
-              name: str = TAG, sha: str = NEW) -> Decision:
-        with patch.object(socket.socket, "connect",
-                          side_effect=AssertionError("real network attempted")):
+    def apply(
+        self, *, approved: bool = True, proof: Decision = PROOF, name: str = TAG, sha: str = NEW
+    ) -> Decision:
+        with patch.object(
+            socket.socket, "connect", side_effect=AssertionError("real network attempted")
+        ):
             return advance_latest_weekly_pass(
-                self.gh, checkpoint_name=name, desired_sha=sha,
-                proof=proof, policy_approved=approved,
+                self.gh,
+                checkpoint_name=name,
+                desired_sha=sha,
+                proof=proof,
+                policy_approved=approved,
             )
 
     def test_policy_off_cannot_even_read(self) -> None:
