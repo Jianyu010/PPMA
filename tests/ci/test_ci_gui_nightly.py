@@ -65,7 +65,10 @@ def test_manual_report_is_reused_but_remains_strict() -> None:
     assert "github.workflow" not in job["continue-on-error"]
     assert job["runs-on"] == "ubuntu-24.04"
     assert any(step.get("uses") == "astral-sh/setup-uv@v7" for step in job["steps"])
-    assert "--with-deps chromium" in next(step for step in job["steps"] if "Provision the locked Playwright" in step.get("name", ""))["run"]
+    provision = next(
+        step for step in job["steps"] if "Provision the locked Playwright" in step.get("name", "")
+    )
+    assert "--with-deps chromium" in provision["run"]
     assert job["timeout-minutes"] == 90
     assert gui["permissions"] == {"contents": "read"}
     steps = job["steps"]

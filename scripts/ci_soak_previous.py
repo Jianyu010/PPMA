@@ -168,7 +168,9 @@ def fetch_previous(
             if not first_message:
                 first_message = f"soak previous: {target} (artifact {artifact_id})"
             if copied >= history_count:
-                return True, first_message if history_count == 1 else f"{first_message}; {copied} matching reports"
+                if history_count == 1:
+                    return True, first_message
+                return True, f"{first_message}; {copied} matching reports"
     if copied:
         return True, f"{first_message}; {copied}/{history_count} matching reports"
     return False, "soak previous: no unexpired matching report artifact on main"
