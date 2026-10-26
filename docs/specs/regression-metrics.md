@@ -24,7 +24,7 @@ its earlier atomic BLOCKED/inflight receipt, **not** a fictitious duration.
 On a **completed direct Linux child**, the parent additionally uses the
 kernel's `wait4(pid, WNOHANG)` result to report `cpu_active_seconds`
 (user + system CPU seconds) and `peak_rss_bytes` (Linux peak KiB converted to
-bytes). Each attempted case labels this `resource_measurement_source:
+bytes). Each measured case labels this `resource_measurement_source:
 linux_wait4_direct_child`; failed child exits may still have useful numeric
 observations. The child cannot set these values via its assertion JSON.
 Timeouts, unsupported OSes and unavailable resource accounting leave them
@@ -33,13 +33,17 @@ not spawned grandchildren or a session's evolving memory footprint; they are
 not yet calibrated resource gates. In particular, `rss_growth_bytes` and
 `cpu_idle_seconds` remain unavailable. The new offline tests exercise
 physical child execution, status reaping and timeout refusal without paid
-model calls.
+model calls. On supported Linux kernels, pidfd readiness avoids 10 ms polling
+quantization; fallback kernels retain bounded polling. The wait4 call and
+Popen return-code update share Popen's waitpid lock, and a final nonblocking
+reap avoids falsely timing out a child exiting at the deadline.
 
 
-This is a **real wall-time observation only**, not the v1 baseline `run.json`:
-the Weekly receipt lacks authenticated provider input/output/cache tokens,
-provider first-token timing, calibrated accuracy, per-child CPU/RSS and
-cost settlement. `OBSERVED_PASS` is not a trusted green run, and neither the
+These are **parent-measured wall time and direct-child Linux CPU/RSS observations only**,
+not the v1 baseline `run.json`: the Weekly receipt still lacks authenticated
+provider input/output/cache tokens, provider first-token timing, calibrated
+accuracy, long-session RSS growth, CPU idle and cost settlement. The optional
+direct-child counters exclude descendants and are not calibrated release gates. `OBSERVED_PASS` is not a trusted green run, and neither the
 publisher nor the five-run comparator should import these receipts as PASS.
 A complete v1 producer must bind all required measurements to exact Actions
 run/attempt, candidate SHA, case/fixture hash, pinned backend/model and a
