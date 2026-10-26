@@ -6,5 +6,12 @@
   run showed the gateway strips each streamed part, so the assembled answer is now recognised even
   when whitespace between tokens is lost — before this, a multi-token Chinese answer was reported
   twice. Server-side enforcement is still the deployment's: this run's gateway denies `tools.bash`
-  and `defaults.*`, which is evidence, not proof, and the remaining #807 acceptance items (error,
-  pending/timeout, cancel, ambiguous submit, restart recovery) are still open.
+  and `defaults.*`, which is evidence, not proof; a bounded tool bait now classifies the
+  deployment's own tool events (`refused` / `not_refused` / `none`, skipping when no tool was
+  attempted), so the claim can be re-measured rather than only re-asserted. Two failure paths are
+  also measured live and saved (`tests/live/test_live_jiuwenswarm_negative.py`): a submission the
+  gateway refuses comes back as a *successful* JSON-RPC reply carrying a `TASK_STATE_FAILED` task
+  (`empty query`, no artifacts — the new `jiuwenswarm-failed-reply.json` fixture, refused as
+  permanent), and a send the client stops waiting for is reported ambiguous after exactly one POST.
+  In-flight cancel, a pending task and restart recovery remain open: the pinned release's task
+  store is in memory and its `cancel` only marks the A2A task canceled.

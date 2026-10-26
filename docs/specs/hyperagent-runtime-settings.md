@@ -553,6 +553,14 @@ even when the deployment denied a tool call, and never shows what the deployment
 tools. The streamed parts are stripped by the gateway, so the assembled last part is recognised
 as the answer even when whitespace was lost between the tokens.
 
+**Terminal failures.** A submission the gateway refuses still comes back as a JSON-RPC *success*:
+the task is `TASK_STATE_FAILED` and its `status.message` carries the reason (`empty query` for an
+empty part), with no artifacts. Only `TASK_STATE_COMPLETED` is read as an answer; every other
+terminal or non-terminal state is a permanent failure that is never resubmitted, because a second
+`SendMessage` would start a second remote task for the same input. An abandoned send follows the
+same rule: one POST, and a wait that ends before the reply is reported as ambiguous ("reconcile
+remotely, never auto-resubmit") because the gateway may still be working on it.
+
 **Health and Test connection.** `GET /_local/engines/health` reads the gateway's Agent Card
 (same-origin, pinned protocol, token attached) instead of spending an inference call; its detail
 names the endpoint as reachable or the refusal reason. **Test connection** still performs one
