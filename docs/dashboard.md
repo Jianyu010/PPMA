@@ -50,7 +50,10 @@ fans out into several workflows per PR push, the newest 100 runs cover minutes, 
 lane ever had cells, and `Nightly` never appeared at all. Each lane now reports how far it got and
 hatches only the empty days it did not reach — the daily and release lanes cover the window, the
 main lane a few days, the PR lane the current day — so an empty cell is never mistaken for a night
-that did not run.
+that did not run. A lane fed by two triggers (a push and a manual dispatch, say) is read only as
+deep as the shallower of them: if the push page stopped at three days, the days before that stay
+hatched even when the dispatch page reached the window start, because that day's push runs were
+never read; a refused page marks the whole window unread.
 
 The template's incremental history keeps `.sync/` state and `site/data/history/` between runs
 through its publisher, which writes to a target repository; since this board is never published,

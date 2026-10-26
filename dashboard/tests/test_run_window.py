@@ -74,6 +74,19 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(coverage['main'], '2026-09-22T01:00:00+00:00')
         self.assertEqual(coverage['release'], '2026-09-22T01:00:00+00:00')
 
+    def test_a_lane_is_read_only_back_to_its_shallowest_feed(self):
+        # push stopped at 3 days and the manual slice at 6: the days between were read for
+        # dispatches only, so the lanes must hatch them rather than call them quiet.
+        _, coverage, _ = collect_with({
+            ('push', 1): [run(1, 2, 'push'), run(2, 3, 'push')],
+            ('workflow_dispatch', 1): [run(3, 5, 'workflow_dispatch'), run(4, 6, 'workflow_dispatch')],
+            (None, 1): [run(5, 0, 'pull_request')],
+        })
+        self.assertEqual(coverage['main'], '2026-09-21T01:00:00+00:00')
+        self.assertEqual(coverage['release'], '2026-09-21T01:00:00+00:00')
+        # The schedule was never paged, so only the manual slice bounds the night's lane.
+        self.assertEqual(coverage['daily'], '2026-09-18T01:00:00+00:00')
+
     def test_paging_stops_at_the_window_start(self):
         _, coverage, gh = collect_with({
             ('schedule', 1): [run(1, 1, 'schedule'), run(2, 5, 'schedule')],

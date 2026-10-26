@@ -21,10 +21,11 @@ from .github import GitHubError
 SLICES = (("schedule", 3), ("workflow_dispatch", 2), ("push", 6), ("merge_group", 1))
 RECENT_PAGES = 1
 PAGE_SIZE = 100
-# Every trigger that can feed a lane. A lane's bound is the oldest of its feeds, so a
-# truncated manual dispatch cannot hide behind a complete schedule or push slice. A
-# night's lane follows the schedule, so a night that was read and did not run stays an
-# empty cell instead of being hatched as unread.
+# Every trigger that can feed a lane. A lane is read only as deep as its shallowest feed:
+# a feed paged a long way back cannot stand in for another that stopped early, and a
+# refused feed marks the whole window unread. A night's lane follows the schedule, so a
+# night that was read and did not run stays an empty cell instead of being hatched as
+# unread.
 LANE_CADENCE = {"pr": ("recent",), "main": ("push", "workflow_dispatch"),
                 "merge_queue": ("merge_group",), "daily": ("schedule", "workflow_dispatch"),
                 "release": ("push", "workflow_dispatch")}
@@ -110,8 +111,11 @@ def collect(gh, repo, now, *, days=WINDOW_DAYS, slices=SLICES, recent_pages=RECE
     coverage = {}
     for lane, cadences in LANE_CADENCE.items():
         bounds = [reach.get(cadence) for cadence in cadences]
-        # The earliest feed gap is the lane's gap; None only when every feed reached
-        # the window start. ISO text keeps the snapshot JSON-ready.
-        bound = min((value for value in bounds if value is not None), default=None)
+        # A lane is fully read only where every feed that carries it read: the latest feed
+        # start is what the lane may claim, so one shallowly paged feed keeps the days it did
+        # not read hatched instead of letting a deeper feed call them quiet. None only when
+        # every feed reached the window start (and a refused feed marks the whole window).
+        # ISO text keeps the snapshot JSON-ready.
+        bound = max((value for value in bounds if value is not None), default=None)
         coverage[lane] = bound.isoformat() if bound else None
     return runs, coverage
