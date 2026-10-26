@@ -421,8 +421,8 @@ def test_the_recorded_denied_tool_reply_reports_only_the_answer() -> None:
 @pytest.mark.parametrize(
     "parts",
     [
-        ["`echo", "ppma-probe`", "`echo ppma-probe`"],
-        ["alpha beta", "gamma", "alpha betagamma"],
+        ["`echo", "ppma", "-probe`", "`echo ppma-probe`"],
+        ["你好", "！很", "高 兴", "见到你。", "你好！很高兴见到你。"],
     ],
 )
 def test_a_stream_stripped_between_parts_is_reported_once(parts: list[str]) -> None:
@@ -465,6 +465,34 @@ def test_a_reply_carrying_only_tool_traces_is_refused(parts: list[str]) -> None:
         },
     }
     with pytest.raises(PermanentInferenceError, match="tool traces"):
+        parse_final_response(response, "r1", "c1")
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        ["[", "tool_call", "] bash", "[tool_call] bash"],
+        ["a valid answer", "[tool_result:bash] output"],
+        ["a valid answer", "[PERMISSION_DENIED] Denied by rule: tools.bash"],
+    ],
+)
+def test_tool_marker_after_answer_text_refuses_instead_of_leaking_stream(
+    parts: list[str],
+) -> None:
+    """A marker after answer text starts is ambiguous, even in a final assembled part (F1)."""
+    response = {
+        "jsonrpc": "2.0",
+        "id": "r1",
+        "result": {
+            "task": {
+                "id": "t1",
+                "contextId": "c1",
+                "status": {"state": "TASK_STATE_COMPLETED"},
+                "artifacts": [{"name": "response", "parts": [{"text": p} for p in parts]}],
+            }
+        },
+    }
+    with pytest.raises(PermanentInferenceError, match="mixes tool traces"):
         parse_final_response(response, "r1", "c1")
 
 

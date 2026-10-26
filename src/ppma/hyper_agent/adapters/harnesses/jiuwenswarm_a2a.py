@@ -206,7 +206,14 @@ def parse_final_response(response: object, request_id: str, context_id: str) -> 
             if not isinstance(value, str) or not value.strip():
                 raise PermanentInferenceError("A2A response includes unsupported non-text data")
             if _is_tool_trace(value):
-                # What the deployment did with its tools is not part of the answer.
+                # Leading tool events are working state. A marker after answer text
+                # began is ambiguous: the assembled final answer may itself start
+                # with a marker while earlier streamed tokens remain in `texts`.
+                # Refuse instead of displaying broken-up tool-event text (F1).
+                if texts:
+                    raise PermanentInferenceError(
+                        "A2A response mixes tool traces with an answer"
+                    )
                 traces = True
                 continue
             texts.append(value)
