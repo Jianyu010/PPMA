@@ -402,3 +402,49 @@ def test_io_failure_reports_errno_without_private_path(tmp_path: Path, capsys: A
     assert "No space left on device" in stderr
     assert "/private/secret.txt" not in stderr
     assert not (tmp_path / "publish").exists()
+
+
+def test_racing_empty_output_directory_is_never_replaced(tmp_path: Path) -> None:
+    """POSIX rename may replace empty directories; mkdir reservation must not."""
+    run_file = _write(tmp_path, example_run())
+    output = tmp_path / "publish"
+    original_mkdir = Path.mkdir
+
+    def racing_mkdir(path: Path, *args: Any, **kwargs: Any) -> None:
+        if path == output:
+            original_mkdir(path)
+            raise FileExistsError(errno.EEXIST, "racing job reserved output")
+        original_mkdir(path, *args, **kwargs)
+
+    with (
+        patch.object(Path, "mkdir", new=racing_mkdir),
+        pytest.raises(MetricsError, match="staging failed"),
+    ):
+        stage_records(
+            run_file, output, expected_sha=SHA, actions_run_id=42, attempt=2
+        )
+    assert output.is_dir()
+    assert not list(output.iterdir())
+    assert not list(tmp_path.glob(".regression-stage-*"))
+
+
+def test_failed_final_move_removes_reserved_output(tmp_path: Path) -> None:
+    """A failed records/ move never leaves a publishable partial directory."""
+    run_file = _write(tmp_path, example_run())
+    output = tmp_path / "publish"
+
+    def fail_move(source: Any, destination: Any) -> None:
+        assert Path(source).name == "records"
+        assert Path(destination) == output / "records"
+        assert (output / ".publish-incomplete").is_file()
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    with (
+        patch("scripts.ci_regression_publish.os.rename", side_effect=fail_move),
+        pytest.raises(MetricsError, match="staging failed"),
+    ):
+        stage_records(
+            run_file, output, expected_sha=SHA, actions_run_id=42, attempt=2
+        )
+    assert not output.exists()
+    assert not list(tmp_path.glob(".regression-stage-*"))
