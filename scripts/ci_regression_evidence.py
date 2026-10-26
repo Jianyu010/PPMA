@@ -17,7 +17,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from scripts.ci_regression_actions import collect
+from scripts.ci_regression_actions import _WORKFLOW, collect
 from scripts.ci_regression_metrics import (
     MetricsError,
     _load_history,
@@ -28,6 +28,117 @@ from scripts.ci_regression_metrics import (
 
 _SHA = re.compile(r"[0-9a-f]{40}\Z")
 _MAX_SOURCE_RUNS = 64
+_DISCOVERY_SCAN_PAGES = 1  # A bounded window of at most 100 recent Nightly runs.
+
+
+def discover_prior_run_ids(
+    gh: Any, *, candidate_run_id: int, candidate_sha: str
+) -> tuple[list[int], dict[str, Any]]:
+    """Find earlier main Nightly artifacts; collect() still authenticates every byte.
+
+    Metadata discovery is not a PASS and never silently treats an absent artifact
+    as a green sample. A capped window can yield NO_BASELINE, not an invented five.
+    """
+    if (
+        type(candidate_run_id) is not int
+        or candidate_run_id <= 0
+        or not isinstance(candidate_sha, str)
+        or not _SHA.fullmatch(candidate_sha)
+    ):
+        raise MetricsError("invalid candidate identity for Actions discovery")
+    candidate = gh.call("GET", f"/actions/runs/{candidate_run_id}")
+    if (
+        not isinstance(candidate, Mapping)
+        or candidate.get("id") != candidate_run_id
+        or candidate.get("head_sha") != candidate_sha
+        or candidate.get("head_branch") != "main"
+        or candidate.get("path") != _WORKFLOW
+        or candidate.get("event") not in ("schedule", "workflow_dispatch")
+        or candidate.get("status") != "completed"
+        or candidate.get("conclusion") != "success"
+        or type(candidate.get("run_attempt")) is not int
+        or candidate["run_attempt"] <= 0
+    ):
+        raise MetricsError("candidate is not a completed trusted main Nightly")
+    # Validate the candidate timestamp but do not use it as the baseline cutoff:
+    # Actions reruns retain their original created_at, whereas comparable
+    # case samples are ordered by authenticated finished_at in compare().
+    candidate_created = _timestamp(candidate.get("created_at"))
+    runs = gh.pages(
+        "/actions/workflows/nightly.yml/runs?branch=main&status=success",
+        key="workflow_runs",
+        limit=_DISCOVERY_SCAN_PAGES,
+    )
+    if not isinstance(runs, list) or len(runs) > 100 * _DISCOVERY_SCAN_PAGES:
+        raise MetricsError("invalid bounded Nightly discovery listing")
+    seen: set[int] = set()
+    eligible: list[tuple[Any, int]] = []
+    missing, expired = 0, 0
+    newer_or_tied_creation = 0
+    for run in runs:
+        if (
+            not isinstance(run, Mapping)
+            or type(run.get("id")) is not int
+            or run["id"] <= 0
+            or run["id"] in seen
+        ):
+            raise MetricsError("duplicate or malformed Nightly discovery result")
+        run_id = run["id"]
+        seen.add(run_id)
+        if run_id == candidate_run_id:
+            continue
+        if (
+            run.get("head_branch") != "main"
+            or run.get("path") != _WORKFLOW
+            or run.get("event") not in ("schedule", "workflow_dispatch")
+            or run.get("status") != "completed"
+            or run.get("conclusion") != "success"
+        ):
+            continue
+        created = _timestamp(run.get("created_at"))
+        # Do not discard runs created after (or in the same second as) the
+        # candidate. A rerun can finish after those samples; compare() alone
+        # determines historical eligibility from the case completion time.
+        if created >= candidate_created:
+            newer_or_tied_creation += 1
+        attempt = run.get("run_attempt")
+        if type(attempt) is not int or attempt <= 0:
+            raise MetricsError("invalid Nightly attempt during discovery")
+        name = f"regression-metrics-{run_id}-{attempt}"
+        # Server-side exact-name filtering avoids a false 'missing' when the
+        # run uploaded hundreds of unrelated artifacts before this one.
+        artifacts = gh.pages(
+            f"/actions/runs/{run_id}/artifacts?name={name}", key="artifacts", limit=2
+        )
+        if not isinstance(artifacts, list) or any(
+            not isinstance(item, Mapping) or item.get("name") != name for item in artifacts
+        ):
+            raise MetricsError("incomplete or unfiltered Nightly artifact discovery")
+        matches = artifacts
+        if not matches:
+            missing += 1
+            continue
+        if len(matches) != 1:
+            raise MetricsError("ambiguous Nightly metric artifact during discovery")
+        if matches[0].get("expired") is True:
+            expired += 1
+            continue
+        if matches[0].get("expired") is not False:
+            raise MetricsError("unknown Nightly metric artifact expiry state")
+        eligible.append((created, run_id))
+    eligible.sort(reverse=True)
+    selected = [run_id for _, run_id in eligible[:_MAX_SOURCE_RUNS]]
+    return selected, {
+        "mode": "bounded Actions metadata; verified by per-run collect",
+        "scanned_runs": len(runs),
+        "with_unexpired_artifact": len(eligible),
+        "selected_prior_runs": len(selected),
+        "missing_artifact": missing,
+        "expired_artifact": expired,
+        "newer_or_tied_creation": newer_or_tied_creation,
+        "scan_window_limited": len(runs) == 100 * _DISCOVERY_SCAN_PAGES,
+        "source_cap_limited": len(eligible) > _MAX_SOURCE_RUNS,
+    }
 
 
 def authenticated_report(
@@ -192,6 +303,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--candidate-run-id", type=int, required=True)
     parser.add_argument("--candidate-sha", required=True)
     parser.add_argument("--prior-run-id", type=int, action="append", default=[])
+    parser.add_argument("--discover-prior", action="store_true")
     parser.add_argument("--case", required=True)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--markdown-out", type=Path)
@@ -205,14 +317,25 @@ def main(argv: list[str] | None = None) -> int:
         from scripts.ci_cadence_audit import download_artifact
         from scripts.ci_gate import GitHub
 
+        if args.discover_prior and args.prior_run_id:
+            raise MetricsError("choose --discover-prior or explicit --prior-run-id")
+        gh = GitHub(repo, token)
+        discovered = None
+        prior_run_ids = args.prior_run_id
+        if args.discover_prior:
+            prior_run_ids, discovered = discover_prior_run_ids(
+                gh, candidate_run_id=args.candidate_run_id, candidate_sha=args.candidate_sha
+            )
         report = authenticated_report(
-            GitHub(repo, token),
+            gh,
             lambda artifact_id: download_artifact(repo, token, artifact_id),
             candidate_run_id=args.candidate_run_id,
             candidate_sha=args.candidate_sha,
-            prior_run_ids=args.prior_run_id,
+            prior_run_ids=prior_run_ids,
             case_id=args.case,
         )
+        if discovered is not None:
+            report["evidence"]["discovery"] = discovered
         # Render and validate both outputs before publishing either one.
         rendered = json.dumps(report, sort_keys=True, allow_nan=False) + "\n"
         markdown = (

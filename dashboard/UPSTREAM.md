@@ -38,6 +38,12 @@ file also carries a one-line notice naming the change (Apache-2.0 section 4(b)).
    the board's rules to the same aggregate, so the class of a run does not depend on which of the
    two entry points built the page; the push slice keeps only the workflows the board's patterns
    name, so a branch pushing an unrelated workflow file cannot drown the main lane.
+8. `gsb/morning.py` (new) and the morning card in `gsb/project.py`, `static/app.js` and
+   `static/style.css`: one read-only projection for the daily Nightly review. It reads the
+   soak/live **step** conclusions (the jobs still succeed when the night is off), the schedule and
+   last release, deduplicates problems by fingerprint, and degrades to unknown rather than green.
+   `gsb/project.py` also spends its detailed-run budget Nightly-first, so the nightly's jobs are
+   inspected on a busy PR day.
 
 ## Added, not patched
 
@@ -47,6 +53,8 @@ file also carries a one-line notice naming the change (Apache-2.0 section 4(b)).
 - `gsb/run_window.py`: PPMA's lane run window (patch 6 above); upstream has no equivalent module.
 - `tests/test_run_window.py`: the tests for that module (its paging, the per-trigger bound, the
   refused and truncated slices, and the feeds each lane reads).
+- `gsb/morning.py` and `tests/test_morning.py`: the morning brief (patch 8 above) and its tests;
+  upstream has no equivalent.
 - `README.md`: upstream's template README is replaced by PPMA's integration notes (how to run
   this copy, what stays private). `UPSTREAM.md` (this file) and `NOTICE` are new.
 

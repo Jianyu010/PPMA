@@ -774,7 +774,7 @@ all cases being in probation:
 | `backends` | `backends-same-answer` on openai-compat and jiuwenswarm | the soak's agent options | nightly on one pinned backend; all at biweekly |
 | `missions` | `missions-dispatch-kinds` (investigation, execution, cron, custom trigger; stop; postpone) | `tests/live` dispatch tests | weekly |
 | `install` | `install-clean`, `install-upgrade` | an automated weekly case on Linux from `scripts/ci_upgrade.py`, plus a manual `case.md` per platform | weekly (floor_reason: platforms) |
-| `gui` | `gui-controls` | `/app/` headless-browser seeds (#1293): request box and controls currently weekly/documented; nightly live main path is a **target**, not yet enforced; Electron and native windows manual | weekly (provisional until executable runner and #1283 owner approval) |
+| `gui` | `gui-controls` | `/app/` headless-browser seeds (#1293): request box and settings controls are weekly/probation/automated on Linux fake only; trusted gate evidence and nightly live main path are **not yet** established; Electron and native windows manual | weekly (awaiting trusted fake gate proof and promotion) |
 | `linking` | `linking-native-app` | `tests/native_app`, `make conformance-linking` | weekly |
 
 The soak's two phases move into `history-import-then-operate`; once that scenario has been green

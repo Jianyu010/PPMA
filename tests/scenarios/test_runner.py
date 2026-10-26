@@ -218,9 +218,7 @@ def test_interrupted_attempt_has_atomic_inflight_receipt_before_finally(
     out = tmp_path / "receipt"
     scenario = SimpleNamespace(id="synthetic-family", status="active")
     case = _case(implementation="in-suite")
-    monkeypatch.setattr(
-        runner, "load_reservoir", lambda root: [(scenario, [(case, "a" * 64)])]
-    )
+    monkeypatch.setattr(runner, "load_reservoir", lambda root: [(scenario, [(case, "a" * 64)])])
     monkeypatch.setattr(socket, "socket", lambda *args, **kwargs: pytest.fail("network"))
     attempts = 0
 
