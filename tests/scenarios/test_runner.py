@@ -78,6 +78,9 @@ def test_documented_cases_block_before_process_or_network(
     assert report["reserved_call_ceiling"] == 6
     assert report["repeats_per_case"] == 3
     assert report["planned_attempts"] == 3
+    assert report["attempts_skipped"] == 3
+    assert report["cases"][0]["repeat"] is None
+    assert report["cases"][0]["attempted"] is False
 
 
 def test_over_budget_blocks_before_execution(
@@ -90,6 +93,9 @@ def test_over_budget_blocks_before_execution(
     )
     report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite", calls=11)])
     assert report["reason"] == "no applicable cases or cumulative budget exceeds cap"
+    assert report["planned_attempts"] == 3
+    assert report["attempts_skipped"] == 3
+    assert report["cases"] == []
 
 
 def test_missing_entrypoint_blocks_before_any_other_case_executes(
@@ -109,6 +115,9 @@ def test_missing_entrypoint_blocks_before_any_other_case_executes(
     assert report["reason"] == "required scenario execution is not implemented"
     assert report["observed_calls_used"] == 0
     assert len(report["cases"]) == 2
+    assert report["planned_attempts"] == 6
+    assert report["attempts_skipped"] == 6
+    assert all(case["repeat"] is None and case["attempted"] is False for case in report["cases"])
     assert all(case["state"] == "BLOCKED" for case in report["cases"])
 
 
@@ -172,6 +181,7 @@ def test_failure_on_second_repeat_stops_remaining_paid_attempts(
     assert [item["repeat"] for item in report["cases"]] == [1, 2]
     assert report["planned_attempts"] == 3
     assert report["observed_calls_used"] == 2
+    assert report["attempts_skipped"] == 1
     assert report["stable_release"] == "NOT_AUTHORIZED"
 
 
@@ -199,6 +209,53 @@ def test_second_attempt_os_error_preserves_prior_evidence_and_unknown_cost(
     assert report["attempts_skipped"] == 1
     assert "physical call count unknown" in report["cases"][1]["reason"]
     assert report["weekly_checkpoint"] == "NOT_AUTHORIZED"
+
+
+def test_interrupted_attempt_has_atomic_inflight_receipt_before_finally(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hard-killed worker cannot erase completed receipts or hide unknown usage."""
+    out = tmp_path / "receipt"
+    scenario = SimpleNamespace(id="synthetic-family", status="active")
+    case = _case(implementation="in-suite")
+    monkeypatch.setattr(
+        runner, "load_reservoir", lambda root: [(scenario, [(case, "a" * 64)])]
+    )
+    monkeypatch.setattr(socket, "socket", lambda *args, **kwargs: pytest.fail("network"))
+    attempts = 0
+
+    def interrupted(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 2:
+            # Inspect the persisted file *during* the second attempt, before
+            # any Python finally/SIGTERM handler can write a new receipt.
+            snapshot = json.loads((out / "scenario-execution.json").read_text())
+            assert snapshot["state"] == "BLOCKED"
+            assert snapshot["observed_calls_used"] == 1
+            assert len(snapshot["cases"]) == 1
+            assert snapshot["cases"][0]["repeat"] == 1
+            assert snapshot["inflight_attempt"]["repeat"] == 2
+            assert snapshot["observed_calls_complete"] is False
+            assert snapshot["attempts_skipped"] == 1
+            assert snapshot["stable_release"] == "NOT_AUTHORIZED"
+            raise SystemExit(9)
+        return {"state": "OBSERVED_PASS", "calls_used": 1}
+
+    monkeypatch.setattr(runner, "_case_result", interrupted)
+    with pytest.raises(SystemExit, match="9"):
+        runner.run(
+            root=tmp_path,
+            tier="weekly",
+            agent="openai",
+            model="synthetic-model",
+            backend="openai-compat",
+            platform="linux",
+            max_calls=30,
+            out=out,
+            sha="b" * 40,
+        )
+    assert attempts == 2
 
 
 def test_invalid_sha_is_never_reported_as_candidate(
