@@ -596,7 +596,7 @@ def vote_scenario(
         or _run_pin_identity(item.expected_pin) != _run_pin_identity(cases[0].expected_pin)
         for item in cases
     ):
-        raise ValueError("case votes use inconsistent run/model/judge evidence pins")
+        raise ValueError("case votes use inconsistent evidence pins: inconsistent run/model/judge")
     if cases and any(
         type(case.assessed_on) is not date or case.assessed_on != cases[0].assessed_on
         for case in cases
