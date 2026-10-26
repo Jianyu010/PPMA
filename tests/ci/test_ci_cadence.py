@@ -259,7 +259,7 @@ class CandidateTests(unittest.TestCase):
 
     def test_freeze_is_report_only(self) -> None:
         result = frozen()
-        assert (result.state, result.planned_ref) == ("PASS", "biweekly-candidate")
+        assert (result.state, result.planned_ref) == ("PASS", "biweekly/candidate")
         assert len(result.manifest_digest or "") == 64
 
     def test_policy_unapproved_blocks(self) -> None:
@@ -394,7 +394,7 @@ class ReleaseTests(unittest.TestCase):
         assert (
             self.assess(
                 frozen_decision=Decision(
-                    "PASS", proof.reason, A, "biweekly-candidate", "not-a-digest"
+                    "PASS", proof.reason, A, "biweekly/candidate", "not-a-digest"
                 )
             ).state
             == "BLOCKED"
