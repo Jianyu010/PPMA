@@ -331,8 +331,8 @@ returned a completed task whose `response` artifact carried `[tool_call] bash`,
 the answer. Two defects fell out of that reply, both fixed:
 
 - The parser reported those traces to the caller. They are working state, so they are now dropped
-  and a reply carrying nothing but traces is refused; the wire reply is the fixture
-  `tests/live/fixtures/jiuwenswarm/jiuwenswarm-tool-denied-reply.json`.
+  and a reply carrying nothing but traces is refused; a synthetic projection of that shape is the fixture
+  `tests/live/fixtures/jiuwenswarm/jiuwenswarm-tool-denied-synthetic.json`.
 - The gateway strips each streamed part, so an answer with spaces at part boundaries
   (`echo ppma-probe` arrives as `` "`echo"`` + ``"ppma-probe`"``) was not recognised as a
   restatement and was reported twice. The comparison now ignores whitespace between the parts;

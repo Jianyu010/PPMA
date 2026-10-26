@@ -401,7 +401,7 @@ def test_the_recorded_denied_tool_reply_reports_only_the_answer() -> None:
         / "live"
         / "fixtures"
         / "jiuwenswarm"
-        / "jiuwenswarm-tool-denied-reply.json"
+        / "jiuwenswarm-tool-denied-synthetic.json"
     )
     response = json.loads(path.read_text(encoding="utf-8"))
     task = response["result"]["task"]

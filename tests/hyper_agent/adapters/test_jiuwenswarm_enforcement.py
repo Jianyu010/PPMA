@@ -28,13 +28,13 @@ def _reply(parts: list[dict[str, Any]], *, name: str = "response") -> dict[str, 
 
 
 def test_the_recorded_denied_tool_reply_is_read_as_refused() -> None:
-    """The real wire reply: a call, its denial and a tool_result carrying that same denial."""
+    """A synthetic projection of a call, denial and matching denied tool result."""
     path = (
         Path(__file__).parents[2]
         / "live"
         / "fixtures"
         / "jiuwenswarm"
-        / "jiuwenswarm-tool-denied-reply.json"
+        / "jiuwenswarm-tool-denied-synthetic.json"
     )
     response = json.loads(path.read_text(encoding="utf-8"))
     assert tool_attempt(response) == "refused"
