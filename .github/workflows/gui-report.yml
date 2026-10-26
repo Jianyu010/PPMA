@@ -1,8 +1,10 @@
-# #1293: opt-in Linux browser evidence only. Not a PR or release gate (owner D7).
+# #1293: fake-profile Linux browser evidence. Manual or called by real Nightly (D7).
+# Nightly invocation is explicitly soft/report-only; no release or PR check gate.
 # The checkout is main's exact github.sha, not untrusted PR code; no model credentials are used.
-name: GUI controls browser report (manual)
+name: GUI controls browser report
 on:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -13,6 +15,10 @@ concurrency:
 
 jobs:
   report:
+    # A failed synthetic browser report remains visible in the summary/artifact but must
+    # not reclassify the live-model nightly or make a release tag eligible.
+    # Manual dispatch retains a red job on failed controls.
+    continue-on-error: ${{ github.workflow == 'Nightly' }}
     runs-on: [self-hosted, ppma-gate]
     timeout-minutes: 60
     steps:
@@ -57,6 +63,7 @@ jobs:
           uv run ${PPMA_UV_LOCK:---locked} --group gui python -m playwright install chromium
 
       - name: Execute isolated EN/ZH request-box and Settings control cases
+        id: execute
         timeout-minutes: 24
         shell: bash
         run: |
@@ -73,6 +80,7 @@ jobs:
           exit "$status"
 
       - name: Validate both exact-SHA, exact-case report-only contracts
+        id: validate
         # Still validate whichever case produced a report when the other could not be executed.
         if: always()
         shell: bash
@@ -88,6 +96,7 @@ jobs:
           exit "$status"
 
       - name: Upload synthetic browser evidence (not release evidence)
+        id: upload
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -95,3 +104,27 @@ jobs:
           path: .ppma/gui-results/
           if-no-files-found: error
           retention-days: 7
+
+      - name: Summarize fake GUI evidence without promotion
+        if: always()
+        shell: bash
+        env:
+          EXECUTE_OUTCOME: ${{ steps.execute.outcome }}
+          VALIDATE_OUTCOME: ${{ steps.validate.outcome }}
+          UPLOAD_OUTCOME: ${{ steps.upload.outcome }}
+        run: |
+          {
+            echo "## GUI controls: fake-profile browser (report-only)"
+            echo
+            echo "Source SHA: \`$GITHUB_SHA\`"
+            echo "Execute: \`$EXECUTE_OUTCOME\`; validate: \`$VALIDATE_OUTCOME\`; artifact: \`$UPLOAD_OUTCOME\`."
+            if [[ "$EXECUTE_OUTCOME" == success && "$VALIDATE_OUTCOME" == success && "$UPLOAD_OUTCOME" == success ]]; then
+              echo "**Synthetic observation:** OBSERVED_PASS (EN/ZH browser controls only)."
+            else
+              echo "**Synthetic observation:** BLOCKED/FAIL; inspect this job and the uploaded report before accepting any evidence."
+              echo "::warning::synthetic GUI report incomplete or failed; do not claim PASS"
+            fi
+            echo
+            echo "Artifact: [gui-report-$GITHUB_SHA-$GITHUB_RUN_ID](https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) (7-day retention, when upload succeeded)."
+            echo "No real-model configure/Test/request/feed-answer proof, no Electron proof, no release authorization."
+          } >> "$GITHUB_STEP_SUMMARY"
