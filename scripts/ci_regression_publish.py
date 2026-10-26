@@ -52,6 +52,23 @@ def stage_records(
         raise MetricsError("run.json does not match trusted Actions run/attempt")
     if run.get("verdict") != "PASS":
         raise MetricsError("non-green scenario run is not publishable evidence")
+    # Do not publish a passing subset when a forged/incomplete run claims
+    # overall PASS but contains a failed scenario or an active failed case.
+    # extract() deliberately skips such rows for offline history analysis.
+    scenarios = run.get("scenarios")
+    if not isinstance(scenarios, list) or not scenarios:
+        raise MetricsError("missing complete green scenario evidence")
+    for scenario in scenarios:
+        if not isinstance(scenario, dict) or scenario.get("verdict") != "PASS":
+            raise MetricsError("non-green scenario in completed run")
+        cases = scenario.get("cases")
+        if not isinstance(cases, list):
+            raise MetricsError("missing scenario case evidence")
+        for case in cases:
+            if not isinstance(case, dict):
+                raise MetricsError("invalid scenario case evidence")
+            if case.get("status") == "active" and case.get("verdict") != "PASS":
+                raise MetricsError("non-green active case in completed run")
     records = extract(run, expected_sha)
     if not records or len(records) > MAX_PUBLISH_RECORDS:
         raise MetricsError("missing or excessive eligible metrics for publication")
