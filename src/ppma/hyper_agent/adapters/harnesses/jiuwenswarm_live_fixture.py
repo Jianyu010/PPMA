@@ -2,6 +2,10 @@
 
 The live harness uses the unmodified response in memory; these projections are not raw
 wire captures and must never be presented as proof of server-side effect enforcement.
+
+A terminal *failure* is different: it carries no answer and no history, only the gateway's own
+status text, so the raw capture is kept as evidence and ``check_failed_reply`` admits that one
+measured shape and nothing else (#807).
 """
 
 from __future__ import annotations
@@ -10,6 +14,64 @@ from collections.abc import Mapping
 
 from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_a2a import parse_final_response
 from ppma.hyper_agent.ports.errors import PermanentInferenceError
+
+_FAILED_TASK_FIELDS = frozenset({"id", "contextId", "status"})
+_FAILED_STATUS_FIELDS = frozenset({"state", "message"})
+_FAILED_MESSAGE_FIELDS = frozenset({"messageId", "contextId", "taskId", "role", "parts"})
+MAX_FAILED_STATUS_TEXT = 200
+"""A failure reason is short; anything longer is payload nobody asked to keep."""
+
+
+def check_failed_reply(raw: object, *, expected_request_id: str, expected_context_id: str) -> None:
+    """Admit only the measured shape of a gateway-terminal failure, for a raw fixture (#807).
+
+    The pinned release answers a submission it refuses with a JSON-RPC *success* whose task is
+    ``TASK_STATE_FAILED``: no artifacts and no task history, just ``status.message.parts`` holding
+    the reason. Every field is checked against the closed set observed on 2026-10-26, because a
+    fixture that silently accepted extra fields could later be recorded as the same evidence.
+    """
+    if not isinstance(raw, Mapping):
+        raise ValueError("A2A failed-reply fixture: expected object")
+    if raw.get("jsonrpc") != "2.0" or raw.get("id") != expected_request_id:
+        raise ValueError("A2A failed-reply fixture: mismatched JSON-RPC identity")
+    if "error" in raw:
+        raise ValueError("A2A failed-reply fixture: remote error envelope")
+    result = raw.get("result")
+    if not isinstance(result, Mapping) or set(result) != {"task"}:
+        raise ValueError("A2A failed-reply fixture: unexpected result")
+    task = result["task"]
+    if not isinstance(task, Mapping) or set(task) != _FAILED_TASK_FIELDS:
+        raise ValueError("A2A failed-reply fixture: unexpected task fields")
+    if task.get("contextId") != expected_context_id:
+        raise ValueError("A2A failed-reply fixture: mismatched context")
+    task_id = task.get("id")
+    if not isinstance(task_id, str) or not task_id:
+        raise ValueError("A2A failed-reply fixture: missing task identity")
+    status = task.get("status")
+    if not isinstance(status, Mapping) or set(status) != _FAILED_STATUS_FIELDS:
+        raise ValueError("A2A failed-reply fixture: unexpected status fields")
+    if status.get("state") != "TASK_STATE_FAILED":
+        raise ValueError("A2A failed-reply fixture: unexpected task state")
+    message = status.get("message")
+    if not isinstance(message, Mapping) or set(message) != _FAILED_MESSAGE_FIELDS:
+        raise ValueError("A2A failed-reply fixture: unexpected status message fields")
+    if message.get("role") != "ROLE_AGENT":
+        raise ValueError("A2A failed-reply fixture: unexpected status author")
+    if message.get("contextId") != expected_context_id or message.get("taskId") != task_id:
+        raise ValueError("A2A failed-reply fixture: status message is not for this task")
+    parts = message.get("parts")
+    if not isinstance(parts, list) or not parts:
+        raise ValueError("A2A failed-reply fixture: missing status text")
+    texts: list[str] = []
+    for part in parts:
+        if not isinstance(part, Mapping) or set(part) != {"text"}:
+            raise ValueError("A2A failed-reply fixture: unsupported status part")
+        text = part["text"]
+        if not isinstance(text, str) or not text or not text.isascii() or not text.isprintable():
+            raise ValueError("A2A failed-reply fixture: status text is not printable ASCII")
+        texts.append(text)
+    if len(" ".join(texts)) > MAX_FAILED_STATUS_TEXT:
+        raise ValueError("A2A failed-reply fixture: status text is too long")
 
 
 def project_card(raw: object, *, endpoint_url: str) -> dict[str, object]:

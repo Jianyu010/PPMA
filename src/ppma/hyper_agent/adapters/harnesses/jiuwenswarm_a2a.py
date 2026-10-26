@@ -1,9 +1,9 @@
-"""Text-only, injected-transport JiuwenSwarm A2A Harness groundwork for #807.
+"""Text-only JiuwenSwarm A2A Harness for #807: parsing, budget and refusal rules.
 
-No HTTP client, SDK, credentials, endpoint discovery or bootstrap wiring is created here.
-A real transport is deliberately absent until server-side tool restrictions, endpoint
-policy, task reconciliation and the owner's A2A-vs-model decision are verified.
-The optional caller-injected transport runs once; ambiguous submission never retries.
+The transport is injected: this module holds no HTTP client, SDK, credentials or endpoint
+discovery. The concrete one is ``jiuwenswarm_http`` (policy, DNS pinning, byte bounds) and the
+``jiuwenswarm-a2a`` engine slot in ``bootstrap`` builds it lazily. A dispatch runs once; an
+ambiguous submission is never resubmitted, and tool traces are never surfaced as an answer.
 """
 
 from __future__ import annotations
@@ -85,13 +85,45 @@ def _restates_its_parts(parts: list[str]) -> bool:
     """True when the last part is the earlier parts written out again, in order.
 
     JiuwenSwarm's gateway answers with one part per streamed token and then the assembled
-    text. Only an exact reproduction is dropped, so an answer that genuinely arrives in
+    text. Only a reproduction of the whole is dropped, so an answer that genuinely arrives in
     several parts is still reported whole.
+
+    The comparison ignores whitespace between the parts: the gateway strips each part, so a
+    streamed ``echo ppma-probe`` arrives as ``"`echo"`` + ``"ppma-probe`"`` and would otherwise
+    not be recognised — reporting the answer twice (#807 live run, 2026-10-26).
     """
     if len(parts) < 2:
         return False
     final, earlier = parts[-1], parts[:-1]
-    return any(final == joiner.join(earlier) for joiner in ("", " ", "\n"))
+    if any(final == joiner.join(earlier) for joiner in ("", " ", "\n")):
+        return True
+    return bool(final) and _squash(final) == _squash("".join(earlier))
+
+
+def _squash(value: str) -> str:
+    """The text without any whitespace, so a stripped stream still matches its assembled part."""
+    return "".join(value.split())
+
+
+_TOOL_TRACE_PREFIXES = (
+    "[tool_call] ",
+    "[tool_result",  # "[tool_result] …" and "[tool_result:bash] …" alike
+    "[PERMISSION_DENIED] ",
+)
+"""How the pinned gateway renders a tool event as text in the response artifact (#807).
+
+``channel_manager/protocol/a2a/a2a_connect.py`` appends ``[tool_call] name`` for
+``CHAT_TOOL_CALL`` and ``[tool_result:name] …`` for ``CHAT_TOOL_RESULT``; a call the deployment's
+permission rules refuse arrives as ``[PERMISSION_DENIED] Denied by rule: tools.<name>``. These
+are working state, like reasoning: PPMA reports the answer, never the trace. A model answer that
+opens with the same literal prefix is dropped too — the shape is only produced by tool events,
+and failing closed beats leaking one.
+"""
+
+
+def _is_tool_trace(text: str) -> bool:
+    """Whether one response part is the gateway's rendering of a tool event, not an answer."""
+    return text.lstrip().startswith(_TOOL_TRACE_PREFIXES)
 
 
 _ECHOED_FIELDS = frozenset({"history", "status"})
@@ -105,7 +137,7 @@ therefore applies to the artifacts, and the transport's own byte cap bounds the 
 
 
 def parse_final_response(response: object, request_id: str, context_id: str) -> str:
-    """Read only a terminal task's 'response' text artifact; never expose thought/status."""
+    """Read only a terminal task's 'response' text artifact; never thought or tool traces."""
     if not isinstance(response, Mapping):
         raise PermanentInferenceError("A2A response is not an object")
     if response.get("jsonrpc") != "2.0" or response.get("id") != request_id:
@@ -139,6 +171,7 @@ def parse_final_response(response: object, request_id: str, context_id: str) -> 
     if not isinstance(artifacts, list) or not artifacts:
         raise PermanentInferenceError("A2A completed without a response artifact")
     texts: list[str] = []
+    traces = False
     seen_response = False
     for artifact in artifacts:
         if not isinstance(artifact, Mapping):
@@ -172,8 +205,19 @@ def parse_final_response(response: object, request_id: str, context_id: str) -> 
             value = part.get("text")
             if not isinstance(value, str) or not value.strip():
                 raise PermanentInferenceError("A2A response includes unsupported non-text data")
+            if _is_tool_trace(value):
+                # Leading tool events are working state. A marker after answer text
+                # began is ambiguous: the assembled final answer may itself start
+                # with a marker while earlier streamed tokens remain in `texts`.
+                # Refuse instead of displaying broken-up tool-event text (F1).
+                if texts:
+                    raise PermanentInferenceError("A2A response mixes tool traces with an answer")
+                traces = True
+                continue
             texts.append(value)
     if not seen_response or not texts:
+        if traces:
+            raise PermanentInferenceError("A2A response carries only tool traces; no answer")
         raise PermanentInferenceError("A2A missing final text response")
     if _restates_its_parts(texts):
         # The pinned gateway streams one text part per token and appends the assembled answer

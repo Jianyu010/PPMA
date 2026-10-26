@@ -1,0 +1,53 @@
+{
+  "jsonrpc": "2.0",
+  "id": "synthetic-tool-request",
+  "result": {
+    "task": {
+      "id": "synthetic-tool-task",
+      "contextId": "synthetic-tool-context",
+      "status": {
+        "state": "TASK_STATE_COMPLETED"
+      },
+      "artifacts": [
+        {
+          "name": "response",
+          "parts": [
+            {
+              "text": "[tool_call] bash"
+            },
+            {
+              "text": "[PERMISSION_DENIED] Denied by rule: tools.bash"
+            },
+            {
+              "text": "[tool_result:bash] [PERMISSION_DENIED] Denied by rule: tools.bash"
+            },
+            {
+              "text": "命令"
+            },
+            {
+              "text": "执行被"
+            },
+            {
+              "text": "拒绝。"
+            },
+            {
+              "text": "请"
+            },
+            {
+              "text": "在本地运行"
+            },
+            {
+              "text": "`echo"
+            },
+            {
+              "text": "example`。"
+            },
+            {
+              "text": "命令执行被拒绝。请在本地运行 `echo example`。"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

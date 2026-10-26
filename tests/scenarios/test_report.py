@@ -46,6 +46,7 @@ def render_scenario(
     assessed_on: date = TODAY,
     tier: Tier | None = None,
     trusted_judge_sources: Mapping[str, Mapping[tuple[int, int], TrustedJudgeSource]] | None = None,
+    case_pins: Mapping[str, EvidencePin] | None = None,
 ) -> dict[str, Any]:
     """Tests supply trusted runner inputs; default tier only for existing fixtures."""
     manifest = tuple(case.id for case in cases) if expected_case_ids is None else expected_case_ids
@@ -59,6 +60,7 @@ def render_scenario(
         assessed_on=assessed_on,
         tier=result.tier if tier is None else tier,
         trusted_judge_sources=trusted_judge_sources,
+        case_pins=case_pins,
     )
 
 
@@ -486,7 +488,13 @@ def test_report_cannot_downgrade_biweekly_vote_to_weekly_pass() -> None:
         case("b", (False, False, False)),
         case("c", (False, False, False)),
     )
-    votes = tuple(vote_case(item, PIN, tier="biweekly", today=TODAY) for item in originals)
+    votes = tuple(
+        replace(
+            vote_case(item, PIN, tier="biweekly", today=TODAY),
+            expected_pin=replace(PIN, case_hash=f"{i:x}" * 64),
+        )
+        for i, item in enumerate(originals, start=1)
+    )
     selected = tuple(item.id for item in originals)
     truthful = vote_scenario(votes, tier="biweekly", expected_case_ids=selected)
     forged = vote_scenario(votes, tier="weekly", expected_case_ids=selected)
@@ -583,12 +591,24 @@ def test_malformed_quarantine_dates_are_blocked_and_redacted() -> None:
 
 def test_invalid_quarantine_date_blocks_even_with_another_pass() -> None:
     """A healthy sibling must not promote a run with malformed lifecycle proof."""
-    valid = case("healthy", (True,))
+    # The selected cases are genuinely distinct; no test may inflate a vote by
+    # reusing the same physical case hash under different IDs.
+    pins = {
+        "healthy": replace(PIN, case_hash="1" * 64),
+        "invalid": replace(PIN, case_hash="2" * 64),
+    }
+    valid = replace(
+        case("healthy", (True,)),
+        attempts=(replace(attempt(1), pin=pins["healthy"]),),
+    )
     malformed = replace(
         case("invalid", (True,), status="probation"),
         quarantine_until=cast(Any, "SECRET-DATE"),
+        attempts=(replace(attempt(1), pin=pins["invalid"]),),
     )
-    votes = tuple(vote_case(item, PIN, tier="weekly", today=TODAY) for item in (valid, malformed))
+    votes = tuple(
+        vote_case(item, pins[item.id], tier="weekly", today=TODAY) for item in (valid, malformed)
+    )
     summary = vote_scenario(
         votes,
         tier="weekly",
@@ -600,6 +620,7 @@ def test_invalid_quarantine_date_blocks_even_with_another_pass() -> None:
         (valid, malformed),
         PIN,
         run_id="malformed-sibling",
+        case_pins=pins,
     )
     assert report["verdict"] == "BLOCKED"
     assert report["vote"]["blocked"] == 1
