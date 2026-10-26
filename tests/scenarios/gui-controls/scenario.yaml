@@ -1,10 +1,13 @@
 id: gui-controls
 title: Every key GUI control performs its advertised action
-goal: The web GUI controls remain accessible and correctly bound to the owner routes.
+goal: >
+  The web GUI controls remain accessible and correctly bound to the owner routes: weekly
+  request-box and Settings/Privacy/Backup/export/Apps/model control seeds in English and 简体中文.
+  Nightly main-path coverage is a target, not an enforced guarantee until gui cases are executable.
 family: gui
 feature_issue: 1293
 owner: "@Jianyu010"
 status: active
 floor: weekly
-floor_reason: Web controls remain weekly; Electron shell and native question windows stay manual under #1288 until a desktop runner exists.
+floor_reason: Browser gui cases remain documented/probation and are not scenario-runner executable; keep weekly until the runner and #1283 owner policy approve nightly promotion. Electron shell and native question windows stay manual under #1288 until a desktop runner exists.
 hard_invariants: default
