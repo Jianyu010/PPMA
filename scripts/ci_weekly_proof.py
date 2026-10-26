@@ -99,6 +99,7 @@ def inspect(gh: Any, download: Callable[[int], bytes], *,
     result: dict[str, Any] = {
         "schema_version": 1, "source_run_id": run_id,
         "source_attempt": attempt, "source_sha": sha,
+        "proven_nightly_sha": None,
         "state": "BLOCKED", "reason": "evidence unavailable",
         "job_results": {}, "artifact_sha256": {},
         "weekly_checkpoint": "NOT_AUTHORIZED",
@@ -182,14 +183,17 @@ def inspect(gh: Any, download: Callable[[int], bytes], *,
             if job_name == "audit":
                 night = evidence.get("latest_proven_nightly")
                 if (not isinstance(night, Mapping) or night.get("state") != "PASS"
-                        or night.get("sha") != sha):
-                    return block("audit: source Nightly not bound to Weekly SHA")
+                        or not isinstance(night.get("sha"), str)
+                        or not SHA.fullmatch(night["sha"])):
+                    return block("audit: proven Nightly SHA missing or invalid")
+                nightly_sha = night["sha"]
+                result["proven_nightly_sha"] = nightly_sha
                 nightly_id, nightly_attempt = night.get("run_id"), night.get("attempt")
                 if (type(nightly_id) is not int or nightly_id <= 0
                         or type(nightly_attempt) is not int or nightly_attempt <= 0):
                     return block("audit: source Nightly attempt missing")
             else:
-                if (evidence.get("candidate_sha") != sha
+                if (evidence.get("candidate_sha") != nightly_sha
                         or evidence.get("nightly_run_id") != nightly_id
                         or evidence.get("nightly_attempt") != nightly_attempt
                         or evidence.get("mode") != "report-only; no promotion"
@@ -204,7 +208,7 @@ def inspect(gh: Any, download: Callable[[int], bytes], *,
                 scenario = _zip_json(blob, scenario_path)
                 observed = scenario.get("cases")
                 count = scenario.get("planned_attempts")
-                if (scenario.get("candidate_sha") != sha
+                if (scenario.get("candidate_sha") != nightly_sha
                         or scenario.get("tier") != "weekly"
                         or scenario.get("state") != "BLOCKED"
                         or scenario.get("weekly_checkpoint") != "NOT_AUTHORIZED"
@@ -253,7 +257,8 @@ def main() -> int:
     if summary:
         with open(summary, "a", encoding="utf-8") as output:
             output.write("## Completed Weekly evidence (#1284; no promotion)\n\n")
-            output.write(f"Run/attempt: {args.run_id}/{args.attempt} · SHA: {args.sha}\n\n")
+            output.write(f"Run/attempt: {args.run_id}/{args.attempt} · Main SHA: {args.sha}\n\n")
+            output.write(f"Proven Nightly SHA: {result['proven_nightly_sha'] or 'BLOCKED'}\n\n")
             output.write(f"Observed: {result['state']} — {result['reason']}\n\n")
             output.write("Rollback / candidate / stable release: NOT_AUTHORIZED\n")
     # BLOCKED/FAIL makes the read-only observer visibly red; no ref is ever written.
