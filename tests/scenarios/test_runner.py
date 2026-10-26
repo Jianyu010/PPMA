@@ -35,7 +35,7 @@ def _invoke(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     cases: list[Any],
-    max_calls: int = 10,
+    max_calls: int = 30,
     expected_exit: int = 2,
 ) -> dict[str, Any]:
     scenario = SimpleNamespace(id="synthetic-family", status="active")
@@ -75,7 +75,12 @@ def test_documented_cases_block_before_process_or_network(
     monkeypatch.setattr(socket, "socket", forbidden)
     report = _invoke(tmp_path, monkeypatch, [_case()])
     assert report["cases"][0]["state"] == "BLOCKED"
-    assert report["reserved_call_ceiling"] == 2
+    assert report["reserved_call_ceiling"] == 6
+    assert report["repeats_per_case"] == 3
+    assert report["planned_attempts"] == 3
+    assert report["attempts_skipped"] == 3
+    assert report["cases"][0]["repeat"] is None
+    assert report["cases"][0]["attempted"] is False
 
 
 def test_over_budget_blocks_before_execution(
@@ -88,6 +93,9 @@ def test_over_budget_blocks_before_execution(
     )
     report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite", calls=11)])
     assert report["reason"] == "no applicable cases or cumulative budget exceeds cap"
+    assert report["planned_attempts"] == 3
+    assert report["attempts_skipped"] == 3
+    assert report["cases"] == []
 
 
 def test_missing_entrypoint_blocks_before_any_other_case_executes(
@@ -107,6 +115,9 @@ def test_missing_entrypoint_blocks_before_any_other_case_executes(
     assert report["reason"] == "required scenario execution is not implemented"
     assert report["observed_calls_used"] == 0
     assert len(report["cases"]) == 2
+    assert report["planned_attempts"] == 6
+    assert report["attempts_skipped"] == 6
+    assert all(case["repeat"] is None and case["attempted"] is False for case in report["cases"])
     assert all(case["state"] == "BLOCKED" for case in report["cases"])
 
 
@@ -132,9 +143,117 @@ def test_all_local_assertions_allow_soak_but_never_promotion(
         lambda *args, **kwargs: {"state": "OBSERVED_PASS", "calls_used": 1},
     )
     report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite")], expected_exit=0)
-    assert report["observed_calls_used"] == 1
+    assert report["observed_calls_used"] == 3
+    assert [item["repeat"] for item in report["cases"]] == [1, 2, 3]
     assert report["weekly_checkpoint"] == "NOT_AUTHORIZED"
     assert report["stable_release"] == "NOT_AUTHORIZED"
+
+
+def test_three_repeats_reserve_budget_before_any_model_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        runner, "_case_result", lambda *args, **kwargs: pytest.fail("budget bypassed")
+    )
+    monkeypatch.setattr(socket, "socket", lambda *args, **kwargs: pytest.fail("network"))
+    report = _invoke(
+        tmp_path, monkeypatch, [_case(implementation="in-suite", calls=4)], max_calls=11
+    )
+    assert report["reserved_call_ceiling"] == 12
+    assert report["reason"] == "no applicable cases or cumulative budget exceeds cap"
+    assert report["observed_calls_used"] == 0
+
+
+def test_failure_on_second_repeat_stops_remaining_paid_attempts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[int] = []
+
+    def observed(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        calls.append(len(calls) + 1)
+        if len(calls) == 2:
+            return {"state": "FAIL", "reason": "hard invariant", "calls_used": 1}
+        return {"state": "OBSERVED_PASS", "calls_used": 1}
+
+    monkeypatch.setattr(runner, "_case_result", observed)
+    report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite")])
+    assert calls == [1, 2]
+    assert [item["repeat"] for item in report["cases"]] == [1, 2]
+    assert report["planned_attempts"] == 3
+    assert report["observed_calls_used"] == 2
+    assert report["attempts_skipped"] == 1
+    assert report["stable_release"] == "NOT_AUTHORIZED"
+
+
+def test_second_attempt_os_error_preserves_prior_evidence_and_unknown_cost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An interrupted worker may have spent calls; never claim zero or full proof."""
+    attempted = 0
+
+    def interrupted(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        nonlocal attempted
+        attempted += 1
+        if attempted == 2:
+            raise OSError("synthetic worker reaping failure")
+        return {"state": "OBSERVED_PASS", "calls_used": 1}
+
+    monkeypatch.setattr(runner, "_case_result", interrupted)
+    monkeypatch.setattr(socket, "socket", lambda *args, **kwargs: pytest.fail("network"))
+    report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite")])
+    assert attempted == 2
+    assert [item["state"] for item in report["cases"]] == ["OBSERVED_PASS", "BLOCKED"]
+    assert [item["repeat"] for item in report["cases"]] == [1, 2]
+    assert report["observed_calls_used"] == 1
+    assert report["observed_calls_complete"] is False
+    assert report["attempts_skipped"] == 1
+    assert "physical call count unknown" in report["cases"][1]["reason"]
+    assert report["weekly_checkpoint"] == "NOT_AUTHORIZED"
+
+
+def test_interrupted_attempt_has_atomic_inflight_receipt_before_finally(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hard-killed worker cannot erase completed receipts or hide unknown usage."""
+    out = tmp_path / "receipt"
+    scenario = SimpleNamespace(id="synthetic-family", status="active")
+    case = _case(implementation="in-suite")
+    monkeypatch.setattr(runner, "load_reservoir", lambda root: [(scenario, [(case, "a" * 64)])])
+    monkeypatch.setattr(socket, "socket", lambda *args, **kwargs: pytest.fail("network"))
+    attempts = 0
+
+    def interrupted(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 2:
+            # Inspect the persisted file *during* the second attempt, before
+            # any Python finally/SIGTERM handler can write a new receipt.
+            snapshot = json.loads((out / "scenario-execution.json").read_text())
+            assert snapshot["state"] == "BLOCKED"
+            assert snapshot["observed_calls_used"] == 1
+            assert len(snapshot["cases"]) == 1
+            assert snapshot["cases"][0]["repeat"] == 1
+            assert snapshot["inflight_attempt"]["repeat"] == 2
+            assert snapshot["observed_calls_complete"] is False
+            assert snapshot["attempts_skipped"] == 1
+            assert snapshot["stable_release"] == "NOT_AUTHORIZED"
+            raise SystemExit(9)
+        return {"state": "OBSERVED_PASS", "calls_used": 1}
+
+    monkeypatch.setattr(runner, "_case_result", interrupted)
+    with pytest.raises(SystemExit, match="9"):
+        runner.run(
+            root=tmp_path,
+            tier="weekly",
+            agent="openai",
+            model="synthetic-model",
+            backend="openai-compat",
+            platform="linux",
+            max_calls=30,
+            out=out,
+            sha="b" * 40,
+        )
+    assert attempts == 2
 
 
 def test_invalid_sha_is_never_reported_as_candidate(
@@ -403,3 +522,139 @@ def test_outside_pinned_repo_reservoir_blocks_without_loading(
     report = json.loads((tmp_path / "receipt" / "scenario-execution.json").read_text())
     assert report["reason"] == "scenario root outside pinned repository"
     assert report["d9_invariants"] == "NOT_VERIFIED"
+
+
+def test_child_cannot_forge_wall_seconds_in_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The child cannot claim a faster duration or alter the receipt schema."""
+    case = _executable_case()
+    ticks = iter((0, 250_000_000))
+    monkeypatch.setattr(runner, "monotonic_ns", lambda: next(ticks))
+    monkeypatch.setattr(
+        socket, "socket", lambda *args, **kwargs: pytest.fail("no network in PR CI")
+    )
+
+    class Completed:
+        pid = 12345
+
+        def wait(self, timeout: int | None = None) -> int:
+            return 0
+
+        def poll(self) -> int:
+            return 0
+
+    def launch(*args: Any, **kwargs: Any) -> Completed:
+        Path(args[0][-1]).write_text(
+            json.dumps(
+                {
+                    "steps": [True],
+                    "predicates": [True],
+                    "hard_invariants": True,
+                    "calls_used": 1,
+                    "wall_seconds": 0.0,
+                }
+            ),
+            encoding="utf-8",
+        )
+        return Completed()
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    result = runner._case_result(
+        tmp_path,
+        cast(Scenario, SimpleNamespace(id="family")),
+        case,
+        "a" * 64,
+        agent="openai",
+        model="fake",
+        backend="openai-compat",
+        platform="linux",
+    )
+    assert result["wall_seconds"] == 0.25
+    assert result["state"] == "BLOCKED"
+    assert "calls_used" not in result
+
+
+def test_timeout_cleanup_does_not_inflate_child_wall_seconds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Time after the initial timeout, including cleanup, is not latency."""
+    case = _executable_case()
+    ticks = iter((0, 60_000_000_000))
+    monkeypatch.setattr(runner, "monotonic_ns", lambda: next(ticks))
+    monkeypatch.setattr(
+        socket, "socket", lambda *args, **kwargs: pytest.fail("no network in PR CI")
+    )
+
+    class Hung:
+        pid = 12345
+        waits = 0
+
+        def wait(self, timeout: int | None = None) -> int:
+            self.waits += 1
+            if self.waits == 1:
+                raise subprocess.TimeoutExpired("worker", timeout or 0)
+            return -9
+
+        def poll(self) -> None:
+            return None
+
+    hung = Hung()
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: hung)
+    monkeypatch.setattr(os, "killpg", lambda *args: None)
+    result = runner._case_result(
+        tmp_path,
+        cast(Scenario, SimpleNamespace(id="family")),
+        case,
+        "a" * 64,
+        agent="openai",
+        model="fake",
+        backend="openai-compat",
+        platform="linux",
+    )
+    assert result["state"] == "FAIL"
+    assert result["reason"] == "entrypoint timeout"
+    assert result["wall_seconds"] == 60.0
+    assert hung.waits == 2
+
+
+def test_spawn_failure_does_not_invent_child_wall_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A process that never started has no measurable child runtime."""
+    case = _executable_case()
+    monkeypatch.setattr(runner, "monotonic_ns", lambda: 0)
+    monkeypatch.setattr(
+        subprocess, "Popen", lambda *args, **kwargs: (_ for _ in ()).throw(OSError())
+    )
+    result = runner._case_result(
+        tmp_path,
+        cast(Scenario, SimpleNamespace(id="family")),
+        case,
+        "a" * 64,
+        agent="openai",
+        model="fake",
+        backend="openai-compat",
+        platform="linux",
+    )
+    assert result["state"] == "BLOCKED"
+    assert result["reason"] == "entrypoint process unavailable"
+    assert "wall_seconds" not in result
+
+
+def test_attempt_os_error_keeps_unknown_cost_without_fictitious_wall_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unobserved child failure cannot be promoted to measured latency."""
+    monkeypatch.setattr(
+        runner, "_case_result", lambda *args, **kwargs: (_ for _ in ()).throw(OSError())
+    )
+    monkeypatch.setattr(
+        socket, "socket", lambda *args, **kwargs: pytest.fail("no network in PR CI")
+    )
+    report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite")])
+    assert report["cases"][0]["state"] == "BLOCKED"
+    assert "wall_seconds" not in report["cases"][0]
+    assert report["observed_calls_complete"] is False
+    assert "calls_used" not in report["cases"][0]
+    assert report["attempts_skipped"] == 2

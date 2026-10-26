@@ -6,6 +6,32 @@ runner is #1285; cadence wiring and artifact collection are #1284/#1288. Objecti
 `docs/standards/release-and-regression-testing.md` §4 and the runner contract at
 `docs/specs/regression-scenarios.md` §5.4/§7.3.
 
+## Current real-run measurement boundary (2026-10-26)
+
+The Weekly scenario executor (`tests/scenarios/runner.py`) now writes
+`wall_seconds` on **each actually attempted case**, measured by the parent
+with `time.monotonic_ns()` immediately before process spawn through the
+initial child wait or timeout. It excludes temporary-directory/input-output
+file operations, evidence parsing, and timeout cleanup/reaping. No
+`wall_seconds` is invented if process spawn fails or the wait is interrupted
+before a valid duration can be returned. This elapsed duration is not accepted
+from an entrypoint's returned JSON; completed and timed-out child attempts
+retain the parent measurement when the parent can finish recording.
+The redacted `scenario-execution.json` names
+`wall_measurement_source: parent_monotonic_ns`. A hard-killed parent retains
+its earlier atomic BLOCKED/inflight receipt, **not** a fictitious duration.
+
+This is a **real wall-time observation only**, not the v1 baseline `run.json`:
+the Weekly receipt lacks authenticated provider input/output/cache tokens,
+provider first-token timing, calibrated accuracy, per-child CPU/RSS and
+cost settlement. `OBSERVED_PASS` is not a trusted green run, and neither the
+publisher nor the five-run comparator should import these receipts as PASS.
+A complete v1 producer must bind all required measurements to exact Actions
+run/attempt, candidate SHA, case/fixture hash, pinned backend/model and a
+verified three-repeat PASS before publication. Missing metrics or unavailable
+real execution remains BLOCKED/NO_BASELINE, never inferred from zero or fake
+test fixtures. All thresholds remain advisory; this change enables no gate.
+
 ## Evidence contract, version 1
 
 `scripts/ci_regression_metrics.py` consumes the scenario runner's `run.json`. The runner should
@@ -174,6 +200,40 @@ GITHUB_REPOSITORY=Jianyu010/PPMA GITHUB_TOKEN=<read-only-token> \
   --case core-confidence/respond-once \
   --out report.json --markdown-out summary.md
 ```
+
+The optional `--discover-prior` mode avoids manually collecting run IDs.
+It scans **at most the latest 100** successful main Nightly Actions run
+metadata records, queries the exact artifact name for each successful
+Nightly, and selects at most 64 newest source run IDs with unexpired
+`regression-metrics-<run-id>-<attempt>` artifacts. Source discovery does **not**
+exclude runs created after (or at the same time as) the candidate: Actions
+reruns retain their original creation time, so only authenticated case
+`finished_at` values in the comparator can determine baseline precedence. It then invokes the **same** strict `collect()`
+authenticator on each selected source; discovery metadata alone is never
+PASS evidence. Missing/expired artifacts are counted and excluded, while
+ambiguous, malformed or tampered selected evidence is BLOCKED. The report
+records scan/source caps, missing/expired counts and how many potential sources
+were created at/after the candidate's original Actions creation time. Exact-name
+server-side artifact filtering prevents unrelated artifacts from hiding metric
+evidence beyond the first two unfiltered pages. A capped selection can still
+omit comparable older runs; it never certifies exhaustive historical coverage.
+The report's limits are explicit so a bounded scan cannot
+be misrepresented as an exhaustive archive. A capped or sparse window may
+correctly return NO_BASELINE; older than 30-day artifacts require a separate
+durable authenticated archive, not a local cache substitution.
+
+```bash
+GITHUB_REPOSITORY=Jianyu010/PPMA GITHUB_TOKEN=<read-only-token> \
+  uv run --locked python -m scripts.ci_regression_evidence \
+  --candidate-run-id <candidate-actions-run-id> \
+  --candidate-sha <candidate-full-40-character-main-sha> \
+  --discover-prior --case core-confidence/respond-once \
+  --out discovered-report.json --markdown-out discovered-summary.md
+```
+
+`--discover-prior` and explicit `--prior-run-id` cannot be combined.
+The source list is authenticated again when records are imported; neither
+this command nor the synthetic tests claim that a live producer exists.
 
 The historical SHA comes from the authenticated Actions API, not a local
 manifest. The candidate SHA is caller-pinned; all runs must be completed,

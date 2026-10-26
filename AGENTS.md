@@ -423,6 +423,16 @@ failure locally with the same target.
    `nightly-watchdog.timer` opens one `Nightly missing (date)` issue when no night completed on
    `main` in 26 hours and none is running. Install both with `sh tools/ci/install-nightly-timers`
    (from a checkout of `main`).
+6. **Weekly and biweekly cadences (policy accepted, not built).** The owner decided the three
+   cadences on 2026-10-26 (#1283): `docs/specs/regression-scenarios.md` §13 records D1–D11,
+   §13.1 is the promotion matrix, and ADR-0021 Amendment 16 aligns the ADR with them. A weekly
+   run every
+   Tuesday night on the latest green nightly tags the immutable checkpoint
+   `weekly-YYYY-MM-DD`; in a release week the biweekly on that Tuesday's frozen candidate
+   replaces it, Windows sign-offs land Wednesday and Thursday, and Friday's release PR cuts
+   `X.(Y+1).0` or the release is skipped. No weekly or biweekly workflow, gate, checkpoint or tag
+   exists yet: #1284 builds them, and the report-only `scripts/ci_cadence.py` slice authorizes
+   nothing.
 
 | Step | Fails when | Fix |
 |---|---|---|

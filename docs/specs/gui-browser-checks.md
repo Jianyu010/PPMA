@@ -1,7 +1,45 @@
 # Browser GUI checks — report-only foundation (#1293)
 
-The browser-driver foundation merged in PR #1417; GUI coverage is **not yet live**.
+The browser-driver foundation merged in PR #1417. The Linux fake scenario-worker
+entrypoint is executable, but there is **no trusted ppma-gate cadence PASS** and no
+live-engine nightly main-path coverage yet.
 It complements the canonical `docs/specs/regression-scenarios.md` and the #1285 reservoir.
+
+## Scenario-worker adapter (Linux fake only)
+
+`tests.scenarios.runner` admits `--backend fake` only with `--agent fake`,
+`--model fake` and `--platform linux`. Unlike `any`, the `fake` label matches
+only explicit `backends: [fake]` cases. The two weekly GUI seeds now have
+`implementation: automated` and the reviewed entrypoint
+`tests/scenarios/gui_entrypoint.py::run_case`. This executes *both* English
+and 简体中文 against separately spawned disposable fake PPMA instances; no
+existing server or model provider is used. The worker requires actual complete
+case/ledger identity from the browser driver, and rejects missing language,
+wrong case digest, false ledger cursor, or route/action failures. Results and
+`failure.png` are retained under the scenario receipt's
+`cases/gui-controls/<case-id>/<language>/` directory.
+
+Invoke it with `--backend fake --agent fake --agent-model fake --max-calls 0`.
+The parent worker strips model API keys on the fake row and still bounds the
+subprocess by the case's minute cap. The worker also replaces `HOME` with a
+private temporary directory: Playwright's default browser cache under the
+runner's HOME is therefore invisible. The trusted manual workflow sets
+`PLAYWRIGHT_BROWSERS_PATH` to the same runner-temp directory for Chromium
+installation, the standalone browser reports, and the canonical scenario
+worker; only this non-secret browser-cache path is forwarded to the worker.
+A missing or mismatched Chromium remains a failure, never a skip. Its `OBSERVED_PASS` is a local
+**report-only execution observation**, not a weekly/release credential.
+Default PR `make check` runs offline negative tests only (no Chromium install).
+The main-only manual `gui-report.yml` also invokes
+the canonical fake scenario worker and verifies both case/language result files,
+zero observed model calls and the exact Actions SHA. That workflow still requires
+owner-side hook deployment and a successful real Linux run before it is evidence.
+Promotion from probation and live configure → Test → request → feed answer
+require real SHA-bound Linux `ppma-gate` evidence. Owner D7 also requires
+an independent, bounded fake Nightly observation; scheduling alone is not
+execution evidence.
+A missing Chromium, unapproved runner hook, missing screenshot/ledger or
+broken route is a failure, not a skip or implied success.
 
 ## Execution contract
 
@@ -78,9 +116,12 @@ Playwright is pinned in the **optional test-only uv dependency group** `gui`
 (`pyproject.toml`, resolved in `uv.lock`); install it with
 `uv sync --locked --group gui` and provision matching Chromium on the Linux
 `ppma-gate` runner. Never add the group or a browser download to default PR CI:
-`make check` and the nightly install the default and `dev` groups only, and the
-driver's lazy runtime import keeps them browser-free. A missing browser causes a
-FAIL artifact in the GUI runner, not an implicit skip or green status.
+PR `make check` installs the default and `dev` groups only, and the driver's
+lazy runtime import keeps it browser-free. Installing the `gui` group and
+Chromium is confined to the two non-PR browser jobs: the manual
+`gui-report.yml` dispatch and its D7 Nightly `gui-fake` caller, which both run
+the same reusable workflow steps. A missing browser causes a FAIL artifact in
+the GUI runner, not an implicit skip or green status.
 
 When provisioned, the report-only invocation is:
 
@@ -139,6 +180,26 @@ unit-test stubs as actual GUI proof. The scenario remains `documented/NOT_RUN`
 until a real Linux `/app/` run proves both positive and broken-route cases,
 with a verified runner and exact SHA.
 
+## Dual-case route-fault and manifest binding (#1511)
+
+Both checked-in GUI seeds intentionally finish with a bilingual request-box
+`fill` and `click` followed by `wait: settled` and a `user.request >=1`
+ledger predicate. Consequently the `/_local/requests` fault is exercised by
+**both** seeds, including `settings-controls` after its settings walk. An
+offline manifest contract test rejects removal or renaming of that final
+request sequence; if a future case does not submit a request, it needs its
+own declared negative rather than borrowing this route-fault protocol.
+
+The manual report validator strictly parses the expected case YAML and
+compares its normalized SHA-256 digest and ledger predicates with **each**
+browser driver's `result.json`, not just the report wrapper's `case` path.
+The digest is calculated from the schema-validated mapping actually executed
+by the browser driver. This catches accidental cross-case result substitution
+and mismatched artifacts, including a copied report with its path relabeled;
+it is a consistency check, **not** a signed provenance attestation against an
+attacker able to rewrite the whole artifact. Evidence remains report-only and
+must be obtained from the trusted, exact-SHA Linux runner before promotion.
+
 ## Coverage and remaining work
 
 Two seeds declare the planned split from #1293: `web-request-box` currently at
@@ -192,42 +253,59 @@ The F5/F8/F9/F10 follow-up was merged as PR #1435 after exact-head
 `make check`, Hygiene, OpenCode Review and Gate Queue passed. That merge
 does not prove real browser E2E or permit closing #1293.
 
-## Opt-in real Linux browser report workflow (2026-10-26)
+## Linux browser report workflow: manual and D7 Nightly (2026-10-26)
 
-`.github/workflows/gui-report.yml` provides a **manual-only** `workflow_dispatch`
-on `main`. It fetches the exact `GITHUB_SHA` tree via the GitHub API, uses
-the Linux `ppma-gate` runner, installs the locked `gui` dependency group
-(Playwright `1.57.0`) and its matching Chromium **only for this workflow**.
-It runs the four isolated EN/ZH normal and broken-route request-box cases,
-checks that `report.json` binds to the run SHA and contains four verified
-results using an explicit fail-closed validator (also under `python -O`), and
-uploads synthetic evidence with seven-day retention. Missing upload paths fail
-the job; non-`main` dispatches fail rather than producing a green skipped job.
-The job has a 60-minute outer timeout to leave time for evidence upload. An absent
-runner, package download, browser dependency, actual click, route intercept,
-or ledger assertion fails or blocks the run; no skipped/missing browser is PASS.
-The workflow never calls a real model and does not change PR CI, nightly,
-weekly, release promotion or `merge-gate`.
+`.github/workflows/gui-report.yml` supports a strict `workflow_dispatch` on
+`main` and a reusable `workflow_call` from `nightly.yml`'s `gui-fake` job.
+The Nightly caller runs only for a real scheduled or timer-triggered night,
+after the duplicate-night guard, on `main`. It explicitly passes
+`with: soft_fail: true`; the reusable job uses `inputs.soft_fail` for
+`continue-on-error`. The manual entrypoint defaults to `soft_fail: false`
+and stays hard-failing. This does not depend on the Nightly display name.
 
-From the Actions tab, select **GUI request-box browser report (manual)**,
-choose `main`, and dispatch. The run page's
-`gui-report-<sha>-<run-id>` artifact contains `report.json`, each language's
-`result.json`, and screenshots for failed browser cases where a page existed.
-Inspect the exact SHA, `status`, `verified`, and denied-route count; a
-workflow success is still **report-only**, not a release acceptance decision.
+Both paths fetch the exact `GITHUB_SHA` tree via the GitHub API on the Linux
+`ppma-gate` runner and install the locked optional `gui` dependency group
+(Playwright `1.57.0`) and matching Chromium **only in this workflow**.
+The job has a **90-minute** outer cap, including headroom for evidence upload
+and the summary. It executes `web-request-box` and `settings-controls`
+separately, each with isolated English/简体中文 normal and deliberately broken
+route runs (eight disposable fake servers in total). It also invokes the
+canonical `tests.scenarios` fake worker with `--max-calls 0`, validating
+both languages, case identities, zero model calls and the exact Actions SHA.
+A failure in one case does not prevent collecting the other's report.
 
-**Runner admission:** The `ppma-gate` runner's `ACTIONS_RUNNER_HOOK_JOB_STARTED`
-allowlist must also admit exactly `gui-report.yml@refs/heads/main`. The
-repository's `tools/ci/gate-job-started` has that entry and is checked by
-`tests/ci/test_gate_hook_allowlist.py`, but a repository commit does **not**
-update an already installed hook on the runner host. The operator must deploy
-this exact main-only allowlist on the Linux gate host before dispatch; otherwise
-the run must remain BLOCKED/FAIL, never count as browser evidence. Do not
-weaken the hook or allow PR-sourced workflows to run on `ppma-gate`.
+The `.ppma/gui-results/<case>/report.json` validators reject a substituted
+case, ledger predicate or SHA, including under `python -O`. Missing uploads,
+Chromium, runner admission, actual clicks, route intercepts or ledger evidence
+are **BLOCKED/FAIL**, never synthetic PASS. Artifacts and failure screenshots
+are retained seven days. A successful browser observation is only
+`OBSERVED_PASS`, not trusted live-model, weekly or release proof.
 
-**Remaining:** The `gui` group and this workflow are still report-only; a real
-Linux run on `ppma-gate` must actually succeed (and the host hook must admit the
-workflow) before promoting
-`web-request-box` from `documented/NOT_RUN`. The nightly live main path,
-weekly full control inventory and #1283 owner release policy remain separate
-acceptance work. Electron/native windows remain manual under #1288.
+The fake Nightly observation is advisory and independent of the live-model
+budget. `gui-fake` is excluded from Nightly `check`, `report` and `tag`
+release-proof dependencies. Neither browser dependencies nor real-model calls
+enter PR `make check`, and this workflow does not change `merge-gate`.
+
+For a strict manual run, select **GUI controls browser report** in Actions,
+choose `main`, and dispatch. Inspect the run's
+`gui-report-<sha>-<run-attempt>-<run-id>` artifact: the two case reports,
+per-language `result.json` files and failure screenshots. Verify the exact
+SHA, `status`, `verified`, denied-route counts and canonical zero-call
+receipts. The artifact name is attempt-unique but deliberately ends in
+`<run-id>` to avoid Nightly's findings pattern `*-<run-id>-*`.
+
+**Runner admission:** The `ppma-gate` runner's
+`ACTIONS_RUNNER_HOOK_JOB_STARTED` allowlist must admit exactly
+`gui-report.yml@refs/heads/main`. The repository's
+`tools/ci/gate-job-started` contains this entry and
+`tests/ci/test_gate_hook_allowlist.py` checks it, but merging the repository
+file does **not** deploy the installed hook on the runner host. Deploy the
+main-only allowlist before dispatch; never admit PR-sourced workflows.
+
+**Remaining acceptance:** The first actual SHA-bound Chromium EN/ZH normal
+and broken-route run on `ppma-gate` and its artifact have **not** been
+verified. The D7 scheduled fake Nightly wiring is code, not a successful
+Nightly run. Do not promote the probation GUI cases on the strength of PR CI
+or synthetic `OBSERVED_PASS`. The live engine configure → Test → request →
+feed-answer nightly main path, weekly all-controls state/effect assertions
+and Electron/native manual acceptance (#1288) remain outstanding.

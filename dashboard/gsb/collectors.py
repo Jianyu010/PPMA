@@ -6,6 +6,7 @@ sub-queries (security alerts, traffic, search counts, ...) catch their own
 errors and record them in ``notes`` so one missing scope only degrades the
 piece that needs it.
 """
+# Modified by PPMA (#1468): see dashboard/NOTICE and UPSTREAM.md for the change.
 
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from .ci_lanes import FAILED, lane_of, workflow_name
 from .config import Config
 from .github import GitHub, GitHubError
 from .testparse import PARSER_VERSION, parse_artifact_zip, summarize_tree
@@ -42,6 +44,12 @@ class Context:
     repo_meta: dict = field(default_factory=dict)
     # Optional CoverageStore: summaries read by earlier builds are not downloaded again.
     coverage_store: object = None
+    # Optional merged lane run window (PPMA #1468): the CI section reads it instead of
+    # paging the newest runs a second time.
+    lane_runs: object = None
+    # The board's workflow-name patterns, so the CI aggregate can classify a run
+    # into the same lane as the calendar.
+    rules: object = None
 
     @property
     def repo(self) -> str:
@@ -430,12 +438,18 @@ def collect_ci(ctx: Context) -> dict:
     notes: list = []
     default = ctx.default_branch
     workflows = gh.get(f"/repos/{repo}/actions/workflows").get("workflows", [])
-    runs_raw = gh.paginate(f"/repos/{repo}/actions/runs", {"per_page": 100}, max_pages=cfg.run_pages, key="workflow_runs")
-    runs = [_slim_run(r, now) for r in runs_raw]
+    # The export collects one merged window (every lane's own trigger); paging the newest
+    # runs here would cover minutes on a repository that fans out per push.
+    runs_raw = getattr(ctx, "lane_runs", None)
+    if runs_raw is None:
+        runs_raw = gh.paginate(f"/repos/{repo}/actions/runs", {"per_page": 100}, max_pages=cfg.run_pages, key="workflow_runs")
+    runs = sorted((_slim_run(r, now) for r in runs_raw), key=lambda r: r.get("created_at") or "", reverse=True)
     week_ago = now - timedelta(days=7)
 
     def rate(items: list[dict]) -> dict:
-        decided = [r for r in items if r["conclusion"] in ("success", "failure", "timed_out")]
+        # The same set the lane summary counts as decided: a startup failure is a failed
+        # run, not an unaccounted one (#1468).
+        decided = [r for r in items if r["conclusion"] in ("success",) + FAILED]
         ok = sum(1 for r in decided if r["conclusion"] == "success")
         durations = [r["duration_s"] for r in decided if r["duration_s"]]
         return {
@@ -457,17 +471,33 @@ def collect_ci(ctx: Context) -> dict:
             "id": wf.get("id"), "name": wf.get("name"), "path": wf.get("path"), "state": wf.get("state"),
             "url": wf.get("html_url"),
             "all": rate(wf_runs), "main": rate(main_runs), "pull_request": rate(pr_runs),
-            "failures_7d": sum(1 for r in wf_runs if r["conclusion"] == "failure" and (parse_ts(r["created_at"]) or week_ago) >= week_ago),
+            "failures_7d": sum(1 for r in wf_runs if r["conclusion"] in FAILED and (parse_ts(r["created_at"]) or week_ago) >= week_ago),
             "last_run": wf_runs[0] if wf_runs else None,
             "last_main_run": main_runs[0] if main_runs else None,
         })
 
-    main_timeline = [r for r in runs if r["branch"] == default and r["event"] != "pull_request"][:40]
+    # Only the gate lane is "main": scheduled Nightly/Dashboard runs and merge-group
+    # runs have their own lanes and must not set the main streak or success rate.
+    rules = getattr(ctx, "rules", None)
+    # GitHub names a run after its workflow file when the file fails to parse. Resolve the
+    # real name by workflow id, as the lane calendar does, so the newest broken trunk run is
+    # the one these cards show instead of falling back to an older success.
+    names = {r.get("workflow_id"): r["name"] for r in runs
+             if r.get("name") and not re.search(r"\.ya?ml$", r["name"])}
+    # A manual dispatch is drawn in the trunk lane whatever branch it runs on, but only the
+    # default branch's dispatches are trunk activity: a gate run on a feature branch says
+    # nothing about main's health.
+    main_runs = [r for r in runs
+                 if lane_of({**r, "name": workflow_name(r, names)}, rules, default) == "main"
+                 and (r["event"] != "workflow_dispatch" or r["branch"] == default)]
+    main_timeline = main_runs[:40]
     streak = 0
     for r in main_timeline:
-        if r["conclusion"] == "failure":
+        # Every outcome the lane summary calls a failure counts here, and only a success
+        # ends the streak: a timed-out or startup-failure trunk run is red, not neutral.
+        if r["conclusion"] in FAILED:
             streak += 1
-        elif r["conclusion"] in ("success", "timed_out"):
+        elif r["conclusion"] == "success":
             break
 
     # Job-level health over the latest completed default-branch runs. The per-run job lists are
@@ -529,16 +559,16 @@ def collect_ci(ctx: Context) -> dict:
         "workflows": per_workflow,
         "runs_sampled": len(runs),
         "overall": rate(runs),
-        "main": rate([r for r in runs if r["branch"] == default and r["event"] != "pull_request"]),
+        "main": rate(main_runs),
         "pull_request": rate([r for r in runs if r["event"] == "pull_request"]),
-        "failures_7d": sum(1 for r in runs if r["conclusion"] == "failure" and (parse_ts(r["created_at"]) or week_ago) >= week_ago),
+        "failures_7d": sum(1 for r in runs if r["conclusion"] in FAILED and (parse_ts(r["created_at"]) or week_ago) >= week_ago),
         "red_streak_main": streak,
         "main_timeline": main_timeline,
         "recent_runs": runs[:30],
         "job_history_runs": inspected,
         "job_health": job_health,
         "latest_main": latest_main_jobs,
-        "recent_failures": [r for r in runs if r["conclusion"] == "failure"][:15],
+        "recent_failures": [r for r in runs if r["conclusion"] in FAILED][:15],
     }
 
 

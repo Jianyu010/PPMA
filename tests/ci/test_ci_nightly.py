@@ -172,6 +172,35 @@ def test_workflow_expressions_have_no_arithmetic() -> None:
                 )
 
 
+def test_the_soak_job_fetches_the_previous_report_across_runners() -> None:
+    """#563: whichever runner wrote last night's report, this night reads it from Actions."""
+    root = Path(__file__).resolve().parents[2]
+    workflow = yaml.safe_load((root / ".github" / "workflows" / "nightly.yml").read_text())
+    soak = workflow["jobs"]["soak"]
+    assert soak["permissions"]["actions"] == "read"
+    steps = soak["steps"]
+    names = [item.get("name") for item in steps]
+    fetch = next(item for item in steps if item.get("name") == "Previous soak report (Actions)")
+    # F5: its own step, token scope and timeout; the model run never sees the token.
+    assert fetch["timeout-minutes"] == 5
+    assert fetch["continue-on-error"] is True
+    assert fetch["env"]["GH_TOKEN"] == "${{ github.token }}"
+    assert fetch["env"]["SOAK_MODEL"] == "${{ steps.params.outputs.model }}"
+    script = fetch["run"]
+    # Run as a module from the repository root: the script imports ``scripts.*``, which a bare
+    # path invocation cannot resolve (F1).
+    assert "python3 -m scripts.ci_soak_previous" in script
+    assert '--agent "$SOAK_AGENT"' in script
+    assert '--model "$SOAK_MODEL"' in script
+    assert "::warning::could not fetch the previous soak report" in script
+    night = next(item for item in steps if item.get("name") == "Soak night (make soak)")
+    assert "GH_TOKEN" not in night["env"]
+    assert night["env"]["SOAK_MODEL"] == "${{ steps.params.outputs.model }}"
+    # Parameters resolve first, the fetch runs before the night, and neither is fatal.
+    assert names.index("Soak parameters") < names.index("Previous soak report (Actions)")
+    assert names.index("Previous soak report (Actions)") < names.index("Soak night (make soak)")
+
+
 def test_the_nightly_fetches_no_git() -> None:
     """github.com stalls on hp-laptop while the API works (#892): no job may use a git checkout."""
     root = Path(__file__).resolve().parents[2]

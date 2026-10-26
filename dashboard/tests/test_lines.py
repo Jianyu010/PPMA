@@ -95,11 +95,13 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual([(line["key"], line["default"]) for line in doc["lines"]], [("main", True), ("jiuwen", False)])
         main, swarm = doc["sections"]["ci"]["data"], doc["line_sections"]["jiuwen"]["ci"]["data"]
         self.assertEqual({lane["key"]: points(lane) for lane in main["lanes"]["lanes"]},
-                         {"pr": [1], "main": [2, 5], "merge_queue": [], "daily": [3], "release": [4]})
+                         {"pr": [1], "main": [2, 5], "merge_queue": [], "daily": [3], "weekly": [],
+                          "biweekly": [], "release": [4]})
         self.assertEqual({lane["key"]: points(lane) for lane in swarm["lanes"]["lanes"]},
-                         {"pr": [6, 7], "main": [8, 9], "merge_queue": [], "daily": [], "release": []})
+                         {"pr": [6, 7], "main": [8, 9], "merge_queue": [], "daily": [], "weekly": [],
+                          "biweekly": [], "release": []})
         self.assertEqual([lane["label"] for lane in swarm["lanes"]["lanes"]],
-                         ["PR", "feat/jiuwenswarm", "合并队列", "Daily", "版本"])
+                         ["PR", "feat/jiuwenswarm", "合并队列", "Daily", "Weekly", "Bi-weekly", "版本"])
         self.assertEqual((swarm["default_branch"], swarm["lanes"]["branch"]), ("feat/jiuwenswarm", "feat/jiuwenswarm"))
         self.assertEqual((main["pull_request"]["total"], swarm["pull_request"]["total"], swarm["main"]["total"]), (1, 2, 2))
         self.assertEqual(sorted(calls["main"][0]), [1, 2, 3, 4, 5])
@@ -156,7 +158,8 @@ class SnapshotTests(unittest.TestCase):
             for key, sections in {"main": snapshot["sections"], **snapshot["line_sections"]}.items():
                 lanes = sections["ci"]["data"]["lanes"]
                 self.assertEqual({lane["key"]: points(lane) for lane in lanes["lanes"] if points(lane)}, expected[key])
-                self.assertEqual([lane["key"] for lane in lanes["lanes"]], ["pr", "main", "merge_queue", "daily", "release"])
+                self.assertEqual([lane["key"] for lane in lanes["lanes"]],
+                                 ["pr", "main", "merge_queue", "daily", "weekly", "biweekly", "release"])
                 self.assertNotIn("excluded", lanes)
         check(doc)
         # Rebuild the former seven-row snapshot even when no records change.
@@ -200,7 +203,8 @@ class SnapshotTests(unittest.TestCase):
                          {"pr": [6, 7], "main": [8, 9, 10], "release": [4]})
         legacy = doc["line_sections"]["legacy"]["ci"]["data"]
         self.assertEqual({lane["key"]: points(lane) for lane in legacy["lanes"]["lanes"]},
-                         {"pr": [1], "main": [2, 5], "merge_queue": [], "daily": [3], "release": []})
+                         {"pr": [1], "main": [2, 5], "merge_queue": [], "daily": [3], "weekly": [],
+                          "biweekly": [], "release": []})
         self.assertEqual(sorted(calls["legacy"][0]), [1, 2, 3, 5])
         self.assertEqual(sorted(calls["main"][0]), [4, 6, 7, 8, 9, 10])
         old_main = {"run_id": 2, "branch": "main", "created_at": "2026-09-22T11:20:00Z"}

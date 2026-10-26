@@ -256,13 +256,28 @@ command -v uv >/dev/null 2>&1 || die "uv could not be installed"
 # (Amendment 14): from git for a checkout with history (PPMA_SOURCE), else from the compare API
 # for this shallow clone's commit, else the pyproject.toml floor marked +unknown.
 COMMIT="$(git -C "$SRC" rev-parse HEAD 2>/dev/null || true)"
-FLOOR="$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' "$SRC/pyproject.toml" | head -n 1)"
+FLOOR="$(awk '
+  /^[[:space:]]*\[project\][[:space:]]*(#.*)?$/ { in_project = 1; next }
+  /^[[:space:]]*\[/ { in_project = 0 }
+  in_project && /^[[:space:]]*version[[:space:]]*=/ {
+    line = $0
+    sub(/^[^"]*"/, "", line)
+    sub(/".*$/, "", line)
+    print line
+    exit
+  }
+' "$SRC/pyproject.toml")"
 VERSION=""
 if [ -f "$SRC/src/ppma/common/version.py" ]; then
   VERSION="$(uv run --no-project --quiet --python 3.12 python -I "$SRC/src/ppma/common/version.py" \
     --source "$SRC" --repo "$REPO" ${COMMIT:+--commit "$COMMIT"} ${REF:+--ref "$REF"} 2>/dev/null || true)"
 fi
-[ -n "$VERSION" ] || VERSION="${FLOOR:-0.0.0}+unknown"
+case "$VERSION" in
+  "" | *+unknown)
+    [ -n "$VERSION" ] || VERSION="${FLOOR:-0.0.0}+unknown"
+    warn "couldn't read $REPO's history for this source: recording $VERSION, the pyproject.toml floor. Run 'gh auth login' or set GH_TOKEN to get the exact build version."
+    ;;
+esac
 
 # Quit the running app first: it stops its sidecar, which must not keep serving from the tool
 # environment `uv tool install --force` is about to replace (also when the tray started this).

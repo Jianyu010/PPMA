@@ -229,6 +229,19 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  #1293 D7: execute the existing bilingual Chromium tests on the trusted main
+  # runner once per *real* night. This is synthetic GUI evidence only: it is
+  # deliberately absent from check/report/tag.needs and cannot authorize a release.
+  gui-fake:
+    name: GUI controls (fake, report-only)
+    needs: [night]
+    if: ${{ !cancelled() && needs.night.outputs.run != 'false' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.night) }}
+    uses: ./.github/workflows/gui-report.yml
+    with:
+      soft_fail: true
+    permissions:
+      contents: read
+
   soak:
     needs: [night, caps]
     if: ${{ !cancelled() && needs.night.outputs.run != 'false' && github.ref == 'refs/heads/main' }}
@@ -240,6 +253,7 @@ jobs:
     # expressions have no arithmetic, #1325): 300 min at today's 120 s; 720 at 600 (#564 F11, F15).
     timeout-minutes: ${{ fromJSON(needs.caps.outputs.soak || '300') }}
     permissions:
+      actions: read # list and download the previous soak report (#563)
       contents: read
     outputs:
       summary: ${{ steps.soak.outputs.summary }}
@@ -277,20 +291,14 @@ jobs:
         if: ${{ env.SOAK_ON == 'true' }}
         run: uv sync ${PPMA_UV_LOCK:---locked}
 
-      - name: Soak night (make soak)
-        id: soak
+      - name: Soak parameters
+        id: params
         if: ${{ env.SOAK_ON == 'true' }}
         shell: bash
         env:
           SOAK_AGENT: ${{ vars.SOAK_AGENT || 'openai' }}
           SOAK_MODEL: ${{ vars.SOAK_MODEL }}
-          SOAK_MAX_CALLS: ${{ vars.SOAK_MAX_CALLS || '300' }}
-          SOAK_LLM_TIMEOUT: ${{ vars.SOAK_LLM_TIMEOUT }}
-          SOAK_DIR_VAR: ${{ vars.SOAK_DIR }}
-          PPMA_LLM_BASE_URL: ${{ vars.SOAK_LLM_BASE_URL || 'http://127.0.0.1:18081/v1' }}
         run: |
-          out="${SOAK_DIR_VAR:-$HOME/ppma-soak}"
-          mkdir -p "$out"
           # No SOAK_MODEL: PPMA's own default, named so the report compares like with like. That
           # default is a gateway model, so it only pairs with the openai agent, and nothing says it
           # can see pictures: the night's meal photo is then not a check of the picture path.
@@ -303,6 +311,45 @@ jobs:
               'from ppma.bootstrap import DEFAULT_LLM_MODEL; print(DEFAULT_LLM_MODEL)')
             echo "::warning::SOAK_MODEL unset: PPMA's default $SOAK_MODEL; set SOAK_MODEL to a model that can see pictures to check the meal photo"
           fi
+          echo "model=$SOAK_MODEL" >> "$GITHUB_OUTPUT"
+
+      - name: Previous soak report (Actions)
+        id: previous_soak
+        if: ${{ env.SOAK_ON == 'true' }}
+        shell: bash
+        # Its own step, token scope and timeout: the read never sits in the model run's
+        # environment or its budget (#563 F5), and a miss only warns.
+        timeout-minutes: 5
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOAK_AGENT: ${{ vars.SOAK_AGENT || 'openai' }}
+          SOAK_MODEL: ${{ steps.params.outputs.model }}
+          SOAK_DIR_VAR: ${{ vars.SOAK_DIR }}
+        run: |
+          out="${SOAK_DIR_VAR:-$HOME/ppma-soak}"
+          mkdir -p "$out"
+          # Each runner has its own $HOME, so fetch the newest matching report from Actions:
+          # whichever runner wrote it, this night compares with it (#563). Read-only and soft:
+          # a miss leaves only this runner's local reports as baselines.
+          python3 -m scripts.ci_soak_previous --out "$out" --agent "$SOAK_AGENT" \
+            --model "$SOAK_MODEL" || \
+            echo "::warning::could not fetch the previous soak report; comparing only local reports"
+
+      - name: Soak night (make soak)
+        id: soak
+        if: ${{ env.SOAK_ON == 'true' }}
+        shell: bash
+        env:
+          SOAK_AGENT: ${{ vars.SOAK_AGENT || 'openai' }}
+          SOAK_MODEL: ${{ steps.params.outputs.model }}
+          SOAK_MAX_CALLS: ${{ vars.SOAK_MAX_CALLS || '300' }}
+          SOAK_LLM_TIMEOUT: ${{ vars.SOAK_LLM_TIMEOUT }}
+          SOAK_DIR_VAR: ${{ vars.SOAK_DIR }}
+          PPMA_LLM_BASE_URL: ${{ vars.SOAK_LLM_BASE_URL || 'http://127.0.0.1:18081/v1' }}
+        run: |
+          out="${SOAK_DIR_VAR:-$HOME/ppma-soak}"
+          mkdir -p "$out"
           export PPMA_LLM_MODEL="$SOAK_MODEL"
           # A per-ask limit longer than 120 s, only when the owner set SOAK_LLM_TIMEOUT (#564).
           TIMEOUT_ARGS=""

@@ -16,11 +16,14 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from time import monotonic_ns
 from typing import Any
 
-from tests.scenarios.schema import TIERS, Case, Scenario, load_reservoir
+from tests.scenarios.schema import BACKENDS, TIERS, Case, Scenario, backend_applies, load_reservoir
 
 SHA = re.compile(r"[0-9a-f]{40}\Z")
+# Owner #1283 D8: every Weekly/Biweekly case has three independent attempts.
+WEEKLY_REPEATS = 3
 
 
 def _case_result(
@@ -33,6 +36,7 @@ def _case_result(
     model: str,
     backend: str,
     platform: str,
+    evidence_dir: Path | None = None,
 ) -> dict[str, Any]:
     result: dict[str, Any] = {
         "scenario_id": scenario.id,
@@ -49,16 +53,20 @@ def _case_result(
     # and function selector. The child is bounded by the case's own time budget.
     with tempfile.TemporaryDirectory(prefix="ppma-case-") as directory:
         location = Path(directory)
+        artifact_dir = (
+            evidence_dir / scenario.id / case.id if evidence_dir is not None else location / "gui"
+        )
         request = {
             "entrypoint": case.entrypoint,
             "case": case.model_dump(mode="json"),
             "context": {
                 "agent": agent,
                 "model": model,
+                "artifact_dir": str(artifact_dir),
                 "backend": backend,
                 "platform": platform,
                 "case_sha256": digest,
-                "max_calls": case.budget.calls,
+                "max_calls": 0 if backend == "fake" else case.budget.calls,
             },
         }
         (location / "input.json").write_text(json.dumps(request), encoding="utf-8")
@@ -70,6 +78,7 @@ def _case_result(
             "SYSTEMROOT",
             "WINDIR",
             "VIRTUAL_ENV",
+            "PLAYWRIGHT_BROWSERS_PATH",
             "SSL_CERT_FILE",
             "PPMA_LLM_BASE_URL",
             "PPMA_LLM_MODEL",
@@ -79,6 +88,9 @@ def _case_result(
             "OPENAI_API_KEY",
         )
         env = {key: os.environ[key] for key in allowed if key in os.environ}
+        if backend == "fake":
+            for secret in ("PPMA_LLM_BASE_URL", "PPMA_LLM_API_KEY", "OPENAI_API_KEY"):
+                env.pop(secret, None)
         env["HOME"] = str(location)
         env["TMPDIR"] = str(location)
         env["PYTHONSAFEPATH"] = "1"
@@ -89,6 +101,7 @@ def _case_result(
         # -m must resolve the reviewed repository-local worker even with
         # PYTHONSAFEPATH=1. Never inherit an arbitrary runner PYTHONPATH.
         env["PYTHONPATH"] = str(root.resolve())
+        started_ns = monotonic_ns()
         try:
             process = subprocess.Popen(
                 [
@@ -113,6 +126,10 @@ def _case_result(
         except subprocess.TimeoutExpired:
             timed_out = True
             returncode = None
+        finally:
+            # Bound the measurement to process startup and the initial wait.
+            # Exclude timeout cleanup, evidence parsing and temporary-file I/O.
+            result["wall_seconds"] = round(max(0, monotonic_ns() - started_ns) / 1_000_000_000, 6)
         # Never signal a reaped successful worker: its PID may have been
         # recycled. On timeout, terminate the entire isolated process group.
         if timed_out or process.poll() is None:
@@ -172,6 +189,7 @@ def _case_result(
         or type(receipt["hard_invariants"]) is not bool
         or type(receipt["calls_used"]) is not int
         or not 0 <= receipt["calls_used"] <= case.budget.calls
+        or (backend == "fake" and receipt["calls_used"] != 0)
     ):
         result["reason"] = "incomplete or over-budget executable evidence"
     else:
@@ -188,6 +206,22 @@ def _case_result(
         result["state"] = "OBSERVED_PASS"
         result["reason"] = "local assertions only; trusted Weekly proof not established"
     return result
+
+
+def _write_report(out: Path, report: dict[str, Any]) -> None:
+    """Atomically persist a redacted BLOCKED receipt before and after paid work."""
+    out.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".scenario-execution-", suffix=".tmp", dir=out)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(report, stream, indent=2, sort_keys=True)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, out / "scenario-execution.json")
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temporary)
 
 
 def run(
@@ -209,27 +243,40 @@ def run(
         "mode": "report-only; no promotion",
         "candidate_sha": sha if SHA.fullmatch(sha) else None,
         "tier": tier,
+        "repeats_per_case": (
+            WEEKLY_REPEATS if tier in ("weekly", "biweekly") and backend != "fake" else 1
+        ),
         "platform": platform,
         "backend": backend,
         "model_sha256": hashlib.sha256(model.encode()).hexdigest(),
         "agent_sha256": hashlib.sha256(agent.encode()).hexdigest(),
         "cases": [],
         "observed_calls_used": 0,
+        # Parent-owned monotonic wall time covers only a spawned child's lifecycle.
+        # Pre-spawn errors have no measurement; this is not provider latency.
+        "wall_measurement_source": "parent_monotonic_ns",
+        # The count is only a lower bound if a worker failed without a receipt.
+        "observed_calls_complete": True,
+        "attempts_skipped": 0,
         "state": "BLOCKED",
         "weekly_checkpoint": "NOT_AUTHORIZED",
         "stable_release": "NOT_AUTHORIZED",
         "d9_invariants": "NOT_VERIFIED",
     }
     try:
+        _write_report(out, report)
         if (
             not SHA.fullmatch(sha)
             or tier not in TIERS[:3]
             or not agent
             or not model
-            or backend not in ("openai-compat", "claude-code", "jiuwenswarm")
+            or backend not in BACKENDS - {"any"}
+            or (backend == "fake" and (agent != "fake" or model != "fake" or platform != "linux"))
+            or (backend != "fake" and agent == "fake")
             or platform not in ("linux", "macos", "windows")
             or type(max_calls) is not int
-            or max_calls <= 0
+            or (backend == "fake" and max_calls != 0)
+            or (backend != "fake" and max_calls <= 0)
         ):
             report["reason"] = "invalid pinned run identity or execution budget"
             return 2
@@ -248,12 +295,18 @@ def run(
             if case.status not in ("retired", "quarantined")
             and TIERS.index(case.tier) <= TIERS.index(tier)
             and platform in case.platforms
-            and (backend in case.backends or "any" in case.backends)
+            and backend_applies(case.backends, backend)
         ]
-        budget = sum(case.budget.calls for _, case, _ in selected)
+        repeats = report["repeats_per_case"]
+        # Reserve every repeat before starting any child or spending model calls.
+        budget = (
+            0 if backend == "fake" else sum(case.budget.calls * repeats for _, case, _ in selected)
+        )
         report["selected_cases"] = len(selected)
+        report["planned_attempts"] = len(selected) * repeats
         report["reserved_call_ceiling"] = budget
         if not selected or budget > max_calls:
+            report["attempts_skipped"] = report["planned_attempts"]
             report["reason"] = "no applicable cases or cumulative budget exceeds cap"
             return 2
         # Fail before ANY entrypoint/model call if a required selected case is
@@ -267,30 +320,79 @@ def run(
                     "case_id": case.id,
                     "case_sha256": digest,
                     "implementation": case.implementation,
+                    "repeat": None,
+                    "attempted": False,
                     "state": "BLOCKED",
                     "reason": "suite contains documented-only cases",
                 }
                 for scenario, case, digest in selected
             ]
+            report["attempts_skipped"] = report["planned_attempts"]
             report["reason"] = "required scenario execution is not implemented"
             return 2
-        report["cases"] = [
-            _case_result(
-                root,
-                scenario,
-                case,
-                digest,
-                agent=agent,
-                model=model,
-                backend=backend,
-                platform=platform,
-            )
-            for scenario, case, digest in selected
-        ]
-        report["observed_calls_used"] = sum(
-            case_result.get("calls_used", 0) for case_result in report["cases"]
-        )
-        if all(case_result["state"] == "OBSERVED_PASS" for case_result in report["cases"]):
+        for scenario, case, digest in selected:
+            for repeat in range(1, repeats + 1):
+                # Persist the last completed observations *before* a paid child starts.
+                # SIGKILL cannot run finally; a surviving receipt must say that the
+                # current attempt and its physical call usage remain unverified.
+                report["inflight_attempt"] = {
+                    "scenario_id": scenario.id,
+                    "case_id": case.id,
+                    "case_sha256": digest,
+                    "repeat": repeat,
+                }
+                report["observed_calls_complete"] = False
+                report["attempts_skipped"] = report["planned_attempts"] - len(report["cases"]) - 1
+                report["reason"] = "attempt in progress; physical call usage unverified"
+                _write_report(out, report)
+                try:
+                    observation = _case_result(
+                        root,
+                        scenario,
+                        case,
+                        digest,
+                        agent=agent,
+                        model=model,
+                        backend=backend,
+                        platform=platform,
+                        evidence_dir=out / "cases",
+                    )
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    # A worker may have spent real calls before an OS error.
+                    # Preserve earlier receipts and mark this cost as unknown.
+                    observation = {
+                        "scenario_id": scenario.id,
+                        "case_id": case.id,
+                        "case_sha256": digest,
+                        "implementation": case.implementation,
+                        "state": "BLOCKED",
+                        "reason": "attempt interrupted; physical call count unknown",
+                    }
+                # _case_result measures the child lifecycle in the parent.
+                # No child spawned / interrupted wait => no invented duration.
+                observation["repeat"] = repeat
+                report["cases"].append(observation)
+                used = observation.get("calls_used")
+                if type(used) is int and used >= 0:
+                    report["observed_calls_used"] += used
+                report["observed_calls_complete"] = all(
+                    type(item.get("calls_used")) is int and item["calls_used"] >= 0
+                    for item in report["cases"]
+                )
+                report.pop("inflight_attempt", None)
+                report["attempts_skipped"] = report["planned_attempts"] - len(report["cases"])
+                report["reason"] = "attempt observed; promotion evidence still unverified"
+                _write_report(out, report)
+                # A hard failure or missing evidence must stop further paid work.
+                # Do not vote away an unverified hard assertion.
+                if observation["state"] != "OBSERVED_PASS":
+                    break
+            if report["cases"][-1]["state"] != "OBSERVED_PASS":
+                break
+        observations = report["cases"]
+        if len(observations) == report["planned_attempts"] and all(
+            item["state"] == "OBSERVED_PASS" for item in observations
+        ):
             # Exit success means the scenario execution stage completed, not
             # that the report grants Weekly checkpoint or release authorization.
             report["reason"] = "local observations only; authenticated proof pending"
@@ -301,10 +403,7 @@ def run(
         report["reason"] = "reservoir validation or filesystem failed"
         return 2
     finally:
-        out.mkdir(parents=True, exist_ok=True)
-        (out / "scenario-execution.json").write_text(
-            json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-        )
+        _write_report(out, report)
         print(
             f"scenario execution: {report['state']} ({report.get('reason', 'blocked')})",
             file=sys.stderr,

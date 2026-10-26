@@ -2,11 +2,11 @@ id: settings-controls
 title: Every Settings, Privacy, Backup and Apps page opens its advertised controls
 tier: weekly
 status: probation
-# Still NOT_RUN until the scenario runner executes gui cases on the Linux gate runner.
-implementation: documented
+# Executable by the Linux fake scenario worker; keep probation until trusted gate evidence.
+implementation: automated
 differs_by: route
 platforms: [linux]
-backends: [any]
+backends: [fake]
 budget: {calls: 2, minutes: 4}
 setup: {profile: fake, ui: web, languages: [en, zh]}
 steps:
@@ -97,4 +97,5 @@ steps:
   - wait: settled
 predicates:
   - ledger: {kind: event, type: user.request, count: ">=1"}
-source_tests: [tests/api/test_gui.py, tests/api/test_gui_auth.py]
+source_tests: [tests/api/test_gui.py, tests/api/test_gui_auth.py, tests/scenarios/test_gui_entrypoint.py]
+entrypoint: tests/scenarios/gui_entrypoint.py::run_case

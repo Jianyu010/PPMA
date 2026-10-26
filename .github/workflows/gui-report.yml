@@ -1,20 +1,29 @@
-# #1293: opt-in Linux browser evidence only. Never a PR or release gate until #1283 is approved.
+# #1293: opt-in Linux browser evidence only. Not a PR or release gate (owner D7).
 # The checkout is main's exact github.sha, not untrusted PR code; no model credentials are used.
-name: GUI request-box browser report (manual)
+name: GUI controls browser report
 on:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      soft_fail:
+        description: Advisory fake GUI observation for the scheduled Nightly caller
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: gui-request-box-report
+  group: gui-controls-report
   cancel-in-progress: false
 
 jobs:
   report:
+    # Scheduled Nightly observation is advisory; manual dispatch remains strict.
+    continue-on-error: ${{ inputs.soft_fail }}
     runs-on: [self-hosted, ppma-gate]
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: Reject dispatches outside main (fail, never skip)
         shell: bash
@@ -50,34 +59,142 @@ jobs:
 
       - name: Provision the locked Playwright's matching Chromium
         timeout-minutes: 12
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ppma-gui-browsers
         shell: bash
         run: |
           set -euo pipefail
           # Browser download is never part of PR make check or the existing nightly.
           uv run ${PPMA_UV_LOCK:---locked} --group gui python -m playwright install chromium
 
-      - name: Execute real isolated EN/ZH positive and broken-route cases
-        timeout-minutes: 12
+      - name: Execute isolated EN/ZH request-box and Settings control cases
+        id: execute
+        timeout-minutes: 24
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ppma-gui-browsers
         shell: bash
         run: |
           set -euo pipefail
-          uv run ${PPMA_UV_LOCK:---locked} --group gui \
-            python -m tests.scenarios.gui_report --out .ppma/gui-results/request-box
+          # Each case has its own report and four disposable fake servers. Collect both even
+          # when the first fails (F3), so one dispatch shows each control's state.
+          status=0
+          for case in web-request-box settings-controls; do
+            uv run ${PPMA_UV_LOCK:---locked} --group gui \
+              python -m tests.scenarios.gui_report \
+              --case "tests/scenarios/gui-controls/cases/$case/case.yaml" \
+              --out ".ppma/gui-results/$case" || status=1
+          done
+          exit "$status"
 
-      - name: Validate exact-SHA report-only evidence contract
+      - name: Validate both exact-SHA, exact-case report-only contracts
+        id: validate
+        # Still validate whichever case produced a report when the other could not be executed.
+        if: always()
         shell: bash
         run: |
           set -euo pipefail
-          # Pinned interpreter: validation must not depend on the runner's system python3.
-          # Explicit checks stay active under python -O / PYTHONOPTIMIZE.
-          uv run ${PPMA_UV_LOCK:---locked} python scripts/ci/validate_gui_report.py \
-            .ppma/gui-results/request-box/report.json
+          # Pinned interpreter; explicit checks stay active under python -O.
+          status=0
+          for case in web-request-box settings-controls; do
+            uv run ${PPMA_UV_LOCK:---locked} python scripts/ci/validate_gui_report.py \
+              ".ppma/gui-results/$case/report.json" \
+              "tests/scenarios/gui-controls/cases/$case/case.yaml" || status=1
+          done
+          exit "$status"
+
+      - name: Execute canonical fake GUI scenario cases (report-only)
+        id: canonical
+        # Separate from the existing manifest-bound positive/negative report. This exercises
+        # the #1284 worker path, not merely the stand-alone GUI driver.
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        env:
+          CANDIDATE_SHA: ${{ github.sha }}
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ppma-gui-browsers
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run ${PPMA_UV_LOCK:---locked} --group gui python -m tests.scenarios run \
+            --tier weekly --backend fake --agent fake --agent-model fake \
+            --platform linux --max-calls 0 --out .ppma/gui-results/scenario-runner
+
+      - name: Verify both canonical cases and SHA-bound zero-call receipts
+        id: verify
+        if: always()
+        shell: bash
+        env:
+          CANDIDATE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          uv run ${PPMA_UV_LOCK:---locked} python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          root = Path(".ppma/gui-results/scenario-runner")
+          report = json.loads((root / "scenario-execution.json").read_text())
+          required = {("gui-controls", "web-request-box"), ("gui-controls", "settings-controls")}
+          observed = {
+              (case["scenario_id"], case["case_id"])
+              for case in report["cases"]
+              if case["state"] == "OBSERVED_PASS" and case.get("calls_used") == 0
+          }
+          if (
+              report.get("candidate_sha") != os.environ["CANDIDATE_SHA"]
+              or report.get("backend") != "fake"
+              or report.get("observed_calls_used") != 0
+              or not required.issubset(observed)
+              or len(report["cases"]) != report.get("selected_cases")
+          ):
+              raise SystemExit("fake GUI scenario receipt is incomplete or mismatched")
+          for _, case_id in sorted(required):
+              for language in ("en", "zh"):
+                  outcome = json.loads(
+                      (root / "cases" / "gui-controls" / case_id / language / "result.json").read_text()
+                  )
+                  if outcome.get("status") != "PASS" or outcome.get("language") != language:
+                      raise SystemExit(f"fake GUI case/language did not pass: {case_id}/{language}")
+          print("GUI_SCENARIO_OBSERVED_ONLY: exact SHA, both cases, both languages, zero model calls")
+          PY
 
       - name: Upload synthetic browser evidence (not release evidence)
+        id: upload
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: gui-report-${{ github.sha }}-${{ github.run_id }}
-          path: .ppma/gui-results/request-box/
+          # Attempt-unique, and deliberately ending at the run id: the Nightly findings job
+          # downloads `*-<run_id>-*`, so a trailing attempt segment would pull GUI JSON and
+          # screenshots into its soak/live input (F5).
+          name: gui-report-${{ github.sha }}-${{ github.run_attempt }}-${{ github.run_id }}
+          path: .ppma/gui-results/
           if-no-files-found: error
           retention-days: 7
+
+      - name: Summarize fake GUI evidence without promotion
+        if: always()
+        shell: bash
+        env:
+          EXECUTE_OUTCOME: ${{ steps.execute.outcome }}
+          VALIDATE_OUTCOME: ${{ steps.validate.outcome }}
+          CANONICAL_OUTCOME: ${{ steps.canonical.outcome }}
+          VERIFY_OUTCOME: ${{ steps.verify.outcome }}
+          UPLOAD_OUTCOME: ${{ steps.upload.outcome }}
+        run: |
+          {
+            echo "## GUI controls: fake-profile browser (report-only)"
+            echo
+            echo "Source SHA: \`$GITHUB_SHA\`"
+            echo "Standalone: \`$EXECUTE_OUTCOME\`; validation: \`$VALIDATE_OUTCOME\`."
+            echo "Canonical fake runner: \`$CANONICAL_OUTCOME\`; receipt: \`$VERIFY_OUTCOME\`; artifact: \`$UPLOAD_OUTCOME\`."
+            if [[ "$EXECUTE_OUTCOME" == success && "$VALIDATE_OUTCOME" == success &&
+                  "$CANONICAL_OUTCOME" == success && "$VERIFY_OUTCOME" == success &&
+                  "$UPLOAD_OUTCOME" == success ]]; then
+              echo "**Synthetic observation:** OBSERVED_PASS (EN/ZH browser controls and canonical zero-call receipts only)."
+            else
+              echo "**Synthetic observation:** BLOCKED/FAIL; inspect the step outcomes and artifact."
+              echo "::warning::synthetic GUI report incomplete or failed; do not claim PASS"
+            fi
+            echo
+            echo "Artifact: [gui-report-$GITHUB_SHA-$GITHUB_RUN_ATTEMPT-$GITHUB_RUN_ID](https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) (7-day retention, if uploaded)."
+            echo "No real-model configure/Test/request/feed-answer proof, no Electron proof, no release authorization."
+          } >> "$GITHUB_STEP_SUMMARY"

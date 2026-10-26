@@ -1,5 +1,6 @@
 /* GitHub 状态看板 — 单页渲染逻辑（无构建、无依赖）。
- * 数据来自同站点静态 snapshot.json；每个区块独立渲染，区块级错误只影响自己的卡片。 */
+ * 数据来自同站点静态 snapshot.json；每个区块独立渲染，区块级错误只影响自己的卡片。
+ * Modified by PPMA (#1468): see dashboard/NOTICE and UPSTREAM.md for the change. */
 (() => {
   'use strict';
 
@@ -198,8 +199,30 @@
   };
   // CI history lanes: one row per trigger lane, one column per day on a shared axis.
   // The collector buckets days and orders runs, so a column simply stacks them top-down.
-  const LANE_SOURCE = { pr: 'CI · pull_request', main: 'CI · 默认分支 push / 手动', merge_queue: 'merge_group · 合并队列', daily: 'Nightly · 定时 / 手动', release: 'Release · 版本运行' };
+  const LANE_SOURCE = { pr: 'CI · pull_request', main: 'CI · 默认分支 push / 手动', merge_queue: 'merge_group · 合并队列', daily: 'Nightly · 定时 / 手动', weekly: 'Weekly · 定时（每周）', biweekly: 'Bi-weekly · 定时（每两周）', release: 'Release · 版本运行' };
   const laneSource = (L, key) => (key === 'main' && L.branch ? `CI · ${L.branch} push / 手动` : LANE_SOURCE[key] || '');
+  // A scheduled layer is a calendar promise, so the head can say how many days should have
+  // carried a run and how many did. It counts days, not runs — two runs on one day are one
+  // day — and it only looks at days this lane actually reached: a hatched day is unread,
+  // never missing. With no run at all the lane has nothing to measure, so it says so.
+  const laneCadence = (lane, axis) => {
+    const per = lane.cadence_days, runs = lane.days || [], history = lane.history || [];
+    if (!per || !runs.length) return '';
+    // A day counts once it has a run of its own or a stored count; null means unreached.
+    const ran = (i) => runs[i].length > 0 || Boolean(history[i] && Object.values(history[i]).some(Boolean));
+    if (!runs.some((_, i) => ran(i))) return '';
+    const after = lane.collected_since ? axis.findIndex((day) => day >= lane.collected_since) : 0;
+    if (after < 0) return ''; // every day here is unread; the hatched cells already say so
+    // The axis ends on today, which is not over yet, so its slot is not expected — but a run
+    // that already happened today still counts as one that happened.
+    const span = axis.length - after - 1;
+    if (span <= 0) return '';
+    const actual = runs.filter((_, i) => i >= after && ran(i)).length;
+    const expected = Math.ceil(span / per);
+    const short = Math.max(0, expected - actual);
+    const text = `按每 ${per} 天一次的节奏，这 ${span} 个完整的日子里应有 ${expected} 天有运行，实际 ${actual} 天${short ? `，估算缺 ${short} 天` : ''}。\n只数有运行的天数：同一天跑多次仍算一天；具体命中哪一天由 cron 决定，这里不核对日期；今天还没过完，不计入应跑。`;
+    return `<span class="ci-lane-cad"${tip(text)}>节奏 ${per} 天 · 应 ${expected} 天 · 实 ${actual} 天${short ? ` · 估算缺 ${short}` : ''}</span>`;
+  };
   const LANE_OUTCOMES = [['success', '成功'], ['failure', '失败/超时'], ['cancelled', '取消'], ['running', '运行中'], ['other', '其他（待批准等）']];
   const LANE_EVENT = { schedule: 'schedule · 定时', workflow_dispatch: 'workflow_dispatch · 手动' };
   const LANE_STACK = 10; // runs visible per day before that column scrolls
@@ -218,21 +241,39 @@
     const href = /^https:\/\//.test(r.url || '') ? r.url : '#';
     return `<a class="ci-run ${esc(r.outcome)}" href="${esc(href)}" target="_blank" rel="noopener" aria-label="${esc(text)}"${tip(text)}>${esc(laneTime(r.duration_s))}</a>`;
   };
-  const ciLanes = (L, { notes: withNotes = true } = {}) => {
+  const ciLanes = (L, { notes: withNotes = true, history: totals = null } = {}) => {
     if (!L) return empty('分层历史会在下一次采集后出现');
     const zone = L.zone || 'UTC+8';
-    const uncollected = (day) => L.collected_since && day < L.collected_since;
+    // A day inside the stored range was read whole by some earlier collection, so an empty
+    // one means nothing ran there: only the days outside it can be unread.
+    const stored = (day) => !!(totals && totals.first_day && day >= totals.first_day
+      && (!totals.final_through || day <= totals.final_through));
+    // Each lane pages its own trigger, so a lane hatches only the days it did not reach.
+    // The boundary day is only partly read, so it hatches too.
+    const uncollected = (lane, day) => !stored(day) && lane.collected_since && day <= lane.collected_since;
+    const gaps = L.lanes.some((lane) => lane.collected_since);
+    // Days the stored history holds instead of this collection's runs: same colours, no run links.
+    const hasHistory = L.lanes.some((lane) => (lane.history || []).some(Boolean));
+    const histCell = (lane, day, hist) => {
+      const total = LANE_OUTCOMES.reduce((n, [key]) => n + (hist[key] || 0), 0);
+      const parts = LANE_OUTCOMES.filter(([key]) => hist[key]).map(([key, name]) => `${name} ${hist[key]}`).join(' · ');
+      const text = `${laneDay(day)} · ${lane.label} ${total} 次（每日汇总）\n${parts}\n逐次明细只保留本机最近回读的日期。`;
+      return `<div class="ci-lane-day aggregate" role="cell"${tip(text)}><div class="ci-day-bar">${LANE_OUTCOMES.filter(([key]) => hist[key]).map(([key]) => `<i class="ci-run ${key}" style="flex:${hist[key]}"></i>`).join('')}</div></div>`;
+    };
     const outcomes = (runs) => LANE_OUTCOMES.map(([key, name]) => [name, runs.filter((r) => r.outcome === key).length]).filter(([, count]) => count).map(([name, count]) => `${name} ${count}`).join(' · ');
     const rows = Object.keys(LANE_SOURCE).map((key) => L.lanes.find((lane) => lane.key === key)).filter(Boolean).map((lane) => {
       const s = lane.summary;
       const counts = [['成功', s.success], ['失败', s.failure], ['取消', s.cancelled], ['运行中', s.running], ...(s.other ? [['其他', s.other]] : [])];
       const head = `<div class="ci-lane-head" role="rowheader"><b>${esc(lane.label).replace(/\//g, '/<wbr>')}</b><span class="ci-lane-src">${esc(laneSource(L, lane.key))}</span>`
         + `<span class="ci-lane-rate">成功率 ${pct(s.success_rate)}</span>`
+        + laneCadence(lane, L.days)
         + (s.median_duration_s != null ? `<span class="ci-lane-time">中位耗时 ${dur(s.median_duration_s)}</span>` : '')
-        + `<span class="ci-lane-sum">${s.total ? counts.map(([name, count]) => `<span>${name} ${count}</span>`).join(' · ') : '窗口内没有 run'}</span></div>`;
+        + `<span class="ci-lane-sum">${s.total ? counts.map(([name, count]) => `<span>${name} ${count}</span>`).join(' · ') : lane.cadence_days ? '窗口内没有 run（还没有匹配的定时工作流跑过）' : '窗口内没有 run'}</span></div>`;
       const days = lane.days.map((runs, i) => {
         const day = L.days[i];
-        if (uncollected(day)) return `<div class="ci-lane-day uncollected" role="cell"${tip(`${laneDay(day)} 未采集`)}></div>`;
+        const hist = (lane.history || [])[i];
+        if (!runs.length && hist) return histCell(lane, day, hist);
+        if (!runs.length && uncollected(lane, day)) return `<div class="ci-lane-day uncollected" role="cell"${tip(`${laneDay(day)} 未采集`)}></div>`;
         const more = runs.length > LANE_STACK ? `<span class="ci-day-more">${runs.length}</span>` : '';
         const note = runs.length ? tip(`${laneDay(day)} · ${lane.label} ${runs.length} 次\n${outcomes(runs)}`) : '';
         return `<div class="ci-lane-day${more ? ' dense' : ''}" role="cell"${note}><div class="ci-day-stack">${runs.map((r) => laneRun(lane.key, day, r, zone)).join('')}</div>${more}</div>`;
@@ -240,13 +281,17 @@
       return `<div class="ci-lane-row" role="row" data-lane="${esc(lane.key)}">${head}${days}</div>`;
     }).join('');
     const axis = L.days.map((day, i) => `<div class="ci-axis-day" role="columnheader">${i === 0 || day.endsWith('-01') ? laneDay(day) : Number(day.slice(8))}</div>`).join('');
+    const history = totals;
     const notes = [
       '成功率 = 成功 ÷（成功 + 失败/超时），取消、运行中与其他不计入；重跑按最后一次尝试着色，仍放在 run 创建的那天。',
       '耗时为最后一次尝试从开始到结束的时间；中位耗时只统计成功与失败的运行，运行中的没有耗时。',
-      '按 run ID 展示 PR、分支门禁、合并队列、Daily、版本五层；merge_group 优先归入合并队列。',
-      L.collected_since ? `${laneDay(L.collected_since)} 之前的日期尚未采集（斜纹），不代表没有运行。` : '',
+      '按 run ID 展示 PR、分支门禁、合并队列、Daily、Weekly、Bi-weekly、版本七层；merge_group 优先归入合并队列，工作流名里的 bi-weekly 先于 weekly 匹配。',
+      L.lanes.some((lane) => lane.cadence_days) ? 'Daily / Weekly / Bi-weekly 是日历承诺：标出「节奏 N 天 · 应 M 天 · 实 K 天」，只按有运行的天数估算，不核对 cron 落在具体哪一天；这三层都从 schedule 列表回读。' : '',
+      gaps ? '斜纹空格表示该层那天还没有采集到（各层按自己的触发事件各自回读），不代表没有运行；有格子的日期不受影响。' : '',
+      hasHistory ? '色块格是该日本地历史保存的逐层结论分布（一次运行一块，悬停可看数量），没有逐次链接；有 run 的日期仍显示逐次记录。' : '',
+      history && history.first_day ? `本地历史从 ${history.first_day} 起记录${history.final_through ? `，已冻结到 ${history.final_through}` : ''}（${history.run_days} 天 · ${history.runs} 次运行；PR ${history.prs} 个 · Issue ${history.issues} 个）。` : '',
     ].filter(Boolean);
-    const legendItems = LANE_OUTCOMES.map(([key, name]) => `<span><i class="ci-run ${key}"></i>${esc(name)}</span>`).join('') + (L.collected_since ? '<span><i class="ci-lane-day uncollected"></i>未采集</span>' : '');
+    const legendItems = LANE_OUTCOMES.map(([key, name]) => `<span><i class="ci-run ${key}"></i>${esc(name)}</span>`).join('') + (gaps ? '<span><i class="ci-lane-day uncollected"></i>未采集</span>' : '') + (hasHistory ? '<span><span class="ci-day-bar ci-legend-bar"><i class="ci-run success" style="flex:1"></i><i class="ci-run failure" style="flex:1"></i></span>每日汇总（历史）</span>' : '');
     return `<div class="ci-lanes-scroll"><div class="ci-lanes" role="table" aria-label="CI 分层历史" style="--days:${L.days.length}">${rows}<div class="ci-lane-row ci-axis" role="row"><div class="ci-lane-head" role="rowheader"></div>${axis}</div></div></div>`
       + `<div class="legend ci-legend">${legendItems}</div>${withNotes ? `<ul class="notes ci-lane-notes">${notes.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}`;
   };
@@ -399,14 +444,106 @@
   };
   const OUTCOME_TEXT = { success: ['成功', 'good'], failure: ['失败', 'bad'], cancelled: ['已取消', ''], running: ['运行中', 'warn'], other: ['待处理', 'warn'] };
   // The newest `count` days of the lane chart, with each lane's summary recomputed for that window.
-  const recentLanes = (L, count) => L && ({ ...L, days: L.days.slice(-count), collected_since: L.collected_since && L.collected_since > L.days[L.days.length - count] ? L.collected_since : null,
+  const recentLanes = (L, count) => L && ({ ...L, days: L.days.slice(-count),
     lanes: L.lanes.map((lane) => {
       const days = lane.days.slice(-count), runs = days.flat(), by = (o) => runs.filter((r) => r.outcome === o).length;
-      const success = by('success'), failure = by('failure');
+      const history = lane.history ? lane.history.slice(-count) : null;
+      // A day the stored history holds instead of runs contributes its saved counts.
+      const extra = { success: 0, failure: 0, cancelled: 0, running: 0, other: 0 };
+      (history || []).forEach((hist, i) => { if (hist && !days[i].length) Object.keys(extra).forEach((key) => { extra[key] += hist[key] || 0; }); });
+      const success = by('success') + extra.success, failure = by('failure') + extra.failure;
       const times = runs.filter((r) => (r.outcome === 'success' || r.outcome === 'failure') && r.duration_s != null).map((r) => r.duration_s).sort((a, b) => a - b);
       const median = times.length ? Math.floor(times.length % 2 ? times[(times.length - 1) / 2] : (times[times.length / 2 - 1] + times[times.length / 2]) / 2) : null;
-      return { ...lane, days, summary: { total: runs.length, success, failure, cancelled: by('cancelled'), running: by('running'), other: by('other'), success_rate: success + failure ? Math.round((success * 1000) / (success + failure)) / 10 : null, median_duration_s: median } };
+      const from = L.days[L.days.length - count];
+      // The boundary day is only partly read, so keep the bound when it lands on it.
+      return { ...lane, days, ...(history ? { history } : {}), collected_since: lane.collected_since && (!from || lane.collected_since >= from) ? lane.collected_since : null, summary: { total: runs.length + extra.success + extra.failure + extra.cancelled + extra.running + extra.other, success, failure, cancelled: by('cancelled') + extra.cancelled, running: by('running') + extra.running, other: by('other') + extra.other, success_rate: success + failure ? Math.round((success * 1000) / (success + failure)) / 10 : null, median_duration_s: median } };
     }) });
+
+  // ------------------------------------------------------------ morning brief
+  // One card for the release manager: verdict, last night, release readiness and
+  // the deduplicated actions. Everything below it is the detailed evidence.
+  const MORNING_TONE = { critical: 'bad', warn: 'warn', good: 'good' };
+  const MORNING_LEVEL = { critical: '红', warn: '黄', good: '绿' };
+  const MORNING_STATE = { not_due: '未到期', blocked: '候选阻塞', ready: '候选就绪', pr_open: 'PR 待合并', pr_failing: 'PR 检查失败' };
+  const KIND_LABEL = { infra: '基础设施', flake: '不稳定', regression: '回归', model: '模型/网关', config: '配置', test: '测试缺口', security: '安全', perf: '性能', docs: '文档', unknown: '待定' };
+  const SEV_TONE = { critical: 'critical', high: 'warn', medium: 'info', low: 'info' };
+
+  const morningCard = (M, snap) => {
+    if (!M) return '';
+    const v = M.verdict || {}, nigh = M.nightly || {}, rel = M.release || {}, trends = M.trends || {};
+    const nt = trends.nightly || {}, ft = trends.findings || {}, latest = nigh.latest, triage = M.triage || [];
+    const tone = MORNING_TONE[v.level] || '';
+    const stageName = { check: 'check', soak: 'soak', live: 'live', 'status-summary': 'summary', report: 'report' };
+    const stageChip = (job) => {
+      const mark = job.conclusion === 'success' ? '✓' : job.conclusion === 'failure' || job.conclusion === 'timed_out' ? '✗' : job.conclusion === 'skipped' ? '–' : '·';
+      return `<span class="stage ${CONCLUSION_TONE[job.conclusion] || ''}" title="${esc(`${job.name}: ${CONCLUSION_NAME[job.conclusion] || job.conclusion || '未完成'}`)}">${esc(stageName[job.name] || job.name)} <b>${mark}</b></span>`;
+    };
+    const proofChip = (label, value) => `<span class="proof ${value === true ? 'good' : value === false ? 'bad' : 'unknown'}"${tip(value === true ? `${label} 已运行并通过` : value === false ? `${label} 没有运行` : `${label} 证据未采集`)}>${esc(label)} ${value === true ? '✓' : value === false ? '未运行' : '未知'}</span>`;
+    // The badge has to say what the release panel says. Proof alone is not enough: the
+    // backend's candidate is also green, on the default branch and newer than the last
+    // stable release, so a failed night with a finished soak must not wear the badge.
+    const isCandidate = (run, release) => Boolean(run && run.proof?.proved === true && release?.candidate?.id === run.id);
+    const reasonLine = (r) => `<li><span class="sev ${r.severity === 'critical' ? 'critical' : 'warn'}"></span><span>${esc(r.text)}</span>${r.href ? (r.href.startsWith('https://') ? link(r.href, '详情') : `<a href="${esc(r.href)}">详情</a>`) : ''}</li>`;
+    const triageRow = (t) => {
+      const href = t.href || '#ci';
+      const open = href.startsWith('https://') ? link(href, '打开') : `<a href="${esc(href)}">打开</a>`;
+      return `<li class="triage-row">
+        <span class="sev ${SEV_TONE[t.severity] || 'info'}"></span>
+        <div class="triage-body">
+          <div class="triage-title">${esc(t.title)}${(t.count || 1) > 1 ? `<span class="triage-count"${tip(`同一指纹已出现 ${t.count} 次`)}>×${n(t.count)}</span>` : ''}</div>
+          <div class="triage-meta"><span class="kind kind-${esc(t.kind || 'unknown')}">${esc(KIND_LABEL[t.kind] || t.kind || '待定')}</span><span>${esc(t.detail || '')}</span>${t.last_seen ? `<span>${ago(t.last_seen)}</span>` : ''}</div>
+          <div class="triage-action">${esc(t.action || '')}</div>
+        </div>${open}</li>`;
+    };
+    const kpi = (value, label, ktone = '') => `<div class="morning-kpi ${ktone}"><b>${value}</b><span>${esc(label)}</span></div>`;
+    const shown = triage.slice(0, 5), rest = triage.slice(5);
+    const nightly = `<section class="morning-block">
+      <h4>Nightly <span class="sub">${latest ? `${shortDateTime(latest.created_at)} · ${ago(latest.created_at)}` : '最近 30 天没有运行'}</span></h4>
+      ${latest ? `<div class="morning-line">${conclusionBadge(latest.conclusion || latest.status)}${latest.manual ? badge('手动', 'info') : ''}${link(latest.url, '运行')}<span class="muted">${esc(latest.sha || '')}</span></div>
+        <div class="stages">${(latest.jobs || []).length ? latest.jobs.map(stageChip).join('') : badge('job 明细未采集', 'warn')}</div>
+        <div class="evidence">${proofChip('soak', latest.proof?.soak)}${proofChip('live', latest.proof?.live)}${isCandidate(latest, rel) ? badge('可作发版候选', 'good') : ''}</div>
+        ${(latest.failed_jobs || []).length ? `<ul class="failed-jobs">${latest.failed_jobs.map((j) => `<li>${link(j.url || latest.url, esc(j.name))}${(j.failed_steps || []).length ? ` <span class="muted">${esc(j.failed_steps.join('、'))}</span>` : ''}</li>`).join('')}</ul>` : ''}`
+      : `<div class="muted">${esc(nigh.missing ? '计划时间已过，仍没有 Nightly 运行。' : '还没有 Nightly 记录。')}</div>`}
+      ${nigh.missing && latest ? `<div class="morning-alert">本期计划 ${shortDateTime(nigh.last_expected)}，最近一次早于计划。</div>` : ''}
+    </section>`;
+    const release = `<section class="morning-block">
+      <h4>发版 <span class="sub">按日程 ${esc(rel.next_due || '—')}</span></h4>
+      <div class="morning-line"><span class="release-state state-${esc(rel.status || '')}">${esc(MORNING_STATE[rel.status] || rel.status || '—')}</span><span class="muted">${esc(rel.summary || '')}</span></div>
+      <dl class="kv compact">
+        <dt>最新版本</dt><dd>${rel.last_tag ? `${link(rel.last_url, esc(rel.last_tag))} <span class="muted">${ago(rel.last_published_at)}</span>` : '—'}</dd>
+        <dt>下一版</dt><dd>${esc(rel.next_version || '—')}${rel.due ? ` <span class="muted">本期 ${esc(rel.due)}</span>` : ''}</dd>
+        <dt>候选</dt><dd>${rel.candidate ? `${link(rel.candidate.url, esc(rel.candidate.sha))} <span class="muted">${shortDateTime(rel.candidate.created_at)}</span>` : '—'}</dd>
+        <dt>Release PR</dt><dd>${rel.pr ? `${link(rel.pr.url, `#${rel.pr.number}`)} ${badge(rel.pr.checks === 'failure' ? '检查失败' : rel.pr.checks === 'success' ? '检查通过' : '检查未知', rel.pr.checks === 'failure' ? 'bad' : rel.pr.checks === 'success' ? 'good' : 'warn')}` : '—'}</dd>
+      </dl>
+      ${(rel.blockers || []).length ? `<ul class="blockers">${rel.blockers.map((b) => `<li>${esc(b)}</li>`).join('')}</ul>` : ''}
+    </section>`;
+    const trendPanel = `<section class="morning-block">
+      <h4>趋势 <span class="sub">近 ${n(M.window_days || 30)} 天</span></h4>
+      <div class="morning-kpis">
+        ${kpi(n(nt.green_streak), '连续通过', nt.green_streak >= 2 ? 'good' : '')}
+        ${kpi(pct(nt.success_rate), 'Nightly 通过率')}
+        ${kpi(hours(nt.mttr_hours), '失败恢复中位')}
+        ${kpi(dur(nt.median_duration_s), '中位耗时')}
+        ${kpi(n(ft.open), '开放 findings', ft.open ? 'warn' : 'good')}
+      </div>
+      <div class="morning-foot">主干通过率 ${pct(trends.main?.success_rate)}${trends.main?.green_streak != null ? ` · 连续通过 ${n(trends.main.green_streak)}` : ''}${ft.high ? ` · 高优 findings ${n(ft.high)}` : ''}</div>
+    </section>`;
+    return `<div class="card morning morning-${tone}">
+      <div class="morning-head">
+        <span class="morning-mark ${tone}">${esc(MORNING_LEVEL[v.level] || v.level || '—')}</span>
+        <div class="morning-title"><h3>${esc(v.headline || '晨报')}</h3><div class="sub">数据截至 ${date(M.generated_at || snap.generated_at)} · Nightly 下次计划 ${shortDateTime(nigh.next_expected)}</div></div>
+        <a class="btn small" href="#ci">CI 明细</a>
+      </div>
+      ${(v.reasons || []).length ? `<ul class="attention morning-reasons">${v.reasons.map(reasonLine).join('')}</ul>` : ''}
+      <div class="morning-grid">${nightly}${release}${trendPanel}</div>
+      <div class="morning-actions">
+        <h4>今天要做 <span class="sub">${triage.length ? `${n(triage.length)} 项，按严重度排序；同一指纹只出现一次` : '没有需要处理的事项'}</span></h4>
+        ${shown.length ? `<ul class="triage">${shown.map(triageRow).join('')}</ul>` : `<div class="muted">没有失败 job、开放 findings 或主干失败。</div>`}
+        ${rest.length ? `<details class="triage-more"><summary>还有 ${n(rest.length)} 项</summary><ul class="triage">${rest.map(triageRow).join('')}</ul></details>` : ''}
+      </div>
+      ${(M.notes || []).length ? `<ul class="notes morning-notes">${M.notes.map((note) => `<li>${esc(note)}</li>`).join('')}</ul>` : ''}
+    </div>`;
+  };
 
   function renderOverview(snap) {
     const S = snap.sections;
@@ -415,6 +552,7 @@
     const tagged = tests?.tagged, gate = tagged?.profiles?.find((p) => p.name === 'pr');
     const cov = tests?.coverage, lines = cov?.current?.totals?.lines?.percentage ?? cov?.value?.lines_pct;
     const releases = snap.releases || [], runsById = new Map((snap.quality?.runs || []).map((r) => [r.id, r]));
+    const morning = snap.sections?.morning?.data;
     const validation = (release) => (release.validation_run_ids || []).map((id) => runsById.get(id)).filter(Boolean)[0] || null;
     const hoursSince = (iso) => (iso ? (Date.now() - new Date(iso).getTime()) / 3600000 : Infinity);
 
@@ -446,9 +584,14 @@
     if (ops?.branches?.protection && !ops.branches.protection.enabled) hints.push(['info', `默认分支 ${esc(ops.branches.default)} 未启用分支保护`, `${snap.repo_url}/branches`]);
     const line = ([sev, text, href]) => `<li><span class="sev ${sev}"></span><span>${text} ${href.startsWith("https://") ? link(href, "详情") : `<a href="${esc(href)}">详情</a>`}</span></li>`;
     const serious = items.filter(([sev]) => sev === 'critical').length;
-    let html = `<div class="card health ${serious ? 'health-bad' : items.length ? 'health-warn' : 'health-good'}"><h3>${serious ? `${serious} 个流水线问题需要处理` : items.length ? `${items.length} 项需要关注` : '流水线与交付状态正常'}<span class="sub">数据截至 ${date(snap.generated_at)}（${ago(snap.generated_at)}）</span></h3>
+    const health = `<div class="card health ${serious ? 'health-bad' : items.length ? 'health-warn' : 'health-good'}"><h3>${serious ? `${serious} 个流水线问题需要处理` : items.length ? `${items.length} 项需要关注` : '流水线与交付状态正常'}<span class="sub">数据截至 ${date(snap.generated_at)}（${ago(snap.generated_at)}）</span></h3>
       ${items.length ? `<ul class="attention">${items.map(line).join('')}</ul>` : '<div class="muted">主干、每日构建和最新版本都没有失败；开放 PR 没有失败检查或超期评审。</div>'}
       ${hints.length ? `<details class="hints"><summary>其他提示（${hints.length}）</summary><ul class="attention">${hints.map(line).join('')}</ul></details>` : ''}</div>`;
+    // The morning card is the decision layer; the older health card is the full list behind it.
+    let html = morning ? morningCard(morning, snap) : '';
+    html += morning
+      ? (items.length || hints.length ? `<details class="morning-detail"><summary>完整关注列表（${items.length + hints.length}）</summary>${health}</details>` : '')
+      : health;
 
     // Pipelines: the latest run of each lane and its recent completion rate.
     const laneTile = (key, label, href) => {
@@ -458,7 +601,7 @@
     };
     html += sectionHead('流水线', L ? `最近一次运行的结论；成功率 = 成功 ÷（成功 + 失败）${(snap.lines || []).length > 1 ? `；此处为 ${esc(snap.lines[0].ref)} 分支线，其他分支线在 CI 页切换` : ''}` : '');
     html += tiles([laneTile('pr', 'PR 门禁', '#ci'), laneTile('main', '主干', '#ci'), laneTile('daily', '每日构建', '#ci'), laneTile('release', '版本构建', '#ci')]);
-    if (L) html += `<div class="grid one" style="margin-top:12px">${card('近 14 天', ciLanes(recentLanes(L, Math.min(14, L.days.length)), { notes: false }), { sub: `每格一次运行，颜色为结论；<a href="#ci">完整 ${L.window_days} 天与 job 明细</a>` })}</div>`;
+    if (L) html += `<div class="grid one" style="margin-top:12px">${card('近 14 天', ciLanes(recentLanes(L, Math.min(14, L.days.length)), { notes: false, history: ci?.history }), { sub: `每格一次运行，颜色为结论；<a href="#ci">完整 ${L.window_days} 天与 job 明细</a>` })}</div>`;
 
     // Delivery and quality at a glance.
     const layers = gate?.results ? Object.entries(gate.results).filter(([, r]) => r) : [];
@@ -544,6 +687,8 @@
     const trend = trendData(kind), view = STATE.trend[kind];
     if (!trend || !trend.open?.length) { body.innerHTML = empty('还没有可用的历史数据：需要看板仓的增量采集先记录 Issue／PR。'); return; }
     const [lo, hi] = trendWindow(trend, view), day = (index) => addDays(trend.start, index);
+    // The series buckets its days in this zone; the axis, the table and the tooltip say so.
+    const zone = trend.timezone || 'UTC';
     const all = TREND_SERIES[kind], shown = all.filter((item) => !view.hidden.has(item.key));
     const flow = shown.filter((item) => item.key !== 'open'), stock = shown.filter((item) => item.key === 'open');
     const controls = `<div class="trend-controls" data-trend-kind="${kind}"><div class="seg" role="group" aria-label="时间范围">${TREND_RANGES.map(([range, label]) => `<button type="button" class="${view.range === range ? 'on' : ''}" data-trend-range="${range}" aria-pressed="${view.range === range}">${label}</button>`).join('')}</div>
@@ -557,8 +702,8 @@
     const charts = (flow.length ? chart(flow, 180, '每日数量') : '') + (stock.length ? chart(stock, 140, '存量（当天结束时仍开放）') : '')
       || `<div class="muted trend-none">所有数据都已关闭显示，点上方的按钮重新打开。</div>`;
     const rows = Array.from({ length: hi - lo + 1 }, (_, offset) => hi - offset).map((index) => `<tr><td>${day(index)}</td>${all.map((item) => `<td class="num">${n(trend[item.key][index])}</td>`).join('')}</tr>`).join('');
-    const note = `按 UTC 日期统计。存量按每个 ${kind === 'prs' ? 'PR' : 'Issue'} 当前的创建和关闭时间回推，关闭后又重开的从创建起都算开放${kind === 'prs' ? '；合入的 PR 不计入“关闭未合入”' : ''}。${trend.complete ? '' : ' 历史仍在回填，较早日期的数量可能偏少。'}`;
-    body.innerHTML = `${controls}${charts}<p class="muted trend-note">${note}</p><details class="trend-table"><summary>按日数据（${n(hi - lo + 1)} 天）</summary><div class="table-wrap"><table><thead><tr><th>日期（UTC）</th>${all.map((item) => `<th class="num">${item.label}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div></details>`;
+    const note = `按 ${esc(zone)} 日期统计。存量按每个 ${kind === 'prs' ? 'PR' : 'Issue'} 当前的创建和关闭时间回推，关闭后又重开的从创建起都算开放${kind === 'prs' ? '；合入的 PR 不计入“关闭未合入”' : ''}。${trend.complete ? '' : ' 历史仍在回填，较早日期的数量可能偏少。'}`;
+    body.innerHTML = `${controls}${charts}<p class="muted trend-note">${note}</p><details class="trend-table"><summary>按日数据（${n(hi - lo + 1)} 天）</summary><div class="table-wrap"><table><thead><tr><th>日期（${esc(zone)}）</th>${all.map((item) => `<th class="num">${item.label}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div></details>`;
     // Hover or arrow keys pick a day; every chart shows the crosshair and the tooltip lists the shown series.
     const pick = (index, hit) => {
       index = Math.max(lo, Math.min(hi, index));
@@ -573,7 +718,7 @@
           mark.setAttribute('cx', point[0]); mark.setAttribute('cy', point[1]); mark.classList.add('on');
         });
       });
-      hit.dataset.tip = [`${day(index)}（UTC）`, ...shown.map((item) => `${n(trend[item.key][index])}  ${item.label}`)].join('\n');
+      hit.dataset.tip = [`${day(index)}（${zone}）`, ...shown.map((item) => `${n(trend[item.key][index])}  ${item.label}`)].join('\n');
     };
     // SVG ignores the hidden attribute, so visibility is a class.
     const clear = () => body.querySelectorAll('.trend-cross, [data-trend-mark]').forEach((el) => el.classList.remove('on'));
@@ -718,7 +863,7 @@
     const L = d.lanes;
     const range = L ? `近 ${L.window_days} 天（${laneDay(L.days[0])}–${laneDay(L.days[L.days.length - 1])}，${esc(L.zone)}）` : '';
     html += `<div class="grid one" style="margin-top:12px">
-      ${card('CI 分层历史', ciLanes(L), { sub: `${range} · 各层共用日期轴，每格一次 run，同一天自上而下按时间排列（上早下晚）· 点击打开 run` })}
+      ${card('CI 分层历史', ciLanes(L, { history: d.history }), { sub: `${range} · 各层共用日期轴，每格一次 run，同一天自上而下按时间排列（上早下晚）· 点击打开 run` })}
     </div>`;
     const gates = d.gates;
     if (gates) {
