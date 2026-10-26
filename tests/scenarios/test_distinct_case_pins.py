@@ -4,7 +4,7 @@ import json
 import socket
 import urllib.request
 from dataclasses import replace
-from typing import Any, NoReturn
+from typing import Any, NoReturn, cast
 
 import pytest
 
@@ -91,8 +91,6 @@ def test_mixed_model_sha_or_judge_pins_never_aggregate() -> None:
         replace(other, backend="new-backend"),
         replace(other, platform="windows"),
         replace(other, prompt_version="2.0.0"),
-        replace(other, judge_model="judge-X"),
-        replace(other, judge_min_score=0.5),
     )
     for wrong_pin in wrong_pins:
         wrong = replace(votes[1], expected_pin=wrong_pin)
@@ -142,6 +140,80 @@ def test_report_requires_one_trusted_manifest_pin_per_selected_case() -> None:
     with pytest.raises(ValueError, match="report and vote disagree"):
         render(changes[4])
 
+
+
+def test_case_local_judge_threshold_and_optional_judge_do_not_split_one_run() -> None:
+    """A common SHA/model can contain independently judged and unjudged cases."""
+    samples = _cases()
+    first, second, third = samples
+    judge_fields = {
+        "judge_model": "pinned-judge",
+        "rubric_version": "rubric-1",
+        "judge_prompt_version": "judge-prompt-1",
+    }
+    pin_a = replace(first[1], **judge_fields, judge_min_score=0.8)
+    pin_b = replace(second[1], **judge_fields, judge_min_score=0.9)
+    changed = (
+        (replace(first[0], attempts=tuple(replace(a, pin=pin_a) for a in first[0].attempts)), pin_a),
+        (replace(second[0], attempts=tuple(replace(a, pin=pin_b) for a in second[0].attempts)), pin_b),
+        third,
+    )
+    votes = _votes(changed)
+    assert all(pin.valid() for _, pin in changed)
+    selected = tuple(sample.id for sample, _ in changed)
+    result = vote_scenario(votes, tier="weekly", expected_case_ids=selected)
+    assert result.verdict == "BLOCKED"  # Judge receipts missing, not a mixed-run error.
+    audit = render_scenario(
+        result,
+        tuple(sample for sample, _ in changed),
+        pin_a,
+        run_id="per-case-judge",
+        expected_case_ids=selected,
+        required_invariants=DEFAULT_HARD_INVARIANTS,
+        assessed_on=TODAY,
+        tier="weekly",
+        case_pins={sample.id: pin for sample, pin in changed},
+    )
+    assert audit["evidence_pin"]["judge_model"] is None
+    assert audit["evidence_pin"]["judge_min_score"] is None
+    assert audit["case_evidence_pins"][first[0].id]["judge_min_score"] == 0.8
+    assert audit["case_evidence_pins"][second[0].id]["judge_min_score"] == 0.9
+    assert audit["case_evidence_pins"][third[0].id]["judge_model"] is None
+
+
+def test_trusted_selection_mismatch_and_malformed_pin_fail_closed() -> None:
+    """Hostile manifest values return a controlled ValueError, never KeyError/TypeError."""
+    samples = _cases()
+    votes = _votes(samples)
+    selected = tuple(sample.id for sample, _ in samples)
+    result = vote_scenario(votes, tier="weekly", expected_case_ids=selected)
+    manifest = {sample.id: pin for sample, pin in samples}
+
+    def audit(selection: tuple[str, ...], pins: dict[str, EvidencePin]) -> None:
+        render_scenario(
+            result,
+            tuple(sample for sample, _ in samples),
+            samples[0][1],
+            run_id="hostile-manifest",
+            expected_case_ids=selection,
+            required_invariants=DEFAULT_HARD_INVARIANTS,
+            assessed_on=TODAY,
+            tier="weekly",
+            case_pins=pins,
+        )
+
+    with pytest.raises(ValueError, match="outside the trusted selection"):
+        audit(selected[:2], {key: manifest[key] for key in selected[:2]})
+    with pytest.raises(ValueError, match="outside the trusted selection"):
+        audit((), {})
+    for bad in (
+        replace(manifest[selected[1]], sha=cast(str, None)),
+        replace(manifest[selected[1]], case_hash=cast(str, None)),
+        replace(manifest[selected[1]], case_hash=cast(str, 123)),
+        cast(EvidencePin, {"case_hash": "not-a-pin"}),
+    ):
+        with pytest.raises(ValueError, match="trusted manifest"):
+            audit(selected, {**manifest, selected[1]: bad})
 
 def test_distinct_case_report_is_strictly_zero_network(monkeypatch: pytest.MonkeyPatch) -> None:
     """Authentic case mapping needs no GitHub/HTTP/model calls in PR CI."""
