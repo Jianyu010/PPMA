@@ -43,6 +43,7 @@ def test_weekly_executes_full_gate_and_fails_closed_without_scenario_runner() ->
     assert "make live" in steps["live"]["run"]
     assert "steps.scenarios.outcome == 'success'" in steps["soak"]["if"]
     assert "steps.scenarios.outcome == 'success'" in steps["live"]["if"]
+    assert "always()" in steps["live"]["if"]
     for name in ("check", "scenarios", "soak", "live"):
         assert steps[name].get("continue-on-error") is not True
 
