@@ -121,7 +121,18 @@ def proof(run):
 
 
 def failed_jobs(run):
-    return [job for job in _jobs(run) if job.get("conclusion") in FAILED or job.get("failed_steps")]
+    """Jobs that failed. A green job with a failed optional step is not one.
+
+    ``continue-on-error`` steps leave a failure conclusion behind while the job and
+    the run still conclude success; counting those would turn a green night red.
+    """
+    return [job for job in _jobs(run) if job.get("conclusion") in FAILED]
+
+
+def optional_step_jobs(run):
+    """Jobs that passed but contain a step left at a failure conclusion."""
+    return [job for job in _jobs(run)
+            if job.get("conclusion") not in FAILED and job.get("failed_steps")]
 
 
 def _job_brief(job):
@@ -169,6 +180,7 @@ def _run_brief(run):
         "jobs_status": run.get("jobs_status"),
         "jobs": [_job_brief(job) for job in _jobs(run)],
         "failed_jobs": [_job_brief(job) for job in failed_jobs(run)],
+        "optional_step_jobs": [_job_brief(job) for job in optional_step_jobs(run)],
         "proof": proof(run),
     }
 
@@ -322,7 +334,10 @@ def _failed_job_items(run, older, source="nightly"):
         items.append({
             "fingerprint": _fingerprint(source, job.get("name")),
             "source": source,
-            "severity": "critical" if source == "nightly" else "high",
+            # A red trunk is a stop-the-line event even when the CI section's streak is
+            # unavailable (a dispatch is not counted in it), so it is critical here
+            # rather than only when red_streak_main happens to be set.
+            "severity": "critical",
             "kind": kind,
             "title": f"{'Nightly' if source == 'nightly' else '主干'} / {name} 失败",
             "detail": f"失败 step：{steps}" if steps else "没有可读的失败 step，打开运行查看日志。",
@@ -366,7 +381,9 @@ def _findings(issues):
             continue
         severity, text = match.group(1).lower(), match.group(2).strip()
         marker = FINDING_MARKER.search(str(issue.get("body") or ""))
-        kind = next((TYPE_KINDS[name.split("/", 1)[1]] for name in labels
+        # ``labels`` is a set: iterate it sorted so an issue with several type/*
+        # labels keeps one kind across collections instead of following the hash seed.
+        kind = next((TYPE_KINDS[name.split("/", 1)[1]] for name in sorted(labels)
                      if name.startswith("type/") and name.split("/", 1)[1] in TYPE_KINDS), "unknown")
         comments = int(issue.get("comments") or 0)
         found.append({
@@ -409,8 +426,15 @@ def _open_items(doc, name):
 
 
 def _ppma_releases(doc):
+    """PPMA's published stable releases, newest first.
+
+    A pre-release (``ppma-vX.Y.Z-rcN``) is a rehearsal, not the version the schedule
+    is measured from: counting one as the last release would silence a stable release
+    that is still owed and move the candidate watermark past it.
+    """
     releases = [release for release in doc.get("releases") or []
-                if str(release.get("tag") or "").startswith("ppma-v")]
+                if str(release.get("tag") or "").startswith("ppma-v")
+                and not release.get("prerelease") and not release.get("draft")]
     return sorted(releases, key=lambda release: release.get("published_at") or "", reverse=True)
 
 
@@ -430,6 +454,22 @@ def release_day(today, anchor=DEFAULT_ANCHOR, period_days=DEFAULT_PERIOD_DAYS):
     return anchor + timedelta(days=period_days * ((today - anchor).days // period_days))
 
 
+def _release_pr(prs):
+    """The open release PR of the PPMA train, if there is one.
+
+    The repository runs more than one release train and they share the branch and
+    title shape, so a contracts PR would otherwise be shown as PPMA's, and a red
+    check on it would block the wrong release. A PR naming a ``ppma-v`` version
+    wins; the generic match is only a fallback for a differently named train.
+    """
+    generic = [item for item in prs
+               if str(item.get("head") or "").startswith("release-pr/")
+               or str(item.get("title") or "").startswith("chore(release):")]
+    own = [item for item in generic
+           if re.search(r"ppma-v\d", f"{item.get('head') or ''} {item.get('title') or ''}", re.I)]
+    return (own or generic or [None])[0]
+
+
 def release_state(doc, nightly, now, anchor=DEFAULT_ANCHOR, period_days=DEFAULT_PERIOD_DAYS,
                   branch="main"):
     releases = _ppma_releases(doc)
@@ -440,16 +480,17 @@ def release_state(doc, nightly, now, anchor=DEFAULT_ANCHOR, period_days=DEFAULT_
     due = release_day(today, anchor, period_days)
     owed = due is not None and (last_at is None or last_at.astimezone(DISPLAY).date() < due)
     # A proved Nightly only proves a candidate when it ran on the default branch and
-    # after the last stable release; an older proved run adds nothing to that tag.
+    # after the last stable release; an older proved run adds nothing to that tag. The
+    # run itself has to be green: a failed or cancelled night that still finished its
+    # soak and live steps is not something a release can be cut from.
     candidate = next((run for run in nightly
                       if run.get("branch") in (None, "", branch)
+                      and _outcome(run) == "success"
                       and proof(run)["proved"] is True
                       and (last_at is None or (_parse(run.get("created_at")) or datetime.min.replace(tzinfo=timezone.utc)) > last_at)),
                      None)
     prs = _open_items(doc, "prs")
-    pr = next((item for item in prs
-               if str(item.get("head") or "").startswith("release-pr/")
-               or str(item.get("title") or "").startswith("chore(release):")), None)
+    pr = _release_pr(prs)
     checks = ((pr or {}).get("ci") or {}).get("state")
     if pr and checks == "failure":
         status = "pr_failing"
@@ -543,8 +584,12 @@ def _verdict(nightly, triage, release, main_trend, main_red_streak, now):
         # A due release with no proved candidate is a hard stop, not a hint.
         level = "critical"
         reasons.append({"severity": "critical", "text": release.get("summary"), "href": "#"})
+    # Count the blockers the reader is being sent to, not just the triage rows: a
+    # release blocker is a reason without necessarily being a duplicate of a row.
+    blockers = max(len(critical), len({reason["text"] for reason in reasons
+                                       if reason.get("severity") == "critical"}))
     headline = {
-        "critical": f"今天先处理 {max(1, len(critical))} 个阻塞项",
+        "critical": f"今天先处理 {max(1, blockers)} 个阻塞项",
         "warn": "Nightly 通过，但有事项需要确认" if nightly.get("outcome") == "success" else "Nightly 还没有结论",
         "good": "Nightly 全绿，今天没有阻塞项",
     }[level]
@@ -559,22 +604,22 @@ def _verdict(nightly, triage, release, main_trend, main_red_streak, now):
     return {"level": level, "headline": headline, "reasons": reasons[:4]}
 
 
-def _findings_trend(issues, now):
+def _findings_trend(items, now):
+    """Severity counts over the findings triage also shows.
+
+    A title alone does not make an issue a Nightly finding — ``_findings`` also wants
+    the source label or the marker — so this reads the accepted rows instead of the
+    raw issue list, or the KPI would count issues the action list rejects.
+    """
     counts = Counter()
     ages = []
-    for issue in issues:
-        severity, _ = _severity_of(issue)
-        counts[severity] += 1
-        created = _parse(issue.get("created_at"))
+    for item in items:
+        counts[item.get("severity") or "medium"] += 1
+        created = _parse(item.get("first_seen"))
         if created:
             ages.append((now - created).days)
-    return {"open": len(issues), **{name: counts[name] for name in ("critical", "high", "medium", "low")},
+    return {"open": len(items), **{name: counts[name] for name in ("critical", "high", "medium", "low")},
             "oldest_age_days": max(ages) if ages else None}
-
-
-def _severity_of(issue):
-    match = FINDING_TITLE.match(str(issue.get("title") or ""))
-    return (match.group(1).lower() if match else "medium"), (match.group(2).strip() if match else issue.get("title"))
 
 
 def build_morning(doc, *, now, rules=None, default_branch="main", anchor=DEFAULT_ANCHOR,
@@ -603,6 +648,24 @@ def build_morning(doc, *, now, rules=None, default_branch="main", anchor=DEFAULT
                 "first_seen": nightly[0].get("created_at"),
                 "last_seen": nightly[0].get("created_at"),
                 "action": "打开运行看失败 job",
+            })
+        # A green job whose optional step failed is not a failure, but it is also not
+        # nothing: keep it visible as a low-severity row instead of a red verdict.
+        for job in optional_step_jobs(nightly[0]):
+            steps = "、".join(job.get("failed_steps") or [])
+            triage.append({
+                "fingerprint": _fingerprint("nightly-optional", job.get("name")),
+                "source": "nightly",
+                "severity": "low",
+                "kind": "flake",
+                "title": f"Nightly / {job.get('name') or 'job'} 的可选 step 失败",
+                "detail": f"job 结论为 {job.get('conclusion') or 'success'}，失败 step：{steps or '未知'}；"
+                          "不阻塞本期，连续出现再看。",
+                "href": job.get("url") or nightly[0].get("url"),
+                "count": 1,
+                "first_seen": nightly[0].get("created_at"),
+                "last_seen": nightly[0].get("created_at"),
+                "action": "确认该 step 是否 continue-on-error；连续两晚复现再按回归处理",
             })
     if summary.get("missing"):
         triage.append({
@@ -668,9 +731,13 @@ def build_morning(doc, *, now, rules=None, default_branch="main", anchor=DEFAULT
     ci_section = (doc.get("sections") or {}).get("ci") or {}
     ci = ci_section.get("data") or {}
     main_red_streak = ci.get("red_streak_main") or 0
-    decided = next((run for run in main if _outcome(run) in ("success", "failure")), None)
+    decided_at = next((index for index, run in enumerate(main)
+                       if _outcome(run) in ("success", "failure")), None)
+    decided = main[decided_at] if decided_at is not None else None
     if decided and _outcome(decided) == "failure":
-        triage.extend(_failed_job_items(decided, main[1:], "main"))
+        # ``decided`` is the newest *decided* run, not necessarily main[0]: a running or
+        # cancelled run above it must not make the failure its own "previous" run.
+        triage.extend(_failed_job_items(decided, main[decided_at + 1:], "main"))
     if main_red_streak and not any(item.get("source") == "main" for item in triage):
         triage.append({
             "fingerprint": "main-red-streak",
@@ -686,6 +753,24 @@ def build_morning(doc, *, now, rules=None, default_branch="main", anchor=DEFAULT
             "action": "打开最近一次主干运行",
         })
     release = release_state(doc, nightly, now, anchor, period_days, default_branch)
+    # A release that is owed and cannot be cut is a blocker in the action list too: the
+    # verdict upgrades to critical for it, so leaving it out of triage would print a
+    # critical headline above an empty "今天要做".
+    if release.get("owed") and release.get("status") in ("blocked", "pr_failing"):
+        triage.append({
+            "fingerprint": f"release-{release['status']}",
+            "source": "release",
+            "severity": "critical",
+            "kind": "config" if release["status"] == "blocked" else "infra",
+            "title": release.get("summary") or "发版被阻塞",
+            "detail": "、".join(release.get("blockers") or []) or "打开 Release 看板查看阻塞原因。",
+            "href": (release.get("pr") or {}).get("url") or "#release",
+            "count": 1,
+            "first_seen": None,
+            "last_seen": now.isoformat(),
+            "action": ("找到通过 soak + live 的 Nightly 候选后再发版"
+                       if release["status"] == "blocked" else "修好 Release PR 的检查"),
+        })
     triage = sorted(_dedupe(triage), key=lambda item: (SEVERITY_RANK.get(item.get("severity"), 9),
                                                        -(_parse(item.get("last_seen")) or datetime.min.replace(tzinfo=timezone.utc)).timestamp()))
     main_trend = trend(main, now)
@@ -702,6 +787,6 @@ def build_morning(doc, *, now, rules=None, default_branch="main", anchor=DEFAULT
         "release": release,
         "triage": triage,
         "trends": {"nightly": trend(nightly, now), "main": main_trend,
-                   "findings": _findings_trend([item for item in issues if FINDING_TITLE.match(str(item.get("title") or ""))], now)},
+                   "findings": _findings_trend(findings, now)},
         "notes": notes,
     }

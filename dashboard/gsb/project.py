@@ -192,7 +192,12 @@ def select_detailed_runs(runs, rules, default_branch, limit=DETAILED_RUNS):
             seen.add(run.get("id"))
             picked.append(run)
 
+    # The card reads the default-branch Nightly (a manual run on a feature branch is not
+    # "last night"), so the budget goes there first rather than to whichever branch
+    # happened to dispatch a Nightly in the newest runs.
     nightly = nightly_runs(runs, rules)
+    on_default = [run for run in nightly if run.get("branch") in (None, "", default_branch)]
+    nightly = on_default or nightly
     for run in nightly[:4]:
         add(run)
     for run in nightly:

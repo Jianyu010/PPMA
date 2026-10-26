@@ -98,13 +98,65 @@ class TriageTests(unittest.TestCase):
         self.assertEqual((finding["severity"], finding["kind"], finding["count"]), ("high", "regression", 3))
         self.assertEqual(finding["detail"], "a token appeared")
 
+    def test_a_failed_main_run_is_critical_without_the_ci_streak(self):
+        rows = [run(7, name="CI", event="push", conclusion="failure",
+                    jobs=[job("Test", "failure", failed_steps=["pytest"])])]
+        result = build_morning(doc(rows), now=NOW, rules=RULES)
+        item = next(item for item in result["triage"] if item["fingerprint"] == "main-test")
+        self.assertEqual(item["severity"], "critical")
+
+    def test_an_undecided_main_run_is_not_its_own_previous_run(self):
+        rows = [run(3, name="CI", event="push", conclusion="cancelled", created="2026-10-25T20:00:00Z"),
+                run(2, name="CI", event="push", conclusion="failure", created="2026-10-25T10:00:00Z",
+                    jobs=[job("Test", "failure", failed_steps=["pytest"])]),
+                run(1, name="CI", event="push", conclusion="success", created="2026-10-24T10:00:00Z",
+                    jobs=[job("Test")])]
+        result = build_morning(doc(rows), now=NOW, rules=RULES)
+        item = next(item for item in result["triage"] if item["fingerprint"] == "main-test")
+        self.assertEqual(item["count"], 1)
+
+    def test_a_green_job_with_a_failed_optional_step_is_not_a_failure(self):
+        releases = [{"tag": "ppma-v0.1.0", "published_at": "2026-10-24T00:00:00Z"}]
+        rows = [night(*proved_jobs(), job("report", failed_steps=["upload (continue-on-error)"]))]
+        result = build_morning(doc(rows, releases=releases), now=NOW, rules=RULES)
+        fingerprints = {item["fingerprint"] for item in result["triage"]}
+        self.assertNotIn("nightly-report", fingerprints)
+        self.assertIn("nightly-optional-report", fingerprints)
+        self.assertEqual(result["verdict"]["level"], "good")
+
+    def test_a_finding_with_two_type_labels_keeps_one_kind(self):
+        issue = {"number": 3, "title": "Nightly finding (high): flaky",
+                 "body": "<!-- nightly-finding: 0123456789abcdef -->",
+                 "labels": [{"name": "source/nightly"}, {"name": "type/ci"}, {"name": "type/bug"}],
+                 "url": "u", "created_at": "2026-10-24T00:00:00Z", "updated_at": "2026-10-25T00:00:00Z"}
+        result = build_morning(doc([night()], issues=[issue]), now=NOW, rules=RULES)
+        item = next(item for item in result["triage"] if item["fingerprint"] == "0123456789abcdef")
+        # ``type/bug`` sorts first, so the kind does not follow the hash seed.
+        self.assertEqual(item["kind"], "regression")
+
+    def test_the_findings_trend_counts_only_issues_triage_accepts(self):
+        unlabelled = {"number": 4, "title": "Nightly finding (high): no label or marker",
+                      "body": "no marker", "labels": [], "url": "u",
+                      "created_at": "2026-10-24T00:00:00Z", "updated_at": "2026-10-25T00:00:00Z"}
+        result = build_morning(doc([night()], issues=[unlabelled]), now=NOW, rules=RULES)
+        self.assertEqual(result["trends"]["findings"]["open"], 0)
+
+    def test_a_blocked_release_is_an_action_item_not_only_a_headline(self):
+        releases = [{"tag": "ppma-v0.1.0", "published_at": "2026-10-09T00:00:00Z"}]
+        result = build_morning(doc([night(job("check"))], releases=releases), now=NOW, rules=RULES)
+        self.assertEqual(result["release"]["status"], "blocked")
+        self.assertIn("release-blocked", {item["fingerprint"] for item in result["triage"]})
+        self.assertIn("1 个阻塞项", result["verdict"]["headline"])
+
     def test_a_failed_nightly_creates_one_item_per_failed_job(self):
         latest = night(job("check", "failure", failed_steps=["pytest"]),
                        job("soak", "failure", failed_steps=["make soak"]),
                        job("live", "success", steps=[("Live tests (make live)", "success")]))
         result = build_morning(doc([latest]), now=NOW, rules=RULES)
+        # The fixture has no release at all, so the owed release is blocked too: the
+        # blocker belongs in the action list next to the job failures.
         self.assertEqual({item["fingerprint"] for item in result["triage"]},
-                         {"nightly-check", "nightly-soak"})
+                         {"nightly-check", "nightly-soak", "release-blocked"})
         self.assertEqual(result["verdict"]["level"], "critical")
 
 
@@ -144,6 +196,27 @@ class ReleaseTests(unittest.TestCase):
         self.assertIsNone(result["release"]["candidate"])
         self.assertEqual(result["release"]["status"], "blocked")
 
+    def test_a_failed_night_proved_or_not_is_not_a_release_candidate(self):
+        releases = [{"tag": "ppma-v0.1.0", "published_at": "2026-10-09T00:00:00Z"}]
+        rows = [night(*proved_jobs(), conclusion="failure")]
+        result = build_morning(doc(rows, releases=releases), now=NOW, rules=RULES)
+        self.assertIsNone(result["release"]["candidate"])
+        self.assertEqual(result["release"]["status"], "blocked")
+
+    def test_a_prerelease_is_not_the_last_stable_release(self):
+        releases = [{"tag": "ppma-v0.2.0-rc1", "published_at": "2026-10-24T00:00:00Z", "prerelease": True},
+                    {"tag": "ppma-v0.1.0", "published_at": "2026-10-09T00:00:00Z"}]
+        result = build_morning(doc([night(*proved_jobs())], releases=releases), now=NOW, rules=RULES)
+        self.assertTrue(result["release"]["owed"])
+        self.assertEqual(result["release"]["last_tag"], "ppma-v0.1.0")
+
+    def test_the_release_pr_is_the_ppma_train_not_the_contracts_one(self):
+        releases = [{"tag": "ppma-v0.1.0", "published_at": "2026-10-09T00:00:00Z"}]
+        prs = [{"number": 5, "head": "release-pr/contracts-v0.7.0", "title": "chore(release): contracts 0.7.0"},
+               {"number": 6, "head": "release-pr/ppma-v0.2.0", "title": "chore(release): PPMA 0.2.0"}]
+        result = build_morning(doc([night(*proved_jobs())], prs=prs, releases=releases), now=NOW, rules=RULES)
+        self.assertEqual(result["release"]["pr"]["number"], 6)
+
     def test_a_nightly_on_another_branch_is_not_the_daily_build(self):
         rows = [run(1, branch="feature", created="2026-10-25T18:00:00Z", jobs=proved_jobs()),
                 run(2, created="2026-10-24T18:00:00Z")]
@@ -164,6 +237,12 @@ class SelectionTests(unittest.TestCase):
         rows = [run(1, attempt=1, conclusion="failure"), run(1, attempt=2)]
         picked = select_detailed_runs(rows, RULES, "main", limit=2)
         self.assertEqual([(item["id"], item["attempt"]) for item in picked], [(1, 2)])
+
+    def test_the_nightly_slots_go_to_the_default_branch(self):
+        rows = [run(1, branch="feature", created="2026-10-25T19:00:00Z", event="workflow_dispatch"),
+                run(2, created="2026-10-25T18:00:00Z")]
+        picked = select_detailed_runs(rows, RULES, "main", limit=1)
+        self.assertEqual([item["id"] for item in picked], [2])
 
 
 class MissingDataTests(unittest.TestCase):
