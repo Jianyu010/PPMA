@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import socket
 import unittest
+from types import MappingProxyType
 from typing import Any, cast
 from unittest.mock import patch
 
@@ -118,6 +119,11 @@ class NightlyTests(unittest.TestCase):
             for bad in (None, 42, "not-a-list"):
                 with self.subTest(receipts=bad):
                     assert newest_nightly(cast(Any, bad), sha=A).state == "BLOCKED"
+            for bad_sha in (None, "", True, "short"):
+                with self.subTest(sha=bad_sha):
+                    corrupted: dict[str, Any] = {"sha": bad_sha}
+                    # A malformed Mapping cannot be ignored to reveal an old PASS.
+                    assert newest_nightly([corrupted, night()], sha=A).state == "BLOCKED"
             bad_steps = night(steps={"check": [], "soak": "success", "live": "success"})
             assert nightly(bad_steps, sha=A).state == "BLOCKED"
 
@@ -270,6 +276,14 @@ class CandidateTests(unittest.TestCase):
 
     def test_input_pin_required(self) -> None:
         assert frozen(manifest={"fixtures": D}).state == "BLOCKED"
+
+    def test_valid_non_dict_mapping_can_be_canonically_frozen(self) -> None:
+        with patch.object(socket.socket, "connect", side_effect=AssertionError("network")):
+            expected = frozen()
+            wrapped = MappingProxyType(pins())
+            actual = frozen(manifest=wrapped)
+        assert actual.state == "PASS"
+        assert actual.manifest_digest == expected.manifest_digest
 
     def test_manifest_digest_changes_on_revision(self) -> None:
         alternative = pins()
