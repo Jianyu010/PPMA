@@ -59,6 +59,14 @@ def test_manual_report_is_reused_but_remains_strict() -> None:
     assert "tarball/$GITHUB_SHA" in steps[1]["run"]  # trusted exact main tree.
     execute = next(step for step in steps if step.get("id") == "execute")
     assert execute.get("continue-on-error") is not True
+    canonical = next(step for step in steps if step.get("id") == "canonical")
+    assert "--tier weekly --backend fake" in canonical["run"]
+    assert "--max-calls 0" in canonical["run"]
+    assert canonical["env"]["CANDIDATE_SHA"] == "${{ github.sha }}"
+    verifier = next(step for step in steps if step.get("id") == "verify")
+    assert verifier["if"] == "always()"
+    assert "scenario-execution.json" in verifier["run"]
+    assert "zero model calls" in verifier["run"]
     for case in ("web-request-box", "settings-controls"):
         assert case in execute["run"]
     for locale in ("EN/ZH", "fake"):
@@ -78,5 +86,7 @@ def test_missing_or_failed_gui_evidence_is_reported_not_passed() -> None:
     assert "BLOCKED/FAIL" in summary["run"]
     assert '"$EXECUTE_OUTCOME" == success' in summary["run"]
     assert '"$VALIDATE_OUTCOME" == success' in summary["run"]
+    assert '"$CANONICAL_OUTCOME" == success' in summary["run"]
+    assert '"$VERIFY_OUTCOME" == success' in summary["run"]
     assert '"$UPLOAD_OUTCOME" == success' in summary["run"]
     assert "No real-model" in summary["run"]
