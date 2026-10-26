@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from time import monotonic_ns
 from typing import Any
 
 from tests.scenarios.schema import BACKENDS, TIERS, Case, Scenario, backend_applies, load_reservoir
@@ -246,6 +247,9 @@ def run(
         "agent_sha256": hashlib.sha256(agent.encode()).hexdigest(),
         "cases": [],
         "observed_calls_used": 0,
+        # Parent-owned monotonic wall time measures each attempted child, including
+        # failures. It is not authenticated provider latency or a full run.json.
+        "wall_measurement_source": "parent_monotonic_ns",
         # The count is only a lower bound if a worker failed without a receipt.
         "observed_calls_complete": True,
         "attempts_skipped": 0,
@@ -336,6 +340,7 @@ def run(
                 report["attempts_skipped"] = report["planned_attempts"] - len(report["cases"]) - 1
                 report["reason"] = "attempt in progress; physical call usage unverified"
                 _write_report(out, report)
+                started_ns = monotonic_ns()
                 try:
                     observation = _case_result(
                         root,
@@ -359,6 +364,12 @@ def run(
                         "state": "BLOCKED",
                         "reason": "attempt interrupted; physical call count unknown",
                     }
+                # Only the parent measures elapsed time: an entrypoint cannot
+                # invent a fast run by declaring its own wall_seconds. This is
+                # real per-attempt timing, not proof of model tokens/CPU/RSS.
+                observation["wall_seconds"] = round(
+                    max(0, monotonic_ns() - started_ns) / 1_000_000_000, 6
+                )
                 observation["repeat"] = repeat
                 report["cases"].append(observation)
                 used = observation.get("calls_used")
