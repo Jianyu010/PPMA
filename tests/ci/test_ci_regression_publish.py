@@ -1,5 +1,6 @@
 """Offline publisher tests: only sanitized numeric evidence may leave the runner."""
 
+import errno
 import json
 import os
 import socket
@@ -348,3 +349,58 @@ def test_cli_surfaces_cleanup_error_without_ready_claim(tmp_path: Path, capsys: 
     assert "PermissionError" in stderr
     assert "READY_FOR_UPLOAD" not in stderr
     assert not output.exists()
+
+
+def test_passing_sibling_without_active_case_cannot_disappear() -> None:
+    """A probation-only sibling must not silently vanish from published history."""
+    with tempfile.TemporaryDirectory() as root:
+        tmp = Path(root)
+        report = example_run()
+        report["scenarios"].append(
+            {
+                "id": "not-yet-measured",
+                "verdict": "PASS",
+                "cases": [{"id": "probation", "status": "probation", "verdict": "PASS"}],
+            }
+        )
+        with pytest.raises(MetricsError, match="no active case metrics"):
+            stage_records(
+                _write(tmp, report),
+                tmp / "publish",
+                expected_sha=SHA,
+                actions_run_id=42,
+                attempt=2,
+            )
+        assert not (tmp / "publish").exists()
+
+
+def test_io_failure_reports_errno_without_private_path(
+    tmp_path: Path, capsys: Any
+) -> None:
+    """Expose ENOSPC while never leaking private paths into Nightly logs."""
+    source = _write(tmp_path, example_run())
+    with patch(
+        "scripts.ci_regression_publish._write_once",
+        side_effect=OSError(errno.ENOSPC, "No space left on device", "/private/secret.txt"),
+    ):
+        result = main(
+            [
+                "--run",
+                str(source),
+                "--out",
+                str(tmp_path / "publish"),
+                "--expected-sha",
+                SHA,
+                "--actions-run-id",
+                "42",
+                "--attempt",
+                "2",
+            ]
+        )
+    assert result == 2
+    stderr = capsys.readouterr().err
+    assert "BLOCKED: metric publication staging failed" in stderr
+    assert f"errno={errno.ENOSPC}" in stderr
+    assert "No space left on device" in stderr
+    assert "/private/secret.txt" not in stderr
+    assert not (tmp_path / "publish").exists()
