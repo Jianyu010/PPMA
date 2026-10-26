@@ -16,6 +16,10 @@ permissions:
 
 jobs:
   audit:
+    outputs:
+      sha: ${{ steps.select.outputs.sha }}
+      nightly_run_id: ${{ steps.select.outputs.nightly_run_id }}
+      nightly_attempt: ${{ steps.select.outputs.nightly_attempt }}
     if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: [self-hosted, ppma-gate]
     timeout-minutes: 10
@@ -49,6 +53,36 @@ jobs:
           PYTHONSAFEPATH=1 python3 -m scripts.ci_cadence_audit \
             --output "$RUNNER_TEMP/cadence-audit/audit.json"
 
+
+      - name: Pin a fully authenticated Nightly SHA
+        id: select
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          report = json.loads(Path(os.environ["RUNNER_TEMP"], "cadence-audit", "audit.json").read_text())
+          source = report.get("latest_proven_nightly")
+          if not isinstance(source, dict) or source.get("state") != "PASS":
+              raise SystemExit("BLOCKED: no authenticated Nightly source")
+          sha = source.get("sha")
+          run_id, attempt = source.get("run_id"), source.get("attempt")
+          digests = source.get("artifact_sha256")
+          if (not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha)
+                  or type(run_id) is not int or run_id <= 0
+                  or type(attempt) is not int or attempt <= 0
+                  or not isinstance(digests, dict)
+                  or set(digests) != {"soak", "live"}
+                  or any(not isinstance(v, str) or not re.fullmatch(r"[0-9a-f]{64}", v)
+                         for v in digests.values())):
+              raise SystemExit("BLOCKED: malformed authenticated Nightly proof")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"sha={sha}\nnightly_run_id={run_id}\nnightly_attempt={attempt}\n")
+          PY
+
       - name: Publish redacted audit for inspection
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
@@ -57,3 +91,159 @@ jobs:
           path: ${{ runner.temp }}/cadence-audit/audit.json
           retention-days: 30
           if-no-files-found: warn
+
+
+  # This is an execution lane, NOT a promotion lane. It consumes the SHA that
+  # the independent Actions/ZIP audit proved, never the moving main HEAD.
+  # Missing executable scenario coverage fails the job before any live-model spend.
+  weekly:
+    needs: audit
+    if: ${{ needs.audit.result == 'success' && github.ref == 'refs/heads/main' }}
+    runs-on: [self-hosted, ppma-gate]
+    timeout-minutes: 900
+    permissions:
+      actions: read
+      contents: read
+    env:
+      CANDIDATE_SHA: ${{ needs.audit.outputs.sha }}
+      SOURCE_RUN_ID: ${{ needs.audit.outputs.nightly_run_id }}
+      SOURCE_ATTEMPT: ${{ needs.audit.outputs.nightly_attempt }}
+      SOAK_AGENT: ${{ vars.SOAK_AGENT || 'openai' }}
+      SOAK_MODEL: ${{ vars.SOAK_MODEL }}
+      SOAK_MAX_CALLS: ${{ vars.SOAK_MAX_CALLS || '300' }}
+      PPMA_LIVE_MAX_CALLS: ${{ vars.LIVE_MAX_CALLS || '60' }}
+      PPMA_LLM_BASE_URL: ${{ vars.SOAK_LLM_BASE_URL || 'http://127.0.0.1:18081/v1' }}
+      PPMA_AGENT_TIMEOUT: ${{ vars.SOAK_LLM_TIMEOUT || '120' }}
+    steps:
+      - name: Fetch exact proven SHA (no git and no mutable branch)
+        id: tree
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 2
+          [[ "$SOURCE_RUN_ID" =~ ^[1-9][0-9]*$ ]] || exit 2
+          [[ "$SOURCE_ATTEMPT" =~ ^[1-9][0-9]*$ ]] || exit 2
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+            curl -fsSL --config - --connect-timeout 10 --max-time 120 --retry 3 \
+              -H "Accept: application/vnd.github+json" \
+              -o "$RUNNER_TEMP/weekly-tree.tar.gz" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$CANDIDATE_SHA"
+          tar -xzf "$RUNNER_TEMP/weekly-tree.tar.gz" -C "$GITHUB_WORKSPACE" \
+            --strip-components=1 --no-same-owner
+          rm -f "$RUNNER_TEMP/weekly-tree.tar.gz"
+
+      - uses: astral-sh/setup-uv@v7
+        if: ${{ runner.environment == 'github-hosted' }}
+
+      - name: Install pinned dependencies
+        id: install
+        run: uv sync ${{ vars.PPMA_UV_LOCK || '--locked' }}
+
+      - name: Full offline gate (make check)
+        id: check
+        run: make check
+
+      # #1285 currently has a schema/index but no executable 'run' command.
+      # This must FAIL, not silently count documented cases as Weekly PASS.
+      - name: Execute every applicable Weekly scenario
+        id: scenarios
+        shell: bash
+        env:
+          PPMA_LIVE_AGENT: ${{ vars.SOAK_AGENT || 'openai' }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SOAK_MODEL" ]; then
+            if [ "$SOAK_AGENT" != "openai" ]; then
+              echo "::error::BLOCKED: non-default agent needs a pinned model"
+              exit 2
+            fi
+            SOAK_MODEL=$(uv run --locked python -c \
+              'from ppma.bootstrap import DEFAULT_LLM_MODEL; print(DEFAULT_LLM_MODEL)')
+          fi
+          printf 'PPMA_LLM_MODEL=%s\nPPMA_AGENT_MODEL=%s\n' "$SOAK_MODEL" "$SOAK_MODEL" >> "$GITHUB_ENV"
+          uv run --locked python -m tests.scenarios run --tier weekly \
+            --agent "$SOAK_AGENT" --agent-model "$SOAK_MODEL" \
+            --backend openai-compat --platform linux \
+            --max-calls "$SOAK_MAX_CALLS" --out "$RUNNER_TEMP/weekly-scenarios"
+
+      - name: Full live-model soak (make soak)
+        id: soak
+        if: ${{ steps.scenarios.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          make soak SOAK_ARGS="--synthetic --agent $SOAK_AGENT --agent-model $PPMA_LLM_MODEL --max-calls $SOAK_MAX_CALLS --out $RUNNER_TEMP/weekly-soak --agent-timeout $PPMA_AGENT_TIMEOUT"
+
+      - name: Full live system tests (make live)
+        id: live
+        if: ${{ steps.scenarios.outcome == 'success' }}
+        shell: bash
+        env:
+          PPMA_LIVE_AGENT: ${{ vars.SOAK_AGENT || 'openai' }}
+        run: make live
+
+      - name: Write redacted SHA-bound execution receipt
+        if: ${{ always() }}
+        shell: bash
+        env:
+          TREE: ${{ steps.tree.outcome }}
+          INSTALL: ${{ steps.install.outcome }}
+          CHECK: ${{ steps.check.outcome }}
+          SCENARIOS: ${{ steps.scenarios.outcome }}
+          SOAK: ${{ steps.soak.outcome }}
+          LIVE: ${{ steps.live.outcome }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          steps = {name: os.environ[name] for name in
+                   ("TREE", "INSTALL", "CHECK", "SCENARIOS", "SOAK", "LIVE")}
+          sha = os.environ.get("CANDIDATE_SHA", "")
+          source_run = os.environ.get("SOURCE_RUN_ID", "")
+          attempt = os.environ.get("SOURCE_ATTEMPT", "")
+          # Even all-success step outcomes are NOT authenticated full Weekly
+          # artifact receipts; only a future policy-approved verifier can promote.
+          complete = (all(value == "success" for value in steps.values())
+                      and bool(re.fullmatch(r"[0-9a-f]{40}", sha)))
+          report = {
+              "schema_version": 1,
+              "mode": "report-only; no promotion",
+              "candidate_sha": sha if re.fullmatch(r"[0-9a-f]{40}", sha) else None,
+              "nightly_run_id": int(source_run) if source_run.isdigit() else None,
+              "nightly_attempt": int(attempt) if attempt.isdigit() else None,
+              "steps": steps,
+              "state": "BLOCKED",
+              "reason": ("full Weekly artifact verification and #1283 approval pending"
+                         if complete else "one or more mandatory Weekly steps did not pass"),
+              "weekly_checkpoint": "NOT_AUTHORIZED",
+              "latest_weekly_pass": "NOT_AUTHORIZED",
+              "biweekly_candidate": "NOT_AUTHORIZED",
+              "stable_release": "NOT_AUTHORIZED",
+          }
+          target = Path(os.environ["RUNNER_TEMP"], "weekly-execution.json")
+          target.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a", encoding="utf-8") as output:
+                  output.write("## Weekly execution (report-only, #1284)\n\n")
+                  output.write(f"Candidate SHA: {report['candidate_sha'] or 'BLOCKED'}\n\n")
+                  output.write(f"Nightly run/attempt: {report['nightly_run_id']}/{report['nightly_attempt']}\n\n")
+                  for name, state in steps.items():
+                      output.write(f"- {name}: {state}\n")
+                  output.write("\nWeekly checkpoint / candidate / release: NOT AUTHORIZED.\n")
+          PY
+
+      - name: Publish redacted Weekly receipt (no raw model transcripts)
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: weekly-execution-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/weekly-execution.json
+          retention-days: 30
+          if-no-files-found: error
