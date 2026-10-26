@@ -593,6 +593,14 @@ def vote_scenario(
         for item in cases
     ):
         raise ValueError("case votes use inconsistent evidence pins: inconsistent run/model/judge")
+    # Case IDs alone cannot prove independent stochastic coverage: one physical
+    # case hash reused under several IDs must never inflate the numerator.
+    hashes = [item.expected_pin.case_hash for item in cases]
+    if len(cases) > 1 and (
+        any(not isinstance(h, str) or not _HEX64.fullmatch(h) for h in hashes)
+        or len(set(hashes)) != len(hashes)
+    ):
+        raise ValueError("case votes reuse or corrupt one case hash")
     if cases and any(
         type(case.assessed_on) is not date or case.assessed_on != cases[0].assessed_on
         for case in cases
