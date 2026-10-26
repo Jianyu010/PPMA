@@ -72,7 +72,11 @@ The receipt includes hashed agent/model identity, per-case validated
 `calls_used` and aggregate `observed_calls_used` (observations, **not**
 authenticated provider usage). Scenario children receive only explicitly
 allowlisted runtime/model configuration; unrelated CI tokens and cloud
-credentials are not inherited. A timed-out child is terminated with bounded
+credentials are not inherited. To keep the reviewed worker importable with
+`PYTHONSAFEPATH=1`, the child receives an explicit `PYTHONPATH` pinned to
+the candidate source root; the self-hosted runner's ambient `PYTHONPATH`
+is never inherited. A real subprocess regression checks this isolation on
+the test machine. A timed-out child is terminated with bounded
 process-group cleanup, while a successfully reaped worker is never signaled.
 The suite remains promotion-BLOCKED until authenticated evidence, real
 scenarios, and #1283 policy are in place.
