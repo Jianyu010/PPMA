@@ -86,8 +86,8 @@ def test_python_receipts_never_import_from_reused_workspace() -> None:
     for step in (audit_select, weekly_receipt):
         script = step["run"]
         assert 'cd "$RUNNER_TEMP"' in script
-        assert "PYTHONSAFEPATH=1 python3 - <<'PY'" in script
-        assert script.index('cd "$RUNNER_TEMP"') < script.index("python3 - <<'PY'")
+        assert "env -u PYTHONPATH python3 -I - <<'PY'" in script
+        assert script.index('cd "$RUNNER_TEMP"') < script.index("python3 -I - <<'PY'")
 
 
 def test_uv_bootstraps_on_self_hosted_runner() -> None:
