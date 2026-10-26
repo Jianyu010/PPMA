@@ -70,8 +70,18 @@ Work = Mapping[str, Sequence[OpenWorkItem]]
 
 Keep = Callable[[Entry], bool]
 """The entries a stage must see whether or not the ask shares a word with them (the gate keeps
-none). They are packed before the closest others, so no amount of word-sharing can push them out
-of a slice that still has room (#1114, review F1)."""
+none). They are packed before the closest others, up to half the budget: word-sharing can no
+more push them out than a large kept set can crowd out the entries the ask is about (#1114,
+review F1, F4)."""
+
+_KEPT_SHARE = 2
+"""The kept entries may take this fraction of a slice's budget at most (#1114, review F4).
+
+The rest stays for the entries the ask is about. Without it a kept set that alone fills the
+budget — a space whose durable ``profile`` tier is long enough — would leave the model with
+nothing but work and profile entries, and it would create the entry a record needs instead of
+reaching the one that exists: the duplicates the slice is there to prevent.
+"""
 
 
 def strings(value: object) -> Iterable[str]:
@@ -236,20 +246,42 @@ def select(
     """The entries closest to the events, under ``budget``, split ``(external, internal)``.
 
     ``keep`` names the entries a stage must see whatever the words say, and ``about`` the text of
-    the records the ask is about, which scores like another event (#1114).
+    the records the ask is about, which scores like another event (#1114). The kept entries are
+    packed first, but only up to half the budget: the other half is the closest entries' whatever
+    the kept set is, and a kept entry over the share is packed last, with what is left (#1114,
+    review F4).
     """
     if surfaces.size() <= budget:
         return surfaces.split()  # the whole surface fits: nothing to choose (review F1)
     available = budget - _FRAME_TOKENS
-    selected: list[Entry] = []
-    used = 0
     closest = _ranked(surfaces, messages, keep=keep, about=about)
-    for entry in closest:
+    kept = [entry for entry in closest if keep is not None and keep(entry)]
+    rest = [entry for entry in closest if keep is None or not keep(entry)]
+    selected: list[Entry] = []
+    taken: set[str] = set()
+    used = 0
+    held = 0
+    for entry in kept:  # the entries the stage must see, within its share of the budget
         cost = _line_tokens(entry, surfaces.open_work)
-        if used + cost > available:
+        if held + cost <= available // _KEPT_SHARE and used + cost <= available:
+            selected.append(entry)
+            taken.add(entry.entry_id)
+            used += cost
+            held += cost
+    for entry in rest:  # the entries the ask is about, with the half the kept ones leave
+        cost = _line_tokens(entry, surfaces.open_work)
+        if used + cost <= available:
+            selected.append(entry)
+            taken.add(entry.entry_id)
+            used += cost
+    for entry in kept:  # a kept entry over the share still gets what is left
+        if entry.entry_id in taken:
             continue
-        selected.append(entry)
-        used += cost
+        cost = _line_tokens(entry, surfaces.open_work)
+        if used + cost <= available:
+            selected.append(entry)
+            taken.add(entry.entry_id)
+            used += cost
     if not selected and closest:  # every entry is over the budget: keep the closest (review F3)
         selected = [closest[0]]
     return _split(surfaces, selected, budget)

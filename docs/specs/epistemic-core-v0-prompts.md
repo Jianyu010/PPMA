@@ -264,13 +264,14 @@ Context: `CATEGORIES`, `VERBS`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`,
 `EVENT` (summary), `RECORDS`, `NOW`. The two surfaces are a **relevant slice** of the space's
 entries, as the gate's are (§1, #1114): the same closeness ranking plus the entries a record may
 have no word in common with yet still has to reach — the entries PPMA has work open on, the
-entries that hold work (ADR-0039) and the durable `profile` tier — rendered under
-`JURISDICTION_SLICE_TOKENS` (32k, both blocks together). A surface that fits the budget is the
-whole surface, rendered exactly as before, stable layout included (#677); only a larger one is
-sliced, and its blocks render plain, like the gate's, because a view that differs per event has
-no stable base to cache. This is what bounds these asks: the trim pass only keeps the surface near
-a threshold that ratchets up with it, so a stage that reads it whole is bounded by nothing it
-controls (PPMA#1114).
+entries that hold work (ADR-0039) and the durable `profile` tier, packed first but over half the
+budget at most, so they can neither be crowded out nor crowd out the entries the records name —
+rendered under `JURISDICTION_SLICE_TOKENS` (32k, both blocks together). A surface that fits the
+budget is the whole surface, rendered exactly as before, stable layout included (#677); only a
+larger one is sliced, and its blocks render plain, like the gate's, because a view that differs
+per event has no stable base to cache. This is what bounds these asks: the trim pass only keeps
+the surface near a threshold that ratchets up with it, so a stage that reads it whole is bounded
+by nothing it controls (PPMA#1114).
 
 > Decide what these records do to PPMA's memory, using the verbs offered.
 >
@@ -370,8 +371,9 @@ contradict each other:
 
 > The surface is too large to show whole, so you see the part of it closest to what you are
 > judging: the entries sharing words or ids with it, the entries of the same app, and the work and
-> profile entries PPMA holds. Judge only against these. Nothing outside them is offered here, so
-> create the entry a record needs when none of these fits; a later trim merges what overlaps.
+> profile entries PPMA holds, which take at most half the part so the entries closest to what you
+> judge always fit. Judge only against these. Nothing outside them is offered here, so create the
+> entry a record needs when none of these fits; a later trim merges what overlaps.
 
 Each such proposal records `size` in its basis: `before=<tokens> level=<n> after=<tokens>
 created=<n> changed=<n>`, where `before` and `level` are what the framing was given (measured on

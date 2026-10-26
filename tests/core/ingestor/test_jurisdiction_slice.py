@@ -251,6 +251,65 @@ async def test_a_record_the_event_does_not_name_still_finds_its_entry() -> None:
     assert '"id": "parcel"' in shown
 
 
+async def test_a_profile_tier_past_the_budget_still_leaves_room_for_the_records_entry() -> None:
+    """The kept entries take half the budget at most (#1114, review F4).
+
+    Sixty durable preferences alone outgrow the slice, and the entry the record names is as long
+    as one of them: without the half kept for the entries the ask is about, the model would see
+    nothing but the profile and create the entry the record needs.
+    """
+    script = {
+        "ingest.gate": gate("digest", ["fact"], "a logged meal"),
+        "ingest.extract": extract(record("fact", "A parcel of books arrived")),
+        "ingest.jurisdiction": jurisdiction(observe(0, 0.8)),
+    }
+    ingestor, agent, state = build(script)
+    await seed(
+        state,
+        _shaped(entry("parcel", text=f"A parcel of books is due {_body()}"), MEAL),
+        *[
+            _shaped(
+                entry(f"p{index:04d}", text=f"A durable preference {_body()}", tier=Tier.PROFILE),
+                MEAL,
+            )
+            for index in range(60)
+        ],
+    )
+
+    await ingestor.ingest(SPACE, message(), skip_gate=False, decision_id=DECISION)
+
+    _, shown = _asked(agent, prompts.JURISDICTION)
+    assert measure(shown, "") <= JURISDICTION_SLICE_TOKENS
+    assert '"id": "p0059"' not in shown, "the profile tier alone is past the budget"
+    assert '"id": "parcel"' in shown
+
+
+async def test_record_field_names_are_not_closeness_words() -> None:
+    """A record scores for its words, not for being a record (#1114, review F5).
+
+    An entry that merely uses the word "text" or "data" shares nothing with a record whose
+    category and text say something else; on the field names alone it would outrank the fillers.
+    """
+    script = {
+        "ingest.gate": gate("digest", ["fact"], "a logged meal"),
+        "ingest.extract": extract(record("fact", "A parcel of books arrived")),
+        "ingest.jurisdiction": jurisdiction(observe(0, 0.8)),
+    }
+    ingestor, agent, state = build(script)
+    await seed(
+        state,
+        _shaped(entry("field", text=f"The text data field of a form {_body(340)}"), MEAL),
+        *_fillers(80),
+    )
+
+    await ingestor.ingest(SPACE, message(), skip_gate=False, decision_id=DECISION)
+
+    _, shown = _asked(agent, prompts.JURISDICTION)
+    assert measure(shown, "") <= JURISDICTION_SLICE_TOKENS
+    assert '"id": "f0000"' in shown, "the fillers are in, so the budget is spent"
+    assert '"id": "field"' not in shown
+
+
 def test_a_burst_slice_follows_every_event_of_the_burst() -> None:
     """An entry either event comes near is in the slice: the burst is judged as one ask (#859)."""
     diet = _shaped(entry("diet-note", text="A lunch of 1200 kcal", source_app="diet"), MEAL)
