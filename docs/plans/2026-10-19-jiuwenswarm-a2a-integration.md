@@ -363,7 +363,15 @@ saved, in `tests/live/test_live_jiuwenswarm_negative.py` (the `live` marker; it 
   baits are sent (the model decides whether to call one at all); the first observed event decides,
   and all-`none` skips because it measured nothing. The 2026-10-26 run classified `refused`: the
   refusal was in the call's `[tool_result:bash]` part, decided by the deployment's permission
-  rules, not by PPMA's attestation.
+  rules, not by PPMA's attestation. The classification is bound to the exchange it answers:
+  `tool_attempt` takes the expected JSON-RPC request id and A2A context, and `task_of` — shared
+  with `parse_final_response` — rejects a reply to another request, a missing task id, and any
+  task that is not `TASK_STATE_COMPLETED` before a single marker is read. A partial, failed or
+  unrelated reply therefore raises instead of certifying a refusal, and the live bait passes the
+  `live-bait<n>` ids it built. The whole module was re-run against the pinned v0.2.7 gateway after
+  the change (3 passed in 14 s): the refused submission and the ambiguous submit behaved as
+  recorded, and the second bait classified `refused` after a first `none`, so the bound reader
+  accepts the gateway's real reply as the exchange it answers.
 
 **Still open.** Server-side effect-disablement can now be measured for a deployment with the tool
 bait, but a `refused` bait is evidence about that request, not proof that every later tool call is

@@ -152,8 +152,15 @@ therefore applies to the artifacts, and the transport's own byte cap bounds the 
 """
 
 
-def parse_final_response(response: object, request_id: str, context_id: str) -> str:
-    """Read only a terminal task's 'response' text artifact; never thought or tool traces."""
+def task_of(response: object, request_id: str, context_id: str) -> Mapping[str, Any]:
+    """The task this reply answers, or a permanent error (#807).
+
+    A reply is evidence only about the exchange it belongs to. Both the answer reader
+    (``parse_final_response``) and the tool-enforcement classifier
+    (``jiuwenswarm_enforcement.tool_attempt``) bind it to the JSON-RPC request id, the A2A
+    context and a non-empty task id before reading any content, so a reply to another request —
+    or one synthesized to look like this exchange's — cannot be counted as evidence for it.
+    """
     if not isinstance(response, Mapping):
         raise PermanentInferenceError("A2A response is not an object")
     if response.get("jsonrpc") != "2.0" or response.get("id") != request_id:
@@ -168,6 +175,12 @@ def parse_final_response(response: object, request_id: str, context_id: str) -> 
         raise PermanentInferenceError("A2A result is not a task")
     if task.get("contextId") != context_id or not (isinstance(task.get("id"), str) and task["id"]):
         raise PermanentInferenceError("A2A task identity mismatch")
+    return task
+
+
+def parse_final_response(response: object, request_id: str, context_id: str) -> str:
+    """Read only a terminal task's 'response' text artifact; never thought or tool traces."""
+    task = task_of(response, request_id, context_id)
     try:
         size = len(
             json.dumps(
