@@ -162,7 +162,7 @@ entrypoint: null                # "tests/scenarios/<scenario>/cases/<case>/case.
 | `quarantine` | when quarantined | `owner`, `since` (the date it was set or renewed), `until` (at most 14 days after `since`), `reason` |
 | `differs_by` | yes | forces the author to say why this is a separate case, not a repeat |
 | `platforms` | yes | values: `linux`, `macos`, `windows` |
-| `backends` | yes | the backend labels the run is configured with; `any` matches every one |
+| `backends` | yes | the backend labels the run is configured with; `any` matches every live one, never `fake` (§7.1) |
 | `repeats` | no, default 3 | nightly uses 1 repeat whatever this says (§9) |
 | `budget.calls`, `budget.minutes` | yes | summed over `nightly` cases for the nightly budget (§11.1) |
 | `setup` | yes | §5.2 |
@@ -278,7 +278,12 @@ signed_at: 2026-11-03T15:20:00Z
 
 - A sign-off for another SHA, `case_hash`, platform, backend, agent or model is `STALE`,
   regardless of whether its old verdict was `PASS` or `FAIL`; it cannot fail or pass the current
-  candidate. A current `FAIL` sign-off does fail the candidate (§9).
+  candidate. A current `FAIL` sign-off on a **required** row does fail the candidate (§9).
+- **Required and optional manual rows (§13 D10).** Windows rows are required. macOS rows are
+  **optional**: a sign-off on one is collected and reported when a tester runs it, but a missing,
+  stale or `FAIL` sign-off on an optional row never fails or blocks the candidate or its scenario.
+  An optional-row `FAIL` gets a triage record (§9.2) and an issue instead. A case whose only
+  platform is optional (EventKit) is reported, but is not counted toward the biweekly verdict.
 - Every manual run is recorded (`--inference record`, then `ppma export`), so a trace that found
   a bug can become an automated case: `python -m tests.scenarios distill <recording> --scenario
   <id>` writes a `case.yaml` draft (steps from the recorded user requests and app events) in
@@ -290,7 +295,7 @@ signed_at: 2026-11-03T15:20:00Z
 ```
 python -m tests.scenarios run --tier nightly|weekly|biweekly
     [--scenario ID ...] [--case SCENARIO/CASE ...]
-    --agent openai|claude-code [--agent-model M] [--agent-timeout S] [--judge-model M]
+    --agent openai|claude-code|fake [--agent-model M] [--agent-timeout S] [--judge-model M]
     --backend LABEL --platform linux|macos|windows
     [--max-calls N] [--out DIR] [--inference live|record|replay] [--cassette PATH]
 python -m tests.scenarios check            # offline validation (§11.1), part of make check
@@ -315,6 +320,9 @@ A case is selected when all hold:
    is omitted from its vote and listed in `run.json.not_applicable` with a `case` key when
    other cases from the same scenario do apply;
 4. `--backend` is in its `backends` or it says `any`; otherwise it is likewise **not applicable**.
+   `any` means any **live** backend and never matches `fake`; a `--backend fake` run selects only
+   cases that list `fake`, and `--agent fake` is valid only with `--backend fake` (the run then
+   starts `ppma serve --profile fake`, which makes no model calls).
    An applicable case with no available runner, reachable backend or judge is `BLOCKED`, not PASS;
 5. `status` is `active`, `probation` (runs, does not count) or `quarantined` (runs, does not
    count while today ≤ `quarantine.until`; after that the runner treats it exactly as `active`:
@@ -509,7 +517,7 @@ part of #988/#1284. No real model calls occur in PR CI and no release gate chang
 |---|---|---|---|
 | nightly | applicable `nightly`-tier cases, `active` plus quarantined ones past `until` | every counted case passes | a predicate or judge failure runs once more and the second attempt decides; hard-invariant failures are not retried (§7.2) |
 | weekly | every selected `active` case, plus `quarantined` ones past `until` | at least one counted case passes; the pass rate is reported and trended | none |
-| biweekly | as weekly, on every platform and backend row (#1288) | at least 2/3 of counted cases pass, per row; and every **counted manual case** for that platform **and backend row** has a current `PASS` sign-off | none |
+| biweekly | as weekly, on every platform and backend row (#1288) | at least 2/3 of counted cases pass, per row; and every **counted manual case** for that **required** platform **and backend row** has a current `PASS` sign-off (optional rows never block, §6) | none |
 
 In offline stochastic case aggregation, benign exclusions (`retired` and `not_counted`)
 do not veto a counted sibling PASS. An excluded case with BLOCKED or STALE
@@ -768,12 +776,14 @@ case's data is synthetic.
 - `nightly.yml`: the `soak` job calls `make scenarios TIER=nightly` once §12's migration is done;
   until then both run. Same runner, agent, model and cap variables (`SOAK_*`). It runs live
   cases only: `--backend openai-compat`, call cap `NIGHTLY_CALL_BUDGET`.
-- `nightly.yml`, job `fake` (new, §13 D7): in parallel with `soak`, on the same SHA,
-  `python -m tests.scenarios run --tier nightly --platform linux --backend fake --agent fake`
-  against `ppma serve --profile fake`. No call cap is needed (the fake agent makes no model
-  calls); its wall time is bounded by `NIGHTLY_FAKE_MINUTE_BUDGET`. It is the only job that
-  runs `backends: [fake]` cases, and its verdict is part of the nightly's: a red fake job is a
-  red nightly, so no patch tag.
+- **A `fake` job in every cadence** (new, §13 D7): `nightly.yml`, `weekly.yml` and
+  `biweekly.yml` each run, in parallel with their live job and on the same SHA,
+  `python -m tests.scenarios run --tier <that cadence> --platform linux --backend fake --agent fake`.
+  No call cap is needed (the fake agent makes no model calls). The nightly's wall time is bounded
+  by `NIGHTLY_FAKE_MINUTE_BUDGET`, and the weekly and biweekly by their own job timeout. These
+  are the only jobs that run `backends: [fake]` cases, and the live jobs never select them (§7.1).
+  Each fake job's verdict is part of its cadence's: a red fake job is a red nightly (no patch
+  tag), a red weekly (no rollback tag) or a red biweekly row.
 - `weekly.yml` (new, #1284; today's `cadence-evidence.yml` moves here): **every Tuesday night**,
   after that night's nightly, on the latest green nightly SHA, `TIER=weekly`, call cap
   `WEEKLY_MAX_CALLS`; writes the reservoir index; opens the probation-promotion PR; on green, tags

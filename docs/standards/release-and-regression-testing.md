@@ -649,7 +649,7 @@ These run in every PR's checks, with no model calls and no network:
   - A `manual` floor is met only by a manual case.
   - A floor-meeting case must **apply to a platform/backend row the cadence actually runs**:
     nightly/weekly floors require the pinned row (section 3; `backends: [any]` matches it), or,
-    where the repository runs deterministic cases in their own nightly job (below), that job's
+    where the repository runs deterministic cases in their own jobs (below), that job's
     row: a case whose only backend is the no-model backend, on the nightly platform, meets a
     nightly or weekly floor. The repository names that backend label (12.2).
     Biweekly/manual floors require at least one supported biweekly matrix row, not necessarily
@@ -668,9 +668,11 @@ These run in every PR's checks, with no model calls and no network:
     and minute budgets.
   - The nightly uses the same call budget as its run cap.
   - **Deterministic cases** (every backend they list is the repository's no-model backend, such as
-    a fake profile) make no model calls. A repository may run them in a separate nightly job with
-    its own minute budget; they then count against neither the call nor the minute budget above,
-    and twice their summed minutes must stay within that job's budget.
+    a fake profile) make no model calls. A repository may run them in a separate job **at every
+    cadence** (nightly, weekly and biweekly), with its own minute budget. They then count against
+    neither the call nor the minute budget above, and twice their summed minutes must stay within
+    that job's nightly budget. The live jobs never select them, and a backend wildcard never
+    matches the no-model backend. Each such job's verdict is part of its cadence's verdict.
 - **Expected failures:** every `expect_failures[].invariant` is waivable (9.1), each entry has a
   non-empty `reason` and a valid **zero-based `predicate` index**. The referenced predicate must
   positively assert the failure on its actual source; an arbitrary predicate is not sufficient.
