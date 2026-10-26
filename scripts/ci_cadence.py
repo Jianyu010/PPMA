@@ -129,7 +129,7 @@ def newest_nightly(receipts: Sequence[Mapping[str, Any]], *, sha: str) -> Decisi
 def weekly(
     receipt: Mapping[str, Any], *, sha: str, night: Decision, checkpoint_date: str
 ) -> Decision:
-    """Report eligibility to create an immutable weekly/YYYY-MM-DD tag."""
+    """Report eligibility to create an immutable weekly-YYYY-MM-DD tag."""
     if not isinstance(night, Decision) or night.state != "PASS" or night.sha != sha:
         return Decision("BLOCKED", "matching green Nightly is required", sha)
     guard = _sha_and_provenance(receipt, sha)
@@ -160,7 +160,7 @@ def weekly(
         "PASS",
         "full Weekly proof; immutable ref can be proposed",
         sha,
-        f"weekly/{checkpoint_date}",
+        f"weekly-{checkpoint_date}",
         receipt["manifest_sha256"],
     )
 
