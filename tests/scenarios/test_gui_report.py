@@ -215,7 +215,9 @@ def test_unexercised_route_fault_is_never_reported_as_pass(
     assert (tmp_path / "failure.png").read_bytes() == b"failure screenshot"
 
 
-def test_report_cli_outputs_one_json_document(monkeypatch: Any, tmp_path: Path, capsys: Any) -> None:
+def test_report_cli_outputs_one_json_document(
+    monkeypatch: Any, tmp_path: Path, capsys: Any
+) -> None:
     """F1: four inner results must not pollute the report's JSON stdout."""
 
     def noisy_driver(argv: list[str]) -> int:
