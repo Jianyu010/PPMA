@@ -334,6 +334,19 @@ class ReservoirTests(unittest.TestCase):
                 with pytest.raises(ValidationProblem, match="must be one of"):
                     load_reservoir(self.root)
 
+    def test_unknown_keys_of_mixed_types_are_shape_errors(self) -> None:
+        """YAML keys can be numbers or null, so an unknown-key set can mix types: reporting it
+        must not raise ``TypeError`` out of ``sorted`` (#1543 F1)."""
+        for predicate in (
+            {"order": {"before": {"ledger": {}}, "after": {"ledger": {}}, 1: "x", "window": "y"}},
+            {"status": {"path": "a", "value": 1, 2: "x", "note": "y"}},
+            {"artifact": {"pattern": "x", None: "y", 3: "z"}},
+        ):
+            with self.subTest(predicate=predicate):
+                self._broken_case(predicates=[predicate])
+                with pytest.raises(ValidationProblem, match="unknown keys"):
+                    load_reservoir(self.root)
+
     def test_a_manual_floor_is_not_met_by_an_automated_case(self) -> None:
         """§11.1 item 4: only a manual case meets a manual floor (#1506 F4)."""
         self._broken_scenario(floor="manual", floor_reason="Needs a real Windows desktop")
