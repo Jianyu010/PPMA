@@ -106,6 +106,7 @@ class CheckpointTests(unittest.TestCase):
     def test_invalid_inputs_never_touch_server(self) -> None:
         variants = (
             ("weekly-2026-02-30", A, PROOF),
+            ("weekly/2026-10-26", A, PROOF),
             ("weekly-2026-10-26/../../main", A, PROOF),
             (NAME, B, PROOF),
             (NAME, A, Decision("BLOCKED", "no proof", A, NAME, "f" * 64)),
