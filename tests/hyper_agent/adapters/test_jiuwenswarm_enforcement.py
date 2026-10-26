@@ -115,9 +115,7 @@ def test_a_denial_without_a_matching_call_proves_nothing() -> None:
         ([{"text": "[tool_call] bash"}, {"text": "[tool_result malformed"}], "not_refused"),
     ],
 )
-def test_tool_denials_must_match_every_call(
-    parts: list[dict[str, Any]], expected: str
-) -> None:
+def test_tool_denials_must_match_every_call(parts: list[dict[str, Any]], expected: str) -> None:
     assert tool_attempt(_reply(parts)) == expected
 
 
