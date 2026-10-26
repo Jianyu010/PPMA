@@ -151,7 +151,7 @@ def test_fake_runner_selects_only_explicit_fake_cases(
     ) -> dict[str, Any]:
         observed.append(case.id)
         assert kwargs["backend"] == "fake"
-        assert kwargs["evidence_dir"] == tmp_path / "receipt" / "cases"
+        assert kwargs["evidence_dir"] == tmp_path / "receipt" / "cases" / "attempt-0001"
         return {"state": "OBSERVED_PASS", "calls_used": 0}
 
     monkeypatch.setattr(runner, "_case_result", case_result)
