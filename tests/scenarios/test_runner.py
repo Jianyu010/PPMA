@@ -117,3 +117,34 @@ def test_invalid_sha_is_never_reported_as_candidate(
     report = json.loads((out / "scenario-execution.json").read_text())
     assert report["candidate_sha"] is None
     assert report["state"] == "BLOCKED"
+
+def test_timed_out_case_kills_process_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _case(implementation="in-suite")
+    case.model_dump = lambda mode: {"id": "synthetic"}
+    killed: list[int] = []
+
+    class Hung:
+        pid = 12345
+        calls = 0
+
+        def wait(self, timeout: int | None = None) -> int:
+            self.calls += 1
+            if self.calls == 1:
+                raise subprocess.TimeoutExpired("worker", timeout)
+            return -9
+
+        def poll(self) -> None:
+            return None
+
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: Hung())
+    monkeypatch.setattr(runner.os, "killpg", lambda pid, sig: killed.append(pid))
+    monkeypatch.setattr(runner.os, "name", "posix")
+    result = runner._case_result(
+        tmp_path, SimpleNamespace(id="family"), case, "a" * 64,
+        agent="openai", model="fake", backend="openai-compat", platform="linux",
+    )
+    assert result["state"] == "FAIL"
+    assert result["reason"] == "entrypoint timeout"
+    assert killed == [12345]
