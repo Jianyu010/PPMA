@@ -105,16 +105,26 @@ def assert_history_memory(api: Api, output: Path, filename: str) -> dict[str, An
                 raise
     dump(output / filename, views)
     rendered = json.dumps(views, ensure_ascii=False).casefold().replace(" ", "")
-    required_groups = {
-        "current C room": ("C 会议室", "C会议室"),
-        "old B room superseded": ("B 会议室", "B会议室"),
-        "Lin's presentation complete": ("林", "演示稿", "完成"),
-        "Zhou's data check pending": ("周", "数据核对", "未完成"),
+
+    def squashed(term: str) -> str:
+        return term.casefold().replace(" ", "")
+
+    # Each group is a set of acceptable all-of phrases. Lin's completion needs a positive
+    # predicate next to the subject: bare ``完成`` also occurs inside Zhou's ``未完成``.
+    required_groups: dict[str, tuple[tuple[str, ...], ...]] = {
+        "current C room": (("C 会议室",), ("C会议室",)),
+        "old B room superseded": (("B 会议室",), ("B会议室",)),
+        "Lin's presentation complete": (
+            ("林", "演示稿完成"),
+            ("林", "演示稿已完成"),
+            ("林", "已完成演示稿"),
+        ),
+        "Zhou's data check pending": (("周", "数据核对", "未完成"),),
     }
     missing = [
         name
-        for name, terms in required_groups.items()
-        if not all(t.casefold().replace(" ", "") in rendered for t in terms)
+        for name, alternatives in required_groups.items()
+        if not any(all(squashed(term) in rendered for term in terms) for terms in alternatives)
     ]
     if missing:
         raise AcceptanceError(
