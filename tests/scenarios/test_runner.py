@@ -522,3 +522,54 @@ def test_outside_pinned_repo_reservoir_blocks_without_loading(
     report = json.loads((tmp_path / "receipt" / "scenario-execution.json").read_text())
     assert report["reason"] == "scenario root outside pinned repository"
     assert report["d9_invariants"] == "NOT_VERIFIED"
+
+
+def test_attempt_wall_seconds_are_parent_measured_even_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The child cannot forge timing; failures still retain measured duration."""
+    ticks = iter((0, 250_000_000, 1_000_000_000, 1_500_000_000))
+    monkeypatch.setattr(runner, "monotonic_ns", lambda: next(ticks))
+    monkeypatch.setattr(
+        socket, "socket", lambda *args, **kwargs: pytest.fail("no network in PR CI")
+    )
+    attempts = 0
+
+    def observed(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        nonlocal attempts
+        attempts += 1
+        # Even a malicious/misbehaving entrypoint cannot supply its own latency.
+        return {
+            "state": "OBSERVED_PASS" if attempts == 1 else "FAIL",
+            "calls_used": 1,
+            "wall_seconds": 0.0,
+        }
+
+    monkeypatch.setattr(runner, "_case_result", observed)
+    report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite")])
+    assert attempts == 2
+    assert report["wall_measurement_source"] == "parent_monotonic_ns"
+    assert [item["wall_seconds"] for item in report["cases"]] == [0.25, 0.5]
+    assert report["attempts_skipped"] == 1
+    assert report["state"] == "BLOCKED"
+    assert report["weekly_checkpoint"] == "NOT_AUTHORIZED"
+
+
+def test_attempt_os_error_keeps_wall_time_but_not_complete_cost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed subprocess wait must not erase the measured elapsed time."""
+    ticks = iter((0, 2_000_000_000))
+    monkeypatch.setattr(runner, "monotonic_ns", lambda: next(ticks))
+    monkeypatch.setattr(
+        runner, "_case_result", lambda *args, **kwargs: (_ for _ in ()).throw(OSError())
+    )
+    monkeypatch.setattr(
+        socket, "socket", lambda *args, **kwargs: pytest.fail("no network in PR CI")
+    )
+    report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite")])
+    assert report["cases"][0]["state"] == "BLOCKED"
+    assert report["cases"][0]["wall_seconds"] == 2.0
+    assert report["observed_calls_complete"] is False
+    assert "calls_used" not in report["cases"][0]
+    assert report["attempts_skipped"] == 2
