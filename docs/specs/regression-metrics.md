@@ -21,16 +21,17 @@ The redacted `scenario-execution.json` names
 `wall_measurement_source: parent_monotonic_ns`. A hard-killed parent retains
 its earlier atomic BLOCKED/inflight receipt, **not** a fictitious duration.
 
-On a **completed direct Linux child**, the parent additionally uses the
-kernel's `wait4(pid, WNOHANG)` result to report `cpu_active_seconds`
-(user + system CPU seconds) and `peak_rss_bytes` (Linux peak KiB converted to
-bytes). Each measured case labels this `resource_measurement_source:
-linux_wait4_direct_child`; failed child exits may still have useful numeric
-observations. The child cannot set these values via its assertion JSON.
-Timeouts, unsupported OSes and unavailable resource accounting leave them
-**absent**, not zero. Kernel counters apply to the **direct child process**,
-not spawned grandchildren or a session's evolving memory footprint; they are
-not yet calibrated resource gates. In particular, `rss_growth_bytes` and
+On a **completed direct Linux child**, the parent uses the kernel's
+`wait4(pid, WNOHANG)` result to report `cpu_active_seconds` (user + system
+CPU seconds) and `peak_rss_bytes` (Linux peak KiB converted to bytes).
+These counters can **include descendants that the direct child waited for**:
+`ru_maxrss` is a peak, not the sum of all descendants' resident memory.
+Unwaited descendants are not reliably included. Each measured case labels
+this `resource_measurement_source: linux_wait4_child_waited_descendants`;
+failed child exits may still have numeric observations. The child cannot
+set these values via its assertion JSON. Timeouts, unsupported OSes and
+unavailable accounting leave them **absent**, not zero. These counters do
+not measure session-wide memory growth and are not calibrated resource gates. In particular, `rss_growth_bytes` and
 `cpu_idle_seconds` remain unavailable. The new offline tests exercise
 physical child execution, status reaping and timeout refusal without paid
 model calls. On supported Linux kernels, pidfd readiness avoids 10 ms polling
@@ -39,12 +40,17 @@ Popen return-code update share Popen's waitpid lock, and a final nonblocking
 reap avoids falsely timing out a child exiting at the deadline.
 
 
-These are **parent-measured wall time and direct-child Linux CPU/RSS observations only**,
+These are **parent-measured wall time and Linux wait4 child/waited-descendant CPU/RSS observations only**,
 not the v1 baseline `run.json`: the Weekly receipt still lacks authenticated
 provider input/output/cache tokens, provider first-token timing, calibrated
 accuracy, long-session RSS growth, CPU idle and cost settlement. The optional
-direct-child counters exclude descendants and are not calibrated release gates. `OBSERVED_PASS` is not a trusted green run, and neither the
+wait4 counters may include descendants reaped by the child and are not calibrated release gates. `OBSERVED_PASS` is not a trusted green run, and neither the
 publisher nor the five-run comparator should import these receipts as PASS.
+The earlier `linux_wait4_direct_child` source label is inaccurate. Any future
+resource baseline producer must pin the measurement-source revision in its
+comparability key and reject mixed old/new labels as `NO_BASELINE` (or
+`BLOCKED` if provenance is missing), never silently compare their CPU/RSS.
+The current Weekly observation is **not** eligible for a v1 green baseline.
 A complete v1 producer must bind all required measurements to exact Actions
 run/attempt, candidate SHA, case/fixture hash, pinned backend/model and a
 verified three-repeat PASS before publication. Missing metrics or unavailable
