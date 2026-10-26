@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -293,3 +294,46 @@ def test_invalid_report_case_never_launches_backend(tmp_path: Path) -> None:
     assert result["release_evidence"] is False
     assert "duplicate YAML key" in result["error"]
     assert json.loads((out / "report.json").read_text(encoding="utf-8")) == result
+
+
+def test_interrupted_gui_report_discards_old_success(tmp_path: Path) -> None:
+    """F4: a prior PASS may never survive a cancelled four-run attempt."""
+    out = tmp_path / "report"
+    out.mkdir()
+    summary = out / "report.json"
+    summary.write_text('{"status": "PASS", "release_evidence": false}', encoding="utf-8")
+
+    def interrupted_driver(_argv: list[str]) -> int:
+        assert not summary.exists(), "stale PASS must be cleared before first browser run"
+        raise KeyboardInterrupt("simulated cancelled runner")
+
+    with pytest.raises(KeyboardInterrupt, match="simulated cancelled runner"):
+        gui_report.run_report(gui_report._CASE, out, driver=interrupted_driver)
+    assert not summary.exists(), "incomplete run must not expose yesterday's PASS"
+
+
+def test_gui_report_publishes_complete_json_atomically(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """F4: the report becomes visible only after a complete JSON temp is written."""
+    out = tmp_path / "report"
+    observed: list[str] = []
+    original_replace = os.replace
+
+    def verify_atomic(source: str | os.PathLike[str], destination: str | os.PathLike[str]) -> None:
+        source_path, dest_path = Path(source), Path(destination)
+        assert dest_path == out / "report.json"
+        assert source_path != dest_path
+        assert not dest_path.exists()
+        payload = json.loads(source_path.read_text(encoding="utf-8"))
+        assert payload["report_only"] is True
+        assert payload["release_evidence"] is False
+        observed.append(payload["status"])
+        original_replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", verify_atomic)
+    report = gui_report.run_report(gui_report._CASE, out, driver=_fake_driver)
+    assert report["status"] == "PASS"
+    assert observed == ["PASS"]
+    assert json.loads((out / "report.json").read_text(encoding="utf-8")) == report
+    assert not tuple(out.glob(".report-*.tmp"))
