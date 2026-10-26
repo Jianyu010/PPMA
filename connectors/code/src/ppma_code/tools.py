@@ -11,7 +11,7 @@ policy before any of these runs.
 import re
 from typing import Any, Literal
 
-from pydantic import Field, ValidationError, field_validator, model_validator
+from pydantic import ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from ppma_code.changes import payload
 from ppma_code.claiming import Claimer, Refused
@@ -57,6 +57,9 @@ class OnIssue(OnPr):
 
 class RepositoryTarget(ContractModel):
     """One GitHub repository addressed with the linked account's token."""
+
+    # Tool inputs have additionalProperties: false; contract message readers stay tolerant.
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
     repo: NonEmptyStr = Field(pattern=r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", max_length=200)
     ref: str | None = Field(default=None, min_length=1, max_length=255)
