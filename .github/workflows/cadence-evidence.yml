@@ -60,7 +60,7 @@ jobs:
         run: |
           # Never import Python modules from a reused self-hosted workspace.
           cd "$RUNNER_TEMP"
-          PYTHONSAFEPATH=1 python3 - <<'PY'
+          env -u PYTHONPATH python3 -I - <<'PY'
           import json
           import os
           import re
@@ -147,8 +147,7 @@ jobs:
         id: check
         run: make check
 
-      # #1285 currently has a schema/index but no executable 'run' command.
-      # This must FAIL, not silently count documented cases as Weekly PASS.
+      # Runner blocks documented-only cases and cannot authorize promotion.
       - name: Execute every applicable Weekly scenario
         id: scenarios
         shell: bash
@@ -199,7 +198,7 @@ jobs:
         run: |
           # A checked-out candidate must not shadow stdlib during receipt creation.
           cd "$RUNNER_TEMP"
-          PYTHONSAFEPATH=1 python3 - <<'PY'
+          env -u PYTHONPATH python3 -I - <<'PY'
           import json
           import os
           import re
