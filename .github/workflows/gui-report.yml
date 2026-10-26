@@ -1,0 +1,83 @@
+# #1293: opt-in Linux browser evidence only. Never a PR or release gate until #1283 is approved.
+# The checkout is main's exact github.sha, not untrusted PR code; no model credentials are used.
+name: GUI request-box browser report (manual)
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gui-request-box-report
+  cancel-in-progress: false
+
+jobs:
+  report:
+    runs-on: [self-hosted, ppma-gate]
+    timeout-minutes: 60
+    steps:
+      - name: Reject dispatches outside main (fail, never skip)
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "::error::GUI report only accepts refs/heads/main (got $GITHUB_REF)"
+            exit 1
+          fi
+
+      - name: Fetch exact main tree via GitHub API
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          curl -sSfL --connect-timeout 10 --max-time 120 --retry 5 --retry-all-errors \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            -o "$RUNNER_TEMP/gui-tree.tar.gz" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA"
+          tar -xzf "$RUNNER_TEMP/gui-tree.tar.gz" -C "$GITHUB_WORKSPACE" \
+            --strip-components=1 --no-same-owner
+          rm -f "$RUNNER_TEMP/gui-tree.tar.gz"
+
+      - name: Install locked PPMA workspace with the opt-in browser test group
+        shell: bash
+        run: |
+          set -euo pipefail
+          # `gui` is a test-only dependency group in pyproject.toml/uv.lock; PR make check and
+          # the existing nightly install neither it nor a browser (#1293).
+          uv sync ${PPMA_UV_LOCK:---locked} --group gui
+
+      - name: Provision the locked Playwright's matching Chromium
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Browser download is never part of PR make check or the existing nightly.
+          uv run ${PPMA_UV_LOCK:---locked} --group gui python -m playwright install chromium
+
+      - name: Execute real isolated EN/ZH positive and broken-route cases
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run ${PPMA_UV_LOCK:---locked} --group gui \
+            python -m tests.scenarios.gui_report --out .ppma/gui-results/request-box
+
+      - name: Validate exact-SHA report-only evidence contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Pinned interpreter: validation must not depend on the runner's system python3.
+          # Explicit checks stay active under python -O / PYTHONOPTIMIZE.
+          uv run ${PPMA_UV_LOCK:---locked} python scripts/ci/validate_gui_report.py \
+            .ppma/gui-results/request-box/report.json
+
+      - name: Upload synthetic browser evidence (not release evidence)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gui-report-${{ github.sha }}-${{ github.run_id }}
+          path: .ppma/gui-results/request-box/
+          if-no-files-found: error
+          retention-days: 7

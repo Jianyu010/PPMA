@@ -46,6 +46,11 @@ ppma-connector-outlook = { workspace = true }
 ppma-connector-obsidian = { workspace = true }
 
 [dependency-groups]
+# Browser checks are opt-in: `--group gui` provisions Playwright only for the manual GUI
+# report workflow, so PR `make check` and the nightly never import a browser (#1293).
+gui = [
+    "playwright==1.57.0",
+]
 dev = [
     "ppma-conformance",
     "ppma-gcal",
