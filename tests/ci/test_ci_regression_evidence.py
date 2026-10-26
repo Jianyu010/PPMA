@@ -268,9 +268,7 @@ def test_noncomparable_source_is_visible_but_never_selected_as_baseline() -> Non
     record = extract(altered, SHA)[0]
     archive_buffer = io.BytesIO()
     with zipfile.ZipFile(archive_buffer, "w") as zipped:
-        zipped.writestr(
-            f"records/{_identity(record)}.json", json.dumps(_envelope(record))
-        )
+        zipped.writestr(f"records/{_identity(record)}.json", json.dumps(_envelope(record)))
     archive = archive_buffer.getvalue()
     gh.archives[502] = archive
     gh.artifacts[2]["digest"] = "sha256:" + hashlib.sha256(archive).hexdigest()
@@ -291,9 +289,7 @@ def test_cli_serialization_failure_leaves_no_outputs(
     report = {"invalid_float": float("inf")}
     with (
         patch("scripts.ci_gate.GitHub"),
-        patch(
-            "scripts.ci_regression_evidence.authenticated_report", return_value=report
-        ),
+        patch("scripts.ci_regression_evidence.authenticated_report", return_value=report),
         pytest.raises(SystemExit) as error,
     ):
         main(
@@ -330,9 +326,7 @@ def test_cli_second_output_failure_rolls_back_first(
 
     with (
         patch("scripts.ci_gate.GitHub"),
-        patch(
-            "scripts.ci_regression_evidence.authenticated_report", return_value=report
-        ),
+        patch("scripts.ci_regression_evidence.authenticated_report", return_value=report),
         patch("scripts.ci_regression_evidence._write_new", side_effect=fail_second),
         pytest.raises(SystemExit) as error,
     ):
@@ -366,9 +360,7 @@ def test_cli_broken_stdout_rolls_back_both_outputs(
     report = _compare(FakeActions(range(1, 7)), [1, 2, 3, 4, 5])
     with (
         patch("scripts.ci_gate.GitHub"),
-        patch(
-            "scripts.ci_regression_evidence.authenticated_report", return_value=report
-        ),
+        patch("scripts.ci_regression_evidence.authenticated_report", return_value=report),
         patch("builtins.print", side_effect=BrokenPipeError("closed stdout")),
         pytest.raises(SystemExit) as error,
     ):
