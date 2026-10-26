@@ -1049,6 +1049,8 @@ key would silently replace the installer with the restart action; rendered-butto
 the real client and check the method, path, payload and owner header.
 
 The home screen's bottom-right token dock adds **Local saved**, explicitly labelled an estimate.
+At the owner's request the dock stays compact: Session, Total and Local saved are numeric rows;
+only short unknown/stale indicators appear, with detailed accounting rules kept in this spec.
 `/_local/status` supplies `inference.local_savings`: `estimated_api_tokens_saved`,
 `local_only_answers`, and `unestimated_answers`. The router only records a direct live local
 answer when an actual HTTP API peer exists and no API attempt was made. API-first answers,

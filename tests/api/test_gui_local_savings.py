@@ -41,6 +41,8 @@ def test_the_token_dock_shows_estimates_without_changing_actual_usage() -> None:
       await new Promise(resolve => setImmediate(resolve));
       const row = () => walk(display).find(node => "data-local-savings" in node.attrs);
       const seen = () => ({{text: text(display), saved: row() ? text(row()) : null,
+                           rows: walk(display).filter(node =>
+                             String(node.className).includes("usage-display-row")).length,
                            stale: display.attrs["data-stale"]}});
       const first = seen();
       const poll = async () => {{
@@ -60,10 +62,13 @@ def test_the_token_dock_shows_estimates_without_changing_actual_usage() -> None:
     """
     seen = _run_node(script)
     assert "Local saved" in seen["first"]["saved"]
+    assert seen["first"]["rows"] == 3
     assert "1.2k" in seen["first"]["saved"]
     assert "estimate" in seen["first"]["text"]
     assert "5,500 tokens" in seen["first"]["text"], "actual usage is not reduced by an estimate"
-    assert "Local replies not estimated: 1" in seen["unknown"]["text"]
+    assert "1 unknown" in seen["unknown"]["saved"]
+    assert "direct local replies" not in seen["first"]["text"]
+    assert "Cached input is read" not in seen["first"]["text"]
     assert seen["stale"]["stale"] == "true"
     assert seen["stale"]["saved"] == seen["unknown"]["saved"]
     assert "0 API tokens" in seen["restarted"]["saved"]

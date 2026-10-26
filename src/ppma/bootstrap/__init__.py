@@ -753,7 +753,13 @@ def build(
             # off still asks the chain below, S1 included, exactly as before #773 (§17.1).
             api_peer=_api_leg(manager, store, inference),
         )
-    built_agent = TallyAgent(inner, mode=inference, cassette=store, cap=cap)
+    built_agent = TallyAgent(
+        inner,
+        mode=inference,
+        cassette=store,
+        cap=cap,
+        local_savings=manager.switch_stats.savings if manager is not None else None,
+    )
     missions: Harness | None = None
     if inference == "live":
         # The dispatch roster (#855): one checked-in engine per dispatch, chosen by the
@@ -841,10 +847,7 @@ def build(
         wired,
         auth=authenticator,
         data_dir=directory,
-        inference=_tally(
-            built_agent,
-            local_savings=manager.switch_stats.savings if manager is not None else None,
-        ),
+        inference=_tally(built_agent),
         engine_settings=manager,
         engines=_refusal_engines(
             manager, agent_instance, built_agent, agent, agent_trust, agent_clear
@@ -996,20 +999,9 @@ def _api_key(manager: EngineManager, adapter: str) -> Callable[[AskRequest], str
     return key
 
 
-def _tally(
-    agent: Agent, *, local_savings: Callable[[], dict[str, int]] | None = None
-) -> Callable[[], Any] | None:
+def _tally(agent: Agent) -> Callable[[], Any] | None:
     """The agent's call tally for ``/_local/status`` (PPMA#324)."""
-    if not isinstance(agent, TallyAgent):
-        return None
-
-    def snapshot() -> dict[str, Any]:
-        result = agent.snapshot()
-        if local_savings is not None:
-            result["local_savings"] = local_savings()
-        return result
-
-    return snapshot
+    return agent.snapshot if isinstance(agent, TallyAgent) else None
 
 
 def _engine_ready(manager: EngineManager) -> bool:

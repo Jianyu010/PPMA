@@ -225,8 +225,10 @@ class TallyAgent:
         cassette: CassetteStore | None = None,
         cap: CallCap | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        local_savings: Callable[[], dict[str, int]] | None = None,
     ) -> None:
         self._inner = inner
+        self._local_savings = local_savings
         self._clock = clock
         self._refused: deque[dict[str, Any]] = deque(maxlen=RECENT_REFUSALS)
         self._cap = cap
@@ -296,7 +298,7 @@ class TallyAgent:
             if self._cassette is not None
             else None
         )
-        return {
+        result = {
             "mode": self._mode,
             "cassette": cassette,
             "live": self._live.render(),
@@ -307,6 +309,9 @@ class TallyAgent:
             "cap": self._cap.render() if self._cap is not None else None,
             "refused": list(self._refused),
         }
+        if self._local_savings is not None:
+            result["local_savings"] = self._local_savings()
+        return result
 
 
 class _Counted:

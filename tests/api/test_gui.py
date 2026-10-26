@@ -1487,11 +1487,9 @@ def test_usage_display_splits_cached_input_and_warns_on_billable_only() -> None:
       await settle();
       const splitShown = display.textContent.includes(
         `10k new · 340k cached · 2k out · ${loc(4)} calls`);
-      const noteShown = display.textContent.includes(
-        `Cache use not reported for ${loc(3)} asks since PPMA started: `
-          + "their input is counted as new");
-      // The dock takes no pointer events, so the explanation is a visible line (#1051 F1).
-      const cacheNoteShown = display.textContent.includes(
+      // The owner's compact dock keeps numeric rows; detailed cache accounting stays in status.
+      const noteShown = !display.textContent.includes("Cache use not reported");
+      const cacheNoteShown = !display.textContent.includes(
         "Cached input is read from the provider's prompt cache")
         && !display.flatten().some(node => node.attrs.title !== undefined);
       // 352,000 tokens but only 12,000 billable: no warning at the 20k threshold.
@@ -2441,8 +2439,8 @@ def test_usage_layout_docks_warning_above_counters_away_from_greeting() -> None:
     display_rule = styles.split(".usage-display {", 1)[1].split("}", 1)[0]
     warning_rule = styles.split(".usage-warning-slot {", 1)[1].split("}", 1)[0]
     # #870 F2: both desktop and narrow-screen feeds must clear the fixed warning dock.
-    assert ".feed { max-width: 660px; margin: 0 auto; padding: 28px 24px 280px; }" in styles
-    assert ".feed { padding: 16px 16px 280px; }" in styles
+    assert ".feed { max-width: 660px; margin: 0 auto; padding: 28px 24px 200px; }" in styles
+    assert ".feed { padding: 16px 16px 200px; }" in styles
     assert "position: fixed" in dock_rule
     assert "right: 16px" in dock_rule
     assert "bottom: 16px" in dock_rule

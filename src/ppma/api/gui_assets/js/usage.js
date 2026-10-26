@@ -465,29 +465,14 @@ export function renderUsage({ display = null, warning = null } = {}) {
               class: "usage-display-row usage-display-local", "data-local-savings": "",
             },
               h("span", { class: "usage-display-label" }, t("Local saved")),
-              h("span", { class: "usage-display-value" }, t("{tokens} API tokens (estimate)", {
-                tokens: formatCompact(lastKnown.savings.tokens),
-              }))),
-            lastKnown?.savings && h("div", { class: "usage-display-note" },
-              t("{count} direct local replies since PPMA started; fallback and shadow runs excluded. Local tokenization estimates API work, not actual billing.", {
-                count: lastKnown.savings.replies.toLocaleString(locale()),
-              })),
-            lastKnown?.savings?.unknown > 0 && h("div", { class: "usage-display-note" },
-              t("Local replies not estimated: {count} (usage unknown or multiple calls).", {
-                count: lastKnown.savings.unknown.toLocaleString(locale()),
-              })),
-            (counters.session.split || counters.total.split)
-              // Why cached input is cheap, as a visible line: the dock takes no pointer events,
-              // so a title tooltip would never show (#1051 F1).
-              ? h("div", { class: "usage-display-note" },
-                  t("Cached input is read from the provider's prompt cache, at a small fraction of the price of new input."))
-              : null,
-            counters.unreported_read !== null && counters.unreported_read > 0
-              ? h("div", { class: "usage-display-note" },
-                  t("Cache use not reported for {count} asks since PPMA started: their input is counted as new",
-                    { count: counters.unreported_read.toLocaleString(locale()) }))
-              : null,
-            stale && h("div", { class: "usage-display-note" }, t("Not current: PPMA's usage could not be read just now")),
+              h("span", { class: "usage-display-value" },
+                t(lastKnown.savings.unknown > 0
+                  ? "{tokens} API tokens (est.) · {count} unknown"
+                  : "{tokens} API tokens (estimate)", {
+                    tokens: formatCompact(lastKnown.savings.tokens),
+                    count: formatCompact(lastKnown.savings.unknown),
+                  }))),
+            stale && h("div", { class: "usage-display-note" }, t("Not current")),
           ]);
     }
     if (!warning) return;
