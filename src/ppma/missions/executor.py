@@ -66,6 +66,7 @@ class MissionExecutor:
             OrderedDict()
         )
         self._result_lock = asyncio.Lock()
+        self._submitting_results: set[AttemptKey] = set()
 
     async def start(self, binding: ExecutionBinding) -> None:
         """Start one attempt exactly once in this process; no automatic retry is performed."""
@@ -106,20 +107,8 @@ class MissionExecutor:
 
         execution_already_ended = self._states.get(key) is ExecutionState.STOPPED
         if execution_already_ended:
-            # _run has reached its terminal proposal and may be awaiting the durable result sink.
-            # Cancelling it here would drop that proposal without retaining a retry record.
-            try:
-                await asyncio.wait_for(asyncio.shield(task), timeout=self._stop_timeout)
-            except asyncio.CancelledError:
-                if not task.cancelled():
-                    # Cancellation belongs to the caller; it is not proof the child attempt stopped.
-                    raise
-                return self._ack(request, StopDisposition.UNKNOWN)
-            except TimeoutError:
-                return self._ack(request, StopDisposition.UNKNOWN)
-            except Exception:
-                # The execution itself ended; a failed proposal sink is tracked by _run.
-                logger.exception("mission result task failed while stop awaited terminal proposal")
+            # The child has ended. A parked proposal is a separate durable-delivery obligation,
+            # never a reason to delay or falsify physical stop confirmation. Do not cancel it.
             return self._ack(request, StopDisposition.CONFIRMED_STOPPED)
 
         task.cancel()
@@ -235,24 +224,32 @@ class MissionExecutor:
     async def _send_result(self, binding: ExecutionBinding, result: DispatchResult) -> bool:
         key = self._key(binding.dispatch_id, binding.attempt_id)
         async with self._result_lock:
-            try:
-                await self._result_sink(binding, result)
-            except Exception as exc:
-                # Keep the proposal available for Host-driven retry; success is never implied.
-                if (
-                    key not in self._pending_results
-                    and len(self._pending_results) >= MAX_PENDING_RESULTS
-                ):
-                    raise PendingResultOverflowError(
-                        f"pending result queue is full ({MAX_PENDING_RESULTS}); "
-                        f"proposal for {binding.dispatch_id}/{binding.attempt_id} was not retained"
-                    ) from exc
-                self._pending_results[key] = (binding, result)
-                self._pending_results.move_to_end(key)
-                logger.exception("could not submit mission result proposal for Core review")
-                return False
+            if key in self._submitting_results:
+                return False  # One in-flight proposal per attempt; a retry never duplicates it.
+            if (
+                key not in self._pending_results
+                and len(self._pending_results) >= MAX_PENDING_RESULTS
+            ):
+                raise PendingResultOverflowError(
+                    f"pending result queue is full ({MAX_PENDING_RESULTS}); "
+                    f"proposal for {binding.dispatch_id}/{binding.attempt_id} was not retained"
+                )
+            self._pending_results[key] = (binding, result)
+            self._pending_results.move_to_end(key)
+            self._submitting_results.add(key)
+        try:
+            # The Host must durably stage the result; model review is a separate obligation.
+            # No executor-wide lock is held across this potentially slow external await.
+            await self._result_sink(binding, result)
+        except Exception:
+            logger.exception("could not submit mission result proposal for Core review")
+            return False
+        else:
             self._pending_results.pop(key, None)
             return True
+        finally:
+            # Cancellation also leaves the bounded proposal in the retry queue.
+            self._submitting_results.discard(key)
 
     def _forget_live_handles(self, key: AttemptKey) -> None:
         """Drop finished Task/envelope references while retaining bounded stop evidence."""

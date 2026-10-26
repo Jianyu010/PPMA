@@ -52,6 +52,7 @@ from ppma.core.mission_control.models import (
     MissionControl,
     MissionOutbox,
     MissionRecord,
+    MissionResourceLock,
     MissionRoute,
     MissionScan,
     MissionScope,
@@ -128,6 +129,7 @@ class _Records:
     controls: tuple[MissionControl, ...]
     outbox: tuple[MissionOutbox, ...]
     scans: tuple[MissionScan, ...]
+    locks: tuple[MissionResourceLock, ...]
     unreadable: tuple[tuple[str, str | None], ...]
     """``(state key, task id or None)`` of records that must not be read as absent (§18)."""
 
@@ -269,6 +271,7 @@ class MissionRecovery:
         controls: list[MissionControl] = []
         outbox: list[MissionOutbox] = []
         scans: list[MissionScan] = []
+        locks: list[MissionResourceLock] = []
         unreadable: list[tuple[str, str | None]] = []
         for record in await self._state.list(space, prefix=keys.MISSION_PREFIX):
             if not is_supported_version(record.value):
@@ -281,7 +284,7 @@ class MissionRecovery:
                 # budget is released on the strength of a record recovery only half understood.
                 unreadable.append((record.key, _raw_task_id(record.value)))
                 continue
-            _bucket(parsed, tasks, scopes, routes, attempts, controls, outbox, scans)
+            _bucket(parsed, tasks, scopes, routes, attempts, controls, outbox, scans, locks)
         return _Records(
             tasks=tuple(tasks),
             scopes=tuple(scopes),
@@ -290,6 +293,7 @@ class MissionRecovery:
             controls=tuple(controls),
             outbox=tuple(outbox),
             scans=tuple(scans),
+            locks=tuple(locks),
             unreadable=tuple(unreadable),
         )
 
@@ -311,6 +315,7 @@ def _bucket(
     controls: list[MissionControl],
     outbox: list[MissionOutbox],
     scans: list[MissionScan],
+    locks: list[MissionResourceLock],
 ) -> None:
     """File one parsed record under its kind; the other kinds are not recovery's business."""
     if isinstance(record, MissionTask):
@@ -327,6 +332,8 @@ def _bucket(
         outbox.append(record)
     elif isinstance(record, MissionScan):
         scans.append(record)
+    elif isinstance(record, MissionResourceLock):
+        locks.append(record)
 
 
 def _raw_task_id(value: Mapping[str, Any]) -> str | None:
@@ -483,7 +490,7 @@ def _held(
                 reasons.add("no checkpoint to resume a continuing task from")
             if not _scopes_valid(task, records.scopes, now=now):
                 reasons.add("scope or grant no longer authorizes a start")
-            if _lock_conflict(task, tasks):
+            if _lock_conflict(task, tasks, records):
                 reasons.add("a resource lock is held by another live task")
         if any(key_task == task_id for key_task in _unreadable_tasks(records)):
             reasons.add("a mission record is unreadable")
@@ -521,10 +528,26 @@ def _scopes_valid(task: MissionTask, scopes: Sequence[MissionScope], *, now: dat
     return True
 
 
-def _lock_conflict(task: MissionTask, tasks: Mapping[str, MissionTask]) -> bool:
-    """Whether another live task holds a resource lock this task must not share (§13.3)."""
+def _lock_conflict(task: MissionTask, tasks: Mapping[str, MissionTask], records: _Records) -> bool:
+    """Respect committed locks and unconfirmed executions, never a revoked task's old plan.
+
+    Revocation ends authorization, not necessarily execution. A confirmed, released revoke no
+    longer conflicts through its historical resource plan, but unknown retained attempts and
+    unreleased lock records still block replacement even if the current binding says stopped.
+    """
+    if any(
+        held.task_id != task.task_id
+        and any(keys.locks_conflict(wanted, held.canonical_key) for wanted in task.resource_locks)
+        for held in records.locks
+    ):
+        return True
     for other in tasks.values():
-        if other.task_id == task.task_id or not other.alive:
+        unconfirmed_revoke = other.lifecycle is TaskLifecycle.REVOKED and (
+            other.execution not in _SETTLED
+            or any(item.task_id == other.task_id and item.live for item in records.attempts)
+        )
+        holds_plan = unconfirmed_revoke if other.lifecycle is TaskLifecycle.REVOKED else other.alive
+        if other.task_id == task.task_id or not holds_plan:
             continue
         if any(
             keys.locks_conflict(one, two)
@@ -734,6 +757,7 @@ def _controls(
                 "lifecycle": step.lifecycle,
                 "execution": step.execution,
                 "binding": binding,
+                "last_control_id": control_id,
                 "updated_at": now,
             }
         )

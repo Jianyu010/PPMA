@@ -525,7 +525,7 @@ class MissionMessages:
                 f"status sequence {payload.status_sequence} is below the recorded "
                 f"{attempt.status_sequence}",
             )
-        if attempt.condition in _ENDED_EXECUTIONS and payload.status not in _ENDED_EXECUTIONS:
+        if attempt.condition in _ENDED_EXECUTIONS and payload.status is not attempt.condition:
             # An attempt that stopped or failed does not come back: a status that arrives later
             # is about a process that is already gone. Applying it would move the attempt back to
             # ``running`` and, because a paused task's resume is held until its bound attempt is
@@ -674,20 +674,36 @@ class MissionMessages:
         terminal = terminal and targets <= answered.keys()
         # ``applied`` says the control arrived, not that the effect happened, so only a real stop
         # confirmation records one; a timeout is never a stop (§13.2, case L03).
-        confirmed = payload.result is ControlResultValue.STOPPED
+        result = payload.result
+        stop_proven = terminal and all(
+            value is ControlResultValue.STOPPED for value in answered.values()
+        )
+        if control.operation is ControlOperation.PAUSE and control.attempt_id is not None:
+            # Pause addresses its committed pair; historical attempts in the task's epoch are
+            # not new executions to stop. A failed disposition cannot prove this pair stopped.
+            stop_proven = answered.get(control.attempt_id) is ControlResultValue.STOPPED
+        if (
+            control.operation in (ControlOperation.REVOKE, ControlOperation.PAUSE)
+            and result is ControlResultValue.STOPPED
+            and not stop_proven
+        ):
+            # The aggregate claim cannot resolve a revoke without evidence for every target.
+            # Preserve any proven stops, but leave the control retryable for missing evidence.
+            result = ControlResultValue.UNKNOWN
+        confirmed = result is ControlResultValue.STOPPED
         records.append(
             control.model_copy(
                 update={
-                    "state": _RESULT_STATES[payload.result],
+                    "state": _RESULT_STATES[result],
                     "dispositions": payload.attempts,
                     "stop_deadline_at": None if confirmed else control.stop_deadline_at,
                     "blocked_reason": (
                         None
-                        if confirmed or payload.result is ControlResultValue.APPLIED
-                        else f"control {control.control_id} ended {payload.result.value}"
+                        if confirmed or result is ControlResultValue.APPLIED
+                        else f"control {control.control_id} ended {result.value}"
                     ),
                     "updated_at": now,
-                    "inspects": control.inspects + (payload.result is ControlResultValue.UNKNOWN),
+                    "inspects": control.inspects + (result is ControlResultValue.UNKNOWN),
                 }
             )
         )
@@ -758,11 +774,15 @@ class MissionMessages:
         self, task: MissionTask, step: lifecycle.LifecycleStep, *, now: datetime
     ) -> MissionTask | None:
         """The task record a lifecycle step produces, or ``None`` when it moved nothing."""
-        if not step.changed:
-            return None
         execution = task.execution if step.execution is None else step.execution
         binding = task.binding
-        if binding is not None and execution is not task.execution:
+        if (
+            not step.changed
+            and execution is task.execution
+            and (binding is None or binding.status is execution)
+        ):
+            return None
+        if binding is not None and binding.status is not execution:
             # The binding mirrors the attempt the task runs now, so a step that settles the
             # execution settles the binding with it: leaving ``binding.status`` reading ``running``
             # on a paused task would have recovery treat a stopped execution as possibly live
@@ -854,6 +874,29 @@ class MissionMessages:
         payload: InputProgressPayload,
     ) -> _Outcome:
         """Advance inputs only from evidence; an ACK alone leaves every phase where it is (I08)."""
+        if message.owner_epoch != task.owner_epoch:
+            return _refused(
+                message, MissionErrorCode.STALE_OWNER, "input progress belongs to a fenced owner"
+            )
+        if task.lifecycle not in (
+            TaskLifecycle.RUNNING,
+            TaskLifecycle.WAITING,
+            TaskLifecycle.PAUSING,
+        ) or (task.lifecycle is TaskLifecycle.PAUSING and payload.phase is not InputPhase.RECEIVED):
+            return _refused(
+                message,
+                MissionErrorCode.NOT_READY,
+                "task no longer accepts execution input progress",
+            )
+        if task.binding is not None and (message.dispatch_id, message.attempt_id) != (
+            task.binding.dispatch_id,
+            task.binding.attempt_id,
+        ):
+            return _refused(
+                message,
+                MissionErrorCode.STALE_ATTEMPT,
+                "input progress belongs to an earlier execution of this owner",
+            )
         if not _unique(payload.delivery_keys):
             return _refused(
                 message, MissionErrorCode.INVALID_MESSAGE, "a delivery key is reported twice"
@@ -861,6 +904,20 @@ class MissionMessages:
         processing = payload.phase is InputPhase.PROCESSING
         verified = payload.phase is InputPhase.PROCESSED
         failed = payload.phase is InputPhase.FAILED
+        if payload.phase is not InputPhase.RECEIVED:
+            attempt = await self._attempt(space, message.attempt_id or "")
+            if attempt is None or attempt.task_id != task.task_id:
+                return _refused(
+                    message,
+                    MissionErrorCode.REFERENCE_UNAVAILABLE,
+                    "input progress has no committed execution attempt for this task",
+                )
+            if attempt.condition in _ENDED_EXECUTIONS or attempt.stop_requested_at is not None:
+                return _refused(
+                    message,
+                    MissionErrorCode.NOT_READY,
+                    "stopped or stopping execution cannot consume buffered input",
+                )
         now = self._clock()
         # Both an input's assignments can be settled by one report (a retried input has more than
         # one binding, §322), and each settlement writes the SAME logical record. A plan may not
@@ -886,14 +943,16 @@ class MissionMessages:
                     MissionErrorCode.REFERENCE_UNAVAILABLE,
                     f"no committed input {raw} for task {task.task_id}",
                 )
-            if (
-                isinstance(record, MissionInputAttempt)
-                and payload.phase is not InputPhase.RECEIVED
-                and (
-                    (record.owner_epoch, record.dispatch_id, record.attempt_id)
-                    != (message.owner_epoch, message.dispatch_id, message.attempt_id)
-                    or (payload.assignment is not None and payload.assignment != record.binding)
+            if isinstance(record, MissionInputAttempt) and (
+                (record.owner_epoch, record.dispatch_id, record.attempt_id)
+                != (message.owner_epoch, message.dispatch_id, message.attempt_id)
+                or record.owner_epoch != task.owner_epoch
+                or (
+                    task.binding is not None
+                    and (record.dispatch_id, record.attempt_id)
+                    != (task.binding.dispatch_id, task.binding.attempt_id)
                 )
+                or (payload.assignment is not None and payload.assignment != record.binding)
             ):
                 return _refused(
                     message,

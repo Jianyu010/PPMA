@@ -179,7 +179,10 @@ class CommittedEgress:
             )
         if task.lifecycle not in SENDING_LIFECYCLES:
             return EgressVerdict(
-                False, f"lifecycle {task.lifecycle.value} does not send new work", True
+                False,
+                f"lifecycle {task.lifecycle.value} does not send new work",
+                task.lifecycle
+                not in (TaskLifecycle.REVOKED, TaskLifecycle.COMPLETED, TaskLifecycle.FAILED),
             )
         if request.route_id is not None:
             verdict = await self._route(request)

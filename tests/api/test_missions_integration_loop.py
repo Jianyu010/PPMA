@@ -22,6 +22,12 @@ from tests.api import helpers
 from tests.api import system_helpers as v0
 
 
+@pytest.fixture(autouse=True)
+def managed_missions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """This suite exercises the explicitly enabled managed execution path."""
+    monkeypatch.setenv("PPMA_MISSIONS", "on")
+
+
 def _dispatch(request: AskRequest) -> dict[str, Any]:
     return v0.decide(
         dispatch={

@@ -7,16 +7,10 @@ event the Core decides for itself; an acknowledgement and a processed claim that
 a late event for an old SHA that starts no competing fix; and a request beyond the grant that is
 refused rather than narrowed.
 
-One step of the story has no producer in this checkout, and the suite says so instead of imitating
-it: nothing copies a ledger event into a mission input. ``OutboxKind.EVENT_INPUT`` has no writer,
-``MissionInput`` records are never registered by any Runtime or Core path, and
-:meth:`ppma.runtime.mission_bridge.MissionBridge.ingest_recorded` only accepts envelopes whose
-type is a mission type — an app event is not one. So the doorbell fan-out records the CI event for
-the Core and hands nothing to the Missions side, which is asserted directly (``missions.recorded``
-stays 0, no input or send intent appears). Where a test needs a committed input to exercise a
-seam that does exist (the ACK and claim handlers of ``ppma.core.facade.mission_messages``), it
-seeds the committed input records the missing producer would have written and says so; it never
-creates a producer, and it never claims the loop ran when only the seeded records did.
+This fixture deliberately wires no Missions delivery transport, so ordinary app events stay on
+normal Core ingestion without starting the production route scanner. The scanner and its
+sensitivity dispositions are covered separately; seeded inputs here exercise the ACK and claim
+handlers only. App facts never become internal Missions protocol envelopes.
 
 Every positive assertion is a committed record read back from the store or a stream fact, never a
 sleep: the tests use no timers and no wall-clock windows, so a slow machine cannot change them.
@@ -308,7 +302,7 @@ async def test_the_core_decides_a_ci_event_and_the_missions_receipt_is_a_separat
         assert any(str(event.id) in str(record.value.get("trigger")) for record in fresh)
 
         # The Missions side of the same fact does not exist: no receipt, no input, no send intent.
-        assert built.runtime.missions.recorded == 0
+        assert built.runtime.doorbell.missions == ()
         assert (
             await built.core.mission_receipt(SPACE, str(event.id), sender_key=f"task:{TASK}")
             is None
@@ -357,7 +351,9 @@ async def test_an_acknowledgement_and_a_processed_claim_are_not_processing(tmp_p
     await built.runtime.start()
     try:
         ack = _message(
-            InputProgressPayload(delivery_keys=(DELIVERY_KEY,), phase=InputPhase.RECEIVED)
+            InputProgressPayload(delivery_keys=(DELIVERY_KEY,), phase=InputPhase.RECEIVED),
+            dispatch_id=DISPATCH,
+            attempt_id=ATTEMPT,
         )
         ack_receipt = await built.runtime.missions.submit(ack)
 

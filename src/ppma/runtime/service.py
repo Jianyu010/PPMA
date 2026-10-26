@@ -320,7 +320,7 @@ class Runtime:
         )
         # The Host gateway Missions reaches: it validates an envelope, queues it as a typed trigger
         # on the missions lane and reads the Core's committed receipt back. It never commits, so the
-        # Core stays the sole commit authority and a recorded envelope is never lost (handoff §9).
+        # Core stays the sole commit authority. App events never become protocol envelopes.
         self.missions = build_mission_bridge(core, LaneTriggerSink(lanes), clock=clock)
         # The outbox sender is composed only when a transport exists: with no Missions inbox
         # there is nothing to deliver to, and the committed intents stay durable until one is
@@ -334,8 +334,9 @@ class Runtime:
         self._mission_drain: asyncio.Task[None] | None = None
         # The sender is a mission consumer too: an intent committed after start must wake its
         # drain, or the outbox would wait on a signal nothing raises. It is composed above, so a
-        # Runtime without a transport registers the bridge alone (handoff §14.2, §15).
-        consumers: list[MissionFanout] = [self.missions]
+        # Runtime without a transport registers no mission consumer. Ordinary app messages may
+        # wake route scanning; only the trusted in-process gateway accepts protocol messages.
+        consumers: list[MissionFanout] = []
         if self.mission_delivery is not None:
             consumers.append(self.mission_delivery)
         self.doorbell = Doorbell(
@@ -360,6 +361,8 @@ class Runtime:
 
     async def submit_mission_operation(self, trigger: TimerTrigger) -> Handled:
         """Mechanical mission operations share the Core's single typed trigger entry point."""
+        if self.mission_delivery is None:
+            raise ValueError("Missions is disabled; set PPMA_MISSIONS=on to control managed tasks")
         return await self._lanes[MISSIONS.name].submit(LaneItem(trigger=trigger))
 
     def _retry_notice(self, lane_name: str) -> RetryCallback | None:
@@ -426,10 +429,11 @@ class Runtime:
                 # re-armed or routed, and they ask no model, so a stop is still confirmed with
                 # every engine offline. A failure here blocks nothing else: the records stay
                 # committed and the next restart surveys them again.
-                try:
-                    await self._core.resume_missions(space)
-                except Exception:
-                    logger.warning("mission recovery failed in %s", space, exc_info=True)
+                if self.mission_delivery is not None:
+                    try:
+                        await self._core.resume_missions(space)
+                    except Exception:
+                        logger.warning("mission recovery failed in %s", space, exc_info=True)
                 await self._scheduler.refresh(space)
                 # An event accepted (202) but not handled when PPMA stopped is routed again.
                 owed = await self._core.unhandled(space)

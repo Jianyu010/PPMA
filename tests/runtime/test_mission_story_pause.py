@@ -484,7 +484,9 @@ async def test_a_received_acknowledgement_and_an_observed_stop_are_not_a_pause(
             _message(
                 InputProgressPayload(
                     delivery_keys=(DELIVERY_KEY, INPUT_KEY), phase=InputPhase.RECEIVED
-                )
+                ),
+                dispatch_id=DISPATCH_A1,
+                attempt_id=ATTEMPT_A1,
             ),
         )
 
@@ -707,8 +709,9 @@ async def test_a_pending_input_is_not_lost_or_silently_advanced_when_the_task_is
             ),
         )
 
-        assert ack.status is SubmitStatus.COMMITTED
-        assert ack.error is None
+        assert ack.status is SubmitStatus.REJECTED
+        assert ack.error is not None
+        assert ack.error.code.value == "not_ready"
         assignment = await _assignment_of(built)
         assert assignment.phase is InputPhase.RECEIVED
         assert assignment.processing_at is None
@@ -732,10 +735,12 @@ async def test_a_pending_input_is_not_lost_or_silently_advanced_when_the_task_is
             ),
         )
 
-        assert claim.status is SubmitStatus.COMMITTED
+        assert claim.status is SubmitStatus.REJECTED
+        assert claim.error is not None
+        assert claim.error.code.value == "not_ready"
         claimed = await _assignment_of(built)
-        assert claimed.phase is InputPhase.PROCESSING, "the handler does not gate on the lifecycle"
-        assert claimed.processing_at is not None
+        assert claimed.phase is InputPhase.RECEIVED, "paused execution cannot change inputs"
+        assert claimed.processing_at is None
         assert (await _task_of(built)).lifecycle is TaskLifecycle.PAUSED
         assert (await _input_of(built)).phase is InputPhase.RECEIVED, "a claim touches one record"
     finally:

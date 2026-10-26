@@ -18,6 +18,7 @@ from datetime import datetime, timedelta
 from functools import partial
 from typing import Any
 
+from ppma.common.mission_protocol import TaskLifecycle
 from ppma.core import proactivity
 from ppma.core.calibration import FAST, NORMAL
 from ppma.core.commander import allowlist, receipts
@@ -179,6 +180,16 @@ NO_INPUT = WakeInput()
 
 
 @dataclass(frozen=True, slots=True)
+class _MissionWakes:
+    """Only current Mission questions may inform an ask; stale ones retire with its commit."""
+
+    shown: tuple[StateRecord, ...]
+    stale: frozenset[str]
+    deltas: tuple[Delta, ...]
+    versions: Mapping[str, int | None]
+
+
+@dataclass(frozen=True, slots=True)
 class _GapCheck:
     """The plan check of one wake (#909): the due gaps, the markers and the plans as read before
     the ask (the post-decision check needs the plans as they will be after the commit)."""
@@ -259,6 +270,62 @@ class Wake:
         """The wake records of ``space``."""
         return list(await self._commit.state.list(space, prefix=WAKE_PREFIX))
 
+    async def _mission_wakes(self, space: str, wakes: Sequence[StateRecord]) -> _MissionWakes:
+        """Snapshot authority before asking, excluding stale requests from the model's context.
+
+        The same decision consumes their wakes and blocks outstanding requests. Their versions
+        join the normal optimistic check, so neither a newly resolved request nor changed owner
+        authority can be overwritten while the Commander thinks (#1477 B6).
+        """
+        shown: list[StateRecord] = []
+        stale: set[str] = set()
+        deltas: list[Delta] = []
+        versions: dict[str, int | None] = {}
+        for wake in wakes:
+            request_id = wake.value.get("mission_request_id")
+            if not isinstance(request_id, str):
+                shown.append(wake)
+                continue
+            request_key = mission_keys.decision_request_key(request_id)
+            record = await self._commit.state.get(space, request_key)
+            versions[request_key] = record.version if record is not None else None
+            request = MissionDecisionRequest.model_validate(record.value) if record else None
+            task = None
+            if request is not None:
+                task_key = mission_keys.task_key(request.task_id)
+                found = await self._commit.state.get(space, task_key)
+                versions[task_key] = found.version if found is not None else None
+                task = MissionTask.model_validate(found.value) if found else None
+            if (
+                request is not None
+                and request.status is DecisionStatus.READY
+                and task is not None
+                and task.lifecycle
+                not in (TaskLifecycle.REVOKED, TaskLifecycle.COMPLETED, TaskLifecycle.FAILED)
+                and (request.owner_epoch, request.task_revision)
+                == (task.owner_epoch, task.task_revision)
+            ):
+                shown.append(wake)
+                continue
+            stale.add(wake.key)
+            if request is not None and request.status not in (
+                DecisionStatus.RESOLVED,
+                DecisionStatus.BLOCKED,
+            ):
+                deltas.append(
+                    Delta(
+                        request_key,
+                        request.model_copy(
+                            update={
+                                "status": DecisionStatus.BLOCKED,
+                                "blocked_reason": "task authority changed or request is not ready",
+                                "updated_at": self._commit.clock(),
+                            }
+                        ).model_dump(mode="json"),
+                    )
+                )
+        return _MissionWakes(tuple(shown), frozenset(stale), tuple(deltas), versions)
+
     async def run(self, space: str, *, trigger: str, extra: WakeInput = NO_INPUT) -> Handled | None:
         """One wake; ``None`` when nothing woke the Commander (no records, nothing extra).
 
@@ -275,17 +342,32 @@ class Wake:
             if fast_wakes:
                 # Consume only early wakes: unrelated normal work must retain its full review.
                 wakes = fast_wakes[:8]
-            woke_by = woke_by_from(wakes, kinds=extra.kinds, refs=extra.refs, text=extra.text)
+            missions = await self._mission_wakes(space, wakes)
+            current_extra = replace(extra, deltas=(*extra.deltas, *missions.deltas))
+            woke_by = woke_by_from(
+                missions.shown, kinds=extra.kinds, refs=extra.refs, text=extra.text
+            )
             # The owner's dial (#820): kinds the level does not decide on never reach the model;
             # a wake left with none is recorded as held, its records consumed.
             level = await proactivity.load(self._commit.state, space)
             kept = proactivity.allowed(level, woke_by.kinds)
             if woke_by.kinds and not kept:
-                return await self._held(space, wakes, woke_by, level, trigger=trigger, extra=extra)
+                try:
+                    return await self._held(
+                        space,
+                        wakes,
+                        woke_by,
+                        level,
+                        trigger=trigger,
+                        extra=current_extra,
+                        mission_versions=missions.versions,
+                    )
+                except ReliedOnChanged:
+                    continue
             if kept != woke_by.kinds:
                 woke_by = woke_by.model_copy(update={"kinds": kept})
             phase = FAST if FAST_WAKE in woke_by.kinds else NORMAL
-            events = _events_of(wakes)
+            events = _events_of(missions.shown)
             woke_by = await self._with_feed_answers(space, woke_by, events, wakes)
             work = await self._commit.work(space)
             events = tuple(
@@ -334,26 +416,34 @@ class Wake:
                     if entry is not None:
                         original_events.append(entry.message)
             receipt_text = "\n".join(receipt.model_dump_json() for receipt in already.values())
-            proposal = await self._commander.wake(
-                space,
-                woke_by,
-                refresh=partial(self._late_answers, space, woke_by, _events_of(wakes), wakes),
-                fast=phase == FAST,
-                events=original_events,
-                receipt_text=receipt_text,
-                # The 30-second budget is wake-relative, so it needs a wake record to measure
-                # from. A phase forced to FAST by a pending ingestion whose wake records have
-                # all been consumed (the work-record refs alone carry it) has none: the ask runs
-                # on the default budget rather than raising on an empty ``min`` (#405 F1).
-                deadline=(
-                    min(datetime.fromisoformat(str(wake.value["at"])) for wake in wakes)
-                    + timedelta(seconds=30)
+            proposal = (
+                await self._commander.wake(
+                    space,
+                    woke_by,
+                    refresh=partial(self._late_answers, space, woke_by, _events_of(wakes), wakes),
+                    fast=phase == FAST,
+                    events=original_events,
+                    receipt_text=receipt_text,
+                    # The 30-second budget is wake-relative, so it needs a wake record to measure
+                    # from. A phase forced to FAST by a pending ingestion whose wake records have
+                    # all been consumed (the work-record refs alone carry it) has none: the ask runs
+                    # on the default budget rather than raising on an empty ``min`` (#405 F1).
+                    deadline=(
+                        min(datetime.fromisoformat(str(wake.value["at"])) for wake in wakes)
+                        + timedelta(seconds=30)
+                    )
+                    if phase == FAST and wakes
+                    else None,
                 )
-                if phase == FAST and wakes
-                else None,
+                if missions.shown or extra.kinds
+                else CommandProposal(
+                    review="Retired a stale Mission decision request without asking the Commander"
+                )
             )
-            snapshot: dict[str, int | None] = {}
+            snapshot: dict[str, int | None] = dict(missions.versions)
             for key in proposal.relied_on:
+                if key in snapshot:
+                    continue  # Mission authority was captured before the ask, never after it.
                 if key in before:
                     snapshot[key] = before[key]
                 elif key.startswith("surface/"):
@@ -374,8 +464,9 @@ class Wake:
                     phase=phase,
                     flows=flows,
                     trigger=trigger,
-                    extra=extra,
+                    extra=current_extra,
                     plan_check=plan_check,
+                    stale_missions=missions.stale,
                 )
             except ReliedOnChanged:
                 logger.info("v0 wake on %s: a relied-on entry changed; asking again", trigger)
@@ -569,6 +660,7 @@ class Wake:
         trigger: str,
         extra: WakeInput,
         plan_check: _GapCheck = NO_GAPS,
+        stale_missions: frozenset[str] = frozenset(),
     ) -> Handled:
         consumed = tuple(Delta(key=record.key, value=None) for record in wakes)
         # A failed ask decided nothing, so the finished work it read stays open: the next decision
@@ -681,13 +773,13 @@ class Wake:
             ]
             for wake in wakes:
                 request_id = wake.value.get("mission_request_id")
-                if not isinstance(request_id, str):
+                if not isinstance(request_id, str) or wake.key in stale_missions:
                     continue
                 request_record = await self._commit.state.get(
                     space, mission_keys.decision_request_key(request_id)
                 )
                 if request_record is None:
-                    raise ValueError("mission wake lost its decision request")
+                    raise ReliedOnChanged
                 request = MissionDecisionRequest.model_validate(request_record.value)
                 task_record = await self._commit.state.get(
                     space, mission_keys.task_key(request.task_id)
@@ -697,7 +789,7 @@ class Wake:
                     task.owner_epoch,
                     task.task_revision,
                 ):
-                    raise ValueError("mission decision authorization changed during the ask")
+                    raise ReliedOnChanged
                 deltas.append(
                     Delta(
                         request_record.key,
@@ -1035,6 +1127,7 @@ class Wake:
         *,
         trigger: str,
         extra: WakeInput,
+        mission_versions: Mapping[str, int | None] | None = None,
     ) -> Handled:
         """The dial held this wake (#820): its records consumed, no model call, and a held
         record the owner's counts read (older ones pruned)."""
@@ -1053,6 +1146,8 @@ class Wake:
         )
 
         async def build(version: int) -> ActivationDecision:
+            if mission_versions and await self._relied_on_changed(space, mission_versions, ()):
+                raise ReliedOnChanged
             return decision(
                 decision_id,
                 rationale=rationale,

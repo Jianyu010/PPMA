@@ -12,7 +12,7 @@ from ppma.core import records
 from ppma.core.commit import Applied, Committer
 from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, DecisionKind, Delta, StaleDecision
-from ppma.core.mission_control import keys
+from ppma.core.mission_control import keys, lifecycle
 from ppma.core.mission_control.assignment import assign_context
 from ppma.core.mission_control.backlog import return_backlog
 from ppma.core.mission_control.decision_requests import refresh_decisions
@@ -37,6 +37,8 @@ from ppma_contracts.dispatches import DispatchStatus
 
 RESULT_ADAPTER = TypeAdapter(DispatchResult)
 STAGED_PREFIX = "staged_mission_results/"
+COMMIT_ATTEMPTS = 8
+"""Use the Core's bounded CAS retry budget (facade/commits.ATTEMPTS), without model retries."""
 
 
 class MissionBlocked(ValueError):
@@ -117,7 +119,7 @@ class MissionOperations:
     async def handle(self, space: str, operation: MissionOperation) -> Handled:
         """Authorize afresh after a competing commit; no Host storage write path."""
         async with self._locks.setdefault(space, asyncio.Lock()):
-            for retry in range(3):
+            for retry in range(COMMIT_ATTEMPTS):
                 version = await self.state.version(space)
                 plan = await self._plan(space, operation)
                 if plan is not None:
@@ -130,8 +132,9 @@ class MissionOperations:
                             expected_version=version,
                         )
                     except StaleDecision:
-                        if retry == 2:
+                        if retry == COMMIT_ATTEMPTS - 1:
                             raise
+                        await asyncio.sleep(0)  # Let a competing result review finish its commit.
                         continue
                     version = committed.version
                 return Handled(
@@ -365,12 +368,24 @@ class MissionOperations:
             wire.TaskLifecycle.REVOKED,
         ):
             return None
-        if operation is wire.ControlOperation.PAUSE and task.lifecycle is wire.TaskLifecycle.PAUSED:
+        if operation is wire.ControlOperation.PAUSE and task.lifecycle in (
+            wire.TaskLifecycle.PAUSING,
+            wire.TaskLifecycle.PAUSED,
+        ):
             return None
         epoch = task.owner_epoch
         bound = task.binding
-        if bound is None:
-            raise ValueError("task has no execution to control")
+        attempts = tuple(
+            MissionAttempt.model_validate(record.value)
+            for record in await self.state.list(space, prefix=keys.ATTEMPTS_PREFIX)
+            if record.value.get("task_id") == task.task_id
+        )
+        idle = task.execution in (
+            wire.ExecutionCondition.STOPPED,
+            wire.ExecutionCondition.FAILED,
+        ) and not any(item.live for item in attempts)
+        if bound is None and not idle and operation is wire.ControlOperation.PAUSE:
+            raise ValueError("unbound task has an unreconciled execution to control")
         changed = task.model_copy(
             update={
                 "task_revision": task.task_revision + 1,
@@ -389,8 +404,12 @@ class MissionOperations:
             request_revision=changed.task_revision,
             current_epoch=changed.owner_epoch,
             target_epoch=epoch,
-            dispatch_id=bound.dispatch_id if operation is wire.ControlOperation.PAUSE else None,
-            attempt_id=bound.attempt_id if operation is wire.ControlOperation.PAUSE else None,
+            dispatch_id=bound.dispatch_id
+            if bound is not None and operation is wire.ControlOperation.PAUSE
+            else None,
+            attempt_id=bound.attempt_id
+            if bound is not None and operation is wire.ControlOperation.PAUSE
+            else None,
             target_attempts=tuple(
                 record.value["attempt_id"]
                 for record in await self.state.list(space, prefix=keys.ATTEMPTS_PREFIX)
@@ -425,13 +444,40 @@ class MissionOperations:
                 self.state, space, task.task_id, now=now, wake_id=self.ids()
             )
             withdrawn.extend(pending)
-        attempts = tuple(
-            MissionAttempt.model_validate(record.value)
-            for record in await self.state.list(space, prefix=keys.ATTEMPTS_PREFIX)
-            if record.value.get("task_id") == task.task_id
-        )
+        if bound is None and idle:
+            # No execution can receive a pair-scoped pause or prove an empty remote stop.
+            # Core settles this owner authorization itself, in the same provenance-bearing
+            # commit as revocation, backlog return and safe lock release; never invent a pair.
+            step = lifecycle.next_step(
+                task.lifecycle,
+                wire.ExecutionCondition.STOPPED,
+                lifecycle.LifecycleAction(operation.value),
+            )
+            if not step.accepted:
+                raise ValueError(step.reason)
+            changed = changed.model_copy(
+                update={
+                    "lifecycle": step.lifecycle,
+                    "execution": step.execution,
+                    "resource_locks": (),
+                }
+            )
+            return MissionCommit(
+                records=(
+                    changed,
+                    control.model_copy(update={"state": ControlState.STOPPED}),
+                    *withdrawn,
+                ),
+                extra=wakes,
+                deletes=tuple(
+                    record.key
+                    for record in await self.state.list(space, prefix=keys.LOCKS_PREFIX)
+                    if record.value.get("task_id") == task.task_id
+                ),
+            )
         if (
             task.managed
+            and bound is not None
             and attempts
             and not any(item.launch_claimed and item.live for item in attempts)
         ):

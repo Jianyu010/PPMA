@@ -6,7 +6,12 @@ from ppma.core import records
 from ppma.core.flow.labels import SENSITIVE
 from ppma.core.flow.load import load_labeller
 from ppma.core.mission_control import keys
-from ppma.core.mission_control.models import MissionInput, MissionInputAttempt, MissionTask
+from ppma.core.mission_control.models import (
+    InputDisposition,
+    MissionInput,
+    MissionInputAttempt,
+    MissionTask,
+)
 from ppma.core.surface.entry import EventSource
 from ppma.storage.ports.read import StateReader
 from ppma_contracts.envelope import Message
@@ -32,7 +37,9 @@ async def assign_context(
     )
     assignments, context_keys = [], []
     binding = keys.binding_key(task.owner_epoch, task.binding.dispatch_id, task.binding.attempt_id)
-    for item in [item for item in logical if item.open][:64]:
+    for item in [
+        item for item in logical if item.open and item.disposition is InputDisposition.NONE
+    ][:64]:
         if item.content is None or item.content.text is None:
             raise ValueError("pending input content is unavailable")
         event = Message.model_validate_json(item.content.text)

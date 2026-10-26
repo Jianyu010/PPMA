@@ -9,6 +9,7 @@ from ppma.core.flow.labels import SENSITIVE
 from ppma.core.flow.load import load_labeller
 from ppma.core.mission_control import inputs, keys
 from ppma.core.mission_control.models import (
+    InputDisposition,
     MissionInput,
     MissionInputAttempt,
     MissionOutbox,
@@ -173,17 +174,30 @@ class MissionScanner:
                     key = keys.input_record_key(task.task_id, message.id, "event")
                     previous = changes.get(key) or await self.state.get(space, key)
                     if previous is None:
-                        if count >= inputs.PENDING_CAP or not (
-                            set(label.value for label in labels) - {"general"}
-                        ) <= set(allowed):
+                        if count >= inputs.PENDING_CAP:
                             break
+                        blocked = not (set(label.value for label in labels) - {"general"}) <= set(
+                            allowed
+                        )
                         item = MissionInput(
                             task_id=task.task_id,
                             event_id=message.id,
                             ledger_seq=entry.seq,
                             route_refs=(route.route_id,),
                             labels=labels,
-                            content=wire.ContentRef(
+                            disposition=(
+                                InputDisposition.BLOCKED if blocked else InputDisposition.NONE
+                            ),
+                            disposition_reason=(
+                                "event sensitivity exceeds the dispatch authorization"
+                                if blocked
+                                else None
+                            ),
+                            # Keep the ledger reference and reason, never copy unauthorized data
+                            # into the task context. A blocked match must not pin the route cursor.
+                            content=None
+                            if blocked
+                            else wire.ContentRef(
                                 kind=wire.ContentKind.TEXT,
                                 text=message.model_dump_json(),
                                 labels=labels,

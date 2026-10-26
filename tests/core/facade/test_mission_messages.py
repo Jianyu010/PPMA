@@ -168,7 +168,7 @@ def _needs_pair(payload: object) -> bool:
     if isinstance(payload, ExecutionStatusPayload):
         return True
     if isinstance(payload, InputProgressPayload):
-        return payload.phase is not InputPhase.RECEIVED
+        return True
     if isinstance(payload, ControlResultPayload):
         return not payload.attempts
     return False

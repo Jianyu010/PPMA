@@ -105,7 +105,7 @@ def test_a_mission_only_space_is_marked_so_a_restart_finds_it(tmp_path: Path) ->
 
 def test_startup_surveys_and_resumes_the_work_a_crash_left_behind(tmp_path: Path) -> None:
     """``start`` runs the §17 survey for every marked space and commits its one resume plan."""
-    built = helpers.build_runtime(tmp_path)
+    built = helpers.build_runtime(tmp_path, missions_inbox=_Inbox())
 
     async def scenario() -> None:
         assert built.committer is not None

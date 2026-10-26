@@ -74,6 +74,7 @@ class MissionHost:
         self._closing = False
         self._surveyed: set[tuple[str, str]] = set()
         self._waiting: set[tuple[str, str]] = set()
+        self._review_tasks: dict[tuple[str, str], asyncio.Task[None]] = {}
 
     async def operation(self, space: str, kind: str, task_id: str, **values: Any) -> Handled:
         """All authoritative work enters Core.handle through the mechanical mission lane."""
@@ -392,7 +393,28 @@ class MissionHost:
                 {**item, "created_at": item["created_at"].isoformat()} for item in artifacts
             ),
         )
-        await self._send_staged(space, binding.attempt_id)
+        self._queue_review(space, binding.attempt_id)
+
+    def _queue_review(self, space: str, attempt_id: str) -> None:
+        """Review durable proposals independently of physical controls and the mechanical drain.
+
+        A parked engine may hold a background report, never the executor result lock or Host
+        control delivery. At most one report per attempt and 64 per Host are in flight; the
+        durable staged records are retried after failure/restart or when a batch slot opens.
+        """
+        key = (space, attempt_id)
+        if self._closing or key in self._review_tasks or len(self._review_tasks) >= 64:
+            return
+        task = asyncio.create_task(self._send_staged(space, attempt_id))
+        self._review_tasks[key] = task
+
+        def finished(done: asyncio.Task[None]) -> None:
+            self._review_tasks.pop(key, None)
+            if not done.cancelled() and (error := done.exception()) is not None:
+                logger.warning("staged mission review remains owed: %s", error)
+            self.on_change()
+
+        task.add_done_callback(finished)
 
     async def _send_staged(self, space: str, attempt_id: str) -> None:
         staged = await self.state.get(space, STAGED_PREFIX + attempt_id)
@@ -460,7 +482,7 @@ class MissionHost:
                 self._surveyed.add(identity)
         for record in await self.state.list(space, prefix=STAGED_PREFIX):
             if not record.value.get("reviewed"):
-                await self._send_staged(space, record.key.removeprefix(STAGED_PREFIX))
+                self._queue_review(space, record.key.removeprefix(STAGED_PREFIX))
             elif not self.executor.owns_attempt(
                 str(record.value["dispatch_id"]), str(record.value["attempt_id"])
             ):
@@ -495,11 +517,15 @@ class MissionHost:
 
     def busy(self) -> bool:
         """Live Missions work participates in Runtime.settle."""
-        return self.executor.busy()
+        return self.executor.busy() or bool(self._review_tasks)
 
     async def close(self) -> None:
         """Stop execution while Core lanes are still open to accept final proposals."""
         self._closing = True
+        reviews = tuple(self._review_tasks.values())
+        for task in reviews:
+            task.cancel()
+        await asyncio.gather(*reviews, return_exceptions=True)
         await self.executor.close()
         for peer in self.peers.values():
             await peer.proxy.drain()

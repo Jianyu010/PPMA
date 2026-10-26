@@ -6,7 +6,6 @@ dedupe against the Core's durable receipt, and hand it to the Core on the missio
 things it must never do: compute a receipt, accept on a lane failure, or answer a refusal itself.
 """
 
-import logging
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
 
@@ -44,7 +43,6 @@ from ppma.runtime.mission_bridge import (
     mission_lane_profile,
     sender_key_of,
 )
-from ppma_contracts.envelope import Message
 from ppma_contracts.ids import new_ulid
 from tests.mission_contract import fixtures
 from tests.runtime.helpers import event
@@ -494,116 +492,48 @@ async def test_a_snapshot_read_without_a_task_id_is_denied(clock: ManualClock) -
     assert core.snapshot_calls == []
 
 
-# ---------------------------------------------------------------- the doorbell fan-out (§14.2)
+# ---------------------------------------------------------- trusted in-process ingress (#1477 F3)
 
 
-def _recorded(message: MissionToCore, *, app_type: str | None = None) -> Message:
-    """The app message one envelope is recorded as: type on the envelope, body in the payload."""
-    body = message.model_dump(mode="json")
-    payload = {key: value for key, value in body.items() if key not in {"type", "space"}}
-    return event(
+def test_the_mission_gateway_exposes_no_app_recording_hook(clock: ManualClock) -> None:
+    """App event recording must never acquire the authority of the internal Mission peer."""
+    core = FakeCore()
+    bridge = _bridge(core, FakeSink(core), clock)
+    for name in ("recorded_envelope", "ingest_recorded", "recorded", "drain_pending"):
+        assert not hasattr(bridge, name), f"app recording must not enter Missions through {name}"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "app_type",
+    [
+        "execution.status",
+        "control.result",
+        "input.progress",
+        "route.request",
+        "mission.report",
+        "decision.request",
+        "notes.page_saved",
+    ],
+)
+async def test_an_app_envelope_is_not_a_raw_internal_mission_envelope(
+    clock: ManualClock, app_type: str
+) -> None:
+    """A valid mission body nested in an app envelope is still untrusted app data."""
+    core = FakeCore()
+    sink = FakeSink(core)
+    bridge = _bridge(core, sink, clock)
+    message = _status()
+    app_message = event(
         _SPACE,
-        app_type or message.type,
-        payload=payload,
+        app_type,
+        payload=message.model_dump(mode="json"),
         message_id=message.message_id,
     )
 
+    with pytest.raises(MissionProtocolError):
+        await bridge.submit_raw(app_message.model_dump(mode="json"))
 
-@pytest.mark.anyio
-async def test_a_recorded_envelope_is_fanned_out_once_and_a_replay_is_not(
-    clock: ManualClock,
-) -> None:
-    """The doorbell hook accepts an envelope once; an already-receipted replay is not re-queued."""
-    core = FakeCore()
-    message = _status()
-    sink = FakeSink(
-        core,
-        receipt=SubmitReceipt(
-            message_id=message.message_id, status=SubmitStatus.COMMITTED, commit_ref="commit-1"
-        ),
-    )
-    bridge = _bridge(core, sink, clock)
-    recorded = _recorded(message)
-
-    bridge.ingest_recorded(_SPACE, recorded, 80)
-    assert bridge.recorded == 1
-    await bridge.drain_pending()
-
-    assert [queued.message_id for _, queued in sink.queued] == [message.message_id]
-    assert sink.queued[0][1].space == _SPACE, "the space is the argument, not the payload"
-    assert sink.queued[0][1] == message
-
-    bridge.ingest_recorded(_SPACE, recorded, 80)
-    await bridge.drain_pending()
-
-    assert bridge.recorded == 2
-    assert len(sink.queued) == 1, "the durable receipt makes the replay idempotent"
-
-
-@pytest.mark.anyio
-async def test_a_payload_key_cannot_override_the_hosts_own_keys(clock: ManualClock) -> None:
-    """A recorded body carrying transport keys is data: the Host's keys are written last (§14.1)."""
-    core = FakeCore()
-    legitimate = _status()
-    sink = FakeSink(core)
-    bridge = _bridge(core, sink, clock)
-    hostile = {
-        **legitimate.model_dump(mode="json"),
-        "type": "task.control",
-        "message_id": new_ulid(),
-        "space": "another-space",
-    }
-    recorded = event(_SPACE, legitimate.type, payload=hostile, message_id=legitimate.message_id)
-
-    bridge.ingest_recorded(_SPACE, recorded, 15)
-    await bridge.drain_pending()
-
-    assert [queued.message_id for _, queued in sink.queued] == [legitimate.message_id]
-    assert sink.queued[0][1] == legitimate, "the body cannot rename or refile the message"
-
-
-@pytest.mark.anyio
-async def test_a_recorded_non_mission_message_is_left_untouched(clock: ManualClock) -> None:
-    """An ordinary app event is not a mission envelope and is not fanned out."""
-    core = FakeCore()
-    sink = FakeSink(core)
-    bridge = _bridge(core, sink, clock)
-
-    bridge.ingest_recorded(_SPACE, event(_SPACE, "notes.page_saved"), 12)
-    await bridge.drain_pending()
-
-    assert bridge.recorded == 0
     assert sink.queued == []
-
-
-@pytest.mark.anyio
-async def test_a_recorded_core_bound_type_is_not_taken_as_inbound(clock: ManualClock) -> None:
-    """A Core -> Missions type recorded as an app message is not inbound traffic."""
-    core = FakeCore()
-    sink = FakeSink(core)
-    bridge = _bridge(core, sink, clock)
-
-    bridge.ingest_recorded(_SPACE, event(_SPACE, "task.control"), 13)
-    await bridge.drain_pending()
-
-    assert bridge.recorded == 0
-    assert sink.queued == []
-
-
-@pytest.mark.anyio
-async def test_a_recorded_envelope_that_does_not_parse_never_blocks_the_doorbell(
-    clock: ManualClock, caplog: pytest.LogCaptureFixture
-) -> None:
-    """The hook is synchronous and never raises: the ledger keeps the fact and the Core the key."""
-    core = FakeCore()
-    sink = FakeSink(core)
-    bridge = _bridge(core, sink, clock)
-    broken = event(_SPACE, "execution.status", payload={"garbage": True}, message_id=new_ulid())
-
-    with caplog.at_level(logging.WARNING):
-        bridge.ingest_recorded(_SPACE, broken, 14)
-        await bridge.drain_pending()
-
-    assert bridge.recorded == 1
-    assert sink.queued == []
-    assert "rejected" in caplog.text
+    assert core.receipts == {}
+    assert core.receipt_calls == []

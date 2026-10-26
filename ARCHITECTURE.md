@@ -581,6 +581,28 @@ Missions proposes; the Core decides and commits. This is the seam that carries t
 `docs/specs/missions-message-protocol-v0.md` (version 0.1) plus the Core/Host machinery behind it.
 Missions stays its own component and reaches PPMA only over that protocol.
 
+The managed stack is opt-in with `PPMA_MISSIONS=on` (default off, #1477). With it off,
+ordinary dispatches use `DispatchRunner`; existing managed/unknown attempts remain durable and
+are never replayed through that path. Explicit peer injection opts in unless `off` is set.
+Owner controls and managed recovery require the stack to be enabled. ADR-0044 is accepted with
+the staged-rollout gaps recorded there and tracked in #1492; offline tests do not prove live
+acceptance.
+
+The gateway is an internal in-process capability. App messages on `/messages` remain ordinary
+facts even when their type matches a Mission protocol type; they cannot supply a sender identity
+or confirm a stop. Doorbell fan-out only wakes the durable event scanner. A selected event beyond
+the dispatch's clearance gets an explicit blocked reference without copying its payload, and
+the cursor continues to later authorized events. Blocked inputs are excluded from next-turn
+context. Current-owner/lifecycle and assignment checks apply to input ACKs as well as processing
+claims. Ended attempts cannot be relabelled by later execution status; revocation is resolved
+only from complete stop evidence. Stale Mission decision wakes are retired without discarding
+coalesced user work or overwriting concurrently resolved requests.
+Terminal proposals are durably staged before model review. The Host schedules review separately
+from its mechanical drain, with one task per attempt and at most 64 in flight; a parked engine
+cannot hold a result lock or physical stop confirmation. Staged results remain recoverable after
+cancellation/restart. Pausing/stopped attempts cannot consume buffered input; terminal-task data
+intents receive non-retryable dispositions instead of an endless retry loop.
+
 - **Protocol** (`common/mission_protocol.py`, v0): frozen envelopes in both directions, typed
   payloads, submit/delivery receipts, snapshot reads and the three ports Missions holds
   (`MissionGateway`, `MissionInbox`, `TaskSnapshotReader`). Parsing keeps `unsupported_version`,
@@ -608,8 +630,9 @@ Missions stays its own component and reaches PPMA only over that protocol.
   a stop, and a missing liveness record stays missing.
 - **Host transport** (`runtime/mission_bridge.py`, `runtime/mission_delivery.py`): the bridge is the
   gateway Missions submits to and reads snapshots from; it queues a message on the model-free
-  `missions` lane and reads the receipt back, so it never invents an acceptance. The doorbell fans
-  a recorded envelope out to the mission consumers before the intake filter screens it (§14.2). The
+  `missions` lane and reads the receipt back, so it never invents an acceptance. The doorbell wakes
+  route scanning for recorded app facts before the intake filter screens them (§14.2); it never
+  converts them to internal Mission envelopes. The
   delivery side drains the committed outbox, rechecks egress per operation against committed state,
   and commits every outcome through the Core; the retry ladder settles at 30 s and the data budget
   is 120/hour with a burst of 10, both durable. The lane follows the work: a message the Core

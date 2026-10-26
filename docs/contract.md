@@ -624,6 +624,11 @@ app's, so copied facts are still matched for a `ui.*` addressed to it.
 
 ### Local Missions supervision (#1030, #1152)
 
+Managed execution and owner mutations require `PPMA_MISSIONS=on`; the default is off until
+live acceptance and a later owner rollout decision (#1477). Reads and persisted artifacts remain
+available with it off. Existing managed/unknown attempts are retained, never replayed through
+the legacy runner. Explicit injected peers opt in unless the owner explicitly sets `off`.
+
 The default server exposes owner-only loopback endpoints (these are not app contract commands):
 `GET /_local/missions?space=me`,
 `POST /_local/missions/{task_id}/control/{operation}?space=me`, and
@@ -634,6 +639,14 @@ and future `expires_at`; route requests still undergo the Core's subset proof. U
 confirmed paused attempt; tool scope may only narrow. Engine/model overrides are explicitly
 unsupported by this backend. See [local testing](plans/missions-integration-testing.md).
 The public `/v0` app contract and generated schemas are unchanged.
+
+Ordinary App events remain facts even if they use an internal Mission message type. The app
+messages endpoint cannot authenticate a Mission peer or mutate its control state. Internal
+protocol traffic uses only the trusted in-process gateway. Every input-progress phase, including
+`received`, must belong to the current owner and a live task; assignment ACKs name the matching
+dispatch/attempt. An unbound task with no possibly-live attempt can be paused or revoked by a
+Core-only audited transition, with no fabricated execution pair or impossible remote stop ACK.
+Missing stop evidence leaves revocation retryable and resources held.
 
 
 ### Local task artifact retrieval

@@ -1,0 +1,108 @@
+"""PR #1477 B4: a forbidden event is disposed explicitly without stalling its route."""
+
+import pytest
+
+from ppma.common.mission_protocol import (
+    ExecutionBinding,
+    ExecutionCondition,
+    MatchClause,
+    MissionMatcher,
+)
+from ppma.core import records
+from ppma.core.decisions import DispatchRequest
+from ppma.core.flow.state import label_key
+from ppma.core.mission_control import keys
+from ppma.core.mission_control.models import MissionInput, MissionScan
+from ppma.core.mission_control.plan import MissionCommit, MissionWrite
+from ppma.hyper_agent.ports.harness import Budget
+from ppma_contracts.envelope import Kind, Message, Source
+from ppma_contracts.ids import new_ulid
+from tests.core.facade.test_mission_messages import (
+    AT,
+    ATTEMPT_ID,
+    DISPATCH_ID,
+    SPACE,
+    TASK_ID,
+    Harness,
+    _route,
+    _scope,
+)
+
+
+@pytest.mark.anyio
+async def test_sensitive_match_does_not_hide_later_authorized_input() -> None:
+    from ppma.core.mission_control.scanning import MissionScanner
+
+    harness = Harness()
+    matcher = MissionMatcher(clauses=(MatchClause(app="calendar"),))
+    task = await harness.task(
+        source_dispatch_id=DISPATCH_ID,
+        binding=ExecutionBinding(
+            dispatch_id=DISPATCH_ID,
+            attempt_id=ATTEMPT_ID,
+            status=ExecutionCondition.RUNNING,
+            status_sequence=1,
+            start_revision=0,
+        ),
+    )
+    route = _route().model_copy(update={"matcher": matcher, "start_sequence": 0})
+    await harness.seed(task, _scope().model_copy(update={"matcher": matcher}), route)
+    request = DispatchRequest(
+        title="brief",
+        goal="brief",
+        completion_criteria=(),
+        context=(),
+        budget=Budget(max_wall_seconds=60),
+        sensitivity=frozenset(),
+    )
+    await harness.committer.commit_mission(
+        SPACE,
+        MissionCommit(
+            extra=(
+                MissionWrite(
+                    records.dispatch_key(DISPATCH_ID), records.dispatch_request_fields(request)
+                ),
+                MissionWrite(label_key("calendar.plain"), {"sensitivity": "general"}),
+                MissionWrite(label_key("calendar.health"), {"sensitivity": "health"}),
+            )
+        ),
+        trigger="test.seed",
+    )
+    events = [
+        Message(
+            id=new_ulid(),
+            kind=Kind.EVENT,
+            type=event_type,
+            space=SPACE,
+            source=Source(app="calendar", app_version="1"),
+            occurred_at=AT,
+            payload={"private": "must not enter the task context"},
+        )
+        for event_type in ("calendar.plain", "calendar.health", "calendar.plain")
+    ]
+    for event in events:
+        await harness.ledger.append(SPACE, event)
+    scanner = MissionScanner(harness.state, harness.ledger, ids=new_ulid, clock=lambda: AT)
+    plan = await scanner.plan(SPACE)
+    assert plan is not None
+    await harness.committer.commit_mission(SPACE, plan, trigger="mission.scan")
+    last = await harness.state.get(SPACE, keys.input_record_key(TASK_ID, events[-1].id, "event"))
+    assert last is not None, "the event after the forbidden one must still be registered"
+    blocked = MissionInput.model_validate(
+        await harness.stored(keys.input_record_key(TASK_ID, events[1].id, "event"))
+    )
+    assert blocked.disposition.value == "blocked"
+    assert blocked.disposition_reason
+    assert blocked.content is None
+    assert {intent.body["payload"]["event_id"] for intent in plan.intents} == {
+        events[0].id,
+        events[2].id,
+    }
+    scan = MissionScan.model_validate(await harness.stored(keys.scan_key(route.route_id)))
+    assert scan.cursor >= 3
+    assert scan.live_joined
+    assert (await harness.stored(keys.route_key(route.route_id)))["state"] == "active"
+    from ppma.core.mission_control.assignment import assign_context
+
+    _, context_keys = await assign_context(harness.state, SPACE, task, now=AT)
+    assert len(context_keys) == 2, "blocked data cannot prevent the next authorized turn"

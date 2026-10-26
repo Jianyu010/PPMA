@@ -1,4 +1,4 @@
-"""Host-side inbound mission transport: authenticate, validate, dedupe, fan out (§14-§16).
+"""Host-only inbound mission transport: validate and dedupe trusted peer messages (§14-§16).
 
 Missions never reaches the Core's commit authority directly. Two Host jobs live here:
 
@@ -14,7 +14,10 @@ Missions never reaches the Core's commit authority directly. Two Host jobs live 
   the Core must still make while the engine is offline (``ppma.core.triggers.is_model_free``) does
   not queue behind an item waiting on a model or on a dead Missions peer.
 
-Nothing here reasons, writes storage or calls a model: the bridge is an authenticated adapter.
+Only the in-process Missions peer receives this gateway. App events never enter this adapter: an
+app-reported type/task id is data, not proof that the sender owns that Mission. Ordinary app
+events may still wake the separate durable route scanner without becoming protocol traffic.
+Nothing here reasons, writes storage or calls a model.
 """
 
 import asyncio
@@ -26,7 +29,6 @@ from typing import Any, Protocol
 from pydantic import ValidationError
 
 from ppma.common.mission_protocol import (
-    MISSION_TO_CORE_TYPES,
     MissionErrorCode,
     MissionProtocolError,
     MissionToCore,
@@ -48,7 +50,6 @@ from ppma.core.triggers import (
     is_model_free,
 )
 from ppma.runtime.lanes import LaneItem, Lanes
-from ppma_contracts.envelope import Message
 
 logger = logging.getLogger(__name__)
 
@@ -70,8 +71,9 @@ ReceiptWait = Callable[[float], Awaitable[None]]
 def sender_key_of(task_id: str) -> str:
     """The authorization namespace of one task's messages: ``task:<task_id>`` (handoff §12.1).
 
-    The Core re-verifies it against the committed ``MissionTask``, so the bridge derives it from
-    the envelope rather than accepting a namespace a sender names for itself.
+    The Core re-verifies it against the committed ``MissionTask``. This namespace correlates
+    trusted in-process peer messages; deriving it from a task id does not authenticate an app.
+    The bridge must never be exposed as an app event consumer.
     """
     return f"task:{task_id}"
 
@@ -88,12 +90,6 @@ def mission_lane_profile(trigger: Trigger) -> Profile | None:
     if isinstance(trigger, MissionMessageTrigger):
         return MISSIONS if is_model_free(trigger) else BACKGROUND
     return None
-
-
-def _consume(done: Any) -> None:
-    """Consume a fire-and-forget task's outcome so asyncio never reports it as never retrieved."""
-    if not done.cancelled():
-        done.exception()
 
 
 class MissionCore(Protocol):
@@ -154,7 +150,10 @@ class LaneTriggerSink:
 
 
 class MissionBridge:
-    """The Host's ``MissionGateway`` and ``TaskSnapshotReader`` (handoff §9, §14.2, §15)."""
+    """The Host-only ``MissionGateway``/``TaskSnapshotReader`` for its in-process peer.
+
+    ``submit`` and ``submit_raw`` are internal capabilities, not app event ingress.
+    """
 
     def __init__(
         self,
@@ -175,13 +174,6 @@ class MissionBridge:
         self._receipt_interval = receipt_interval
         self._space = space
         """When set, the bridge is bound to one space and refuses a message from another."""
-        self._pending: set[asyncio.Task[None]] = set()
-        self._recorded = 0
-
-    @property
-    def recorded(self) -> int:
-        """How many recorded mission envelopes the doorbell fan-out accepted (§14.2)."""
-        return self._recorded
 
     async def submit(self, message: MissionToCore) -> SubmitReceipt:
         """``MissionGateway.submit``: record, commit or reject one typed message (§9).
@@ -240,74 +232,6 @@ class MissionBridge:
                 ),
             )
         return await self._core.get_mission_snapshot(space, task_id, min_revision=min_revision)
-
-    def recorded_envelope(self, space: str, message: Message) -> dict[str, Any] | None:
-        """The raw Missions -> Core envelope one recorded message carries, or ``None``.
-
-        Missions may hand its message in through :meth:`submit`; when a mission envelope is instead
-        recorded as an app message, its ``type`` is the mission type and its ``payload`` is the
-        envelope body. The ledger already deduplicated on ``message.id``, so this is the only call
-        for that id and the idempotency record is keyed by it.
-
-        The four keys the Host owns are written last, so a body carrying its own ``message_id``,
-        ``space`` or ``type`` cannot rename the message it is, nor file it under another space: an
-        app message is data, and this is the boundary where it stops being able to speak for the
-        transport (§14.1).
-        """
-        if message.type not in MISSION_TO_CORE_TYPES:
-            return None
-        if self._space is not None and space != self._space:
-            # A bridge pinned to one space serves that space's envelopes and no other, so a
-            # recorded message from elsewhere is left to the space that owns it.
-            return None
-        return {**message.payload, "type": message.type, "message_id": message.id, "space": space}
-
-    def ingest_recorded(self, space: str, message: Message, seq: int) -> None:
-        """The doorbell fan-out hook: accept one recorded envelope WITHOUT blocking (§14.2).
-
-        The normal intake filter's hold must not suppress this consumer's obligation, so the
-        doorbell calls it right after recording. It never waits on the missions lane, a model or a
-        slow Missions peer: the envelope is scheduled as a background task, and the obligation is
-        durable anyway (the ledger holds the fact and the Core keys the receipt by message id), so
-        a crash before the task runs is recovered rather than lost. A non-mission message is left
-        untouched.
-        """
-        raw = self.recorded_envelope(space, message)
-        if raw is None:
-            return
-        task = asyncio.create_task(self._accept_raw(raw))
-        self._pending.add(task)
-        task.add_done_callback(self._forget)
-        self._recorded += 1
-
-    async def drain_pending(self) -> None:
-        """Await the background envelopes the doorbell handed over; for an orderly shutdown."""
-        pending = tuple(self._pending)
-        if pending:
-            await asyncio.gather(*pending, return_exceptions=True)
-
-    def _forget(self, done: Any) -> None:
-        """Drop a finished background envelope and consume its outcome (§14.2)."""
-        self._pending.discard(done)
-        _consume(done)
-
-    async def _accept_raw(self, raw: Mapping[str, Any]) -> None:
-        """Background: validate one doorbell-recorded envelope and hand it to the Core.
-
-        A refusal is logged, never raised: the doorbell hook must not block intake, and the ledger
-        already holds the recorded fact a retry or a repair reconciles from. Logging it keeps a
-        malformed envelope from disappearing without a trace.
-        """
-        try:
-            receipt = await self.submit_raw(raw)
-        except MissionProtocolError as exc:
-            logger.warning("a recorded mission envelope was rejected: %s", exc)
-            return
-        if receipt.status is SubmitStatus.REJECTED:
-            explanation = receipt.error.explanation if receipt.error is not None else "no reason"
-            logger.warning(
-                "a recorded mission envelope %s was rejected: %s", receipt.message_id, explanation
-            )
 
     async def _accept(self, message: MissionToCore) -> SubmitReceipt:
         """Dedupe against the durable receipt, queue the trigger, then read the receipt back."""

@@ -739,6 +739,26 @@ def test_the_coalescing_window_is_five_seconds_on_the_exact_resource_and_version
 # ---------------------------------------------------------------- per-operation recheck (§14)
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "lifecycle", [TaskLifecycle.REVOKED, TaskLifecycle.COMPLETED, TaskLifecycle.FAILED]
+)
+async def test_terminal_task_data_is_not_retried_forever(
+    clock: ManualClock,
+    lifecycle: TaskLifecycle,
+) -> None:
+    harness = Harness(clock=clock)
+    await harness.seed(_task(lifecycle=lifecycle))
+    for kind in (OutboxKind.EVENT_INPUT, OutboxKind.SNAPSHOT):
+        verdict = await CommittedEgress(harness.state)(_request(kind=kind))
+        assert not verdict.allowed
+        assert not verdict.retryable
+    await harness.seed(_task(lifecycle=TaskLifecycle.PAUSED))
+    paused = await CommittedEgress(harness.state)(_request())
+    assert not paused.allowed
+    assert paused.retryable, "only a later explicit resume can make paused data eligible"
+
+
 def _request(
     *,
     kind: OutboxKind = OutboxKind.SNAPSHOT,

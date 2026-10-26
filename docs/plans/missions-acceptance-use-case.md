@@ -61,6 +61,7 @@ real model and an empty data directory for the full live run:
 
 ```powershell
 $env:PPMA_OWNER_TOKEN = '<owner token for this disposable instance>'
+$env:PPMA_MISSIONS = 'on'
 uv run python scripts/missions_acceptance.py `
   --start-server `
   --data-dir .ppma/missions-demo-data `

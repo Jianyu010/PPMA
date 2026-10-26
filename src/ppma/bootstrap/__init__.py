@@ -49,6 +49,7 @@ from ppma.bootstrap.bridge import BridgeProcess
 from ppma.bootstrap.cassettes import check_record_path, default_cassette
 from ppma.bootstrap.data_dir import DataDir, default_data_dir
 from ppma.bootstrap.engine_runtime import EngineManager, SecretStore
+from ppma.bootstrap.missions import missions_enabled
 from ppma.bootstrap.suite_guide import load_guide
 from ppma.bootstrap.trust import engine_trust
 from ppma.bootstrap.wiring import (
@@ -280,6 +281,7 @@ def _wire(
     loopback ``/_local`` routes. ``harness`` runs missions (default: ``AskHarness`` over the agent).
     ``backups`` is the automatic backup the Runtime runs (default path only; #461).
     """
+    managed_missions = missions_enabled(os.environ, injected_peer=missions_inbox is not None)
     ledger: InMemoryEventLedger | SqliteEventLedger
     state: InMemoryStateStore | SqliteStateStore
     # The authorized-boundary capability (§12.3): the SQLite state store reads the ledger's head
@@ -364,9 +366,9 @@ def _wire(
         # The outbox sender is built only when a transport is wired: without a Missions peer
         # every intent stays durable in the outbox until one is supplied (§15, §20 slice 6).
         mission_committer=committer,
-        mission_inbox=missions_inbox,
+        mission_inbox=missions_inbox if managed_missions else None,
     )
-    if missions_inbox is None:
+    if managed_missions and missions_inbox is None:
         from ppma.runtime.mission_host import MissionHost
 
         runtime.install_missions(

@@ -170,7 +170,7 @@ def test_result_sink_failure_keeps_proposal_for_host_retry(tmp_path: Path) -> No
     asyncio.run(run())
 
 
-def test_stop_during_terminal_result_submission_waits_without_cancelling_proposal(
+def test_stop_confirms_ended_execution_without_cancelling_pending_proposal(
     tmp_path: Path,
 ) -> None:
     async def run() -> None:
@@ -189,10 +189,14 @@ def test_stop_during_terminal_result_submission_waits_without_cancelling_proposa
         request = StopRequest("control-1", "dispatch-1", "attempt-1")
         stopping = asyncio.create_task(executor.stop(request))
         await asyncio.sleep(0)
-        assert not stopping.done()
+        assert stopping.done(), "physical stop must not wait for result review"
+        assert not accepted
+        assert executor._pending_results
 
+        runs = tuple(executor._runs.values())
         allow_submission.set()
         acknowledgement = await asyncio.wait_for(stopping, timeout=1)
+        await asyncio.gather(*runs)
 
         assert acknowledgement.disposition is StopDisposition.CONFIRMED_STOPPED
         assert len(accepted) == 1

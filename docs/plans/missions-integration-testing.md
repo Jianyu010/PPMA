@@ -4,6 +4,10 @@ Target branch: `integration/missions`. Part of #1030 and #1152; follows #1290 an
 The owner has taken over the combined integration scope. This change connects the default
 bootstrap, rather than requiring a hand-assembled fake peer.
 
+Since PR #1477 the managed stack is opt-in: set `PPMA_MISSIONS=on`. The default/off path keeps
+legacy dispatch and preserves managed attempts without replay. The integration suite explicitly
+opts in; `tests/bootstrap/test_missions_rollout.py` covers default, off, on and safe rollback.
+
 ## Offline acceptance
 
 ```powershell
@@ -24,6 +28,7 @@ Run `make check` on Linux for the full gate, including executable-mode and symli
 Use an isolated directory; normal app events and Commander approval create tasks:
 
 ```powershell
+$env:PPMA_MISSIONS = 'on'
 uv run ppma serve --data-dir .ppma/missions-integration --agent claude-code
 ```
 
