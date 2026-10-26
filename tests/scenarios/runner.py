@@ -123,9 +123,7 @@ def _case_result(
             return result
         timed_out = False
         try:
-            returncode, resources = wait_with_child_usage(
-                process, timeout=case.budget.minutes * 60
-            )
+            returncode, resources = wait_with_child_usage(process, timeout=case.budget.minutes * 60)
             if resources:
                 result.update(resources)
                 result["resource_measurement_source"] = "linux_wait4_direct_child"
