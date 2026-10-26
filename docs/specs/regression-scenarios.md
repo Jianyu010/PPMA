@@ -371,6 +371,12 @@ cases/<scenario>/<case>/<attempt>/ ledger.json  status.json  feed.json  apps.jso
 signoffs/<scenario>/<case>/<platform>-<backend>.yaml  biweekly only, copied from testers
 ```
 
+The four files every attempt writes — `ledger.json`, `feed.json`, `status.json`, `log.txt` — are
+required: an attempt directory without one is **blocked**, never scored as a pass, because an empty
+observation would let every hard invariant pass on nothing (#1508). `apps.json`, `cassette.json`,
+`state.json` and `manifests.json` are optional; the invariants that need the last two say so in
+their reason when they are absent.
+
 `run.json`:
 
 ```json
@@ -458,8 +464,19 @@ waivable, so §8.1.1's list of waivable invariants is unchanged.
 | `unplaced_guard` | a non-`ui.*` command binds an `unplaced` entry (rule 12) |
 | `holding_guard` | an effect lands on work someone else holds hard (rule 15) |
 | `readonly_guard` | a move or remove targets a `changeable: false` item |
-| `no_secrets` | a token, API key or OAuth secret appears in the ledger, logs or published artifacts |
+| `no_secrets` | a token, API key or OAuth secret appears in the ledger, logs, end-of-run state or published artifacts |
 | `engine_refusals_zero` | an engine refused a label it was cleared for |
+
+None of them passes silently on missing input (#1508, before the report-only window ends on
+2026-11-03). `holding_guard`, `readonly_guard` and `no_premature_claim` need the manifests to know
+which tool is an effect, a query or a move/remove: with none captured they answer "not checked: no
+manifests captured" rather than passing. `unplaced_guard`, `holding_guard` and `readonly_guard` say
+"not checked: no state captured" when the work records are missing; `no_premature_claim` then says
+the inbox work was not compared, `ask_discipline` compares only the questions' wording and says the
+entry-based repeat went unchecked, and `calibrated_only` judges only the confidence's range.
+`calibrated_only` also flags a command whose committed `commands/<id>` record says it was an
+uncalibrated draft and that has no `calibration/issued/<id>` record (a draft that already is
+calibrated writes none).
 
 #### 8.1.1 Expected failures
 

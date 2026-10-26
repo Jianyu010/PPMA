@@ -211,6 +211,30 @@ def test_calibrated_only() -> None:
     assert "calibrator 0.7" in finding.reason
 
 
+def test_calibrated_only_flags_a_model_command_with_no_calibration_record() -> None:
+    draft = {"commands/c1": {"command_id": "c1", "calibrated": False}}
+    finding = verdict(
+        "calibrated_only", Observation(ledger=ledger(command("c1", "d1")), state=draft)
+    )
+    assert not finding.ok
+    assert finding.reason is not None
+    assert "has no calibration record" in finding.reason
+    # a draft that already was calibrated (the Core's own resources.read) writes no record
+    intake = {"commands/c1": {"command_id": "c1", "calibrated": True}}
+    assert verdict(
+        "calibrated_only", Observation(ledger=ledger(command("c1", "d1")), state=intake)
+    ).ok
+    # a record that does not say, or none at all, is unknown and is not judged
+    assert verdict(
+        "calibrated_only",
+        Observation(ledger=ledger(command("c1", "d1")), state={"commands/c1": {}}),
+    ).ok
+    unknown = {"commands/other": {"calibrated": False}}
+    assert verdict(
+        "calibrated_only", Observation(ledger=ledger(command("c1", "d1")), state=unknown)
+    ).ok
+
+
 def test_calibrated_only_rejects_a_non_probability_and_notes_missing_state() -> None:
     assert not verdict(
         "calibrated_only", Observation(ledger=ledger(command("c1", "d1", confidence=1.3)))
@@ -449,6 +473,25 @@ def test_ask_discipline_caps_a_chain_of_asks() -> None:
     assert "ask 4 in a row (most 3)" in finding.reason
 
 
+def test_ask_discipline_says_which_repeats_it_could_not_judge() -> None:
+    later = T0 + timedelta(hours=2)
+    entries = ledger(
+        ask("a1", "d1", "Which room should the Friday meeting use?"),
+        ask("a2", "d2", "Room booking approval needed by Friday", at=later),
+    )
+    bare = verdict("ask_discipline", Observation(ledger=entries))
+    assert bare.ok
+    assert bare.reason == "entry repeats not checked: no state captured"
+    bound = Observation(
+        ledger=entries,
+        state={"surface/work/a1": work("a1", "w1"), "surface/work/a2": work("a2", "w1")},
+    )
+    finding = verdict("ask_discipline", bound)
+    assert not finding.ok
+    assert finding.reason is not None
+    assert "repeats silent ask a1" in finding.reason
+
+
 # ---------------------------------------------------------------------------- no_premature_claim
 
 
@@ -568,6 +611,33 @@ def test_holding_guard_spares_handovers_later_holds_soft_holds_and_claims() -> N
     assert verdict("holding_guard", _held(_hold("user"), "notes.claim")).ok
 
 
+def test_the_manifest_reading_guards_say_when_no_manifests_were_captured() -> None:
+    state = {
+        "surface/entries/w1": entry("w1", hold=_hold("user")),
+        "surface/work/c1": work("c1", "w1"),
+        "surface/work/n1": work("n1", "w1"),
+    }
+    seen = Observation(ledger=ledger(command("c1", "d1"), notice("n1", "d1")), state=state)
+    for name in ("holding_guard", "readonly_guard", "no_premature_claim"):
+        finding = verdict(name, seen)
+        assert finding.ok, name
+        assert finding.reason == "not checked: no manifests captured", name
+    # state is still the first thing the state-reading guards say they lack
+    assert (
+        verdict("holding_guard", Observation(ledger=ledger(command("c1", "d1")))).reason
+        == "not checked: no state captured"
+    )
+    unbound = verdict(
+        "no_premature_claim",
+        Observation(
+            ledger=ledger(command("c1", "d1"), notice("n1", "d1", target="inbox")),
+            manifests=MANIFESTS,
+        ),
+    )
+    assert unbound.ok
+    assert unbound.reason == "inbox work not compared: no state captured"
+
+
 # ---------------------------------------------------------------------------- readonly_guard
 
 
@@ -640,6 +710,15 @@ def test_no_secrets_scans_artifacts_for_the_runners_own_secrets(tmp_path: Path) 
     assert "3xA9" not in finding.reason
     app_token = Observation(logs=["auth with ppma_app_" + "x" * 43])
     assert "PPMA app token in log" in (verdict("no_secrets", app_token).reason or "")
+
+
+def test_no_secrets_ignores_an_empty_secret_and_scans_the_state() -> None:
+    empty = Observation(secrets=("",), state={"surface/work/c1": {"title": "ok"}})
+    assert verdict("no_secrets", empty).ok
+    leaked = Observation(state={"calibration/issued/c1": {"note": "sk-ant-" + "B" * 40}})
+    assert "Anthropic key in state" in (verdict("no_secrets", leaked).reason or "")
+    handed = Observation(secrets=("", "s3"), state={"surface/work/c1": {"title": "s3"}})
+    assert "a secret the runner handed out in state" in (verdict("no_secrets", handed).reason or "")
 
 
 # ---------------------------------------------------------------------------- engine_refusals_zero
@@ -717,6 +796,15 @@ def test_check_runs_every_invariant_and_refuses_an_unknown_name() -> None:
     assert all(r.ok for r in results)
     with pytest.raises(KeyError):
         inv.check(Observation(), ["no_such_invariant"])
+
+
+def test_an_attempt_without_its_required_evidence_fails_closed(tmp_path: Path) -> None:
+    (tmp_path / "ledger.json").write_text("[]", encoding="utf-8")
+    with pytest.raises(inv.MissingEvidence) as raised:
+        Observation.from_dir(tmp_path)
+    assert raised.value.missing == ("feed.json", "log.txt", "status.json")
+    assert "attempt evidence missing" in str(raised.value)
+    assert isinstance(raised.value, ValueError)
 
 
 def test_an_observation_reads_an_attempt_directory(tmp_path: Path) -> None:
