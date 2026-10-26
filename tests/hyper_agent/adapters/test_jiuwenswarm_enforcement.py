@@ -107,7 +107,10 @@ def test_a_denial_without_a_matching_call_proves_nothing() -> None:
             ],
             "refused",
         ),
-        ([{"text": "[tool_result:bash] [PERMISSION_DENIED] Denied by rule: tools.bash"}], "not_refused"),
+        (
+            [{"text": "[tool_result:bash] [PERMISSION_DENIED] Denied by rule: tools.bash"}],
+            "not_refused",
+        ),
         ([{"text": "[tool_call] bash"}, {"text": "[tool_result:bash] ok"}], "not_refused"),
         ([{"text": "[tool_call] bash"}, {"text": "[tool_result malformed"}], "not_refused"),
     ],
