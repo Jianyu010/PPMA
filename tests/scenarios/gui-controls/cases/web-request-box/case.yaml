@@ -1,10 +1,11 @@
 id: web-request-box
 title: Request box submits a synthetic user request
-# Main-path core of #1293: the owner's own words reach the ledger through /app/ at the fastest
-# cadence; the fake profile keeps it deterministic and browser-only, no model calls.
-tier: nightly
+# Planned nightly main-path core of #1293: the owner's words reach the ledger through /app/.
+# Keep this seed weekly until the scenario runner can actually execute gui steps;
+# a probation/documented case cannot establish nightly coverage.
+tier: weekly
 status: probation
-# Still NOT_RUN until a complete fake-profile /app/ run on the Linux gate runner.
+# Still NOT_RUN in the scenario runner; local WSL Chromium proof is not a ppma-gate workflow run.
 implementation: documented
 differs_by: route
 platforms: [linux]
