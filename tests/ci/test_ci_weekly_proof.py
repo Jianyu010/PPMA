@@ -82,16 +82,25 @@ def fake_data() -> tuple[
         "state": "BLOCKED",
         "weekly_checkpoint": "NOT_AUTHORIZED",
         "backend": "fake",
+        "repeats_per_case": 1,
         "planned_attempts": 1,
         "cases": [{"state": "OBSERVED_PASS"}],
         "observed_calls_used": 0,
         "observed_calls_complete": True,
     }
+    live_scenario = {
+        **scenario,
+        "backend": "openai-compat",
+        "repeats_per_case": 3,
+        "planned_attempts": 3,
+        "cases": [{"state": "OBSERVED_PASS"} for _ in range(3)],
+        "observed_calls_used": 3,
+    }
     payloads: dict[str, dict[str, object]] = {
         "audit": {"audit.json": {"latest_proven_nightly": night}},
         "weekly": {
             "weekly-execution.json": receipt,
-            "weekly-scenarios/scenario-execution.json": scenario,
+            "weekly-scenarios/scenario-execution.json": live_scenario,
         },
         "weekly_fake": {
             "weekly-fake-execution.json": receipt,
@@ -234,6 +243,23 @@ class WeeklyProofTests(unittest.TestCase):
         gh.archives[2] = zipped(payload)
         gh.artifacts[1]["digest"] = "sha256:" + hashlib.sha256(gh.archives[2]).hexdigest()
         assert self.assess(gh)["state"] == "BLOCKED"
+
+    def test_fake_only_weekly_receipt_cannot_masquerade_as_real_lane(self) -> None:
+        for forged_backend, forged_calls in (
+            ("fake", 3),
+            (None, 3),
+            ("openai-compat", 0),
+        ):
+            gh = MockGH()
+            with zipfile.ZipFile(io.BytesIO(gh.archives[2])) as source:
+                payload = {name: json.loads(source.read(name)) for name in source.namelist()}
+            scenario = payload["weekly-scenarios/scenario-execution.json"]
+            scenario["backend"] = forged_backend
+            scenario["observed_calls_used"] = forged_calls
+            gh.archives[2] = zipped(payload)
+            gh.artifacts[1]["digest"] = "sha256:" + hashlib.sha256(gh.archives[2]).hexdigest()
+            with self.subTest(backend=forged_backend, calls=forged_calls):
+                assert self.assess(gh)["state"] == "BLOCKED"
 
     def test_fake_paid_call_cannot_pass(self) -> None:
         gh = MockGH()
