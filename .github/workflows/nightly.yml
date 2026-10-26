@@ -180,6 +180,19 @@ jobs:
     permissions:
       contents: read
 
+  #1293 D7: execute the existing bilingual Chromium tests on the trusted main
+  # runner once per *real* night. This is synthetic GUI evidence only: it is
+  # deliberately absent from check/report/tag.needs and cannot authorize a release.
+  gui-fake:
+    name: GUI controls (fake, report-only)
+    needs: [night]
+    if: ${{ !cancelled() && needs.night.outputs.run != 'false' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.night) }}
+    uses: ./.github/workflows/gui-report.yml
+    with:
+      soft_fail: true
+    permissions:
+      contents: read
+
   soak:
     needs: [night, caps]
     if: ${{ !cancelled() && needs.night.outputs.run != 'false' && github.ref == 'refs/heads/main' }}
