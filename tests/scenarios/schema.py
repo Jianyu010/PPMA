@@ -13,7 +13,12 @@ from typing import Any, Literal, cast
 import yaml  # type: ignore[import-untyped]  # PyYAML is supplied by the dev toolchain.
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-from tests.scenarios.shapes import ShapeError, validate_predicate, validate_step
+from tests.scenarios.shapes import (
+    PREDICATE_KINDS,
+    ShapeError,
+    validate_predicate,
+    validate_step,
+)
 
 TIERS = ("nightly", "weekly", "biweekly", "manual")
 FAMILIES = frozenset(
@@ -52,20 +57,6 @@ STEP_KINDS = frozenset(
         "install",
         "restart",
         "engine",
-    }
-)
-PREDICATE_KINDS = frozenset(
-    {
-        "ledger",
-        "feed",
-        "app_received",
-        "surface",
-        "order",
-        "absent",
-        "install",
-        "status",
-        "artifact",
-        "missions",
     }
 )
 NIGHTLY_CALL_BUDGET = 300
@@ -208,9 +199,6 @@ class Case(StrictModel):
             try:
                 if info.field_name == "steps":
                     validate_step(kind, operation)
-                    until = operation.get("until") if isinstance(operation, dict) else None
-                    if kind == "wait" and until and next(iter(until)) not in PREDICATE_KINDS:
-                        raise ShapeError("wait until names an unsupported predicate")
                 else:
                     validate_predicate(kind, operation)
             except ShapeError as exc:
@@ -423,11 +411,6 @@ def load_reservoir(root: Path) -> list[tuple[Scenario, list[tuple[Case, str]]]]:
                     _within(root.parent.parent, root.parent.parent, name)
                 if case.entrypoint is not None:
                     _entrypoint_file(root.parent.parent, case.entrypoint)
-                if "pytest_entrypoint" in case.setup:
-                    suite_entrypoint = case.setup["pytest_entrypoint"]
-                    if not isinstance(suite_entrypoint, str):
-                        raise ValidationProblem("pytest_entrypoint must be a Python selector")
-                    _entrypoint_file(root.parent.parent, suite_entrypoint)
                 digest = case_hash(scenario, case, assets, root)
                 fingerprint = _semantic_hash(scenario, case, assets, root, without_identity=True)
                 if fingerprint in hashes:
@@ -446,15 +429,26 @@ def load_reservoir(root: Path) -> list[tuple[Scenario, list[tuple[Case, str]]]]:
                         nightly_minutes += 2 * case.budget.minutes
             if not entries:
                 raise ValidationProblem(f"{scenario.id}: no cases")
-            if scenario.status != "retired" and not any(
-                case.status != "retired"
-                and TIERS.index(case.tier) <= TIERS.index(scenario.floor)
-                and on_floor_row(case, scenario.floor)
-                for case, _ in entries
-            ):
-                raise ValidationProblem(
-                    f"{scenario.id}: no non-retired case meets {scenario.floor} floor"
-                )
+            if scenario.status != "retired":
+                covered = [
+                    case
+                    for case, _ in entries
+                    if case.status != "retired"
+                    and TIERS.index(case.tier) <= TIERS.index(scenario.floor)
+                    and on_floor_row(case, scenario.floor)
+                ]
+                # §11.1 item 4: a manual floor is met only by a manual case; an automated
+                # sibling never stands in for human coverage. `case.md` cases are #1291.
+                if scenario.floor == "manual" and covered:
+                    raise ValidationProblem(
+                        f"{scenario.id}: automated case(s) "
+                        f"{sorted(case.id for case in covered)} cannot meet a manual floor; "
+                        "manual coverage needs case.md cases (#1291)"
+                    )
+                if not covered:
+                    raise ValidationProblem(
+                        f"{scenario.id}: no non-retired case meets {scenario.floor} floor"
+                    )
             if (
                 scenario.activated_at
                 and (date.today() - scenario.activated_at).days >= 14

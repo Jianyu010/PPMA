@@ -320,6 +320,30 @@ class ReservoirTests(unittest.TestCase):
                 self._broken_scenario(floor="biweekly", floor_reason="Cadence row check")
                 assert load_reservoir(self.root)
 
+    def test_unhashable_step_values_are_shape_errors(self) -> None:
+        """A list or mapping where a name belongs is a shape error, not a ``TypeError``
+        escaping ``load_reservoir`` (#1506 F2)."""
+        for step in (
+            {"restart": {"signal": ["kill"]}},
+            {"restart": {"signal": {"name": "kill"}}},
+            {"engine": {"set": ["restore"]}},
+            {"engine": {"set": {"move": "restore"}}},
+        ):
+            with self.subTest(step=step):
+                self._broken_case(steps=[{"request": "Synthetic request"}, step])
+                with pytest.raises(ValidationProblem, match="must be one of"):
+                    load_reservoir(self.root)
+
+    def test_a_manual_floor_is_not_met_by_an_automated_case(self) -> None:
+        """§11.1 item 4: only a manual case meets a manual floor (#1506 F4)."""
+        self._broken_scenario(floor="manual", floor_reason="Needs a real Windows desktop")
+        with pytest.raises(ValidationProblem, match=r"\['first-case'\] cannot meet a manual floor"):
+            load_reservoir(self.root)
+        # A retired case leaves no coverage at all, and still names the floor.
+        self._broken_case(status="retired", retired_reason="Superseded by a manual checklist")
+        with pytest.raises(ValidationProblem, match="meets manual floor"):
+            load_reservoir(self.root)
+
     def test_new_step_shapes(self) -> None:
         valid: tuple[dict[str, Any], ...] = (
             {"restart": True},
@@ -369,6 +393,13 @@ class ReservoirTests(unittest.TestCase):
             {"artifact": {"pattern": "sk-[A-Za-z0-9]{20,}", "count": 0}},
             {"artifact": {"pattern": "Bearer ", "files": "logs/*.log", "count": "<=0"}},
             {"absent": {"artifact": {"pattern": "ya29\\."}}},
+            {"absent": {"status": {"path": "workers.refusals", "value": None}}},
+            {
+                "order": {
+                    "before": {"ledger": {"kind": "decision"}},
+                    "after": {"feed": {"kind": "notice"}},
+                }
+            },
         )
         for predicate in valid:
             with self.subTest(predicate=predicate):
@@ -394,6 +425,35 @@ class ReservoirTests(unittest.TestCase):
                 self._broken_case(predicates=[predicate])
                 with pytest.raises(ValidationProblem):
                     load_reservoir(self.root)
+
+    def test_nested_predicate_kinds_are_closed(self) -> None:
+        """A wrapper cannot smuggle in an unknown kind or an incomplete structure (#1506 F3)."""
+        invalid: tuple[dict[str, Any], ...] = (
+            {"absent": {"automatically_pass": {"value": True}}},
+            {"absent": {"status": {"path": "a", "value": 1}, "artifact": {"pattern": "x"}}},
+            {"absent": {}},
+            {"absent": "ya29\\."},
+            {"order": {"before": {"ledger": {"kind": "decision"}}}},
+            {"order": {"after": {"ledger": {"kind": "decision"}}}},
+            {"order": {"before": {"ledger": {}}, "after": {"ledger": {}}, "window": "1m"}},
+            {"order": {"before": {}, "after": {"ledger": {}}}},
+            {"order": {"before": {"ledger": {}}, "after": {"nope": {}}}},
+            {"order": {"before": {"ledger": {}}, "after": ["ledger"]}},
+        )
+        for predicate in invalid:
+            with self.subTest(predicate=predicate):
+                self._broken_case(predicates=[predicate])
+                with pytest.raises(ValidationProblem):
+                    load_reservoir(self.root)
+        # The same closure applies inside `wait.until`.
+        self._broken_case(
+            steps=[
+                {"request": "Synthetic request"},
+                {"wait": {"until": {"absent": {"automatically_pass": {"value": True}}}}},
+            ]
+        )
+        with pytest.raises(ValidationProblem, match="predicate kind"):
+            load_reservoir(self.root)
 
     def test_index_and_check_are_offline(self) -> None:
         assert main(["check", "--root", str(self.root)]) == 0

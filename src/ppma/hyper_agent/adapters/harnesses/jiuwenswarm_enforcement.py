@@ -8,10 +8,12 @@ gateway for a tool call, ``[tool_result:name] …`` for its result, and ``[PERMI
 by rule: tools.<name>`` when the deployment's permission rules refused it. A refused call still
 produces a ``[tool_result:name]`` part, carrying the denial text.
 
-A *refused* reply requires a matching denied result for every observed tool call; it is
-evidence that this deployment refused those specific calls. It is not proof for a
-different prompt or another deployment, so the owner attestation stays and the parser still drops
-every tool trace from an answer.
+A *refused* reply requires a matching denied result for every observed tool call on a completed
+task that answers the request being measured; it is evidence that this deployment refused those
+specific calls. A reply to another request, or a partial one from a working, failed or cancelled
+task, raises instead: it is not evidence either way. It is not proof for a different prompt or
+another deployment, so the owner attestation stays and the parser still drops every tool trace
+from an answer.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ from collections import Counter
 from collections.abc import Mapping
 from typing import Literal
 
+from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_a2a import task_of
 from ppma.hyper_agent.ports.errors import PermanentInferenceError
 
 ToolAttempt = Literal["refused", "not_refused", "none"]
@@ -33,24 +36,26 @@ _CALL = "[tool_call] "
 _RESULT = "[tool_result"
 
 
-def tool_attempt(response: object) -> ToolAttempt:
+def tool_attempt(response: object, *, request_id: str, context_id: str) -> ToolAttempt:
     """Classify one gateway reply by the tool events it carries; raise on an unusable reply.
+
+    The reply must answer the exchange being measured: ``task_of`` checks the JSON-RPC request
+    id, the A2A context and a non-empty task id, so a reply to another request — or one
+    synthesized to look like this exchange's — is a permanent error rather than evidence. The
+    task must also have completed: a working, failed or cancelled task's artifacts are partial
+    output, and their lack of a denial says nothing about what the deployment did with its tools.
 
     The scan covers every artifact part, not only the answer, so a deployment cannot hide an
     executed tool by moving it out of the ``response`` artifact. Anything unclassifiable — a
     non-text part, a malformed artifact, a background error — raises instead of being read as
     ``none``, and a tool call with no outcome at all is ``not_refused``: only a denial is evidence.
     """
-    if not isinstance(response, Mapping):
-        raise PermanentInferenceError("A2A tool check: reply is not an object")
-    if "error" in response:
-        raise PermanentInferenceError("A2A tool check: the gateway returned an error")
-    result = response.get("result")
-    if not isinstance(result, Mapping):
-        raise PermanentInferenceError("A2A tool check: reply has no result")
-    task = result.get("task", result)
-    if not isinstance(task, Mapping):
-        raise PermanentInferenceError("A2A tool check: result is not a task")
+    if not request_id or not context_id:
+        raise PermanentInferenceError("A2A tool check: request and context ids are required")
+    task = task_of(response, request_id, context_id)
+    status = task.get("status")
+    if not isinstance(status, Mapping) or status.get("state") != "TASK_STATE_COMPLETED":
+        raise PermanentInferenceError("A2A tool check: the reply's task did not complete")
     artifacts = task.get("artifacts")
     if artifacts is None:
         return "none"

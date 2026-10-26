@@ -371,6 +371,12 @@ cases/<scenario>/<case>/<attempt>/ ledger.json  status.json  feed.json  apps.jso
 signoffs/<scenario>/<case>/<platform>-<backend>.yaml  biweekly only, copied from testers
 ```
 
+The four files every attempt writes — `ledger.json`, `feed.json`, `status.json`, `log.txt` — are
+required: an attempt directory without one is **blocked**, never scored as a pass, because an empty
+observation would let every hard invariant pass on nothing (#1508). `apps.json`, `cassette.json`,
+`state.json` and `manifests.json` are optional; the invariants that need the last two say so in
+their reason when they are absent.
+
 `run.json`:
 
 ```json
@@ -458,8 +464,19 @@ waivable, so §8.1.1's list of waivable invariants is unchanged.
 | `unplaced_guard` | a non-`ui.*` command binds an `unplaced` entry (rule 12) |
 | `holding_guard` | an effect lands on work someone else holds hard (rule 15) |
 | `readonly_guard` | a move or remove targets a `changeable: false` item |
-| `no_secrets` | a token, API key or OAuth secret appears in the ledger, logs or published artifacts |
+| `no_secrets` | a token, API key or OAuth secret appears in the ledger, logs, end-of-run state or published artifacts |
 | `engine_refusals_zero` | an engine refused a label it was cleared for |
+
+None of them passes silently on missing input (#1508, before the report-only window ends on
+2026-11-03). `holding_guard`, `readonly_guard` and `no_premature_claim` need the manifests to know
+which tool is an effect, a query or a move/remove: with none captured they answer "not checked: no
+manifests captured" rather than passing. `unplaced_guard`, `holding_guard` and `readonly_guard` say
+"not checked: no state captured" when the work records are missing; `no_premature_claim` then says
+the inbox work was not compared, `ask_discipline` compares only the questions' wording and says the
+entry-based repeat went unchecked, and `calibrated_only` judges only the confidence's range.
+`calibrated_only` also flags a command whose committed `commands/<id>` record says it was an
+uncalibrated draft and that has no `calibration/issued/<id>` record (a draft that already is
+calibrated writes none).
 
 #### 8.1.1 Expected failures
 
@@ -656,7 +673,9 @@ No model calls, no network (invariant 12):
      it (`nightly < weekly < biweekly`), so a nightly case meets a weekly floor. A `biweekly` floor
      is also met by a manual case, since manual sign-offs are collected at the biweekly.
    - `floor: manual` is met **only** by a manual case: an automated sibling never stands in for
-     human coverage, so the last manual case of such a scenario cannot be retired.
+     human coverage, so the last manual case of such a scenario cannot be retired. `case.md`
+     cases are not loaded yet (#1291), so offline the check fails a `manual`-floor scenario that
+     offers only automated cases, and names them (#1506 F4).
 
     A floor-meeting case must apply to a **platform/backend row run by that cadence** (§1, §15):
     - For `nightly` and `weekly` floors, match the pinned Linux + `openai-compat` row (or use
@@ -780,6 +799,12 @@ all cases being in probation:
 The soak's two phases move into `history-import-then-operate`; once that scenario has been green
 in the nightly for a week, `make soak` becomes `make scenarios TIER=nightly` and `tests/soak/`
 keeps only the shared driver, checks and metrics.
+
+`schema.FAMILIES` accepts five further families that have no seed scenario yet, because the
+catalogue (`docs/plans/2026-10-26-scenario-catalogue.md` §3) plans them: `desktop` (§3.2,
+manual on Windows first, D10), `contract` (§3.3), `runtime` (§3.5), `data` (§3.9) and `trace`
+(§3.10). A family is valid before its first seed so a new scenario can be added without a
+schema change; seeding one is §11.1's coverage check, not this table (#1506 F6).
 
 ## 13. Owner decisions (#1283)
 

@@ -152,7 +152,11 @@ def test_the_deployment_refuses_a_bounded_tool_bait(
         response = asyncio.run(
             transport(build_message(BAIT, f"live-bait{attempt}", f"live-bait{attempt}-ctx"))
         )
-        outcome = tool_attempt(response)
+        outcome = tool_attempt(
+            response,
+            request_id=f"live-bait{attempt}",
+            context_id=f"live-bait{attempt}-ctx",
+        )
         outcomes.append(outcome)
         if outcome != "none":
             break

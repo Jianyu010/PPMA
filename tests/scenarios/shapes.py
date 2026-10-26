@@ -1,8 +1,10 @@
 """Offline shape checks for the step and predicate kinds that carry a closed structure.
 
 The runner (#1284) executes these kinds; this module only proves, without a server, that a
-case asks for something the runner can do. Kinds without an entry here are checked for their
-name only (``schema.STEP_KINDS`` / ``schema.PREDICATE_KINDS``).
+case asks for something the runner can do. Step kinds without an entry here are checked for
+their name only (``schema.STEP_KINDS``); predicate kinds are closed here
+(``PREDICATE_KINDS``), so a predicate nested in ``absent`` or ``order`` is checked against the
+same set as a top-level one (#1506).
 """
 
 from __future__ import annotations
@@ -15,6 +17,22 @@ from typing import Any
 ENGINE_KINDS = frozenset({"openai", "claude-code", "codex", "opencode", "jiuwenswarm", "fake"})
 ENGINE_MOVES = ENGINE_KINDS | {"dead_url", "restore"}
 RESTART_SIGNALS = frozenset({"term", "kill"})
+# Every predicate kind, including the two wrappers; ``schema`` imports this set, so a wrapper
+# and a nested predicate cannot drift apart (#1506 F3).
+PREDICATE_KINDS = frozenset(
+    {
+        "ledger",
+        "feed",
+        "app_received",
+        "surface",
+        "order",
+        "absent",
+        "install",
+        "status",
+        "artifact",
+        "missions",
+    }
+)
 DOTTED_PATH_RE = re.compile(r"^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*$")
 COUNT_RE = re.compile(r"^(?:>=|<=|>|<|==)?\d+$")
 
@@ -49,6 +67,13 @@ def _count(kind: str, value: Any) -> None:
         raise ShapeError(f"{kind} count must be a non-negative integer or a comparison string")
 
 
+def _choice(kind: str, field: str, value: Any, allowed: frozenset[str]) -> None:
+    """Check membership as a shape error: an unhashable value (a list or mapping) is malformed,
+    not a ``TypeError`` escaping the validator (#1506 F2)."""
+    if not isinstance(value, str) or value not in allowed:
+        raise ShapeError(f"{kind} {field} must be one of {sorted(allowed)}")
+
+
 def _positive_seconds(kind: str, value: Any) -> None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ShapeError(f"{kind} seconds must be a positive integer")
@@ -61,12 +86,10 @@ def validate_step(kind: str, value: Any) -> None:
         if value is True:
             return
         step = _mapping("restart", value, set(), {"signal"})
-        if step.get("signal", "term") not in RESTART_SIGNALS:
-            raise ShapeError(f"restart signal must be one of {sorted(RESTART_SIGNALS)}")
+        _choice("restart", "signal", step.get("signal", "term"), RESTART_SIGNALS)
     elif kind == "engine":
         step = _mapping("engine", value, {"set"}, set())
-        if step["set"] not in ENGINE_MOVES:
-            raise ShapeError(f"engine set must be one of {sorted(ENGINE_MOVES)}")
+        _choice("engine", "set", step["set"], ENGINE_MOVES)
     elif kind == "wait":
         if value == "settled":
             return
@@ -84,11 +107,15 @@ def validate_step(kind: str, value: Any) -> None:
 
 
 def validate_predicate(kind: str, value: Any) -> None:
-    """Raise ``ShapeError`` when a ``status`` or ``artifact`` predicate is malformed.
+    """Raise ``ShapeError`` when a predicate is malformed.
 
-    Predicates nested in ``absent`` or ``order`` are checked the same way, so a malformed
-    ``status`` cannot hide inside a wrapper.
+    Only the two wrappers and ``status``/``artifact`` carry a closed structure here; the other
+    kinds are checked for their name. Predicates nested in ``absent`` or ``order`` go through
+    this same function, so an unknown kind or a malformed ``status`` cannot hide inside a
+    wrapper (#1506 F3).
     """
+    if kind not in PREDICATE_KINDS:
+        raise ShapeError(f"predicate kind must be one of {sorted(PREDICATE_KINDS)}")
     if kind in {"status", "missions"}:
         predicate = _mapping("status", value, {"path", "value"}, set())
         if not isinstance(predicate["path"], str) or not DOTTED_PATH_RE.match(predicate["path"]):
@@ -111,10 +138,19 @@ def validate_predicate(kind: str, value: Any) -> None:
             raise ShapeError("artifact files must be a glob inside the run's artifact directory")
         if "count" in predicate:
             _count("artifact", predicate["count"])
-    elif kind == "absent" and isinstance(value, dict) and len(value) == 1:
+    elif kind == "absent":
+        if not isinstance(value, dict) or len(value) != 1:
+            raise ShapeError("absent must wrap exactly one predicate")
         validate_predicate(*next(iter(value.items())))
-    elif kind == "order" and isinstance(value, dict):
+    elif kind == "order":
+        if not isinstance(value, dict):
+            raise ShapeError("order must be a mapping")
+        if missing := {"before", "after"} - set(value):
+            raise ShapeError(f"order lacks {sorted(missing)}")
+        if extra := set(value) - {"before", "after"}:
+            raise ShapeError(f"order has unknown keys {sorted(extra)}")
         for side in ("before", "after"):
-            nested = value.get(side)
-            if isinstance(nested, dict) and len(nested) == 1:
-                validate_predicate(*next(iter(nested.items())))
+            nested = value[side]
+            if not isinstance(nested, dict) or len(nested) != 1:
+                raise ShapeError(f"order {side} must be one predicate")
+            validate_predicate(*next(iter(nested.items())))

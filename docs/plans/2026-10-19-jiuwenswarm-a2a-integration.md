@@ -363,16 +363,41 @@ saved, in `tests/live/test_live_jiuwenswarm_negative.py` (the `live` marker; it 
   baits are sent (the model decides whether to call one at all); the first observed event decides,
   and all-`none` skips because it measured nothing. The 2026-10-26 run classified `refused`: the
   refusal was in the call's `[tool_result:bash]` part, decided by the deployment's permission
-  rules, not by PPMA's attestation.
+  rules, not by PPMA's attestation. The classification is bound to the exchange it answers:
+  `tool_attempt` takes the expected JSON-RPC request id and A2A context, and `task_of` — shared
+  with `parse_final_response` — rejects a reply to another request, a missing task id, and any
+  task that is not `TASK_STATE_COMPLETED` before a single marker is read. A partial, failed or
+  unrelated reply therefore raises instead of certifying a refusal, and the live bait passes the
+  `live-bait<n>` ids it built. The whole module was re-run against the pinned v0.2.7 gateway after
+  the change (3 passed in 14 s): the refused submission and the ambiguous submit behaved as
+  recorded, and the second bait classified `refused` after a first `none`, so the bound reader
+  accepts the gateway's real reply as the exchange it answers.
+
+**Task states while pending and after a cancel (2026-10-26).** The pinned deployment serves A2A 1.0
+`ListTasks`, `GetTask` and `CancelTask` on the same JSON-RPC entry as `SendMessage`; the protocol
+version travels in the `A2A-Version` header, and a request without it is refused as A2A 0.3
+(`-32009`). `jiuwenswarm_tasks` is the client's reconciliation surface for them: request builders
+and reply parsers that bind every lookup to the A2A context PPMA created, because the gateway keeps
+one store for all callers and an unfiltered `ListTasks` returns their tasks too. Measured live in
+`tests/live/test_live_jiuwenswarm_tasks.py`:
+
+- *Pending.* While a send is on the wire, `ListTasks` scoped to the send's context lists its task as
+  `TASK_STATE_WORKING` within a second of the send starting, and the send answers afterwards. A
+  single blocking send never learns the id before its task is terminal, so the answer path still
+  cannot report a pending state; the deployment can, which is what the issue asked to validate.
+- *Cancellation.* `CancelTask` is answered for a working task, and the task keeps working: measured
+  over a minute it stayed `TASK_STATE_WORKING` with `Processing...` and never became
+  `TASK_STATE_CANCELED`. A cancel is therefore not an effect stop, and PPMA's wall budget rightly
+  ends only the local wait and reports the send as ambiguous.
+- *Unknown id.* `GetTask` for a task the store does not hold is a remote JSON-RPC error, not an
+  empty task, so a lost submission can only be reconciled by listing the context it was sent in.
 
 **Still open.** Server-side effect-disablement can now be measured for a deployment with the tool
 bait, but a `refused` bait is evidence about that request, not proof that every later tool call is
 refused, so the owner attestation stays; usage is unknown. Of the negative paths the issue lists,
-the gateway refusal, the ambiguous submit and the tool bait are now recorded live (above); an
-in-flight cancel, a task observed while pending, and recovery after a gateway restart are not. The
-pinned release answers a send only once it is terminal, so a task id never exists while a send is
-still running, and its `cancel` merely marks the A2A task canceled without interrupting the agent —
-driving those paths needs control of the deployment, and its in-memory task store means a restart
-cannot be reconciled from PPMA at all. The offline gate was green (`ruff`, `mypy --strict`,
-`lint-imports`, full `pytest`) and the work merged as
-[#1297](https://github.com/Jianyu010/PPMA/pull/1297) (commit `0a7a5b5e`).
+the gateway refusal, the ambiguous submit, the tool bait, a task observed while pending and a
+cancellation are now recorded live (above). What remains is recovery after a gateway restart: the
+pinned release keeps tasks in memory, so a restart erases them and no client can reconcile at all;
+closing that needs control of the deployment (a restart, then a before/after listing), not a client
+change. The offline gate was green (`ruff`, `mypy --strict`, `lint-imports`, full `pytest`) and the
+earlier work merged as [#1297](https://github.com/Jianyu010/PPMA/pull/1297) (commit `0a7a5b5e`).
