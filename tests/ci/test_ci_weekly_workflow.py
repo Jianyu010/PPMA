@@ -130,8 +130,13 @@ def test_sha_selector_rejects_workspace_stdlib_shadowing_and_bad_proof(
     output = tmp_path / "github-output"
     output.touch()
     env = os.environ.copy()
-    env.update({"RUNNER_TEMP": str(runner_temp), "GITHUB_OUTPUT": str(output),
-                "PYTHONPATH": str(workspace)})
+    env.update(
+        {
+            "RUNNER_TEMP": str(runner_temp),
+            "GITHUB_OUTPUT": str(output),
+            "PYTHONPATH": str(workspace),
+        }
+    )
     result = subprocess.run(
         ["bash", "-e", "-c", select["run"]],
         cwd=workspace,
