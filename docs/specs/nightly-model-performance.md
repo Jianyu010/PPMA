@@ -1,8 +1,8 @@
 # Nightly real-model performance regression monitor
 
 The real-model `make soak` in `.github/workflows/nightly.yml` now emits a
-privacy-minimized performance assessment and automatically opens or updates a
-single `Nightly model performance regression` issue. A confirmed regression
+privacy-minimized performance assessment and automatically opens or updates an
+alert issue scoped to the agent/model and test-call configuration. A confirmed regression
 fails the `soak` job and therefore blocks a green Nightly/release candidate;
 regular PR `make check` remains zero-model-call and unchanged.
 
@@ -26,7 +26,8 @@ data is not independently attested; normalized tokens are a cost *proxy*.
 
 The result is a bounded `soak-perf.json` artifact plus the run's Job Summary.
 On regression, the workflow writes an issue with SHA/run evidence and threshold
-values; another run comments once, and a fully comparable recovery closes it.
+values; another run comments once, and a fully comparable recovery of the **same
+model/configuration** closes it. Changing models never clears a previous alert.
 The independent missing-Nightly watchdog still detects entirely absent runs.
 
 The browser-control GUI observation is separate and uses a supported

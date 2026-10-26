@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from scripts.ci_nightly_perf import assess, notify, previous_reports
+from scripts.ci_nightly_perf import alert_title, assess, notify, previous_reports
 
 
 def report(
@@ -55,6 +55,19 @@ def test_missing_latency_does_not_claim_stable_and_does_not_invent_zero() -> Non
     assert assess(report(4), history[:1])["status"] == "INCOMPLETE"
 
 
+def test_fake_or_replay_cannot_supply_real_model_evidence() -> None:
+    history = [report(x) for x in (1, 2, 3)]
+    for wrong in ("fake", "replay"):
+        current = report(4, model=wrong)
+        current["run"]["inference"] = wrong
+        try:
+            assess(current, history)
+        except ValueError as exc:
+            assert "passing real-model" in str(exc)
+        else:
+            raise AssertionError("fake/replay run must not be admitted")
+
+
 def test_prior_reports_only_same_model_budget_real_passed_older_and_unique_nights(
     tmp_path: Path,
 ) -> None:
@@ -79,9 +92,10 @@ def test_prior_reports_only_same_model_budget_real_passed_older_and_unique_night
 
 
 class FakeGH:
-    def __init__(self, opened: bool = False, body: str = "") -> None:
+    def __init__(self, opened: bool = False, body: str = "", title: str = "") -> None:
         self.opened = opened
         self.body = body
+        self.title = title
         self.calls: list[tuple[str, str, dict[str, Any] | None]] = []
 
     def call(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
@@ -90,7 +104,7 @@ class FakeGH:
             if not self.opened:
                 return []
             return [
-                {"number": 77, "title": "Nightly model performance regression", "body": self.body}
+                {"number": 77, "title": self.title, "body": self.body}
             ]
         if path.endswith("/comments?per_page=100"):
             return []
@@ -101,17 +115,28 @@ class FakeGH:
 
 def test_alert_deduplicates_run_and_recovery_needs_complete_baseline() -> None:
     bad = assess(report(4, p95=99), [report(x) for x in (1, 2, 3)])
+    title = alert_title(bad)
     gh = FakeGH()
     assert "opened #77" in notify(gh, bad, "https://github.com/o/r/actions/runs/9", "a" * 40, "9")
     assert len([x for x in gh.calls if x[1] == "/issues"]) == 1
-    gh = FakeGH(opened=True, body="<!-- nightly-model-perf-run:9 -->")
+    gh = FakeGH(opened=True, body="<!-- nightly-model-perf-run:9 -->", title=title)
     assert "already reported" in notify(
         gh, bad, "https://github.com/o/r/actions/runs/9", "a" * 40, "9"
     )
     assert not any(x[0] == "POST" for x in gh.calls)
-    gh = FakeGH(opened=True)
+    gh = FakeGH(opened=True, title=title)
     pending = assess(report(4), [report(1)])
     assert "incomplete" in notify(gh, pending, "url", "a" * 40, "10")
     assert not any(x[0] == "PATCH" for x in gh.calls)
     stable = assess(report(4), [report(x) for x in (1, 2, 3)])
     assert "closed #77" in notify(gh, stable, "url", "a" * 40, "11")
+
+
+def test_switching_model_cannot_reuse_or_close_old_alert() -> None:
+    baseline = [report(x) for x in (1, 2, 3)]
+    old = assess(report(4, p95=50), baseline)
+    new = assess(report(4, model="new"), [report(x, model="new") for x in (1, 2, 3)])
+    assert alert_title(old) != alert_title(new)
+    gh = FakeGH(opened=True, title=alert_title(old))
+    assert notify(gh, new, "url", "a" * 40, "12") == "stable; no open alert"
+    assert not any(method == "PATCH" for method, _, _ in gh.calls)

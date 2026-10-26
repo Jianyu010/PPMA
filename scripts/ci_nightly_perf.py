@@ -11,6 +11,7 @@ The caller invokes this only after a completed live-model soak, with issues:writ
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -74,6 +75,10 @@ def _admitted(report: dict[str, Any]) -> bool:
         report.get("passed") is True
         and isinstance(run, dict)
         and run.get("inference") == "record"
+        and isinstance(run.get("agent"), str)
+        and run["agent"].lower() not in {"fake", "replay", "fixture"}
+        and isinstance(run.get("agent_model"), str)
+        and run["agent_model"].lower() not in {"fake", "replay", "fixture"}
         and isinstance(m, dict)
         and (_number(m.get("asks")) or 0) > 0
         and (_number(m.get("model_calls")) or 0) > 0
@@ -151,6 +156,12 @@ def assess(current: dict[str, Any], history: list[dict[str, Any]]) -> dict[str, 
     result: dict[str, Any] = {
         "status": "INCOMPLETE",
         "history_nights": len(history),
+        "scope": {
+            "agent": current["run"]["agent"],
+            "model": current["run"]["agent_model"],
+            "max_calls": current["run"]["max_calls"],
+            "agent_timeout": current["run"].get("agent_timeout"),
+        },
         "metrics": {},
         "breaches": [],
     }
@@ -209,9 +220,18 @@ class IssueAPI(Protocol):
     def call(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any: ...
 
 
+def alert_title(result: dict[str, Any]) -> str:
+    """Scope alerts so replacing a model cannot erase another model's regression."""
+    scope = result["scope"]
+    digest = hashlib.sha256(json.dumps(scope, sort_keys=True).encode()).hexdigest()[:12]
+    model = str(scope["model"]).replace("\n", " ")[:48]
+    return f"{TITLE} ({model}, {digest})"
+
+
 def _body(result: dict[str, Any], run_url: str, sha: str, marker: str) -> str:
     rows = [
         f"Automated real-model Nightly performance assessment for `{sha[:12]}`: [run]({run_url}).",
+        f"Model/configuration: `{result['scope']}`.",
         f"Result: **{result['status']}**; baseline: "
         f"{result['history_nights']} prior passing, compatible nights.",
         "",
@@ -241,8 +261,9 @@ def notify(gh: IssueAPI, result: dict[str, Any], run_url: str, sha: str, run_id:
     """One persistent issue; idempotent per run; incomplete nights never close an alert."""
     issue_path = f"/issues?state=open&labels={quote('source/nightly')}&per_page=100"
     issues = gh.call("GET", issue_path) or []
+    title = alert_title(result)
     opened = next(
-        (item for item in issues if item.get("title") == TITLE and "pull_request" not in item),
+        (item for item in issues if item.get("title") == title and "pull_request" not in item),
         None,
     )
     if result["status"] == "INCOMPLETE":
@@ -264,7 +285,7 @@ def notify(gh: IssueAPI, result: dict[str, Any], run_url: str, sha: str, run_id:
     marker = f"<!-- nightly-model-perf-run:{run_id} -->"
     body = _body(result, run_url, sha, marker)
     if opened is None:
-        created = gh.call("POST", "/issues", {"title": TITLE, "body": body, "labels": LABELS})
+        created = gh.call("POST", "/issues", {"title": title, "body": body, "labels": LABELS})
         return f"regression; opened #{created['number']}"
     # Avoid repeat notifications when the report job or workflow is retried.
     comments = gh.call("GET", f"/issues/{opened['number']}/comments?per_page=100") or []
