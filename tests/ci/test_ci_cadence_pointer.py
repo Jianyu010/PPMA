@@ -12,8 +12,8 @@ from scripts.ci_cadence_pointer import plan_latest_weekly_pass
 A = "a" * 40
 B = "b" * 40
 C = "c" * 40
-OLD = "weekly/2026-10-19"
-NEW = "weekly/2026-10-26"
+OLD = "weekly-2026-10-19"
+NEW = "weekly-2026-10-26"
 PROOF = Decision("PASS", "trusted full weekly", B, NEW, "f" * 64)
 
 
@@ -49,7 +49,7 @@ class PointerTests(unittest.TestCase):
         assert "atomic pointer CAS" in result.reason
 
     def test_later_checkpoint_prevents_out_of_order_retry(self) -> None:
-        refs = {OLD: A, NEW: B, "weekly/2026-11-02": C}
+        refs = {OLD: A, NEW: B, "weekly-2026-11-02": C}
         assert self.plan(checkpoint_refs=refs).state == "BLOCKED"
 
     def test_forged_or_conflicted_tag_never_approves_pointer(self) -> None:
@@ -64,7 +64,7 @@ class PointerTests(unittest.TestCase):
 
     def test_incomplete_pagination_or_invalid_refs_fail_closed(self) -> None:
         assert self.plan(refs_complete=False).state == "BLOCKED"
-        assert self.plan(checkpoint_refs={OLD: A, "weekly/2026-02-30": B}).state == "BLOCKED"
+        assert self.plan(checkpoint_refs={OLD: A, "weekly-2026-02-30": B}).state == "BLOCKED"
         assert self.plan(checkpoint_refs={OLD: A, NEW: "short"}).state == "BLOCKED"
         refs = {OLD: A, NEW: B, "other/2026-10-26": B}
         assert self.plan(checkpoint_refs=refs).state == "BLOCKED"
@@ -94,7 +94,7 @@ class PointerTests(unittest.TestCase):
             Decision("BLOCKED", "no", B, NEW, "f" * 64),
             Decision("PASS", "no hash", B, NEW),
             Decision("PASS", "bad hash", B, NEW, "z" * 64),
-            Decision("PASS", "bad ref", B, "weekly/2026-02-30", "f" * 64),
+            Decision("PASS", "bad ref", B, "weekly-2026-02-30", "f" * 64),
         ):
             with self.subTest(proof=proof):
                 assert self.plan(proof=proof).state == "BLOCKED"
