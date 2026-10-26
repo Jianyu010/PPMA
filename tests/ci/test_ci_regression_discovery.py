@@ -58,16 +58,15 @@ class FakeDiscovery:
             )
             assert limit == 1
             return [deepcopy(self.runs[number]) for number in self.listing]
-        assert key == "artifacts" and limit == 2
+        assert key == "artifacts"
+        assert limit == 2
         number = int(path.split("/")[3])
         assert path == f"/actions/runs/{number}/artifacts"
         return deepcopy(self.artifacts[number])
 
 
 def _discover(gh: FakeDiscovery) -> tuple[list[int], dict[str, Any]]:
-    return discover_prior_run_ids(
-        gh, candidate_run_id=gh.candidate, candidate_sha=SHA
-    )
+    return discover_prior_run_ids(gh, candidate_run_id=gh.candidate, candidate_sha=SHA)
 
 
 def test_discovery_uses_only_older_unexpired_actions_metadata() -> None:
@@ -124,7 +123,8 @@ def test_discovery_caps_sources_and_marks_incomplete_search_window() -> None:
     gh = FakeDiscovery(total=100, candidate=100)
     ids, details = _discover(gh)
     assert len(ids) == 64
-    assert ids[0] == 99 and ids[-1] == 36
+    assert ids[0] == 99
+    assert ids[-1] == 36
     assert details["scan_window_limited"] is True
     assert details["source_cap_limited"] is True
 
