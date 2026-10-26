@@ -1,6 +1,7 @@
-"""The daily issue report stays read-only on the existing non-privileged CI pool (#689)."""
+"""The daily issue report stays read-only on the trusted main-only gate pool (#689)."""
 
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -11,8 +12,8 @@ ROOT = Path(__file__).resolve().parents[2]
 def test_daily_queue_is_read_only_and_runs_trusted_main_only() -> None:
     workflow = (ROOT / ".github/workflows/ai-issue-queue.yml").read_text(encoding="utf-8")
     assert 'cron: "0 0 * * *"' in workflow
-    assert "runs-on: [self-hosted, ppma-ci-cn-hygiene]" in workflow
-    assert "runs-on: [self-hosted, ppma-gate]" not in workflow
+    assert "runs-on: [self-hosted, ppma-gate]" in workflow
+    assert "runs-on: [self-hosted, ppma-ci-cn-hygiene]" not in workflow
     assert "github.ref == 'refs/heads/main'" in workflow
     assert "issues: read" in workflow
     assert "contents: read" in workflow
@@ -37,10 +38,12 @@ def test_agent_instructions_require_the_same_fail_closed_policy() -> None:
 def test_candidate_script_needs_no_checkout_or_sibling_files(tmp_path: Path) -> None:
     fixture = tmp_path / "empty-issues.json"
     fixture.write_text(json.dumps([]), encoding="utf-8")
+    staged_script = tmp_path / "ci_issue_autonomy.py"
+    shutil.copyfile(ROOT / "scripts/ci_issue_autonomy.py", staged_script)
     result = subprocess.run(
         [
             sys.executable,
-            str(ROOT / "scripts/ci_issue_autonomy.py"),
+            str(staged_script),
             "--repo",
             "Jianyu010/PPMA",
             "--issue-file",
