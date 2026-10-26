@@ -218,6 +218,13 @@ class FakeGitHub(GitHub):
             {"commit": {"message": "feat: x (#7)"}, "parents": [{}]}
         ]
         self.writes: list[tuple[str, str, Any]] = []
+        self.truncate: int | None = None
+
+    def pages(self, path: str, key: str | None = None, limit: int = 30) -> list[dict[str, Any]]:
+        items = super().pages(path, key=key, limit=limit)
+        if self.truncate is not None and path.startswith("/compare/"):
+            return items[: self.truncate]
+        return items
 
     def call(self, method: str, path: str, body: Any = None) -> Any:
         if method != "GET":
@@ -249,10 +256,15 @@ class FakeGitHub(GitHub):
             return {"jobs": self.runs[int(path.split("/")[3])][1]}
         if path.startswith("/compare/"):
             if "page=" not in path:
-                return {"status": self.compare_status, "commits": self.compared[:1]}
+                return {
+                    "status": self.compare_status,
+                    "ahead_by": len(self.compared),
+                    "commits": self.compared[:1],
+                }
             page = int(path.rsplit("page=", 1)[1])
             return {
                 "status": self.compare_status,
+                "ahead_by": len(self.compared),
                 "commits": self.compared[(page - 1) * 100 : page * 100],
             }
         if path.startswith("/git/commits/"):
@@ -376,6 +388,23 @@ def test_release_notes_page_past_250_commits() -> None:
         {"commit": {"message": f"feat: n{i} (#{i})"}, "parents": [{}]} for i in range(1, 301)
     ]
     assert len(Release(gh).commits_since("t" * 40, "c" * 40) or []) == 300
+
+
+def test_a_truncated_comparison_opens_the_owed_issue_instead_of_a_short_range() -> None:
+    """#1269 F2: a capped commit list must not become a short ``devN`` in the notes."""
+    gh = _second()
+    gh.compared = [
+        {"sha": "a" * 40, "commit": {"message": "feat: a"}, "parents": [{"sha": "t" * 40}]},
+        {"sha": "c" * 40, "commit": {"message": "feat: c"}, "parents": [{"sha": "a" * 40}]},
+    ]
+    gh.truncate = 1
+    done = _prepare(gh, date(2026, 11, 6))
+    assert "comparison from ppma-v0.1.0 incomplete" in done
+    issue = next(body for method, path, body in gh.writes if (method, path) == ("POST", "/issues"))
+    assert issue["title"] == "Stable release owed: the compare was truncated"
+    assert "was incomplete" in issue["body"]
+    assert "cannot be trusted" in issue["body"]
+    assert not any(path == "/pulls" for _, path, _ in gh.writes)
 
 
 def test_a_candidate_behind_the_tag_opens_the_owed_issue() -> None:

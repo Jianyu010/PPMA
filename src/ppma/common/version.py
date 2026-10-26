@@ -34,6 +34,7 @@ import os
 import re
 import subprocess
 import sys
+import tomllib
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable
@@ -207,13 +208,18 @@ def from_github(repo: str, sha: str, get: Get, tags: Iterable[str] | None = None
 
 
 def floor_of(pyproject: Path) -> str | None:
-    """``[project] version`` of a ``pyproject.toml`` (the stable floor), or ``None``."""
+    """``[project] version`` of a ``pyproject.toml`` (the stable floor), or ``None``.
+
+    Parsed as TOML, not searched: another table's ``version`` (a tool's, a lock's) is never the
+    project's, and a dynamic version has no floor to read (#1269 F4).
+    """
     try:
-        text = pyproject.read_text(encoding="utf-8")
-    except OSError:
+        data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError):
         return None
-    match = re.search(r'^version\s*=\s*"([^"]+)"', text, re.MULTILINE)
-    return match.group(1) if match else None
+    project = data.get("project")
+    version = project.get("version") if isinstance(project, dict) else None
+    return version if isinstance(version, str) and version else None
 
 
 def _installed() -> str | None:
