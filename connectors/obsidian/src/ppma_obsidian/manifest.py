@@ -194,5 +194,9 @@ def manifest(*, allow_writes: bool = False) -> AppManifest:
     if not allow_writes:
         return MANIFEST
     return MANIFEST.model_copy(
-        update={"display_name": "Obsidian (writes enabled)", "version": VERSION, "tools": _WRITE_TOOLS}
+        update={
+            "display_name": "Obsidian (writes enabled)",
+            "version": VERSION,
+            "tools": _WRITE_TOOLS,
+        }
     )
