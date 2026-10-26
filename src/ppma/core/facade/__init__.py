@@ -186,6 +186,7 @@ class EpistemicCore:
         )
         self._mission_operations = MissionOperations(committer, state, ledger, ids=ids, clock=clock)
         self._mission_review_locks: dict[tuple[str, str], asyncio.Lock] = {}
+        self._mission_review_waiters: dict[tuple[str, str], int] = {}
         reads = IntakeReads(commit, ingestor)
         self._bursts = Bursts()
         self._events = Events(
@@ -843,8 +844,20 @@ class EpistemicCore:
     ) -> Handled:
         """Replay durable staged results through the existing Ingestor/Worker review path."""
         key = (trigger.space, trigger.message.attempt_id or "")
-        async with self._mission_review_locks.setdefault(key, asyncio.Lock()):
-            return await self._review_mission_locked(trigger, prior, profile)
+        lock = self._mission_review_locks.setdefault(key, asyncio.Lock())
+        self._mission_review_waiters[key] = self._mission_review_waiters.get(key, 0) + 1
+        try:
+            async with lock:
+                return await self._review_mission_locked(trigger, prior, profile)
+        finally:
+            # The map is keyed by attempt, so without release it grows with every reviewed
+            # result. The lock lives exactly as long as it has a holder or a waiter.
+            remaining = self._mission_review_waiters[key] - 1
+            if remaining:
+                self._mission_review_waiters[key] = remaining
+            else:
+                del self._mission_review_waiters[key]
+                self._mission_review_locks.pop(key, None)
 
     async def _review_mission_locked(
         self, trigger: MissionMessageTrigger, prior: Handled, profile: Profile
