@@ -25,7 +25,9 @@ def _reap_once(
     Return (supported, result). A None result means the child is still running;
     unsupported wait4 accounting means the caller must use Popen.wait().
     """
-    with process._waitpid_lock:
+    # CPython Popen owns this lock, but typeshed omits the private attribute.
+    # The caller checks availability before entering this Linux-only path.
+    with vars(process)["_waitpid_lock"]:
         if process.returncode is not None:
             # Another Popen waiter has already reaped the child; do not
             # attribute unrelated process-wide resource counters to it.
