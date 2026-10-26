@@ -214,7 +214,9 @@ Each has its own four isolated EN/ZH normal and broken-route executions
 `.ppma/gui-results/<case>/report.json`. The validator checks both the exact
 run SHA and the expected checked-in case path: a report copied from the other
 case fails even when its four result rows appear valid. Explicit fail-closed
-checks also work under `python -O`. Both case reports and synthetic failure
+checks also work under `python -O`. The two cases are independent: a failing
+case does not stop the other from running and being validated, and the job
+fails at the end if either did. Both case reports and synthetic failure
 screenshots are uploaded with seven-day retention. Missing upload paths fail
 the job; non-`main` dispatches fail rather than producing a green skipped job.
 The job has a 60-minute outer timeout to leave time for evidence upload. An absent

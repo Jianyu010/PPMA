@@ -61,24 +61,31 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Each case has its own report and four disposable fake servers.
+          # Each case has its own report and four disposable fake servers. Collect both even
+          # when the first fails (F3), so one dispatch shows each control's state.
+          status=0
           for case in web-request-box settings-controls; do
             uv run ${PPMA_UV_LOCK:---locked} --group gui \
               python -m tests.scenarios.gui_report \
               --case "tests/scenarios/gui-controls/cases/$case/case.yaml" \
-              --out ".ppma/gui-results/$case"
+              --out ".ppma/gui-results/$case" || status=1
           done
+          exit "$status"
 
       - name: Validate both exact-SHA, exact-case report-only contracts
+        # Still validate whichever case produced a report when the other could not be executed.
+        if: always()
         shell: bash
         run: |
           set -euo pipefail
           # Pinned interpreter; explicit checks stay active under python -O.
+          status=0
           for case in web-request-box settings-controls; do
             uv run ${PPMA_UV_LOCK:---locked} python scripts/ci/validate_gui_report.py \
               ".ppma/gui-results/$case/report.json" \
-              "tests/scenarios/gui-controls/cases/$case/case.yaml"
+              "tests/scenarios/gui-controls/cases/$case/case.yaml" || status=1
           done
+          exit "$status"
 
       - name: Upload synthetic browser evidence (not release evidence)
         if: always()
