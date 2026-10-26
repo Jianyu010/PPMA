@@ -26,16 +26,24 @@ concurrency:
 jobs:
   collect:
     if: ${{ github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, ppma-ci-cn-hygiene] # existing non-privileged CI pool; hosted billing blocked
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
+      # The CN runner cannot rely on git access to github.com; fetch main by API.
+      - name: Fetch trusted main tree without git
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/dashboard-source"
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+            curl -fsSL --config - --connect-timeout 10 --max-time 120 --retry 5 --retry-all-errors \
+              -H "Accept: application/vnd.github+json" \
+              -o "$RUNNER_TEMP/dashboard-tree.tar.gz" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$REF"
+          tar -xzf "$RUNNER_TEMP/dashboard-tree.tar.gz" -C "$RUNNER_TEMP/dashboard-source" \
+            --strip-components=1 --no-same-owner --no-same-permissions
 
       # Each run rebuilds the snapshot from the lane run window. The per-day history
       # store (#1468) is disabled here on purpose: a runner keeps nothing between runs,
@@ -47,14 +55,15 @@ jobs:
           GSB_ALLOW_PRIVATE: "1"
         run: |
           set -euo pipefail
-          python3 dashboard/publish.py --repo "$GITHUB_REPOSITORY" --output dashboard/dist \
+          cd "$RUNNER_TEMP/dashboard-source"
+          python3 dashboard/publish.py --repo "$GITHUB_REPOSITORY" --output "$RUNNER_TEMP/dashboard-dist" \
             --settings dashboard/board-config.ppma.json --history "" \
             | tee "$RUNNER_TEMP/dashboard-result.json"
-          test -s dashboard/dist/index.html
+          test -s "$RUNNER_TEMP/dashboard-dist/index.html"
 
       - uses: actions/upload-artifact@v4
         with:
           name: ppma-dashboard
-          path: dashboard/dist
+          path: ${{ runner.temp }}/dashboard-dist
           retention-days: 30
           if-no-files-found: error
