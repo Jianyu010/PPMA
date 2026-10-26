@@ -136,9 +136,7 @@ def snapshot(
             "model": _version_digest(model_id, model_revision),
             "judge": _version_digest(judge_revision),
         }
-        pins["test_spec_revision"] = _digest_files(
-            root, ("docs/specs/regression-scenarios.md",)
-        )
+        pins["test_spec_revision"] = _digest_files(root, ("docs/specs/regression-scenarios.md",))
     except (OSError, ValueError) as exc:
         result["reason"] = f"candidate input revision unavailable ({type(exc).__name__})"
         return result
