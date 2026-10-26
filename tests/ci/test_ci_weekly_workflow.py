@@ -95,8 +95,7 @@ def test_weekly_scenario_step_isolation_model_pin_and_backend() -> None:
     """An old runner environment must not replace the reviewed candidate or model."""
     source = WORKFLOW.read_text(encoding="utf-8")
     scenario = next(
-        step["run"] for step in _jobs()["weekly"]["steps"]
-        if step.get("id") == "scenarios"
+        step["run"] for step in _jobs()["weekly"]["steps"] if step.get("id") == "scenarios"
     )
     assert "env -u PYTHONPATH uv run" in scenario
     assert 'export PPMA_LLM_MODEL="$SOAK_MODEL" PPMA_AGENT_MODEL="$SOAK_MODEL"' in scenario
