@@ -44,8 +44,9 @@ def test_fake_browser_evidence_never_promotes_release() -> None:
 
 def test_manual_report_is_reused_but_remains_strict() -> None:
     gui = _workflow(GUI)
-    # PyYAML 1.1 treats the key "on" as True.
-    triggers = gui.get("on", gui.get(True, {}))
+    # PyYAML 1.1 may deserialize the YAML key "on" as the boolean True.
+    triggers = next(value for key, value in gui.items() if key == "on" or key is True)
+    assert isinstance(triggers, dict)
     assert "workflow_dispatch" in triggers
     assert "workflow_call" in triggers
     job = gui["jobs"]["report"]
