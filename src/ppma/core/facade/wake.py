@@ -21,7 +21,7 @@ from typing import Any
 from ppma.common.mission_protocol import TaskLifecycle
 from ppma.core import proactivity
 from ppma.core.calibration import FAST, NORMAL
-from ppma.core.commander import allowlist, receipts
+from ppma.core.commander import allowlist, mission_ops, receipts
 from ppma.core.commander.commander import Commander
 from ppma.core.commander.filter_ops import FILTER_NOTICE_RATIONALE, FilterOp, FilterResult
 from ppma.core.commander.filter_ops import apply as apply_filters
@@ -67,6 +67,7 @@ from ppma.core.ingestor.surfaces import entry_key
 from ppma.core.ingestor.user_words import answered_requests
 from ppma.core.mission_control import keys as mission_keys
 from ppma.core.mission_control.models import DecisionStatus, MissionDecisionRequest, MissionTask
+from ppma.core.mission_control.operations import MissionOperations
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.records import (
     COULD_NOT_ANSWER,
@@ -260,11 +261,13 @@ class Wake:
         *,
         ids: Callable[[], str],
         ledger: EventLedgerReader | None = None,
+        missions: MissionOperations | None = None,
     ) -> None:
         self._commit = commit
         self._commander = commander
         self._ids = ids
         self._ledger = ledger
+        self._missions = missions
 
     async def due(self, space: str) -> list[StateRecord]:
         """The wake records of ``space``."""
@@ -745,8 +748,10 @@ class Wake:
             # wake that follows the ingestion reads it rather than guessing.
             basis = (*basis, BasisRef("phase", FAST))
 
+        mission_sends = False
+
         async def build(version: int) -> ActivationDecision:
-            nonlocal filter_result
+            nonlocal filter_result, mission_sends, issued
             if await self._relied_on_changed(space, snapshot, proposal.work):
                 raise ReliedOnChanged
             if (issued.commands or plans) and await self._manifest_versions() != manifests:
@@ -764,7 +769,30 @@ class Wake:
             filtered = (
                 f" — filters: {'; '.join(filter_result.notes)}" if filter_result.notes else ""
             )
+            mission_deltas: tuple[Delta, ...] = ()
+            mission_notes = proposal.mission_notes
+            mission_sends = False
+            if proposal.missions and phase != FAST and self._missions is not None:
+                mission_deltas, notes, mission_sends = await mission_ops.plan(
+                    self._missions, space, proposal.missions
+                )
+                mission_notes = (*mission_notes, *notes)
+            elif proposal.missions:
+                mission_notes = (*mission_notes, "Mission controls unavailable in this decision")
+            if mission_notes:
+                issued = replace(
+                    issued,
+                    commands=tuple(
+                        replace(
+                            draft, args={**draft.args, "body": mission_ops.feedback(mission_notes)}
+                        )
+                        if draft.rationale == mission_ops.NOTICE_REASON
+                        else draft
+                        for draft in issued.commands
+                    ),
+                )
             deltas: list[Delta] = [
+                *mission_deltas,
                 *extra.deltas,
                 *consumed,
                 *plan_result.deltas,
@@ -913,7 +941,8 @@ class Wake:
             deltas.extend(await self._commit.nodes_deltas(space, nodes))
             return decision(
                 decision_id,
-                rationale=f"{rationale}{filtered}{waiting}{answered.note}",
+                rationale=f"{rationale}{filtered}{waiting}{answered.note}"
+                + (" — " + "; ".join(mission_notes) if mission_notes else ""),
                 basis=basis,
                 deltas=deltas,
                 commands=issued.commands,
@@ -929,6 +958,7 @@ class Wake:
             dispatch_id=dispatch_id,
             requested_by="ppma" if dispatch_id is not None else None,
         )
+        handled = replace(handled, mission_work=mission_sends)
         if not filter_result.released or self._ledger is None:
             return handled
         # ADR-0042: a lift reads its newest held events again, as ordinary events; the Runtime

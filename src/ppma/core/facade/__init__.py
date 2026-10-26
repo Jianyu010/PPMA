@@ -164,6 +164,7 @@ class EpistemicCore:
         fast_events: bool = False,
         default_zone: str = "UTC",
         files: FileReader | None = None,
+        missions_enabled: bool = False,
     ) -> None:
         self._committer = committer
         self._state = state
@@ -201,8 +202,11 @@ class EpistemicCore:
             reads=reads,
             fast=fast_events,
             files=files,
+            missions_enabled=missions_enabled,
         )
-        self._wake = Wake(commit, commander, ids=ids, ledger=ledger)
+        self._wake = Wake(
+            commit, commander, ids=ids, ledger=ledger, missions=self._mission_operations
+        )
         self._flows = Flows(commit, ids=ids)
         self._holding = HoldingPolicies(commit, ids=ids)
         self._write_scopes = WriteScopes(commit, ids=ids)

@@ -16,7 +16,7 @@ from pydantic import ValidationError
 
 from ppma.core import changeability
 from ppma.core.asking import Withheld, now_block
-from ppma.core.commander import failures, filter_ops, prompts
+from ppma.core.commander import failures, filter_ops, mission_ops, prompts
 from ppma.core.commander.asked import PastAsk, past_asks, recent
 from ppma.core.commander.failures import PastOutcome
 from ppma.core.commander.holding import TAKE_OPEN_PREFIX
@@ -113,6 +113,7 @@ class SpaceView:
     """The owner's proactivity dial (#820): the decide framing's level line and the ask cap."""
 
     event_sources: tuple[EventSource, ...] = ()
+    missions: mission_ops.MissionView = field(default_factory=mission_ops.MissionView)
     filters: filter_ops.FilterView = field(default_factory=filter_ops.FilterView)
     """The space's intake filters and noise patterns (ADR-0042)."""
 
@@ -144,7 +145,9 @@ def plan_items(plans: Iterable[Plan]) -> dict[str, list[OpenWorkItem]]:
     return by_entry
 
 
-async def view(state: StateReader, registry: PluginRegistry, space: str) -> SpaceView:
+async def view(
+    state: StateReader, registry: PluginRegistry, space: str, *, missions_enabled: bool = False
+) -> SpaceView:
     """Read the space and the plug-ins: entries split by the thresholds, work, plans, tools.
 
     Entries read as the newest changeability report recorded for their item, however far
@@ -179,6 +182,7 @@ async def view(state: StateReader, registry: PluginRegistry, space: str) -> Spac
         take_open=await load_take_open(state, space),
         proactivity=await load_proactivity(state, space),
         filters=await filter_ops.load(state, space),
+        missions=await mission_ops.load(state, space, enabled=missions_enabled),
     )
 
 
@@ -325,6 +329,8 @@ def decide_blocks(
         blocks.append(prompts.filters_block(filter_ops.render_filters(space_view.filters)))
         if space_view.filters.candidates():
             blocks.append(prompts.noise_block(filter_ops.render_patterns(space_view.filters)))
+    if space_view.missions.enabled and not fast:
+        blocks.append(space_view.missions.block())
     return tuple(blocks)
 
 
@@ -372,4 +378,6 @@ def decide_labels(
         # Only when the blocks are shown: an early (fast) ask never shows them.
         *(space_view.filters.sources() if space_view.filters.shown and not fast else ()),
     )
-    return space_view.labeller.sensitivity(sources)
+    return space_view.labeller.sensitivity(sources) | (
+        space_view.missions.labels if not fast else frozenset()
+    )

@@ -13,7 +13,7 @@ from dataclasses import replace
 from datetime import datetime
 
 from ppma.core.asking import Asks, Cost, Reduction, Withheld
-from ppma.core.commander import assemble, call, exit_check, filter_ops, prompts
+from ppma.core.commander import assemble, call, exit_check, filter_ops, mission_ops, prompts
 from ppma.core.commander.answers import CommanderAnswer
 from ppma.core.commander.plans import Plan, Step
 from ppma.core.commander.proposal import CommandProposal
@@ -51,6 +51,7 @@ class Commander:
         ids: Callable[[], str],
         expiry: ExpiryPolicy,
         mission_seconds: int = 600,
+        missions_enabled: bool = False,
         dispatch_capabilities: Callable[[frozenset[str]], Awaitable[str]] | None = None,
         layouts: SurfaceLayouts | None = None,
     ) -> None:
@@ -61,6 +62,7 @@ class Commander:
         self._ids = ids
         self._expiry = expiry
         self._mission_seconds = mission_seconds
+        self._missions_enabled = missions_enabled
         self._dispatch_capabilities = dispatch_capabilities
         self._layouts = layouts
 
@@ -85,7 +87,9 @@ class Commander:
         answers for it, so it is never asked for a command the allowlist would withhold.
         """
         now = self._clock()
-        space_view = await call.view(self._state, self._registry, space)
+        space_view = await call.view(
+            self._state, self._registry, space, missions_enabled=self._missions_enabled and not fast
+        )
         space_view = replace(
             space_view,
             event_sources=tuple(
@@ -162,6 +166,7 @@ class Commander:
                         ""
                         if fast
                         else (filter_ops.FRAMING_LINE if space_view.filters.shown else "")
+                        + (mission_ops.FRAMING if space_view.missions.enabled else "")
                         + (
                             filter_ops.REQUEST_LINE
                             if filter_ops.USER_WAKE_KINDS.intersection(woke_by.kinds)

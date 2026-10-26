@@ -542,6 +542,17 @@ modules and their record shapes; its §12 lists where the code deviates from the
 
 ### Missions — `src/ppma/missions/` (scope: ADR-0029; tracker #172)
 
+Commander lifecycle controls (#1560, part of #1492) reuse `core.mission_control.operations`.
+`core.commander.mission_ops` loads a bounded, sensitivity-labelled task view and accepts only
+pause/resume/revoke of tasks in that view. The facade revalidates their Core-derived revision
+and epoch, and `core.commit` renders the lifecycle plan into the same CAS commit as the decision,
+including its durable control/outbox. Route approvals still require `commit_mission`'s ledger
+boundary transaction and cannot use this lifecycle-only seam. This introduces neither a second
+state authority nor new protocol records. Bootstrap exposes the capability only when managed
+Missions is enabled; early wakes do not read or control Missions.
+The existing owner conversation path reads the same bounded view for immediate status answers;
+it remains read-only and never applies lifecycle controls.
+
 Delegated work that can live for days. A mission has a goal and a lifetime, its own sandbox, a budget
 and a supervisor; what it proposes goes back to the Epistemic Core for review. A one-shot dispatch is
 a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire term (ADR-0014).

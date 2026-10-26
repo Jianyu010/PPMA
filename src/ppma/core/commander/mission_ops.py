@@ -1,0 +1,196 @@
+"""Read existing Missions and authorize bounded Commander lifecycle proposals (#1560)."""
+
+import json
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+from pydantic import ValidationError
+
+from ppma.core import records
+from ppma.core.commander.answers import MissionOpAnswer
+from ppma.core.decisions import Delta
+from ppma.core.flow.labels import SENSITIVE
+from ppma.core.mission_control import keys
+from ppma.core.mission_control.models import MissionTask
+from ppma.core.mission_control.operations import MissionOperation, MissionOperations
+from ppma.hyper_agent.ports.ask import ContextBlock
+from ppma.storage.ports.read import StateReader
+
+MAX_SHOWN = 32
+NOTICE_REASON = "core Mission control result"
+FRAMING = (
+    "\n- MISSIONS lists existing managed tasks in this space (up to 32 recent tasks, live "
+    "first, not an exhaustive history). Use its committed lifecycle and "
+    "execution to answer status questions. To pause, resume or revoke one, propose "
+    "`missions: [{op: pause|resume|revoke, task_id: <listed id>}]`. At most one lifecycle "
+    "operation is accepted per decision. These are Core operations, not app commands. "
+    "Do not create task IDs, widen grants, or reset budgets. Resume requires a confirmed pause. "
+    "A control is only requested until its execution confirms it: never claim it already "
+    "stopped or resumed. Ask if the intended task is ambiguous. Unknown execution requires "
+    "owner reconciliation.\n"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class MissionSummary:
+    """A task and its goal, covered by the original dispatch's sensitivity stamp."""
+
+    task: MissionTask
+    goal: str
+    labels: frozenset[str]
+
+
+@dataclass(frozen=True, slots=True)
+class MissionView:
+    """Bounded, space-local context; disabled Missions expose no controls or task content."""
+
+    enabled: bool = False
+    tasks: tuple[MissionSummary, ...] = ()
+
+    @property
+    def labels(self) -> frozenset[str]:
+        """All material rendered in MISSIONS remains labelled on reduced-surface retries."""
+        return frozenset(label for item in self.tasks for label in item.labels)
+
+    def block(self) -> ContextBlock:
+        """Only status and bounded goal text, never envelopes, transcripts or credentials."""
+        return ContextBlock(
+            label="MISSIONS",
+            content=json.dumps(
+                [
+                    {
+                        "task_id": item.task.task_id,
+                        "goal": item.goal,
+                        "lifecycle": item.task.lifecycle.value,
+                        "execution": item.task.execution.value,
+                        "task_revision": item.task.task_revision,
+                        "owner_epoch": item.task.owner_epoch,
+                    }
+                    for item in self.tasks
+                ],
+                ensure_ascii=False,
+            ),
+        )
+
+
+async def load(state: StateReader, space: str, *, enabled: bool) -> MissionView:
+    """Read committed tasks; missing legacy sensitivity is conservatively sensitive."""
+    if not enabled:
+        return MissionView()
+    tasks: list[MissionTask] = []
+    for row in await state.list(space, prefix=keys.TASKS_PREFIX):
+        try:
+            task = MissionTask.model_validate(row.value)
+        except ValidationError:
+            continue
+        if task.managed and task.space == space:
+            tasks.append(task)
+    tasks.sort(key=lambda task: (task.alive, task.updated_at, task.task_id), reverse=True)
+    shown = []
+    for task in tasks[:MAX_SHOWN]:
+        dispatch = await state.get(space, records.dispatch_key(task.source_dispatch_id or ""))
+        request = records.dispatch_request(dispatch.value) if dispatch else None
+        shown.append(
+            MissionSummary(
+                task,
+                request.goal[:512] if request else "Goal unavailable",
+                request.sensitivity if request and request.sensitivity is not None else SENSITIVE,
+            )
+        )
+    return MissionView(enabled=True, tasks=tuple(shown))
+
+
+@dataclass(frozen=True, slots=True)
+class MissionCommand:
+    """Authority copied from the Core's view, never revision/epoch supplied by the model."""
+
+    op: str
+    task_id: str
+    task_revision: int
+    owner_epoch: int
+
+
+def validate(
+    answered: Sequence[MissionOpAnswer], view: MissionView, *, fast: bool
+) -> tuple[tuple[MissionCommand, ...], tuple[str, ...]]:
+    """Per-item refusal leaves unrelated user-facing actions intact."""
+    accepted: list[MissionCommand] = []
+    unmet: list[str] = []
+    known = {item.task.task_id: item.task for item in view.tasks}
+    for item in answered:
+        reason = ""
+        task = known.get(item.task_id)
+        if fast or not view.enabled:
+            reason = "Mission controls are unavailable in this decision"
+        elif item.op not in {"pause", "resume", "revoke"}:
+            reason = "only pause, resume and revoke are supported"
+        elif task is None:
+            reason = "task is not in MISSIONS for this space"
+        elif accepted:
+            reason = "only one Mission control is allowed per decision"
+        if reason:
+            unmet.append(f"mission {item.op} {item.task_id}: {reason}")
+        elif task is not None:
+            accepted.append(
+                MissionCommand(item.op, task.task_id, task.task_revision, task.owner_epoch)
+            )
+    return tuple(accepted), tuple(unmet)
+
+
+def feedback(notes: Sequence[str]) -> str:
+    """User-facing results omit internal task identifiers and never claim physical completion."""
+    messages = []
+    for note in notes:
+        if note.endswith(": control requested; await execution confirmation"):
+            operation = note.split(" ", 2)[1].capitalize()
+            messages.append(f"{operation} requested. Waiting for execution confirmation.")
+        elif note.endswith(": no new control required"):
+            messages.append("No new control was needed. Check the latest task status.")
+        elif "task revision changed" in note or "task owner changed" in note:
+            messages.append(
+                "The task changed while PPMA was deciding. Please check its current state."
+            )
+        elif "resume requires confirmed pause" in note:
+            messages.append("Resume refused: wait until the task is confirmed paused and stopped.")
+        elif note.endswith("task is not in MISSIONS for this space"):
+            messages.append("The requested task is not available in this space.")
+        else:
+            messages.append(
+                "Mission control was not accepted. Check its current state and try again."
+            )
+    return " ".join(messages)
+
+
+async def plan(
+    operations: MissionOperations,
+    space: str,
+    commands: Sequence[MissionCommand],
+) -> tuple[tuple[Delta, ...], tuple[str, ...], bool]:
+    """Revalidate at the decision's CAS version and atomically publish via core.commit."""
+    deltas: list[Delta] = []
+    notes: list[str] = []
+    sends = False
+    for command in commands:
+        try:
+            planned = await operations.plan_control(
+                space,
+                MissionOperation(
+                    kind="mission." + command.op,
+                    task_id=command.task_id,
+                    expected_revision=command.task_revision,
+                    expected_epoch=command.owner_epoch,
+                ),
+            )
+        except ValueError as exc:
+            notes.append(f"mission {command.op} {command.task_id} refused: {exc}")
+            continue
+        if planned is None:
+            notes.append(f"mission {command.op} {command.task_id}: no new control required")
+            continue
+        deltas.extend(operations.committer.mission_deltas(planned))
+        sends = sends or bool(planned.intents)
+        notes.append(
+            f"mission {command.op} {command.task_id}: control requested; "
+            "await execution confirmation"
+        )
+    return tuple(deltas), tuple(notes), sends
