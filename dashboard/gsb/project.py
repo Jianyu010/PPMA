@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import json
 import re
 import zipfile
 from urllib.parse import quote
 
 from . import daily_history, history_sync
-from .ci_lanes import DISPLAY_ZONE, WINDOW_DAYS, build_lanes, parse
+from .ci_lanes import DISPLAY_ZONE, WINDOW_DAYS, build_lanes, lane_of, parse
 from .ci_gates import parse_artifact as parse_gate_artifact, summary as gate_summary
+from .morning import PROOF_STEPS, build_morning, nightly_runs
 from .tagged import TaggedStore
 from .collectors import Context, collect_issues, collect_prs
 from .config import Config
@@ -20,6 +21,8 @@ from .reports import artifact_layer, parse_report_zip
 from .run_window import collect as collect_run_window
 
 REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
+# How many runs get jobs and artifacts read. Nightly is picked first.
+DETAILED_RUNS = 16
 
 
 def channel(run, rules):
@@ -59,7 +62,13 @@ def run_details(gh, cfg, run, *, cache=None, parser_version=None):
     try:
         jobs = gh.paginate(base + f"/attempts/{run['attempt']}/jobs", key="jobs", max_pages=2)
         run["jobs"] = [{"name": j.get("name"), "status": j.get("status"), "conclusion": j.get("conclusion"),
-                        "url": j.get("html_url"), "failed_steps": [s["name"] for s in j.get("steps", []) if s.get("conclusion") == "failure"]}
+                        "url": j.get("html_url"), "failed_steps": [s["name"] for s in j.get("steps", []) if s.get("conclusion") == "failure"],
+                        # The nightly proof is a *step* conclusion, not a job conclusion: the soak
+                        # and live jobs still succeed when the owner has turned the night off.
+                        # Only the proof and failed steps are kept; the snapshot stays small.
+                        "steps": [{"name": s.get("name"), "conclusion": s.get("conclusion")}
+                                  for s in j.get("steps", [])
+                                  if s.get("name") in PROOF_STEPS or s.get("conclusion") == "failure"][:60]}
                        for j in jobs]
         run["jobs_status"] = "available"
     except GitHubError:
@@ -160,6 +169,63 @@ def run_details(gh, cfg, run, *, cache=None, parser_version=None):
     return run
 
 
+def select_detailed_runs(runs, rules, default_branch, limit=DETAILED_RUNS):
+    """Pick the runs whose jobs and artifacts are worth reading.
+
+    The newest runs are all PR-gate fan-out. Detail is spent first on the
+    Nightly (the morning decision), the latest run of every lane, and the
+    latest Nightly with soak/live proof, then on the newest distinct
+    workflow/lane. Without this order a busy repository never inspects the
+    nightly at all.
+    """
+    latest = {}
+    for run in runs:
+        if run.get("id") is None:
+            continue
+        previous = latest.get(run["id"])
+        if previous is None or (run.get("attempt") or 1) >= (previous.get("attempt") or 1):
+            latest[run["id"]] = run
+    runs = sorted(latest.values(), key=lambda run: run.get("created_at") or "", reverse=True)
+    picked, seen = [], set()
+
+    def add(run):
+        if run and run.get("id") not in seen:
+            seen.add(run.get("id"))
+            picked.append(run)
+
+    # The card reads the default-branch Nightly (a manual run on a feature branch is not
+    # "last night"), so the budget goes there first rather than to whichever branch
+    # happened to dispatch a Nightly in the newest runs.
+    nightly = nightly_runs(runs, rules)
+    on_default = [run for run in nightly if run.get("branch") in (None, "", default_branch)]
+    nightly = on_default or nightly
+    for run in nightly[:4]:
+        add(run)
+    for run in nightly:
+        if run.get("conclusion") == "success":
+            add(run)
+            break
+    for run in nightly:
+        if run.get("conclusion") in ("failure", "timed_out", "startup_failure"):
+            add(run)
+            break
+    lanes = set()
+    for run in runs:
+        lane = lane_of(run, rules, default_branch)
+        if lane and lane not in lanes:
+            lanes.add(lane)
+            add(run)
+    workflows = set()
+    for run in runs:
+        key = (run.get("workflow_id"), lane_of(run, rules, default_branch) or run.get("channel"))
+        if key not in workflows:
+            workflows.add(key)
+            add(run)
+        if len(picked) >= limit:
+            break
+    return picked[:limit]
+
+
 def build_project(gh, repo, settings=None, *, history=None):
     if not REPO_RE.fullmatch(repo):
         raise ValueError("expected owner/repository")
@@ -181,7 +247,7 @@ def build_project(gh, repo, settings=None, *, history=None):
         "name": repo, "url": meta["html_url"], "description": meta.get("description"),
         "default_branch": meta["default_branch"], "stars": meta.get("stargazers_count", 0)},
         "issues": None, "prs": None, "quality": {"runs": [], "workflows": [], "required_checks": None},
-        "releases": [], "notices": [], "limits": {"open_issues": 500, "open_prs": 200, "runs": 100, "detailed_runs": 12}}
+        "releases": [], "notices": [], "limits": {"open_issues": 500, "open_prs": 200, "runs": 100, "detailed_runs": DETAILED_RUNS}}
     # Reuse the existing metadata collectors. No private ops, traffic, auth or security data is exported.
     with ThreadPoolExecutor(max_workers=2) as pool:
         pending = {"issues": pool.submit(collect_issues, context), "prs": pool.submit(collect_prs, context)}
@@ -208,13 +274,7 @@ def build_project(gh, repo, settings=None, *, history=None):
         workflows = gh.get(f"/repos/{repo}/actions/workflows").get("workflows", [])
         doc["quality"]["workflows"] = [{k: w.get(k) for k in ("id", "name", "path", "state", "html_url")} for w in workflows]
         # Inspect latest per lane/workflow first, then fill remaining slots with recent runs.
-        selected, seen = [], set()
-        for run in runs:
-            key = (run["workflow_id"], run["channel"])
-            if key not in seen:
-                seen.add(key)
-                selected.append(run)
-        selected = (selected + [r for r in runs if r not in selected])[:12]
+        selected = select_detailed_runs(runs, rules, meta["default_branch"])
         with ThreadPoolExecutor(max_workers=3) as pool:
             list(pool.map(lambda r: run_details(gh, cfg, r), selected))
         for run in runs:
@@ -301,6 +361,21 @@ def build_project(gh, repo, settings=None, *, history=None):
             data = (doc["sections"].get(kind) or {}).get("data")
             if isinstance(data, dict):
                 data["trend"] = daily_history.trend(history_store, kind, today.isoformat())
+    try:
+        try:
+            anchor = date.fromisoformat(str(settings.get("release_anchor") or "2026-10-23"))
+        except ValueError:
+            anchor = date(2026, 10, 23)
+        try:
+            period_days = max(1, int(settings.get("release_period_days", 14)))
+        except (TypeError, ValueError):
+            period_days = 14
+        morning = build_morning(doc, now=now, rules=rules, default_branch=meta["default_branch"],
+                                anchor=anchor, period_days=period_days)
+        doc["sections"]["morning"] = {"status": "ok", "data": morning, "notes": [], "error": None}
+    except Exception as error:  # noqa: BLE001 - the brief must never break the export
+        doc["sections"]["morning"] = {"status": "error", "data": None, "notes": [],
+                                      "error": {"kind": "internal", "message": f"morning brief: {type(error).__name__}"}}
     try:
         # The vocabulary only fills defaults; an unreadable copy must not hide Actions data.
         tagged.refresh_schema(gh.get_text_file, repo)

@@ -615,3 +615,84 @@ td.nowrap { white-space: nowrap; }
 .trend-table .table-wrap { max-height: 280px; overflow: auto; margin-top: 6px; }
 .trend-table th, .trend-table td { padding: 3px 10px; text-align: left; }
 .trend-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+
+/* ---------------------------------------------------------- morning brief */
+.card.morning { border-left: 4px solid var(--good); margin-bottom: 12px; }
+.card.morning.morning-warn { border-left-color: var(--warning); }
+.card.morning.morning-bad { border-left-color: var(--critical); }
+.morning-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.morning-mark {
+  flex: none; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center;
+  font-weight: 700; font-size: 16px; color: #fff; background: var(--good);
+}
+.morning-mark.warn { background: var(--warning); color: #2b2100; }
+.morning-mark.bad { background: var(--critical); }
+.morning-title { min-width: 0; flex: 1; }
+.morning-title h3 { margin: 0; font-size: 16px; }
+.morning-title .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+.morning-reasons { margin-top: 8px; }
+.morning-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); margin-top: 12px; }
+.morning-block { background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; min-width: 0; }
+.morning-block h4 { margin: 0 0 8px; font-size: 12.5px; font-weight: 650; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.morning-block h4 .sub { color: var(--muted); font-weight: 400; font-size: 11.5px; }
+.morning-line { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; font-size: 12.5px; }
+.stages { display: flex; gap: 5px; flex-wrap: wrap; margin: 8px 0 5px; }
+.stage {
+  display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 999px;
+  border: 1px solid var(--border); background: var(--surface); font-size: 11.5px; color: var(--ink-2);
+}
+.stage.good { border-color: color-mix(in srgb, var(--good) 45%, var(--border)); color: var(--good-text); }
+.stage.bad { border-color: color-mix(in srgb, var(--critical) 45%, var(--border)); color: var(--critical); }
+.stage.warn { border-color: color-mix(in srgb, var(--warning) 55%, var(--border)); }
+.evidence { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
+.proof { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; font-size: 11.5px; border: 1px solid var(--border); background: var(--surface); color: var(--ink-2); }
+.proof.good { color: var(--good-text); border-color: color-mix(in srgb, var(--good) 45%, var(--border)); }
+.proof.bad { color: var(--critical); border-color: color-mix(in srgb, var(--critical) 45%, var(--border)); }
+.proof.unknown { color: var(--muted); border-style: dashed; }
+.failed-jobs { margin: 8px 0 0; padding-left: 16px; font-size: 12px; color: var(--ink-2); }
+.failed-jobs li { margin: 2px 0; overflow-wrap: anywhere; }
+.morning-alert { margin-top: 8px; padding: 5px 8px; border-left: 3px solid var(--critical); background: var(--surface); font-size: 12px; color: var(--ink-2); }
+.release-state { display: inline-flex; padding: 1px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 500; border: 1px solid var(--border); background: var(--surface); }
+.release-state.state-ready, .release-state.state-pr_open { color: var(--good-text); border-color: color-mix(in srgb, var(--good) 45%, var(--border)); }
+.release-state.state-blocked, .release-state.state-pr_failing { color: var(--critical); border-color: color-mix(in srgb, var(--critical) 45%, var(--border)); }
+.release-state.state-not_due { color: var(--muted); }
+.kv.compact { grid-template-columns: auto minmax(0, 1fr); gap: 2px 10px; margin: 8px 0 0; font-size: 12px; }
+.kv.compact dt { color: var(--muted); }
+.kv.compact dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.blockers { margin: 8px 0 0; padding-left: 16px; font-size: 12px; color: var(--ink-2); }
+.blockers li { margin: 2px 0; }
+.morning-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(76px, 1fr)); gap: 7px; }
+.morning-kpi { background: var(--surface); border: 1px solid var(--border); border-radius: 7px; padding: 6px 8px; min-width: 0; }
+.morning-kpi b { display: block; font-size: 17px; line-height: 1.15; }
+.morning-kpi span { display: block; font-size: 11px; color: var(--muted); margin-top: 2px; }
+.morning-kpi.good b { color: var(--good-text); }
+.morning-kpi.warn b { color: #9a6700; }
+@media (prefers-color-scheme: dark) { .morning-kpi.warn b { color: var(--warning); } }
+.morning-foot { margin-top: 8px; font-size: 11.5px; color: var(--muted); }
+.morning-actions { margin-top: 14px; }
+.morning-actions h4 { margin: 0 0 6px; font-size: 12.5px; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.morning-actions h4 .sub { color: var(--muted); font-weight: 400; font-size: 11.5px; }
+.triage { list-style: none; margin: 0; padding: 0; }
+.triage-row { display: flex; gap: 8px; align-items: flex-start; padding: 7px 0; border-bottom: 1px solid var(--grid); }
+.triage-row:last-child { border-bottom: 0; }
+.triage-row > a { flex: none; font-size: 12px; padding-top: 1px; }
+.triage-body { flex: 1; min-width: 0; }
+.triage-title { font-weight: 500; overflow-wrap: anywhere; }
+.triage-count { margin-left: 6px; padding: 0 6px; border-radius: 999px; background: var(--surface-2); color: var(--ink-2); font-size: 11px; font-weight: 500; }
+.triage-meta { display: flex; gap: 8px; flex-wrap: wrap; align-items: baseline; font-size: 11.5px; color: var(--ink-2); margin-top: 2px; }
+.triage-meta > span { overflow-wrap: anywhere; }
+.kind { display: inline-flex; padding: 0 6px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-2); font-size: 10.5px; color: var(--ink-2); white-space: nowrap; }
+.kind-flake, .kind-infra { color: #8a5a00; }
+@media (prefers-color-scheme: dark) { .kind-flake, .kind-infra { color: var(--warning); } }
+.triage-action { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+.triage-more { margin-top: 4px; }
+.triage-more summary { cursor: pointer; color: var(--ink-2); font-size: 12px; }
+.morning-notes { margin-top: 10px; }
+@media (max-width: 560px) {
+  .morning-head { align-items: flex-start; }
+  .morning-title h3 { font-size: 14.5px; }
+  .morning-mark { width: 28px; height: 28px; font-size: 14px; }
+}
+.morning-detail { margin: 0 0 4px; }
+.morning-detail > summary { cursor: pointer; color: var(--ink-2); font-size: 12px; margin: 4px 0 8px; }
+.morning-detail > .card { margin-top: 6px; }

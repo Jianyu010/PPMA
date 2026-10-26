@@ -40,18 +40,24 @@ file also carries a one-line notice naming the change (Apache-2.0 section 4(b)).
    the board's rules to the same aggregate, so the class of a run does not depend on which of the
    two entry points built the page; the push slice keeps only the workflows the board's patterns
    name, so a branch pushing an unrelated workflow file cannot drown the main lane.
-8. `gsb/daily_history.py` (new module): the per-day store — per lane and outcome run counts for
+8. `gsb/morning.py` (new) and the morning card in `gsb/project.py`, `static/app.js` and
+   `static/style.css`: one read-only projection for the daily Nightly review. It reads the
+   soak/live **step** conclusions (the jobs still succeed when the night is off), the schedule and
+   last release, deduplicates problems by fingerprint, and degrades to unknown rather than green.
+   `gsb/project.py` also spends its detailed-run budget Nightly-first, so the nightly's jobs are
+   inspected on a busy PR day.
+9. `gsb/daily_history.py` (new module): the per-day store — per lane and outcome run counts for
    whole days only, and one row per pull request and issue with its created / closed / merged days.
    It replaces the day-count part of upstream's incremental aggregate, which only exists while the
    publisher keeps `.sync/` in a target repository; this copy never publishes. Only the days a
    read covered whole are frozen (the day a page stopped inside keeps what an earlier read stored),
    and the stored frontier only moves over days that are stored.
-9. `gsb/history_sync.py` (new module) and `backfill.py` (new script): read the store back from
-   GitHub. A collection reads the days since the stored frontier; the backfill reads everything to
-   the repository's first day. `gsb/project.py`, `gsb/ci_lanes.py`, `static/app.js`,
-   `static/style.css` and `publish.py` then draw the stored counts where a collection has no runs,
-   and set the Issue / PR trend cards from the stored item rows.
-10. `gsb/github.py`: a response that is cut short while it is read (`http.client` errors, a dropped
+10. `gsb/history_sync.py` (new module) and `backfill.py` (new script): read the store back from
+    GitHub. A collection reads the days since the stored frontier; the backfill reads everything to
+    the repository's first day. `gsb/project.py`, `gsb/ci_lanes.py`, `static/app.js`,
+    `static/style.css` and `publish.py` then draw the stored counts where a collection has no runs,
+    and set the Issue / PR trend cards from the stored item rows.
+11. `gsb/github.py`: a response that is cut short while it is read (`http.client` errors, a dropped
     connection) is a retryable `network` failure with the same shape as a refused request, instead
     of escaping as a raw exception that aborts the caller mid-read.
 
@@ -63,9 +69,11 @@ file also carries a one-line notice naming the change (Apache-2.0 section 4(b)).
 - `gsb/run_window.py`: PPMA's lane run window (patch 6 above); upstream has no equivalent module.
 - `tests/test_run_window.py`: the tests for that module (its paging, the per-trigger bound, the
   refused and truncated slices, and the feeds each lane reads).
+- `gsb/morning.py` and `tests/test_morning.py`: the morning brief (patch 8 above) and its tests;
+  upstream has no equivalent.
 - `gsb/daily_history.py`, `gsb/history_sync.py`, `backfill.py`: the local per-day store and the
-  reads that fill it (patches 8 and 9 above).
-- `tests/test_github.py`: the client's classification of a truncated response (patch 10 above).
+  reads that fill it (patches 9 and 10 above).
+- `tests/test_github.py`: the client's classification of a truncated response (patch 11 above).
 - `README.md`: upstream's template README is replaced by PPMA's integration notes (how to run
   this copy, what stays private). `UPSTREAM.md` (this file) and `NOTICE` are new.
 

@@ -21,17 +21,24 @@ upstream and unchanged:
   gsb/e2e_records.py     bundle.json is written as UTF-8
   .gitignore             .sync/ and site/ are ignored as well
   gsb/project.py         runs come from the lane run window; coverage is per lane;
-                         the per-day store fills the lanes and the trend cards
+                         the per-day store fills the lanes and the trend cards;
+                         detailed runs are chosen Nightly-first and the morning
+                         section is appended to the export
+  gsb/morning.py         new: read-only morning brief (verdict, soak/live proof,
+                         release readiness, deduplicated triage, trends)
   gsb/collectors.py      the CI section reads the same merged window
   gsb/ci_lanes.py        each lane reports its own collected_since and the
                          per-day counts the store holds
   gsb/incremental_project.py
                          the incremental views pass the board's rules to that aggregate
-  static/app.js          only empty days a lane did not reach are hatched; stored
-                         days draw their counts instead of runs
-  static/style.css       the stored days' proportional blocks and legend
+  static/app.js          morning card; only empty days a lane did not reach are hatched;
+                         stored days draw their counts instead of runs
+  static/style.css       morning card styles and the stored days' proportional
+                         blocks and legend
 
 README.md replaces the template's own README with PPMA's integration notes.
 board-config.ppma.json, gsb/run_window.py, gsb/daily_history.py,
-gsb/history_sync.py, backfill.py, UPSTREAM.md and this NOTICE are new files.
+gsb/history_sync.py, backfill.py, gsb/morning.py, tests/test_morning.py,
+UPSTREAM.md and this NOTICE are new files.
+
 UPSTREAM.md records the pin, the copied files and the patches for re-vendoring.
