@@ -22,6 +22,13 @@ from ppma_contracts.standard import CommandOutcomePayload, OutcomePath, OutcomeS
 from ppma_obsidian.connector import CAUSE_TABLE, Connector
 from ppma_obsidian.scanner import NoteRecord, Scanner
 
+# Windows reserves these device names in every directory and with any extension.
+_RESERVED_NAMES = frozenset(
+    {"con", "prn", "aux", "nul", "conin$", "conout$"}
+    | {f"com{index}" for index in range(1, 10)}
+    | {f"lpt{index}" for index in range(1, 10)}
+)
+
 
 class CreateNote(ContractModel):
     """Arguments for one exclusive note creation."""
@@ -100,27 +107,58 @@ class VaultWriter:
             raise Refused("The note path must be a visible, vault-relative .md path.")
         return relative
 
-    def path(self, scanner: Scanner, raw: str, *, require_existing: bool) -> Path:
-        """Resolve a path without following a symlink or junction outside the selected vault."""
+    @staticmethod
+    def _on_disk_name(directory: Path, name: str) -> str | None:
+        """Return the on-disk spelling of ``name`` inside ``directory`` (#1521 F8).
+
+        Windows and macOS resolve ``NODE_MODULES`` to an existing ``node_modules``, and Windows
+        strips trailing dots and spaces, so the spelling a command asked for can name a
+        directory the scan deliberately never enters. Match against the real entries instead.
+        """
+        folded = name.rstrip(" .").casefold()
+        try:
+            for entry in os.scandir(directory):
+                if entry.name.casefold() == folded:
+                    return entry.name
+        except OSError:
+            return None
+        return None
+
+    def path(self, scanner: Scanner, raw: str, *, require_existing: bool) -> tuple[Path, str]:
+        """Resolve a path without following a symlink or junction outside the selected vault.
+
+        Returns the target and its canonical vault-relative spelling, which is the spelling the
+        scanner reports and therefore the one a cause row must use (#1521 F8).
+        """
         relative = self.relative_path(raw)
-        if not scanner.indexable(relative.as_posix()):
-            # A note the walk never enters would be reported executed and never sensed,
-            # stranding its causal row too (#1521 F3).
-            raise Refused("The note path is one this connector never indexes.")
         try:
             root = scanner.root.resolve(strict=True)
         except OSError as exc:
             raise Refused("The selected Obsidian vault is no longer readable.") from exc
         parent = scanner.root
+        canonical: list[str] = []
         for part in relative.parts[:-1]:
-            parent /= part
+            actual = self._on_disk_name(parent, part)
+            if actual is None:
+                raise Refused("The note's parent must be an existing ordinary vault directory.")
+            parent /= actual
             if not parent.is_dir() or parent.is_symlink() or parent.is_junction():
                 raise Refused("The note's parent must be an existing ordinary vault directory.")
             try:
                 parent.resolve(strict=True).relative_to(root)
             except (OSError, ValueError) as exc:
                 raise Refused("The note path leaves the selected vault.") from exc
-        target = parent / relative.name
+            canonical.append(actual)
+        name = self._on_disk_name(parent, relative.name) or relative.name
+        if name != name.rstrip(" .") or name.casefold() in _RESERVED_NAMES:
+            # Windows would write a different name than the one reported, or nothing at all.
+            raise Refused("The note name is not a usable file name.")
+        target = parent / name
+        canonical_path = "/".join([*canonical, name])
+        if not scanner.indexable(canonical_path):
+            # A note the walk never enters would be reported executed and never sensed,
+            # stranding its causal row too (#1521 F3).
+            raise Refused("The note path is one this connector never indexes.")
         if target.is_symlink() or target.is_junction():
             raise Refused("The connector will not write through a symlink or junction.")
         try:
@@ -129,7 +167,7 @@ class VaultWriter:
             raise Refused("The note path leaves the selected vault.") from exc
         if require_existing and not target.is_file():
             raise Refused("The observed Obsidian note no longer exists.")
-        return target
+        return target, canonical_path
 
     @staticmethod
     def data(scanner: Scanner, content: str) -> bytes:
@@ -143,7 +181,22 @@ class VaultWriter:
 
     @staticmethod
     def _temp(target: Path, command_id: str) -> Path:
-        return target.with_name(f".{target.name}.ppma-{command_id}.tmp")
+        """Name the temp from the command alone; a long note name cannot overflow it (#1521 F13)."""
+        return target.with_name(f".ppma-{command_id}.tmp")
+
+    @staticmethod
+    def _fsync_directory(directory: Path) -> None:
+        """Persist a link or rename in the directory itself where the platform allows it."""
+        try:
+            descriptor = os.open(directory, os.O_RDONLY)
+        except OSError:
+            return
+        try:
+            os.fsync(descriptor)
+        except OSError:
+            pass
+        finally:
+            os.close(descriptor)
 
     def _write_temp(self, temp: Path, data: bytes) -> None:
         """Write one flushed temp file, replacing this command's own interrupted leftover."""
@@ -157,7 +210,7 @@ class VaultWriter:
         """Create one path exclusively, without overwriting an existing note."""
         try:
             scanner = self.scanner(args.vault_id)
-            target = self.path(scanner, args.path, require_existing=False)
+            target, path = self.path(scanner, args.path, require_existing=False)
             if target.exists():
                 raise Refused("An Obsidian note already exists at that path.")
             data = self.data(scanner, args.content)
@@ -175,10 +228,17 @@ class VaultWriter:
                         descriptor = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
                     except FileExistsError:
                         raise Refused("An Obsidian note already exists at that path.") from None
-                    with os.fdopen(descriptor, "wb") as stream:
-                        stream.write(data)
-                        stream.flush()
-                        os.fsync(stream.fileno())
+                    try:
+                        with os.fdopen(descriptor, "wb") as stream:
+                            stream.write(data)
+                            stream.flush()
+                            os.fsync(stream.fileno())
+                    except BaseException:
+                        # O_EXCL proved this command created the target, so removing a partial
+                        # write cannot discard anyone else's note (#1521 F10).
+                        target.unlink(missing_ok=True)
+                        raise
+                self._fsync_directory(target.parent)
             finally:
                 temp.unlink(missing_ok=True)
         except Refused:
@@ -187,7 +247,7 @@ class VaultWriter:
             raise Refused(f"The Obsidian note could not be created: {exc}") from exc
         return {
             "vault_id": args.vault_id,
-            "path": self.relative_path(args.path).as_posix(),
+            "path": path,
             "content_hash": hashlib.sha256(data).hexdigest(),
         }
 
@@ -208,7 +268,7 @@ class VaultWriter:
         """Atomically replace a note only while its last observed content is still current."""
         try:
             scanner, note = self.observed(args.vault_id, args.note_id)
-            target = self.path(scanner, note.path, require_existing=True)
+            target, _ = self.path(scanner, note.path, require_existing=True)
             if self._current_hash(target, scanner) != note.content_hash:
                 raise Refused("The note changed after PPMA observed it; wait for the next scan.")
             data = self.data(scanner, args.content)
@@ -223,6 +283,7 @@ class VaultWriter:
                         "The note changed while the update was prepared; nothing was written."
                     )
                 os.replace(temp, target)
+                self._fsync_directory(target.parent)
             finally:
                 temp.unlink(missing_ok=True)
         except Refused:
@@ -240,7 +301,7 @@ class VaultWriter:
         """Return the landed create when its exact content is present."""
         try:
             scanner = self.scanner(args.vault_id)
-            target = self.path(scanner, args.path, require_existing=True)
+            target, path = self.path(scanner, args.path, require_existing=True)
             expected = self.data(scanner, args.content)
         except (OSError, ValueError, Refused):
             return None
@@ -252,7 +313,7 @@ class VaultWriter:
             return None
         return {
             "vault_id": args.vault_id,
-            "path": self.relative_path(args.path).as_posix(),
+            "path": path,
             "content_hash": hashlib.sha256(actual).hexdigest(),
         }
 
@@ -260,7 +321,7 @@ class VaultWriter:
         """Return the landed update when the observed note has the requested content."""
         try:
             scanner, note = self.observed(args.vault_id, args.note_id)
-            target = self.path(scanner, note.path, require_existing=True)
+            target, _ = self.path(scanner, note.path, require_existing=True)
             expected = self.data(scanner, args.content)
         except (OSError, ValueError, Refused):
             return None

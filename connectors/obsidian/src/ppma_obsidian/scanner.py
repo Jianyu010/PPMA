@@ -30,8 +30,8 @@ MAX_LINK_TARGET_CHARS = 240
 MAX_TAGS = 100
 MAX_IGNORE_BYTES = 64 * 1024
 _ALWAYS_SKIP = frozenset({".obsidian", ".trash", ".git", "node_modules", "__pycache__"})
-# The write tools' only temporary name; sweeping it never touches an owner's own file.
-_TEMP_FILE = re.compile(r"\..+\.ppma-[0-9A-Za-z_-]+\.tmp")
+# The write tools' only temporary name: a bare ULID, so sweeping cannot match an owner's file.
+_TEMP_FILE = re.compile(r"\.ppma-[0-9A-HJKMNP-TV-Z]{26}\.tmp")
 _FRONTMATTER = re.compile(r"\A---\r?\n(.*?)\r?\n---\r?\n?", re.DOTALL)
 _PRIVATE_FRONTMATTER = re.compile(
     r"(?im)^\s*(?:private|ppma_private|exclude_from_ppma)\s*:\s*(?:true|yes|1)\s*(?:#.*)?$"
@@ -801,7 +801,14 @@ class Scanner:
             with meta.path.open("rb") as stream:
                 raw = stream.read(self.max_note_bytes + 1)
             after = meta.path.stat(follow_symlinks=False)
-            if not _same_file_version(meta.signature, _signature(after)) or meta.path.is_symlink():
+            # Both of these come from Path.stat, so their identities are comparable even when
+            # the directory entry's is zero; a replacement during the read must be caught by
+            # the pair, not only against the entry (#1521 F11).
+            if (
+                _signature(before) != _signature(after)
+                or not _same_file_version(meta.signature, _signature(after))
+                or meta.path.is_symlink()
+            ):
                 return None, None, False
         except FileNotFoundError:
             return None, None, False

@@ -166,7 +166,8 @@ _WRITE_TOOLS = (
             ["vault_id", "note_id", "content"],
         ),
         effect=ToolEffect.UPDATE,
-        reversible=True,
+        # Nothing retains the replaced body, so a whole-note update cannot be undone (#1521 F9).
+        reversible=False,
         default_threshold=0.5,
     ),
 )

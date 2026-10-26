@@ -281,17 +281,101 @@ def test_update_refuses_a_note_that_grew_past_the_byte_cap(tmp_path: Path) -> No
 
 
 def test_sweep_removes_only_this_connectors_leftover_temps(tmp_path: Path) -> None:
-    """A crash can leave hidden temps; the owner's own dotfiles stay (#1521 F7)."""
+    """A crash can leave a hidden temp; the owner's own dotfiles stay (#1521 F7, F12)."""
     vault = tmp_path / "vault"
     vault.mkdir()
     (vault / "note.md").write_text("# Note\n", encoding="utf-8")
-    (vault / ".note.md.ppma-01JABCDEF.tmp").write_text("half written", encoding="utf-8")
-    (vault / ".keep.md").write_text("mine", encoding="utf-8")
+    leftover = vault / f".ppma-{new_ulid()}.tmp"
+    leftover.write_text("half written", encoding="utf-8")
+    owners = (".keep.md", ".notes.ppma-backup.tmp", ".ppma-not-a-command-id.tmp")
+    for name in owners:
+        (vault / name).write_text("mine", encoding="utf-8")
     scanner = Scanner(vault)
     assert scanner.sweep_temporary_files() == 1
-    assert not (vault / ".note.md.ppma-01JABCDEF.tmp").exists()
-    assert (vault / ".keep.md").read_text(encoding="utf-8") == "mine"
+    assert not leftover.exists()
+    for name in owners:
+        assert (vault / name).read_text(encoding="utf-8") == "mine"
     assert (vault / "note.md").read_text(encoding="utf-8") == "# Note\n"
+
+
+def test_a_case_or_dot_alias_cannot_reach_a_skipped_directory(tmp_path: Path) -> None:
+    """Windows resolves `NODE_MODULES/` and `Private./` to the real skipped dirs (#1521 F8)."""
+    vault = tmp_path / "vault"
+    (vault / "node_modules").mkdir(parents=True)
+    (vault / "Private").mkdir()
+    with _writer_for(vault) as (_runtime, connector, scanner):
+        writer = VaultWriter(connector)
+        for path in ("NODE_MODULES/note.md", "Private./note.md"):
+            with pytest.raises(Refused):
+                writer.create(
+                    CreateNote(vault_id=scanner.vault_id, path=path, content="x"), new_ulid()
+                )
+        assert not (vault / "node_modules" / "note.md").exists()
+        assert not any((vault / "Private").iterdir())
+
+
+def test_the_temp_name_is_bounded_by_the_command_not_the_note() -> None:
+    """`.<note name>.ppma-….tmp` would overflow the component limit on a long note (#1521 F13)."""
+    note = Path("vault") / f"{'n' * 240}.md"
+    temp = VaultWriter._temp(note, new_ulid())
+    assert temp.parent == note.parent
+    assert temp.name.startswith(".ppma-")
+    assert temp.name.endswith(".tmp")
+    assert len(temp.name) == len(".ppma-") + 26 + len(".tmp")
+
+
+def test_a_failed_fallback_write_leaves_no_partial_note(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without hard links a create writes in place; a failure must not leave a stub (#1521 F10)."""
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    real_fsync = os.fsync
+    calls = {"count": 0}
+
+    def no_links(*_: object) -> None:
+        raise OSError("hard links are unsupported")
+
+    def fail_the_second_fsync(descriptor: int) -> None:
+        calls["count"] += 1
+        if calls["count"] == 2:  # the temp write fsyncs first, the in-place target second
+            raise OSError("no space left on device")
+        real_fsync(descriptor)
+
+    monkeypatch.setattr(os, "link", no_links)
+    monkeypatch.setattr(os, "fsync", fail_the_second_fsync)
+    with _writer_for(vault) as (_runtime, connector, scanner):
+        with pytest.raises(Refused):
+            VaultWriter(connector).create(
+                CreateNote(vault_id=scanner.vault_id, path="note.md", content="# Note\n"),
+                new_ulid(),
+            )
+        assert not (vault / "note.md").exists()
+        assert list(vault.iterdir()) == []
+
+
+def test_an_identical_content_write_does_not_keep_its_cause_row(tmp_path: Path) -> None:
+    """A write the scan cannot see change emits no event, so its row must not linger (#1521 F4)."""
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "note.md").write_text("# Same\n", encoding="utf-8")
+    with _writer_for(vault) as (_runtime, connector, scanner):
+        asyncio.run(_identical_content_write(connector, scanner))
+
+
+async def _identical_content_write(connector: Connector, scanner: Scanner) -> None:
+    await connector.sync_once()
+    await connector.sync_once()
+    note = connector.states[scanner.vault_id].notes["note.md"]
+    VaultWriter(connector).update(
+        UpdateNote(vault_id=scanner.vault_id, note_id=note.note_id, content="# Same\n"), new_ulid()
+    )
+    await connector.sync_once()
+    await connector.sync_once()
+    with connector.runtime.transaction() as conn:
+        left = conn.execute(f"SELECT COUNT(*) FROM {CAUSE_TABLE}").fetchone()
+    assert left is not None
+    assert left[0] == 0
 
 
 def test_a_write_never_sensed_does_not_strand_its_cause_row(tmp_path: Path) -> None:
