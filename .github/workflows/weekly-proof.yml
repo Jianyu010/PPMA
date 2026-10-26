@@ -1,0 +1,65 @@
+# #1284: observe a *completed* Weekly run using GitHub's trusted Actions API.
+# Not a release gate: no refs, candidates, tags, releases, model keys or promotion.
+name: Weekly proof (read-only)
+
+on:
+  workflow_run:
+    workflows: ["Cadence evidence (report-only)"]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: weekly-proof-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+  cancel-in-progress: false
+
+jobs:
+  inspect:
+    if: >-
+      ${{ github.event.workflow_run.head_branch == 'main' &&
+          github.event.workflow_run.head_repository.full_name == github.repository }}
+    runs-on: [self-hosted, ppma-gate]
+    timeout-minutes: 15
+    steps:
+      - name: Fetch only trusted main audit code (not candidate or PR code)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/weekly-proof/scripts"
+          chmod 700 "$RUNNER_TEMP/weekly-proof"
+          for name in ci_gate.py ci_cadence.py ci_cadence_actions.py ci_cadence_audit.py ci_weekly_proof.py; do
+            printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+              curl -fsSL --config - --connect-timeout 10 --max-time 30 --retry 2 \
+                -H "Accept: application/vnd.github.raw" \
+                -o "$RUNNER_TEMP/weekly-proof/scripts/$name" \
+                "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/$name?ref=$REF"
+          done
+          touch "$RUNNER_TEMP/weekly-proof/scripts/__init__.py"
+
+      - name: Authenticate completed jobs and downloaded artifact ZIPs
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
+          SOURCE_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/weekly-proof"
+          PYTHONPATH="$RUNNER_TEMP/weekly-proof" PYTHONSAFEPATH=1 python3 -m scripts.ci_weekly_proof \
+            --run-id "$SOURCE_RUN_ID" --attempt "$SOURCE_ATTEMPT" --sha "$SOURCE_SHA" \
+            --out "$RUNNER_TEMP/weekly-proof-result/proof.json"
+
+      - name: Upload redacted verified-run decision (no release authorization)
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: weekly-proof-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+          path: ${{ runner.temp }}/weekly-proof-result/proof.json
+          retention-days: 30
+          if-no-files-found: error
