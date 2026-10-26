@@ -116,7 +116,9 @@ def snapshot(
     ):
         result["reason"] = "invalid exact-SHA, Actions identity, UTC clock or upstream statuses"
         return result
-    # `now` is the authenticated Actions run creation time, not this job's\n    # completion clock: Weekly can finish after midnight Beijing.\n    local = now.astimezone(timezone(timedelta(hours=8)))
+    # `now` is the authenticated Actions run creation time, not this job's
+    # completion clock: Weekly can finish after midnight Beijing.
+    local = now.astimezone(timezone(timedelta(hours=8)))
     # D11: release Fridays are anchored at 2026-10-23; the candidate is the preceding Tuesday.
     release_friday = local.date() + timedelta(days=3)
     if local.weekday() != 1 or local.hour < 22 or (release_friday - ANCHOR).days % 14 != 0:
