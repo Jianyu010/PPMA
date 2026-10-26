@@ -13,8 +13,41 @@ from ppma_bridge.local import DEFAULT_SPACE
 from ppma_bridge.sdk import AppRuntime
 
 from ppma_obsidian.connector import Connector
+from ppma_obsidian.main import _vault_status
 from ppma_obsidian.manifest import APP, MANIFEST, VERSION
 from ppma_obsidian.scanner import ScanError, Scanner
+
+
+def test_paired_vault_status_identifies_configured_vault_before_first_scan(
+    tmp_path: Path,
+) -> None:
+    """Only a selected vault's display label/id is shown, never its full root."""
+    vault = tmp_path / "My Notes"
+    vault.mkdir()
+    client = ContractClient(
+        "http://127.0.0.1:8765",
+        "unpaired",
+        space=DEFAULT_SPACE,
+        app=APP,
+        app_version=VERSION,
+        trust_env=False,
+    )
+    runtime = AppRuntime(MANIFEST, client, tmp_path / "app.db")
+    try:
+        scanner = Scanner(vault)
+        connector = Connector(runtime, [scanner])
+        status = _vault_status(connector)
+        assert status == [
+            {
+                "vault_id": scanner.vault_id,
+                "vault_label": "My Notes",
+                "error": None,
+            }
+        ]
+        assert str(vault) not in str(status)
+    finally:
+        runtime.close()
+        asyncio.run(client.aclose())
 
 
 def test_cursor_and_event_commit_together_and_resume_without_duplicates(
