@@ -105,7 +105,7 @@ call, the network, an OAuth sign-in, a backend restart, or a file transfer.
 |---|---|---|---|---|
 | Clearance select (Ask me / Allowed / Never) | `PUT …/flow/clearances/{label}/{target}`, then reread | fast | The select **keeps the new choice** with a spinner; it used to jump back to the old value while saving. | "PPMA may now use…" / the old value comes back with the error |
 | Event-type sensitivity select | `PUT …/flow/labels/{type}` | fast | the same: keeps the choice, with a spinner | "PPMA now treats X as …" / the error |
-| Pending **Allow / Never / Allow all** | the clearance PUTs | fast | disabled | message |
+| Pending **Allow / Never / Allow all / Never for all** | the clearance PUTs | fast | disabled | message |
 | Engine trust **Save / Keep** | `PUT /_local/engines/{slot}/trust` | fast | **Save** spins "Saving…" | message |
 
 ### Import, Backup, Timezone, Proactivity, Notifications

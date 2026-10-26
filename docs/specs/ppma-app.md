@@ -39,7 +39,7 @@ these routes answer with these shapes, and the GUI works with no GUI change.**
 
 The title bar shows **Connected / Partly connected / Preview**: how many of the areas a live
 backend answered (hover for which). The areas are engines, apps, feed, imports, flow, backup,
-timezone, proactivity, holding, write-scope, memory and work; one nobody has asked yet (a page not
+about, timezone, proactivity, holding, write-scope, memory and work; one nobody has asked yet (a page not
 opened) is not counted, and the title bar is not Connected until engines, apps, feed, memory and
 work have answered (`client.js` `connection`).
 
@@ -74,8 +74,9 @@ PPMA itself already serves four local observation reads under the same prefix (`
 `/_local/status`, `POST /_local/settle`, `/_local/export`; docs/contract.md §11, ADR-0031,
 ADR-0035); the GUI reads `/_local/status` and `/_local/export` on its Backup and export page (§3.6).
 
-All routes are PPMA's **local** API (`/_local/*`), not the north contract: loopback only, same
-origin, `X-PPMA-Setup-Token` required (PR #325's rules apply to all of them). Responses are
+The `/_local/*` routes are PPMA's **local** API, not the north contract: loopback only, same
+origin, `X-PPMA-Setup-Token` required (PR #325's rules apply to them). The `/v0/spaces/me/...`
+routes of §3.5 and §3.8 are the north contract's owner routes and take the owner bearer token. Responses are
 JSON with `Cache-Control: no-store`.
 
 ### 3.1 Engines — HyperAgent (#289, PR #325)
@@ -89,11 +90,17 @@ Built against PR #325 as it stands; nothing new is asked of it except the two ki
 | POST | `/_local/engines/{slot}/test` | — | `EngineView` with `status` `works`/`failing` |
 
 ```text
-EngineView   { slot, kind, base_url, model, has_api_key, status, detail }
+EngineView   { slot, kind, base_url, model, has_api_key, status, detail, a2a_attested }
              status: not_configured | untested | works | failing
-EngineUpdate { kind, base_url?, model?, api_key?, clear_api_key?, allow_insecure_http? }
-             kind: claude-code | codex | opencode | openai | null (disconnect)
+EngineUpdate { kind, base_url?, model?, api_key?, clear_api_key?, allow_insecure_http?, a2a_attested? }
+             kind: claude-code | codex | opencode | openai | jiuwenswarm-a2a | null (disconnect)
+DispatchAgentView { id, kind, available, checked_in, detail, workspace }   (#855)
 ```
+
+Dispatch agents (§1, Configure your model): `GET /_local/engines/dispatch` lists `DispatchAgentView[]`;
+`PUT /_local/engines/dispatch/{id}` with `{checked_in}` checks one in or out and returns its view.
+`jiuwenswarm-a2a` takes the gateway in `base_url`; the server refuses it unless `a2a_attested` is
+true, the owner's attestation of the gateway's deployment (#807).
 
 - The GUI sends `kind: "codex"` and `"opencode"`. **Ask of #292:** accept them in `Kind`. Until then
   PPMA answers 422 and the page says "This PPMA can't use codex yet".
