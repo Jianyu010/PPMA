@@ -189,11 +189,15 @@ baseline. The Markdown report also includes the same authenticated provenance
 table, not just aggregate metric deltas. Both remain **ADVISORY** until #1283.
 
 CLI outputs are create-only (no replacement of prior report files). JSON and
-Markdown are fully rendered before writing; on a bounded write or stdout
-failure, newly created output files are removed and the command returns
-BLOCKED/exit 2. This protects against ordinary partial-report failures, not
-a power loss during publication; callers must check the process exit code
-before uploading either file.
+Markdown are fully rendered before writing; if report rendering or file
+publication fails, newly created output files are removed and the command
+returns BLOCKED/exit 2. **Once both report files have been committed, a
+closed stdout pipe does not delete valid authenticated evidence**: stdout
+echo failure still exits 2 with a bounded diagnostic, but the complete
+create-only files remain available for inspection or a separately authorized
+upload. This protects against ordinary partial-report failures, not a power
+loss during publication; callers must check the process exit code **and**
+artifact completeness before uploading either file.
 
 This does **not** implement the real scenario runner or Nightly upload step:
 as of 2026-10-26 the seed cases remain documented/NOT_RUN, so the command
