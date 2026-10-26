@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from .ci_lanes import lane_of
+from .ci_lanes import lane_of, workflow_name
 from .config import Config
 from .github import GitHub, GitHubError
 from .testparse import PARSER_VERSION, parse_artifact_zip, summarize_tree
@@ -477,7 +477,17 @@ def collect_ci(ctx: Context) -> dict:
     # Only the gate lane is "main": scheduled Nightly/Dashboard runs and merge-group
     # runs have their own lanes and must not set the main streak or success rate.
     rules = getattr(ctx, "rules", None)
-    main_runs = [r for r in runs if lane_of(r, rules, default) == "main"]
+    # GitHub names a run after its workflow file when the file fails to parse. Resolve the
+    # real name by workflow id, as the lane calendar does, so the newest broken trunk run is
+    # the one these cards show instead of falling back to an older success.
+    names = {r.get("workflow_id"): r["name"] for r in runs
+             if r.get("name") and not re.search(r"\.ya?ml$", r["name"])}
+    # A manual dispatch is drawn in the trunk lane whatever branch it runs on, but only the
+    # default branch's dispatches are trunk activity: a gate run on a feature branch says
+    # nothing about main's health.
+    main_runs = [r for r in runs
+                 if lane_of({**r, "name": workflow_name(r, names)}, rules, default) == "main"
+                 and (r["event"] != "workflow_dispatch" or r["branch"] == default)]
     main_timeline = main_runs[:40]
     streak = 0
     for r in main_timeline:

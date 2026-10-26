@@ -276,24 +276,49 @@ class MainAggregateTests(unittest.TestCase):
                 return {'jobs': []}
             raise AssertionError(path)
 
+    @staticmethod
+    def raw(ident, name, event, conclusion, created, branch='main'):
+        return {'id': ident, 'name': name, 'event': event, 'head_branch': branch,
+                'status': 'completed', 'conclusion': conclusion, 'created_at': created,
+                'updated_at': created, 'run_started_at': created, 'run_attempt': 1,
+                'workflow_id': 1, 'head_sha': 'a' * 40, 'display_title': name,
+                'html_url': f'https://github.com/{REPO}/actions/runs/{ident}'}
+
+    def ci_for(self, runs):
+        return collect_ci(Context(gh=self.GH(), cfg=Config(repo=REPO), now=NOW,
+                                  repo_meta={'default_branch': 'main'}, rules=RULES, lane_runs=runs))
+
     def test_scheduled_runs_do_not_count_as_main(self):
-        def raw(ident, name, event, conclusion, created):
-            return {'id': ident, 'name': name, 'event': event, 'head_branch': 'main',
-                    'status': 'completed', 'conclusion': conclusion, 'created_at': created,
-                    'updated_at': created, 'run_started_at': created, 'run_attempt': 1,
-                    'workflow_id': 1, 'head_sha': 'a' * 40, 'display_title': name,
-                    'html_url': f'https://github.com/{REPO}/actions/runs/{ident}'}
         # A failed Nightly is newer than the last gate run: it belongs to the daily
         # lane and must not turn the main aggregate or red streak red.
-        runs = [raw(1, 'CI', 'push', 'success', '2026-09-22T04:00:00Z'),
-                raw(2, 'Nightly', 'schedule', 'failure', '2026-09-22T05:00:00Z')]
-        ctx = Context(gh=self.GH(), cfg=Config(repo=REPO), now=NOW,
-                      repo_meta={'default_branch': 'main'}, rules=RULES, lane_runs=runs)
-        ci = collect_ci(ctx)
+        runs = [self.raw(1, 'CI', 'push', 'success', '2026-09-22T04:00:00Z'),
+                self.raw(2, 'Nightly', 'schedule', 'failure', '2026-09-22T05:00:00Z')]
+        ci = self.ci_for(runs)
         self.assertEqual([row['id'] for row in ci['main_timeline']], [1])
         self.assertEqual((ci['main']['failure'], ci['main']['success_rate']), (0, 100.0))
         self.assertEqual(ci['red_streak_main'], 0)
         self.assertEqual(ci['overall']['failure'], 1)
+
+    def test_a_dispatch_on_another_branch_does_not_count_as_main(self):
+        # A full gate on a long-lived branch is a manual dispatch; the trunk cards
+        # describe main, so a failed branch dispatch must not turn them red.
+        runs = [self.raw(1, 'CI', 'push', 'success', '2026-09-22T04:00:00Z'),
+                self.raw(2, 'CI', 'workflow_dispatch', 'failure', '2026-09-22T05:00:00Z',
+                         branch='feat/long-lived')]
+        ci = self.ci_for(runs)
+        self.assertEqual([row['id'] for row in ci['main_timeline']], [1])
+        self.assertEqual(ci['red_streak_main'], 0)
+        self.assertEqual(ci['latest_main']['run']['id'], 1)
+
+    def test_a_startup_failure_keeps_its_place_in_the_trunk_timeline(self):
+        # GitHub names a run by its workflow file when the file cannot be parsed. The
+        # calendar resolves it by workflow id, so the trunk cards must too: falling back
+        # to an older success would contradict the lane that draws the failure.
+        runs = [self.raw(1, 'CI', 'push', 'success', '2026-09-22T04:00:00Z'),
+                self.raw(2, '.github/workflows/ci.yml', 'push', 'startup_failure', '2026-09-22T05:00:00Z')]
+        ci = self.ci_for(runs)
+        self.assertEqual([row['id'] for row in ci['main_timeline']], [2, 1])
+        self.assertEqual(ci['latest_main']['run']['id'], 2)
 
 
 if __name__ == '__main__':
