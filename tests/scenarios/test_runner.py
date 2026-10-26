@@ -29,7 +29,11 @@ def _case(*, implementation: str = "documented", calls: int = 2) -> Any:
 
 
 def _invoke(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cases: list[Any], max_calls: int = 10
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cases: list[Any],
+    max_calls: int = 10,
+    expected_exit: int = 2,
 ) -> dict[str, Any]:
     scenario = SimpleNamespace(id="synthetic-family", status="active")
     monkeypatch.setattr(
@@ -47,13 +51,14 @@ def _invoke(
         out=out,
         sha="b" * 40,
     )
-    assert result == 2
+    assert result == expected_exit
     report = json.loads((out / "scenario-execution.json").read_text())
     assert report["state"] == "BLOCKED"
     assert report["weekly_checkpoint"] == "NOT_AUTHORIZED"
     assert report["stable_release"] == "NOT_AUTHORIZED"
     assert report["candidate_sha"] == "b" * 40
     assert "synthetic-model" not in json.dumps(report)
+    assert report["agent_sha256"] == runner.hashlib.sha256(b"openai").hexdigest()
     return cast(dict[str, Any], report)
 
 
@@ -94,6 +99,21 @@ def test_even_all_local_assertions_cannot_promote(
     assert report["state"] == "BLOCKED"
 
 
+def test_all_local_assertions_allow_soak_but_never_promotion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        runner, "_case_result",
+        lambda *args, **kwargs: {"state": "OBSERVED_PASS", "calls_used": 1},
+    )
+    report = _invoke(
+        tmp_path, monkeypatch, [_case(implementation="in-suite")], expected_exit=0
+    )
+    assert report["observed_calls_used"] == 1
+    assert report["weekly_checkpoint"] == "NOT_AUTHORIZED"
+    assert report["stable_release"] == "NOT_AUTHORIZED"
+
+
 def test_invalid_sha_is_never_reported_as_candidate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -119,11 +139,108 @@ def test_invalid_sha_is_never_reported_as_candidate(
     assert report["candidate_sha"] is None
     assert report["state"] == "BLOCKED"
 
+
+def _executable_case() -> Any:
+    case = _case(implementation="in-suite")
+    case.model_dump = lambda mode: {"id": "synthetic"}
+    case.steps = ["perform action"]
+    case.predicates = ["verify result"]
+    return case
+
+
+def test_successful_child_never_kills_reaped_process_and_strips_ci_secrets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _executable_case()
+    monkeypatch.setenv("GITHUB_TOKEN", "secret-gh")
+    monkeypatch.setenv("GH_TOKEN", "secret-cli")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "secret-aws")
+    monkeypatch.setenv("PPMA_LLM_BASE_URL", "http://127.0.0.1:18081/v1")
+    child_env: dict[str, str] = {}
+
+    class Completed:
+        pid = 12345
+
+        def wait(self, timeout: int | None = None) -> int:
+            return 0
+
+        def poll(self) -> int:
+            return 0
+
+    def launch(*args: Any, **kwargs: Any) -> Completed:
+        child_env.update(kwargs["env"])
+        Path(args[0][-1]).write_text(
+            json.dumps({
+                "steps": [True],
+                "predicates": [True],
+                "hard_invariants": True,
+                "calls_used": 1,
+            }),
+            encoding="utf-8",
+        )
+        return Completed()
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    monkeypatch.setattr(
+        os, "killpg", lambda *args: pytest.fail("reaped child must not be signaled")
+    )
+    result = runner._case_result(
+        tmp_path,
+        SimpleNamespace(id="family"),
+        case,
+        "a" * 64,
+        agent="openai",
+        model="fake",
+        backend="openai-compat",
+        platform="linux",
+    )
+    assert result["state"] == "OBSERVED_PASS"
+    assert result["calls_used"] == 1
+    assert child_env["PPMA_LLM_BASE_URL"] == "http://127.0.0.1:18081/v1"
+    assert child_env["PYTHONSAFEPATH"] == "1"
+    assert not {"GITHUB_TOKEN", "GH_TOKEN", "AWS_SECRET_ACCESS_KEY", "PYTHONPATH"} & set(
+        child_env
+    )
+
+
+def test_timeout_cleanup_failure_is_bounded_and_fail_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _executable_case()
+
+    class Hung:
+        pid = 12345
+
+        def wait(self, timeout: int | None = None) -> int:
+            raise subprocess.TimeoutExpired("worker", timeout)
+
+        def poll(self) -> None:
+            return None
+
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: Hung())
+
+    def denied(*args: Any) -> None:
+        raise PermissionError("no signal permission")
+
+    monkeypatch.setattr(os, "killpg", denied)
+    result = runner._case_result(
+        tmp_path,
+        SimpleNamespace(id="family"),
+        case,
+        "a" * 64,
+        agent="openai",
+        model="fake",
+        backend="openai-compat",
+        platform="linux",
+    )
+    assert result["state"] == "FAIL"
+    assert result["reason"] == "entrypoint cleanup failed"
+
+
 def test_timed_out_case_kills_process_group(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    case = _case(implementation="in-suite")
-    case.model_dump = lambda mode: {"id": "synthetic"}
+    case = _executable_case()
     killed: list[int] = []
 
     class Hung:
@@ -142,8 +259,14 @@ def test_timed_out_case_kills_process_group(
     monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: Hung())
     monkeypatch.setattr(os, "killpg", lambda pid, sig: killed.append(pid))
     result = runner._case_result(
-        tmp_path, SimpleNamespace(id="family"), case, "a" * 64,
-        agent="openai", model="fake", backend="openai-compat", platform="linux",
+        tmp_path,
+        SimpleNamespace(id="family"),
+        case,
+        "a" * 64,
+        agent="openai",
+        model="fake",
+        backend="openai-compat",
+        platform="linux",
     )
     assert result["state"] == "FAIL"
     assert result["reason"] == "entrypoint timeout"
