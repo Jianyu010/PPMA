@@ -148,12 +148,17 @@ def test_fault_injection_requires_disposable_fake_backend(monkeypatch: Any, tmp_
     assert "requires --spawn-fake" in result["error"]
 
 
-def test_unexercised_route_fault_is_never_reported_as_pass(
-    tmp_path: Path, monkeypatch: Any
+@pytest.mark.parametrize("route_was_exercised", [False, True])
+def test_fault_postprocessing_saves_screenshot_before_browser_close(
+    tmp_path: Path, monkeypatch: Any, route_was_exercised: bool
 ) -> None:
-    """A GUI change to a different endpoint cannot produce a false negative PASS."""
+    """F3: both no-hit and false-PASS route failures save an actual screenshot."""
 
     class Browser:
+        def __init__(self) -> None:
+            self.route_handler: Any = None
+            self.closed = False
+
         def __enter__(self) -> Browser:
             return self
 
@@ -173,8 +178,8 @@ def test_unexercised_route_fault_is_never_reported_as_pass(
         def add_init_script(self, *_args: Any) -> None:
             return None
 
-        def route(self, *_args: Any) -> None:
-            return None
+        def route(self, _pattern: str, handler: Any) -> None:
+            self.route_handler = handler
 
         def route_web_socket(self, *_args: Any) -> None:
             return None
@@ -183,6 +188,11 @@ def test_unexercised_route_fault_is_never_reported_as_pass(
             return self
 
         def goto(self, *_args: Any, **_kwargs: Any) -> Any:
+            if route_was_exercised:
+                assert self.route_handler is not None
+                route = _Route("http://127.0.0.1:8765/_local/requests")
+                self.route_handler(route)
+                assert route.action == "blockedbyclient"
             return type("Response", (), {"ok": True})()
 
         def get_by_role(self, *_args: Any, **_kwargs: Any) -> Browser:
@@ -193,10 +203,11 @@ def test_unexercised_route_fault_is_never_reported_as_pass(
 
         def screenshot(self, *, path: str, full_page: bool) -> None:
             assert full_page
+            assert not self.closed, "failure screenshot must precede Chromium teardown"
             Path(path).write_bytes(b"failure screenshot")
 
         def close(self) -> None:
-            return None
+            self.closed = True
 
     browser = Browser()
     monkeypatch.setattr(
@@ -210,9 +221,15 @@ def test_unexercised_route_fault_is_never_reported_as_pass(
     }
     result = gui_browser.run("http://127.0.0.1:8765", case, tmp_path, deny_request_route=True)
     assert result["status"] == "FAIL"
-    assert result["denied_request_count"] == 0
-    assert "never exercised" in result["error"]
+    assert result["denied_request_count"] == (1 if route_was_exercised else 0)
+    expected = (
+        "unexpectedly passed ledger assertions"
+        if route_was_exercised
+        else "never exercised"
+    )
+    assert expected in result["error"]
     assert (tmp_path / "failure.png").read_bytes() == b"failure screenshot"
+    assert browser.closed
 
 
 def test_report_cli_outputs_one_json_document(
