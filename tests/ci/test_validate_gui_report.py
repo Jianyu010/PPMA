@@ -114,7 +114,7 @@ def test_invalid_gui_report_fails_closed(tmp_path: Path, defect: str) -> None:
         evidence["ledger_after"] = -1
         normal.write_text(json.dumps(evidence), encoding="utf-8")
     path.write_text(json.dumps(report), encoding="utf-8")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"GUI|report|broken"):
         validate(path, _SHA)
 
 
