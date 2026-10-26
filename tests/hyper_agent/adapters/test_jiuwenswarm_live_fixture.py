@@ -9,10 +9,14 @@ from typing import Any, cast
 
 import pytest
 
+from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_a2a import parse_final_response
 from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_live_fixture import (
+    MAX_FAILED_STATUS_TEXT,
+    check_failed_reply,
     project_card,
     project_completed_reply,
 )
+from ppma.hyper_agent.ports.errors import PermanentInferenceError
 
 SECRET = "NEVER_WRITE_THIS_SENTINEL"
 
@@ -170,6 +174,106 @@ def test_projection_refuses_auxiliary_tool_artifacts() -> None:
 def test_projection_refuses_unexpected_report() -> None:
     with pytest.raises(ValueError, match="synthetic report"):
         _project(_reply(), validated_report=SECRET)
+
+
+def _failed() -> dict[str, Any]:
+    """The measured refusal: a JSON-RPC success carrying a terminal failed task (#807)."""
+    return {
+        "jsonrpc": "2.0",
+        "id": "request-secret",
+        "result": {
+            "task": {
+                "id": "task-secret",
+                "contextId": "context-secret",
+                "status": {
+                    "state": "TASK_STATE_FAILED",
+                    "message": {
+                        "messageId": "message-secret",
+                        "contextId": "context-secret",
+                        "taskId": "task-secret",
+                        "role": "ROLE_AGENT",
+                        "parts": [{"text": "empty query"}],
+                    },
+                },
+            }
+        },
+    }
+
+
+def _check_failed(raw: object) -> None:
+    check_failed_reply(
+        raw, expected_request_id="request-secret", expected_context_id="context-secret"
+    )
+
+
+def test_failed_reply_check_admits_the_measured_refusal() -> None:
+    """The real shape is admitted, and the parser still refuses it as a permanent failure."""
+    reply = _failed()
+    _check_failed(reply)
+    with pytest.raises(PermanentInferenceError, match="not completed"):
+        parse_final_response(reply, "request-secret", "context-secret")
+
+
+@pytest.mark.parametrize(
+    ("mutation", "expected"),
+    [
+        ("history", "unexpected task fields"),
+        ("artifacts", "unexpected task fields"),
+        ("working", "unexpected task state"),
+        ("error", "remote error envelope"),
+        ("context", "mismatched context"),
+        ("role", "unexpected status author"),
+        ("task_id", "status message is not for this task"),
+        ("file_part", "unsupported status part"),
+        ("empty_text", "not printable ASCII"),
+        ("long_text", "too long"),
+    ],
+)
+def test_failed_reply_check_refuses_anything_but_the_measured_shape(
+    mutation: str, expected: str
+) -> None:
+    """A failed-reply fixture must not be able to hide an artifact, history or user text."""
+    reply = _failed()
+    task = reply["result"]["task"]
+    message = task["status"]["message"]
+    if mutation == "history":
+        task["history"] = [{"parts": [{"text": SECRET}]}]
+    elif mutation == "artifacts":
+        task["artifacts"] = [{"name": "response", "parts": [{"text": SECRET}]}]
+    elif mutation == "working":
+        task["status"]["state"] = "TASK_STATE_WORKING"
+    elif mutation == "error":
+        reply["error"] = {"code": -32603, "message": SECRET}
+    elif mutation == "context":
+        task["contextId"] = "unrelated-context"
+    elif mutation == "role":
+        message["role"] = "ROLE_USER"
+    elif mutation == "task_id":
+        message["taskId"] = "unrelated-task"
+    elif mutation == "file_part":
+        message["parts"] = [{"text": "empty query", "file": SECRET}]
+    elif mutation == "empty_text":
+        message["parts"] = [{"text": ""}]
+    else:
+        message["parts"] = [{"text": "x" * (MAX_FAILED_STATUS_TEXT + 1)}]
+    with pytest.raises(ValueError, match=expected):
+        _check_failed(reply)
+
+
+def test_the_recorded_failed_reply_is_admitted_as_recorded() -> None:
+    """The committed fixture is the gateway's own refusal, recorded on 2026-10-26."""
+    fixtures = Path(__file__).resolve().parents[2] / "live" / "fixtures" / "jiuwenswarm"
+    reply = json.loads((fixtures / "jiuwenswarm-failed-reply.json").read_text(encoding="utf-8"))
+    check_failed_reply(
+        reply,
+        expected_request_id=reply["id"],
+        expected_context_id=reply["result"]["task"]["contextId"],
+    )
+    task = reply["result"]["task"]
+    assert task["status"]["state"] == "TASK_STATE_FAILED"
+    assert task["status"]["message"]["parts"] == [{"text": "empty query"}]
+    assert "artifacts" not in task
+    assert "history" not in task
 
 
 def test_card_projection_excludes_untrusted_descriptions() -> None:
