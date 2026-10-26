@@ -68,7 +68,7 @@ until the owner decides #1283 D2.
 the end-of-run state, the manifests and the artifact directory). Each cites the Core rule it
 guards. They are report-only until the date in `REPORT_ONLY`: a failure is recorded and shown but
 does not fail the case. Renewing or removing an entry is a PR. `events_decided` shares its ledger
-reads with the soak (`tests/soak/ledger.py`). The runner (#1284) calls `invariants.check`.
+reads with the soak (`tests/soak/ledger.py`). The current #1284 runner does **not yet** call `invariants.check`; its `hard_invariants` receipt is entrypoint-declared and **not D9 verification**. The redacted report explicitly says `d9_invariants: NOT_VERIFIED` and never authorizes a rollback checkpoint or stable release. This gap must be closed before Weekly PASS.
 
 ## Weekly execution adapter (#1284; report-only)
 
@@ -107,3 +107,9 @@ the test machine. A timed-out child is terminated with bounded
 process-group cleanup, while a successfully reaped worker is never signaled.
 The suite remains promotion-BLOCKED until authenticated evidence, real
 scenarios, and #1283 policy are in place.
+
+The `run --root` option selects the requested scenario directory within the SHA-pinned
+repository; an external directory is refused instead of silently loading the default.
+The sanitized worker forwards `PPMA_AGENT_MODEL` along with `PPMA_LLM_MODEL`.
+If process-group termination fails, direct worker termination and bounded reap are
+attempted, but the observation remains FAIL because descendants may survive.
