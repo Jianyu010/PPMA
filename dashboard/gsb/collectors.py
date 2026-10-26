@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from .ci_lanes import lane_of, workflow_name
+from .ci_lanes import FAILED, lane_of, workflow_name
 from .config import Config
 from .github import GitHub, GitHubError
 from .testparse import PARSER_VERSION, parse_artifact_zip, summarize_tree
@@ -447,7 +447,9 @@ def collect_ci(ctx: Context) -> dict:
     week_ago = now - timedelta(days=7)
 
     def rate(items: list[dict]) -> dict:
-        decided = [r for r in items if r["conclusion"] in ("success", "failure", "timed_out")]
+        # The same set the lane summary counts as decided: a startup failure is a failed
+        # run, not an unaccounted one (#1468).
+        decided = [r for r in items if r["conclusion"] in ("success",) + FAILED]
         ok = sum(1 for r in decided if r["conclusion"] == "success")
         durations = [r["duration_s"] for r in decided if r["duration_s"]]
         return {
@@ -491,9 +493,11 @@ def collect_ci(ctx: Context) -> dict:
     main_timeline = main_runs[:40]
     streak = 0
     for r in main_timeline:
-        if r["conclusion"] == "failure":
+        # Every outcome the lane summary calls a failure counts here, and only a success
+        # ends the streak: a timed-out or startup-failure trunk run is red, not neutral.
+        if r["conclusion"] in FAILED:
             streak += 1
-        elif r["conclusion"] in ("success", "timed_out"):
+        elif r["conclusion"] == "success":
             break
 
     # Job-level health over the latest completed default-branch runs. The per-run job lists are

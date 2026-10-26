@@ -320,6 +320,24 @@ class MainAggregateTests(unittest.TestCase):
         self.assertEqual([row['id'] for row in ci['main_timeline']], [2, 1])
         self.assertEqual(ci['latest_main']['run']['id'], 2)
 
+    def test_a_startup_failure_trunk_run_makes_the_streak_and_rate_red(self):
+        # The F8 fix is what lets this run reach the trunk cards; the streak and the rate
+        # must read the same outcomes the lane summary does, or the page shows a failed
+        # newest trunk run next to a green rate.
+        runs = [self.raw(1, 'CI', 'push', 'success', '2026-09-22T04:00:00Z'),
+                self.raw(2, '.github/workflows/ci.yml', 'push', 'startup_failure', '2026-09-22T05:00:00Z')]
+        ci = self.ci_for(runs)
+        self.assertEqual(ci['red_streak_main'], 1)
+        self.assertEqual((ci['main']['total'], ci['main']['failure'], ci['main']['success_rate']), (2, 1, 50.0))
+
+    def test_a_timed_out_trunk_run_does_not_end_the_red_streak(self):
+        # rate() already counted a timed-out run as a failure; the streak broke on it.
+        runs = [self.raw(1, 'CI', 'push', 'success', '2026-09-22T03:00:00Z'),
+                self.raw(2, 'CI', 'push', 'failure', '2026-09-22T04:00:00Z'),
+                self.raw(3, 'CI', 'push', 'timed_out', '2026-09-22T05:00:00Z')]
+        ci = self.ci_for(runs)
+        self.assertEqual(ci['red_streak_main'], 2)
+
 
 if __name__ == '__main__':
     unittest.main()
