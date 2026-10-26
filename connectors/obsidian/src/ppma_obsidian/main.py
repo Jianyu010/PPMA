@@ -26,6 +26,7 @@ from ppma_obsidian.tools import register as register_tools
 
 DEFAULT_PORT = 8793
 DEFAULT_POLL = 2.0
+logger = logging.getLogger(__name__)
 
 
 def _scanners(args: argparse.Namespace) -> list[Scanner]:
@@ -69,6 +70,12 @@ def build(
     runtime = AppRuntime(active_manifest, placeholder, data_dir / "app.db")
     connector = Connector(runtime, scanners, poll_seconds=poll_seconds)
     if allow_writes:
+        # An interrupted write leaves a hidden temp in the owner's vault; clear this
+        # connector's own leftovers before accepting new ones (#1521 F7).
+        for scanner in scanners:
+            removed = scanner.sweep_temporary_files()
+            if removed:
+                logger.info("removed %d leftover Obsidian write temp file(s)", removed)
         register_tools(runtime, connector)
     pairing = NativePairing(
         runtime, active_manifest, data_dir / "app.db", address, kind="connector"

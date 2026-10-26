@@ -30,6 +30,8 @@ MAX_LINK_TARGET_CHARS = 240
 MAX_TAGS = 100
 MAX_IGNORE_BYTES = 64 * 1024
 _ALWAYS_SKIP = frozenset({".obsidian", ".trash", ".git", "node_modules", "__pycache__"})
+# The write tools' only temporary name; sweeping it never touches an owner's own file.
+_TEMP_FILE = re.compile(r"\..+\.ppma-[0-9A-Za-z_-]+\.tmp")
 _FRONTMATTER = re.compile(r"\A---\r?\n(.*?)\r?\n---\r?\n?", re.DOTALL)
 _PRIVATE_FRONTMATTER = re.compile(
     r"(?im)^\s*(?:private|ppma_private|exclude_from_ppma)\s*:\s*(?:true|yes|1)\s*(?:#.*)?$"
@@ -668,6 +670,78 @@ class Scanner:
 
         visit(self.root, "", ())
         return result
+
+    def indexable(self, relative: str) -> bool:
+        """Report whether a scan would ever observe this vault-relative path (#1521 F3).
+
+        The write tools ask before touching the filesystem: a note created in a directory the
+        walk never enters would be reported as executed and then never sensed, which would also
+        strand the row that makes its event causal.
+        """
+        parts = PurePosixPath(relative).parts
+        if not parts or Path(parts[-1]).suffix.casefold() != ".md":
+            return False
+        if self._private_path(relative):
+            return False
+        extra = _rules_from(self.excludes)
+        try:
+            rules = self._read_ignore_file(self.root, "")
+        except (OSError, ScanError):
+            return False
+        directory = self.root
+        base = ""
+        for index, part in enumerate(parts):
+            if part.startswith(".") or part in _ALWAYS_SKIP:
+                return False
+            candidate = f"{base}/{part}" if base else part
+            if self._ignored(candidate, rules, extra):
+                return False
+            if index == len(parts) - 1:
+                return True
+            directory = directory / part
+            if not directory.is_dir() or directory.is_symlink() or directory.is_junction():
+                return False
+            try:
+                rules = (*rules, *self._read_ignore_file(directory, candidate))
+            except (OSError, ScanError):
+                return False
+            base = candidate
+        return False
+
+    def sweep_temporary_files(self, *, max_directories: int = DEFAULT_MAX_FILES) -> int:
+        """Delete hidden write temps an interrupted command left in this vault (#1521 F7).
+
+        Only the connector's own ``.<name>.ppma-<command>.tmp`` names are removed, only below
+        ordinary directories, and only up to the scan's own directory bound, so a hostile or
+        enormous vault cannot turn startup into an unbounded walk.
+        """
+        removed = 0
+        visited = 0
+        stack = [self.root]
+        while stack and visited < max_directories:
+            directory = stack.pop()
+            visited += 1
+            try:
+                if directory.is_symlink() or directory.is_junction():
+                    continue
+                directory.resolve(strict=True).relative_to(self.root)
+                entries = list(os.scandir(directory))
+            except (OSError, ValueError):
+                continue
+            for entry in entries:
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        if not entry.name.startswith(".") and entry.name not in _ALWAYS_SKIP:
+                            stack.append(Path(entry.path))
+                        continue
+                    if not _TEMP_FILE.fullmatch(entry.name):
+                        continue
+                    if entry.is_file(follow_symlinks=False):
+                        os.unlink(entry.path)
+                        removed += 1
+                except OSError:
+                    continue
+        return removed
 
     def _read_ignore_file(self, directory: Path, base: str) -> tuple[IgnoreRule, ...]:
         """Read a bounded .gitignore only; Obsidian configuration is never opened."""

@@ -4,18 +4,24 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
 from ppma_bridge.client import ContractClient
-from ppma_bridge.sdk import AppRuntime
+from ppma_bridge.sdk import AppRuntime, Refused
+from ppma_bridge.sdk.clock import ManualClock
 
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid
-from ppma_obsidian.connector import Connector
+from ppma_obsidian import tools
+from ppma_obsidian.connector import CAUSE_TABLE, Connector
 from ppma_obsidian.manifest import APP, MANIFEST, VERSION, manifest
 from ppma_obsidian.scanner import Scanner
-from ppma_obsidian.tools import register
+from ppma_obsidian.tools import CreateNote, UpdateNote, VaultWriter, register
 
 NOW = datetime(2026, 10, 26, 8, tzinfo=UTC)
 
@@ -35,6 +41,44 @@ def _command(type_: str, payload: dict[str, str]) -> Message:
         decision_id=new_ulid(),
         payload=payload,
     )
+
+
+@contextmanager
+def _writer_for(
+    vault: Path, *, max_note_bytes: int = 1_000_000
+) -> Iterator[tuple[AppRuntime, Connector, Scanner]]:
+    """Build one write-enabled runtime over a vault and close it afterwards."""
+    client = ContractClient(
+        "http://127.0.0.1:8765",
+        "unpaired",
+        space="me",
+        app=APP,
+        app_version=VERSION,
+        trust_env=False,
+    )
+    runtime = AppRuntime(
+        manifest(allow_writes=True),
+        client,
+        vault.parent / "data" / "app.db",
+        clock=ManualClock(NOW),
+    )
+    scanner = Scanner(vault, max_note_bytes=max_note_bytes)
+    connector = Connector(runtime, [scanner])
+    try:
+        yield runtime, connector, scanner
+    finally:
+        runtime.close()
+        asyncio.run(client.aclose())
+
+
+def _observe(connector: Connector) -> None:
+    """Run the polls a note needs before the connector reports it as observed."""
+
+    async def poll() -> None:
+        await connector.sync_once()
+        await connector.sync_once()
+
+    asyncio.run(poll())
 
 
 def test_writes_are_absent_by_default_and_explicitly_enabled() -> None:
@@ -63,7 +107,12 @@ async def _create_and_update_are_bounded_and_causally_sensed(tmp_path: Path) -> 
         app_version=VERSION,
         trust_env=False,
     )
-    runtime = AppRuntime(manifest(allow_writes=True), client, tmp_path / "data" / "app.db")
+    runtime = AppRuntime(
+        manifest(allow_writes=True),
+        client,
+        tmp_path / "data" / "app.db",
+        clock=ManualClock(NOW),
+    )
     scanner = Scanner(vault)
     connector = Connector(runtime, [scanner])
     register(runtime, connector)
@@ -141,3 +190,135 @@ async def _create_and_update_are_bounded_and_causally_sensed(tmp_path: Path) -> 
     finally:
         runtime.close()
         await client.aclose()
+
+
+def test_a_windows_drive_relative_path_is_refused() -> None:
+    """`D:note.md` is drive-relative on Windows and would leave the selected vault (#1521 F1)."""
+    for raw in ("D:evil.md", "sub/D:evil.md", "/absolute.md", r"..\escape.md", ".hidden/x.md"):
+        with pytest.raises(Refused):
+            VaultWriter.relative_path(raw)
+
+
+def test_create_refuses_a_directory_the_scan_never_indexes(tmp_path: Path) -> None:
+    """A note the walk never enters would be reported executed and never sensed (#1521 F3)."""
+    vault = tmp_path / "vault"
+    (vault / "node_modules").mkdir(parents=True)
+    (vault / "drafts").mkdir()
+    (vault / ".gitignore").write_text("drafts/\n", encoding="utf-8")
+    with _writer_for(vault) as (_runtime, connector, scanner):
+        writer = VaultWriter(connector)
+        for path in ("node_modules/note.md", "drafts/note.md"):
+            with pytest.raises(Refused):
+                writer.create(
+                    CreateNote(vault_id=scanner.vault_id, path=path, content="x"), "01CMD"
+                )
+        assert not (vault / "node_modules" / "note.md").exists()
+        assert not (vault / "drafts" / "note.md").exists()
+
+
+def test_create_still_lands_without_hard_link_support(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """exFAT and some SMB shares lack hard links; O_EXCL keeps it exclusive (#1521 F5)."""
+    vault = tmp_path / "vault"
+    vault.mkdir()
+
+    def no_links(*_: object) -> None:
+        raise OSError("hard links are unsupported")
+
+    monkeypatch.setattr(os, "link", no_links)
+    with _writer_for(vault) as (_runtime, connector, scanner):
+        writer = VaultWriter(connector)
+        result = writer.create(
+            CreateNote(vault_id=scanner.vault_id, path="note.md", content="# Note\n"), "01CMD"
+        )
+        assert (vault / "note.md").read_text(encoding="utf-8") == "# Note\n"
+        assert result["path"] == "note.md"
+
+
+def test_update_refuses_a_note_that_changed_while_the_update_was_prepared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The destination is re-read before the swap, not only before the temp write (#1521 F2)."""
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "note.md").write_text("# First\n", encoding="utf-8")
+    with _writer_for(vault) as (_runtime, connector, scanner):
+        _observe(connector)
+        note = connector.states[scanner.vault_id].notes["note.md"]
+        calls = {"count": 0}
+        real = tools._read_bounded
+
+        def concurrent_edit(target: Path, limit: int) -> bytes:
+            calls["count"] += 1
+            raw = real(target, limit)
+            return raw + b"# typed by hand\n" if calls["count"] == 2 else raw
+
+        monkeypatch.setattr(tools, "_read_bounded", concurrent_edit)
+        with pytest.raises(Refused):
+            VaultWriter(connector).update(
+                UpdateNote(vault_id=scanner.vault_id, note_id=note.note_id, content="# Second\n"),
+                "01CMD",
+            )
+        assert (vault / "note.md").read_text(encoding="utf-8") == "# First\n"
+
+
+def test_update_refuses_a_note_that_grew_past_the_byte_cap(tmp_path: Path) -> None:
+    """An observed note can grow; the write path must not buffer it whole (#1521 F6)."""
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "note.md").write_text("# Small\n", encoding="utf-8")
+    with _writer_for(vault, max_note_bytes=500) as (_runtime, connector, scanner):
+        _observe(connector)
+        note = connector.states[scanner.vault_id].notes["note.md"]
+        (vault / "note.md").write_text("x" * 4000, encoding="utf-8")
+        with pytest.raises(Refused):
+            VaultWriter(connector).update(
+                UpdateNote(vault_id=scanner.vault_id, note_id=note.note_id, content="# New\n"),
+                "01CMD",
+            )
+        assert (vault / "note.md").read_text(encoding="utf-8") == "x" * 4000
+
+
+def test_sweep_removes_only_this_connectors_leftover_temps(tmp_path: Path) -> None:
+    """A crash can leave hidden temps; the owner's own dotfiles stay (#1521 F7)."""
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "note.md").write_text("# Note\n", encoding="utf-8")
+    (vault / ".note.md.ppma-01JABCDEF.tmp").write_text("half written", encoding="utf-8")
+    (vault / ".keep.md").write_text("mine", encoding="utf-8")
+    scanner = Scanner(vault)
+    assert scanner.sweep_temporary_files() == 1
+    assert not (vault / ".note.md.ppma-01JABCDEF.tmp").exists()
+    assert (vault / ".keep.md").read_text(encoding="utf-8") == "mine"
+    assert (vault / "note.md").read_text(encoding="utf-8") == "# Note\n"
+
+
+def test_a_write_never_sensed_does_not_strand_its_cause_row(tmp_path: Path) -> None:
+    """A row whose content can no longer appear is pruned by the next committing scan (#1521 F4)."""
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "note.md").write_text("# First\n", encoding="utf-8")
+    with _writer_for(vault) as (runtime, connector, scanner):
+        asyncio.run(_stranded_cause_row(runtime, connector, scanner, vault))
+
+
+async def _stranded_cause_row(
+    runtime: AppRuntime, connector: Connector, scanner: Scanner, vault: Path
+) -> None:
+    await connector.sync_once()
+    with runtime.transaction() as conn:
+        conn.execute(
+            f"INSERT INTO {CAUSE_TABLE} (vault_id, path, content_hash, command_id) "
+            "VALUES (?, ?, ?, ?)",
+            (scanner.vault_id, "note.md", "0" * 64, "01CMD"),
+        )
+    (vault / "note.md").write_text("# Second\n", encoding="utf-8")
+    await connector.sync_once()
+    await connector.sync_once()
+    with runtime.transaction() as conn:
+        left = conn.execute(
+            f"SELECT COUNT(*) FROM {CAUSE_TABLE} WHERE command_id = ?", ("01CMD",)
+        ).fetchone()
+    assert left is not None
+    assert left[0] == 0

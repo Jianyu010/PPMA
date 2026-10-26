@@ -130,6 +130,24 @@ class Connector:
                     occurred_at=change.occurred_at,
                     causation_id=cause,
                 )
+            # A write whose note event never arrives — an identical-content update, a note the
+            # scanner excludes, a rename — would otherwise keep its row forever and could later
+            # attach its command to an unrelated change (#1521 F4).
+            for path, content_hash in conn.execute(
+                f"SELECT path, content_hash FROM {CAUSE_TABLE} WHERE vault_id = ?",
+                (vault_id,),
+            ).fetchall():
+                # A path still settling has not emitted the change that will carry its
+                # command yet, so its row must survive this scan.
+                if str(path) in result.state.pending:
+                    continue
+                note = result.state.notes.get(str(path))
+                if note is None or note.content_hash != content_hash:
+                    conn.execute(
+                        f"DELETE FROM {CAUSE_TABLE} WHERE vault_id = ? AND path = ? "
+                        "AND content_hash = ?",
+                        (vault_id, path, content_hash),
+                    )
             conn.execute(
                 f"INSERT INTO {_STATE_TABLE} (vault_id, payload) VALUES (?, ?) "
                 "ON CONFLICT(vault_id) DO UPDATE SET payload = excluded.payload",
