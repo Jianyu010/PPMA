@@ -35,7 +35,7 @@ def _invoke(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     cases: list[Any],
-    max_calls: int = 10,
+    max_calls: int = 30,
     expected_exit: int = 2,
 ) -> dict[str, Any]:
     scenario = SimpleNamespace(id="synthetic-family", status="active")
@@ -75,7 +75,9 @@ def test_documented_cases_block_before_process_or_network(
     monkeypatch.setattr(socket, "socket", forbidden)
     report = _invoke(tmp_path, monkeypatch, [_case()])
     assert report["cases"][0]["state"] == "BLOCKED"
-    assert report["reserved_call_ceiling"] == 2
+    assert report["reserved_call_ceiling"] == 6
+    assert report["repeats_per_case"] == 3
+    assert report["planned_attempts"] == 3
 
 
 def test_over_budget_blocks_before_execution(
@@ -132,8 +134,42 @@ def test_all_local_assertions_allow_soak_but_never_promotion(
         lambda *args, **kwargs: {"state": "OBSERVED_PASS", "calls_used": 1},
     )
     report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite")], expected_exit=0)
-    assert report["observed_calls_used"] == 1
+    assert report["observed_calls_used"] == 3
+    assert [item["repeat"] for item in report["cases"]] == [1, 2, 3]
     assert report["weekly_checkpoint"] == "NOT_AUTHORIZED"
+    assert report["stable_release"] == "NOT_AUTHORIZED"
+
+
+def test_three_repeats_reserve_budget_before_any_model_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        runner, "_case_result", lambda *args, **kwargs: pytest.fail("budget bypassed")
+    )
+    monkeypatch.setattr(socket, "socket", lambda *args, **kwargs: pytest.fail("network"))
+    report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite", calls=4)], max_calls=11)
+    assert report["reserved_call_ceiling"] == 12
+    assert report["reason"] == "no applicable cases or cumulative budget exceeds cap"
+    assert report["observed_calls_used"] == 0
+
+
+def test_failure_on_second_repeat_stops_remaining_paid_attempts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[int] = []
+
+    def observed(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        calls.append(len(calls) + 1)
+        if len(calls) == 2:
+            return {"state": "FAIL", "reason": "hard invariant", "calls_used": 1}
+        return {"state": "OBSERVED_PASS", "calls_used": 1}
+
+    monkeypatch.setattr(runner, "_case_result", observed)
+    report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite")])
+    assert calls == [1, 2]
+    assert [item["repeat"] for item in report["cases"]] == [1, 2]
+    assert report["planned_attempts"] == 3
+    assert report["observed_calls_used"] == 2
     assert report["stable_release"] == "NOT_AUTHORIZED"
 
 
