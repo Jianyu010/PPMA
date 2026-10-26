@@ -23,11 +23,7 @@ def wait_with_child_usage(
     idle CPU, model tokens, or provider latency. Only completed direct Linux
     children get measurements; timeouts never get fabricated resource values.
     """
-    if (
-        sys.platform != "linux"
-        or not hasattr(os, "wait4")
-        or not hasattr(process, "_waitpid_lock")
-    ):
+    if sys.platform != "linux" or not hasattr(os, "wait4") or not hasattr(process, "_waitpid_lock"):
         return process.wait(timeout=timeout), {}
 
     deadline = monotonic() + timeout
@@ -46,12 +42,7 @@ def wait_with_child_usage(
             process.returncode = exit_code
             cpu = usage.ru_utime + usage.ru_stime
             rss_kib = usage.ru_maxrss
-            if (
-                math.isfinite(cpu)
-                and cpu >= 0
-                and type(rss_kib) is int
-                and rss_kib >= 0
-            ):
+            if math.isfinite(cpu) and cpu >= 0 and type(rss_kib) is int and rss_kib >= 0:
                 return exit_code, {
                     "cpu_active_seconds": round(cpu, 6),
                     "peak_rss_bytes": rss_kib * 1024,
