@@ -1,0 +1,24 @@
+{
+  "result": {
+    "task": {
+      "id": "f1ec8e96-68c6-4cca-a41c-321de0f21b5b",
+      "contextId": "live-empty-ctx",
+      "status": {
+        "state": "TASK_STATE_FAILED",
+        "message": {
+          "messageId": "ce2c8a60-09d5-4121-8195-90cb939554a2",
+          "contextId": "live-empty-ctx",
+          "taskId": "f1ec8e96-68c6-4cca-a41c-321de0f21b5b",
+          "role": "ROLE_AGENT",
+          "parts": [
+            {
+              "text": "empty query"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "id": "live-empty",
+  "jsonrpc": "2.0"
+}

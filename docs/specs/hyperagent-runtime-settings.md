@@ -1300,6 +1300,30 @@ unanswered send is reported as ambiguous rather than retried.
 part, while a picture, a binary file or a URI the remote would have to fetch is refused before
 the prompt is built, rather than answered without it.
 
+**Tool traces.** When the gateway's agent calls a tool, the pinned release appends the event to
+the same `response` artifact as plain text — `[tool_call] bash`, `[tool_result:bash] …`, and, for
+a call the deployment's permission rules refuse, `[PERMISSION_DENIED] Denied by rule: tools.bash`.
+Those parts are working state: the parser drops them before building the answer, and a reply that
+carries nothing but traces is refused rather than reported. A dispatch therefore shows the answer
+even when the deployment denied a tool call, and never shows what the deployment did with its
+tools. The streamed parts are stripped by the gateway, so the assembled last part is recognised
+as the answer even when whitespace was lost between the tokens.
+
+**Terminal failures.** A submission the gateway refuses still comes back as a JSON-RPC *success*:
+the task is `TASK_STATE_FAILED` and its `status.message` carries the reason (`empty query` for an
+empty part), with no artifacts. Only `TASK_STATE_COMPLETED` is read as an answer; every other
+terminal or non-terminal state is a permanent failure that is never resubmitted, because a second
+`SendMessage` would start a second remote task for the same input. An abandoned send follows the
+same rule: one POST, and a wait that ends before the reply is reported as ambiguous ("reconcile
+remotely, never auto-resubmit") because the gateway may still be working on it.
+
+**Cancel and restart.** PPMA never sends `CancelTask` and never reconciles with `GetTask`:
+canceling a mission stops PPMA's wait only. The pinned release keeps tasks in memory, so a gateway
+restart loses them and an answer that never arrived cannot be recovered — that dispatch stays
+permanently ambiguous, and the owner resubmits only after checking the gateway themselves. An
+acknowledged cancel would say nothing about work the agent had already started, so it must not be
+read as one.
+
 **Health and Test connection.** `GET /_local/engines/health` reads the gateway's Agent Card
 (same-origin, pinned protocol, token attached) instead of spending an inference call; its detail
 names the endpoint as reachable or the refusal reason. **Test connection** still performs one
