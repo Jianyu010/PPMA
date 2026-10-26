@@ -7,6 +7,8 @@ import re
 import shutil
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -14,6 +16,7 @@ from typing import Any
 import pytest
 
 from scripts.ci_nightly_watchdog import (
+    ATTEMPTS,
     LABELS,
     TITLE_PREFIX,
     GitHub,
@@ -80,7 +83,12 @@ class FakeGitHub(GitHub):
         if method == "GET" and path.endswith("/comments?per_page=100"):
             return self.comments
         if method == "POST" and path == "/issues":
+            self.alarms.append({"number": 42, "title": body["title"]})
             return {"number": 42}
+        if method == "PATCH" and path.startswith("/issues/"):
+            number = int(path.rsplit("/", 1)[1])
+            self.alarms = [a for a in self.alarms if int(a["number"]) != number]
+            return {}
         return None
 
     def writes(self) -> list[tuple[str, str, Any]]:
@@ -130,6 +138,64 @@ def test_an_open_issue_gets_a_comment_not_a_second_issue() -> None:
     [(method, path, body)] = gh.writes()
     assert (method, path) == ("POST", "/issues/5/comments")
     assert marker(datetime(2026, 10, 22).date()) in body["body"]
+
+
+def test_a_lost_issue_response_is_not_opened_twice() -> None:
+    """#1312 F3: the issue was created and the response lost; the same-title list is the proof, so
+    the next hourly check does not open a second one either."""
+
+    class Lost(FakeGitHub):
+        def call(self, method: str, path: str, body: Any = None) -> Any:
+            found = super().call(method, path, body)
+            if method == "POST" and path == "/issues":
+                raise urllib.error.URLError("timed out")
+            return found
+
+    gh = Lost([night(datetime(2026, 10, 21, 18, tzinfo=UTC))])
+    assert check(gh, NOW) == "missing; opened #42 (the response was lost)"
+    assert [path for _, path, _ in gh.writes()] == ["/issues"]  # one attempt, no second issue
+    assert check(gh, NOW).startswith("missing; already reported")
+
+
+def test_a_lost_issue_response_with_nothing_created_fails() -> None:
+    """A lost ``POST /issues`` that opened nothing is an error, not a quiet success."""
+
+    class Broken(FakeGitHub):
+        def call(self, method: str, path: str, body: Any = None) -> Any:
+            if method == "POST":
+                self.calls.append((method, path, body))
+                raise urllib.error.URLError("offline")
+            return super().call(method, path, body)
+
+    with pytest.raises(RuntimeError):
+        check(Broken([night(datetime(2026, 10, 21, 18, tzinfo=UTC))]), NOW)
+
+
+def test_two_alarms_for_one_night_become_one() -> None:
+    """#1312 F4: the hourly host timer and ``nightly-watch.yml``'s 23:30 fallback share no lock,
+    so both can open an issue for the same night; the lowest number is kept."""
+    gh = FakeGitHub([], alarms=[alarm(9, "2026-10-22"), alarm(5, "2026-10-22")])
+    said = check(gh, NOW)
+    assert said.endswith("; closed duplicate #9")
+    assert [(method, path) for method, path, _ in gh.writes()] == [
+        ("POST", "/issues/9/comments"),
+        ("PATCH", "/issues/9"),
+    ]
+    assert [a["number"] for a in gh.alarms] == [5]
+
+
+def test_a_duplicate_opened_behind_us_is_closed_in_the_same_run() -> None:
+    """The race itself: the other check's issue lands between our create and our re-read."""
+
+    class Racing(FakeGitHub):
+        def call(self, method: str, path: str, body: Any = None) -> Any:
+            found = super().call(method, path, body)
+            if method == "POST" and path == "/issues":
+                self.alarms.append({"number": 43, "title": body["title"]})
+            return found
+
+    gh = Racing([night(datetime(2026, 10, 21, 18, tzinfo=UTC))])
+    assert check(gh, NOW) == "missing; opened #42; closed duplicate #43"
 
 
 def test_a_night_already_reported_is_not_repeated_every_hour() -> None:
@@ -274,6 +340,60 @@ def test_start_ignores_a_hand_run_and_last_nights_run() -> None:
     yesterday = night(at - timedelta(hours=24))
     gh = FakeGitHub([hand, yesterday])
     assert start(gh, at).startswith("dispatched")
+
+
+def test_a_lost_dispatch_response_is_not_sent_twice() -> None:
+    """#1312 F3: GitHub queued the night and the response was lost; the re-read finds the run and
+    the dispatch is not repeated, which the ``nightly`` group would run as a second night."""
+    at = datetime(2026, 10, 22, 18, 0, 30, tzinfo=UTC)
+
+    class Lost(FakeGitHub):
+        def call(self, method: str, path: str, body: Any = None) -> Any:
+            found = super().call(method, path, body)
+            if method == "POST" and path.endswith("/dispatches"):
+                self.served_runs.append(night(at, status="queued", run_id=77))
+                raise urllib.error.URLError("timed out")
+            return found
+
+    gh = Lost([night(at - timedelta(days=1))])
+    assert "run 77" in start(gh, at)
+    sent = [c for c in gh.writes() if c[1].endswith("/dispatches")]
+    assert len(sent) == 1  # one attempt, not the transport's four
+
+
+def test_a_dispatch_that_left_no_run_fails_instead_of_claiming_success() -> None:
+    at = datetime(2026, 10, 22, 18, 0, 30, tzinfo=UTC)
+
+    class Broken(FakeGitHub):
+        def call(self, method: str, path: str, body: Any = None) -> Any:
+            if method == "POST":
+                self.calls.append((method, path, body))
+                raise urllib.error.URLError("offline")
+            return super().call(method, path, body)
+
+    with pytest.raises(RuntimeError):
+        start(Broken([night(at - timedelta(days=1))]), at)
+
+
+def test_a_get_is_retried_and_a_write_is_sent_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#1312 F3: the transport retries GETs only, so a write that may have landed is not repeated
+    by a retry before the caller has re-read the state."""
+    attempts: list[str] = []
+
+    def offline(*args: Any, **kwargs: Any) -> Any:
+        attempts.append("attempt")
+        raise urllib.error.URLError("offline")
+
+    monkeypatch.setattr(urllib.request, "urlopen", offline)
+    monkeypatch.setattr("scripts.ci_nightly_watchdog.time.sleep", lambda seconds: None)
+    gh = GitHub("o/r", "t")
+    with pytest.raises(urllib.error.URLError):
+        gh.call("GET", "/issues")
+    assert len(attempts) == ATTEMPTS
+    attempts.clear()
+    with pytest.raises(urllib.error.URLError):
+        gh.call("POST", "/issues", {"title": "t"})
+    assert len(attempts) == 1
 
 
 # --- the host timers, the fallback workflow and the hook

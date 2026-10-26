@@ -23,6 +23,11 @@ starter, and ``.github/workflows/nightly-watch.yml`` as the fallback ``check``:
 A night run is a scheduled one or a dispatch titled ``Nightly`` (the workflow's ``run-name`` for
 ``night=true``); a hand run of the workflow without it is not a night.
 
+A write is sent once (#1312): a POST whose response was lost may already have taken effect, so
+``GitHub.call`` retries only GETs and every write re-reads the state instead of repeating itself —
+a dispatch that timed out is not dispatched again, an opened issue or posted comment is not
+repeated, and a night has one alarm even when the timer and the fallback check race.
+
 Standard library only; the GitHub REST API (hp-laptop fetches no git from github.com, #518). The
 token is ``GITHUB_TOKEN`` or ``GH_TOKEN``, else ``gh auth token`` (the host's own login).
 
@@ -176,7 +181,12 @@ class GitHub:
         self.token = token
 
     def call(self, method: str, path: str, body: Any = None) -> Any:
-        """One REST call; returns parsed JSON (None for an empty body)."""
+        """One REST call; returns parsed JSON (None for an empty body).
+
+        Retried only for a GET (#1312): a POST whose response was lost may already have taken
+        effect — a second dispatch runs a second night, a second ``POST /issues`` opens a second
+        alarm — so the callers re-read the state (``once``) instead of repeating the write.
+        """
         data = json.dumps(body).encode() if body is not None else None
         request = urllib.request.Request(f"{API}/repos/{self.repo}{path}", data, method=method)
         request.add_header("Authorization", f"Bearer {self.token}")
@@ -188,10 +198,10 @@ class GitHub:
                     raw = response.read()
                 return json.loads(raw) if raw else None
             except urllib.error.HTTPError as error:
-                if error.code < 500 or attempt == ATTEMPTS:
+                if error.code < 500 or attempt == ATTEMPTS or method != "GET":
                     raise
             except (urllib.error.URLError, TimeoutError):
-                if attempt == ATTEMPTS:
+                if attempt == ATTEMPTS or method != "GET":
                     raise
             time.sleep(5 * 2**attempt)
         raise AssertionError("unreachable")
@@ -212,6 +222,51 @@ class GitHub:
         return sorted(found, key=lambda i: int(i["number"]))
 
 
+TRANSIENT = (urllib.error.URLError, TimeoutError)  # HTTPError is a URLError
+
+
+def once(gh: GitHub, method: str, path: str, body: Any = None) -> tuple[bool, Any]:
+    """A write made exactly once: ``(True, reply)``, or ``(False, None)`` when it is ambiguous.
+
+    ``GitHub.call`` retries only GETs, so a write that timed out or met a 5xx may or may not
+    have taken effect. Each caller re-reads the state instead of repeating it (#1312).
+    """
+    try:
+        return True, gh.call(method, path, body)
+    except urllib.error.HTTPError as error:
+        if error.code < 500:  # a 4xx is a definite refusal, not an ambiguity
+            raise
+        return False, None
+    except TRANSIENT:
+        return False, None
+
+
+def alarms_titled(alarms: list[dict[str, Any]], title: str) -> list[dict[str, Any]]:
+    """The open alarms of one night, lowest number first."""
+    return sorted((a for a in alarms if a.get("title") == title), key=lambda a: int(a["number"]))
+
+
+def close_duplicates(gh: GitHub, same: list[dict[str, Any]]) -> list[int]:
+    """Close every alarm of one night but the lowest-numbered; returns the numbers it closed.
+
+    The hourly host timer and ``nightly-watch.yml``'s 23:30 fallback share no lock, so both can
+    open an issue for the same night within seconds of each other; #1304 promises exactly one.
+    The lowest number is the one the nightly's own close path and people already know.
+    """
+    if len(same) < 2:
+        return []
+    kept, closed = int(same[0]["number"]), [int(a["number"]) for a in same[1:]]
+    for number in closed:
+        once(gh, "POST", f"/issues/{number}/comments", {"body": f"Duplicate of #{kept}; closed."})
+        once(
+            gh,
+            "PATCH",
+            f"/issues/{number}",
+            {"state": "closed", "state_reason": "not planned"},
+        )
+    return closed
+
+
 def check(gh: GitHub, now: datetime, dry_run: bool = False) -> str:
     """Open, comment on or close the alarm; returns what it did."""
     verdict = judge(gh.runs(), now)
@@ -230,30 +285,51 @@ def check(gh: GitHub, now: datetime, dry_run: bool = False) -> str:
             return f"ok; would close {numbers}"
         for alarm in alarms:
             body = f"A nightly completed again: [run {last['id']}]({last['html_url']})."
-            gh.call("POST", f"/issues/{alarm['number']}/comments", {"body": body})
-            gh.call(
+            once(gh, "POST", f"/issues/{alarm['number']}/comments", {"body": body})
+            once(
+                gh,
                 "PATCH",
                 f"/issues/{alarm['number']}",
                 {"state": "closed", "state_reason": "completed"},
             )
+        still = {int(a["number"]) for a in gh.open_alarms()}
+        left = [a["number"] for a in alarms if int(a["number"]) in still]
+        if left:
+            return f"ok; closed {numbers} but {', '.join(f'#{n}' for n in left)} is still open"
         return f"ok; closed {numbers}"
     title = f"{TITLE_PREFIX}{verdict.night.isoformat()})"
-    if any(a["title"] == title for a in alarms):
-        return f"missing; already reported in an open {title!r}"
+    same = alarms_titled(alarms, title)
+    merged = [] if dry_run else close_duplicates(gh, same)
+    note = f"; closed duplicate {', '.join(f'#{n}' for n in merged)}" if merged else ""
+    if same:
+        return f"missing; already reported in an open {title!r}{note}"
     body = missing_body(verdict, gh.repo)
     if alarms:
-        number = alarms[0]["number"]
+        number = int(alarms[0]["number"])
         comments = gh.call("GET", f"/issues/{number}/comments?per_page=100") or []
         if any(marker(verdict.night) in str(c.get("body", "")) for c in comments):
             return f"missing; already commented on #{number}"
         if dry_run:
             return f"missing; would comment on #{number}"
-        gh.call("POST", f"/issues/{number}/comments", {"body": body})
+        if not once(gh, "POST", f"/issues/{number}/comments", {"body": body})[0]:
+            # A lost response may still have posted it; the marker is the proof (#1312).
+            comments = gh.call("GET", f"/issues/{number}/comments?per_page=100") or []
+            if not any(marker(verdict.night) in str(c.get("body", "")) for c in comments):
+                raise RuntimeError(f"could not comment on #{number}: the comment is not there")
         return f"missing; commented on #{number}"
     if dry_run:
         return f"missing; would open {title!r}"
-    created = gh.call("POST", "/issues", {"title": title, "body": body, "labels": LABELS})
-    return f"missing; opened #{created['number']}"
+    sent, created = once(gh, "POST", "/issues", {"title": title, "body": body, "labels": LABELS})
+    if not sent:
+        # A lost response may still have opened it: the same-title list is the proof (#1312).
+        opened = alarms_titled(gh.open_alarms(), title)
+        if not opened:
+            raise RuntimeError(f"could not open {title!r}: no issue was created")
+        return f"missing; opened #{opened[0]['number']} (the response was lost)"
+    # Two checks can open one within seconds of each other: keep the lowest number (#1312).
+    merged = close_duplicates(gh, alarms_titled(gh.open_alarms(), title))
+    note = f"; closed duplicate {', '.join(f'#{n}' for n in merged)}" if merged else ""
+    return f"missing; opened #{created['number']}{note}"
 
 
 def start(gh: GitHub, now: datetime, dry_run: bool = False) -> str:
@@ -263,11 +339,21 @@ def start(gh: GitHub, now: datetime, dry_run: bool = False) -> str:
         return f"tonight's nightly already exists: run {run['id']} ({run.get('status')})"
     if dry_run:
         return f"would dispatch {WORKFLOW} from main with night=true"
-    gh.call(
+    sent, _ = once(
+        gh,
         "POST",
         f"/actions/workflows/{WORKFLOW}/dispatches",
         {"ref": "main", "inputs": {"night": "true"}},
     )
+    if not sent:
+        # A lost response may still have queued the night: dispatching again would run two (#1312).
+        run = tonights_run(gh.runs(), now)
+        if run is None:
+            raise RuntimeError("the dispatch failed and no night run appeared")
+        return (
+            f"dispatched {WORKFLOW} from main with night=true "
+            f"(the response was lost: run {run['id']})"
+        )
     return f"dispatched {WORKFLOW} from main with night=true"
 
 
