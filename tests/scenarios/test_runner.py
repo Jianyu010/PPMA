@@ -149,6 +149,67 @@ def test_all_local_assertions_allow_soak_but_never_promotion(
     assert report["stable_release"] == "NOT_AUTHORIZED"
 
 
+def test_three_repeats_write_to_separate_attempt_artifact_roots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A later vote cannot consume an earlier repeat's local evidence (#1286)."""
+    observed: list[Path] = []
+
+    def record(*args: Any, evidence_dir: Path, **kwargs: Any) -> dict[str, Any]:
+        target = evidence_dir / "synthetic-family" / "synthetic"
+        assert evidence_dir.is_dir()
+        target.mkdir(parents=True)
+        (target / "marker.txt").write_text(str(len(observed) + 1), encoding="utf-8")
+        observed.append(target)
+        return {"state": "OBSERVED_PASS", "calls_used": 0}
+
+    monkeypatch.setattr(runner, "_case_result", record)
+    monkeypatch.setattr(
+        socket, "socket", lambda *args, **kwargs: pytest.fail("unexpected network")
+    )
+    report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite")], expected_exit=0)
+    assert report["repeats_per_case"] == 3
+    assert len(observed) == len(set(observed)) == 3
+    assert [path.parents[1].name for path in observed] == [
+        "attempt-0001",
+        "attempt-0002",
+        "attempt-0003",
+    ]
+    assert [(path / "marker.txt").read_text(encoding="utf-8") for path in observed] == [
+        "1",
+        "2",
+        "3",
+    ]
+
+
+def test_preexisting_attempt_artifacts_block_without_executing_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An interrupted or retried workflow cannot adopt a stale PASS artifact."""
+    stale = (
+        tmp_path
+        / "receipt"
+        / "cases"
+        / "attempt-0001"
+        / "synthetic-family"
+        / "synthetic"
+    )
+    stale.mkdir(parents=True)
+    (stale / "marker.txt").write_text("old-pass", encoding="utf-8")
+    monkeypatch.setattr(
+        runner, "_case_result", lambda *args, **kwargs: pytest.fail("stale attempt ran")
+    )
+    monkeypatch.setattr(
+        socket, "socket", lambda *args, **kwargs: pytest.fail("unexpected network")
+    )
+    report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite")])
+    assert report["cases"][0]["state"] == "BLOCKED"
+    assert report["cases"][0]["reason"] == "existing attempt artifacts; stale evidence refused"
+    assert report["observed_calls_complete"] is False
+    assert report["attempts_skipped"] == 2
+    assert (stale / "marker.txt").read_text(encoding="utf-8") == "old-pass"
+
+
 def test_three_repeats_reserve_budget_before_any_model_call(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
