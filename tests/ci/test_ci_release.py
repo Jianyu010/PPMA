@@ -193,6 +193,22 @@ def test_a_nightly_proves_only_when_the_soak_and_the_live_tests_ran() -> None:
     assert not proved(skipped)
 
 
+def test_a_proof_reads_every_attempt_of_the_run() -> None:
+    """#1316: "Re-run failed jobs" re-runs only what failed, so with ``?filter=all`` the proof
+    steps sit in an older attempt and each job counts from the newest attempt that ran it."""
+    first = [{**job, "run_attempt": 1} for job in PROOF]
+    tag_alone = [{"name": "tag", "run_attempt": 2, "conclusion": "success", "steps": []}]
+    assert proved(first + tag_alone)
+    rerun = [
+        {
+            "name": "soak",
+            "run_attempt": 2,
+            "steps": [{"name": "Soak night (make soak)", "conclusion": "failure"}],
+        }
+    ]
+    assert not proved(first + rerun)  # a later failure is not masked by the earlier success
+
+
 class FakeGitHub(GitHub):
     """Canned repository state; records every write."""
 

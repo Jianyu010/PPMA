@@ -17,6 +17,13 @@ is private, what it reads, and how it fits the repository.
 The collector computes all of this from GitHub's API. It does not run tests, read the source tree
 or change anything.
 
+The PR section's 30-day counts come from the search API (`is:merged merged:>=…` and
+`is:unmerged is:closed closed:>=…`), because the list endpoint pages by *update* time and its first
+page reaches back only a day in this repository. `total_count` is the whole window; the newest 500
+merged rows are read only to measure time-to-merge, so the median and P90 tiles state their sample
+size. The overview's Nightly line names the failing job and step from the latest completed daily
+run (`prs`/`ci` sections' `latest_daily`), not just that the run is red.
+
 ## Morning brief
 
 The overview opens with one card meant to be read once each morning (`dashboard/gsb/morning.py`,
@@ -44,13 +51,19 @@ nightly's jobs are inspected even when the PR gate has dominated the newest runs
 `release_anchor` and `release_period_days` can be set in `dashboard/board-config.ppma.json`; both
 default to the values above, so existing configurations need no change.
 
-## Why it is local only
+## Hosting
 
 `Jianyu010/PPMA` is a private repository on a personal Free account, so GitHub Pages cannot host
 it. Public hosting would also publish issue bodies, PR text and test results, which the multi-repo
 dashboard is not allowed to receive.
 
-Therefore:
+The team copy therefore runs on the tier-1 CI box (`ppma-ci-cn`, 113.44.239.137), not on Pages:
+a 30-minute systemd timer collects into `/var/lib/ppma-dashboard/dist`, and nginx puts basic auth
+in front of the loopback server. [`dashboard/deploy/`](../dashboard/deploy/README.md) holds the
+units, the nginx site and the install steps. Anyone with the URL and the shared password can read
+the board; no one can write to the repository through it.
+
+The publisher path stays closed:
 
 - `dashboard/publish.py` is only run with `GSB_ALLOW_PRIVATE=1` and without `--publish-repo`; the
   upstream publisher refuses a private publishing target, and this integration does not add a
@@ -58,6 +71,9 @@ Therefore:
 - `Dashboard` (`.github/workflows/dashboard.yml`) has read-only permissions and uploads
   `dashboard/dist` as a run artifact;
 - `dashboard/dist`, `dashboard/.sync` and `dashboard/.cache` are ignored by git.
+
+Basic auth over HTTP keeps the page private but does not encrypt the password on the wire; add a
+TLS terminator (a domain, or a tunnel in front of 8088) before sharing the URL beyond the team.
 
 ## Use
 
@@ -127,6 +143,13 @@ for the days since the previous one (a page or two of runs) and nothing more. Da
 did not re-read are drawn from the stored counts (a proportional block per lane, no run links) and
 are hatched only when neither a run nor a stored count exists and the day is outside the stored
 range — a stored day with no runs really did not run.
+
+PPMA is the exception that proves the page budget: every PR push fans out into several workflows,
+so a day carries hundreds to thousands of runs and one page covers minutes. `history_run_pages`
+(default 600) caps the runs part of a collection; PPMA sets it to 40 so `make dashboard` stays a
+few minutes, which keeps the stored **runs** days shallow. The pull and issue lists are small
+enough to read to their end in one go, so the **items** — what the Issue / PR trend cards draw —
+are complete, and the trend note stops saying "历史仍在回填" once they are.
 
 The template's own incremental history keeps `.sync/` state and publishes `site/data/history/` to a
 target repository; since this board is never published, that path stays off (#1299 follow-up) and

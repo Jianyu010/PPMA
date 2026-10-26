@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import fnmatch
+import os
+import re
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml  # type: ignore[import-untyped]
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -30,11 +35,14 @@ def test_fake_browser_runs_on_real_main_nightly_only() -> None:
     assert "github.event_name == 'schedule' || inputs.night" in condition
     assert job["uses"] == "./.github/workflows/gui-report.yml"
     assert job["permissions"] == {"contents": "read"}
+    # F2 (#1293): the caller asks for advisory by name, and the callee recognises it by this
+    # file's path — never by the display name (F10) and never by the inherited event name.
     assert job["with"] == {"soft_fail": True}
-    # D7 must not depend on the display name of the caller workflow: the caller passes a
-    # literal input, and the reusable job reads only that input.
-    assert isinstance(job["with"]["soft_fail"], bool)
-    assert _workflow(GUI)["jobs"]["report"]["continue-on-error"] == "${{ inputs.soft_fail }}"
+    # `continue-on-error` is not a legal keyword on a `uses:` job; tolerance has to stay in the
+    # reusable workflow, driven by the admission job.
+    assert "continue-on-error" not in job
+    gui_job = _workflow(GUI)["jobs"]["report"]
+    assert gui_job["continue-on-error"] == "${{ needs.admission.outputs.advisory == 'true' }}"
     events = NIGHTLY.read_text(encoding="utf-8").split("jobs:", 1)[0]
     assert "pull_request" not in events
 
@@ -55,25 +63,47 @@ def test_manual_report_is_reused_but_remains_strict() -> None:
     assert isinstance(triggers, dict)
     assert "workflow_dispatch" in triggers
     assert "workflow_call" in triggers
+    # Both triggers declare the input: a job-level expression over an input the dispatch does
+    # not declare made GitHub reject every dispatch at creation with no job at all (#1293).
+    for trigger in ("workflow_dispatch", "workflow_call"):
+        declared = triggers[trigger]["inputs"]["soft_fail"]
+        assert declared["type"] == "boolean"
+        assert declared["default"] is False
+        assert declared["required"] is False
     job = gui["jobs"]["report"]
-    assert job["continue-on-error"] == "${{ inputs.soft_fail }}"
-    call_inputs = triggers["workflow_call"]["inputs"]
-    assert call_inputs["soft_fail"]["type"] == "boolean"
-    assert call_inputs["soft_fail"]["default"] is False
-    assert call_inputs["soft_fail"]["required"] is False
-    assert triggers["workflow_dispatch"] is None
-    assert "github.workflow" not in job["continue-on-error"]
+    admission = gui["jobs"]["admission"]
+    # F1 (#1293): tolerance is never the dispatch input — it is the admission job's verdict.
+    assert job["continue-on-error"] == "${{ needs.admission.outputs.advisory == 'true' }}"
+    assert job["needs"] == ["admission"]
+    assert admission["outputs"]["advisory"] == "${{ steps.decide.outputs.advisory }}"
+    assert "continue-on-error" not in admission  # the decision itself must be able to fail
+    decide = admission["steps"][0]
+    assert decide["id"] == "decide"
+    # F2 (#1293): the caller is identified by its workflow file, not by the inherited event.
+    assert decide["env"]["CALLER"] == "${{ github.workflow_ref }}"
+    assert "GITHUB_EVENT_NAME" not in GUI.read_text(encoding="utf-8")
+    assert "github.event_name" not in GUI.read_text(encoding="utf-8")
+    # A direct dispatch of this file can never be advisory, whatever its input says.
+    strict_branch = decide["run"].split("gui-report.yml@*)")[1].split(";;")[0]
+    assert "advisory=false" in strict_branch
+    assert "advisory=true" not in strict_branch
+    # Any other caller is refused rather than silently tolerated.
+    assert "unexpected GUI report caller" in decide["run"]
+    # A hosted runner, not ppma-gate: the pinned Playwright Chromium has no ubuntu26.04-x64
+    # download, so the lane cannot install its browser on the self-hosted host (#1553).
     assert job["runs-on"] == "ubuntu-24.04"
     assert any(step.get("uses") == "astral-sh/setup-uv@v7" for step in job["steps"])
-    provision = next(
-        step for step in job["steps"] if "Provision the locked Playwright" in step.get("name", "")
-    )
-    assert "--with-deps chromium" in provision["run"]
     assert job["timeout-minutes"] == 90
     assert gui["permissions"] == {"contents": "read"}
     steps = job["steps"]
-    assert "exit 1" in steps[0]["run"]  # non-main manual dispatch is a hard error.
-    assert "tarball/$GITHUB_SHA" in steps[1]["run"]  # trusted exact main tree.
+    assert "tarball/$GITHUB_SHA" in steps[0]["run"]  # trusted exact main tree.
+    provision = next(
+        step for step in steps if "Provision the locked Playwright" in step.get("name", "")
+    )
+    # `--with-deps` installs the browser's system libraries on the clean hosted image.
+    assert "--with-deps chromium" in provision["run"]
+    sync = next(step for step in steps if "Install locked PPMA workspace" in step.get("name", ""))
+    assert sync["timeout-minutes"] == 12  # a shared cache lock cannot eat the whole lane
     execute = next(step for step in steps if step.get("id") == "execute")
     assert execute.get("continue-on-error") is not True
     canonical = next(step for step in steps if step.get("id") == "canonical")
@@ -155,6 +185,11 @@ def test_gui_spec_matches_reusable_nightly_contract() -> None:
     assert "**manual-only**" not in spec
     assert "60-minute outer timeout" not in spec
     assert "90-minute" in spec
+    # F1/F2 (#1293): the spec must name the admission verdict as the only source of tolerance,
+    # and must not claim the dispatch input or the event name decides it.
+    assert "admission" in spec
+    assert "continue-on-error" in spec
+    assert "github.workflow_ref" in spec
     assert "soft_fail" in spec
     assert "gui-fake" in spec
     # F9: PR CI must not be described as a browser-installing path, and the one sentence
@@ -162,3 +197,118 @@ def test_gui_spec_matches_reusable_nightly_contract() -> None:
     assert "make check` and the nightly install the default and" not in spec
     assert "PR `make check` installs the default and `dev` groups only" in spec
     assert "gui-report.yml` dispatch and its D7 Nightly `gui-fake` caller" in spec
+
+
+# A reusable-workflow call job admits only this keyword set; any other makes GitHub reject the
+# whole workflow file at push, which is the #1546 zero-job signature (observed on #1548's
+# intermediate head: `continue-on-error` on the Nightly's `uses:` job produced run 40331780931
+# with no jobs and "failed because of a workflow file issue").
+REUSABLE_CALL_JOB_KEYS = frozenset(
+    {
+        "name",
+        "uses",
+        "with",
+        "secrets",
+        "strategy",
+        "needs",
+        "if",
+        "permissions",
+        "concurrency",
+        "cache-mode",
+    }
+)
+
+
+def test_no_workflow_puts_an_illegal_key_on_a_reusable_call_job() -> None:
+    """Zero-job negative: tolerance must never be re-added to the Nightly's `uses:` job."""
+    for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+        for job_id, job in (_workflow(path).get("jobs") or {}).items():
+            if "uses" not in job:
+                continue
+            illegal = set(job) - REUSABLE_CALL_JOB_KEYS
+            assert not illegal, f"{path.name}:{job_id} carries {sorted(illegal)}"
+
+
+def _referenced_inputs(text: str) -> set[str]:
+    """Input names a workflow reads as `inputs.<name>`.
+
+    `github.event.inputs.<name>` is the dispatch-only context, not an input either trigger
+    declares, and a comment is prose, so neither counts (#1293 F5).
+    """
+    code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    return set(re.findall(r"(?<!event\.)\binputs\.([A-Za-z0-9_-]+)\b", code))
+
+
+def test_referenced_inputs_ignores_the_dispatch_context_and_comments() -> None:
+    text = "a: ${{ inputs.alpha }}\nb: ${{ github.event.inputs.beta }}\n# inputs.gamma\n"
+    assert _referenced_inputs(text) == {"alpha"}
+
+
+def test_every_input_the_workflows_read_is_declared_by_each_trigger() -> None:
+    """Missing-input negative: an undeclared input over a job is rejected, with zero jobs."""
+    for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+        text = path.read_text(encoding="utf-8")
+        triggers = next(
+            (value for key, value in _workflow(path).items() if str(key) in ("on", "True")),
+            None,
+        )
+        if not isinstance(triggers, dict):
+            continue
+        for trigger in ("workflow_dispatch", "workflow_call"):
+            if trigger not in triggers:
+                continue
+            declared = set((triggers[trigger] or {}).get("inputs") or {})
+            referenced = _referenced_inputs(text)
+            assert referenced <= declared, f"{path.name}:{trigger} omits {referenced - declared}"
+
+
+def _decide(tmp_path: Path, *, ref: str, caller: str, soft_fail: str) -> tuple[int, str, str]:
+    """Run the admission job's real script with one environment, as GitHub would."""
+    script = tmp_path / "decide.sh"
+    script.write_text(
+        _workflow(GUI)["jobs"]["admission"]["steps"][0]["run"], encoding="utf-8", newline="\n"
+    )
+    output = tmp_path / "github-output"
+    output.write_text("", encoding="utf-8")
+    env = {
+        **os.environ,
+        "GITHUB_REF": ref,
+        "CALLER": caller,
+        "SOFT_FAIL": soft_fail,
+        "GITHUB_OUTPUT": str(output),
+    }
+    done = subprocess.run(
+        ["bash", str(script)], env=env, capture_output=True, text=True, check=False
+    )
+    return done.returncode, output.read_text(encoding="utf-8"), done.stdout + done.stderr
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="the admission job is a bash script")
+def test_admission_refuses_every_lane_the_owner_named(tmp_path: Path) -> None:
+    """F1/F2 (#1293): each entry point the owner listed resolves as the spec claims."""
+    main = "refs/heads/main"
+    gui = "Jianyu010/PPMA/.github/workflows/gui-report.yml@" + main
+    nightly = "Jianyu010/PPMA/.github/workflows/nightly.yml@" + main
+
+    # A direct dispatch that asks for advisory is still strict, whatever the input says.
+    code, out, _ = _decide(tmp_path, ref=main, caller=gui, soft_fail="true")
+    assert (code, out.strip()) == (0, "advisory=false")
+    # The Nightly caller, scheduled or dispatched by hand (`night=true`), owns the tolerance.
+    code, out, _ = _decide(tmp_path, ref=main, caller=nightly, soft_fail="true")
+    assert (code, out.strip()) == (0, "advisory=true")
+    # The same caller without the request stays strict.
+    code, out, _ = _decide(tmp_path, ref=main, caller=nightly, soft_fail="false")
+    assert (code, out.strip()) == (0, "advisory=false")
+    # A ref outside main is refused rather than run.
+    code, _, text = _decide(tmp_path, ref="refs/heads/feature", caller=gui, soft_fail="false")
+    assert code == 1
+    assert "only accepts refs/heads/main" in text
+    # An unexpected caller is refused, not silently tolerated.
+    code, _, text = _decide(
+        tmp_path,
+        ref=main,
+        caller="Jianyu010/PPMA/.github/workflows/other.yml@main",
+        soft_fail="true",
+    )
+    assert code == 1
+    assert "unexpected GUI report caller" in text

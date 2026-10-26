@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "id": "synthetic-request",
+  "result": {
+    "id": "synthetic-task",
+    "contextId": "synthetic-context",
+    "status": {
+      "state": "TASK_STATE_WORKING"
+    }
+  }
+}

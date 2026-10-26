@@ -382,6 +382,26 @@ def on_floor_row(case: Case, floor: str) -> bool:
     )
 
 
+def _manual_case_role(path: Path) -> str:
+    """How one `case.md` counts: floor coverage (§11.1) and the 14-day three-case rule.
+
+    `counted` is a non-retired checklist that names a required row (D10); `optional` is a
+    non-retired one whose rows are all optional, so it is a case but never stands in for floor
+    coverage; `retired` is lifecycle metadata and `malformed` an unreadable checklist. The model
+    lives in `tests.scenarios.manual`, so the import is function-local (that module imports this
+    one) and `load_manual_cases` reports the malformed file with its own message.
+    """
+    from tests.scenarios.manual import parse_manual_case, required_platform
+
+    try:
+        case, _ = parse_manual_case(path)
+    except ValidationProblem:
+        return "malformed"
+    if case.status == "retired":
+        return "retired"
+    return "counted" if any(required_platform(row) for row in case.platforms) else "optional"
+
+
 def load_reservoir(root: Path) -> list[tuple[Scenario, list[tuple[Case, str]]]]:
     """Fail closed on bad data, duplicated identities, or missing mandatory coverage."""
     root = root.resolve()
@@ -427,7 +447,13 @@ def load_reservoir(root: Path) -> list[tuple[Scenario, list[tuple[Case, str]]]]:
                     else:
                         nightly_calls += 2 * case.budget.calls
                         nightly_minutes += 2 * case.budget.minutes
-            if not entries:
+            checklists = list(scenario_path.parent.glob("cases/*/case.md"))
+            roles = {path: _manual_case_role(path) for path in checklists}
+            manual = [path for path in checklists if roles[path] == "counted"]
+            # A checklist that is not retired is a case of its own, even when it can only run
+            # optional rows, so the three-case rule counts it (#1291 review F15).
+            live_manual = sum(role in ("counted", "optional") for role in roles.values())
+            if not entries and not checklists:
                 raise ValidationProblem(f"{scenario.id}: no cases")
             if scenario.status != "retired":
                 covered = [
@@ -438,22 +464,31 @@ def load_reservoir(root: Path) -> list[tuple[Scenario, list[tuple[Case, str]]]]:
                     and on_floor_row(case, scenario.floor)
                 ]
                 # §11.1 item 4: a manual floor is met only by a manual case; an automated
-                # sibling never stands in for human coverage. `case.md` cases are #1291.
-                if scenario.floor == "manual" and covered:
+                # sibling never stands in for human coverage. A scenario may hold both, but the
+                # automated one is not what meets the floor (`case.md` cases are #1291).
+                if scenario.floor == "manual" and covered and not manual:
                     raise ValidationProblem(
                         f"{scenario.id}: automated case(s) "
                         f"{sorted(case.id for case in covered)} cannot meet a manual floor; "
                         "manual coverage needs case.md cases (#1291)"
                     )
-                if not covered:
+                if scenario.floor == "manual" and not manual:
                     raise ValidationProblem(
                         f"{scenario.id}: no non-retired case meets {scenario.floor} floor"
                     )
+                # A biweekly floor is also met by a manual case, because manual sign-offs are
+                # collected at the biweekly (§11.1 item 4).
+                biweekly_manual = scenario.floor == "biweekly" and bool(manual)
+                if scenario.floor != "manual" and not covered and not biweekly_manual:
+                    raise ValidationProblem(
+                        f"{scenario.id}: no non-retired case meets {scenario.floor} floor"
+                    )
+            distinct = sum(case.status != "retired" for case, _ in entries) + live_manual
             if (
                 scenario.activated_at
                 and (date.today() - scenario.activated_at).days >= 14
                 and scenario.status == "active"
-                and sum(case.status != "retired" for case, _ in entries) < 3
+                and distinct < 3
             ):
                 raise ValidationProblem(f"{scenario.id}: active 14 days without 3 distinct cases")
             result.append((scenario, entries))

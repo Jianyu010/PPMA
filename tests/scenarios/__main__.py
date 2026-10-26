@@ -7,6 +7,8 @@ import os
 import sys
 from pathlib import Path
 
+from tests.scenarios.distill import distill, write_draft
+from tests.scenarios.manual import load_manual_cases
 from tests.scenarios.runner import run
 from tests.scenarios.schema import ValidationProblem, load_reservoir
 
@@ -14,7 +16,7 @@ from tests.scenarios.schema import ValidationProblem, load_reservoir
 def main(argv: list[str] | None = None) -> int:
     """Validate the checked-in manifest or print a reviewable Markdown index."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("check", "index", "run"))
+    parser.add_argument("command", choices=("check", "index", "run", "distill"))
     parser.add_argument("--root", type=Path, default=Path(__file__).parent)
     parser.add_argument("--tier", choices=("nightly", "weekly", "biweekly"))
     parser.add_argument("--agent")
@@ -23,7 +25,33 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--platform")
     parser.add_argument("--max-calls", type=int)
     parser.add_argument("--out", type=Path)
+    parser.add_argument(
+        "recording", type=Path, nargs="?", help="export zip of a recorded manual run (distill)"
+    )
+    parser.add_argument("--scenario", help="scenario ID the distilled case belongs to")
+    parser.add_argument("--case-id", help="ID of the case.yaml draft to write")
+    parser.add_argument("--synthetic", action="store_true", help="the recording holds made-up data")
+    parser.add_argument("--title", help="override the draft's derived title")
     args = parser.parse_args(argv)
+    if args.command == "distill":
+        if not all((args.recording, args.scenario, args.case_id, args.out)) or not args.synthetic:
+            parser.error(
+                "distill requires <recording>, --scenario, --case-id, --synthetic and --out"
+            )
+        try:
+            draft = distill(
+                args.recording,
+                case_id=args.case_id,
+                scenario=args.scenario,
+                synthetic=True,
+                title=args.title,
+            )
+            write_draft(draft, args.out)
+        except ValidationProblem as exc:
+            print(f"scenario distill: {exc}", file=sys.stderr)
+            return 1
+        print(f"scenario distill: wrote a probation draft to {args.out}")
+        return 0
     if args.command == "run":
         if (
             not all(
@@ -56,12 +84,16 @@ def main(argv: list[str] | None = None) -> int:
         )
     try:
         entries = load_reservoir(args.root)
+        manuals = load_manual_cases(args.root)
     except ValidationProblem as exc:
         print(f"scenario reservoir: {exc}", file=sys.stderr)
         return 1
     if args.command == "check":
         count = sum(len(cases) for _, cases in entries)
-        print(f"scenario reservoir: {len(entries)} scenarios, {count} cases valid")
+        print(
+            f"scenario reservoir: {len(entries)} scenarios, {count} cases and "
+            f"{len(manuals)} manual checklists valid"
+        )
     else:
         print("# PPMA regression reservoir (generated from main's scenario tree)\n")
         print(
@@ -92,6 +124,18 @@ def main(argv: list[str] | None = None) -> int:
                     f"`{digest[:16]}`",
                 )
                 print("| " + " | ".join(fields) + " |")
+        for scenario, manual, digest in manuals:
+            manual_fields = (
+                scenario.id,
+                scenario.family,
+                manual.id,
+                "manual",
+                f"manual ({manual.estimate_minutes} min)",
+                ", ".join(manual.platforms),
+                ", ".join(manual.backends),
+                f"`{digest[:16]}`",
+            )
+            print("| " + " | ".join(manual_fields) + " |")
     return 0
 
 

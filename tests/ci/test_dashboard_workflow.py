@@ -53,7 +53,14 @@ def test_the_workflow_collects_with_read_only_permissions() -> None:
     }
 
     assert "workflow_dispatch:" in source
-    assert "persist-credentials: false" in source
+    assert "runs-on: [self-hosted, ppma-gate]" in source
+    assert "runs-on: [self-hosted, ppma-ci-cn-hygiene]" not in source
+    assert "actions/checkout" not in source
+    assert "REF: ${{ github.workflow_sha }}" in source
+    assert "tarball/$REF" in source
+    assert "--location-trusted --proto-redir =https" in source
+    assert "--max-time 120 --retry 2" in source
+    assert "--no-same-owner --no-same-permissions" in source
     assert 'GSB_ALLOW_PRIVATE: "1"' in source
     assert "upload-artifact@v4" in source
     assert "github.ref == 'refs/heads/main'" in source

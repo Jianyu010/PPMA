@@ -30,6 +30,7 @@ PREDICATE_KINDS = frozenset(
         "install",
         "status",
         "artifact",
+        "missions",
     }
 )
 DOTTED_PATH_RE = re.compile(r"^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*$")
@@ -40,14 +41,21 @@ class ShapeError(ValueError):
     """A step or predicate whose structure the runner could not execute."""
 
 
+def _names(keys: Any) -> list[str]:
+    """Keys as sorted strings: YAML allows numbers and null as mapping keys, so a set of unknown
+    keys can mix types, and ``sorted`` on it raises ``TypeError`` instead of a shape error
+    (#1543 F1)."""
+    return sorted(str(key) for key in keys)
+
+
 def _mapping(kind: str, value: Any, required: set[str], optional: set[str]) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ShapeError(f"{kind} must be a mapping")
     keys = set(value)
     if missing := required - keys:
-        raise ShapeError(f"{kind} lacks {sorted(missing)}")
+        raise ShapeError(f"{kind} lacks {_names(missing)}")
     if extra := keys - required - optional:
-        raise ShapeError(f"{kind} has unknown keys {sorted(extra)}")
+        raise ShapeError(f"{kind} has unknown keys {_names(extra)}")
     return value
 
 
@@ -115,7 +123,7 @@ def validate_predicate(kind: str, value: Any) -> None:
     """
     if kind not in PREDICATE_KINDS:
         raise ShapeError(f"predicate kind must be one of {sorted(PREDICATE_KINDS)}")
-    if kind == "status":
+    if kind in {"status", "missions"}:
         predicate = _mapping("status", value, {"path", "value"}, set())
         if not isinstance(predicate["path"], str) or not DOTTED_PATH_RE.match(predicate["path"]):
             raise ShapeError("status path must be a dotted path into /_local/status")
@@ -147,7 +155,7 @@ def validate_predicate(kind: str, value: Any) -> None:
         if missing := {"before", "after"} - set(value):
             raise ShapeError(f"order lacks {sorted(missing)}")
         if extra := set(value) - {"before", "after"}:
-            raise ShapeError(f"order has unknown keys {sorted(extra)}")
+            raise ShapeError(f"order has unknown keys {_names(extra)}")
         for side in ("before", "after"):
             nested = value[side]
             if not isinstance(nested, dict) or len(nested) != 1:

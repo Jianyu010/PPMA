@@ -180,6 +180,55 @@ jobs:
     permissions:
       contents: read
 
+  missions-fake:
+    needs: [night]
+    if: ${{ !cancelled() && needs.night.outputs.run != 'false' && github.ref == 'refs/heads/main' }}
+    runs-on: [self-hosted, ppma-gate]
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      PPMA_MISSIONS: 'on'
+      TIER: nightly
+      BACKEND: fake
+      PPMA_LIVE_AGENT: openai
+      PPMA_LLM_BASE_URL: ${{ vars.SOAK_LLM_BASE_URL || 'http://127.0.0.1:18081/v1' }}
+      MISSION_MODEL: ${{ vars.SOAK_MODEL }}
+    steps:
+      - name: Fetch the exact candidate (API archive, no git)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+            curl -fsSL --config - --connect-timeout 10 --max-time 120 --retry 3 --retry-all-errors \
+            -o "$RUNNER_TEMP/missions-tree.tar.gz" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA"
+          tar -xzf "$RUNNER_TEMP/missions-tree.tar.gz" -C "$GITHUB_WORKSPACE" \
+            --strip-components=1 --no-same-owner
+      - name: Install locked dependencies
+        run: uv sync --locked
+      - name: Execute reservoir cases and committed-state predicates
+        run: |
+          set -euo pipefail
+          if [ -n "$MISSION_MODEL" ]; then export PPMA_LLM_MODEL="$MISSION_MODEL"; fi
+          uv run python -m tests.scenarios check
+          uv run python -m tests.scenarios.missions_run \
+            --tier "$TIER" --backend "$BACKEND" --output .ppma/missions-cadence
+      - name: Publish diagnostics (not release attestation)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: missions-${{ github.run_id }}-${{ github.run_attempt }}-fake
+          path: |
+            .ppma/missions-cadence/run.json
+            .ppma/missions-cadence/*/missions.json
+            .ppma/missions-cadence/*/junit.xml
+            .ppma/missions-cadence/*/pytest.log
+          if-no-files-found: error
+          retention-days: 30
+
   #1293 D7: execute the existing bilingual Chromium tests on the trusted main
   # runner once per *real* night. This is synthetic GUI evidence only: it is
   # deliberately absent from check/report/tag.needs and cannot authorize a release.
@@ -187,6 +236,9 @@ jobs:
     name: GUI controls (fake, report-only)
     needs: [night]
     if: ${{ !cancelled() && needs.night.outputs.run != 'false' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.night) }}
+    # This job is the only caller allowed to borrow the advisory tolerance: gui-report.yml's
+    # admission job recognises the caller by this file's path in `github.workflow_ref` (#1293).
+    # `continue-on-error` is not a legal keyword on a `uses:` job, so tolerance stays callee-side.
     uses: ./.github/workflows/gui-report.yml
     with:
       soft_fail: true
@@ -622,7 +674,7 @@ jobs:
           python3 -m scripts.ci_status_summary pr
 
   report:
-    needs: [check, soak, live]
+    needs: [check, soak, live, missions-fake]
     if: ${{ always() && github.ref == 'refs/heads/main' && needs.check.result != 'skipped' }}
     runs-on: [self-hosted, ppma-gate] # hp-laptop bridge (#342): runners that never run PR code
     timeout-minutes: 21
@@ -757,7 +809,7 @@ jobs:
   # tag. `continue-on-error`: a failed tag call must not turn the night red, or the release job
   # (which needs a successful run) would lose a proved candidate; the job's error still shows.
   tag:
-    needs: [check, soak, live]
+    needs: [check, soak, live, missions-fake]
     if: ${{ always() && github.ref == 'refs/heads/main' }}
     runs-on: [self-hosted, ppma-gate] # main's code only (#342)
     timeout-minutes: 6

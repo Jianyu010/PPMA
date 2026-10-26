@@ -396,5 +396,53 @@ class MainAggregateTests(unittest.TestCase):
         self.assertEqual(ci['red_streak_main'], 2)
 
 
+class LatestDailyTests(unittest.TestCase):
+    """The daily lane's newest completed run is exposed with its jobs, so the overview can name
+    the failing job and step instead of only saying the nightly is red."""
+
+    class GH:
+        def get(self, path, params=None):
+            if path.endswith('/actions/workflows'):
+                return {'workflows': []}
+            if path.endswith('/jobs'):
+                ident = int(path.split('/actions/runs/')[1].split('/')[0])
+                if ident != 2:
+                    return {'jobs': []}
+                return {'jobs': [
+                    {'name': 'nightly-e2e', 'conclusion': 'failure', 'status': 'completed',
+                     'html_url': 'https://example.test/job/1',
+                     'started_at': '2026-09-22T05:00:00Z', 'completed_at': '2026-09-22T05:30:00Z',
+                     'steps': [{'name': 'Run E2E', 'conclusion': 'failure'},
+                               {'name': 'Upload report', 'conclusion': 'skipped'}]},
+                    {'name': 'nightly-check', 'conclusion': 'success', 'status': 'completed',
+                     'html_url': 'https://example.test/job/2', 'started_at': '2026-09-22T05:00:00Z',
+                     'completed_at': '2026-09-22T05:05:00Z', 'steps': []},
+                ]}
+            raise AssertionError(path)
+
+    def test_the_newest_completed_daily_run_carries_its_failed_steps(self):
+        raw = MainAggregateTests.raw
+        running = raw(3, 'Nightly', 'schedule', None, '2026-09-22T06:00:00Z')
+        running['status'] = 'in_progress'
+        runs = [raw(1, 'CI', 'push', 'success', '2026-09-22T04:00:00Z'),
+                raw(2, 'Nightly', 'schedule', 'failure', '2026-09-22T05:00:00Z'),
+                # A newer Nightly that is still running: the card describes the last finished one.
+                running]
+        ci = collect_ci(Context(gh=self.GH(), cfg=Config(repo=REPO), now=NOW,
+                                repo_meta={'default_branch': 'main'}, rules=RULES, lane_runs=runs))
+        daily = ci['latest_daily']
+        self.assertEqual(daily['run']['id'], 2)
+        bad = [j for j in daily['jobs'] if j['conclusion'] == 'failure']
+        self.assertEqual([j['name'] for j in bad], ['nightly-e2e'])
+        self.assertEqual(bad[0]['failed_steps'], ['Run E2E'])
+        self.assertEqual(bad[0]['duration_s'], 1800)
+
+    def test_no_daily_run_leaves_the_card_empty(self):
+        runs = [MainAggregateTests.raw(1, 'CI', 'push', 'success', '2026-09-22T04:00:00Z')]
+        ci = collect_ci(Context(gh=self.GH(), cfg=Config(repo=REPO), now=NOW,
+                                repo_meta={'default_branch': 'main'}, rules=RULES, lane_runs=runs))
+        self.assertIsNone(ci['latest_daily'])
+
+
 if __name__ == '__main__':
     unittest.main()

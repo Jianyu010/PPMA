@@ -14,7 +14,7 @@ permissions:
 jobs:
   inventory:
     if: ${{ github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, ppma-gate] # trusted main-only manual inventory
     timeout-minutes: 20
     steps:
       - name: Fetch the two trusted scripts at the workflow commit
@@ -25,11 +25,12 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/source/scripts"
           for file in ci_api.py ci_e2e_closure.py; do
-            curl -sSfL --connect-timeout 10 --max-time 120 --retry 5 --retry-all-errors \
-              -H "Authorization: Bearer $GH_TOKEN" \
-              -H "Accept: application/vnd.github.raw+json" \
-              -o "$RUNNER_TEMP/source/scripts/$file" \
-              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/$file?ref=$REF"
+            printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+              curl -sSfL --config - --connect-timeout 10 --max-time 30 \
+                --retry 2 --retry-delay 2 --retry-all-errors \
+                -H "Accept: application/vnd.github.raw+json" \
+                -o "$RUNNER_TEMP/source/scripts/$file" \
+                "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/$file?ref=$REF"
           done
 
       - name: Inventory open Issues without mutation

@@ -560,11 +560,18 @@
     const items = [];
     const main = latestInLane(lanes.main), daily = latestInLane(lanes.daily), prGate = latestInLane(lanes.pr);
     const runLink = (r) => (r ? ` ${link(r.url, '查看运行')}` : '');
+    // "每日构建失败" alone sends people hunting through the run: name the job and the step.
+    const FAILING = ['failure', 'timed_out', 'startup_failure', 'error'];
+    const why = (entry) => (entry?.jobs || []).filter((j) => FAILING.includes(j.conclusion))
+      .map((j) => `<code>${esc(j.name)}</code>${j.failed_steps?.length ? `（${esc(j.failed_steps.join('、'))}）` : ''}`).join('、');
     // Unreadable data is unknown, never healthy.
     [[ci, 'CI', '#ci'], [prs, 'PR', '#prs'], [iss, 'Issue', '#issues']].forEach(([value, name, href]) => { if (!value) items.push(['warn', `${name} 数据暂不可读取，状态未知`, href]); });
-    if (ci?.red_streak_main) items.push(['critical', `主干 CI 连续失败 ${ci.red_streak_main} 次；失败 job：${esc((ci.latest_main?.jobs || []).filter((j) => j.conclusion === 'failure').map((j) => j.name).join('、') || '—')}`, '#ci']);
-    else if (main?.outcome === 'failure') items.push(['critical', `主干最近一次 CI 失败（${esc(main.time)}，<code>${esc(main.sha)}</code>）${runLink(main)}`, '#ci']);
-    if (daily?.outcome === 'failure') items.push(['critical', `每日构建最近一次失败（${shortDate(daily.created_at)} ${esc(daily.time)}）${runLink(daily)}`, '#ci']);
+    if (ci?.red_streak_main) items.push(['critical', `主干 CI 连续失败 ${ci.red_streak_main} 次；失败 job：${why(ci.latest_main) || '—'}`, '#ci']);
+    else if (main?.outcome === 'failure') items.push(['critical', `主干最近一次 CI 失败（${esc(main.time)}，<code>${esc(main.sha)}</code>）${why(ci.latest_main) ? `；失败 job：${why(ci.latest_main)}` : ''}${runLink(main)}`, '#ci']);
+    if (daily?.outcome === 'failure') {
+      const sameRun = ci?.latest_daily?.run?.id === daily.id;
+      items.push(['critical', `每日构建最近一次失败（${shortDate(daily.created_at)} ${esc(daily.time)}）${sameRun && why(ci.latest_daily) ? `；失败 job：${why(ci.latest_daily)}` : ''}${runLink(daily)}`, '#ci']);
+    }
     else if (lanes.daily && hoursSince(daily?.created_at) > 36) items.push(['warn', daily ? `每日构建已 ${Math.floor(hoursSince(daily.created_at))} 小时没有运行` : '近 30 天没有每日构建运行', '#ci']);
     const releaseURL = `${snap.repo_url}/releases`, latestRelease = releases[0], releaseRun = latestRelease && validation(latestRelease);
     if (latestRelease && !releaseRun) items.push(['warn', `版本 ${esc(latestRelease.tag)} 没有找到提交一致的版本验证运行`, latestRelease.url || releaseURL]);
@@ -621,8 +628,8 @@
       const run = validation(release), e2eCounts = run && sumCounts((run.tests || []).filter((t) => t.layer === 'e2e'));
       return `<li>${link(release.url, esc(release.tag))} <span class="muted">${ago(release.published_at)}</span> ${run ? `${conclusionBadge(run.status === 'completed' ? run.conclusion : run.status)} ${link(run.url, '验证运行')}${e2eCounts ? ` <span class="muted">E2E ${n(e2eCounts.passed)}/${n(e2eCounts.tests)}</span>` : ''}` : badge('无验证运行', 'warn')}</li>`;
     }).join('');
-    const merged = (prs?.recent_merged || []).slice(0, 5).map((p) => `<li>${badge('合并', 'good')} ${link(p.url, `#${p.number} ${esc(p.title)}`)} <span class="muted">${ago(p.merged_at)}</span></li>`);
-    const opened = (iss?.items || []).slice().sort((a, b) => (b.created_at || '').localeCompare(a.created_at || '')).slice(0, 5).map((i) => `<li>${badge('新建', 'info')} ${link(i.url, `#${i.number} ${esc(i.title)}`)} <span class="muted">${ago(i.created_at)}</span></li>`);
+    const merged = (prs?.recent_merged || []).slice(0, 5).map((p) => `<li>${badge('合并', 'good')} ${link(p.url, `#${p.number} ${esc(p.title)}`)} ${p.author ? `<span class="muted">@${esc(p.author)}</span>` : ''} <span class="muted">${ago(p.merged_at)}</span></li>`);
+    const opened = (iss?.items || []).slice().sort((a, b) => (b.created_at || '').localeCompare(a.created_at || '')).slice(0, 5).map((i) => `<li>${badge('新建', 'info')} ${link(i.url, `#${i.number} ${esc(i.title)}`)} ${i.author ? `<span class="muted">@${esc(i.author)}</span>` : ''} <span class="muted">${ago(i.created_at)}</span></li>`);
     html += `<div class="grid wide" style="margin-top:12px">
       ${card('版本质量', releaseRows ? `<ul class="checks">${releaseRows}</ul>` : empty('仓库尚无 release'), { sub: `版本提交的验证运行结论；${link(releaseURL, '在 GitHub 查看全部版本 ↗')}` })}
       ${card('最近动态', merged.length || opened.length ? `<ul class="checks">${[...merged, ...opened].join('')}</ul>` : empty('最近没有合并或新建'), { sub: '最近合并的 PR 与新建的 Issue' })}
@@ -685,7 +692,7 @@
     const body = document.querySelector(`[data-trend-body="${kind}"]`);
     if (!body) return;
     const trend = trendData(kind), view = STATE.trend[kind];
-    if (!trend || !trend.open?.length) { body.innerHTML = empty('还没有可用的历史数据：需要看板仓的增量采集先记录 Issue／PR。'); return; }
+    if (!trend || !trend.open?.length) { body.innerHTML = empty('还没有可用的历史数据：本地历史库是空的。先运行 <code>make dashboard-backfill</code>（一次即可），再重新采集；之后每次采集会自动接着记。'); return; }
     const [lo, hi] = trendWindow(trend, view), day = (index) => addDays(trend.start, index);
     // The series buckets its days in this zone; the axis, the table and the tooltip say so.
     const zone = trend.timezone || 'UTC';
@@ -803,8 +810,8 @@
       { label: '草稿', value: n(d.draft_count) },
       { label: `等待评审 > ${d.review_sla_days} 天`, value: n(d.waiting_review_count), tone: d.waiting_review_count ? 'warn' : 'good' },
       { label: 'CI 失败', value: n(d.ci_states.failure || 0), tone: d.ci_states.failure ? 'bad' : 'good', sub: `成功 ${d.ci_states.success || 0} · 进行中 ${d.ci_states.pending || 0}` },
-      { label: '30 天合并', value: n(d.merged_30d), sub: `关闭未合并 ${n(d.closed_unmerged_30d)}` },
-      { label: '合并时长中位（全部）', value: hours(d.median_time_to_merge_h), sub: `P90 ${hours(d.p90_time_to_merge_h)} · 含 bot 同步 PR` },
+      { label: '30 天合并', value: n(d.merged_30d), sub: `${d.merged_30d_incomplete ? '搜索计数（下限）' : '搜索窗口统计'} · 关闭未合并 ${n(d.closed_unmerged_30d)}` },
+      { label: '合并时长中位（全部）', value: hours(d.median_time_to_merge_h), sub: `P90 ${hours(d.p90_time_to_merge_h)} · 基于最近 ${n(d.merged_30d_sample ?? d.merged_30d)} 个合并样本 · 含 bot` },
       { label: '合并时长中位（人工 PR）', value: hours(d.median_time_to_merge_h_human), sub: d.merged_human_count ? `样本 ${d.merged_human_count} 个非 bot PR` : '暂无非 bot PR 样本' },
     ]);
     html += trendSection('prs');
@@ -885,6 +892,10 @@
         ['Run', `${link(d.latest_main.run.url, esc(d.latest_main.run.title))} ${conclusionBadge(d.latest_main.run.conclusion)}`],
         ['时间', `${date(d.latest_main.run.created_at)} · ${dur(d.latest_main.run.duration_s)} · ${esc(d.latest_main.run.actor)}`],
       ])}<ul class="checks" style="margin-top:8px">${d.latest_main.jobs.map((j) => `<li>${conclusionBadge(j.conclusion)} ${link(j.url, esc(j.name))} <span class="muted">${dur(j.duration_s)}</span>${j.failed_steps.length ? ` <span class="bad">失败步骤：${esc(j.failed_steps.join('、'))}</span>` : ''}</li>`).join('')}</ul>` : empty(line.default ? '没有主干 run' : `近期没有 ${d.default_branch} 上的 push / 手动运行`))}
+      ${card('最近一次每日构建 run', d.latest_daily ? `${kv([
+        ['Run', `${link(d.latest_daily.run.url, esc(d.latest_daily.run.title))} ${conclusionBadge(d.latest_daily.run.conclusion)}`],
+        ['时间', `${date(d.latest_daily.run.created_at)} · ${dur(d.latest_daily.run.duration_s)} · ${esc(d.latest_daily.run.actor)}`],
+      ])}<ul class="checks" style="margin-top:8px">${d.latest_daily.jobs.map((j) => `<li>${conclusionBadge(j.conclusion)} ${link(j.url, esc(j.name))} <span class="muted">${dur(j.duration_s)}</span>${j.failed_steps.length ? ` <span class="bad">失败步骤：${esc(j.failed_steps.join('、'))}</span>` : ''}</li>`).join('') || '<li class="muted">没有读取到 job 列表</li>'}</ul>` : empty('近期没有每日构建 run'), { sub: '每日 lane 最近一次已完成的运行与它的 job' })}
     </div>`;
     html += sectionHead('Workflow 健康');
     html += `<div class="card">${table('ci-wf', [

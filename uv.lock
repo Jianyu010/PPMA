@@ -1147,14 +1147,14 @@ requires-dist = [
 
 [[package]]
 name = "ppma-contracts"
-version = "0.6.0"
+version = "0.7.0"
 source = { editable = "contracts" }
 dependencies = [
     { name = "pydantic" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "pydantic", specifier = ">=2.9" }]
+requires-dist = [{ name = "pydantic", specifier = ">=2.10" }]
 
 [[package]]
 name = "ppma-gcal"

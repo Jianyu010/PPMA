@@ -210,8 +210,8 @@ export const intakeFilters = {
 // EngineUpdate { kind: Kind|null, base_url?, model?, api_key?, clear_api_key?,
 //                allow_insecure_http?, a2a_attested? }
 // Kind         "claude-code" | "codex" | "opencode" | "openai" | "jiuwenswarm-a2a"
-// DispatchAgentView { id, kind, available, checked_in, detail, workspace }   (#855)
-// DispatchCheckIn   { checked_in }
+// DispatchAgentView { id, kind, available, checked_in, detail, workspace, trust, cleared, trust_source, model }
+// DispatchCheckIn   { checked_in, authorization?: { trust, cleared }, model?: string | null }
 
 export const engines = {
   list: (signal) => live("engines", () => call("GET", "/_local/engines", undefined, { signal }), preview.engines.list, PROBE),
@@ -766,6 +766,17 @@ export const memory = {
   },
 };
 
+
+/** Fetch only a PPMA task-artifact link with owner auth; never put the token in a URL. */
+export async function downloadArtifact(path) {
+  const url = new URL(path, location.origin);
+  if (url.origin !== location.origin || !/^\/_local\/artifacts\/[^/]+\/[0-9a-f]{64}$/.test(url.pathname)) {
+    throw new PpmaError(400, "Invalid task artifact link.");
+  }
+  const response = await fetch(url.href, { headers: headersFor(), cache: "no-store" });
+  if (!response.ok) throw new PpmaError(response.status, await detailOf(response));
+  return response.blob();
+}
 // Interruption settings have no writable preview: only the owner can pin the real policy.
 export const interruptions = {
   get: () => call("GET", "/_local/interruptions"),

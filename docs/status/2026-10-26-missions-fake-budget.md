@@ -1,0 +1,1 @@
+- 2026-10-26 — **Missions fake cases accept zero-call execution (#1477)**: The in-suite adapter accepts main's `max_calls=0` fake row and reports zero calls, while real-engine cases retain their declared-budget refusal. Regressions cover zero-budget fake success and zero-budget live refusal; this fixes a PR merge-candidate CI failure hidden by the branch's older runner.

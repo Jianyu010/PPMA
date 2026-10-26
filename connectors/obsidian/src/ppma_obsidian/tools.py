@@ -206,6 +206,27 @@ class VaultWriter:
             stream.flush()
             os.fsync(stream.fileno())
 
+    @staticmethod
+    def _verified_receipt(scanner: Scanner, target: Path, expected: bytes) -> dict[str, Any]:
+        """Confirm bytes on disk without returning note text or an absolute vault path.
+
+        A failed read-back is deliberately uncertain: the write may already have
+        landed. Callers must inspect the selected vault before trying again.
+        """
+        try:
+            actual = _read_bounded(target, scanner.max_note_bytes)
+        except (OSError, Refused) as exc:
+            raise Refused(
+                "Obsidian could not verify the note after writing; inspect the selected "
+                "vault before retrying."
+            ) from exc
+        if actual != expected:
+            raise Refused(
+                "Obsidian read-back did not match the requested note; inspect the selected "
+                "vault before retrying."
+            )
+        return {"vault_label": scanner.root.name, "verified_on_disk": True}
+
     def create(self, args: CreateNote, command_id: str) -> dict[str, Any]:
         """Create one path exclusively, without overwriting an existing note."""
         try:
@@ -239,6 +260,7 @@ class VaultWriter:
                         target.unlink(missing_ok=True)
                         raise
                 self._fsync_directory(target.parent)
+                verified = self._verified_receipt(scanner, target, data)
             finally:
                 temp.unlink(missing_ok=True)
         except Refused:
@@ -249,6 +271,7 @@ class VaultWriter:
             "vault_id": args.vault_id,
             "path": path,
             "content_hash": hashlib.sha256(data).hexdigest(),
+            **verified,
         }
 
     def observed(self, vault_id: str, note_id: str) -> tuple[Scanner, NoteRecord]:
@@ -284,6 +307,7 @@ class VaultWriter:
                     )
                 os.replace(temp, target)
                 self._fsync_directory(target.parent)
+                verified = self._verified_receipt(scanner, target, data)
             finally:
                 temp.unlink(missing_ok=True)
         except Refused:
@@ -295,6 +319,7 @@ class VaultWriter:
             "note_id": args.note_id,
             "path": note.path,
             "content_hash": hashlib.sha256(data).hexdigest(),
+            **verified,
         }
 
     def matches_create(self, args: CreateNote) -> dict[str, Any] | None:
@@ -315,6 +340,8 @@ class VaultWriter:
             "vault_id": args.vault_id,
             "path": path,
             "content_hash": hashlib.sha256(actual).hexdigest(),
+            "vault_label": scanner.root.name,
+            "verified_on_disk": True,
         }
 
     def matches_update(self, args: UpdateNote) -> dict[str, Any] | None:
@@ -336,6 +363,8 @@ class VaultWriter:
             "note_id": args.note_id,
             "path": note.path,
             "content_hash": hashlib.sha256(actual).hexdigest(),
+            "vault_label": scanner.root.name,
+            "verified_on_disk": True,
         }
 
 

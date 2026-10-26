@@ -89,7 +89,11 @@ async def test_authorized_private_directory_and_file_read_windows() -> None:
         {"repo": "../r", "path": "a.py"},
         {"repo": "o/r", "path": ""},
         {"repo": "o/r", "path": "a.py", "start_line": 0},
+        {"repo": "o/r", "path": "a.py", "start_column": 0},
         {"repo": "o/r", "path": "a.py", "max_lines": 201},
+        {"repo": "o/r", "path": "a.py", "offset": 1},
+        {"repo": "o/r", "path": "a.py", "limit": 2},
+        {"repo": "o/r", "path": "x" * 1025},
         {"repo": "o/r", "path": "a.py", "ref": "bad\nref"},
     ],
 )
@@ -136,7 +140,6 @@ async def test_invalid_directory_bounds_are_rejected_without_network() -> None:
         {**fixture_file(b"x"), "content": "%%%"},
         fixture_file(b"zero\x00"),
         fixture_file(b"\xff\xfe"),
-        fixture_file(b"a" * 16001),
         {"type": "file", "size": 1, "encoding": "none", "content": None},
     ],
 )
@@ -217,6 +220,104 @@ async def test_large_text_file_is_paginated_without_losing_lines() -> None:
         await gh.aclose()
 
 
+@pytest.mark.anyio
+async def test_long_source_line_paginated_with_column_cursor_without_loss() -> None:
+    original = "header\n" + "a" * 32001 + "\ntail\n"
+    gh = GitHub(
+        "token",
+        transport=httpx.MockTransport(
+            lambda _request: httpx.Response(200, json=fixture_file(original.encode()))
+        ),
+    )
+    try:
+        tools = Tools(gh)
+        parts: list[str] = []
+        line, column = 1, 1
+        for _ in range(8):
+            state, page = await tools.run(
+                "read_repository_file",
+                {
+                    "repo": "o/r",
+                    "path": "long.py",
+                    "start_line": line,
+                    "start_column": column,
+                    "max_lines": 200,
+                },
+            )
+            assert state == "executed"
+            assert 0 < len(page["content"]) <= 16000
+            parts.append(page["content"])
+            nxt_line, nxt_column = page["next_line"], page["next_column"]
+            if nxt_line is None:
+                assert nxt_column is None
+                assert page["truncated"] is False
+                break
+            assert nxt_line > line or (nxt_line == line and nxt_column > column)
+            assert page["truncated"] is True
+            line, column = nxt_line, nxt_column
+        else:
+            pytest.fail("Source cursor did not terminate")
+        assert "".join(parts) == original
+    finally:
+        await gh.aclose()
+
+
+@pytest.mark.anyio
+async def test_empty_file_has_coherent_zero_line_window() -> None:
+    gh = GitHub(
+        "token",
+        transport=httpx.MockTransport(lambda _request: httpx.Response(200, json=fixture_file(b""))),
+    )
+    try:
+        state, page = await Tools(gh).run(
+            "read_repository_file", {"repo": "o/r", "path": "empty.py"}
+        )
+        assert state == "executed"
+        assert page["content"] == ""
+        assert (page["start_line"], page["end_line"], page["total_lines"]) == (0, 0, 0)
+        assert (page["start_column"], page["end_column"]) == (0, 0)
+        assert (page["next_line"], page["next_column"]) == (None, None)
+        assert page["truncated"] is False
+    finally:
+        await gh.aclose()
+
+
+@pytest.mark.anyio
+async def test_start_column_beyond_source_line_is_an_error() -> None:
+    gh = GitHub(
+        "token",
+        transport=httpx.MockTransport(
+            lambda _request: httpx.Response(200, json=fixture_file(b"one\n"))
+        ),
+    )
+    try:
+        with pytest.raises(GitHubError, match="start_column"):
+            await Tools(gh).run(
+                "read_repository_file", {"repo": "o/r", "path": "x", "start_column": 200}
+            )
+    finally:
+        await gh.aclose()
+
+
+@pytest.mark.anyio
+async def test_newest_first_page_redirect_fails_closed() -> None:
+    calls: list[httpx.Request] = []
+
+    def redirect(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(302, headers={"Location": "https://example.com/leak"})
+
+    gh = GitHub("token", transport=httpx.MockTransport(redirect))
+    try:
+        with pytest.raises(GitHubError) as error:
+            await gh.newest("/repos/o/r/issues", 2)
+        assert error.value.status == 302
+        assert len(calls) == 1
+        assert calls[0].url.host == "api.github.com"
+    finally:
+        await gh.aclose()
+
+
 def test_manifest_exposes_read_only_file_tools() -> None:
     by_name = {tool.name: tool for tool in MANIFEST.tools}
     for name in ("code.list_repository_files", "code.read_repository_file"):
@@ -226,3 +327,6 @@ def test_manifest_exposes_read_only_file_tools() -> None:
         assert tool.input_schema["required"] == (
             ["repo", "path"] if name.endswith("read_repository_file") else ["repo"]
         )
+        if name.endswith("read_repository_file"):
+            assert tool.input_schema["properties"]["path"]["minLength"] == 1
+            assert tool.input_schema["properties"]["start_column"]["minimum"] == 1

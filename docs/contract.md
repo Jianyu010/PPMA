@@ -143,7 +143,7 @@ AppManifest {
   emits:     [ { type, description, payload_schema, sensitivity?, responds_to_ppma? } ],
   tools:     [ { name, description, input_schema, output_schema?,
                  effect: none|create|update|delete|external|send,
-                 reversible, requires_confirmation, default_threshold,
+                 reversible, requires_confirmation, default_threshold?,
                  holding?: claim|release } ],
   resources: [ { uri_template, name, description, mime_type? } ],
   acts_as?:  user|own_account,
@@ -160,6 +160,8 @@ AppManifest {
   private draft). Fallback (ADR-0024): an unknown, well-formed `effect` (lowercase letters and
   `_`) is read as `send`, so it is always asked; a malformed one fails validation. A reader from
   before `send` (contracts ≤ 0.6.0) rejects the tool rather than reading it as `external`.
+- `default_threshold` seeds the app's execution-policy table (§6). A manifest that sets it keeps
+  it; a tool that omits it gets its effect's default (ADR-0045).
 - `sensitivity` (`health | financial | personal | general`, optional) labels the information an
   event type carries, for flow policy (§6a). An event type without one is unlabelled, which PPMA
   treats as `health`, `financial` and `personal` at once: a connector or app that wants its
@@ -178,11 +180,12 @@ AppManifest {
   `ui_commands` from the `ui.*` handlers the app registered.
 - **Repository source reads (#1536):** the `code` app exposes
   `code.list_repository_files` (repo, optional directory path/ref/offset/limit) and
-  `code.read_repository_file` (repo, file path, optional ref/start_line/max_lines) as tools
+  `code.read_repository_file` (repo, file path, optional ref/start_line/start_column/max_lines) as tools
   with `effect: none`, not arbitrary local filesystem resources. Both use the linked GitHub
   account's existing access, including authorized private repositories. The listing reports
   `next_offset` and `incomplete` at GitHub's directory cap; source reads return a bounded
-  UTF-8 line window, blob SHA, `total_lines`, `next_line`, and `truncated`. Directory
+  UTF-8 line/column window, blob SHA, `total_lines`, `next_line`, `next_column`, and
+  `truncated` (with zero-based metadata only for an empty file). Directory
   traversal, binary/oversize contents and missing or unauthorized repos fail as tool outcomes.
   This does not assert that a dispatched mission's worktree has been cloned.
 - **One tool per effect.** `calendar.add_block` and `calendar.delete_block`, not one tool with a
@@ -199,7 +202,9 @@ PPMA emits instructions + confidence. **The app decides auto-execute vs ask** (A
 
 - Policy table per (space, app, tool): `threshold ∈ [0,1]`, `always_ask`, `pinned`, `origin: default|learned|user`.
 - Rule: auto-execute iff `confidence ≥ threshold` and not `always_ask` and not the tool's
-  `requires_confirmation`. Otherwise render as a suggestion (with `rationale`) and ask.
+  `requires_confirmation`. Otherwise render as a suggestion (with `rationale`) and ask. A command
+  that carries no confidence asks, whatever the threshold (the absence is a producer mistake, not
+  a licence to run); `effect: none` still runs.
 - Tools with `effect: none` (e.g. `resources.read`) are always auto-executed.
 - Tools with `effect: send` are **always asked**, whatever the confidence, a learned threshold or
   a user-pinned entry (PPMA#1033, ADR-0006 Amendment 1: PPMA never sends in the user's name
@@ -208,8 +213,22 @@ PPMA emits instructions + confidence. **The app decides auto-execute vs ask** (A
   rule applies only to `create`, `update`, `delete` and `external`: any other effect is asked.
 - Always report a `command.outcome`, including `path: auto|asked`. Outcomes are the labels
   PPMA calibrates confidence and learns thresholds from.
-- Defaults come from the manifest. PPMA updates learned entries with `policy.set_threshold`.
-  **User-pinned entries are never changed by PPMA**; `requires_confirmation` is a hard floor.
+- Defaults by effect (ADR-0045 point 1): a manifest's `default_threshold` wins; a tool that
+  omits it gets the effect's default.
+
+  | effect | default threshold |
+  |---|---|
+  | `none` | 0.0 (always runs; the value is never consulted) |
+  | `create` | 0.6 |
+  | `update`, reversible | 0.7 |
+  | `update`, irreversible | 0.85 |
+  | `delete` | 0.85 |
+  | `external` | 0.85 |
+  | `send` | 0.85 (never consulted: a send is always asked) |
+
+  A row still at `origin: default` follows a changed manifest default; `learned`, `user` and
+  pinned rows do not. PPMA updates learned entries with `policy.set_threshold`. **User-pinned
+  entries are never changed by PPMA**; `requires_confirmation` and `send` are hard floors.
 - **Confidence semantics are part of the contract:** a calibrated probability that the command
   is correct as issued. A backend whose confidence is not calibrated (e.g. raw LLM self-report)
   must calibrate before emitting. This keeps user thresholds meaningful across backend swaps.
@@ -641,3 +660,64 @@ Paraphrases and inferred facts remain outside this safeguard. No wire schema cha
 owner's inbox is exempt. The waking event's app exemption (ADR-0033 Amendment 1) covers the
 declared binding only: the app the event came in has that event's own data, never another
 app's, so copied facts are still matched for a `ui.*` addressed to it.
+
+
+### Local Missions supervision (#1030, #1152)
+
+Managed execution and owner mutations require `PPMA_MISSIONS=on`; the default is off until
+live acceptance and a later owner rollout decision (#1477). Reads and persisted artifacts remain
+available with it off. Existing managed/unknown attempts are retained, never replayed through
+the legacy runner. Explicit injected peers opt in unless the owner explicitly sets `off`.
+
+The default server exposes owner-only loopback endpoints (these are not app contract commands):
+`GET /_local/missions?space=me`,
+`POST /_local/missions/{task_id}/control/{operation}?space=me`, and
+`POST /_local/missions/{task_id}/route-request?space=me`.
+Controls accept `task_revision` and `owner_epoch`; stale or illegal operations return HTTP 409.
+Operations are `pause`, `resume`, `revoke`, `grant` and `update`. Grants require an explicit matcher
+and future `expires_at`; route requests still undergo the Core's subset proof. Updates require a
+confirmed paused attempt; tool scope may only narrow. Engine/model overrides are explicitly
+unsupported by this backend. See [local testing](plans/missions-integration-testing.md).
+The public `/v0` app contract and generated schemas are unchanged.
+
+Ordinary App events remain facts even if they use an internal Mission message type. The app
+messages endpoint cannot authenticate a Mission peer or mutate its control state. Internal
+protocol traffic uses only the trusted in-process gateway. Every input-progress phase, including
+`received`, must belong to the current owner and a live task; assignment ACKs name the matching
+dispatch/attempt. An unbound task with no possibly-live attempt can be paused or revoked by a
+Core-only audited transition, with no fabricated execution pair or impossible remote stop ACK.
+Missing stop evidence leaves revocation retryable and resources held.
+
+
+### Local task artifact retrieval
+
+The PPMA owner's GUI can retrieve a completed task artifact at
+`GET /_local/artifacts/{dispatch_id}/{file_id}?space=me`. This local route is outside the
+published north contract and requires loopback plus owner authentication. It returns an
+attachment with `application/octet-stream`, `nosniff` and `no-store`, or 404 when the dispatch
+is not completed, the artifact is not committed to that dispatch, or its bytes are unavailable
+in that space. Paths on the owner's filesystem are not accepted. Request-box answers can cite
+these links; the GUI downloads them with the owner header and never puts credentials in a URL.
+Feed accepts both plain and Markdown-escaped artifact links and renders a download button.
+Use that button: opening the internal URL directly does not supply the owner header.
+
+Blocked Mission route observations are retained as reference/reason only, without unauthorized
+content. They do not consume the 1,000 pending-input capacity or eligible delivery batch (#1477).
+Before disabling Missions, reconcile any live/UNKNOWN attempt: off preserves records but does
+not hand those tasks to legacy execution, and legacy work does not consult managed locks.
+The remaining owner reconciliation interface is tracked in #1492 L/A5.
+
+For managed Mission report reviews, repeated failures are durably paced and stop automatically
+after three failures per staged attempt (#1477 F22). The owner Mission snapshot exposes the
+blocking reason for a current attempt; its proposal and receipt are retained for inspection.
+A Host restart does not reset this cap. This is an internal review policy, not a new App command
+or public wire schema. The broader owner reconciliation action remains #1492 L/A5.
+
+
+PR #1477 review precision: only failures after Core enters report review consume the durable
+three-failure budget; transient snapshot/version races and transport refusals are retried by
+normal bounded polling. An explicitly injected Missions inbox has that polling even without a
+Host. The owner-only mission listing omits unreadable task records instead of failing the whole
+list; those records remain retained and blocked by recovery, not repaired or deleted.
+The manual Missions acceptance observer requires Zhou's pending data check in the same subject
+clause and rejects presentation completion percentages/first drafts as full completion (F25/F26).

@@ -1,6 +1,6 @@
 # ADR-0044: Missions scoped routes, state ownership and confirmed lifecycle
 
-- Status: Proposed
+- Status: Accepted (owner, 2026-10-26; rollout and implementation gaps below)
 - Date: 2026-10-22
 - Issues: #1030 (design review), #863 (Missions tracker), #170 (long-lived work),
   #279 (running inputs), #171 (restart)
@@ -14,11 +14,11 @@ cannot read surfaces or judge relevance. Missions may discover which events it n
 working, but cannot grant itself access or maintain a second authoritative task state.
 
 #1030 proposes Commander-granted subscription scope, deterministic Core approval, event fan-out
-and typed routing. This draft records five behavioral rules confirmed in the design discussion
-and proposes their component boundaries. It is not project-level acceptance or an implementation
-claim. Accepted ADRs remain in force until this proposal is accepted. If accepted, this record
-extends ADR-0029's input/lifecycle rules and refines their relationship to ADR-0041/0042; it does
-not replace those ADRs as a whole.
+and typed routing. This record adopts the five behavioral rules and component boundaries below.
+The owner accepted it on 2026-10-26 while reviewing PR #1477, with the rollout limits and explicit
+implementation gaps recorded below. Acceptance is a design decision, not a claim that every
+requirement is implemented. It extends ADR-0029's input/lifecycle rules and refines their
+relationship to ADR-0041/0042; it does not replace those ADRs as a whole.
 
 Alternatives considered: mission-installed routes without Core approval (rejected: authority and
 state can diverge); full model ingestion for every subscription or heartbeat (rejected: latency
@@ -27,7 +27,7 @@ updates); blanket exclusion of self-caused events (rejected: it also excludes ne
 
 ## Decision
 
-The following rules are proposed for repository acceptance.
+The following rules are accepted design requirements, with implementation gaps recorded below.
 
 ### 1. Commander grants scope; Missions requests specific routes
 
@@ -122,7 +122,7 @@ labels and access controls. Important new observations must not be buried only i
 ### 6. First implementation contract
 
 The following choices close the five implementation groups raised in the first draft. They are
-proposed design decisions, not existing APIs. Numeric defaults are configurable engineering
+accepted design decisions, not a claim of complete existing APIs. Numeric defaults are engineering
 starting points, not measured performance guarantees or authority for a mission to expand a grant.
 
 #### 6.1 Identity, revision and protocol ownership
@@ -152,6 +152,17 @@ It deduplicates message IDs before applying changes. `task_revision` changes on 
 authorization and lifecycle changes, not on every heartbeat. `owner_epoch` increases when Core
 replaces an owner or revokes its authorization; stale epochs cannot authorize new actions.
 Late evidence remains available to Core review but cannot mutate the current execution state.
+
+Revocation uses two distinct epochs (#1152): the revoke request/result's `owner_epoch` is the
+old epoch being fenced; the committed snapshot carries the new current epoch. Core atomically
+advances the current epoch and records the revoke intent and its target attempt references.
+Host validates that committed intent before delivery. Missions accepts this verified stop-only
+control for an older epoch even after later revisions, without authorizing new work under it.
+Each attempt retains its original epoch across revocation and recovery. Core accepts a correlated
+old-epoch revocation acknowledgement only against that pending intent and attempt; ordinary
+stale-epoch messages cannot mutate current execution state. Missing references or uncertain
+termination stay unknown and block conflicting replacement. Detailed validation and ACK rules
+are in the [message protocol's revocation section](../specs/missions-message-protocol-v0.md#revocation-across-owner-epochs-1152).
 
 Use frozen Pydantic boundary messages and Protocols in the proposed
 `common/mission_protocol.py`, wired by bootstrap. That file contains data/contracts only and
@@ -286,10 +297,10 @@ and committed artifact/checkpoint references. Credentials and permissions are re
 
 ## Consequences
 
-Implementation follows #1030: review this proposal, accept an ADR and update the diagram, then
-post the agreed ownership/module summary on #1030 and create or link the implementation issues
-under #863. Claim the individual issues before starting. This draft does not
-authorize changes to existing accepted behavior before acceptance.
+Implementation follows #1030 and the accepted boundaries above. The diagram, ownership summary
+and remaining implementation issues under #863 still need the closure tracked in #1492. Claim
+the individual follow-up issues before starting. The acceptance and rollout limits below govern
+the minimal implementation in PR #1477.
 
 Developer A is proposed to own Core/Host: scope/route commits, typed routing, durable fan-out and
 integration wiring. Developer B is proposed to own Missions: proxy/task_manager and execution/
@@ -309,8 +320,74 @@ capabilities; this routing ADR alone does not provide them.
 The proposed message fields, ports and receipt semantics are specified in the
 [Missions message protocol v0 draft](../specs/missions-message-protocol-v0.md).
 
-The five groups above now have a proposed implementation baseline. Review the choices with both
-developers and accept the ADR before implementation. Function/class names and concrete schema
-definitions belong to the next contract PR; they must preserve these semantics. No public API or
-runtime behavior is changed by this documentation update. Performance experiments may tune the
+The five groups above are the accepted design baseline. Function/class names and concrete schema
+definitions must preserve these semantics. The internal message protocol remains distinct from
+the public north contract; accepting this ADR does not itself publish a new public API. Performance experiments may tune the
 configurable numeric defaults without weakening authorization, retention or takeover guarantees.
+
+
+### Acceptance and staged rollout (2026-10-26, PR #1477 B7/B8)
+
+The owner explicitly accepted ADR-0044 during the PR repair, with these implementation gaps
+recorded rather than treated as completed requirements. The minimal offline loop may be merged
+once its blocking correctness findings are fixed; acceptance does not waive those findings.
+
+- `PPMA_MISSIONS=on|off` controls the managed execution stack. The product default is **off**:
+  ordinary dispatches keep the existing `DispatchRunner` path. Explicit in-process peer injection
+  opts in for integration/testing unless the owner explicitly sets `off`.
+- Disabling Missions preserves existing managed task, attempt, lock and workspace records. It
+  neither reconciles an unknown process as stopped nor replays it through the legacy runner.
+  Managed recovery and owner controls require Missions to be enabled again.
+- Default-on remains a separate owner decision. The measurable graduation and dated legacy
+  sunset plan below replaces the earlier one-night minimum; no flag flip is made by this PR.
+- Canonical resource locking is not complete: the current implementation uses the conservative
+  space-wide `unknown-resource` lock, so tasks may serialize. Per-resource identities and aliases
+  remain work in #1492, not a relaxation permitting conflicting execution.
+- Egress does not yet implement the full rule-13 clearance recheck immediately before every
+  send. Existing claim-time and engine-selection checks remain; the missing recheck is tracked
+  in #1492 and must be completed before claiming full §6.3 compliance.
+- Commander Mission tools, out-of-scope escalation and the complete decision-response channel
+  remain incomplete (§1/§5, #1492). Owner-only controls do not fulfill those requirements.
+- The observer export and real-engine north-star acceptance remain outstanding (#1492). No
+  fake-model integration test, accepted ADR or successful static gate proves live completion.
+
+These are explicit implementation gaps against the accepted design, not silent changes to its
+security, provenance, confirmed-stop or Core-only commit requirements. The remaining protocol,
+routing, supervision, UX and code-health gaps are itemized in #1492.
+
+### Graduation and legacy sunset plan (A1, 2026-10-26)
+
+Delivery owner: Evelynn-V; rollout approval remains with the owner. The first target default-on
+review is **2026-11-17**. These are scheduled review/removal targets, not a claim of live proof.
+
+1. **Every nightly**, `nightly.yml` runs its `missions-fake` job with `backend=fake`,
+   `tier=nightly`, and `PPMA_MISSIONS=on`. Eight in-suite reservoir cases cover pause/resume,
+   revoke, killed-process SQLite recovery, route copy, uncleared-event capacity, forged App
+   controls, durable artifacts and coalesced decision races. Their failure fails the nightly
+   report and prevents its tag. The runner exports committed-state observations and evaluates
+   the YAML `missions` predicates; a skipped test or absent observation fails closed.
+2. **Every Tuesday at 15:00 UTC**, `cadence-evidence.yml` runs its independent `missions-weekly` job on the authenticated
+   green Nightly SHA for the weekly
+   `missions-dispatch-kinds/dispatch-with-review` case with the real OpenAI-compatible engine
+   and `PPMA_MISSIONS=on`. Its single real `mission.run` proposal traverses the managed peer and
+   deterministic Core review. A manual `claude-code` weekly row exercises the same entrypoint.
+   This bounded smoke does not claim Commander tooling, sandbox/workspace acceptance or the
+   complete issue-to-PR story. The broader generic cadence runner/evidence gates remain separate.
+3. **Default-on exit criteria:** at least 14 consecutive green fake nightlies and **three
+   consecutive green real-engine weeklies on the same case hash**, a green current nightly
+   including `make live`, real north-star acceptance evidence (#1492 I), and closed default-on
+   safety gaps: egress clearance, authorized Commander controls plus a live routed use case,
+   and supported owner reconciliation/status for UNKNOWN attempts. A3/A4 must have delivered
+   their invariant/state-machine checks (#1518, #1519). The owner reviews the evidence and
+   enables the new default in a separate PR. Missing evidence leaves the product default off.
+4. **Legacy retirement target: 2026-12-01**, after at least 14 green default-on days. Remove the
+   legacy DispatchRunner execution route and dual routing tests in a dedicated PR; retain only
+   reusable lower-level execution code still needed by Missions. Delivery owner: Evelynn-V.
+   If graduation is not achieved by the target, open a dated ADR rollout amendment before
+   **2026-11-30**, naming the blocking issues and a replacement removal date. Do not silently
+   extend the duplicate paths or remove the fallback before supported migration/reconciliation.
+
+Until one real routed user capability lands, freeze expansion of the current 13 record types.
+The next capability increment is Commander Mission tools plus “watch CI on my PR” end to end,
+not another protocol layer (#1492 L/A2). The ownership and single-state-machine follow-ups are
+filed and assigned to Evelynn-V in #1518 and #1519. No new public API is authorized here.

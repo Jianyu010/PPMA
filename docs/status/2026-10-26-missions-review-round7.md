@@ -1,0 +1,1 @@
+- 2026-10-26 — **Missions review precision and inspection (#1477)**: Only actual Core review failures consume the durable review budget; transient snapshot/transport refusals stay retryable. Injected peers wake and poll without a Host, owner listing tolerates retained unreadable tasks, and acceptance rejects swapped data completion and partial presentation drafts (F23–F27).

@@ -291,14 +291,15 @@ def build_project(gh, repo, settings=None, *, history=None):
         try:
             history_store = daily_history.load(history)
             summary = history_sync.sync(gh, repo, history_store, rules=rules,
-                                        default_branch=meta["default_branch"], now=now)
+                                        default_branch=meta["default_branch"], now=now,
+                                        run_pages=int(settings.get("history_run_pages", 600)))
             daily_history.save(history, history_store)
             notes = []
             if summary["runs_stop"] not in ("end", "done"):
                 # The stored days are still drawn; the note says where the history ends.
                 notes.append(f"历史采集停在 {summary['runs_stop']}"
-                             f"{'（已存到 ' + summary['through'] + '）' if summary['through'] else ''}，"
-                             "再采集一次会接着往回读。")
+                             f"{'（已存到 ' + summary['through'] + '）' if summary['through'] else ''}；"
+                             "可在 board-config 调大 history_run_pages，或运行 make dashboard-backfill 往回补。")
             # The item lists feed the Issue / PR trend cards: a short one is a gap in those
             # cards, not a finished history, so say it instead of letting the cards lie.
             if summary["prs_stop"] not in ("end", "done") or summary["issues_stop"] not in ("end", "done"):
