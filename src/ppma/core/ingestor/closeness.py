@@ -144,12 +144,13 @@ def _score(
     tokens: frozenset[str],
     ids: frozenset[str],
     app: str,
-    open_work: Work,
+    work: Sequence[tuple[str, frozenset[str]]],
 ) -> int:
     """A deterministic closeness score: shared words and ids, app, links, held and open work.
 
-    ``words`` is ``_entry_tokens(entry)``, given: a burst scores one entry against every event,
-    and reading the entry's words again per event would cost more than the ranking.
+    ``words`` is ``_entry_tokens(entry)`` and ``work`` the entry's open work as ``(id, title
+    words)``, both given: a burst scores one entry against every event, and reading the entry's
+    words or its open work's again per event would cost more than the ranking (#1114, review F9).
     """
     points = 2 * len(words & tokens)
     if entry.source_app is not None and entry.source_app == app:
@@ -160,10 +161,10 @@ def _score(
         points += 3
     if entry.hold is not None and entry.hold.work in ids:
         points += 3
-    for item in open_work.get(entry.entry_id, ()):
-        if item.id in ids:
+    for work_id, title in work:
+        if work_id in ids:
             points += 3
-        if content_words((item.title,)) & tokens:
+        if title & tokens:
             points += 2
     return points
 
@@ -200,11 +201,16 @@ def _ranked(
         if on_surface(entry, surfaces.open_work.get(entry.entry_id, ()))
     ]
     words = {entry.entry_id: _entry_tokens(entry) for entry in shown}
+    work = {
+        entry_id: tuple((item.id, content_words((item.title,))) for item in items)
+        for entry_id, items in surfaces.open_work.items()
+    }
 
     def closeness(entry: Entry) -> int:
+        entry_work = work.get(entry.entry_id, ())
         return max(
             (
-                _score(entry, words[entry.entry_id], tokens, ids, app, surfaces.open_work)
+                _score(entry, words[entry.entry_id], tokens, ids, app, entry_work)
                 for tokens, ids, app in wanted
             ),
             default=0,
@@ -247,6 +253,7 @@ def select(
     must: Must | None = None,
     keep: Keep | None = None,
     about: Sequence[str] = (),
+    size: int | None = None,
 ) -> tuple[list[Entry], list[Entry]]:
     """The entries closest to the events, under ``budget``, split ``(external, internal)``.
 
@@ -254,9 +261,10 @@ def select(
     (#1114). ``must`` names the entries the ask cannot be right without and they are packed
     first, uncapped; ``keep`` names the ones it should see whatever the words say, and they get
     half the budget at most, ahead of the closest entries; whatever is over the share is packed
-    last, with what is left (review F4, F6).
+    last, with what is left (review F4, F6). ``size`` is the surface's measured size when the
+    caller has it: measuring renders the whole surface, so a stage measures once (review F8).
     """
-    if surfaces.size() <= budget:
+    if (surfaces.size() if size is None else size) <= budget:
         return surfaces.split()  # the whole surface fits: nothing to choose (review F1)
     available = budget - _FRAME_TOKENS
     closest = _ranked(surfaces, messages, about=about)
@@ -314,6 +322,7 @@ def part(
     must: Must | None = None,
     keep: Keep | None = None,
     about: Sequence[str] = (),
+    size: int | None = None,
 ) -> SurfacePart:
     """The slice as a reducible part (#447): on a retry the slice is chosen again from the
     permitted entries, still under the same budget, never from the whole surface.
@@ -321,10 +330,13 @@ def part(
     ``labels`` covers every active entry and its links, the slice or not: a label the slice does
     not carry is still one the Core can drop by reducing the surface. A surface that fits the
     budget is no slice, and says so, though it is still rendered plain: a caller that wants the
-    stable layout for a whole surface asks ``Surfaces.part`` instead (#677).
+    stable layout for a whole surface asks ``Surfaces.part`` instead (#677). ``size`` is the
+    measurement the caller already took, which the part carries so the stage need not render the
+    surface again for its resistance framing (#1114, review F8).
     """
+    measured = surfaces.size() if size is None else size
     external, internal = select(
-        surfaces, messages, budget=budget, must=must, keep=keep, about=about
+        surfaces, messages, budget=budget, must=must, keep=keep, about=about, size=measured
     )
     shown = tuple(entry.entry_id for entry in (*external, *internal))
     labels = labeller.sensitivity(active_sources(surfaces.entries))
@@ -356,5 +368,6 @@ def part(
         surface_blocks(external, internal, surfaces.open_work),
         labels,
         less,
-        sliced=surfaces.size() > budget,
+        sliced=measured > budget,
+        size=measured,
     )

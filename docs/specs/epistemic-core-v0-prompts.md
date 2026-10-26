@@ -395,7 +395,9 @@ Context: `CATEGORIES`, `VERBS`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`, `EVENTS`
 `NOW`. `EVENTS` lists each event's id, type, app, time and gate summary, in the order they
 happened; `RECORDS` holds every event's records, indexed across the whole burst, each naming
 its `event_id`. The surfaces are §3's slice, picked for every event of the burst at once: an entry
-either event comes near is in it (#1114).
+any event of the burst comes near is scored for it, and while the budget has room it is in the
+slice; a burst whose events alone outgrow the budget is filled by score across all of them, so an
+event whose entries score low may be starved of them (#1114).
 
 > These events arrived together and are listed in EVENTS in the order they happened. Judge them in
 > that order, as if each came alone: what an earlier event in the list establishes counts as held

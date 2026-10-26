@@ -17,6 +17,7 @@ a small space, a replay cassette and a test surface read exactly what they read 
 """
 
 from collections.abc import Iterable, Sequence
+from dataclasses import replace
 from datetime import datetime
 
 from ppma.core.flow.labels import Labeller
@@ -87,9 +88,14 @@ def part(
     sliced; its blocks are rendered plain, like the gate's slice, because a view that differs per
     event has no stable base to cache. A refused ask is retried once from the permitted entries,
     still under the same budget.
+
+    The surface is measured once here and the part carries the measurement, so the stage's
+    resistance framing does not render the whole surface again (#1114, review F8).
     """
-    if surfaces.size() <= JURISDICTION_SLICE_TOKENS:
-        return surfaces.part(labeller, now=now, task=task)
+    size = surfaces.size()
+    surfaces.measured = size
+    if size <= JURISDICTION_SLICE_TOKENS:
+        return replace(surfaces.part(labeller, now=now, task=task), size=size)
     return closeness.part(
         surfaces,
         labeller,
@@ -98,4 +104,5 @@ def part(
         keep=_keep,
         must=lambda entry: _must(surfaces, entry),
         about=_about(records),
+        size=size,
     )

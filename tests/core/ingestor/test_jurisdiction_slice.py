@@ -355,8 +355,38 @@ async def test_record_field_names_are_not_closeness_words() -> None:
     assert '"id": "field"' not in shown
 
 
+async def test_the_surface_is_measured_once_for_the_ask(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The slice, its ``sliced`` flag and the resistance framing share one measurement (#1114,
+    review F8): measuring renders the whole surface, and this is the surface it costs most on."""
+    calls: list[int] = []
+    measured = Surfaces.size
+
+    def counted(self: Surfaces) -> int:
+        calls.append(1)
+        return measured(self)
+
+    monkeypatch.setattr(Surfaces, "size", counted)
+    ingestor, agent, state = build(SCRIPT)
+    await seed(state, _shaped(entry("related", text="Lunch of 1200 kcal"), MEAL), *_fillers(80))
+
+    await ingestor.ingest(SPACE, message(), skip_gate=False, decision_id=DECISION)
+
+    _, shown = _asked(agent, prompts.JURISDICTION)
+    assert measure(shown, "") <= JURISDICTION_SLICE_TOKENS
+    # The gate's slice, this ask's slice (its ``sliced`` flag and the resistance framing read
+    # that one), and the proposal's basis after the answer is applied: one per stage.
+    assert len(calls) == 3
+
+
 def test_a_burst_slice_follows_every_event_of_the_burst() -> None:
-    """An entry either event comes near is in the slice: the burst is judged as one ask (#859)."""
+    """The burst is judged as one ask: each event's entry is scored for it (#859, #1114).
+
+    With room in the budget, an entry either event comes near is in the slice. A burst whose
+    events alone outgrow the budget is filled by score across all of them, so this is coverage
+    while the budget lasts, not a per-event share (review F7).
+    """
     diet = _shaped(entry("diet-note", text="A lunch of 1200 kcal", source_app="diet"), MEAL)
     clinic = _shaped(
         entry("clinic-note", text="A blood pressure reading", source_app="clinic"), VISIT
