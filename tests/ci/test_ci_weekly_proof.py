@@ -200,7 +200,10 @@ class WeeklyProofTests(unittest.TestCase):
 
     def test_zip_traversal_and_duplicate_are_rejected(self) -> None:
         for unsafe in ("../secrets.json", "/absolute", "C:evil", "a\\\\b", "./x"):
-            with self.subTest(unsafe=unsafe), pytest.raises(ValueError, match="unsafe artifact member"):
+            with (
+                self.subTest(unsafe=unsafe),
+                pytest.raises(ValueError, match="unsafe artifact member"),
+            ):
                 _zip_json(
                     zipped({"audit.json": {"ok": True}, unsafe: {"secret": False}}),
                     "audit.json",
