@@ -72,8 +72,9 @@ def _zip_json(blob: bytes, filename: str) -> Mapping[str, Any]:
         names: set[str] = set()
         for item in entries:
             name = item.filename
-            if (name in names or "/" in name or "\\" in name or name.startswith(".")
+            if (name in names or "\\" in name or name.startswith("/")
                     or ":" in name or item.is_dir() or item.flag_bits & 1
+                    or any(part in ("", ".", "..") for part in name.split("/"))
                     or item.file_size <= 0 or item.file_size > MAX_MEMBER):
                 raise ValueError("unsafe artifact member")
             names.add(name)
@@ -195,6 +196,30 @@ def inspect(gh: Any, download: Callable[[int], bytes], *,
                         or evidence.get("state") != "BLOCKED"
                         or evidence.get("weekly_checkpoint") != "NOT_AUTHORIZED"):
                     return block(f"{job_name}: receipt disagrees with proven Nightly")
+
+            if job_name != "audit":
+                scenario_path = ("weekly-scenarios/scenario-execution.json"
+                                 if job_name == "weekly" else
+                                 "weekly-fake/scenario-execution.json")
+                scenario = _zip_json(blob, scenario_path)
+                observed = scenario.get("cases")
+                count = scenario.get("planned_attempts")
+                if (scenario.get("candidate_sha") != sha
+                        or scenario.get("tier") != "weekly"
+                        or scenario.get("state") != "BLOCKED"
+                        or scenario.get("weekly_checkpoint") != "NOT_AUTHORIZED"
+                        or type(count) is not int or count <= 0
+                        or not isinstance(observed, list) or len(observed) != count
+                        or any(not isinstance(row, dict)
+                               or row.get("state") != "OBSERVED_PASS"
+                               for row in observed)):
+                    return block(f"{job_name}: complete scenario attempts not proven")
+                if job_name == "weekly_fake" and (
+                    scenario.get("backend") != "fake"
+                    or scenario.get("observed_calls_used") != 0
+                    or scenario.get("observed_calls_complete") is not True
+                ):
+                    return block("weekly_fake: not a complete zero-call observation")
             result["artifact_sha256"][job_name] = match.group(1)
 
         refreshed = gh.call("GET", f"/actions/runs/{run_id}")
