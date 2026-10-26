@@ -67,13 +67,14 @@ class CrossModuleCadenceTests(unittest.TestCase):
     def test_legacy_slash_tag_is_invalid_even_when_proof_is_green(self) -> None:
         rejected = plan_latest_weekly_pass(
             proof=Decision("PASS", "legacy", B, "weekly/2026-10-27", "f" * 64),
-            checkpoint_refs={NAME: B},
+            checkpoint_refs={"weekly/2026-10-27": B},
             current_pointer_sha=None,
             current_is_ancestor=None,
             refs_complete=True,
             policy_approved=True,
         )
         assert rejected.state == "BLOCKED"
+        assert "candidate has no complete Weekly proof" in rejected.reason
 
     def test_checkpoint_without_approval_never_contacts_server(self) -> None:
         class NoNetwork:
