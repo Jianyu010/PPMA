@@ -21,6 +21,21 @@ The redacted `scenario-execution.json` names
 `wall_measurement_source: parent_monotonic_ns`. A hard-killed parent retains
 its earlier atomic BLOCKED/inflight receipt, **not** a fictitious duration.
 
+On a **completed direct Linux child**, the parent additionally uses the
+kernel's `wait4(pid, WNOHANG)` result to report `cpu_active_seconds`
+(user + system CPU seconds) and `peak_rss_bytes` (Linux peak KiB converted to
+bytes). Each attempted case labels this `resource_measurement_source:
+linux_wait4_direct_child`; failed child exits may still have useful numeric
+observations. The child cannot set these values via its assertion JSON.
+Timeouts, unsupported OSes and unavailable resource accounting leave them
+**absent**, not zero. Kernel counters apply to the **direct child process**,
+not spawned grandchildren or a session's evolving memory footprint; they are
+not yet calibrated resource gates. In particular, `rss_growth_bytes` and
+`cpu_idle_seconds` remain unavailable. The new offline tests exercise
+physical child execution, status reaping and timeout refusal without paid
+model calls.
+
+
 This is a **real wall-time observation only**, not the v1 baseline `run.json`:
 the Weekly receipt lacks authenticated provider input/output/cache tokens,
 provider first-token timing, calibrated accuracy, per-child CPU/RSS and
