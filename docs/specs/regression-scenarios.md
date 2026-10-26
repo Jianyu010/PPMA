@@ -819,7 +819,7 @@ and its `merge-gate` are unchanged (Amendment 4); the cadence policy itself is A
 | biweekly | any required row FAIL, or a failing manual sign-off | nothing | skip the release, or fix on a new SHA that is proved again; never promote an unverified checkpoint |
 | biweekly | BLOCKED: a required runner, backend or judge is unavailable, or a required manual sign-off is missing (absent, not failing and not stale) | nothing | no release that Friday; missing infrastructure or a missing sign-off is never a PASS (§9; Amendment 16 point 4) |
 | biweekly | STALE: a row or sign-off for another SHA, `case_hash`, platform, backend, agent or model | nothing | the stale evidence counts as missing, not as `NOT_RUN (manual)` |
-| any cadence | a counted PASS plus any hard-invariant failure | nothing | the hard invariant fails the run whatever the vote or the judge says (§8.1); no probabilistic vote overrides it |
+| any cadence | a counted PASS plus any hard-invariant failure | no tag, checkpoint or release (a probation pass still opens its promotion PR, above) | the hard invariant fails the run whatever the vote or the judge says (§8.1); no probabilistic vote overrides it |
 | any cadence, optional macOS row | FAIL, BLOCKED or STALE | nothing | reported and triaged; never blocks a release, including a macOS-only feature case such as EventKit (D10) |
 
 `NOT_RUN (cap)` fails only the tier whose budget it exhausted (D5, D8); a provider
