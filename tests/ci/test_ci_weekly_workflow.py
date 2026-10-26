@@ -335,5 +335,5 @@ def test_weekly_fake_uploads_observation_not_release_proof() -> None:
     assert '"state": "BLOCKED"' in receipt["run"]
     assert "successful fake runner produced no evidence" in receipt["run"]
     assert all("contents: write" not in str(step) for step in fake["steps"])
-    assert "weekly_checkpoint" not in str(fake)
-    assert "stable_release" not in str(fake)
+    assert '"weekly_checkpoint": "NOT_AUTHORIZED"' in receipt["run"]
+    assert '"stable_release": "NOT_AUTHORIZED"' in receipt["run"]
