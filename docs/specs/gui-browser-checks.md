@@ -116,9 +116,12 @@ Playwright is pinned in the **optional test-only uv dependency group** `gui`
 (`pyproject.toml`, resolved in `uv.lock`); install it with
 `uv sync --locked --group gui` and provision matching Chromium on the Linux
 `ppma-gate` runner. Never add the group or a browser download to default PR CI:
-`make check` and the nightly install the default and `dev` groups only, and the
-driver's lazy runtime import keeps them browser-free. A missing browser causes a
-FAIL artifact in the GUI runner, not an implicit skip or green status.
+PR `make check` installs the default and `dev` groups only, and the driver's
+lazy runtime import keeps it browser-free. Installing the `gui` group and
+Chromium is confined to the two non-PR browser jobs: the manual
+`gui-report.yml` dispatch and its D7 Nightly `gui-fake` caller, which both run
+the same reusable workflow steps. A missing browser causes a FAIL artifact in
+the GUI runner, not an implicit skip or green status.
 
 When provisioned, the report-only invocation is:
 

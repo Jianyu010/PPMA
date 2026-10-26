@@ -31,9 +31,10 @@ def test_fake_browser_runs_on_real_main_nightly_only() -> None:
     assert job["uses"] == "./.github/workflows/gui-report.yml"
     assert job["permissions"] == {"contents": "read"}
     assert job["with"] == {"soft_fail": True}
-    # D7 must not depend on the display name of the caller workflow.
-    nightly["name"] = "Renamed Nightly"
-    assert job["with"]["soft_fail"] is True
+    # D7 must not depend on the display name of the caller workflow: the caller passes a
+    # literal input, and the reusable job reads only that input.
+    assert isinstance(job["with"]["soft_fail"], bool)
+    assert _workflow(GUI)["jobs"]["report"]["continue-on-error"] == "${{ inputs.soft_fail }}"
     events = NIGHTLY.read_text(encoding="utf-8").split("jobs:", 1)[0]
     assert "pull_request" not in events
 
@@ -151,3 +152,8 @@ def test_gui_spec_matches_reusable_nightly_contract() -> None:
     assert "90-minute" in spec
     assert "soft_fail" in spec
     assert "gui-fake" in spec
+    # F9: PR CI must not be described as a browser-installing path, and the one sentence
+    # that says which jobs install the group has to name both of them.
+    assert "make check` and the nightly install the default and" not in spec
+    assert "PR `make check` installs the default and `dev` groups only" in spec
+    assert "gui-report.yml` dispatch and its D7 Nightly `gui-fake` caller" in spec
