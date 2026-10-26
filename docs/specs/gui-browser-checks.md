@@ -21,7 +21,13 @@ wrong case digest, false ledger cursor, or route/action failures. Results and
 
 Invoke it with `--backend fake --agent fake --agent-model fake --max-calls 0`.
 The parent worker strips model API keys on the fake row and still bounds the
-subprocess by the case's minute cap. Its `OBSERVED_PASS` is a local
+subprocess by the case's minute cap. The worker also replaces `HOME` with a
+private temporary directory: Playwright's default browser cache under the
+runner's HOME is therefore invisible. The trusted manual workflow sets
+`PLAYWRIGHT_BROWSERS_PATH` to the same runner-temp directory for Chromium
+installation, the standalone browser reports, and the canonical scenario
+worker; only this non-secret browser-cache path is forwarded to the worker.
+A missing or mismatched Chromium remains a failure, never a skip. Its `OBSERVED_PASS` is a local
 **report-only execution observation**, not a weekly/release credential.
 Default PR `make check` runs offline negative tests only (no Chromium install).
 After this PR merges, the existing main-only manual `gui-report.yml` also invokes
