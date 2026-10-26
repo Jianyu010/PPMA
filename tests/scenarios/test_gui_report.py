@@ -312,9 +312,7 @@ def test_interrupted_gui_report_discards_old_success(tmp_path: Path) -> None:
     assert not summary.exists(), "incomplete run must not expose yesterday's PASS"
 
 
-def test_gui_report_publishes_complete_json_atomically(
-    tmp_path: Path, monkeypatch: Any
-) -> None:
+def test_gui_report_publishes_complete_json_atomically(tmp_path: Path, monkeypatch: Any) -> None:
     """F4: the report becomes visible only after a complete JSON temp is written."""
     out = tmp_path / "report"
     observed: list[str] = []
