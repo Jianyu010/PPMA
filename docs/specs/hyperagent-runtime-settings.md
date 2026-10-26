@@ -1057,6 +1057,9 @@ it neither downloads again nor changes the preferred engine dial. A refused swit
 previous binding visible. **Refresh status** uses the existing non-generating local probe.
 Busy installs/saves disable the selector and switch action; keyboard focus survives redraws.
 No new shared port, model-target API, arbitrary runtime discovery or Core router is introduced.
+When PPMA cannot remove a model, the settings page omits the redundant ownership/storage block
+and its no-action warning. The current-model selector still identifies the model; verified owned
+downloads retain the existing deletion controls and confirmation.
 
 The home screen's bottom-right token dock adds **Local saved**, marked with `≈` before the value.
 At the owner's request the dock stays compact: Session, Total and Local saved are numeric rows;

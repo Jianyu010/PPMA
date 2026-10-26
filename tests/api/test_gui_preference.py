@@ -1367,9 +1367,10 @@ def test_deleting_the_model_takes_two_clicks_and_says_what_it_costs() -> None:
         confirmLabel: text(confirm),
         keepLabel: text(keep),
         armedOffersFirst: armed.some((node) => "data-local-delete" in node.attrs),
-        // A model the owner already had never gets a button, and the card says why.
+        // An unavailable action gets no redundant ownership block or warning.
         foreignButton: foreign.some((node) => "data-local-delete" in node.attrs),
         foreignNote: foreign.some((node) => "data-local-foreign" in node.attrs),
+        foreignBlock: foreign.some((node) => "data-local-removable" in node.attrs),
         // Nothing installed means no row at all.
         empty: walk(card({{ deployment_mode: "none", status: "not_installed" }}))
           .some((node) => "data-local-removable" in node.attrs),
@@ -1385,7 +1386,8 @@ def test_deleting_the_model_takes_two_clicks_and_says_what_it_costs() -> None:
     # The armed step replaces the first button rather than adding a second way to delete.
     assert answer["armedOffersFirst"] is False
     assert answer["foreignButton"] is False
-    assert answer["foreignNote"] is True
+    assert answer["foreignNote"] is False
+    assert answer["foreignBlock"] is False
     assert answer["empty"] is False
 
 

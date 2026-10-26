@@ -381,12 +381,11 @@ function localStateRow(local, { busy = false, onStart = () => {}, onProbe = () =
 /**
  * The model PPMA installed, and the one way to give the space back (§8.2, D15).
  *
- * Deleting is permanent, so it takes two clicks and the second one says what it does. The sentence
- * under it is state, not advice: a model the owner already had — or one PPMA cannot prove it
- * downloaded — is shown as theirs and never gets a button (D12).
+ * Deleting is permanent, so it takes two clicks and the second one says what it does. A model
+ * PPMA cannot remove gets no block: the current-model selector already identifies it (D12).
  */
 function removeModelRow(local, { busy = false, confirming = false, onAsk = () => {}, onDelete = () => {}, onKeep = () => {} } = {}) {
-  if (!local?.installed_model) return null;
+  if (!local?.installed_model || !local.removable) return null;
   const size = installSize(local.reclaimable_bytes);
   const what = size === null
     ? t("PPMA installed {model}.", { model: local.installed_model })
