@@ -82,6 +82,10 @@ def _case_result(
         env["HOME"] = str(location)
         env["TMPDIR"] = str(location)
         env["PYTHONSAFEPATH"] = "1"
+        # The SHA-bound CLI model is authoritative, never an ambient runner
+        # variable that might select a different paid model.
+        env["PPMA_AGENT_MODEL"] = model
+        env["PPMA_LLM_MODEL"] = model
         # -m must resolve the reviewed repository-local worker even with
         # PYTHONSAFEPATH=1. Never inherit an arbitrary runner PYTHONPATH.
         env["PYTHONPATH"] = str(root.resolve())
