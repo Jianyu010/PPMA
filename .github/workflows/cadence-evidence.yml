@@ -322,12 +322,12 @@ jobs:
           set -euo pipefail
           # Dependency installation also runs without inherited model credentials
           # or a runner-controlled Python import path.
-          env -u PYTHONPATH -u PPMA_LLM_API_KEY -u OPENAI_API_KEY \
+          env -u PYTHONPATH -u PYTHONSAFEPATH -u PPMA_LLM_API_KEY -u OPENAI_API_KEY \
             -u PPMA_LLM_BASE_URL -u OPENAI_BASE_URL -u ANTHROPIC_API_KEY \
             -u GEMINI_API_KEY -u AZURE_OPENAI_API_KEY -u HF_TOKEN \
             -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN \
             -u GOOGLE_API_KEY -u PPMA_AGENT_MODEL -u PPMA_LLM_MODEL \
-            PYTHONSAFEPATH=1 uv sync ${PPMA_UV_LOCK:---locked}
+            uv sync ${PPMA_UV_LOCK:---locked}
 
       - name: Execute zero-model-call Weekly fake cases
         id: scenarios
@@ -336,12 +336,12 @@ jobs:
           set -euo pipefail
           # The fake backend refuses nonzero calls. Strip inherited provider
           # credentials and any Python path from this self-hosted runner.
-          env -u PYTHONPATH -u PPMA_LLM_API_KEY -u OPENAI_API_KEY \
+          env -u PYTHONPATH -u PYTHONSAFEPATH -u PPMA_LLM_API_KEY -u OPENAI_API_KEY \
             -u PPMA_LLM_BASE_URL -u OPENAI_BASE_URL -u ANTHROPIC_API_KEY \
             -u GEMINI_API_KEY -u AZURE_OPENAI_API_KEY -u HF_TOKEN \
             -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN \
             -u GOOGLE_API_KEY -u PPMA_AGENT_MODEL -u PPMA_LLM_MODEL \
-            PYTHONSAFEPATH=1 uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios run \
+            uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios run \
               --tier weekly --agent fake --agent-model fake \
               --backend fake --platform linux --max-calls 0 \
               --out "$RUNNER_TEMP/weekly-fake"
