@@ -175,7 +175,6 @@ def test_failure_on_second_repeat_stops_remaining_paid_attempts(
     assert report["stable_release"] == "NOT_AUTHORIZED"
 
 
-
 def test_second_attempt_os_error_preserves_prior_evidence_and_unknown_cost(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
