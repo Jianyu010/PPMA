@@ -422,7 +422,7 @@ def test_the_recorded_denied_tool_reply_reports_only_the_answer() -> None:
     "parts",
     [
         ["`echo", "ppma", "-probe`", "`echo ppma-probe`"],
-        ["你好", "！很", "高 兴", "见到你。", "你好！很高兴见到你。"],
+        ["你好", "!很", "高 兴", "见到你。", "你好!很高兴见到你。"],
     ],
 )
 def test_a_stream_stripped_between_parts_is_reported_once(parts: list[str]) -> None:
