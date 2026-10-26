@@ -8,7 +8,8 @@ gateway for a tool call, ``[tool_result:name] …`` for its result, and ``[PERMI
 by rule: tools.<name>`` when the deployment's permission rules refused it. A refused call still
 produces a ``[tool_result:name]`` part, carrying the denial text.
 
-A *refused* reply requires a matching denied result for every observed tool call; it is\nevidence that this deployment refused those specific calls. It is not proof for a
+A *refused* reply requires a matching denied result for every observed tool call; it is
+evidence that this deployment refused those specific calls. It is not proof for a
 different prompt or another deployment, so the owner attestation stays and the parser still drops
 every tool trace from an answer.
 """
@@ -23,7 +24,9 @@ from typing import Literal
 from ppma.hyper_agent.ports.errors import PermanentInferenceError
 
 ToolAttempt = Literal["refused", "not_refused", "none"]
-"""``refused`` — every observed call has a matching denied result; ``not_refused`` — a call\nlacks its own denial or has an unknown result; ``none`` — no verifiable tool event, which\nproves nothing either way."""
+"""``refused`` — every observed call has a matching denied result; ``not_refused`` — a call
+lacks its own denial or has an unknown result; ``none`` — no verifiable tool event, which
+proves nothing either way."""
 
 _DENIED = "[PERMISSION_DENIED] "
 _CALL = "[tool_call] "
