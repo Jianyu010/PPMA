@@ -388,10 +388,10 @@ def _attempt_result(
     elif attempt.judge is not None:
         return "STALE", "unexpected_judge", False
     if attempt.judge is not None:
-        if not attempt.judge.passed:
-            return "FAIL", "judge", False
         if not _trusted_judge_matches(attempt.judge, pin, trusted_judge_source):
             return "BLOCKED", "judge_untrusted", False
+        if not attempt.judge.passed:
+            return "FAIL", "judge", False
     return "PASS", None, False
 
 
