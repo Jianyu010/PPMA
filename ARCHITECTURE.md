@@ -99,7 +99,11 @@ Standalone connectors run as their own tools rather than inside the bridge. `con
 Scheduled Task. `connectors/eventkit` uses Apple EventKit and remains macOS-only. `connectors/obsidian`
 (#1000, #1521) is an explicitly selected Markdown-vault sensor; it supports Windows and other
 hosts, labels its events `personal`, and keeps excerpts and write tools off unless the owner opts
-in to each separately. Its write-enabled manifest exposes bounded create/update only.
+in to each separately. Its write-enabled manifest exposes bounded create/update only. `connectors/anki`
+(#1002) reads review outcomes from decks the owner names, through the local AnkiConnect add-on on
+loopback: it labels its events `personal`, reports scheduling numbers and tags but never card text,
+and exposes `anki.add_note` only with `--allow-writes`, where every write is confirmed first and
+verified in the collection before its outcome claims success.
 
 ### 2.3 Interfaces between components
 

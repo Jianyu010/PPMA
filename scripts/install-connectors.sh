@@ -3,8 +3,9 @@
 #
 #   sh scripts/install-connectors.sh <source tree> <dir holding the ppma_contracts and ppma_bridge wheels>
 #
-# A standalone connector (eventkit, code, obsidian) is an App SDK app that runs as its own process, not in
-# the bridge (gcal and gmail are offered to the bridge instead, #543). Its pyproject.toml says
+# A standalone connector (eventkit, code, obsidian, anki) is an App SDK app that runs as its own
+# process, not in the bridge (gcal and gmail are offered to the bridge instead, #543). Its
+# pyproject.toml says
 #   [tool.ppma-connector]
 #   kind = "standalone"
 # Each one is its own `uv tool` (own environment, own `ppma-<name>` command); core ppma depends on
@@ -58,6 +59,8 @@ install_one() {
   if [ "$PLATFORM" != darwin ] || [ "$login_mode" = manual ]; then
     if [ "$name" = obsidian ]; then
       echo "    Run it with: ppma-obsidian --vault PATH (add --allow-writes only when wanted)"
+    elif [ "$name" = anki ]; then
+      echo "    Run it with: ppma-anki --deck NAME --check (add --allow-writes only when wanted)"
     else
       echo "    Run it with: ppma-$name (starting at login is built for macOS only)"
     fi
