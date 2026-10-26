@@ -178,6 +178,8 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   lists the latest 20 failures independently of the activity window. North schemas are unchanged.
   Scooped into `route-a/real-model` with #303: the v0 Core's mission-report handler keeps the same
   `diagnostics` on a failed dispatch record (the mission outcome stands in for the Gate verdict).
+- 2026-10-15 — **Since the last nightly** (1 change, in `docs/status-log.md`): A failed dispatch
+  keeps bounded diagnostics on its record: harness report, evidence, worker log and verdict.
 - 2026-10-16 — **Epistemic Core v0 built alongside the pipeline (#281, PR #291, on
   `route-a/real-model` after #282 merged `main` into it)**: `--core v0` selects the Core of
   `docs/specs/epistemic-core-v0.md` (surface of entries, plug-ins as state, the skeleton and
@@ -2687,3 +2689,375 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   (e.g. the established tools/ci/install-nightly-timers route). Until then a queued
   manual/scheduled audit may be refused; do not claim the real audit ran.
 - 2026-10-26 — **Cross-run metric arithmetic rejects non-finite derived values (#1287)**: the offline comparator uses overflow-safe even-repeat medians and refuses non-finite deltas, percentages and MAD from finite extreme inputs. Four synthetic negative/boundary tests pin the behavior; history still requires trusted Actions provenance, and all release metric thresholds remain advisory pending #1283.
+- 2026-10-26 — Stochastic judge evidence integrity (#1286)
+
+  - Reject a forged `JudgeEvidence.passed` value (including a non-boolean string), malformed ambiguity, non-finite/non-float score, invalid SHA-256 digests, or a PASS claim that contradicts missing/forbidden facts or ambiguity.
+  - Such records are `BLOCKED` (invalid judge evidence), never a stochastic PASS. A genuine hard invariant failure still takes precedence; the normal pinned judge verifier and offline successful votes are unchanged.
+  - Added strict offline negative cases for malformed scores, digests, flags and contradictory fact lists. No model/network request, release policy, Nightly scheduling or runner configuration is changed.
+  - This is only a partial #1286 hardening step; real authorized, capped nightly/weekly/biweekly case evidence and #1283/#1284/#988 dependencies remain outstanding.
+- 2026-10-26 — #1293 synthetic GUI report on real Nightly
+
+  Part of #1293. The previously manual `.github/workflows/gui-report.yml` is now
+  reusable by `nightly.yml` once per authenticated real night, main ref only,
+  after the existing duplicate-night guard. It runs Playwright/Chromium against
+  fake-profile disposable PPMA servers, records both EN/ZH GUI controls and the
+  case-bound screenshots/receipts, and uploads a 7-day artifact.
+
+  **Evidence policy:** synthetic GUI is explicitly **report-only**. Failure,
+  missing receipt, failed validation, or upload failure is summarized as
+  `BLOCKED/FAIL`, not `PASS`. Only a complete synthetic run is described as
+  `OBSERVED_PASS`; a Nightly soft-failure cannot weaken the existing
+  `check/soak/live` release-tag guard. Manual GUI dispatch keeps hard failure.
+  No network calls to a real model, no PR CI browser job.
+
+  **Remaining work:** real `ppma-gate` first execution and inspected artifact on
+  an actual Nightly SHA; live-profile configure model → Test Connection → request
+  box → answer/feed completion, Settings all-controls weekly coverage and
+  reliable control effects, Windows/Electron manual sign-off (#1288). Keep #1293
+  open until those evidence-backed checks pass. This change does not close #1284:
+  its Weekly full run and owner-authorized rollback checkpoint are separate.
+
+  2026-10-26 follow-up: merged current main after #1527 was accepted, retaining
+  its canonical GUI worker and both exact-SHA/zero-call receipts. The report-only
+  job now has a 90-minute cap (artifact headroom) and uses the uv-managed Python
+  for receipt verification. F1 High is addressed by integrating merged #1527;
+  F2/F3 Medium have inline `待处理` replies. Real trusted Chromium artifacts
+  and release-independent Nightly observation are still pending.
+- 2026-10-26 — **Every HTTP status has its own error code; a bad stream cursor is refused
+  (#1481, #1482)**: `ErrorResponse.error` is now `conflict` (409), `payload_too_large` (413),
+  `unsupported_media_type` (415), `unavailable` (503), `timeout` (504), `method_not_allowed` (405)
+  and `bad_request` (400, other 4xx) / `internal_error` (500, other 5xx), on contract routes and
+  `/_local` alike, where these used to say `validation_error`. A non-integer `Last-Event-ID` on
+  `/v0/spaces/{space}/stream` is 422 `validation_error` naming the header instead of replaying the
+  whole stream from 0 (docs/contract.md §8; conformance pins it).
+- 2026-10-26 — **What is now true (#137)**: the README has an Apps section — the six connectors
+  PPMA ships today (Gmail, Google Calendar, Outlook Calendar & To Do, EventKit, Git & GitHub,
+  Obsidian), what each one reads and may change and how it runs, and the apps tracked as issues
+  (Feishu/Lark, Slack, WeChat, QQ Mail, 163 Mail, Anki, Zotero). Until now "what is connected" had
+  to be pieced together from `connectors/` and the issue list.
+- 2026-10-26 — **Authenticated cross-run metric comparison is runnable in one read-only command (#1287)**: `scripts/ci_regression_evidence.py` imports selected SHA/attempt/digest-verified main Nightly Actions metric artifacts into an isolated fresh history, compares one candidate case against up to five earlier comparable three-repeat runs, and reports provenance or NO_BASELINE/BLOCKED without making model calls or changing release gates. Offline fake-Actions positives and tamper/duplicate negatives are included. Real scenario-produced artifacts, physical E2E and owner-approved #1283 policy remain outstanding; this is not live acceptance evidence.
+- 2026-10-26 — **#1287 authenticated comparison output integrity (PR #1467)**: Each verified Actions source now exposes case-specific eligibility, completion time, candidate/baseline role and the comparator's exact selected baseline rank; Markdown includes the same source IDs, SHAs and ZIP digests. The CLI pre-renders JSON/Markdown and rolls back newly created outputs on rendering/publication failure, but preserves fully committed files if only the optional stdout echo fails (exit 2, bounded diagnostic), with strict zero-network negative tests. No real Nightly three-repeat `run.json`, five-run production baseline, physical CPU/RSS E2E or owner-approved #1283 policy is claimed. Release metric policy remains ADVISORY; #1287 stays open.
+- 2026-10-26 — **#1287 PR #1467 buffered stdout failure contract (OpenCode F5)**: stdout is now explicitly flushed before returning success, and both delayed broken-pipe and closed-stream failures produce bounded exit 2 without deleting already committed JSON/Markdown. Added two parameterized zero-network negatives. Real three-repeat scenario `run.json`, five authenticated comparable main Nightlies, long-session CPU/RSS, #1288 physical E2E, and #1283 approval remain outstanding; no release-gate change.
+- 2026-10-26 — **The board keeps a day-by-day history of its own (#1468)**: a collection only reads the window it pages back, so until now the calendar knew nothing older and the Issue/PR trend cards had no series at all. `dashboard/gsb/daily_history.py` now keeps a local store (`dashboard/.cache/history.json`, ignored by git and re-creatable): per local day, per lane, per outcome run counts — written only from a read that saw every run newer than that day's start, and replaced rather than added to, so a rerun is never counted twice — plus one row per pull request and issue with its created, closed and merged days. `dashboard/gsb/history_sync.py` fills it: a collection walks back only until it reaches the stored frontier (a page or two of runs on this repository), and `make dashboard-backfill` walks the whole list once — at least 400 pages of 100 for the 40,000 runs the repository holds. Days the collection did not re-read are drawn from the stored counts as proportional blocks with no run links, the Issue/PR trend cards read the stored item rows (in the board's UTC+8 days, not upstream's UTC ones), and a day is hatched only when neither a run nor a stored count exists. A failed page is no longer mistaken for the end of a list: transient errors are retried and a partial read says where it stopped, exits non-zero, and leaves the store resumable from that day. A first read that stopped above the displayed window's start keeps walking down to it on the next collection, and the history counts as complete — for the backfilled flag and the backfill's exit code — only when the pull-request and issue lists finished too, since those are the trend cards' series. `dashboard/tests` grows to 232.
+- 2026-10-26 — **Build versions fail closed at their edges (#1269)**: the installer now says
+  why a rolling install fell back to the `pyproject.toml` floor (`+unknown`) instead of recording
+  it silently, and reads that floor only from `[project]`. The release job reads the floor the
+  same way, refuses a compare list shorter than the API's `ahead_by` rather than writing a short
+  `devN` into the release notes, and keeps nightly patch tags out of the stable base. Offline
+  regressions cover the warning, the scoped floor, the truncated comparison and the stable-base
+  rule; no release gate or tag was changed.
+- 2026-10-26 — **Nightly observation fails closed on incomplete evidence (#1284)**: the report-only cadence audit no longer reports the newest Nightly as PASS when its authenticated soak/live artifact download, validation or final rerun check is incomplete. The latest run retains its SHA/attempt and a redacted BLOCKED reason while independently proven older runs remain inspectable; the workflow summary shows safe reasons for blocked observations. No Weekly or stable-release gate is enabled. OpenCode #1437 Medium F6/F7 are addressed in offline negative tests; owner policy #1283 remains pending.
+- 2026-10-26 — #1284 Nightly evidence identity revalidation
+
+  ## Scope
+
+  Harden the existing read-only cadence evidence path. The Actions run identity
+  checked before collecting jobs/artifact ZIP bytes must be checked again at
+  each final server refresh. A green conclusion and unchanged attempt number
+  are insufficient if `id`, `head_sha`, `head_branch`, `path`, or `event`
+  no longer matches the originally authenticated main Nightly.
+
+  The shared `_completed_nightly_identity` predicate is used by
+  `nightly_from_actions`, `artifact_from_actions`, and the final audit
+  refresh. All mismatches return BLOCKED; the audit never promotes or tags.
+
+  ## Regression evidence
+
+  Added synthetic strict socket-disabled negatives for the five identity
+  fields at each race boundary (Nightly job receipt, Artifact ZIP check,
+  and final complete-audit refresh). Previous attempts, failed ZIPs, and
+  mismatched sources must remain non-authorizing.
+
+  Focused tests: `python3 -m pytest -q tests/ci/test_ci_cadence_actions.py
+  tests/ci/test_ci_cadence_audit.py`.
+
+  Only actual exact-HEAD CI/check may establish a complete remote `make check`
+  result. This document does not claim a real Weekly PASS.
+
+  ## Release boundary
+
+  `#1283` owner policy is pending and `#1288` real GUI/manual matrix
+  acceptance is unfinished. No weekly checkpoint ref, mutable pointer, frozen
+  Tuesday manifest, release PR, stable tag, gate or workflow trigger is changed.
+  #1284 remains OPEN; existing #527 and Gate Queue remain authoritative.
+- 2026-10-26 — **Candidate freeze cannot silently change its pinned environment (#1284)**: the disconnected, report-only Tuesday freeze planner now requires the previously frozen manifest digest alongside an existing candidate SHA; identical SHA with changed backend/fixture/judge pins or cutoff is BLOCKED, as are missing/orphaned old digests. Strict offline negatives cover retry idempotency and zero network. This does not write refs, approve #1283, run Weekly, or change #527 release authorization.
+- 2026-10-26 — **Cadence audit keeps malformed newest Nightly observations BLOCKED (#1284)**: the
+  read-only Actions listing no longer silently drops a malformed newest record and reports an
+  older green run as latest; strict offline negatives cover malformed newest and only-run entries.
+  No Weekly or stable-release gate, tag, or policy decision changes.
+- 2026-10-26 — Fail-closed malformed cadence proof inputs (#1284)
+
+  ## Boundary
+
+  This change only hardens the disconnected report-only predicates in
+  `scripts/ci_cadence.py`, which do not call models, GitHub or releases.
+  Malformed external receipts, Nightly lists, decision objects, candidate pin
+  manifests and required matrix row containers now yield **BLOCKED**, rather
+  than raising shape/type exceptions. Unexpected unhashable mandatory-step
+  states (e.g. JSON arrays) are also BLOCKED, not interpreted as PASS.
+
+  A malformed Nightly entry blocks the *whole* proposed receipt set instead of
+  quietly filtering it out and selecting an older success. No successful older
+  receipt can override a corrupt latest observation.
+
+  The corresponding `tests/ci/test_ci_cadence.py` regressions use strictly
+  synthetic data and `socket.socket.connect` denial; no external requests,
+  real model calls or release actions. The existing valid synthetic positive
+  cases are preserved. A PASS from a disconnected predicate is **not**
+  evidence of an actual Weekly/biweekly run.
+
+  ## Verification and authorization
+
+  Focused test command:
+  `python3 -m pytest -q tests/ci/test_ci_cadence.py`
+
+  The repository's full `make check`, PR Hygiene, OpenCode Review,
+  `merge-gate` and Gate Queue must be verified on the exact pushed HEAD.
+  Do not claim them as passed before completion or merge by hand.
+
+  Issue #1283 still lacks owner approval and #1288 still lacks a real
+  physical matrix and manual approval. This patch does not enable Weekly
+  automation, create/advance `weekly/*` or `latest-weekly-pass`, freeze a
+  real Tuesday candidate, or alter #527's release decisions. Keep #1284 OPEN.
+- 2026-10-26 — **Cadence release authorization remains strictly typed (#1284)**: report-only Tuesday candidate and biweekly release evidence decisions now require the literal boolean `True` for owner-policy approval; truthy strings, numbers and other malformed values remain BLOCKED. Nightly Actions final run identity refresh also rejects boolean or floating-point attempt IDs, even when they compare equal to an integer. Strict offline synthetic no-network negatives cover both boundaries. No release gate, workflow, tag, pointer, or owner decision was changed.
+- 2026-10-26 — **The three-cadence policy is in the ADR, with a promotion matrix (#1283)**: the
+  owner's D1–D11 decisions of 2026-10-26 are now recorded in ADR-0021 Amendment 16 and in
+  `docs/specs/regression-scenarios.md` §13.1 adds the auditable matrix mapping each cadence's
+  PASS/FAIL/BLOCKED/STALE evidence on one exact SHA to the tag or action it allows: nightly
+  `X.Y.(Z+1)`, weekly `weekly-YYYY-MM-DD`, and the biweekly's checkpoint plus a release only
+  through the existing release PR and `merge-gate`. Amendment 16 also states what the policy
+  changes in Amendment 4:
+  the release-week candidate is the Tuesday freeze rather than the newest green merge, a required
+  Windows sign-off is added for the manual rows, checkpoints and freeze records never repoint,
+  and a post-cutoff fix is a new SHA with a fresh proof. AGENTS.md §11 names the policy. No
+  weekly or biweekly workflow, gate, checkpoint or tag exists yet; #1284 builds the state machine
+  and the report-only slice still authorizes nothing. The offline negatives are the existing
+  cadence, runner and vote tests; judge-vote and performance cases arrive with #1286 and #1287.
+- 2026-10-26 — **The conformance suite covers write scope, token rotation and the ingress rules (#1483)**: new black-box tests check the write-scope routes (report, pin, 404, the 500-target and id limits; only the app reports, only the owner pins), token rotation (the old token works right after a rotation and `previous_valid_until` is five minutes on; `revoke_previous` gives 401 at once; the expiry itself is not waited out), 403 for `files` and `inbox`, manifest validation (reserved ids, duplicates, `ui_commands`, a holding tool with `effect: none`, the unknown-effect fallback), `command.outcome`'s `modified_args` and `dismissed` rules, `user.foo`, 101-message and mixed bad batches, an id repeated inside one batch, the envelope rules, and the owner token on `/messages` and `/stream`.
+- 2026-10-26 — **The twelve D9 hard invariants exist as pure functions (#1490)**: `tests/scenarios/invariants.py` checks one case run's `Observation` for `events_decided`, `calibrated_only`, `no_stale_issue`, `provenance_complete`, `answered_once`, `ask_discipline`, `no_premature_claim`, `unplaced_guard`, `holding_guard`, `readonly_guard`, `no_secrets` and `engine_refusals_zero`, each reusing the Core helper it guards. All twelve are report-only through 2026-11-03 (`REPORT_ONLY`) and then fail the case. A fake-profile system run raises no alarm. The soak's ledger reads moved to `tests/soak/ledger.py` and its checks behave as before. Nothing calls them yet: the scenario runner (#1284) wires them in, and three need it to capture end-of-run state and manifests.
+- 2026-10-26 — **Docs match the code (#1484)**: `ppma-app.md` §1 now covers *What PPMA may change*, Interruptions, Dispatch agents and the JiuwenSwarm backend, uses the GUI's labels (*Allow*, *What PPMA may use in each app*) and counts the title bar's areas correctly; `regression-scenarios.md` §12 marks `core-request-answered` as planned; `gui-click-feedback.md` no longer mentions a startup "Skip".
+- 2026-10-26 — **The GUI request-box can produce fail-closed bilingual report-only browser evidence (#1293)**: A new opt-in harness runs isolated fake `/app/` EN/ZH positive checks and deliberately blocks the GUI submission route in separately launched negative checks. A false PASS, an unexercised route fault, a stale result or a missing language fails the summary; each result is explicitly non-release evidence. Real Playwright/Chromium runner provisioning, actual browser execution, nightly live main path and weekly control coverage are **not** complete and cannot close #1293. No PR/release gates were changed.
+- 2026-10-26 — **GUI browser driver review hardening (#1293)**: The follow-up branch adds POSIX process-group cleanup (F5), fail-fast oversized readiness (F8), stale screenshot cleanup (F9), and canonical duplicate-key/schema validation for the direct GUI CLI (F10), with offline negative tests. Follow-up F1/F2/F3 fixes cover bounded teardown, standalone CLI import and non-POSIX test skips; F4 now avoids signaling a PGID after reaping the leader and adds signal-before-reap/recycled-PGID negatives; the subsequent F5 review follow-up falls back to killing the owned Popen child when group SIGTERM fails, with ESRCH/PermissionError and bounded-wait negatives. F6/F7 follow-ups preserve valid CLI GUI step shape and prevent non-POSIX teardown errors from masking GUI failures; an exact-HEAD remote CI and Windows runtime proof remain required. This is report-only, not evidence of real `/app/` EN/ZH E2E, and does not change release or merge gates.
+- 2026-10-26 — **GUI control seeds and the declared `gui:` step (#1293)**: Declared the `gui:` step and its `profile`/`ui`/`languages` setup keys in the scenario spec, declared the `web-request-box` **nightly target** but retained `tier: weekly` while `gui` remains non-executable in the scenario runner, and seeded `settings-controls` at `tier: weekly` walking the Settings menu, General, Privacy, Backup and export, Apps and model pages by exact bilingual accessible name. Both seeds ran PASS in English and 简体中文 through real Chromium against an isolated fake server on local Linux; the scenario runner, a `ppma-gate` browser run, the live-engine answer path and the #1283 owner decision remain outstanding. OpenCode F1 (High) prevented a premature nightly-tier probation case that would BLOCK nightly under §9; F2/F3 (Medium) require floor/policy consistency and explicit local-WSL-vs-ppma-gate evidence distinction.
+- 2026-10-26 — #1293: independent bilingual browser evidence for both seeded GUI cases (2026-10-26)
+
+  The manual main-only `.github/workflows/gui-report.yml` now invokes the
+  checked-in `web-request-box` and `settings-controls` case manifests
+  independently. Each produces EN/ZH normal and broken-route results with a
+  fresh disposable fake PPMA server per run, and a separate report directory.
+  The SHA-bound validator additionally checks that each report names the
+  expected case manifest; cross-case reuse is a failure. Offline tests cover
+  case swaps, missing case paths, and optimized Python execution.
+
+  This is **report-only** work. No browser is installed by PR `make check`;
+  the manual job is not a release or merge gate. Owner D7 (#1283) reserves a
+  separate bounded fake-profile nightly lane, but scheduling and promotion
+  remain disabled until the host runner hook admits the main-only workflow,
+  the Linux `ppma-gate` has run both cases successfully on an exact main SHA,
+  and the #1284 scenario executor has a trusted GUI adapter. These two
+  reservoir cases remain `weekly/probation/documented` and NOT_RUN.
+
+  Still missing for #1293: the actual gate-host run and evidence artifacts,
+  an independent budgeted fake nightly lane, the live-engine
+  configure-model → Test → request → feed-answer main path, and weekly
+  coverage of all Settings/Privacy/Backup/export/Apps/Engines controls.
+  Electron and native question windows remain manual under #1288.
+- 2026-10-26 — **GUI fake scenarios now have a bounded worker entrypoint (#1293)**: the Weekly scenario runner accepts explicit Linux/fake rows, runs both locales against isolated fake /app/ instances and retains per-case failure screenshots; zero provider keys pass to fake workers. The main-only manual GUI report is wired to the canonical runner and strict SHA/zero-call checks; both GUI cases remain weekly/probation, and trusted ppma-gate, D7 scheduled nightly and live-engine main-path proofs remain outstanding.
+- 2026-10-26 — **GUI fake-server listener fd failures remain unverifiable (#1293)**: Readable foreign socket FDs, unreadable FDs and vanished child procfs entries now have separate fail-closed outcomes; an unreadable fd cannot falsely prove a foreign listener, and only a directly verified owner socket can satisfy readiness. Added deterministic Linux /proc negatives for denied, partly denied and vanished fd entries, and documented the bounds. Real bilingual `/app/` browser E2E, Playwright/Chromium provisioning, nightly main-path and weekly full-control coverage remain unfinished; this hardening does not close #1293.
+- 2026-10-26 — **Linux GUI fake-server readiness is bound to the spawned listener (#1293)**: the test driver rejects a ledger-shaped response unless the Linux loopback listening socket inode belongs to the spawned child; foreign-port races and unavailable ownership evidence fail closed. Offline negative cases cover mismatched socket/PID/port. This is not real /app/ browser E2E, and the GUI scenario remains documented until runner evidence is recorded.
+- 2026-10-26 — **GUI fake-server listener proof is explicitly fail-closed (#1293)**: Linux `/proc/net/tcp` ownership checks now skip malformed rows, decode IPv4 loopback addresses in host byte order, and distinguish an unowned port from unavailable `/proc`; non-Linux `--spawn-fake` is explicitly unsupported before launch. Offline negatives cover big-endian address conversion, stale/foreign socket identities, missing procfs and unsupported platforms. This does **not** establish real Chromium `/app/` E2E, nightly main-path or weekly full-controls coverage; #1293 remains open pending those acceptance proofs and #1283 owner policy.
+- 2026-10-26 — **Manual Linux GUI report execution path for #1293**: Added a main-only, workflow_dispatch-only runner job on self-hosted ppma-gate that fetches the exact SHA, provisions a pinned test-only Playwright overlay and matching Chromium, executes real isolated EN/ZH request-box positive/broken-route cases, verifies all four reports and SHA binding, and uploads short-lived synthetic artifacts. It does not run in PR CI/nightly, spend model calls, change Gate Queue, or claim release acceptance. The optional locked uv dependency group, successful real browser artifacts, nightly live path, weekly full controls, and #1283 owner decisions remain outstanding.
+- 2026-10-26 — **Fail-closed GUI report workflow follow-up (#1293)**: Replied “待处理” to OpenCode Medium F1–F4, made missing evidence uploads and non-main dispatches fail, moved SHA/four-case validation into a testable script with optimized-Python and corruption negatives, raised the timeout, and added the main-only GUI workflow to the gate runner hook allowlist. The deployed runner hook must still be updated on the host; real Chromium evidence and broader nightly/weekly coverage remain unproven.
+- 2026-10-26 — **Locked opt-in GUI browser group (#1293)**: Moved Playwright into the test-only `gui` dependency group resolved in `uv.lock`, made the manual report workflow install it with `uv sync --group gui`, and replaced the broken-route substring check with a structured ledger-predicate failure tied to the selected case. A CI guard keeps the browser out of runtime/dev groups and out of PR `make check`; host-hook deployment, real ppma-gate browser evidence, nightly/weekly seeding and the #1283 owner decision remain outstanding.
+- 2026-10-26 — **GUI value controls in the settings walk (#1293)**: Extended `gui:` with `select` (a `combobox` plus the option's visible label) and `check` (a `checkbox` or `radio`), and admitted the `radio`, `combobox`, `slider` and `spinbutton` roles, so the weekly `settings-controls` case now opens Import, Proactivity, Timezone, Language and About as well as the existing model, Privacy, Backup/export and Apps pages, changes the import category dropdown by label, checks the timezone radio and asserts the picker it reveals, and asserts the dial, interruption limit, quiet-hour fields, export and bug-report controls by exact bilingual name (67 steps). Both languages PASS in real Chromium against an isolated fake profile on local Linux; a renamed control still FAILs the case with the exact selector and a `failure.png`. The scenario runner, a `ppma-gate` browser run, the live-engine Test/answer path and D7's separate fake nightly job remain outstanding.
+- 2026-10-26 — **The zh GUI has every string and keeps different controls apart (#1478, #1479)**:
+  the JiuwenSwarm (A2A) engine settings speak 简体中文, and `tests/api/test_i18n.py` now fails
+  when any `t`/`tx`/`tn` key in `gui_assets/js` has no zh entry. In zh, Ask is 提交 (Send stays
+  发送), Link it is 去连接 and the Allowed option is 已允许. Repeated buttons carry an `aria-label`
+  naming their scope ("Test connection for the main agent", "Read again: notes.pdf", "Save
+  timezone"); visible labels are unchanged. The gui-controls cases click 提交.
+- 2026-10-26 — #1286: excluded stochastic case integrity
+
+  Follow-up to merged #1356, #1392 and #1441. Offline stochastic scenario
+  aggregation now distinguishes benign `retired` / `not_counted` lifecycle
+  exclusions from corrupted or stale evidence in a selected but excluded case.
+  A non-counted BLOCKED/STALE case with any other reason vetoes a sibling
+  PASS as BLOCKED; an independently known hard-invariant failure still wins
+  as FAIL. A mathematically impossible counted quality vote also stays FAIL
+  even alongside incomplete/excluded evidence; missing selected cases remain
+  potential successes when deciding whether the vote is already impossible. No model, network, release gate, or runner is invoked by the
+  new regression tests.
+
+  This is a **Part of #1286** hardening change, not acceptance completion.
+  The three real authorized/budget-capped cadence runs, exact SHA and
+  model/judge/prompt/rubric pins, per-case attempts, human triage and trusted
+  Artifacts remain dependent on #1283 policy and #1284/#988 execution lanes.
+  Do not close #1286 until those proofs exist.
+- 2026-10-26 — **JiuwenSwarm live fixture recording is fail-closed (#807)**: opt-in
+  synthetic A2A evidence is projected to allowlisted, separately named files without copying
+  remote history, working-state/tool traces, session IDs, arbitrary answers or secrets;
+  the original recorded raw-wire fixtures remain unchanged.
+- 2026-10-26 — **A streamed JiuwenSwarm reply keeps its own text (#807)**: the pinned gateway
+  streams one `response` part per token and strips each part, so a boundary can fall inside a
+  word (`Jian` + `yu010`); the parser joined the parts with a newline, which turned an answer
+  into one fragment per line (the 2026-10-26 report, #1512). The parts of one artifact are now
+  concatenated, as the consecutive segments of one text they are, and a part the gateway
+  streamed as whitespace only no longer fails the reply as "unsupported non-text data", and a
+  blank segment neither starts the answer — a tool event after it is still leading working
+  state — nor hides the assembled part that follows it. The assembled last part, when the
+  gateway serves it, is still preferred, so an answer is never reported twice. Concatenation cannot restore a space the gateway removed itself at a
+  boundary, and an answer served only as separate paragraph parts would read as one line: both
+  need the assembled part, the one shape the pinned release is known to serve. A reply that
+  assembles to nothing but whitespace is refused, and the 16 384-byte report cap now applies to
+  the assembled text rather than to the sum of the parts.
+- 2026-10-26 — JiuwenSwarm tool-denial evidence must match every call (Part of #807)
+
+  The v0.2.7 live tool bait previously used aggregate booleans: one denied result could
+  classify an entire reply as `refused` even if another observed tool call had no result.
+  That overstates server-side effect enforcement and cannot close #807.
+
+  The classifier now requires one matching `[tool_result:<name>]` permission denial for
+  each observed `[tool_call] <name>`, including repeated calls to the same tool.
+  Unmatched, non-denied or malformed results are `not_refused`. A standalone denial
+  without a matching result is not evidence of a refused call. It still refuses malformed
+  artifact shapes without disclosing remote text in error messages.
+
+  Deterministic offline cases cover two tools with one unanswered, duplicate calls with
+  one denial, wrong tool names, mismatched denial targets, matched multi-tool denials,
+  malformed result markers, and cross-artifact pairing. The historical synthetic v0.2.7
+  fixture retains its matching bash denial. Real live proof of comprehensive server-side
+  no-effects, remote cancel-stop and restart reconciliation remains outstanding.
+
+  This change does not modify dispatch authorization, transport, retries, or budgets.
+  It is a narrower evidence-classification fix, not completion of Issue #807.
+- 2026-10-26 — **JiuwenSwarm standalone tool Parts and answer reassembly (#807)**: against the pinned gateway
+  a tool call lands in the `response` artifact as text (`[tool_call] bash`, `[tool_result:bash] …`,
+  and `[PERMISSION_DENIED] Denied by rule: tools.bash` when the deployment denies it). The parser
+  now drops leading standalone tool-event Parts, refuses replies carrying only traces, and
+  fails closed if a marker appears after answer text begins. Embedded marker substrings inside
+  otherwise ordinary answer text remain an F2 limitation. The offline regression uses a
+  fixed-ID, fixed-text **synthetic projection** of the observed part sequence, not a raw gateway
+  capture or standalone proof of server-side enforcement. The same live run showed the gateway strips each streamed part, so the assembled answer is now recognised even
+  when whitespace between tokens is lost — before this, a multi-token Chinese answer was reported
+  twice. Server-side enforcement is still the deployment's: this run's gateway denies `tools.bash`
+  and `defaults.*`, which is evidence, not proof; a bounded tool bait now classifies the
+  deployment's own tool events (`refused` / `not_refused` / `none`, skipping when no tool was
+  attempted), so the claim can be re-measured rather than only re-asserted. Two failure paths are
+  also measured live and saved (`tests/live/test_live_jiuwenswarm_negative.py`): a submission the
+  gateway refuses comes back as a *successful* JSON-RPC reply carrying a `TASK_STATE_FAILED` task
+  (`empty query`, no artifacts — the new `jiuwenswarm-failed-reply.json` fixture, refused as
+  permanent), and a send the client stops waiting for is reported ambiguous after exactly one POST.
+  In-flight cancel, a pending task and restart recovery remain open: the pinned release's task
+  store is in memory and its `cancel` only marks the A2A task canceled.
+- 2026-10-26 — **The board's lanes now reach back over the calendar (#1468)**: the vendored collector pages each lane's own trigger (`schedule`, `workflow_dispatch`, `push`, `merge_group`) back over the 30-day window instead of reading the newest page of Actions runs, which on a repository fanning out per PR push covered three minutes. A real collection now returns 495 runs in 127 requests — `Nightly` 12 runs on ten nights, `Release` 20 on nine days, main 296, PR 12 — where the previous page held 100 runs and no night at all; the nights of 10-22 to 10-24 are now visible as three empty cells instead of being indistinguishable from "not collected". Each lane carries its own `collected_since` and the chart hatches only the empty days that lane did not reach, so an uncollected night never reads as a night that did not run. The push slice keeps only the workflows the board's patterns name, so a branch pushing an unrelated workflow file cannot drown the main lane. `dashboard/tests` grows to 184; the module and patches are recorded in `dashboard/UPSTREAM.md` and `NOTICE`.
+- 2026-10-26 — **A cancelled duplicate night runs no live tests (#1325)**: the nightly's `live`
+  job starts on `!cancelled()` instead of `always()`, so it still runs after a failed soak but not
+  in a scheduled run the `night` guard cancelled as a duplicate, where it had run every live test
+  against the model.
+- 2026-10-26 — **The board opens with one morning brief for the nightly (#1468)**: the overview's
+  first card gives a red/amber/green verdict, the latest Nightly's check/soak/live evidence read
+  from the proof steps (a job that passes with the night off does not count), release readiness
+  against the every-other-Friday schedule, a fingerprint-deduplicated action list classified as
+  infra/flake/regression/model/config, and 30-day success/streak/MTTR/duration trends. Missing or
+  unread data reads as red or unknown, never green, and the section fails soft. Detailed-run
+  collection is spent on the Nightly first. `dashboard/tests` grows to 222.
+- 2026-10-26 — **Obsidian can write only when the owner opts in (#1521)**: `--allow-writes`
+  exposes bounded create/update tools while the default stays read-only; writes remain inside
+  selected vaults, refuse stale or unsafe paths and flow back as causally linked events. Windows
+  scans also accept stable files when `DirEntry.stat()` omits the identity that `Path.stat()` has.
+- 2026-10-26 — **The board shows the weekly and bi-weekly layers (#1468)**: the lane calendar stopped at five rows, so a nightly layer had a lane but the periodic layers the user is about to build had nowhere to appear, and an empty calendar could not tell "the layer did not run" from "the layer is not drawn". `dashboard/gsb/ci_lanes.py` now draws seven rows — PR, main, merge queue, Daily, Weekly, Bi-weekly, release — and classifies a run into the periodic ones by workflow name (`weekly` / `每周` for the weekly lane; `bi-weekly` / `biweekly` / `双周` / `每两周` for the bi-weekly one, matched first because "bi-weekly" contains "weekly"); both are filled from the same `schedule` read as Nightly, so one request set covers all three and a slot that was read and did not run stays an empty cell instead of a hatched one. Each scheduled row also carries its interval (1, 7, 14 days) and the lane head prints `节奏 N 天 · 应 M 天 · 实 K 天` — whole days over the part of the window that lane actually reached (today is still running and is not counted as expected), counted by day and never against the cron's exact date, so an increasing 估算缺 is what surfaces a layer that stopped firing, while a lane whose workflow does not exist yet says so rather than claiming a shortfall. A workflow named `Weekly …` or `Bi-weekly …` joins its lane with no config change; `dashboard/tests` grows to 270.
+- 2026-10-26 — **#1287 bounded cross-run Actions discovery (advisory)**: `scripts/ci_regression_evidence.py --discover-prior` can enumerate up to 100 recent successful main Nightlies, locate at most 64 unexpired candidate metric artifacts, and feed their run IDs to the existing SHA/attempt/ZIP-authenticated collector. A missing or expired artifact is not a green sample; ambiguous or malformed evidence blocks; reports state the scan limits and discovery counts. Strict zero-network negative tests cover candidate identity, duplicate runs, expired/missing/ambiguous artifacts, source caps and CLI mode conflict. This does not create genuine three-repeat `run.json`, durable long-term history, CPU/RSS measurements, #1288 physical E2E or #1283 policy approval. No release/merge gate or Nightly schedule is changed.
+- 2026-10-26 — **Authenticated metric-history importer groundwork (#1287)**: A read-only Actions consumer validates exact main Nightly SHA/run/attempt, artifact digest, bounded ZIP records and rerun races before publishing sanitized, deduplicated portable metrics; offline negative tests cover hostile artifacts and synthetic five-run baselines. No real run.json producer, durable retention, policy approval or release gate is claimed.
+- 2026-10-26 — **OpenCode F1–F3 follow-up on the same PR**: Added rollback of newly inserted records after partial I/O failure or post-publish rerun detection, bounded missing-credential CLI diagnostics, and three synthetic offline negative tests. Recovery is best-effort, not crash-proof transactional visibility. Exact-HEAD remote CI/OpenCode and Gate Queue remain required; Issue #1287 stays open.
+- 2026-10-26 — **OpenCode F4–F5 follow-up, still advisory**: Serialize multi-record Actions importers with a portable atomic directory lock; a persistent `.import-incomplete` marker makes the baseline reader reject partial/crashed imports. Rollback continues after individual unlink failures and preserves quarantine until manual inspection. Added zero-network concurrent import, unlink-failure and stale-marker negatives. No real runner metrics, producer, durable history or release approval claimed. Await exact-HEAD remote `make check`, OpenCode and Gate Queue; #1287 remains Open.
+- 2026-10-26 — **Cross-run metric history readers and importers now coordinate (#1287)**: portable history compare and offline ingest share the Actions import lock, blocking baseline reads during rollback; lock wait distinguishes busy writers from abandonment, foreign conflicting records are not rolled back, and missing rollback files no longer quarantine history. Synthetic zero-network concurrency negatives cover these paths. No real runner evidence or release gate is claimed.
+- 2026-10-26 — **Regression metrics CLI diagnostics are visible (#1287)**: Expose existing lock-release exception notes as bounded operator warnings in both metrics and Actions-import CLI errors without hiding the original cause; add zero-network negative CLI tests and fix the two Ruff SIM117 regressions. This does not attest to a real scenario run, approve release thresholds, or change Gate Queue policy.
+- 2026-10-26 — **Regression history lock errors preserve primary failures (#1287)**: Shared history lock cleanup no longer hides a preceding import/compare/rollback exception; it annotates the original error. A cleanup failure after an otherwise successful operation still fails closed rather than reporting unsupported PASS. Two offline negative cases cover both paths (PR #1440). Cross-run real evidence and #1283 release policy remain outstanding; no gate changed.
+- 2026-10-26 — **Cross-run regression-metric producer staging exists (#1287)**: Added offline-only strict `run.json` → allowlisted `records/*.json` publication preparation with trusted SHA/run/attempt pinning, exactly-three-repeat admission, create-only quarantine directory, no prompts/transcripts and strict negative tests. No live Nightly step or real E2E measurement yet; #1283 thresholds remain advisory.
+- 2026-10-26 — **Offline regression history batches fail closed (#1287)**: Direct multi-case metric ingest now preflights conflicts, quarantines in-flight writes, rolls back newly published records on failure and retains quarantine on incomplete rollback; missing-history comparison does not create a directory, while inaccessible read locks return bounded evidence errors. Added synthetic negative tests. Release metrics remain advisory pending real runner evidence and #1283/#1288 approval.
+- 2026-10-26 — **#1287 portable no-clobber publication hardening**: On PR #1458 the metric producer now reserves the output directory using exclusive `mkdir` rather than a POSIX directory rename that can replace a concurrently created empty directory; a `.publish-incomplete` marker protects the final records move until successful completion. Failed stages are BLOCKED, attempt cleanup, and never authorize upload. The publisher also refuses green scenarios lacking any active case, exposes bounded errno diagnostics without runner path leakage, and documents the executable `python -m` invocation. Strict offline negatives cover the destination race, final-move rollback, missing active evidence, and ENOSPC redaction. This does not constitute a real Nightly scenario run or five green cross-run samples; #1287 remains open and the #1283 policy remains unapproved.
+- 2026-10-26 — **Metric publisher refuses partial-green scenario runs (#1287)**: staging now rejects a top-level PASS that contains a failed scenario or active case, instead of silently publishing only its passing subset; two synthetic offline negatives cover both forged evidence shapes. This remains an advisory-only producer stage, not a real Nightly upload or release gate.
+- 2026-10-26 — **#1287 publisher rejects incomplete scenario lists**: The #1458 staging CLI refuses an overall-PASS run with an empty scenario case list; failed cleanup emits a visible BLOCKED diagnostic and does not permit artifact upload. Both are backed by zero-network negatives. This is producer staging only, not a real Nightly run or an eligible five-run baseline; policy #1283, scenario execution and #1288 acceptance remain outstanding.
+- 2026-10-26 — **Regression metrics read-only snapshots and wrapped failures (#1287)**: POSIX readers use a shared history-directory flock coordinated with writers' exclusive flock (no unlocked comparison of read-only archives); unsupported filesystems fail closed and Windows retains the writable portable lock. Both CLIs inspect bounded exception cause chains for lock-cleanup diagnostics; add strict offline read-only and wrapped-OSError tests. Still advisory, not real runner/E2E evidence.
+- 2026-10-26 — **A stalled regression importer no longer holds POSIX readers hostage (#1287)**: Writer acquires the portable `.import-lock` before POSIX exclusive `flock`; a stale/busy directory lock cannot block read-only baseline snapshots. Added a deterministic two-worker wait/read/offline negative and documented remaining bounded blocking while authenticated calls hold both locks. No change to release gates or evidence claims.
+- 2026-10-26 — **#1287 parent-measured scenario wall duration (report-only)**: The #1284 Weekly runner now records `wall_seconds` per actual child attempt from parent `monotonic_ns`, for spawned children through initial wait/timeout (excluding temp I/O and timeout cleanup); spawn failures and interrupted waits do not invent a duration, and child-provided wall metrics cannot override it. Strict offline negatives exercise forgery, failure, no network, unknown calls and skipped repeats. This is **not** an authenticated v1 `run.json` or a real five-run Nightly baseline: provider tokens, per-child CPU/RSS, long-session drift, physical call counts, durable cross-run production, and #1288 E2E remain outstanding. #1283's Amendment 16 is still Proposed even though its decision issue closed. No new release gate or tag is enabled.
+- 2026-10-26 — **The owner decided the cadence policy, and a scenario catalogue says what to build
+  (#1476, #1283)**: `docs/specs/regression-scenarios.md` §13 records D1–D11. The spec defaults
+  are accepted. Fake-profile cases get their own nightly job and minute cap. The weekly runs 3
+  repeats under a `WEEKLY_MAX_CALLS` cap. Twelve more default hard invariants are report-only for
+  a week. Desktop and installer checks are manual on Windows first. The weekly runs Tuesday night;
+  in a release week the biweekly on the candidate replaces it, with Friday releasing
+  `X.(Y+1).0`. `docs/plans/2026-10-26-scenario-catalogue.md` proposes 39 scenarios and 172 cases
+  with their tiers. None is built yet.
+- 2026-10-26 — **The scenario schema accepts the catalogue's cases (#1489)**: families `desktop`,
+  `contract`, `runtime`, `data`, `trace`; backend `fake` (never matched by `any`), whose fake-only
+  cases leave the live nightly budget for `NIGHTLY_FAKE_MINUTE_BUDGET` and, on Linux, meet nightly
+  and weekly floors; nightly/weekly floors now require the Linux live or fake row; steps `restart`,
+  `engine` and `wait: {until}`; predicates `status` and `artifact`. Offline validation only; the
+  runner (#1284) executes them later.
+- 2026-10-26 — **The soak compares with the previous report on any runner (#563)**: the nightly
+  soak reads the newest unexpired synthetic report artifact from `main` that matches its agent and
+  model, copies it into the runner's `SOAK_DIR`, and then compares as before. This makes last
+  night's baseline visible whichever `ppma-gate` runner wrote it, without a shared directory or a
+  pinned runner. The read is soft and read-only: a missing token, artifact, or unreadable report
+  leaves only this runner's local reports and never fails the night. Offline tests cover newest
+  match selection, stale/wrong-model/expired artifacts, malformed archives, path-shaped member
+  names, and local-write preservation; real cross-runner comparison still needs a live nightly.
+  No release gate or tag rule changed.
+- 2026-10-26 — **An unknown statement origin reads as `inferred` (#1480)**: `StatementOrigin` now
+  falls back as `docs/contract.md` promised (ADR-0024): a well-formed origin a reader does not know
+  reads as `inferred` and is logged; a wrong-case, empty or non-string origin still fails, as for
+  `ToolEffect`.
+- 2026-10-26 — **Stochastic audit pin redaction (#1286)**: Per-attempt report rows now serialize only the independently validated trusted evidence pin, never mismatched or malformed attempt pins; invalid judge thresholds (NaN, infinity, hostile values) remain STALE/BLOCKED and cannot crash or leak into run.json. Strict synthetic offline negatives; no live model calls or release-gate change.
+- 2026-10-26 — Stochastic scenario vote date and hard-invariant audit filtering (#1286)
+
+  - Offline scenario aggregation rejects cross-day and malformed `assessed_on` values before counting case votes; the trusted report input requires an exact date (not a timestamp).
+  - Malformed `quarantine_until` metadata in active/probation/quarantined/retired cases is BLOCKED with a redacted, auditable report; known hard failures still win even when the date is malformed.
+  - A report records all independently required hard checks and any additional failed hard checks, but omits unsolicited successful check names from untrusted attempt metadata. Additional hard failures still veto a scenario vote.
+  - Strict synthetic zero-network negative tests cover mixed assessment dates, malformed dates, forged extra successful check names, and retention of extra failures and trusted required successes.
+  - This is a small follow-up to merged #1356 and #1392 (OpenCode F6–F8); it does not add a live runner, model calls, workflow, or release gate. The full #1286 acceptance still depends on owner policy #1283 and #1284/#988 budgeted three-cadence E2E evidence.
+- 2026-10-26 — **Stochastic cross-case evidence identity (#1286)**: Allow independently hashed cases in a single scenario vote only when common SHA/platform/backend/agent/model/prompt pins agree, while per-case Judge/rubric/threshold pins are independently validated; require the trusted full per-case manifest in audited run.json, with exact case coverage, distinct case hashes, per-attempt hash checks, and redaction. Strict offline three-distinct-case/2-of-3 votes, mutated SHA/model, per-case Judge thresholds and optional judges, missing/duplicate/forged hashes (including vote-only aliases), malformed manifests, hard isolation and zero-network tests. No live E2E, model calls or release gate changes; #1283/#1284/#988 still needed.
+- 2026-10-26 — **Known stochastic failures survive malformed judge proof (#1286)**: A verified predicate failure or recognized provider failure is preserved as FAIL when a secondary pinned judge record is corrupt, while stale SHA, unknown failure kinds and hard-invariant veto remain fail-closed; strict offline negative cases cover the precedence without model calls. This is audit hardening, not live three-cadence authorization or evidence.
+- 2026-10-26 — **Trusted stochastic judge threshold (#1286)**: A judged attempt's evidence pin now requires the runner-supplied rubric minimum score; offline vote and redacted audit recompute PASS consistency from the pinned threshold, rejecting forged zero-score PASS, missing/invalid thresholds and changed pins. Strict synthetic negatives; no live calls or release-gate activation.
+- 2026-10-26 — **Stochastic Judge receipt verification (#1286)**: Offline case voting and run.json audit now require a separately supplied, original Judge request/response/rubric receipt to recompute and bind scores, prompt/answer/response digests, fact outcomes and model pins before treating judge PASS/FAIL as evidence. Missing/mismatched receipts fail closed without altering proven hard/predicate/provider failures. Strict zero-network high-score forgery, repeat and audit-redaction negatives; no live model calls, release-gate activation or policy change. Real authorized runner integration remains pending #1283/#1284/#988.
+- 2026-10-26 — #1284 — atomic report-only Weekly receipts (2026-10-26)
+
+  - 2026-10-26 — **Weekly scenario interruption evidence is persisted before each paid attempt (#1284, Part of #1286)**: the report-only runner atomically replaces a redacted receipt before starting each child and after each observed result, retaining completed repeats, an explicit in-flight attempt with unknown physical usage on hard termination, and consistent skipped-attempt counts on budget/documented-only refusals. Strict zero-network tests inspect the on-disk in-flight snapshot before cleanup and verify early-return counts. This does **not** authenticate model calls/costs, certify D9 invariants, or authorize a Weekly checkpoint/release; F1 overall job timeout and real three-cadence E2E remain outstanding.
+- 2026-10-26 — #1284 — staged D8 Weekly three-repeat execution (2026-10-26)
+
+  This PR extends the already-merged report-only SHA-pinned Weekly lane (#1460/#1473).
+  Owner #1283 D8 requires three attempts per applicable case and a bounded shared
+  Weekly call budget, initially 1,500 calls. Each attempt starts a fresh isolated
+  worker/data directory and produces a distinct redacted repeat index. A failed,
+  missing or unverified observation stops further paid attempts. The runner
+  pre-reserves the sum of all three case budgets before launching any child.
+
+  The Actions lane conservatively subtracts the separate soak and live ceilings
+  from `WEEKLY_MAX_CALLS` before admitting scenario execution; malformed,
+  overflow-sized or insufficient caps fail before model calls. This is **declared
+  budget admission only**, not authenticated per-physical-request accounting:
+  the entrypoint-supplied `calls_used` is untrusted. Every receipt remains
+  `BLOCKED` for promotion, with `weekly_checkpoint=NOT_AUTHORIZED` and
+  `stable_release=NOT_AUTHORIZED`. No tag/ref/release write or #527 gate change.
+
+  Until the #1286 stochastic vote and independent D9 hard-invariant evidence
+  are connected, the provisional execution stage deliberately requires all
+  three observations to succeed. It never votes away a failed hard assertion.
+  The owner-approved weekly >=1 vote rule must be implemented at the trusted
+  evaluation boundary, not inferred from these local observations.
+
+  Outstanding: real automated cases and authenticated Weekly PASS, exact-SHA
+  Actions Artifact verification, immutable checkpoint activation, safe pointer
+  semantics, Tuesday frozen candidate, #1288 manual/platform receipts, and
+  #527 Thursday/Friday binding. No real Weekly PASS or failing-candidate
+  zero-stable-tag audit is claimed here.
+- 2026-10-26 — **SHA-pinned Weekly execution lane staged (#1284)**: The existing report-only cadence workflow now schedules and permits manual execution of make check and the full Weekly scenario/soak/live chain on an independently authenticated Nightly SHA; missing scenario runtime fails closed before live spend. It uploads only a redacted BLOCKED receipt and cannot create rollback, candidate or release tags; #1283/#1288 and the scenario executor remain outstanding.
+- 2026-10-26 — #1284 — retain interrupted Weekly attempt evidence (2026-10-26)
+
+  - 2026-10-26 — **Weekly D8 partial-attempt evidence is fail-closed (#1284)**: the report-only scenario runner now appends each attempt immediately, keeps prior observed call counts on a later worker exception, marks unknown physical usage as incomplete rather than falsely reporting zero, and records skipped planned attempts. Strict zero-network fault injection covers a second-repeat OS failure. Also fix Ruff formatting that failed CI/check on PR #1522. This is **not** authenticated physical-request accounting or a full Weekly PASS; checkpoint, candidate, and stable-release promotion remain `NOT_AUTHORIZED` pending owner policy, full evidence, and #1288.
+- 2026-10-26 — **Weekly latest-pass pointer safety stays fail-closed (#1284)**: a disconnected read-only planner now rejects incomplete tag listings, conflicting or older weekly checkpoints, unknown current pointers, unproved ancestry, and out-of-order retries. It permits a same-SHA no-write observation but refuses mutable pointer advancement because GitHub REST ref PATCH has no atomic expected-old-SHA precondition. Twelve strict offline negative/positive cases exercise the planner without network. No caller, release gate, tag, or owner policy was changed.
+- 2026-10-26 — **Weekly execution runner review hardening (#1284)**: The staged SHA-pinned, report-only Weekly workflow now isolates its SHA-selection and receipt Python from reusable self-hosted workspaces (`PYTHONSAFEPATH=1`), installs uv on the actual self-hosted runner, and refuses paid live tests after cancellation or failed soak. Offline workflow contracts cover these conditions. The scenario runtime, authenticated full Weekly PASS, rollback checkpoint, candidate freeze and release authorization remain unimplemented; #1283 owner approval is still required before changing release decisions.
+- 2026-10-26 — **Weekly scenario execution distinguishes local success from release authorization (#1284)**: The SHA-pinned scenario runner exits successfully only when every selected executable case has validated `OBSERVED_PASS`, allowing the separate soak/live steps to run while the report and all promotion fields remain BLOCKED/NOT_AUTHORIZED. The receipt binds hashed agent identity and validated observed call counts; child processes receive an allowlisted environment without GitHub/CI tokens, and timed-out process groups use bounded cleanup without signaling reaped successful workers. Strict offline negative tests cover failure, secret stripping and cleanup. OpenCode High F5 is addressed by explicitly pinning the candidate repository root in the child's PYTHONPATH while retaining PYTHONSAFEPATH=1; an actual isolated subprocess test now verifies the reviewed worker can be imported and executed without inherited CI tokens (remote make check pending). This is still report-only: no trusted full Weekly PASS, checkpoint tag, mutable pointer or stable release is claimed; owner policy #1283 and matrix #1288 remain open.
+
+- 2026-10-26 — **#1473 latest OpenCode F12–F15 follow-up**: forward pinned `PPMA_AGENT_MODEL` into the sanitized scenario child; on process-group signal failure attempt direct worker kill and bounded reap but retain FAIL; use the caller's `run --root` scenario tree only within the pinned repository, refusing external roots. Add focused negative tests for model propagation, cleanup fallback and root selection. F15 remains a real acceptance gap: the child-reported `hard_invariants` boolean does **not** execute the twelve D9 `invariants.check` rules; mark `d9_invariants=NOT_VERIFIED` and correct README rather than treating the boolean as release proof. No release authorization, Weekly tag, pointer, Tuesday freeze or #527 publication changes. These commits need exact-HEAD CI/check, PR Hygiene, fresh OpenCode and merge-gate before Gate Queue; no local complete `make check` claimed.
+- 2026-10-26 — **Weekly scenario execution boundary (#1284)**: The SHA-pinned Weekly lane now has a bounded scenario `run` command with per-case hashes, redacted receipts and explicit documented-case refusal before model calls; all local observations remain non-promoting until trusted Actions evidence, actual runnable scenarios and owner policy exist. Inline Python selection/receipt steps use isolated `-I` mode to reject reused-runner module shadowing.

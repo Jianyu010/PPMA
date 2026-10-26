@@ -30,6 +30,21 @@ them verbatim to `docs/status-log.md` and deletes the files. The ten newest summ
 changes since the last night are in `docs/status/`. Each entry describes what was true on its
 date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-10-26 — **Since the last nightly** (70 changes, in `docs/status-log.md`): #1286 now rejects
+  forged `JudgeEvidence.passed`, malformed ambiguity, invalid scores/digests and contradictory PASS
+  claims as `BLOCKED`, with strict offline negatives; real cadence proofs still need
+  #1283/#1284/#988. #1293 adds report-only GUI evidence via `.github/workflows/gui-report.yml`,
+  reusable by `nightly.yml` once per authenticated real night, with bilingual EN/ZH
+  Playwright/fake-server cases, `OBSERVED_PASS` only on complete synthetic runs, no release gate.
+  #1284 stages SHA-pinned report-only Weekly three-repeat execution and fail-closed
+  cadence/freeze/identity predicates; promotions remain `NOT_AUTHORIZED`. #1287 makes authenticated
+  cross-run metric comparison runnable via `scripts/ci_regression_evidence.py --discover-prior`,
+  advisory only. #1468 adds `dashboard/gsb/daily_history.py` and `make dashboard-backfill`, plus a
+  seven-row lane calendar and morning brief. #1481/#1482 give `ErrorResponse.error` status-specific
+  codes and reject non-integer `Last-Event-ID` on `/v0/spaces/{space}/stream` as 422
+  `validation_error`. #807 hardens JiuwenSwarm streamed replies/tool-denial evidence; #1521 makes
+  Obsidian writes opt-in.
+
 - 2026-10-26 — **Since the last nightly** (16 changes, in `docs/status-log.md`): Read-only cadence
   evidence now exists in scripts/ci_cadence_actions.py, scripts/ci_cadence_refs.py and a scheduled
   report-only workflow (#1284): they validate Actions provenance, exact SHA/attempt, ZIP
@@ -162,9 +177,6 @@ date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   accepted; contracts 0.3.0 released. The scenario gate is gone; `make soak` is the live-model soak
   (#330). PPMA serves its GUI at `/app/`, with the Electron shell in `desktop/` and
   `scripts/install.sh` (ADR-0027).
-
-- 2026-10-15 — **Since the last nightly** (1 change, in `docs/status-log.md`): A failed dispatch
-  keeps bounded diagnostics on its record: harness report, evidence, worker log and verdict.
 
 ## 3. Read before working
 
