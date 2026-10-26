@@ -6,12 +6,15 @@ Python assertions disabled and reject missing, stale, or synthetic PASS evidence
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import sys
 from pathlib import Path
 from typing import Any
+
+from tests.scenarios.schema import Case, _read_yaml
 
 _EXPECTED = {
     ("en", "normal"): "PASS",
@@ -32,8 +35,23 @@ def validate(path: Path, head_sha: str, expected_case: Path | None = None) -> No
     report: Any = json.loads(path.read_text(encoding="utf-8"))
     _require(isinstance(report, dict), "report is not an object")
     _require(report.get("head_sha") == head_sha, "stale or unbound report")
+    expected_digest: str | None = None
+    expected_ledger: list[dict[str, str]] | None = None
     if expected_case is not None:
         _require(expected_case.is_file(), "expected GUI case is missing")
+        # Revalidate the checked-in case itself: the report's `case` field is not proof.
+        selected_case = Case.model_validate(_read_yaml(expected_case)).model_dump(
+            mode="json", exclude_none=True
+        )
+        expected_digest = hashlib.sha256(
+            json.dumps(
+                selected_case, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+            ).encode("utf-8")
+        ).hexdigest()
+        expected_ledger = [
+            item["ledger"] for item in selected_case["predicates"] if "ledger" in item
+        ]
+        _require(bool(expected_ledger), "expected GUI case has no ledger predicate")
         selected = report.get("case")
         _require(
             isinstance(selected, str) and Path(selected).resolve() == expected_case.resolve(),
@@ -75,6 +93,15 @@ def validate(path: Path, head_sha: str, expected_case: Path | None = None) -> No
         )
         evidence: Any = json.loads(result_path.read_text(encoding="utf-8"))
         _require(isinstance(evidence, dict), "GUI result is not an object")
+        if expected_digest is not None:
+            _require(
+                evidence.get("case_sha256") == expected_digest,
+                "GUI result case digest mismatch",
+            )
+            _require(
+                evidence.get("case_ledger") == expected_ledger,
+                "GUI result case ledger mismatch",
+            )
         _require(evidence.get("language") == language, "GUI result language mismatch")
         _require(evidence.get("status") == expected, "GUI result status mismatch")
         if mode == "broken-route":
