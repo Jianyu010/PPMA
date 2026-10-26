@@ -3,16 +3,23 @@
 import pytest
 
 from ppma.common.mission_protocol import (
+    ContentKind,
+    ContentRef,
     ExecutionBinding,
     ExecutionCondition,
     MatchClause,
     MissionMatcher,
+    TaskLifecycle,
 )
 from ppma.core import records
 from ppma.core.decisions import DispatchRequest
 from ppma.core.flow.state import label_key
-from ppma.core.mission_control import keys
-from ppma.core.mission_control.models import MissionInput, MissionScan
+from ppma.core.mission_control import inputs, keys
+from ppma.core.mission_control.models import (
+    InputDisposition,
+    MissionInput,
+    MissionScan,
+)
 from ppma.core.mission_control.plan import MissionCommit, MissionWrite
 from ppma.hyper_agent.ports.harness import Budget
 from ppma_contracts.envelope import Kind, Message, Source
@@ -122,4 +129,108 @@ async def test_sensitive_match_does_not_hide_later_authorized_input(blocked_coun
         blocked_open=blocked.open,
         blocked_content=blocked.content,
         later_input_delivered=events[-1].id in delivered,
+    )
+
+
+@pytest.mark.anyio
+async def test_a_blocked_event_at_the_pending_cap_is_recorded_and_passes_the_cursor() -> None:
+    """F15: a blocked match at the cap consumes no capacity, so it cannot pin the cursor."""
+    from ppma.core.mission_control.scanning import MissionScanner
+
+    harness = Harness()
+    matcher = MissionMatcher(clauses=(MatchClause(app="calendar"),))
+    task = await harness.task(
+        source_dispatch_id=DISPATCH_ID,
+        lifecycle=TaskLifecycle.PAUSED,
+        binding=ExecutionBinding(
+            dispatch_id=DISPATCH_ID,
+            attempt_id=ATTEMPT_ID,
+            status=ExecutionCondition.STOPPED,
+            status_sequence=1,
+            start_revision=0,
+        ),
+    )
+    route = _route().model_copy(update={"matcher": matcher, "start_sequence": 0})
+    await harness.seed(task, _scope().model_copy(update={"matcher": matcher}), route)
+    request = DispatchRequest(
+        title="brief",
+        goal="brief",
+        completion_criteria=(),
+        context=(),
+        budget=Budget(max_wall_seconds=60),
+        sensitivity=frozenset(),
+    )
+    await harness.committer.commit_mission(
+        SPACE,
+        MissionCommit(
+            extra=(
+                MissionWrite(
+                    records.dispatch_key(DISPATCH_ID), records.dispatch_request_fields(request)
+                ),
+                MissionWrite(label_key("calendar.plain"), {"sensitivity": "general"}),
+                MissionWrite(label_key("calendar.health"), {"sensitivity": "health"}),
+            )
+        ),
+        trigger="test.seed",
+    )
+    buffered = []
+    for _ in range(inputs.PENDING_CAP):
+        event_id = new_ulid()
+        buffered.append(
+            MissionInput(
+                task_id=TASK_ID,
+                event_id=event_id,
+                ledger_seq=0,
+                route_refs=(route.route_id,),
+                content=ContentRef(
+                    kind=ContentKind.TEXT,
+                    text="buffered while paused",
+                    source_event_ids=(event_id,),
+                ),
+                registered_at=AT,
+                updated_at=AT,
+            )
+        )
+    await harness.committer.commit_mission(
+        SPACE,
+        MissionCommit(records=tuple(buffered)),
+        trigger="test.seed",
+    )
+    blocked_event = Message(
+        id=new_ulid(),
+        kind=Kind.EVENT,
+        type="calendar.health",
+        space=SPACE,
+        source=Source(app="calendar", app_version="1"),
+        occurred_at=AT,
+        payload={"private": "must not enter the task context"},
+    )
+    later_event = Message(
+        id=new_ulid(),
+        kind=Kind.EVENT,
+        type="calendar.plain",
+        space=SPACE,
+        source=Source(app="calendar", app_version="1"),
+        occurred_at=AT,
+        payload={"public": "later"},
+    )
+    for event in (blocked_event, later_event):
+        await harness.ledger.append(SPACE, event)
+    scanner = MissionScanner(harness.state, harness.ledger, ids=new_ulid, clock=lambda: AT)
+
+    plan = await scanner.plan(SPACE)
+
+    assert plan is not None, "a blocked match is still a durable observation"
+    await harness.committer.commit_mission(SPACE, plan, trigger="mission.scan")
+    blocked = MissionInput.model_validate(
+        await harness.stored(keys.input_record_key(TASK_ID, blocked_event.id, "event"))
+    )
+    assert blocked.disposition is InputDisposition.BLOCKED
+    assert blocked.disposition_reason
+    assert blocked.content is None
+    assert not blocked.open, "blocked evidence must not consume pending delivery capacity"
+    scan = MissionScan.model_validate(await harness.stored(keys.scan_key(route.route_id)))
+    assert scan.cursor == 1, "the cursor must pass the blocked event"
+    assert await harness.absent(keys.input_record_key(TASK_ID, later_event.id, "event")), (
+        "the cap still holds back the later authorized event"
     )

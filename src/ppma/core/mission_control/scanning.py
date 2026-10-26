@@ -174,11 +174,14 @@ class MissionScanner:
                     key = keys.input_record_key(task.task_id, message.id, "event")
                     previous = changes.get(key) or await self.state.get(space, key)
                     if previous is None:
-                        if count >= inputs.PENDING_CAP:
-                            break
                         blocked = not (set(label.value for label in labels) - {"general"}) <= set(
                             allowed
                         )
+                        # A blocked observation consumes no delivery capacity, so the cap must
+                        # never stop the cursor on it: record the reference and advance, or the
+                        # route pins here and B4's retained-blocked guarantee fails.
+                        if not blocked and count >= inputs.PENDING_CAP:
+                            break
                         item = MissionInput(
                             task_id=task.task_id,
                             event_id=message.id,
