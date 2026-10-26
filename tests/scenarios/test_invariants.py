@@ -622,11 +622,20 @@ def test_the_manifest_reading_guards_say_when_no_manifests_were_captured() -> No
         finding = verdict(name, seen)
         assert finding.ok, name
         assert finding.reason == "not checked: no manifests captured", name
-    # state is still the first thing each says it lacks
+    # state is still the first thing the state-reading guards say they lack
     assert (
         verdict("holding_guard", Observation(ledger=ledger(command("c1", "d1")))).reason
         == "not checked: no state captured"
     )
+    unbound = verdict(
+        "no_premature_claim",
+        Observation(
+            ledger=ledger(command("c1", "d1"), notice("n1", "d1", target="inbox")),
+            manifests=MANIFESTS,
+        ),
+    )
+    assert unbound.ok
+    assert unbound.reason == "inbox work not compared: no state captured"
 
 
 # ---------------------------------------------------------------------------- readonly_guard

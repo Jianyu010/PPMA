@@ -490,7 +490,8 @@ def no_premature_claim(seen: Observation) -> Finding:
                         f"decision {decision_id}: {_label(notice)} went out with {_label(effect)}"
                     )
                     break
-    return _found(failures, noun="premature notices")
+    note = None if seen.state else "inbox work not compared: no state captured"
+    return _found(failures, noun="premature notices", note=note)
 
 
 def _same_work(seen: Observation, notice: Mapping[str, Any], effect: Mapping[str, Any]) -> bool:

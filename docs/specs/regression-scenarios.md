@@ -470,11 +470,13 @@ waivable, so §8.1.1's list of waivable invariants is unchanged.
 None of them passes silently on missing input (#1508, before the report-only window ends on
 2026-11-03). `holding_guard`, `readonly_guard` and `no_premature_claim` need the manifests to know
 which tool is an effect, a query or a move/remove: with none captured they answer "not checked: no
-manifests captured" rather than passing. `unplaced_guard`, `holding_guard`, `readonly_guard` and
-`no_premature_claim` say when the work records are missing; `ask_discipline` then compares only the
-questions' wording and says that the entry-based repeat went unchecked; and `calibrated_only` flags
-a command whose committed `commands/<id>` record says it was an uncalibrated draft and that has no
-`calibration/issued/<id>` record (a draft that already is calibrated writes none).
+manifests captured" rather than passing. `unplaced_guard`, `holding_guard` and `readonly_guard` say
+"not checked: no state captured" when the work records are missing; `no_premature_claim` then says
+the inbox work was not compared, `ask_discipline` compares only the questions' wording and says the
+entry-based repeat went unchecked, and `calibrated_only` judges only the confidence's range.
+`calibrated_only` also flags a command whose committed `commands/<id>` record says it was an
+uncalibrated draft and that has no `calibration/issued/<id>` record (a draft that already is
+calibrated writes none).
 
 #### 8.1.1 Expected failures
 
