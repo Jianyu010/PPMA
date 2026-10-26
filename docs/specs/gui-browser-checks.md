@@ -137,14 +137,17 @@ with a verified runner and exact SHA.
 
 ## Coverage and remaining work
 
-Two seeds declare the split from #1293: `web-request-box` at `tier: nightly`
-(the main path's request box) and `settings-controls` at `tier: weekly` (the
+Two seeds declare the planned split from #1293: `web-request-box` currently at
+`tier: weekly` (the nightly main-path request box **target**, not yet counted)
+and `settings-controls` at `tier: weekly` (the
 Settings menu, General, Privacy, Backup and export, Apps and model pages, each
 asserted by its exact bilingual accessible name). Both stay `implementation:
 documented` until the scenario runner executes `gui` cases; the driver CLI has
 run both, in English and 简体中文, against real Chromium and an isolated fake
-server, and the broken-route negative is green in the manual report workflow.
-That is local Linux evidence, not a `ppma-gate` run.
+server. The broken-route negative passed a **local WSL `gui_report` invocation**;
+no `gui-report.yml` workflow_dispatch on `ppma-gate` has succeeded or supplied a
+SHA-bound artifact, and the runner host hook still needs the exact main-only
+allowlist deployed. This is local Linux evidence, not a `ppma-gate` run.
 
 Not yet expressible, so deliberately unseeded rather than faked: the model
 page's Test button needs an engine route and a `Backend` choice, and `Backend`,
@@ -154,7 +157,12 @@ needs an `ui.ask` command no fake-profile control or `/_local/*` route can
 create; and answer/dismiss outcomes are recorded as `outcome` rows whose
 `command_type` the ledger predicate does not match. The live-engine main path
 (all four steps end to end) belongs to the nightly row once those exist.
-Do not treat either seed as full main-path coverage. Electron and native
+Do not treat either seed as full main-path coverage. The `gui-controls` scenario
+keeps `floor: weekly` until the scenario runner can execute `gui` cases and
+#1283's owner policy is approved; `implementation: documented` does not waive
+§9 verdicts, and a probation case cannot be counted as nightly PASS.
+Promote the case tier and floor to nightly together, with fail-closed runner
+negatives, only after actual execution evidence. Electron and native
 question windows remain manual under #1288. The full CI (`make check`) and
 Gate Queue must pass before closing #1293.
 PR #1417 passed CI, hygiene, OpenCode Review and `merge-gate` before its
