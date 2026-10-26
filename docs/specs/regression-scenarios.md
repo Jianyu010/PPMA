@@ -648,8 +648,10 @@ No model calls, no network (invariant 12):
    calls and 45 minutes, §13 D5). The nightly passes `--max-calls NIGHTLY_CALL_BUDGET`, so the
    run's hard cap and the checked budget are the same number. **Fake-profile cases** (every
    listed backend is `fake`, §13 D7) are left out of both sums: they run in a separate nightly
-   job, and twice their summed `budget.minutes` is at most `NIGHTLY_FAKE_MINUTE_BUDGET` (start at
-   45). `schema.py` gains the `fake` backend label and the constant.
+   job, and twice the summed `budget.minutes` of the non-retired **nightly-tier** fake-only cases
+   (in non-retired scenarios) is at most `NIGHTLY_FAKE_MINUTE_BUDGET` (45, in `schema.py`).
+   Weekly- and biweekly-tier fake cases are not summed; their jobs are bounded by their own
+   timeouts (#1487).
 8. **Expected failures:** validate each `expect_failures[].predicate` as a zero-based index into
    `predicates` that positively asserts the named failure on its actual source; reject unrelated
    or non-positive predicates. For `setup.inbox_user: silent`, require an unfiltered

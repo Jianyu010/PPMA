@@ -24,8 +24,9 @@ stable identity and fixture paths for run evidence.
 **Backends and the fake row (spec §7.1, §11.1, owner decision D7).** `backends` takes `any`,
 `openai-compat`, `claude-code`, `jiuwenswarm` and `fake`. `any` means any *live* backend and never
 matches `fake`. A case whose only backend is `fake` runs in the separate deterministic nightly
-job: it leaves the live call/minute sums and is checked instead against
-`NIGHTLY_FAKE_MINUTE_BUDGET` (twice its summed minutes). A nightly or weekly floor is met only by
+job: it leaves the live call/minute sums. Nightly-tier fake-only cases are checked instead
+against `NIGHTLY_FAKE_MINUTE_BUDGET` (twice their summed minutes); weekly and biweekly fake cases
+are not summed, since their jobs have their own timeouts. A nightly or weekly floor is met only by
 a case that lists `linux` and either a live-row backend (`any`, `openai-compat`) or only `fake`.
 
 **Shaped steps and predicates** (`tests/scenarios/shapes.py`; the runner, #1284, executes them):

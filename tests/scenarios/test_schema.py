@@ -271,6 +271,23 @@ class ReservoirTests(unittest.TestCase):
         self._broken_case(backends=["fake"], budget={"calls": 1, "minutes": 23})
         with pytest.raises(ValidationProblem, match="nightly fake budget exceeded: 46/45"):
             load_reservoir(self.root)
+        # Weekly and biweekly fake cases are bounded by their own job timeouts, not summed.
+        second = self.root / "case-family" / "cases" / "weekly-fake" / "case.yaml"
+        self._write(
+            second,
+            {
+                **_case(),
+                "id": "weekly-fake",
+                "tier": "weekly",
+                "backends": ["fake"],
+                "budget": {"calls": 1, "minutes": 45},
+                "fixtures": [],
+                "steps": [{"request": "Another synthetic request"}],
+            },
+        )
+        self._broken_case(backends=["fake"], budget={"calls": 1, "minutes": 22})
+        assert load_reservoir(self.root)
+        second.unlink()
         # A case that also lists a live backend still counts against the live budget.
         self._broken_case(backends=["fake", "openai-compat"], budget={"calls": 151, "minutes": 2})
         with pytest.raises(ValidationProblem, match="nightly budget exceeded"):
