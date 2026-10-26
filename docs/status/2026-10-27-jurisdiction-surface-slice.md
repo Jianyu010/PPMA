@@ -2,9 +2,10 @@
   `ingest.jurisdiction`, `ingest.burst_jurisdiction`, `ingest.batch_jurisdiction` and the one-ask
   `ingest.intake` now carry the part of the surface closest to what they judge — the entries that
   share words or ids with them, the entries of the same app, plus the entries PPMA has work open
-  on, the entries that hold work and the durable `profile` tier — under
-  `JURISDICTION_SLICE_TOKENS` (32k). A surface that fits the budget is still read whole through the
-  stable layout, so nothing changes until a surface outgrows it; a sliced ask says it sees a part,
-  so the model creates what no shown entry fits instead of judging against a surface it cannot
-  see. The ranking moves out of the gate into `core/ingestor/closeness.py`, which the gate and
-  these stages share (#950).
+  on, the entries that hold work and the durable `profile` tier, which are packed first but take
+  half the slice at most so a long profile tier cannot crowd out the entries the records name —
+  under `JURISDICTION_SLICE_TOKENS` (32k). A surface that fits the budget is still read whole
+  through the stable layout, so nothing changes until a surface outgrows it; a sliced ask says it
+  sees a part, so the model creates what no shown entry fits instead of judging against a surface
+  it cannot see. The ranking moves out of the gate into `core/ingestor/closeness.py`, which the
+  gate and these stages share (#950).
