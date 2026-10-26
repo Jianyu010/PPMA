@@ -485,13 +485,14 @@ part of #988/#1284. No real model calls occur in PR CI and no release gate chang
 Before voting, each genuinely different case is pinned to its own immutable `case_hash`
 derived from its manifest and checked-in fixtures. `vote_scenario` accepts different
 per-case hashes only when every other pin matches the same candidate SHA, platform,
-backend, agent/model, scenario prompt, Judge model, rubric and Judge prompt/threshold.
+backend, agent/model and scenario prompt. Judge model, rubric, prompt and threshold
+are independently pinned and verified **per case**, including cases with no judge.
 The trusted runner supplies a complete `case_pins` map keyed by **all selected case IDs**
 to `render_scenario`. The reporter rejects duplicate hashes, omitted/extra cases,
 tampered votes, mixed run pins and stale attempt hashes; it emits a sanitized full pin
 for each case and a `case_evidence_pins` audit map. The scenario-level common
 `evidence_pin.case_hash` is `null` for this true multi-case format; no single
-case's hash may masquerade as the scenario hash. Existing single-case offline reports
+case's hash or Judge configuration may masquerade as the scenario-wide pin. Existing single-case offline reports
 remain compatible. Distinct-case semantic diversity is separately enforced by the
 checked-in reservoir validator (#1285). The actual authorized, budgeted live runner
 and three-cadence artifacts are still pending #1283/#1284/#988.
