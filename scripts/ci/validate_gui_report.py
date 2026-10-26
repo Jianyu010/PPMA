@@ -26,12 +26,19 @@ def _require(condition: bool, message: str) -> None:
         raise ValueError(message)
 
 
-def validate(path: Path, head_sha: str) -> None:
+def validate(path: Path, head_sha: str, expected_case: Path | None = None) -> None:
     """Fail closed unless all four exact-SHA browser results are present and valid."""
     _require(len(head_sha) == 40, "missing or invalid GITHUB_SHA")
     report: Any = json.loads(path.read_text(encoding="utf-8"))
     _require(isinstance(report, dict), "report is not an object")
     _require(report.get("head_sha") == head_sha, "stale or unbound report")
+    if expected_case is not None:
+        _require(expected_case.is_file(), "expected GUI case is missing")
+        selected = report.get("case")
+        _require(
+            isinstance(selected, str) and Path(selected).resolve() == expected_case.resolve(),
+            "GUI report case mismatch",
+        )
     _require(report.get("status") == "PASS", "GUI browser proof failed")
     _require(
         report.get("report_only") is True and report.get("release_evidence") is False,
@@ -126,12 +133,12 @@ def validate(path: Path, head_sha: str) -> None:
 def main(argv: list[str] | None = None) -> int:
     """Return nonzero on any missing, invalid or unbound evidence."""
     args = sys.argv[1:] if argv is None else argv
-    if len(args) != 1:
-        print("usage: validate_gui_report.py REPORT_JSON", file=sys.stderr)
+    if len(args) not in (1, 2):
+        print("usage: validate_gui_report.py REPORT_JSON [EXPECTED_CASE_YAML]", file=sys.stderr)
         return 2
     try:
         sha = os.environ.get("GITHUB_SHA", "")
-        validate(Path(args[0]), sha)
+        validate(Path(args[0]), sha, Path(args[1]) if len(args) == 2 else None)
     except (OSError, ValueError, TypeError, KeyError) as exc:
         print(f"GUI_REPORT_ONLY_FAIL: {exc}", file=sys.stderr)
         return 1
