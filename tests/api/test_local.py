@@ -22,6 +22,7 @@ from ppma.common.version import build_version, install_record
 from ppma.core import filters
 from ppma.storage.ports.read import CommitProvenance
 from ppma.storage.ports.write import StateChange
+from ppma_contracts.errors import CONFLICT, TIMEOUT
 from ppma_contracts.ingest import MessageBatch
 from tests.api import helpers
 
@@ -186,6 +187,7 @@ async def test_the_owner_lifts_a_filter_and_explain_reads_their_action(tmp_path:
         assert "the owner stopped intake filter mine" in explained["rationale"]
         again = await _lift(app, "mine")
         assert again.status == 409, "a lifted filter is lifted once"
+        assert again.json()["error"] == CONFLICT
 
 
 @pytest.mark.anyio
@@ -214,6 +216,7 @@ async def test_settle_reports_504_when_work_never_settles(tmp_path: Path) -> Non
             body=helpers.json_body({"timeout": 0.05}),
         )
         assert response.status == 504
+        assert response.json()["error"] == TIMEOUT
 
 
 @pytest.mark.anyio

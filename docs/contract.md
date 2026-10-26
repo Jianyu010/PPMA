@@ -339,8 +339,13 @@ Unknown app-namespace types are accepted (tolerant reader, §3).
 **Errors**
 
 Every error response has one shape — `ErrorResponse{error, detail, ids[]}` — where `error` is a
-machine-readable code. Codes: `unauthorized` (401); `forbidden` (403); `not_found` (404); `validation_error`,
-`commands_not_accepted`, `space_mismatch`, `app_mismatch` (422). `ids` carries the offending
+machine-readable code. Codes: `bad_request` (400); `unauthorized` (401); `forbidden` (403);
+`not_found` (404); `method_not_allowed` (405); `conflict` (409: the target's state no longer allows
+the request, e.g. a question already closed or a filter already lifted); `payload_too_large` (413);
+`unsupported_media_type` (415); `validation_error`, `commands_not_accepted`, `space_mismatch`,
+`app_mismatch` (422); `internal_error` (500); `unavailable` (503); `timeout` (504). Any other 4xx
+carries `bad_request` and any other 5xx `internal_error`. Codes are extensible (ADR-0024): a client
+that meets a code it does not know acts on the HTTP status. `ids` carries the offending
 message ids when relevant. The published spec exposes only `ErrorResponse`; framework validation
 errors are translated to it server-side.
 
@@ -350,8 +355,11 @@ errors are translated to it server-side.
   `id: <ledger seq>`, `event: <message kind>`, `data: <Message JSON>`. The stream carries only
   PPMA-originated messages (`source.app == "ppma"`); `?app=` selects those with `target == app`
   or no target. Apps never see other apps' raw events. Resume with `Last-Event-ID`.
-- Without `Last-Event-ID` the stream starts at the beginning of the space's ledger; apps persist
-  the last id they processed and resume from it.
+- Without `Last-Event-ID` (or with a blank one) the stream starts at the beginning of the space's
+  ledger; apps persist the last id they processed and resume from it.
+- A `Last-Event-ID` that is not a stream event id (a non-negative integer) is refused with `422
+  validation_error` naming the header, before any event is sent. PPMA never silently replays the
+  whole stream to a client whose stored cursor is wrong (#1481).
 - `/v0/spaces/{space}/converse` responds `text/event-stream`. Each event is
   `event: <frame type>` (`converse.delta` / `converse.done` / `converse.error`),
   `data: <frame JSON>`. No ids — not resumable in v0. Commands issued during a reply are
