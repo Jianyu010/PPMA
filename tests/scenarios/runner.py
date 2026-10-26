@@ -233,7 +233,10 @@ def run(
             return 2
         # Fail before ANY entrypoint/model call if a required selected case is
         # documented or lacks an entrypoint. No partial success or budget leakage.
-        if any(case.implementation == "documented" or not case.entrypoint for _, case, _ in selected):
+        if any(
+            case.implementation == "documented" or not case.entrypoint
+            for _, case, _ in selected
+        ):
             report["cases"] = [
                 {
                     "scenario_id": scenario.id,
