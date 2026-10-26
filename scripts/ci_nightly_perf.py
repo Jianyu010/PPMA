@@ -78,8 +78,10 @@ def _admitted(report: dict[str, Any]) -> bool:
 def _identity(report: dict[str, Any]) -> tuple[object, ...]:
     run = report["run"]
     return (
-        run.get("agent"), run.get("agent_model"),
-        run.get("max_calls"), run.get("agent_timeout"),
+        run.get("agent"),
+        run.get("agent_model"),
+        run.get("max_calls"),
+        run.get("agent_timeout"),
     )
 
 
@@ -142,13 +144,15 @@ def assess(current: dict[str, Any], history: list[dict[str, Any]]) -> dict[str, 
     if not _admitted(current):
         raise ValueError("current soak is not a passing real-model recording")
     result: dict[str, Any] = {
-        "status": "INCOMPLETE", "history_nights": len(history), "metrics": {}, "breaches": []
+        "status": "INCOMPLETE",
+        "history_nights": len(history),
+        "metrics": {},
+        "breaches": [],
     }
     for name, (relative, absolute) in METRICS.items():
         now = _metric(current["metrics"], name)
         baselines = [
-            value for past in history
-            if (value := _metric(past["metrics"], name)) is not None
+            value for past in history if (value := _metric(past["metrics"], name)) is not None
         ]
         if now is None or len(baselines) < HISTORY:
             result["metrics"][name] = {"status": "INCOMPLETE", "samples": len(baselines)}
@@ -218,7 +222,8 @@ def _body(result: dict[str, Any], run_url: str, sha: str, marker: str) -> str:
         "",
         "Token figures are consumption proxies, **not USD charges**. "
         "Compare only the same model/configuration. Missing evidence is not PASS.",
-        "", marker,
+        "",
+        marker,
     ]
     return "\n".join(rows)
 
@@ -237,11 +242,13 @@ def notify(gh: GitHub, result: dict[str, Any], run_url: str, sha: str, run_id: s
         if opened is None:
             return "stable; no open alert"
         gh.call(
-            "POST", f"/issues/{opened['number']}/comments",
+            "POST",
+            f"/issues/{opened['number']}/comments",
             {"body": f"Recovered on [Nightly {run_id}]({run_url}); metrics have baselines."},
         )
         gh.call(
-            "PATCH", f"/issues/{opened['number']}",
+            "PATCH",
+            f"/issues/{opened['number']}",
             {"state": "closed", "state_reason": "completed"},
         )
         return f"recovered; closed #{opened['number']}"
@@ -278,8 +285,7 @@ def main(argv: list[str] | None = None) -> int:
     run_id = os.environ.get("GITHUB_RUN_ID", "")
     sha = os.environ.get("GITHUB_SHA", "")
     run_url = (
-        f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/"
-        f"{repo}/actions/runs/{run_id}"
+        f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo}/actions/runs/{run_id}"
     )
     message = notify(GitHub(repo, token), result, run_url, sha, run_id)
     print(f"model performance: {result['status']} ({message}); breaches={result['breaches']}")

@@ -229,8 +229,26 @@ def test_real_model_latency_p95_and_token_rate_are_timed_without_prompts() -> No
     import logging
 
     capture = _Latency()
-    capture.emit(logging.LogRecord("ppma.core.asking", logging.INFO, "", 1,
-                                   "core ask completed task=ingest wall_s=12.34 calls=1", (), None))
-    capture.emit(logging.LogRecord("other", logging.INFO, "", 1,
-                                   "core ask completed task=ingest wall_s=99 calls=1", (), None))
+    capture.emit(
+        logging.LogRecord(
+            "ppma.core.asking",
+            logging.INFO,
+            "",
+            1,
+            "core ask completed task=ingest wall_s=12.34 calls=1",
+            (),
+            None,
+        )
+    )
+    capture.emit(
+        logging.LogRecord(
+            "other",
+            logging.INFO,
+            "",
+            1,
+            "core ask completed task=ingest wall_s=99 calls=1",
+            (),
+            None,
+        )
+    )
     assert capture.samples == [12.34]

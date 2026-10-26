@@ -7,13 +7,34 @@ from pathlib import Path
 from scripts.ci_nightly_perf import assess, notify, previous_reports
 
 
-def report(day: int, *, model: str = "m", passed: bool = True, p95: float | None = 10.0,
-           tokens: float = 2000.0, errors: float = 0.0) -> dict:
+def report(
+    day: int,
+    *,
+    model: str = "m",
+    passed: bool = True,
+    p95: float | None = 10.0,
+    tokens: float = 2000.0,
+    errors: float = 0.0,
+) -> dict:
     when = (datetime(2026, 10, 20, tzinfo=UTC) + timedelta(days=day)).isoformat()
-    return {"passed": passed, "run": {"started_at": when, "agent": "openai", "agent_model": model,
-            "max_calls": 300, "agent_timeout": None, "inference": "record"},
-            "metrics": {"asks": 10, "model_calls": 10, "model_latency_p95_s": p95,
-                        "tokens_per_ask": tokens, "failed_ask_rate": errors}}
+    return {
+        "passed": passed,
+        "run": {
+            "started_at": when,
+            "agent": "openai",
+            "agent_model": model,
+            "max_calls": 300,
+            "agent_timeout": None,
+            "inference": "record",
+        },
+        "metrics": {
+            "asks": 10,
+            "model_calls": 10,
+            "model_latency_p95_s": p95,
+            "tokens_per_ask": tokens,
+            "failed_ask_rate": errors,
+        },
+    }
 
 
 def test_median_alert_and_noise_floor() -> None:
@@ -39,15 +60,21 @@ def test_prior_reports_only_same_model_budget_real_passed_older_and_unique_night
     current = report(6)
     path = tmp_path / "soak-20261026T000000000000Z.json"
     path.write_text(json.dumps(current))
-    fixtures = [("20261023", report(3)), ("20261024", report(4)), ("20261025", report(5)),
-                ("20261025b", report(5)), ("20261022", report(2, model="other")),
-                ("20261021", report(1, passed=False))]
+    fixtures = [
+        ("20261023", report(3)),
+        ("20261024", report(4)),
+        ("20261025", report(5)),
+        ("20261025b", report(5)),
+        ("20261022", report(2, model="other")),
+        ("20261021", report(1, passed=False)),
+    ]
     for ix, (_, value) in enumerate(fixtures):
         (tmp_path / f"soak-2026102{ix}T000000000000Z.json").write_text(json.dumps(value))
     selected = previous_reports(current, tmp_path, path)
     assert len(selected) == 3
     assert {row["run"]["started_at"] for row in selected} == {
-        report(x)["run"]["started_at"] for x in (3, 4, 5)}
+        report(x)["run"]["started_at"] for x in (3, 4, 5)
+    }
 
 
 class FakeGH:
@@ -87,4 +114,3 @@ def test_alert_deduplicates_run_and_recovery_needs_complete_baseline() -> None:
     assert not any(x[0] == "PATCH" for x in gh.calls)
     stable = assess(report(4), [report(x) for x in (1, 2, 3)])
     assert "closed #77" in notify(gh, stable, "url", "a" * 40, "11")
-

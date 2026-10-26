@@ -117,8 +117,7 @@ def measure(seen: Observation) -> dict[str, Any]:
         # intentionally not inferred from an untrusted or stale model price table.
         "tokens_per_ask": (
             round(
-                (int(live.get("input_tokens") or 0) + int(live.get("output_tokens") or 0))
-                / asks,
+                (int(live.get("input_tokens") or 0) + int(live.get("output_tokens") or 0)) / asks,
                 3,
             )
             if asks
