@@ -140,7 +140,8 @@ def test_fake_runner_selects_only_explicit_fake_cases(
     live = SimpleNamespace(**{**vars(case), "id": "live-case", "backends": ["any"]})
     scenario = SimpleNamespace(id="gui-controls", status="active")
     monkeypatch.setattr(
-        runner, "load_reservoir",
+        runner,
+        "load_reservoir",
         lambda root: [(scenario, [(case, "a" * 64), (live, "b" * 64)])],
     )
     observed: list[str] = []
@@ -208,12 +209,14 @@ def test_fake_worker_strips_provider_credentials(
         assert request["context"]["model"] == "fake"
         assert request["context"]["artifact_dir"].endswith("gui-controls/fake-case")
         Path(args[0][-1]).write_text(
-            json.dumps({
-                "steps": [True],
-                "predicates": [True],
-                "hard_invariants": True,
-                "calls_used": 0,
-            }),
+            json.dumps(
+                {
+                    "steps": [True],
+                    "predicates": [True],
+                    "hard_invariants": True,
+                    "calls_used": 0,
+                }
+            ),
             encoding="utf-8",
         )
         return Completed()

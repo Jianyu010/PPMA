@@ -51,9 +51,7 @@ def _case_result(
     with tempfile.TemporaryDirectory(prefix="ppma-case-") as directory:
         location = Path(directory)
         artifact_dir = (
-            evidence_dir / scenario.id / case.id
-            if evidence_dir is not None
-            else location / "gui"
+            evidence_dir / scenario.id / case.id if evidence_dir is not None else location / "gui"
         )
         request = {
             "entrypoint": case.entrypoint,

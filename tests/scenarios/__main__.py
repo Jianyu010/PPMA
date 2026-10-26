@@ -25,16 +25,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path)
     args = parser.parse_args(argv)
     if args.command == "run":
-        if not all(
-            (
-                args.tier,
-                args.agent,
-                args.agent_model,
-                args.backend,
-                args.platform,
-                args.out,
+        if (
+            not all(
+                (
+                    args.tier,
+                    args.agent,
+                    args.agent_model,
+                    args.backend,
+                    args.platform,
+                    args.out,
+                )
             )
-        ) or args.max_calls is None:
+            or args.max_calls is None
+        ):
             parser.error(
                 "run requires --tier, --agent, --agent-model, --backend, "
                 "--platform, --max-calls and --out"
