@@ -65,14 +65,15 @@ def authenticated_report(
                 # Only the authenticated API supplies historical SHAs. collect()
                 # independently rechecks run, workflow, branch, ancestry and ZIP.
                 run = gh.call("GET", f"/actions/runs/{run_id}")
-                sha = run.get("head_sha") if isinstance(run, Mapping) else None
+                raw_sha = run.get("head_sha") if isinstance(run, Mapping) else None
                 if (
                     not isinstance(run, Mapping)
                     or run.get("id") != run_id
-                    or not isinstance(sha, str)
-                    or not _SHA.fullmatch(sha)
+                    or not isinstance(raw_sha, str)
+                    or not _SHA.fullmatch(raw_sha)
                 ):
                     raise MetricsError("invalid authenticated historical run metadata")
+                sha = raw_sha
             receipt = collect(
                 gh,
                 download,
