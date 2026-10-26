@@ -87,15 +87,16 @@ def test_over_budget_blocks_before_execution(
     assert report["reason"] == "no applicable cases or cumulative budget exceeds cap"
 
 
-def test_even_all_local_assertions_cannot_promote(
+def test_failed_local_assertion_cannot_unblock_soak(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def observed(*args: Any, **kwargs: Any) -> dict[str, Any]:
-        return {"state": "OBSERVED_PASS", "reason": "local-only"}
+    def failed(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return {"state": "FAIL", "reason": "hard assertion failed", "calls_used": 1}
 
-    monkeypatch.setattr(runner, "_case_result", observed)
+    monkeypatch.setattr(runner, "_case_result", failed)
     report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite")])
-    assert report["cases"][0]["state"] == "OBSERVED_PASS"
+    assert report["cases"][0]["state"] == "FAIL"
+    assert report["observed_calls_used"] == 1
     assert report["state"] == "BLOCKED"
 
 
@@ -170,12 +171,14 @@ def test_successful_child_never_kills_reaped_process_and_strips_ci_secrets(
     def launch(*args: Any, **kwargs: Any) -> Completed:
         child_env.update(kwargs["env"])
         Path(args[0][-1]).write_text(
-            json.dumps({
-                "steps": [True],
-                "predicates": [True],
-                "hard_invariants": True,
-                "calls_used": 1,
-            }),
+            json.dumps(
+                {
+                    "steps": [True],
+                    "predicates": [True],
+                    "hard_invariants": True,
+                    "calls_used": 1,
+                }
+            ),
             encoding="utf-8",
         )
         return Completed()
