@@ -114,6 +114,7 @@ jobs:
       SOAK_AGENT: ${{ vars.SOAK_AGENT || 'openai' }}
       SOAK_MODEL: ${{ vars.SOAK_MODEL }}
       SOAK_MAX_CALLS: ${{ vars.SOAK_MAX_CALLS || '300' }}
+      WEEKLY_MAX_CALLS: ${{ vars.WEEKLY_MAX_CALLS || '1500' }}
       PPMA_LIVE_MAX_CALLS: ${{ vars.LIVE_MAX_CALLS || '60' }}
       PPMA_LLM_BASE_URL: ${{ vars.SOAK_LLM_BASE_URL || 'http://127.0.0.1:18081/v1' }}
       PPMA_AGENT_TIMEOUT: ${{ vars.SOAK_LLM_TIMEOUT || '120' }}
@@ -174,12 +175,22 @@ jobs:
             jiuwenswarm) BACKEND=jiuwenswarm ;;
             *) echo "::error::BLOCKED: unsupported pinned Weekly agent"; exit 2 ;;
           esac
+          # Reserve all three attempts per case plus separate soak/live ceilings
+          # within the owner's D8 Weekly cap, before starting any paid child.
+          for value in "$WEEKLY_MAX_CALLS" "$SOAK_MAX_CALLS" "$PPMA_LIVE_MAX_CALLS"; do
+            [[ "$value" =~ ^[1-9][0-9]{0,5}$ ]] || { echo "::error::BLOCKED: invalid Weekly call ceiling"; exit 2; }
+          done
+          SCENARIO_MAX_CALLS=$((WEEKLY_MAX_CALLS - SOAK_MAX_CALLS - PPMA_LIVE_MAX_CALLS))
+          if (( SCENARIO_MAX_CALLS <= 0 )); then
+            echo "::error::BLOCKED: no call budget left after soak/live reservation"
+            exit 2
+          fi
           # The checked-out candidate is the only import root. Never inherit
           # PYTHONPATH from the persistent self-hosted runner.
           env -u PYTHONPATH uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios run --tier weekly \
             --agent "$SOAK_AGENT" --agent-model "$SOAK_MODEL" \
             --backend "$BACKEND" --platform linux \
-            --max-calls "$SOAK_MAX_CALLS" --out "$RUNNER_TEMP/weekly-scenarios"
+            --max-calls "$SCENARIO_MAX_CALLS" --out "$RUNNER_TEMP/weekly-scenarios"
 
       - name: Full live-model soak (make soak)
         id: soak
