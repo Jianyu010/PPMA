@@ -63,8 +63,9 @@ def test_the_token_dock_shows_estimates_without_changing_actual_usage() -> None:
     seen = _run_node(script)
     assert "Local saved" in seen["first"]["saved"]
     assert seen["first"]["rows"] == 3
-    assert "1.2k" in seen["first"]["saved"]
-    assert "estimate" in seen["first"]["text"]
+    assert "≈1.2k" in seen["first"]["saved"]
+    assert "estimate" not in seen["first"]["text"]
+    assert "（估算）" not in seen["first"]["text"]  # noqa: RUF001
     assert "5,500 tokens" in seen["first"]["text"], "actual usage is not reduced by an estimate"
     assert "1 unknown" in seen["unknown"]["saved"]
     assert "direct local replies" not in seen["first"]["text"]

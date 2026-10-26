@@ -467,8 +467,8 @@ export function renderUsage({ display = null, warning = null } = {}) {
               h("span", { class: "usage-display-label" }, t("Local saved")),
               h("span", { class: "usage-display-value" },
                 t(lastKnown.savings.unknown > 0
-                  ? "{tokens} API tokens (est.) · {count} unknown"
-                  : "{tokens} API tokens (estimate)", {
+                  ? "≈{tokens} API tokens · {count} unknown"
+                  : "≈{tokens} API tokens", {
                     tokens: formatCompact(lastKnown.savings.tokens),
                     count: formatCompact(lastKnown.savings.unknown),
                   }))),
