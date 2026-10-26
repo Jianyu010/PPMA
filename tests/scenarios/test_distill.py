@@ -154,7 +154,6 @@ def test_cli_distill_requires_consent_and_writes_a_draft(tmp_path: Path) -> None
         cli.main(
             [
                 "distill",
-                "--recording",
                 str(recording),
                 "--scenario",
                 "core-demo",
@@ -168,7 +167,6 @@ def test_cli_distill_requires_consent_and_writes_a_draft(tmp_path: Path) -> None
         cli.main(
             [
                 "distill",
-                "--recording",
                 str(recording),
                 "--scenario",
                 "core-demo",

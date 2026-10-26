@@ -44,7 +44,9 @@ Install the candidate on a synthetic data directory.
 """
 
 
-def _scenario(tmp_path: Path, *, goal: str = "A synthetic long trace stays honest") -> Path:
+def _scenario(
+    tmp_path: Path, *, goal: str = "A synthetic long trace stays honest", floor: str = "manual"
+) -> Path:
     root = tmp_path / "reservoir"
     case_dir = root / "core-demo" / "cases" / "long-trace"
     case_dir.mkdir(parents=True, exist_ok=True)
@@ -56,7 +58,7 @@ def _scenario(tmp_path: Path, *, goal: str = "A synthetic long trace stays hones
                 "goal": goal,
                 "family": "core",
                 "owner": "@tester",
-                "floor": "manual",
+                "floor": floor,
                 "floor_reason": "manual checklist only",
             }
         ),
@@ -143,6 +145,15 @@ def test_parse_rejects_a_missing_section_or_unknown_field(tmp_path: Path) -> Non
     unknown = _write_case(root, _case_md(severity="high"))
     with pytest.raises(ValidationProblem):
         parse_manual_case(unknown)
+
+
+def test_parse_accepts_a_crlf_checklist(tmp_path: Path) -> None:
+    """A Windows tester's editor saves CRLF; the headings must not carry the `\\r` (F5)."""
+    root = _scenario(tmp_path)
+    path = _write_case(root, _case_md().replace("\n", "\r\n"))
+    case, body = parse_manual_case(path)
+    assert case.id == "long-trace"
+    assert "## Pass when" in body
 
 
 def test_parse_rejects_duplicate_keys_and_missing_front_matter(tmp_path: Path) -> None:
@@ -275,6 +286,68 @@ def test_a_manual_floor_is_met_by_its_checklist(tmp_path: Path) -> None:
     checklist.unlink()
     with pytest.raises(ValidationProblem, match="no cases"):
         load_reservoir(root)
+
+
+def test_a_retired_checklist_is_not_floor_coverage(tmp_path: Path) -> None:
+    """A retired case.md cannot keep a manual floor green (#1291 review F3)."""
+    root = _scenario(tmp_path)
+    _write_case(root, _case_md(status="retired", retired_reason="Superseded by a newer trace"))
+    with pytest.raises(ValidationProblem, match="no non-retired case meets manual floor"):
+        load_reservoir(root)
+
+
+def test_a_macos_only_checklist_cannot_meet_a_manual_floor(tmp_path: Path) -> None:
+    """§11.1 item 4 with D10: only a required row stands in for human coverage."""
+    root = _scenario(tmp_path)
+    _write_case(root, _case_md(platforms=["macos"]))
+    with pytest.raises(ValidationProblem, match="no non-retired case meets manual floor"):
+        load_reservoir(root)
+
+
+def test_a_manual_and_an_automated_case_can_share_a_manual_floor(tmp_path: Path) -> None:
+    """The checklist meets the floor; an automated sibling just cannot stand in for it (F2)."""
+    root = _scenario(tmp_path)
+    _write_case(root, _case_md())
+    case_yaml = root / "core-demo" / "cases" / "scripted"
+    case_yaml.mkdir(parents=True)
+    (case_yaml / "case.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "id": "scripted",
+                "title": "A scripted sibling",
+                "tier": "biweekly",
+                "status": "active",
+                "differs_by": "route",
+                "platforms": ["linux"],
+                "backends": ["any"],
+                "budget": {"calls": 1, "minutes": 1},
+                "setup": {},
+                "steps": [{"request": "Synthetic request"}],
+                "predicates": [{"ledger": {"kind": "event", "type": "user.request", "count": 1}}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert [scenario.id for scenario, _ in load_reservoir(root)] == ["core-demo"]
+
+
+def test_a_biweekly_floor_is_met_by_its_checklist(tmp_path: Path) -> None:
+    """§11.1 item 4: manual sign-offs are collected at the biweekly, so one meets that floor."""
+    root = _scenario(tmp_path, floor="biweekly")
+    _write_case(root, _case_md())
+    assert [scenario.id for scenario, _ in load_reservoir(root)] == ["core-demo"]
+
+
+def test_a_fixture_cannot_escape_the_reservoir(tmp_path: Path) -> None:
+    """A checklist hashes only its own tree: `../..` and a missing file are rejected (F4)."""
+    root = _scenario(tmp_path)
+    _write_case(root, _case_md(fixtures=["../../../../outside.json"]))
+    (tmp_path / "outside.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(ValidationProblem, match="leaves the scenario tree"):
+        load_manual_cases(root)
+    _write_case(root, _case_md(fixtures=["absent.json"]))
+    with pytest.raises(ValidationProblem, match="missing fixture"):
+        load_manual_cases(root)
 
 
 def test_the_checked_in_checklist_parses() -> None:

@@ -25,7 +25,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--platform")
     parser.add_argument("--max-calls", type=int)
     parser.add_argument("--out", type=Path)
-    parser.add_argument("--recording", type=Path, help="export zip of a recorded manual run")
+    parser.add_argument(
+        "recording", type=Path, nargs="?", help="export zip of a recorded manual run (distill)"
+    )
     parser.add_argument("--scenario", help="scenario ID the distilled case belongs to")
     parser.add_argument("--case-id", help="ID of the case.yaml draft to write")
     parser.add_argument("--synthetic", action="store_true", help="the recording holds made-up data")
@@ -34,7 +36,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "distill":
         if not all((args.recording, args.scenario, args.case_id, args.out)) or not args.synthetic:
             parser.error(
-                "distill requires --recording, --scenario, --case-id, --synthetic and --out"
+                "distill requires <recording>, --scenario, --case-id, --synthetic and --out"
             )
         try:
             draft = distill(

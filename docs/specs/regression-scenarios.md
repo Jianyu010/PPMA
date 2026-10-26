@@ -696,13 +696,13 @@ No model calls, no network (invariant 12):
    - `floor: nightly | weekly | biweekly` is met by an automated case whose tier is at or below
      it (`nightly < weekly < biweekly`), so a nightly case meets a weekly floor. A `biweekly` floor
      is also met by a manual case, since manual sign-offs are collected at the biweekly.
-   - `floor: manual` is met **only** by a manual case: an automated sibling never stands in for
-     human coverage, so the last manual case of such a scenario cannot be retired. A floor-meeting
-     manual case must name at least one **required** row (§6, D10): an optional row such as a
-     macOS-only checklist never stands in for coverage, so such a case cannot meet a floor alone.
-     `case.md` cases are not loaded yet (#1291), so offline the check fails a `manual`-floor
-     scenario that offers only automated cases, and names them (#1506 F4); the required-row rule
-     is checked when those cases load.
+   - `floor: manual` is met **only** by a non-retired manual case: an automated sibling never
+     stands in for human coverage, so the last manual case of such a scenario cannot be retired,
+     and a retired `case.md` stops counting. A floor-meeting manual case must name at least one
+     **required** row (§6, D10): an optional row such as a macOS-only checklist never stands in
+     for coverage, so such a case cannot meet a floor alone. Offline the check fails a
+     `manual`-floor scenario that offers only automated cases, and names them (#1506 F4); it loads
+     `case.md` cases, applies the required-row rule, and does not run them (#1291).
 
     A floor-meeting case must apply to a **platform/backend row run by that cadence** (§1, §15):
     - For `nightly` and `weekly` floors, match the pinned Linux + `openai-compat` row (or use

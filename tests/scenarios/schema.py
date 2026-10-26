@@ -382,6 +382,22 @@ def on_floor_row(case: Case, floor: str) -> bool:
     )
 
 
+def _manual_case_counts(path: Path) -> bool:
+    """Whether a checklist can meet a floor: non-retired and naming a required row (§11.1).
+
+    `tests.scenarios.manual` already models a checklist, so the floor asks it rather than
+    re-reading the front matter; the import is function-local because that module imports this
+    one. A malformed checklist is not counted here: `load_manual_cases` reports it.
+    """
+    from tests.scenarios.manual import parse_manual_case, required_platform
+
+    try:
+        case, _ = parse_manual_case(path)
+    except ValidationProblem:
+        return False
+    return case.status != "retired" and any(required_platform(row) for row in case.platforms)
+
+
 def load_reservoir(root: Path) -> list[tuple[Scenario, list[tuple[Case, str]]]]:
     """Fail closed on bad data, duplicated identities, or missing mandatory coverage."""
     root = root.resolve()
@@ -427,8 +443,9 @@ def load_reservoir(root: Path) -> list[tuple[Scenario, list[tuple[Case, str]]]]:
                     else:
                         nightly_calls += 2 * case.budget.calls
                         nightly_minutes += 2 * case.budget.minutes
-            manual = list(scenario_path.parent.glob("cases/*/case.md"))
-            if not entries and not manual:
+            checklists = list(scenario_path.parent.glob("cases/*/case.md"))
+            manual = [path for path in checklists if _manual_case_counts(path)]
+            if not entries and not checklists:
                 raise ValidationProblem(f"{scenario.id}: no cases")
             if scenario.status != "retired":
                 covered = [
@@ -439,14 +456,22 @@ def load_reservoir(root: Path) -> list[tuple[Scenario, list[tuple[Case, str]]]]:
                     and on_floor_row(case, scenario.floor)
                 ]
                 # §11.1 item 4: a manual floor is met only by a manual case; an automated
-                # sibling never stands in for human coverage. `case.md` cases are #1291.
-                if scenario.floor == "manual" and covered:
+                # sibling never stands in for human coverage. A scenario may hold both, but the
+                # automated one is not what meets the floor (`case.md` cases are #1291).
+                if scenario.floor == "manual" and covered and not manual:
                     raise ValidationProblem(
                         f"{scenario.id}: automated case(s) "
                         f"{sorted(case.id for case in covered)} cannot meet a manual floor; "
                         "manual coverage needs case.md cases (#1291)"
                     )
-                if not (manual if scenario.floor == "manual" else covered):
+                if scenario.floor == "manual" and not manual:
+                    raise ValidationProblem(
+                        f"{scenario.id}: no non-retired case meets {scenario.floor} floor"
+                    )
+                # A biweekly floor is also met by a manual case, because manual sign-offs are
+                # collected at the biweekly (§11.1 item 4).
+                biweekly_manual = scenario.floor == "biweekly" and bool(manual)
+                if scenario.floor != "manual" and not covered and not biweekly_manual:
                     raise ValidationProblem(
                         f"{scenario.id}: no non-retired case meets {scenario.floor} floor"
                     )

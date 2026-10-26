@@ -18,11 +18,12 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml  # type: ignore[import-untyped]
-from pydantic import Field, ValidationError, field_validator
+from pydantic import Field, ValidationError, field_validator, model_validator
 
 from tests.scenarios.schema import (
     BACKENDS,
     PLATFORMS,
+    Quarantine,
     Scenario,
     StrictModel,
     ValidationProblem,
@@ -36,7 +37,7 @@ IGNORED_FIELDS = frozenset({"title", "status", "quarantine", "retired_reason"})
 """Administrative edits never change a `case_hash` (spec §5.4)."""
 
 FRONT_MATTER = re.compile(r"\A---\r?\n(?P<meta>.*?)\r?\n---\r?\n(?P<body>.*)\Z", re.S)
-HEADING = re.compile(r"^##[ \t]+(?P<title>.+?)[ \t]*$", re.M)
+HEADING = re.compile(r"^##[ \t]+(?P<title>.+?)[ \t\r]*$", re.M)
 SHA_RE = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
 HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 
@@ -71,6 +72,15 @@ class ManualCase(StrictModel):
     backends: list[str] = Field(min_length=1)
     estimate_minutes: int = Field(ge=1, le=600)
     fixtures: list[str] = Field(default_factory=list)
+    # Administrative fields the `case_hash` ignores, so they must also be accepted here.
+    quarantine: Quarantine | None = None
+    retired_reason: str | None = None
+
+    @model_validator(mode="after")
+    def valid_lifecycle(self) -> ManualCase:
+        if self.status == "retired" and not self.retired_reason:
+            raise ValueError("a retired manual case needs retired_reason")
+        return self
 
     @field_validator("id")
     @classmethod
@@ -220,6 +230,24 @@ def manual_case_hash(
     return digest.hexdigest()
 
 
+def _fixtures(case_dir: Path, names: list[str], root: Path, identity: str) -> list[Path]:
+    """Resolve each declared fixture and refuse one that leaves the reservoir tree (F4).
+
+    `Path.is_relative_to` is lexical, so a `../..` name or a symlink would otherwise let a
+    checklist hash a file outside the repository, and a missing fixture would only fail as an
+    opaque `OSError`.
+    """
+    fixtures: list[Path] = []
+    for name in names:
+        fixture = (case_dir / name).resolve()
+        if not fixture.is_relative_to(root):
+            raise ValidationProblem(f"{identity}: fixture {name!r} leaves the scenario tree")
+        if not fixture.is_file():
+            raise ValidationProblem(f"{identity}: missing fixture {name!r}")
+        fixtures.append(fixture)
+    return fixtures
+
+
 def load_manual_cases(root: Path) -> list[tuple[Scenario, ManualCase, str]]:
     """Every checked-in `case.md`, fail-closed on bad data or a duplicate identity."""
     root = root.resolve()
@@ -244,7 +272,7 @@ def load_manual_cases(root: Path) -> list[tuple[Scenario, ManualCase, str]]:
                 ):
                     raise ValidationProblem(f"{identity}: duplicate/mismatched manual case ID")
                 seen.add(identity)
-                fixtures = [case_path.parent / name for name in case.fixtures]
+                fixtures = _fixtures(case_path.parent, case.fixtures, root, identity)
                 digest = manual_case_hash(scenario, case, body, fixtures, root)
                 result.append((scenario, case, digest))
             except (ValidationProblem, OSError) as exc:
