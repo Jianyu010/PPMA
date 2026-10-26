@@ -159,6 +159,31 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(store['first_day'], '2026-10-21')
         self.assertEqual(sorted(store['runs']), ['2026-10-21', '2026-10-22', '2026-10-23', '2026-10-25'])
 
+    def test_a_store_that_reached_the_window_start_stops_at_the_frontier(self):
+        # first_day sits on the window floor, so there is nothing left to walk down to: the
+        # read stops where the frontier is instead of re-paging the whole window every time.
+        store = daily_history.empty()
+        store['first_day'] = '2026-09-26'
+        store['final_through'] = '2026-10-25'
+        gh = FakeGH(runs=[[run(1, 0), run(2, 1)], [run(3, 2), run(4, 3)], [run(5, 4), run(6, 5)]])
+        summary, store = sync_with(gh, store)
+        self.assertEqual(summary['runs_stop'], 'done')
+        self.assertEqual([call[1] for call in gh.calls if call[0] == 'runs'], [1, 2])
+
+    def test_a_repository_younger_than_the_window_stops_trying_to_fill_it(self):
+        # The run list ended above the window floor because the repository is younger than
+        # the window: nothing older exists, so later collections stop at the frontier too
+        # instead of walking the whole list again on every collection.
+        gh = FakeGH(runs=[[run(1, 0), run(2, 1)], [run(3, 2)]])
+        summary, store = sync_with(gh)
+        self.assertEqual(summary['runs_stop'], 'end')
+        self.assertTrue(store['runs_exhausted'])
+        self.assertEqual(store['first_day'], '2026-10-24')
+        gh = FakeGH(runs=[[run(4, 0), run(5, 1)], [run(6, 2), run(7, 3)], [run(8, 4), run(9, 5)]])
+        summary, store = sync_with(gh, store)
+        self.assertEqual(summary['runs_stop'], 'done')
+        self.assertEqual([call[1] for call in gh.calls if call[0] == 'runs'], [1, 2])
+
     def test_a_short_item_read_never_reports_the_history_complete(self):
         # The run history finished, but a refused pulls page leaves the trend cards short:
         # the read is not complete and the backfill flag must not be set.

@@ -154,7 +154,8 @@ class StoreTests(unittest.TestCase):
     def test_a_missing_file_loads_empty(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = daily_history.load(Path(tmp) / 'history.json')
-        self.assertEqual(set(store), {'schema', 'first_day', 'final_through', 'backfilled', 'runs', 'items', 'synced'})
+        self.assertEqual(set(store), {'schema', 'first_day', 'final_through', 'backfilled', 'runs_exhausted',
+                                      'runs', 'items', 'synced'})
 
     def test_a_write_and_read_round_trip(self):
         with tempfile.TemporaryDirectory() as tmp:

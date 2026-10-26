@@ -85,7 +85,8 @@ def sync(gh, repo, store, *, rules=None, default_branch="main", zone=DISPLAY_ZON
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     today = now.astimezone(zone).date()
     target = today - timedelta(days=1)
-    floor = _day_start(today - timedelta(days=WINDOW_DAYS), zone)
+    floor_day = today - timedelta(days=WINDOW_DAYS)
+    floor = _day_start(floor_day, zone)
     since_day = store.get("final_through")
     if full:
         stop_at = None
@@ -94,14 +95,21 @@ def sync(gh, repo, store, *, rules=None, default_branch="main", zone=DISPLAY_ZON
         # A first read can stop above the window floor (the page budget ran out, or a
         # page was refused) after the frontier has already moved to yesterday. Stopping
         # at the frontier from then on would never read the days below it, so keep
-        # walking to the floor until a read has actually reached it.
+        # walking to the floor until a read has actually reached it — or until a read
+        # ran off the end of the list, which means the repository holds nothing older
+        # and the window can never be filled any further. Both comparisons are made in
+        # the board's own days: ``floor`` is a UTC instant, its date is the day before.
         first_day = parse(store.get("first_day"))
-        if not store.get("backfilled") and (first_day is None or first_day.date() > floor.date()):
+        reached = first_day is not None and first_day.date() <= floor_day
+        if not store.get("backfilled") and not store.get("runs_exhausted") and not reached:
             stop_at = floor
     else:
         stop_at = floor
     done = (lambda rows: (_stamps(rows, "created_at") or now) < stop_at) if stop_at else None
     runs, runs_stop = _pager(gh, f"/repos/{repo}/actions/runs", {}, "workflow_runs", pages=run_pages, done=done)
+    if runs_stop == "end":
+        # The list has no older run: the window is as complete as this repository allows.
+        store["runs_exhausted"] = True
     summary = {"runs": len(runs), "runs_stop": runs_stop, "through": None, "prs": 0, "prs_stop": None,
                "prs_changed": 0, "issues": 0, "issues_stop": None, "issues_changed": 0, "complete": False}
     finished = runs_stop in ("end", "done")

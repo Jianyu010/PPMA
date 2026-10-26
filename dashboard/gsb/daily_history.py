@@ -34,7 +34,7 @@ FIELDS = {"prs": ("created", "closed", "merged"), "issues": ("created", "closed"
 
 def empty():
     return {"schema": SCHEMA, "first_day": None, "final_through": None, "backfilled": False,
-            "runs": {}, "items": {kind: {} for kind in KINDS}, "synced": {}}
+            "runs_exhausted": False, "runs": {}, "items": {kind: {} for kind in KINDS}, "synced": {}}
 
 
 def load(path):
@@ -50,6 +50,7 @@ def load(path):
         if isinstance(data.get(key), str):
             store[key] = data[key]
     store["backfilled"] = bool(data.get("backfilled"))
+    store["runs_exhausted"] = bool(data.get("runs_exhausted"))
     # A store is re-creatable, so a container of the wrong type reads as empty instead of
     # aborting the collection with an AttributeError.
     runs = data.get("runs")
