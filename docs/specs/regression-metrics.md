@@ -195,7 +195,9 @@ returns BLOCKED/exit 2. **Once both report files have been committed, a
 closed stdout pipe does not delete valid authenticated evidence**: stdout
 echo failure still exits 2 with a bounded diagnostic, but the complete
 create-only files remain available for inspection or a separately authorized
-upload. This protects against ordinary partial-report failures, not a power
+upload. The CLI explicitly flushes redirected/buffered stdout inside the guarded
+write so a broken pipe cannot fail later at interpreter shutdown with an
+unhandled exit 120; closed streams are treated as BLOCKED too. This protects against ordinary partial-report failures, not a power
 loss during publication; callers must check the process exit code **and**
 artifact completeness before uploading either file.
 
