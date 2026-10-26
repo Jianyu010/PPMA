@@ -140,7 +140,7 @@ jobs:
 
       - name: Install pinned dependencies
         id: install
-        run: uv sync ${{ vars.PPMA_UV_LOCK || '--locked' }}
+        run: uv sync ${PPMA_UV_LOCK:---locked}
 
       - name: Full offline gate (make check)
         id: check
@@ -160,11 +160,11 @@ jobs:
               echo "::error::BLOCKED: non-default agent needs a pinned model"
               exit 2
             fi
-            SOAK_MODEL=$(uv run --locked python -c \
+            SOAK_MODEL=$(uv run ${PPMA_UV_LOCK:---locked} python -c \
               'from ppma.bootstrap import DEFAULT_LLM_MODEL; print(DEFAULT_LLM_MODEL)')
           fi
           printf 'PPMA_LLM_MODEL=%s\nPPMA_AGENT_MODEL=%s\n' "$SOAK_MODEL" "$SOAK_MODEL" >> "$GITHUB_ENV"
-          uv run --locked python -m tests.scenarios run --tier weekly \
+          uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios run --tier weekly \
             --agent "$SOAK_AGENT" --agent-model "$SOAK_MODEL" \
             --backend openai-compat --platform linux \
             --max-calls "$SOAK_MAX_CALLS" --out "$RUNNER_TEMP/weekly-scenarios"
@@ -175,7 +175,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          make soak SOAK_ARGS="--synthetic --agent $SOAK_AGENT --agent-model $PPMA_LLM_MODEL --max-calls $SOAK_MAX_CALLS --out $RUNNER_TEMP/weekly-soak --agent-timeout $PPMA_AGENT_TIMEOUT"
+          make soak SOAK_ARGS="--agent $SOAK_AGENT --agent-model $PPMA_LLM_MODEL --max-calls $SOAK_MAX_CALLS --out $RUNNER_TEMP/weekly-soak --agent-timeout $PPMA_AGENT_TIMEOUT"
 
       - name: Full live system tests (make live)
         id: live
