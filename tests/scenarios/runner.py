@@ -218,6 +218,9 @@ def run(
         "agent_sha256": hashlib.sha256(agent.encode()).hexdigest(),
         "cases": [],
         "observed_calls_used": 0,
+        # The count is only a lower bound if a worker failed without a receipt.
+        "observed_calls_complete": True,
+        "attempts_skipped": 0,
         "state": "BLOCKED",
         "weekly_checkpoint": "NOT_AUTHORIZED",
         "stable_release": "NOT_AUTHORIZED",
@@ -280,31 +283,45 @@ def run(
             ]
             report["reason"] = "required scenario execution is not implemented"
             return 2
-        observations: list[dict[str, Any]] = []
         for scenario, case, digest in selected:
             for repeat in range(1, repeats + 1):
-                observation = _case_result(
-                    root,
-                    scenario,
-                    case,
-                    digest,
-                    agent=agent,
-                    model=model,
-                    backend=backend,
-                    platform=platform,
-                )
+                try:
+                    observation = _case_result(
+                        root,
+                        scenario,
+                        case,
+                        digest,
+                        agent=agent,
+                        model=model,
+                        backend=backend,
+                        platform=platform,
+                    )
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    # A worker may have spent real calls before an OS error.
+                    # Preserve earlier receipts and mark this cost as unknown.
+                    observation = {
+                        "scenario_id": scenario.id,
+                        "case_id": case.id,
+                        "case_sha256": digest,
+                        "implementation": case.implementation,
+                        "state": "BLOCKED",
+                        "reason": "attempt interrupted; physical call count unknown",
+                    }
                 observation["repeat"] = repeat
-                observations.append(observation)
+                report["cases"].append(observation)
+                used = observation.get("calls_used")
+                if type(used) is int and used >= 0:
+                    report["observed_calls_used"] += used
+                else:
+                    report["observed_calls_complete"] = False
+                report["attempts_skipped"] = report["planned_attempts"] - len(report["cases"])
                 # A hard failure or missing evidence must stop further paid work.
                 # Do not vote away an unverified hard assertion.
                 if observation["state"] != "OBSERVED_PASS":
                     break
-            if observations[-1]["state"] != "OBSERVED_PASS":
+            if report["cases"][-1]["state"] != "OBSERVED_PASS":
                 break
-        report["cases"] = observations
-        report["observed_calls_used"] = sum(
-            case_result.get("calls_used", 0) for case_result in report["cases"]
-        )
+        observations = report["cases"]
         if len(observations) == report["planned_attempts"] and all(
             item["state"] == "OBSERVED_PASS" for item in observations
         ):
