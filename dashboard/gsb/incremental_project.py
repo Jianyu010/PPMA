@@ -281,7 +281,8 @@ def build_snapshot(sync):
         key = line["key"]
         line_meta = {**meta, "default_branch": line["ref"]}
         line_index = {ident: project_run(row) for ident, row in index.items() if run_line[ident] == key}
-        ci = collect_ci(Context(_stored_ci(history, line_index), cfg, midnight, line_meta))
+        ci = collect_ci(Context(_stored_ci(history, line_index), cfg, midnight, line_meta,
+                                rules=sync.settings.get("workflows")))
         # Lanes read complete records (event, linked PRs, head repository) for the
         # displayed window only, plus the PRs that were open during it. Each
         # line keeps the same five lanes, including manually dispatched Nightly.

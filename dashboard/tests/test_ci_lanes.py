@@ -6,6 +6,8 @@ import unittest
 from unittest.mock import patch
 
 from gsb.ci_lanes import build_lanes, lane_of, pr_number, window_start
+from gsb.collectors import Context, collect_ci
+from gsb.config import Config
 from gsb.history import encode
 from gsb.incremental_project import build_snapshot
 from gsb.sync import Sync
@@ -263,6 +265,35 @@ class SnapshotLaneTests(unittest.TestCase):
         # Those rows are rewritten from the records once; records are untouched.
         self.assertTrue(any('/index/' in name for name in sync.history.changed))
         self.assertFalse(any('/records/' in name for name in sync.history.changed))
+
+
+class MainAggregateTests(unittest.TestCase):
+    class GH:
+        def get(self, path, params=None):
+            if path.endswith('/actions/workflows'):
+                return {'workflows': []}
+            if '/jobs' in path:
+                return {'jobs': []}
+            raise AssertionError(path)
+
+    def test_scheduled_runs_do_not_count_as_main(self):
+        def raw(ident, name, event, conclusion, created):
+            return {'id': ident, 'name': name, 'event': event, 'head_branch': 'main',
+                    'status': 'completed', 'conclusion': conclusion, 'created_at': created,
+                    'updated_at': created, 'run_started_at': created, 'run_attempt': 1,
+                    'workflow_id': 1, 'head_sha': 'a' * 40, 'display_title': name,
+                    'html_url': f'https://github.com/{REPO}/actions/runs/{ident}'}
+        # A failed Nightly is newer than the last gate run: it belongs to the daily
+        # lane and must not turn the main aggregate or red streak red.
+        runs = [raw(1, 'CI', 'push', 'success', '2026-09-22T04:00:00Z'),
+                raw(2, 'Nightly', 'schedule', 'failure', '2026-09-22T05:00:00Z')]
+        ctx = Context(gh=self.GH(), cfg=Config(repo=REPO), now=NOW,
+                      repo_meta={'default_branch': 'main'}, rules=RULES, lane_runs=runs)
+        ci = collect_ci(ctx)
+        self.assertEqual([row['id'] for row in ci['main_timeline']], [1])
+        self.assertEqual((ci['main']['failure'], ci['main']['success_rate']), (0, 100.0))
+        self.assertEqual(ci['red_streak_main'], 0)
+        self.assertEqual(ci['overall']['failure'], 1)
 
 
 if __name__ == '__main__':

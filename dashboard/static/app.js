@@ -410,7 +410,8 @@
       const times = runs.filter((r) => (r.outcome === 'success' || r.outcome === 'failure') && r.duration_s != null).map((r) => r.duration_s).sort((a, b) => a - b);
       const median = times.length ? Math.floor(times.length % 2 ? times[(times.length - 1) / 2] : (times[times.length / 2 - 1] + times[times.length / 2]) / 2) : null;
       const from = L.days[L.days.length - count];
-      return { ...lane, days, collected_since: lane.collected_since && lane.collected_since > from ? lane.collected_since : null, summary: { total: runs.length, success, failure, cancelled: by('cancelled'), running: by('running'), other: by('other'), success_rate: success + failure ? Math.round((success * 1000) / (success + failure)) / 10 : null, median_duration_s: median } };
+      // The boundary day is only partly read, so keep the bound when it lands on it.
+      return { ...lane, days, collected_since: lane.collected_since && (!from || lane.collected_since >= from) ? lane.collected_since : null, summary: { total: runs.length, success, failure, cancelled: by('cancelled'), running: by('running'), other: by('other'), success_rate: success + failure ? Math.round((success * 1000) / (success + failure)) / 10 : null, median_duration_s: median } };
     }) });
 
   function renderOverview(snap) {

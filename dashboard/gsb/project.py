@@ -188,6 +188,8 @@ def build_project(gh, repo, settings=None):
             except GitHubError:
                 doc["notices"].append({"section": section, "message": "GitHub 数据读取失败；未将缺失数据计为零。"})
     rules = settings.get("workflows", {})
+    # The CI aggregate classifies runs into the same lanes as the calendar.
+    context.rules = rules
     tagged = TaggedStore()
     raw_runs, coverage = {}, {}
     try:

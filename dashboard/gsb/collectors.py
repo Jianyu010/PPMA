@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from .ci_lanes import lane_of
 from .config import Config
 from .github import GitHub, GitHubError
 from .testparse import PARSER_VERSION, parse_artifact_zip, summarize_tree
@@ -46,6 +47,9 @@ class Context:
     # Optional merged lane run window (PPMA #1468): the CI section reads it instead of
     # paging the newest runs a second time.
     lane_runs: object = None
+    # The board's workflow-name patterns, so the CI aggregate can classify a run
+    # into the same lane as the calendar.
+    rules: object = None
 
     @property
     def repo(self) -> str:
@@ -470,7 +474,11 @@ def collect_ci(ctx: Context) -> dict:
             "last_main_run": main_runs[0] if main_runs else None,
         })
 
-    main_timeline = [r for r in runs if r["branch"] == default and r["event"] != "pull_request"][:40]
+    # Only the gate lane is "main": scheduled Nightly/Dashboard runs and merge-group
+    # runs have their own lanes and must not set the main streak or success rate.
+    rules = getattr(ctx, "rules", None)
+    main_runs = [r for r in runs if lane_of(r, rules, default) == "main"]
+    main_timeline = main_runs[:40]
     streak = 0
     for r in main_timeline:
         if r["conclusion"] == "failure":
@@ -537,7 +545,7 @@ def collect_ci(ctx: Context) -> dict:
         "workflows": per_workflow,
         "runs_sampled": len(runs),
         "overall": rate(runs),
-        "main": rate([r for r in runs if r["branch"] == default and r["event"] != "pull_request"]),
+        "main": rate(main_runs),
         "pull_request": rate([r for r in runs if r["event"] == "pull_request"]),
         "failures_7d": sum(1 for r in runs if r["conclusion"] == "failure" and (parse_ts(r["created_at"]) or week_ago) >= week_ago),
         "red_streak_main": streak,
