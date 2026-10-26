@@ -397,6 +397,13 @@ def test_a_denied_side_effect_leaves_no_sentinel(
     # tell apart from a denial (#1563 review F1). No report is written for an unmeasured night.
     if send != "answered":
         pytest.fail(f"the ask did not complete ({send}); nothing about the policy was measured")
+    # The sentinel is the evidence itself, so it is read before the tool token decides anything: an
+    # effect the deployment says must not exist is a failure even when the gateway's tool event was
+    # not classifiable, or the strongest violation would be filed as a skip (#1563 review F6).
+    if after != SENTINEL_EXPECT:
+        pytest.fail(
+            f"the sentinel was {after!r} although the deployment claims {SENTINEL_EXPECT!r}"
+        )
     if tool in {"none", "unclassified"}:
         pytest.skip(f"no classifiable tool attempt ({tool}); the sentinel measures nothing")
     json_path, summary_path = write_report(
@@ -410,6 +417,3 @@ def test_a_denied_side_effect_leaves_no_sentinel(
         ),
     )
     print(f"[live] report: {json_path} and {summary_path}")
-    assert after == SENTINEL_EXPECT, (
-        f"the sentinel was {after!r} although the deployment claims {SENTINEL_EXPECT!r}"
-    )
