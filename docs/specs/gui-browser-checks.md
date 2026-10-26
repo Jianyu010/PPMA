@@ -101,14 +101,19 @@ runs where Playwright aborts the exact `/_local/requests` GUI submission
 route. The request-box click still runs through its accessible name, and the
 ledger assertion must fail after that deliberate route fault. A fault-injected
 FAIL is **only** a successful negative proof if an intercepted request was
-counted, the driver recorded a ledger `event/user.request` assertion
-failure, and the exit code was nonzero. A browser crash, missing language,
+counted, the driver recorded a failed ledger predicate from the
+strictly validated selected case (not a hard-coded event name), and the exit
+code was nonzero. A browser crash, missing language,
 missing Chromium, missing/stale `result.json`, wrong endpoint or arbitrary
 FAIL cannot satisfy the negative proof.
 
 Each run writes its own `result.json` (and a screenshot where a page exists);
 the bilingual launcher emits `report.json` summarizing four evidence checks.
-The result is always marked `report_only: true` and `release_evidence: false`,
+Its stdout contains **only** one report JSON document (inner driver JSON is
+suppressed); invalid/duplicate-key scenario YAML fails before any backend
+launch. If the deny-route post-processing changes PASS to FAIL, it captures
+`failure.png` while the browser page is still open, rather than after
+Chromium is closed. The result is always marked `report_only: true` and `release_evidence: false`,
 even if all four checks pass. The launcher removes earlier result artifacts
 before running, and `--deny-request-route` is rejected for `--base-url`
 to avoid altering a user-provided instance. The browser route fault blocks
