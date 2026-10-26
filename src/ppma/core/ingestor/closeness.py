@@ -68,10 +68,16 @@ _CONTRACTION = re.compile(r"n't$|'s$|'m$|'re$|'ve$|'ll$|'d$|'$")
 
 Work = Mapping[str, Sequence[OpenWorkItem]]
 
+Must = Callable[[Entry], bool]
+"""The entries the ask cannot be right without, packed before everything and uncapped: the work
+PPMA has open on an entry and the entries that hold work (ADR-0039). There are only ever a few,
+and a record that cannot see one duplicates it or leaves the work unsettled, so no share of the
+budget may push them out (#1114, review F6)."""
+
 Keep = Callable[[Entry], bool]
-"""The entries a stage must see whether or not the ask shares a word with them (the gate keeps
-none). They are packed before the closest others, up to half the budget: word-sharing can no
-more push them out than a large kept set can crowd out the entries the ask is about (#1114,
+"""The entries the ask should see whatever the words say, within half the budget at most: the
+durable ``profile`` tier. Packed after ``Must`` and before the closest others, so word-sharing
+cannot push them out and a long tier cannot crowd out the entries the ask is about (#1114,
 review F1, F4)."""
 
 _KEPT_SHARE = 2
@@ -79,8 +85,9 @@ _KEPT_SHARE = 2
 
 The rest stays for the entries the ask is about. Without it a kept set that alone fills the
 budget — a space whose durable ``profile`` tier is long enough — would leave the model with
-nothing but work and profile entries, and it would create the entry a record needs instead of
-reaching the one that exists: the duplicates the slice is there to prevent.
+nothing but profile entries, and it would create the entry a record needs instead of reaching the
+one that exists: the duplicates the slice is there to prevent. The ``Must`` entries are outside
+the share: they are few, and a long profile tier must not evict them (#1114, review F6).
 """
 
 
@@ -171,17 +178,16 @@ def _ranked(
     surfaces: Surfaces,
     messages: Sequence[Message],
     *,
-    keep: Keep | None = None,
     about: Sequence[str] = (),
 ) -> list[Entry]:
-    """The active entries the ask may read, the kept ones first, then the closest (#950, #1114).
+    """The active entries the ask may read, closest first (#950, #1114).
 
     An entry's score is its best score over the events: a burst must see what **any** of its
     events comes near, and summing would let several vague matches outrank one exact one. The
     records the ask is about score too (``about``: their category, text and data), so an entry
     the event's payload does not name is still found through the record that names it.
     Ties go to the entry first seen, then to the id, so the same input always gives the same
-    order.
+    order. Which entries a stage packs before the rest is ``select``'s, not the ranking's.
     """
     wanted = [
         (_event_tokens(message), _event_ids(message), message.source.app) for message in messages
@@ -212,9 +218,7 @@ def _ranked(
             entry.entry_id,
         ),
     )
-    if keep is None:
-        return order
-    return [entry for entry in order if keep(entry)] + [entry for entry in order if not keep(entry)]
+    return order
 
 
 def _split(
@@ -240,28 +244,42 @@ def select(
     messages: Sequence[Message],
     *,
     budget: int,
+    must: Must | None = None,
     keep: Keep | None = None,
     about: Sequence[str] = (),
 ) -> tuple[list[Entry], list[Entry]]:
     """The entries closest to the events, under ``budget``, split ``(external, internal)``.
 
-    ``keep`` names the entries a stage must see whatever the words say, and ``about`` the text of
-    the records the ask is about, which scores like another event (#1114). The kept entries are
-    packed first, but only up to half the budget: the other half is the closest entries' whatever
-    the kept set is, and a kept entry over the share is packed last, with what is left (#1114,
-    review F4).
+    ``about`` is the text of the records the ask is about, which scores like another event
+    (#1114). ``must`` names the entries the ask cannot be right without and they are packed
+    first, uncapped; ``keep`` names the ones it should see whatever the words say, and they get
+    half the budget at most, ahead of the closest entries; whatever is over the share is packed
+    last, with what is left (review F4, F6).
     """
     if surfaces.size() <= budget:
         return surfaces.split()  # the whole surface fits: nothing to choose (review F1)
     available = budget - _FRAME_TOKENS
-    closest = _ranked(surfaces, messages, keep=keep, about=about)
-    kept = [entry for entry in closest if keep is not None and keep(entry)]
-    rest = [entry for entry in closest if keep is None or not keep(entry)]
+    closest = _ranked(surfaces, messages, about=about)
+    first = [entry for entry in closest if must is not None and must(entry)]
+    firsts = {entry.entry_id for entry in first}
+    shared = [
+        entry
+        for entry in closest
+        if entry.entry_id not in firsts and keep is not None and keep(entry)
+    ]
+    rests = firsts | {entry.entry_id for entry in shared}
+    rest = [entry for entry in closest if entry.entry_id not in rests]
     selected: list[Entry] = []
     taken: set[str] = set()
     used = 0
     held = 0
-    for entry in kept:  # the entries the stage must see, within its share of the budget
+    for entry in first:  # the entries without which the ask is wrong: they come before the share
+        cost = _line_tokens(entry, surfaces.open_work)
+        if used + cost <= available:
+            selected.append(entry)
+            taken.add(entry.entry_id)
+            used += cost
+    for entry in shared:  # the entries it should see, within its share of the budget
         cost = _line_tokens(entry, surfaces.open_work)
         if held + cost <= available // _KEPT_SHARE and used + cost <= available:
             selected.append(entry)
@@ -274,7 +292,7 @@ def select(
             selected.append(entry)
             taken.add(entry.entry_id)
             used += cost
-    for entry in kept:  # a kept entry over the share still gets what is left
+    for entry in shared:  # a kept entry over the share still gets what is left
         if entry.entry_id in taken:
             continue
         cost = _line_tokens(entry, surfaces.open_work)
@@ -293,6 +311,7 @@ def part(
     messages: Sequence[Message],
     *,
     budget: int,
+    must: Must | None = None,
     keep: Keep | None = None,
     about: Sequence[str] = (),
 ) -> SurfacePart:
@@ -304,7 +323,9 @@ def part(
     budget is no slice, and says so, though it is still rendered plain: a caller that wants the
     stable layout for a whole surface asks ``Surfaces.part`` instead (#677).
     """
-    external, internal = select(surfaces, messages, budget=budget, keep=keep, about=about)
+    external, internal = select(
+        surfaces, messages, budget=budget, must=must, keep=keep, about=about
+    )
     shown = tuple(entry.entry_id for entry in (*external, *internal))
     labels = labeller.sensitivity(active_sources(surfaces.entries))
     # Worked out on the first ``less`` only: an ask no engine refused pays nothing (review F5).
@@ -322,7 +343,7 @@ def part(
         entries = {entry_id: surfaces.entries[entry_id] for entry_id in kept}
         reduced = replace(surfaces, entries=entries)
         external_kept, internal_kept = select(
-            reduced, messages, budget=budget, keep=keep, about=about
+            reduced, messages, budget=budget, must=must, keep=keep, about=about
         )
         return (
             surface_blocks(external_kept, internal_kept, reduced.open_work),

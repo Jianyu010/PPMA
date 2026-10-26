@@ -9,11 +9,11 @@ stage controls.
 
 These asks read the part of the surface closest to what they judge instead: the ranking is
 ``closeness``'s (the gate's, #950), scored against the extracted records as well as the events,
-with the entries a record may have no word in common with yet still has to reach packed first —
-the work PPMA has open on an entry, the entries that hold work (ADR-0039) and the durable
-``profile`` tier — but over half the slice at most, so a long profile tier cannot crowd out the
-entries the records name. A surface that fits the budget is shown whole, so a small space, a
-replay cassette and a test surface read exactly what they read before.
+with the entries a record may have no word in common with yet still has to reach ahead of the
+closest others — the work PPMA has open on an entry and the entries that hold work (ADR-0039)
+first and uncapped, then the durable ``profile`` tier, which takes half the slice at most so it
+cannot crowd out the entries the records name. A surface that fits the budget is shown whole, so
+a small space, a replay cassette and a test surface read exactly what they read before.
 """
 
 from collections.abc import Iterable, Sequence
@@ -38,21 +38,22 @@ deciding their cost.
 """
 
 
-def _must_show(surfaces: Surfaces, entry: Entry) -> bool:
-    """Whether these asks must see ``entry`` whatever the events and records say.
+def _must(surfaces: Surfaces, entry: Entry) -> bool:
+    """Whether the ask is wrong without ``entry``, whatever the events and records say.
 
     A command's outcome or a reply may settle the work on an entry; a claim or a release names
-    the entry that holds work (ADR-0039); the durable tier speaks to what lasts, so a record that
-    matches nothing else still answers to it. Packed first, not merely weighted: enough
-    word-sharing entries would otherwise fill the budget ahead of them. They take half the slice
-    at most, so a long profile tier cannot fill it ahead of the entries the records name
-    (#1114, review F1, F4).
+    the entry that holds work (ADR-0039). Packed before everything and outside the profile's
+    share: there are only ever a few, and a record that cannot see one duplicates it or leaves
+    the work unsettled (#1114, review F1, F6).
     """
-    return (
-        bool(surfaces.open_work.get(entry.entry_id))
-        or entry.hold is not None
-        or entry.tier is Tier.PROFILE
-    )
+    return bool(surfaces.open_work.get(entry.entry_id)) or entry.hold is not None
+
+
+def _keep(entry: Entry) -> bool:
+    """Whether the ask should see ``entry`` whatever the words say: the durable tier, which
+    speaks to what lasts. Within half the budget, so a long profile cannot crowd out the entries
+    a record names (#1114, review F4)."""
+    return entry.tier is Tier.PROFILE
 
 
 def _about(records: Iterable[ExtractRecord]) -> list[str]:
@@ -94,6 +95,7 @@ def part(
         labeller,
         messages,
         budget=JURISDICTION_SLICE_TOKENS,
-        keep=lambda entry: _must_show(surfaces, entry),
+        keep=_keep,
+        must=lambda entry: _must(surfaces, entry),
         about=_about(records),
     )

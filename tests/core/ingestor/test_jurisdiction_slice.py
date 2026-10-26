@@ -284,6 +284,51 @@ async def test_a_profile_tier_past_the_budget_still_leaves_room_for_the_records_
     assert '"id": "parcel"' in shown
 
 
+async def test_a_profile_tier_that_shares_the_words_cannot_push_the_work_entries_out() -> None:
+    """The open work and the held entries are outside the profile's share (#1114, review F6).
+
+    The profile entries share the event's words and app, so they outrank the entry a command is
+    about; it shares nothing, so only its being outside the share keeps it in the slice.
+    """
+    ingestor, agent, state = build(SCRIPT)
+    await seed(
+        state,
+        _shaped(entry("pending", text=f"A quiet diary page {_body()}", source_app="diary"), MEAL),
+        *[
+            _shaped(
+                entry(f"p{index:04d}", text=f"Lunch of 1200 kcal {_body()}", tier=Tier.PROFILE),
+                MEAL,
+            )
+            for index in range(60)
+        ],
+    )
+    await write(
+        state,
+        SPACE,
+        [
+            Delta(
+                "surface/work/c1",
+                {
+                    "kind": "command",
+                    "id": "c1",
+                    "about": ["pending"],
+                    "type": "diary.digest",
+                    "title": "a query",
+                    "issued_at": at(-1).isoformat(),
+                    "status": "open",
+                },
+            )
+        ],
+    )
+
+    await ingestor.ingest(SPACE, message(), skip_gate=False, decision_id=DECISION)
+
+    _, shown = _asked(agent, prompts.JURISDICTION)
+    assert measure(shown, "") <= JURISDICTION_SLICE_TOKENS
+    assert '"id": "p0059"' not in shown, "the profile tier alone is past the share"
+    assert '"id": "pending"' in shown
+
+
 async def test_record_field_names_are_not_closeness_words() -> None:
     """A record scores for its words, not for being a record (#1114, review F5).
 

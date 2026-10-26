@@ -370,10 +370,11 @@ Level 2:
 contradict each other:
 
 > The surface is too large to show whole, so you see the part of it closest to what you are
-> judging: the entries sharing words or ids with it, the entries of the same app, and the work and
-> profile entries PPMA holds, which take at most half the part so the entries closest to what you
-> judge always fit. Judge only against these. Nothing outside them is offered here, so create the
-> entry a record needs when none of these fits; a later trim merges what overlaps.
+> judging: the entries sharing words or ids with it, the entries of the same app, the entries PPMA
+> has work open on or holds from a claim, and the profile entries, which take at most half the part
+> so the entries closest to what you judge always fit. Judge only against these. Nothing outside
+> them is offered here, so create the entry a record needs when none of these fits; a later trim
+> merges what overlaps.
 
 Each such proposal records `size` in its basis: `before=<tokens> level=<n> after=<tokens>
 created=<n> changed=<n>`, where `before` and `level` are what the framing was given (measured on
