@@ -228,6 +228,7 @@ _CONTENTS_TARGET = {
     "path": {"type": "string", "maxLength": 1024},
     "ref": {"type": ["string", "null"], "minLength": 1, "maxLength": 255},
 }
+_FILE_PATH = {"type": "string", "minLength": 1, "maxLength": 1024}
 _PR = {"repo": _REPO, "number": _N}
 _WORK = {
     "work": {
@@ -294,12 +295,15 @@ MANIFEST = AppManifest(
         _tool(
             "read_repository_file",
             "Read a UTF-8 source file from a GitHub repository with the linked account's "
-            "access. Accepts optional branch, tag or commit ref and 1-based line windows. "
-            "At most 200 lines or 16000 characters per call; use next_line to continue. "
+            "access. Accepts optional branch, tag or commit ref and 1-based line/column "
+            "windows. At most 200 lines or 16000 characters per call; use next_line and "
+            "next_column together to continue, even through minified long lines. "
             "Binary files, >1 MiB files and unsupported content are refused.",
             {
                 **_CONTENTS_TARGET,
+                "path": _FILE_PATH,
                 "start_line": {"type": "integer", "minimum": 1},
+                "start_column": {"type": "integer", "minimum": 1},
                 "max_lines": {"type": "integer", "minimum": 1, "maximum": 200},
             },
             ["repo", "path"],

@@ -124,12 +124,13 @@ Other flags: `--port` (default 8791), `--data-dir` (default `~/.local/share/ppma
   `python -m ppma_code.replay EVENTS.json` replays a day of ledger events through this and
   prints what PPMA would have heard.
 - **Browses source files on request (#1536):** `code.list_repository_files` lists one directory
-  (root by default) on GitHub; `code.read_repository_file` reads 1-based UTF-8 line windows.
+  (root by default) on GitHub; `code.read_repository_file` reads 1-based UTF-8 line/column windows.
   Both use the linked GitHub token, including private repositories the user can access; they are
   read-only (`effect: none`), do not search local disk or execute code, and accept an optional
   branch, tag or commit ref. Directory pages are capped at 100 entries with `next_offset`; a
   directory at GitHub's 1000-entry cap reports `incomplete`. Files are limited to 1 MiB total
-  and 200 lines / 16000 characters returned per call. Continue from `next_line` for more text;
+  and 200 lines / 16000 characters returned per call. Continue with the pair `next_line` and
+  `next_column` for more text, including long minified lines; empty files report zero lines.
   binary/non-UTF-8 and oversize files fail clearly, as do missing files and GitHub authorization
   failures. The connector does **not** clone into a dispatched agent's workspace; that remains
   a separate environment capability.
