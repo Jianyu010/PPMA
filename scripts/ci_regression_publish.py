@@ -69,6 +69,8 @@ def stage_records(
                 raise MetricsError("invalid scenario case evidence")
             if case.get("status") == "active" and case.get("verdict") != "PASS":
                 raise MetricsError("non-green active case in completed run")
+        if not any(case.get("status") == "active" for case in cases):
+            raise MetricsError("green scenario has no active case metrics")
     records = extract(run, expected_sha)
     if not records or len(records) > MAX_PUBLISH_RECORDS:
         raise MetricsError("missing or excessive eligible metrics for publication")
@@ -112,7 +114,16 @@ def stage_records(
                 f"({type(cleanup_error).__name__}); inspect before retrying"
             )
         if isinstance(exc, OSError):
-            raise MetricsError("metric publication staging failed; do not upload") from exc
+            # Never include a private source/destination filename in CI logs.
+            # errno and strerror are enough to distinguish ENOSPC from EACCES.
+            reason = type(exc).__name__
+            if exc.errno is not None:
+                reason += f" errno={exc.errno}"
+                if exc.strerror:
+                    reason += f" ({exc.strerror[:120]})"
+            raise MetricsError(
+                f"metric publication staging failed; do not upload ({reason})"
+            ) from exc
         raise
     return {
         "state": "READY_FOR_UPLOAD",
