@@ -1,10 +1,10 @@
 """The Anki app's review events and its opt-in card-write tool (#1002).
 
 Reading review outcomes is the first capability: one ``anki.review_recorded`` per answered card,
-and one ``anki.weak_topic`` when the same deck topic lapses repeatedly. Card text never leaves
-the collection: an event names decks, card and note ids, tags and scheduling numbers, never a
-field value. ``anki.add_note`` exists only when the owner starts the connector with
-``--allow-writes``, and PPMA asks before it is ever called.
+and one ``anki.weak_topic`` when the same deck topic lapses repeatedly. No event carries card
+text: it names decks, card and note ids, tags and scheduling numbers, never a field value.
+``anki.add_note`` exists only when the owner starts the connector with ``--allow-writes``, and
+PPMA asks before it is ever called.
 """
 
 from typing import Any
