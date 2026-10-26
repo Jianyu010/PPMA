@@ -369,6 +369,32 @@ class WeeklyReceiptTests(unittest.TestCase):
                 assert result["artifact_sha256"] == {}
                 assert set(result) == set(verified)
 
+    def test_untrusted_hashes_fields_and_private_reasons_are_blocked(self) -> None:
+        """An apparently successful verifier must not publish malformed/private receipts."""
+        gh = MockGH()
+        verified = inspect(gh, gh.download, repo=REPO, run_id=RUN_ID, attempt=ATTEMPT, sha=A)
+        assert verified["state"] == "OBSERVED_PASS"
+        cases = (
+            {**verified, "proven_nightly_sha": "x" * 40},
+            {
+                **verified,
+                "artifact_sha256": {**verified["artifact_sha256"], "audit": "g" * 64},
+            },
+            {**verified, "job_results": {**verified["job_results"], "untrusted": "success"}},
+            {**verified, "reason": "sensitive\\ncontent"},
+            {**verified, "reason": "x" * 257},
+            {**verified, "state": "BLOCKED", "job_results": {"untrusted": "success"}},
+            {**verified, "state": "FAIL", "artifact_sha256": {"weekly": "z" * 64}},
+        )
+        for candidate in cases:
+            with self.subTest(candidate=candidate):
+                result = self.fallback(json.dumps(candidate), outcome="success")
+                assert result["state"] == "BLOCKED"
+                assert result["reason"] == "verifier incomplete or invalid; no trusted evidence"
+                assert result["proven_nightly_sha"] is None
+                assert result["job_results"] == {}
+                assert result["artifact_sha256"] == {}
+
     def test_valid_observation_retained_only_after_successful_verifier(self) -> None:
         gh = MockGH()
         verified = inspect(gh, gh.download, repo=REPO, run_id=RUN_ID, attempt=ATTEMPT, sha=A)
