@@ -10,6 +10,8 @@ Minor bump (0.x): execution-policy defaults by effect (ADR-0045, PPMA#1102).
   `none` 0.0; `send` 0.85 (never consulted: a send is always asked). An explicit value wins.
 - The bridge refreshes a policy row still at `origin: default` when its manifest default changes;
   `learned` and `user` rows stay. A command without a confidence is asked, whatever the threshold.
+- Pydantic floor raised to `>=2.10`: the computed default uses a `default_factory` that reads the
+  validated manifest data, which 2.9 treats as a zero-argument factory and fails on.
 
 Additive (PPMA#1482): every HTTP status has its own `ErrorResponse.error` code.
 - New code constants in `ppma_contracts.errors`: `BAD_REQUEST` (`bad_request`, 400 and any
