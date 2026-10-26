@@ -66,12 +66,21 @@ def project_completed_reply(
     """
     if validated_report != "pong":
         raise ValueError("A2A reply fixture: synthetic report was not pong")
-    if not isinstance(raw, Mapping) or not isinstance(raw.get("result"), Mapping):
+    if not isinstance(raw, Mapping):
+        raise ValueError("A2A reply fixture: missing result")
+    if "error" in raw:
+        raise ValueError("A2A reply fixture: remote error envelope")
+    if not isinstance(raw.get("result"), Mapping):
         raise ValueError("A2A reply fixture: missing result")
     if not isinstance(raw["result"].get("task"), Mapping):
         raise ValueError("A2A reply fixture: missing task")
     if not expected_request_id or not expected_context_id:
         raise ValueError("A2A reply fixture: missing expected request identity")
+    status = raw["result"]["task"].get("status")
+    if not isinstance(status, Mapping) or status.get("state") != "TASK_STATE_COMPLETED":
+        raise ValueError("A2A reply fixture: nonterminal task")
+    if set(status) != {"state"}:
+        raise ValueError("A2A reply fixture: unexpected status fields")
     # A synthetic success fixture must not silently erase an auxiliary tool/effect
     # artifact. The production parser ignores it for answer extraction, but this
     # evidence recorder is deliberately stricter: omission could hide side effects.
@@ -83,6 +92,21 @@ def project_completed_reply(
         or artifacts[0].get("name") != "response"
     ):
         raise ValueError("A2A reply fixture: unexpected artifact")
+    artifact = artifacts[0]
+    if not set(artifact).issubset({"name", "artifactId", "parts", "metadata"}):
+        raise ValueError("A2A reply fixture: unexpected artifact fields")
+    metadata = artifact.get("metadata", {})
+    if not isinstance(metadata, Mapping) or (
+        metadata and (set(metadata) != {"external_session_id"} or metadata["external_session_id"] != expected_context_id)
+    ):
+        raise ValueError("A2A reply fixture: unexpected artifact metadata")
+    parts = artifact.get("parts")
+    if not isinstance(parts, list) or len(parts) not in (1, 2):
+        raise ValueError("A2A reply fixture: unexpected parts shape")
+    if not all(isinstance(part, Mapping) and set(part) == {"text"} and part["text"] == "pong" for part in parts):
+        raise ValueError("A2A reply fixture: unexpected part content")
+    # v0.2.7 duplicates a one-token streamed reply as the final assembled part.
+    # Accept only that exact restatement; do not silently drop arbitrary extra data.
     try:
         parsed = parse_final_response(raw, expected_request_id, expected_context_id)
     except PermanentInferenceError:
