@@ -240,7 +240,7 @@ def test_case_binding_rejects_tampered_browser_evidence(tmp_path: Path, defect: 
     else:
         evidence["case_ledger"] = [{"kind": "event", "type": "other", "count": ">=1"}]
     result.write_text(json.dumps(evidence), encoding="utf-8")
-    with pytest.raises(ValueError, match="GUI result case (digest|ledger) mismatch"):
+    with pytest.raises(ValueError, match=r"GUI result case (digest|ledger) mismatch"):
         validate(path, _SHA, selected)
 
 
@@ -251,7 +251,7 @@ def test_expected_case_must_be_strict_valid_manifest(tmp_path: Path) -> None:
     invalid.write_text("synthetic fixture", encoding="utf-8")
     report["case"] = str(invalid)
     path.write_text(json.dumps(report), encoding="utf-8")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Input should be a valid dictionary"):
         validate(path, _SHA, invalid)
 
 
