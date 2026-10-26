@@ -203,7 +203,10 @@ def parse_final_response(response: object, request_id: str, context_id: str) -> 
             if any(field in part for field in ("file", "data", "url", "raw")):
                 raise PermanentInferenceError("A2A response includes unsupported non-text data")
             value = part.get("text")
-            if not isinstance(value, str) or not value.strip():
+            # A part is a segment of the answer, not an answer of its own: the gateway strips
+            # the chunks it streams, so one of them can be blank, and blank text must not fail
+            # the reply it belongs to (#1512).
+            if not isinstance(value, str):
                 raise PermanentInferenceError("A2A response includes unsupported non-text data")
             if _is_tool_trace(value):
                 # Leading tool events are working state. A marker after answer text
@@ -221,10 +224,19 @@ def parse_final_response(response: object, request_id: str, context_id: str) -> 
         raise PermanentInferenceError("A2A missing final text response")
     if _restates_its_parts(texts):
         # The pinned gateway streams one text part per token and appends the assembled answer
-        # as a last part: keeping both would report the answer twice, and reporting only the
-        # stream would lose its separators. The last part is the answer.
+        # as a last part: keeping both would report the answer twice, and the assembled part is
+        # the answer exactly as served.
         texts = texts[-1:]
-    report = "\n".join(texts)
+    # The parts of one artifact are consecutive segments of its text, not blocks of their own.
+    # The gateway streams one part per token and strips it, so a boundary can fall inside a
+    # word (``Jian`` + ``yu010``): a separator inserted here would be formatting the reply
+    # never had, which is what turned a streamed answer into one fragment per line (#1512).
+    # Concatenating keeps every character the gateway sent; only a space it removed itself at
+    # a boundary stays lost, and the assembled part above carries the answer exactly when the
+    # gateway serves it.
+    report = "".join(texts)
+    if not report.strip():
+        raise PermanentInferenceError("A2A response carries no text")
     if len(report.encode("utf-8")) > MAX_REPORT_BYTES:
         raise PermanentInferenceError("A2A final report exceeds allowed byte size")
     return report
