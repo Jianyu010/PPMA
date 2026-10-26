@@ -165,7 +165,10 @@ the Linux `ppma-gate` runner, and installs pinned Playwright `1.57.0` and its
 matching Chromium **only for this invocation** using `uv run --with`.
 It runs the four isolated EN/ZH normal and broken-route request-box cases,
 checks that `report.json` binds to the run SHA and contains four verified
-results, and uploads synthetic evidence with seven-day retention. An absent
+results using an explicit fail-closed validator (also under `python -O`), and
+uploads synthetic evidence with seven-day retention. Missing upload paths fail
+the job; non-`main` dispatches fail rather than producing a green skipped job.
+The job has a 60-minute outer timeout to leave time for evidence upload. An absent
 runner, package download, browser dependency, actual click, route intercept,
 or ledger assertion fails or blocks the run; no skipped/missing browser is PASS.
 The workflow never calls a real model and does not change PR CI, nightly,
@@ -177,6 +180,15 @@ choose `main`, and dispatch. The run page's
 `result.json`, and screenshots for failed browser cases where a page existed.
 Inspect the exact SHA, `status`, `verified`, and denied-route count; a
 workflow success is still **report-only**, not a release acceptance decision.
+
+**Runner admission:** The `ppma-gate` runner's `ACTIONS_RUNNER_HOOK_JOB_STARTED`
+allowlist must also admit exactly `gui-report.yml@refs/heads/main`. The
+repository's `tools/ci/gate-job-started` has that entry and is checked by
+`tests/ci/test_gate_hook_allowlist.py`, but a repository commit does **not**
+update an already installed hook on the runner host. The operator must deploy
+this exact main-only allowlist on the Linux gate host before dispatch; otherwise
+the run must remain BLOCKED/FAIL, never count as browser evidence. Do not
+weaken the hook or allow PR-sourced workflows to run on `ppma-gate`.
 
 **Remaining:** This opt-in `--with` pin is transitional, not the requested
 optional test-only uv dependency group in `pyproject.toml`/`uv.lock`.
