@@ -301,9 +301,7 @@ def test_empty_sibling_scenario_cannot_disappear_from_published_metrics() -> Non
     with tempfile.TemporaryDirectory() as root:
         tmp = Path(root)
         report = example_run()
-        report["scenarios"].append(
-            {"id": "unfinished-sibling", "verdict": "PASS", "cases": []}
-        )
+        report["scenarios"].append({"id": "unfinished-sibling", "verdict": "PASS", "cases": []})
         with pytest.raises(MetricsError, match="empty scenario case"):
             stage_records(
                 _write(tmp, report),
@@ -315,9 +313,7 @@ def test_empty_sibling_scenario_cannot_disappear_from_published_metrics() -> Non
         assert not (tmp / "publish").exists()
 
 
-def test_cli_surfaces_cleanup_error_without_ready_claim(
-    tmp_path: Path, capsys: Any
-) -> None:
+def test_cli_surfaces_cleanup_error_without_ready_claim(tmp_path: Path, capsys: Any) -> None:
     """Both an original write failure and a failed cleanup stay visible."""
     source = _write(tmp_path, example_run())
     output = tmp_path / "publish"
