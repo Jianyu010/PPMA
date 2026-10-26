@@ -216,9 +216,7 @@ def main(argv: list[str] | None = None) -> int:
         # Render and validate both outputs before publishing either one.
         rendered = json.dumps(report, sort_keys=True, allow_nan=False) + "\n"
         markdown = (
-            markdown_summary(report) + _provenance_markdown(report)
-            if args.markdown_out
-            else None
+            markdown_summary(report) + _provenance_markdown(report) if args.markdown_out else None
         )
         targets = [path for path in (args.out, args.markdown_out) if path is not None]
         if len(set(targets)) != len(targets) or any(
