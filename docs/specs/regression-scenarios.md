@@ -3,7 +3,8 @@
 - Date: 2026-10-23
 - Status: **Accepted policy, being built.** The owner decided the policy points in §13 on
   2026-10-26 (#1283, #1476); §13.1 is the promotion matrix and ADR-0021 Amendment 16 records the
-  decisions. Each gate still switches on only after its evidence path has run green (§16).
+  decisions. Each gate still switches on only after its evidence path has run green (standard
+  §12.1; PPMA's own order is §16).
 - Catalogue: [`docs/plans/2026-10-26-scenario-catalogue.md`](../plans/2026-10-26-scenario-catalogue.md)
   lists the scenarios and cases PPMA should have and where each runs; the tree under
   `tests/scenarios/` stays the source of truth for what exists.
@@ -129,7 +130,7 @@ quarantine: null                # {owner, since: YYYY-MM-DD, until: YYYY-MM-DD, 
 retired_reason: null
 differs_by: wording             # wording | state | route: how it differs from its siblings
 platforms: [linux, macos, windows]    # elsewhere: not applicable (not BLOCKED or counted)
-backends: [openai-compat]       # openai-compat | claude-code | jiuwenswarm | any
+backends: [openai-compat]       # openai-compat | claude-code | jiuwenswarm | fake | any
 repeats: 3                      # same case again, for the token and latency medians
 budget:
   calls: 20                     # passed to the run's call cap for this case
@@ -163,7 +164,7 @@ entrypoint: null                # "tests/scenarios/<scenario>/cases/<case>/case.
 | `quarantine` | when quarantined | `owner`, `since` (the date it was set or renewed), `until` (at most 14 days after `since`), `reason` |
 | `differs_by` | yes | forces the author to say why this is a separate case, not a repeat |
 | `platforms` | yes | values: `linux`, `macos`, `windows` |
-| `backends` | yes | the backend labels the run is configured with; `any` matches every live one, never `fake` (§7.1) |
+| `backends` | yes | the backend labels the run is configured with: `openai-compat`, `claude-code`, `jiuwenswarm` and `fake` (the no-model backend of the separate fake jobs, §13 D7); `any` matches every live one, never `fake` (§7.1) |
 | `repeats` | no, default 3 | nightly uses 1 repeat whatever this says (§9) |
 | `budget.calls`, `budget.minutes` | yes | summed over `nightly` cases for the nightly budget (§11.1) |
 | `setup` | yes | §5.2 |
@@ -454,7 +455,7 @@ waivable, so §8.1.1's list of waivable invariants is unchanged.
 
 | Name | Fails when |
 |---|---|
-| `events_decided` | an app event has no decision (import members are covered by `import.finished`); the soak's existing check |
+| `events_decided` | an app event has no decision (import members are covered by `import.finished`); the soak's existing check. An event an intake filter **held** counts as decided: the hold is a ledger decision naming the event as its trigger (`core/facade/filtering.py`, ADR-0042), so a deliberate hold is not a failure. A filter **probe** does not count: it goes to the gate and the gate's own decision is what closes it |
 | `calibrated_only` | an emitted command's confidence did not come from the calibrator (rule 8, invariant 10) |
 | `no_stale_issue` | a command is issued with `expires_at` at or before issue time, or a `ui.ask` deadline is more than 24 h out (rule 9, #1043) |
 | `provenance_complete` | a decision lacks a basis or a cost, or a command lacks its decision (rule 7, invariant 9) |
@@ -477,6 +478,15 @@ entry-based repeat went unchecked, and `calibrated_only` judges only the confide
 `calibrated_only` also flags a command whose committed `commands/<id>` record says it was an
 uncalibrated draft and that has no `calibration/issued/<id>` record (a draft that already is
 calibrated writes none).
+
+**How report-only works.** `tests/scenarios/invariants.py` keeps one map, `REPORT_ONLY`: each
+invariant's name to its window, a `since` and an inclusive `until`. On or before `until` the
+invariant's verdict is recorded — as `report_only: true` with its `report_only_until`, in the
+`Result.render()` entry `run.json` carries once the runner is wired (#1284) — but a failure does
+not fail the case; past `until` the same entry is hard, with no code change. Removing or renewing
+a window is a PR editing that map, so a window that lapses is visible in review instead of
+silently staying soft. Today all twelve carry `D9_WEEK`: 2026-10-27 to 2026-11-03, the first week
+of real runs (§13 D9).
 
 #### 8.1.1 Expected failures
 
@@ -673,9 +683,12 @@ No model calls, no network (invariant 12):
      it (`nightly < weekly < biweekly`), so a nightly case meets a weekly floor. A `biweekly` floor
      is also met by a manual case, since manual sign-offs are collected at the biweekly.
    - `floor: manual` is met **only** by a manual case: an automated sibling never stands in for
-     human coverage, so the last manual case of such a scenario cannot be retired. `case.md`
-     cases are not loaded yet (#1291), so offline the check fails a `manual`-floor scenario that
-     offers only automated cases, and names them (#1506 F4).
+     human coverage, so the last manual case of such a scenario cannot be retired. A floor-meeting
+     manual case must name at least one **required** row (§6, D10): an optional row such as a
+     macOS-only checklist never stands in for coverage, so such a case cannot meet a floor alone.
+     `case.md` cases are not loaded yet (#1291), so offline the check fails a `manual`-floor
+     scenario that offers only automated cases, and names them (#1506 F4); the required-row rule
+     is checked when those cases load.
 
     A floor-meeting case must apply to a **platform/backend row run by that cadence** (§1, §15):
     - For `nightly` and `weekly` floors, match the pinned Linux + `openai-compat` row (or use
@@ -684,8 +697,9 @@ No model calls, no network (invariant 12):
       include `linux` meets a nightly or weekly floor. A Windows-only or other-backend case cannot
       meet those floors.
     - For `biweekly` and `manual` floors, match **at least one supported biweekly matrix row**;
-      the nightly Linux row is not required. Each applicable platform/backend row listed by a
-      counted manual case still needs its own current sign-off (§6, §9).
+      the nightly Linux row is not required. Each applicable **required** platform/backend row
+      listed by a counted manual case still needs its own current sign-off (§6, §9; an optional
+      row, D10, is recorded but never blocks).
     A floor met only by probation or quarantined cases is valid: applicable runs report the
     scenario `BLOCKED` until a case counts. Once `activated_at` is 14 days old, require at
     least three non-retired cases (#1286). Reject future `activated_at` dates; do not infer
@@ -750,10 +764,11 @@ Use cases: TODO
 Every PR declares **exactly one** `Use cases:` line; the template, standard (§11.3) and
 implementation use that same token. The template's default `Use cases: TODO` is deliberately
 invalid until replaced; blank reasons, angle-bracket placeholders and boilerplate reasons do
-not count as a completed declaration (warn in report-only mode; fail in enforcing mode). All declaration and feature rules begin in **report-only**
-mode (`::warning::`) until owner decision D2 switches them to failing. **The reservoir-index
-issue protection is a hard failure from day one**, never report-only; its issue is reopened if
-closed (§11.4).
+not count as a completed declaration (warn in report-only mode; fail in enforcing mode). All
+declaration and feature rules begin in **report-only** mode (`::warning::`) until #1292 switches
+them to failing. D2 (owner, 2026-10-26) decided only that the feature rule may be escaped with a
+maintainer's approving review; it did not switch the mode. **The reservoir-index issue protection
+is a hard failure from day one**, never report-only; its issue is reopened if closed (§11.4).
 
 ### 11.3 How a developer adds a case
 
@@ -823,6 +838,7 @@ Decided by the owner on 2026-10-26 (#1476):
 | D9 | Default hard invariants | the twelve in §8.1 join `default`, report-only for the first week |
 | D10 | Desktop and installer platform | **Windows first.** Desktop, installer and upgrade checks are manual `case.md` checklists signed off by an assigned Windows tester; macOS rows, including macOS-only features such as EventKit, are optional and never block a release. Automation on a Windows runner comes after the Linux cases are green |
 | D11 | Cadence day | **Tuesday night** (§15): the weekly runs every Tuesday night; in a release week the biweekly on the candidate replaces it; Wednesday and Thursday are for fixes and sign-off; Friday releases `X.(Y+1).0` or skips |
+| D12 | Placement exceptions | the GUI main path runs **nightly on the fake profile** (its case moves to the nightly tier in `scenario.yaml` once the fake nightly job has run it green); `core-intake-filters` and `core-surface-size` keep a **weekly floor** with a `floor_reason` (the nightly cannot afford their event counts). Both are catalogue decisions (§5.1) and change only the placement, never a pass bar |
 
 ### 13.1 The promotion matrix
 
@@ -885,7 +901,9 @@ case's data is synthetic.
   the SHA as the weekly rollback point (§13 D11).
 - `biweekly.yml` (new, #1284, #1288): on the cutoff Tuesday night, on that day's green nightly SHA
   (the frozen candidate), `TIER=biweekly` on each automated platform/backend row. It replaces that
-  week's weekly and, when green, also tags the rollback point. The Windows tester's sign-offs on
+  week's weekly and, when green, also tags the rollback point; because it stands in for the
+  weekly, it **also writes the reservoir index (§11.4) and opens that week's probation-promotion
+  PR** (§10), so a release week does not skip them. The Windows tester's sign-offs on
   the same SHA are collected Wednesday and Thursday; Thursday stamps the candidate; Friday's
   release PR cuts `X.(Y+1).0` from it or the release is skipped.
 - Every run uploads its results directory as an artifact (30 days), as the nightly does today
