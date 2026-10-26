@@ -983,14 +983,16 @@ changes before any linked implementation starts.
    retry. The weekly runs every selected case — active, probation, and quarantined ones, which run
    but count only once their date has passed — with three repeats under a hard `WEEKLY_MAX_CALLS`
    cap (starting near 1,500), and passes with ≥1 counted case while reporting the rate and warning
-   below 2/3; probation cases run there and are promoted by the run's PR once they pass (spec §7.1,
-   §10). The biweekly needs ≥2/3 per required row. The nightly live budget is 300 calls and 45
-   minutes. Fake-profile cases run in their own parallel job under their own minute cap, outside
-   the live budget. A provider `budget_exceeded` is BLOCKED (infrastructure), never PASS. New or
-   changed cases start in probation and count after one weekly in which they passed — the run's own
-   verdict does not gate that promotion PR (§10) — or one PASS sign-off for a manual case;
-   quarantine needs an owner, a reason and at most 14 days, after which the case counts again. A
-   hard-invariant failure overrides every vote, however the repeats or the judge voted (spec §8.1).
+   below 2/3; probation cases run there and are promoted by the run's PR once they pass on the
+   run's exact SHA and current `case_hash`, whatever the checkpoint's verdict — a stale pass
+   promotes nothing (spec §7.1, §10). The biweekly needs ≥2/3 per required row. The nightly live
+   budget is 300 calls and 45 minutes. Fake-profile cases run in their own parallel job under their
+   own minute cap, outside the live budget. A provider `budget_exceeded` is BLOCKED
+   (infrastructure), never PASS. New or changed cases start in probation and count after one
+   weekly in which they passed — the run's own verdict does not gate that promotion PR (§10) — or
+   one PASS sign-off for a manual case; quarantine needs an owner, a reason and at most 14 days,
+   after which the case counts again. A hard-invariant failure overrides every vote, however the
+   repeats or the judge voted (spec §8.1).
 4. **Human acceptance, Windows first (D1, D10).** Biweekly manual rows are separate required
    sign-offs on the exact candidate SHA, carrying the `case_hash`, platform, backend, agent,
    model and tester; they are not votes. Desktop, installer and upgrade checks are `case.md`
