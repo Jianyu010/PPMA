@@ -7,8 +7,8 @@ import os
 import sys
 from pathlib import Path
 
-from tests.scenarios.schema import ValidationProblem, load_reservoir
 from tests.scenarios.runner import run
+from tests.scenarios.schema import ValidationProblem, load_reservoir
 
 
 def main(argv: list[str] | None = None) -> int:
