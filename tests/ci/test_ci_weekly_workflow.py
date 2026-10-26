@@ -320,7 +320,15 @@ def test_weekly_fake_lane_is_exact_sha_model_free_and_read_only() -> None:
 
 
 def test_weekly_fake_candidate_import_with_poisoned_runner_safe_path(tmp_path: Path) -> None:
-    """A runner-level -P must not hide the authenticated tests.scenarios module."""
+    """A runner-level -P must not hide either authenticated Weekly scenario module."""
+    for job in ("weekly", "weekly_fake"):
+        scenario = next(
+            step["run"]
+            for step in _jobs()[job]["steps"]
+            if step.get("id") == "scenarios"
+        )
+        assert "env -u PYTHONPATH -u PYTHONSAFEPATH" in scenario
+        assert "python -m tests.scenarios run" in scenario
     if shutil.which("bash") is None:
         pytest.skip("The production Actions lane uses bash on Linux")
     package = tmp_path / "tests" / "scenarios"
