@@ -135,6 +135,26 @@ unit-test stubs as actual GUI proof. The scenario remains `documented/NOT_RUN`
 until a real Linux `/app/` run proves both positive and broken-route cases,
 with a verified runner and exact SHA.
 
+## Dual-case route-fault and manifest binding (#1511)
+
+Both checked-in GUI seeds intentionally finish with a bilingual request-box
+`fill` and `click` followed by `wait: settled` and a `user.request >=1`
+ledger predicate. Consequently the `/_local/requests` fault is exercised by
+**both** seeds, including `settings-controls` after its settings walk. An
+offline manifest contract test rejects removal or renaming of that final
+request sequence; if a future case does not submit a request, it needs its
+own declared negative rather than borrowing this route-fault protocol.
+
+The manual report validator strictly parses the expected case YAML and
+compares its normalized SHA-256 digest and ledger predicates with **each**
+browser driver's `result.json`, not just the report wrapper's `case` path.
+The digest is calculated from the schema-validated mapping actually executed
+by the browser driver. This catches accidental cross-case result substitution
+and mismatched artifacts, including a copied report with its path relabeled;
+it is a consistency check, **not** a signed provenance attestation against an
+attacker able to rewrite the whole artifact. Evidence remains report-only and
+must be obtained from the trusted, exact-SHA Linux runner before promotion.
+
 ## Coverage and remaining work
 
 Two seeds declare the planned split from #1293: `web-request-box` currently at
