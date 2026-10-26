@@ -97,13 +97,20 @@ def project_completed_reply(
         raise ValueError("A2A reply fixture: unexpected artifact fields")
     metadata = artifact.get("metadata", {})
     if not isinstance(metadata, Mapping) or (
-        metadata and (set(metadata) != {"external_session_id"} or metadata["external_session_id"] != expected_context_id)
+        metadata
+        and (
+            set(metadata) != {"external_session_id"}
+            or metadata["external_session_id"] != expected_context_id
+        )
     ):
         raise ValueError("A2A reply fixture: unexpected artifact metadata")
     parts = artifact.get("parts")
     if not isinstance(parts, list) or len(parts) not in (1, 2):
         raise ValueError("A2A reply fixture: unexpected parts shape")
-    if not all(isinstance(part, Mapping) and set(part) == {"text"} and part["text"] == "pong" for part in parts):
+    if not all(
+        isinstance(part, Mapping) and set(part) == {"text"} and part["text"] == "pong"
+        for part in parts
+    ):
         raise ValueError("A2A reply fixture: unexpected part content")
     # v0.2.7 duplicates a one-token streamed reply as the final assembled part.
     # Accept only that exact restatement; do not silently drop arbitrary extra data.
