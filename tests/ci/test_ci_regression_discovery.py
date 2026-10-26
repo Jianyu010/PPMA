@@ -141,7 +141,6 @@ def test_discovery_with_no_artifacts_is_not_a_green_baseline() -> None:
     assert details["missing_artifact"] == 7
 
 
-
 def test_discovery_finds_named_metric_after_many_unrelated_artifacts() -> None:
     gh = FakeDiscovery()
     metric = gh.artifacts[5][0]
