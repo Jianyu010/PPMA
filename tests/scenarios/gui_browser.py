@@ -38,6 +38,21 @@ class GuiCaseError(ValueError):
     """A case was malformed or a required browser/backend action failed."""
 
 
+class GuiLedgerError(GuiCaseError):
+    """The selected case's ledger predicate was not met by the recorded evidence.
+
+    The structured spec travels with the exception so a failure artifact can prove *which*
+    predicate failed, not merely that some error mentioned the ledger (#1461 F5).
+    """
+
+    def __init__(self, spec: dict[str, str], found: int) -> None:
+        super().__init__(
+            f"ledger {spec['kind']}/{spec['type']}: expected {spec['count']}, found {found}"
+        )
+        self.predicate = {key: spec[key] for key in ("kind", "type", "count")}
+        self.found = found
+
+
 def _origin(base_url: str) -> str:
     parsed = urlsplit(base_url)
     if (
@@ -146,7 +161,8 @@ def _read_json(origin: str, path: str) -> dict[str, Any]:
     return _local_json(origin, "GET", path)
 
 
-def _check_ledger(origin: str, spec: Any, *, after: int = 0) -> None:
+def _validate_ledger_spec(spec: Any) -> re.Match[str]:
+    """Accept only a fully specified ``{kind, type, count}`` ledger predicate."""
     if not isinstance(spec, dict) or set(spec) != {"kind", "type", "count"}:
         raise GuiCaseError("ledger predicate must declare kind, type and count")
     if not all(isinstance(spec[k], str) for k in ("kind", "type", "count")):
@@ -154,6 +170,11 @@ def _check_ledger(origin: str, spec: Any, *, after: int = 0) -> None:
     match = re.fullmatch(r">=(\d+)", spec["count"])
     if not match:
         raise GuiCaseError("GUI ledger count currently supports only >=N")
+    return match
+
+
+def _check_ledger(origin: str, spec: Any, *, after: int = 0) -> None:
+    match = _validate_ledger_spec(spec)
     ledger = _read_json(origin, f"/_local/ledger?space=me&after={after}&limit=10000")
     head = ledger.get("head")
     if not isinstance(head, int) or isinstance(head, bool) or head < after:
@@ -178,9 +199,7 @@ def _check_ledger(origin: str, spec: Any, *, after: int = 0) -> None:
         for row in entries
     )
     if found < int(match.group(1)):
-        raise GuiCaseError(
-            f"ledger {spec['kind']}/{spec['type']}: expected {spec['count']}, found {found}"
-        )
+        raise GuiLedgerError(spec, found)
 
 
 def _guard(
@@ -283,6 +302,13 @@ def run(
                     raise GuiCaseError("case must declare nonempty steps")
                 if not isinstance(predicates, list) or not predicates:
                     raise GuiCaseError("case must declare nonempty predicates")
+                for predicate in predicates:
+                    if not isinstance(predicate, dict) or set(predicate) != {"ledger"}:
+                        raise GuiCaseError("GUI runner currently supports ledger predicates only")
+                    _validate_ledger_spec(predicate["ledger"])
+                # The artifact names the predicates this run selected, so a failure can be
+                # checked against the case that actually ran rather than free text (#1461 F5).
+                outcome["case_ledger"] = [predicate["ledger"] for predicate in predicates]
                 for step in steps:
                     if not isinstance(step, dict) or len(step) != 1:
                         raise GuiCaseError("each scenario step must contain one operation")
@@ -299,13 +325,17 @@ def run(
                     else:
                         raise GuiCaseError(f"unsupported GUI scenario step: {next(iter(step))}")
                 for predicate in predicates:
-                    if not isinstance(predicate, dict) or set(predicate) != {"ledger"}:
-                        raise GuiCaseError("GUI runner currently supports ledger predicates only")
                     _check_ledger(origin, predicate["ledger"], after=cursor)
                 outcome["status"] = "PASS"
             except Exception as original_error:
                 # Preserve the first failure if cleanup raises a second exception.
                 outcome["error"] = f"{type(original_error).__name__}: {original_error}"
+                if isinstance(original_error, GuiLedgerError):
+                    outcome["failure"] = {
+                        "kind": "ledger",
+                        "predicate": original_error.predicate,
+                        "found": original_error.found,
+                    }
                 raise
             finally:
                 # Make the *final* denial verdict before capturing screenshots or
