@@ -22,8 +22,11 @@ The command requires the source `run_id` to equal
 `actions-<GITHUB_RUN_ID>-<GITHUB_RUN_ATTEMPT>`, the exact 40-character
 SHA, PASS verdict, one or more valid active cases, exactly three green
 contiguous repeats, and no more than 256 sanitized records. A top-level PASS
-cannot hide a failed scenario or failed active case: the publisher refuses the
-entire run rather than uploading only the passing subset. Non-active cases
+cannot hide a failed scenario, an empty/incomplete scenario case list, or a failed
+active case: the publisher refuses the entire run rather than uploading only
+the passing subset. The current scenario result contract has no authoritative
+"skipped scenario" representation; a non-PASS scenario is rejected until the
+runner defines an explicit, verifiable not-applicable state (OpenCode F6). Non-active cases
 remain excluded from baseline history. It validates
 numeric values and record identity with the same `extract()` as the
 historical comparator. It refuses an existing output directory, writes only into a fresh private
@@ -54,3 +57,8 @@ runner, long-session CPU/RSS, five green comparable historical Actions runs,
 a one-command verified candidate report, #1288 actual platform E2E/manual
 sign-off and #1283 owner-approved release policy remain open. No release or
 PR merge gate is changed by this incremental producer staging support.
+
+If temporary staging cleanup also fails, the CLI emits a separate `BLOCKED cleanup:`
+line identifying the hidden directory to inspect; this never permits upload.
+An additional offline negative checks that a partially populated green run with
+an empty scenario cannot publish any records. These checks are not real-run evidence.
