@@ -50,6 +50,8 @@ jobs:
 
       - name: Provision the locked Playwright's matching Chromium
         timeout-minutes: 12
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ppma-gui-browsers
         shell: bash
         run: |
           set -euo pipefail
@@ -58,6 +60,8 @@ jobs:
 
       - name: Execute isolated EN/ZH request-box and Settings control cases
         timeout-minutes: 24
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ppma-gui-browsers
         shell: bash
         run: |
           set -euo pipefail
@@ -86,6 +90,59 @@ jobs:
               "tests/scenarios/gui-controls/cases/$case/case.yaml" || status=1
           done
           exit "$status"
+
+      - name: Execute canonical fake GUI scenario cases (report-only)
+        # Separate from the existing manifest-bound positive/negative report. This exercises
+        # the #1284 worker path, not merely the stand-alone GUI driver.
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        env:
+          CANDIDATE_SHA: ${{ github.sha }}
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ppma-gui-browsers
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run ${PPMA_UV_LOCK:---locked} --group gui python -m tests.scenarios run \
+            --tier weekly --backend fake --agent fake --agent-model fake \
+            --platform linux --max-calls 0 --out .ppma/gui-results/scenario-runner
+
+      - name: Verify both canonical cases and SHA-bound zero-call receipts
+        if: always()
+        shell: bash
+        env:
+          CANDIDATE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          root = Path(".ppma/gui-results/scenario-runner")
+          report = json.loads((root / "scenario-execution.json").read_text())
+          required = {("gui-controls", "web-request-box"), ("gui-controls", "settings-controls")}
+          observed = {
+              (case["scenario_id"], case["case_id"])
+              for case in report["cases"]
+              if case["state"] == "OBSERVED_PASS" and case.get("calls_used") == 0
+          }
+          if (
+              report.get("candidate_sha") != os.environ["CANDIDATE_SHA"]
+              or report.get("backend") != "fake"
+              or report.get("observed_calls_used") != 0
+              or not required.issubset(observed)
+              or len(report["cases"]) != report.get("selected_cases")
+          ):
+              raise SystemExit("fake GUI scenario receipt is incomplete or mismatched")
+          for _, case_id in sorted(required):
+              for language in ("en", "zh"):
+                  outcome = json.loads(
+                      (root / "cases" / "gui-controls" / case_id / language / "result.json").read_text()
+                  )
+                  if outcome.get("status") != "PASS" or outcome.get("language") != language:
+                      raise SystemExit(f"fake GUI case/language did not pass: {case_id}/{language}")
+          print("GUI_SCENARIO_OBSERVED_ONLY: exact SHA, both cases, both languages, zero model calls")
+          PY
 
       - name: Upload synthetic browser evidence (not release evidence)
         if: always()
