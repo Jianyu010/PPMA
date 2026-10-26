@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any, cast
 
 import yaml  # type: ignore[import-untyped]
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/cadence-evidence.yml"
 
 
-def _jobs() -> dict:
+def _jobs() -> dict[str, Any]:
     """Parse the actual Actions workflow, never invoking GitHub or a model."""
     workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     assert isinstance(workflow, dict)
-    return workflow["jobs"]
+    return cast(dict[str, Any], workflow["jobs"])
 
 
 def test_weekly_is_pinned_to_authenticated_nightly_not_moving_main() -> None:
