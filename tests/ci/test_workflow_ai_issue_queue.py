@@ -38,8 +38,16 @@ def test_candidate_script_needs_no_checkout_or_sibling_files(tmp_path: Path) -> 
     fixture = tmp_path / "empty-issues.json"
     fixture.write_text(json.dumps([]), encoding="utf-8")
     result = subprocess.run(
-        [sys.executable, str(ROOT / "scripts/ci_issue_autonomy.py"),
-         "--repo", "Jianyu010/PPMA", "--issue-file", str(fixture), "--format", "markdown"],
+        [
+            sys.executable,
+            str(ROOT / "scripts/ci_issue_autonomy.py"),
+            "--repo",
+            "Jianyu010/PPMA",
+            "--issue-file",
+            str(fixture),
+            "--format",
+            "markdown",
+        ],
         cwd=tmp_path,
         check=True,
         capture_output=True,
