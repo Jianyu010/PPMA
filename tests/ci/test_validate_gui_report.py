@@ -1,0 +1,138 @@
+"""Offline negatives for the manual GUI report's exact-SHA evidence contract (#1293)."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from scripts.ci.validate_gui_report import validate
+
+_SHA = "a" * 40
+_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _report(tmp_path: Path) -> tuple[Path, dict[str, Any]]:
+    root = tmp_path / "gui"
+    root.mkdir()
+    rows: list[dict[str, Any]] = []
+    for language in ("en", "zh"):
+        for mode in ("normal", "broken-route"):
+            expected = "PASS" if mode == "normal" else "FAIL"
+            result = root / language / mode / "result.json"
+            result.parent.mkdir(parents=True)
+            result.write_text(
+                json.dumps(
+                    {
+                        "language": language,
+                        "status": expected,
+                        "ledger_after": 0,
+                        "denied_request_count": 1,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            rows.append(
+                {
+                    "language": language,
+                    "mode": mode,
+                    "expect": expected,
+                    "observed": expected,
+                    "verified": True,
+                    "result": str(result),
+                }
+            )
+    report: dict[str, Any] = {
+        "head_sha": _SHA,
+        "status": "PASS",
+        "report_only": True,
+        "release_evidence": False,
+        "checks": rows,
+    }
+    path = root / "report.json"
+    path.write_text(json.dumps(report), encoding="utf-8")
+    return path, report
+
+
+def test_complete_bilingual_report_is_valid(tmp_path: Path) -> None:
+    """Both languages and both route modes are required."""
+    path, _ = _report(tmp_path)
+    validate(path, _SHA)
+
+
+@pytest.mark.parametrize(
+    "defect",
+    [
+        "wrong_sha",
+        "wrong_status",
+        "release_flag",
+        "missing_case",
+        "duplicate_case",
+        "unverified",
+        "wrong_expect",
+        "wrong_observed",
+        "wrong_result_path",
+        "route_not_intercepted",
+        "invalid_ledger_cursor",
+    ],
+)
+def test_invalid_gui_report_fails_closed(tmp_path: Path, defect: str) -> None:
+    """A fabricated PASS or absent negative proof is never sufficient."""
+    path, report = _report(tmp_path)
+    checks = report["checks"]
+    if defect == "wrong_sha":
+        report["head_sha"] = "b" * 40
+    elif defect == "wrong_status":
+        report["status"] = "FAIL"
+    elif defect == "release_flag":
+        report["release_evidence"] = True
+    elif defect == "missing_case":
+        checks.pop()
+    elif defect == "duplicate_case":
+        checks[-1] = checks[0]
+    elif defect == "unverified":
+        checks[0]["verified"] = False
+    elif defect == "wrong_expect":
+        checks[0]["expect"] = "FAIL"
+    elif defect == "wrong_observed":
+        checks[0]["observed"] = "FAIL"
+    elif defect == "wrong_result_path":
+        checks[0]["result"] = str(tmp_path / "other.json")
+    elif defect == "route_not_intercepted":
+        broken = Path(checks[1]["result"])
+        evidence = json.loads(broken.read_text(encoding="utf-8"))
+        evidence["denied_request_count"] = 0
+        broken.write_text(json.dumps(evidence), encoding="utf-8")
+    elif defect == "invalid_ledger_cursor":
+        normal = Path(checks[0]["result"])
+        evidence = json.loads(normal.read_text(encoding="utf-8"))
+        evidence["ledger_after"] = -1
+        normal.write_text(json.dumps(evidence), encoding="utf-8")
+    path.write_text(json.dumps(report), encoding="utf-8")
+    with pytest.raises(ValueError):
+        validate(path, _SHA)
+
+
+def test_python_optimized_mode_does_not_disable_report_validation(tmp_path: Path) -> None:
+    """A stale SHA must fail even with -O and PYTHONOPTIMIZE=1."""
+    path, report = _report(tmp_path)
+    report["head_sha"] = "b" * 40
+    path.write_text(json.dumps(report), encoding="utf-8")
+    env = {**os.environ, "GITHUB_SHA": _SHA, "PYTHONOPTIMIZE": "1"}
+    completed = subprocess.run(
+        [sys.executable, "-O", "scripts/ci/validate_gui_report.py", str(path)],
+        cwd=_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert completed.returncode == 1
+    assert "stale or unbound report" in completed.stderr
+    assert "GUI_REPORT_ONLY_PASS" not in completed.stdout
