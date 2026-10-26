@@ -196,7 +196,8 @@ Nothing carries over between cases or repeats.
   isolated `ppma serve --profile fake --agent fake --auth dev` process (`ui: web`). `languages`
   lists the interface languages the case runs in (`en`, `zh`), one browser run per language; a
   translated control names both. Chromium and Playwright come from the opt-in `gui` dependency
-  group and a manual Linux runner workflow, never from `make check` (#1293).
+  group and the D7 report-only GUI Nightly lane (or its strict manual dispatch), never from
+  `make check` (#1293).
 - **No clock moves.** The default path runs on the wall clock (ADR-0031). Times in steps and
   payloads are relative to the run's start: `at: -2d`, `at: +3h`, `at: now`.
 
@@ -828,7 +829,7 @@ all cases being in probation:
 | `backends` | `backends-same-answer` on openai-compat and jiuwenswarm | the soak's agent options | nightly on one pinned backend; all at biweekly |
 | `missions` | `missions-dispatch-kinds` (investigation, execution, cron, custom trigger; stop; postpone) | `tests/live` dispatch tests | weekly |
 | `install` | `install-clean`, `install-upgrade` | an automated weekly case on Linux from `scripts/ci_upgrade.py`, plus a manual `case.md` per platform | weekly (floor_reason: platforms) |
-| `gui` | `gui-controls` | `/app/` headless-browser seeds (#1293): request box and settings controls are weekly/probation/automated on Linux fake only; trusted gate evidence and nightly live main path are **not yet** established; Electron and native windows manual | weekly (awaiting trusted fake gate proof and promotion) |
+| `gui` | `gui-controls` | `/app/` headless-browser seeds (#1293): the nightly request-box core and the weekly settings controls are probation/automated on Linux fake and execute in the D7 report-only lane (EN/ZH, zero calls, CN tier-1 pool; run 40377307929). A live-model configure → Test → feed-answer main path is **not yet** established; Electron and native windows manual | weekly (probation; promotion pending) |
 | `linking` | `linking-native-app` | `tests/native_app`, `make conformance-linking` | weekly |
 
 The soak's two phases move into `history-import-then-operate`; once that scenario has been green

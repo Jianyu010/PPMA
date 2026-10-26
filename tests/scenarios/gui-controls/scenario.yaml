@@ -1,14 +1,21 @@
 id: gui-controls
 title: Every key GUI control performs its advertised action
 goal: >
-  The web GUI controls remain accessible and correctly bound to the owner routes: weekly
-  request-box and Settings/General/Privacy/Import/Proactivity/Backup/export/Apps/model/About
-  control seeds in English and 简体中文. Fake Linux cases have an executable entrypoint,
-  but trusted runner evidence and live nightly main-path coverage remain outstanding.
+  The web GUI controls remain accessible and correctly bound to the owner routes: the nightly
+  request-box core and the weekly Settings/General/Privacy/Import/Proactivity/Backup/export/
+  Apps/model/About control seeds, in English and 简体中文. Both cases run today in the
+  report-only fake lane; a live-model configure → Test → request → feed-answer main path needs
+  a model-bearing trusted runner and is not claimed.
 family: gui
 feature_issue: 1293
 owner: "@Jianyu010"
 status: active
 floor: weekly
-floor_reason: Linux fake GUI cases have a scenario-worker entrypoint but remain probation until trusted ppma-gate evidence and D7 fake cadence execution; no live nightly model/Test/feed-answer proof yet. Electron shell and native question windows stay manual under #1288 until a desktop runner exists.
+floor_reason: >-
+  The fake cases now execute in the D7 report-only lane (EN/ZH, zero model calls, CN tier-1
+  pool) but stay probation until a §15 promotion PR walks a green weekly, so the floor remains
+  weekly. A live-model configure → Test → request → feed-answer path cannot run yet: no trusted
+  runner has both the pinned Chromium and model credentials, and a feed question has no
+  deterministic GUI seed. Electron shell and native question windows stay manual under #1288
+  until a desktop runner exists.
 hard_invariants: default

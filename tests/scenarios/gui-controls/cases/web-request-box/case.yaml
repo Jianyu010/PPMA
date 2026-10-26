@@ -1,11 +1,13 @@
 id: web-request-box
 title: Request box submits a synthetic user request
-# Planned nightly main-path core of #1293: the owner's words reach the ledger through /app/.
-# Keep this seed weekly until trusted ppma-gate evidence and live main-path coverage;
-# a probation/automated fake case cannot establish live nightly coverage.
-tier: weekly
+# The nightly main-path core of #1293 (D12, #1283): the owner's words reach the ledger through
+# /app/. A nightly-tier case is still selected by the weekly run, so it keeps running there while
+# probation lasts. Live-model configure/Test/feed-answer coverage is a separate main-path case
+# and is not claimed here.
+tier: nightly
 status: probation
-# Executable by the Linux fake scenario worker, but probation is not trusted ppma-gate PASS.
+# Executed by the D7 report-only fake lane in both languages with zero model calls; probation is
+# not a promoted PASS.
 implementation: automated
 differs_by: route
 platforms: [linux]
