@@ -228,12 +228,8 @@ def test_corrupt_attempt_judge_min_score_pin_cannot_abort_or_leak_json() -> None
         )
         case_vote = vote_case(original, trusted, tier="weekly", today=TODAY)
         assert case_vote.verdict == "STALE"
-        summary = vote_scenario(
-            (case_vote,), tier="weekly", expected_case_ids=(original.id,)
-        )
-        report = render_scenario(
-            summary, (original,), trusted, run_id="corrupt-judge-threshold"
-        )
+        summary = vote_scenario((case_vote,), tier="weekly", expected_case_ids=(original.id,))
+        report = render_scenario(summary, (original,), trusted, run_id="corrupt-judge-threshold")
         audit = report["cases"][0]["attempts"][0]
         assert report["verdict"] == "BLOCKED"
         assert audit["verdict"] == "STALE"
