@@ -10,8 +10,12 @@ GitHub Actions API. Only after that job succeeds does weekly fetch the
 The new job attempts the pinned tree's uv sync, make check, full
 tests.scenarios run --tier weekly, make soak and make live, in that
 order. Mandatory failures fail the job. The soak and live steps cannot start
-unless the scenario runner succeeded. This avoids spending live-model calls
-on a manifest that is only documented and has no executor.
+unless the scenario runner succeeded; `make live` additionally requires a
+successful soak and an uncancelled run. This avoids spending live-model calls
+on a manifest that is only documented and has no executor, or after a
+known failed/cancelled soak. The self-hosted job runs setup-uv unconditionally.
+SHA selection and receipt-generation Python execute outside the reusable
+workspace with `PYTHONSAFEPATH=1`, preventing cwd stdlib shadowing.
 
 **Known blocking dependency:** as of 2026-10-26, #1285's checked-in
 tests/scenarios/__main__.py accepts only check and index; the scenario
