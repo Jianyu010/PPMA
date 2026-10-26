@@ -162,7 +162,7 @@ def _provenance_markdown(report: dict[str, Any]) -> str:
             f"{source['case_finished_at'] or 'not eligible'} | "
             f"{rank if rank is not None else '—'} | {source['role']} |"
         )
-    return "\\n".join(lines) + "\\n"
+    return "\n".join(lines) + "\n"
 
 
 def _write_new(path: Path, content: bytes) -> None:
@@ -207,7 +207,7 @@ def main(argv: list[str] | None = None) -> int:
             case_id=args.case,
         )
         # Render and validate both outputs before publishing either one.
-        rendered = json.dumps(report, sort_keys=True, allow_nan=False) + "\\n"
+        rendered = json.dumps(report, sort_keys=True, allow_nan=False) + "\n"
         markdown = (
             markdown_summary(report) + _provenance_markdown(report)
             if args.markdown_out
@@ -234,9 +234,9 @@ def main(argv: list[str] | None = None) -> int:
             except OSError:
                 pass
         if isinstance(exc, MetricsError):
-            parser.exit(2, f"BLOCKED: {exc}\\n")
+            parser.exit(2, f"BLOCKED: {exc}\n")
         # Never include tokens, API response bodies or private runner paths.
-        parser.exit(2, "BLOCKED: authenticated comparison evidence unavailable\\n")
+        parser.exit(2, "BLOCKED: authenticated comparison evidence unavailable\n")
     return 0
 
 
