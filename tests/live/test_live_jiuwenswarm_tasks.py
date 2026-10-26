@@ -169,7 +169,9 @@ def test_a_running_send_is_visible_while_pending(
     thread.join(timeout=180)
     print(f"[live] pending states: {seen}; send replied: {bool(replies)}")
     if "TASK_STATE_WORKING" in seen:
-        if working:
+        # Project only when a fixture is wanted: the pending-state measurement is not a place for a
+        # recording shape to fail it, the same rule the cancel check follows.
+        if RECORD and working:
             _record(
                 "jiuwenswarm-task-listing-working.json",
                 project_task_listing(
