@@ -1,0 +1,300 @@
+"""Offline failure-path tests for a completed, authenticated Weekly (#1284)."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import socket
+import unittest
+import zipfile
+from copy import deepcopy
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+
+from scripts.ci_weekly_proof import ARTIFACTS, JOBS, _zip_json, inspect
+
+A = "a" * 40
+B = "b" * 40
+REPO = "Jianyu010/PPMA"
+RUN_ID = 72
+ATTEMPT = 2
+
+
+def zipped(members: dict[str, object]) -> bytes:
+    raw = io.BytesIO()
+    with zipfile.ZipFile(raw, "w", zipfile.ZIP_DEFLATED) as archive:
+        for path, value in members.items():
+            archive.writestr(path, json.dumps(value, sort_keys=True))
+    return raw.getvalue()
+
+
+def fake_data() -> tuple[
+    dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], dict[int, bytes]
+]:
+    run = {
+        "id": RUN_ID,
+        "run_attempt": ATTEMPT,
+        "name": "Cadence evidence (report-only)",
+        "path": ".github/workflows/cadence-evidence.yml",
+        "event": "schedule",
+        "head_branch": "main",
+        "head_sha": A,
+        "head_repository": {"full_name": REPO},
+        "status": "completed",
+        "conclusion": "success",
+    }
+    jobs = []
+    for name, steps in JOBS.items():
+        steps_data = [
+            {
+                "name": step + (" Weekly cases" if step == "Execute zero-model-call" else ""),
+                "status": "completed",
+                "conclusion": "success",
+            }
+            for step in steps
+        ]
+        jobs.append(
+            {
+                "name": name,
+                "run_id": RUN_ID,
+                "run_attempt": ATTEMPT,
+                "status": "completed",
+                "conclusion": "success",
+                "steps": steps_data,
+            }
+        )
+
+    night = {"state": "PASS", "sha": B, "run_id": 11, "attempt": 3}
+    receipt = {
+        "candidate_sha": B,
+        "nightly_run_id": 11,
+        "nightly_attempt": 3,
+        "mode": "report-only; no promotion",
+        "state": "BLOCKED",
+        "weekly_checkpoint": "NOT_AUTHORIZED",
+    }
+    scenario = {
+        "candidate_sha": B,
+        "tier": "weekly",
+        "state": "BLOCKED",
+        "weekly_checkpoint": "NOT_AUTHORIZED",
+        "backend": "fake",
+        "repeats_per_case": 1,
+        "planned_attempts": 1,
+        "cases": [{"state": "OBSERVED_PASS"}],
+        "observed_calls_used": 0,
+        "observed_calls_complete": True,
+    }
+    live_scenario = {
+        **scenario,
+        "backend": "openai-compat",
+        "repeats_per_case": 3,
+        "planned_attempts": 3,
+        "cases": [{"state": "OBSERVED_PASS"} for _ in range(3)],
+        "observed_calls_used": 3,
+    }
+    payloads: dict[str, dict[str, object]] = {
+        "audit": {"audit.json": {"latest_proven_nightly": night}},
+        "weekly": {
+            "weekly-execution.json": receipt,
+            "weekly-scenarios/scenario-execution.json": live_scenario,
+        },
+        "weekly_fake": {
+            "weekly-fake-execution.json": receipt,
+            "weekly-fake/scenario-execution.json": scenario,
+        },
+    }
+    archives = {i: zipped(payloads[name]) for i, name in enumerate(ARTIFACTS, 1)}
+    artifacts = []
+    for i, name in enumerate(ARTIFACTS, 1):
+        archive = archives[i]
+        artifacts.append(
+            {
+                "id": i,
+                "name": f"{ARTIFACTS[name][0]}-{RUN_ID}-{ATTEMPT}",
+                "digest": "sha256:" + hashlib.sha256(archive).hexdigest(),
+                "expired": False,
+                "workflow_run": {"id": RUN_ID, "head_sha": A, "head_branch": "main"},
+            }
+        )
+    return run, jobs, artifacts, archives
+
+
+class MockGH:
+    def __init__(self) -> None:
+        self.run, self.jobs, self.artifacts, self.archives = fake_data()
+        self.calls = 0
+        self.recheck: dict[str, Any] | None = None
+
+    def call(self, method: str, path: str) -> dict[str, Any]:
+        assert method == "GET", "write attempted by read-only evidence collector"
+        assert path == f"/actions/runs/{RUN_ID}"
+        self.calls += 1
+        return deepcopy(self.recheck if self.calls == 2 and self.recheck is not None else self.run)
+
+    def pages(self, path: str, *, key: str, limit: int) -> list[dict[str, Any]]:
+        assert limit <= 3
+        if key == "jobs":
+            assert path == f"/actions/runs/{RUN_ID}/attempts/{ATTEMPT}/jobs"
+            return deepcopy(self.jobs)
+        assert key == "artifacts"
+        assert path == f"/actions/runs/{RUN_ID}/artifacts"
+        return deepcopy(self.artifacts)
+
+    def download(self, artifact_id: int) -> bytes:
+        return self.archives[artifact_id]
+
+
+class WeeklyProofTests(unittest.TestCase):
+    def assess(self, gh: MockGH) -> dict[str, Any]:
+        with patch.object(socket.socket, "connect", side_effect=AssertionError("network")):
+            return inspect(gh, gh.download, repo=REPO, run_id=RUN_ID, attempt=ATTEMPT, sha=A)
+
+    def test_complete_evidence_is_observed_but_never_authorizes_tag(self) -> None:
+        gh = MockGH()
+        report = self.assess(gh)
+        assert report["state"] == "OBSERVED_PASS", report
+        assert report["source_sha"] == A
+        assert report["proven_nightly_sha"] == B
+        assert set(report["artifact_sha256"]) == set(ARTIFACTS)
+        assert gh.calls == 2
+        assert all(
+            report[field] == "NOT_AUTHORIZED"
+            for field in (
+                "weekly_checkpoint",
+                "latest_weekly_pass",
+                "biweekly_candidate",
+                "stable_release",
+            )
+        )
+
+    def test_red_weekly_or_skipped_fake_cannot_count_as_complete(self) -> None:
+        for state in ("failure", "cancelled", "skipped"):
+            gh = MockGH()
+            gh.run["conclusion"] = state
+            assert self.assess(gh)["state"] != "OBSERVED_PASS"
+        gh = MockGH()
+        gh.jobs[2]["conclusion"] = "skipped"
+        assert self.assess(gh)["state"] == "BLOCKED"
+
+    def test_missing_step_and_partial_scenario_never_pass(self) -> None:
+        gh = MockGH()
+        gh.jobs[1]["steps"][1]["conclusion"] = "skipped"
+        assert self.assess(gh)["state"] == "BLOCKED"
+        gh = MockGH()
+        # Simulates uploaded full-weekly receipt without a single real case attempt.
+        with zipfile.ZipFile(io.BytesIO(gh.archives[2])) as source:
+            payload = {name: json.loads(source.read(name)) for name in source.namelist()}
+        payload["weekly-scenarios/scenario-execution.json"]["cases"] = []
+        gh.archives[2] = zipped(payload)
+        gh.artifacts[1]["digest"] = "sha256:" + hashlib.sha256(gh.archives[2]).hexdigest()
+        assert self.assess(gh)["state"] == "BLOCKED"
+
+    def test_candidate_must_match_the_authenticated_nightly_not_workflow_main(self) -> None:
+        gh = MockGH()
+        assert self.assess(gh)["state"] == "OBSERVED_PASS"
+        with zipfile.ZipFile(io.BytesIO(gh.archives[2])) as source:
+            payload = {name: json.loads(source.read(name)) for name in source.namelist()}
+        payload["weekly-execution.json"]["candidate_sha"] = A
+        gh.archives[2] = zipped(payload)
+        gh.artifacts[1]["digest"] = "sha256:" + hashlib.sha256(gh.archives[2]).hexdigest()
+        assert self.assess(gh)["state"] == "BLOCKED"
+
+    def test_wrong_sha_source_or_run_identity_blocked(self) -> None:
+        gh = MockGH()
+        gh.run["head_sha"] = B
+        assert self.assess(gh)["state"] == "BLOCKED"
+        gh = MockGH()
+        gh.run["head_repository"]["full_name"] = "fork/PPMA"
+        assert self.assess(gh)["state"] == "BLOCKED"
+        gh = MockGH()
+        gh.jobs[0]["run_attempt"] = 1
+        assert self.assess(gh)["state"] == "BLOCKED"
+
+    def test_new_attempt_between_reads_is_blocked(self) -> None:
+        gh = MockGH()
+        gh.recheck = dict(gh.run, run_attempt=ATTEMPT + 1)
+        assert self.assess(gh)["state"] == "BLOCKED"
+
+    def test_missing_expired_duplicate_or_tampered_zip_blocked(self) -> None:
+        for case in ("missing", "expired", "duplicate", "tampered", "digest_missing"):
+            gh = MockGH()
+            if case == "missing":
+                gh.artifacts.pop()
+            elif case == "expired":
+                gh.artifacts[1]["expired"] = True
+            elif case == "duplicate":
+                gh.artifacts.append(deepcopy(gh.artifacts[1]))
+            elif case == "tampered":
+                gh.archives[2] = b"fake-zipped-bytes"
+            else:
+                gh.artifacts[1]["digest"] = None
+            with self.subTest(case=case):
+                assert self.assess(gh)["state"] == "BLOCKED"
+
+    def test_untrusted_claim_to_promote_does_not_count_as_receipt(self) -> None:
+        gh = MockGH()
+        with zipfile.ZipFile(io.BytesIO(gh.archives[2])) as source:
+            payload = {name: json.loads(source.read(name)) for name in source.namelist()}
+        payload["weekly-execution.json"]["weekly_checkpoint"] = "weekly-2026-10-27"
+        gh.archives[2] = zipped(payload)
+        gh.artifacts[1]["digest"] = "sha256:" + hashlib.sha256(gh.archives[2]).hexdigest()
+        assert self.assess(gh)["state"] == "BLOCKED"
+
+    def test_fake_only_weekly_receipt_cannot_masquerade_as_real_lane(self) -> None:
+        for forged_backend, forged_calls in (
+            ("fake", 3),
+            (None, 3),
+            ("openai-compat", 0),
+        ):
+            gh = MockGH()
+            with zipfile.ZipFile(io.BytesIO(gh.archives[2])) as source:
+                payload = {name: json.loads(source.read(name)) for name in source.namelist()}
+            scenario = payload["weekly-scenarios/scenario-execution.json"]
+            scenario["backend"] = forged_backend
+            scenario["observed_calls_used"] = forged_calls
+            gh.archives[2] = zipped(payload)
+            gh.artifacts[1]["digest"] = "sha256:" + hashlib.sha256(gh.archives[2]).hexdigest()
+            with self.subTest(backend=forged_backend, calls=forged_calls):
+                assert self.assess(gh)["state"] == "BLOCKED"
+
+    def test_fake_paid_call_cannot_pass(self) -> None:
+        gh = MockGH()
+        with zipfile.ZipFile(io.BytesIO(gh.archives[3])) as source:
+            payload = {name: json.loads(source.read(name)) for name in source.namelist()}
+        payload["weekly-fake/scenario-execution.json"]["observed_calls_used"] = 1
+        gh.archives[3] = zipped(payload)
+        gh.artifacts[2]["digest"] = "sha256:" + hashlib.sha256(gh.archives[3]).hexdigest()
+        assert self.assess(gh)["state"] == "BLOCKED"
+
+    def test_zip_traversal_and_duplicate_are_rejected(self) -> None:
+        for unsafe in ("../secrets.json", "/absolute", "C:evil", "a\\\\b", "./x"):
+            with (
+                self.subTest(unsafe=unsafe),
+                pytest.raises(ValueError, match="unsafe artifact member"),
+            ):
+                _zip_json(
+                    zipped({"audit.json": {"ok": True}, unsafe: {"secret": False}}),
+                    "audit.json",
+                )
+
+    def test_bad_run_attempt_and_input_sha_block(self) -> None:
+        gh = MockGH()
+        for kwargs in ({"attempt": True}, {"run_id": 0}, {"sha": B}):
+            with self.subTest(kwargs=kwargs):
+                options: dict[str, Any] = {
+                    "repo": REPO,
+                    "run_id": RUN_ID,
+                    "attempt": ATTEMPT,
+                    "sha": A,
+                }
+                options.update(kwargs)
+                report = inspect(gh, gh.download, **options)
+                assert report["state"] == "BLOCKED"
+
+
+if __name__ == "__main__":
+    unittest.main()
