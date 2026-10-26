@@ -146,8 +146,8 @@ def test_weekly_d8_hard_cap_rejects_overrides_before_paid_work(
     scenario = next(
         step["run"] for step in _jobs()["weekly"]["steps"] if step.get("id") == "scenarios"
     )
-    start = scenario.index('          for value in "$WEEKLY_MAX_CALLS"')
-    end = scenario.index("          # The checked-out candidate", start)
+    start = scenario.index('for value in "$WEEKLY_MAX_CALLS"')
+    end = scenario.index("# The checked-out candidate", start)
     admission = scenario[start:end] + '\n          printf "%s" "$SCENARIO_MAX_CALLS"\n'
     env = os.environ.copy()
     env.update(
