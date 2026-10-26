@@ -3,6 +3,7 @@
 Documented and unsupported cases cannot become green merely because pytest or
 make check passed. Only explicitly reviewed executable entrypoints are run.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -21,12 +22,22 @@ SHA = re.compile(r"[0-9a-f]{40}\Z")
 
 
 def _case_result(
-    root: Path, scenario: Scenario, case: Case, digest: str,
-    *, agent: str, model: str, backend: str, platform: str,
+    root: Path,
+    scenario: Scenario,
+    case: Case,
+    digest: str,
+    *,
+    agent: str,
+    model: str,
+    backend: str,
+    platform: str,
 ) -> dict[str, Any]:
     result: dict[str, Any] = {
-        "scenario_id": scenario.id, "case_id": case.id, "case_sha256": digest,
-        "implementation": case.implementation, "state": "BLOCKED",
+        "scenario_id": scenario.id,
+        "case_id": case.id,
+        "case_sha256": digest,
+        "implementation": case.implementation,
+        "state": "BLOCKED",
     }
     if case.implementation == "documented" or not case.entrypoint:
         result["reason"] = "documented case has no executable evidence"
@@ -40,8 +51,11 @@ def _case_result(
             "entrypoint": case.entrypoint,
             "case": case.model_dump(mode="json"),
             "context": {
-                "agent": agent, "model": model, "backend": backend,
-                "platform": platform, "case_sha256": digest,
+                "agent": agent,
+                "model": model,
+                "backend": backend,
+                "platform": platform,
+                "case_sha256": digest,
                 "max_calls": case.budget.calls,
             },
         }
@@ -50,10 +64,18 @@ def _case_result(
         env.pop("PYTHONPATH", None)
         try:
             process = subprocess.run(
-                [sys.executable, "-m", "tests.scenarios.case_worker",
-                 str(location / "input.json"), str(location / "output.json")],
-                cwd=root, env=env, stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL, timeout=case.budget.minutes * 60,
+                [
+                    sys.executable,
+                    "-m",
+                    "tests.scenarios.case_worker",
+                    str(location / "input.json"),
+                    str(location / "output.json"),
+                ],
+                cwd=root,
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=case.budget.minutes * 60,
                 check=False,
             )
         except subprocess.TimeoutExpired:
@@ -101,33 +123,49 @@ def _case_result(
 
 
 def run(
-    *, root: Path, tier: str, agent: str, model: str, backend: str,
-    platform: str, max_calls: int, out: Path, sha: str,
+    *,
+    root: Path,
+    tier: str,
+    agent: str,
+    model: str,
+    backend: str,
+    platform: str,
+    max_calls: int,
+    out: Path,
+    sha: str,
 ) -> int:
     """Emit a bounded redacted receipt even when no case can be executed."""
     report: dict[str, Any] = {
-        "schema_version": 1, "mode": "report-only; no promotion",
+        "schema_version": 1,
+        "mode": "report-only; no promotion",
         "candidate_sha": sha if SHA.fullmatch(sha) else None,
-        "tier": tier, "platform": platform, "backend": backend,
+        "tier": tier,
+        "platform": platform,
+        "backend": backend,
         "model_sha256": hashlib.sha256(model.encode()).hexdigest(),
-        "cases": [], "state": "BLOCKED",
+        "cases": [],
+        "state": "BLOCKED",
         "weekly_checkpoint": "NOT_AUTHORIZED",
         "stable_release": "NOT_AUTHORIZED",
     }
     try:
         if (
-            not SHA.fullmatch(sha) or tier not in TIERS[:3]
-            or not agent or not model or backend not in
-            ("openai-compat", "claude-code", "jiuwenswarm")
+            not SHA.fullmatch(sha)
+            or tier not in TIERS[:3]
+            or not agent
+            or not model
+            or backend not in ("openai-compat", "claude-code", "jiuwenswarm")
             or platform not in ("linux", "macos", "windows")
-            or type(max_calls) is not int or max_calls <= 0
+            or type(max_calls) is not int
+            or max_calls <= 0
         ):
             report["reason"] = "invalid pinned run identity or execution budget"
             return 2
         entries = load_reservoir(root / "tests" / "scenarios")
         selected = [
             (scenario, case, digest)
-            for scenario, cases in entries if scenario.status == "active"
+            for scenario, cases in entries
+            if scenario.status == "active"
             for case, digest in cases
             if case.status not in ("retired", "quarantined")
             and TIERS.index(case.tier) <= TIERS.index(tier)
@@ -144,16 +182,29 @@ def run(
         # documented. No partial success or budget leakage on known-incomplete suites.
         if any(case.implementation == "documented" for _, case, _ in selected):
             report["cases"] = [
-                {"scenario_id": scenario.id, "case_id": case.id,
-                 "case_sha256": digest, "implementation": case.implementation,
-                 "state": "BLOCKED", "reason": "suite contains documented-only cases"}
+                {
+                    "scenario_id": scenario.id,
+                    "case_id": case.id,
+                    "case_sha256": digest,
+                    "implementation": case.implementation,
+                    "state": "BLOCKED",
+                    "reason": "suite contains documented-only cases",
+                }
                 for scenario, case, digest in selected
             ]
             report["reason"] = "required scenario execution is not implemented"
             return 2
         report["cases"] = [
-            _case_result(root, scenario, case, digest,
-                         agent=agent, model=model, backend=backend, platform=platform)
+            _case_result(
+                root,
+                scenario,
+                case,
+                digest,
+                agent=agent,
+                model=model,
+                backend=backend,
+                platform=platform,
+            )
             for scenario, case, digest in selected
         ]
         report["reason"] = "observations require authenticated Actions/Artifact and policy evidence"
@@ -166,5 +217,7 @@ def run(
         (out / "scenario-execution.json").write_text(
             json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
-        print(f"scenario execution: {report['state']} ({report.get('reason', 'blocked')})",
-              file=sys.stderr)
+        print(
+            f"scenario execution: {report['state']} ({report.get('reason', 'blocked')})",
+            file=sys.stderr,
+        )
