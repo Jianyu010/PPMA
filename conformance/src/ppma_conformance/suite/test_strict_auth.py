@@ -5,6 +5,7 @@ itself, then checks the binding rules a strict backend must enforce.
 """
 
 from collections.abc import Iterator
+from datetime import timedelta
 
 import httpx
 import pytest
@@ -17,6 +18,7 @@ from ppma_contracts.errors import FORBIDDEN, UNAUTHORIZED, ErrorResponse
 from ppma_contracts.ids import new_ulid
 from ppma_contracts.ingest import IngestResult, MessageBatch
 from ppma_contracts.tokens import AppToken, AppTokenRevocation
+from ppma_contracts.write_scope import WriteScope
 
 APP = "confstrict"
 OTHER = "confother"
@@ -131,3 +133,81 @@ def test_a_revoked_token_is_unauthorized(
 
         after = client.post_messages(space, MessageBatch(messages=[_event(space, APP)]))
         _error("revoked token", after, 401, UNAUTHORIZED)
+
+
+def test_the_owner_token_is_not_an_app(owner: ConformanceClient) -> None:
+    space = new_space()
+    posted = owner.post_messages(space, MessageBatch(messages=[_event(space, APP)]))
+    _error("owner post_messages", posted, 403, FORBIDDEN)
+    with owner.stream(space, app=APP) as response:
+        _error("owner stream", response, 403, FORBIDDEN)
+
+
+def _rotate(owner: ConformanceClient, app: str, *, revoke_previous: bool) -> AppToken:
+    rotated = owner.issue_app_token(app, revoke_previous=revoke_previous)
+    assert rotated.status_code == 200, rotated.text
+    return AppToken.model_validate_json(rotated.content)
+
+
+def test_a_rotated_token_stays_valid_for_the_grace_period(
+    owner: ConformanceClient, base_url: str, timeout: float
+) -> None:
+    # Only the immediate half: the old token works right after a rotation and the grace ends
+    # five minutes on. Waiting the five minutes out would make the suite slow (#1483).
+    app = "confrotate"
+    with ConformanceClient(base_url, token=_mint(owner, app), timeout=timeout) as old:
+        new = _rotate(owner, app, revoke_previous=False)
+        assert new.previous_valid_until is not None
+        grace = new.previous_valid_until - new.issued_at
+        assert timedelta(minutes=4) < grace <= timedelta(minutes=5, seconds=5), grace
+
+        space = new_space()
+        during = old.post_messages(space, MessageBatch(messages=[_event(space, app)]))
+        assert during.status_code == 202, during.text
+        with ConformanceClient(base_url, token=new.token, timeout=timeout) as fresh:
+            posted = fresh.post_messages(space, MessageBatch(messages=[_event(space, app)]))
+            assert posted.status_code == 202, posted.text
+
+
+def test_revoke_previous_ends_the_old_token_at_once(
+    owner: ConformanceClient, base_url: str, timeout: float
+) -> None:
+    app = "confleaked"
+    with ConformanceClient(base_url, token=_mint(owner, app), timeout=timeout) as old:
+        new = _rotate(owner, app, revoke_previous=True)
+        space = new_space()
+        after = old.post_messages(space, MessageBatch(messages=[_event(space, app)]))
+        _error("revoked previous token", after, 401, UNAUTHORIZED)
+        with ConformanceClient(base_url, token=new.token, timeout=timeout) as fresh:
+            posted = fresh.post_messages(space, MessageBatch(messages=[_event(space, app)]))
+            assert posted.status_code == 202, posted.text
+
+
+def test_write_scope_reports_are_the_apps_and_pins_the_owners(
+    owner: ConformanceClient, app_client: ConformanceClient, base_url: str, timeout: float
+) -> None:
+    space = new_space()
+    targets = {"targets": [{"id": "work", "title": "Work"}]}
+    _error("owner reports", owner.report_write_targets(space, APP, targets), 403, FORBIDDEN)
+    _error(
+        "another app's report",
+        app_client.report_write_targets(space, OTHER, targets),
+        403,
+        FORBIDDEN,
+    )
+    reported = app_client.report_write_targets(space, APP, targets)
+    assert reported.status_code == 200, reported.text
+
+    _error("app pins", app_client.set_write_target(space, APP, "work", True), 403, FORBIDDEN)
+    pinned = owner.set_write_target(space, APP, "work", True)
+    assert pinned.status_code == 200, pinned.text
+
+    with ConformanceClient(base_url, token=_mint(owner, OTHER), timeout=timeout) as other:
+        reported = other.report_write_targets(
+            space, OTHER, {"targets": [{"id": "x", "title": "X"}]}
+        )
+        assert reported.status_code == 200, reported.text
+        own = WriteScope.model_validate_json(other.get_write_scope(space).content)
+        assert [entry.app for entry in own.apps] == [OTHER], "an app reads only its own targets"
+    everything = WriteScope.model_validate_json(owner.get_write_scope(space).content)
+    assert {entry.app for entry in everything.apps} >= {APP, OTHER}
