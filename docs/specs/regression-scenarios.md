@@ -295,11 +295,25 @@ signed_at: 2026-11-03T15:20:00Z
   stale or `FAIL` sign-off on an optional row never fails or blocks the candidate or its scenario.
   An optional-row `FAIL` gets a triage record (§9.2) and an issue instead. A case whose only
   platform is optional (EventKit) is reported, but is not counted toward the biweekly verdict.
-- Every manual run is recorded (`--inference record`, then `ppma export`), so a trace that found
-  a bug can become an automated case: `python -m tests.scenarios distill <recording> --scenario
-  <id>` writes a `case.yaml` draft (steps from the recorded user requests and app events) in
-  `status: probation`, for the author to add predicates.
+- Every manual run is recorded, so a trace that found a bug can become an automated case. A
+  tester records a synthetic run and distils it with these commands:
+
+  ```
+  ppma serve --inference record --synthetic --data-dir <temp>   # then run the checklist
+  ppma export <recording>.zip --data-dir <temp>
+  python -m tests.scenarios distill <recording>.zip --synthetic --scenario <id> \
+      --case-id <case> --out tests/scenarios/<id>/cases/<case>/case.yaml
+  ```
+
+  `--synthetic` on `distill` is the consent step: a recording of a real trace may be replayed but
+  never becomes a checked-in case (§14). The draft is `status: probation` and `implementation:
+  documented` (steps from the recorded user requests and app events), so the runner refuses it
+  until its author adds an entrypoint and sharpens the predicates.
 - Manual cases count as a **separate required sign-off** at the biweekly, not as votes (§13 D1).
+- Implemented by `tests/scenarios/manual.py` (checklist parsing, `case_hash`, sign-off staleness and
+  the D10 required/optional rows) and `tests/scenarios/distill.py`
+  (`python -m tests.scenarios distill <export.zip> --synthetic --scenario <id> --case-id <id> --out
+  <path>`, which refuses a recording not marked synthetic and never overwrites a case).
 
 ## 7. The runner
 
@@ -682,13 +696,13 @@ No model calls, no network (invariant 12):
    - `floor: nightly | weekly | biweekly` is met by an automated case whose tier is at or below
      it (`nightly < weekly < biweekly`), so a nightly case meets a weekly floor. A `biweekly` floor
      is also met by a manual case, since manual sign-offs are collected at the biweekly.
-   - `floor: manual` is met **only** by a manual case: an automated sibling never stands in for
-     human coverage, so the last manual case of such a scenario cannot be retired. A floor-meeting
-     manual case must name at least one **required** row (§6, D10): an optional row such as a
-     macOS-only checklist never stands in for coverage, so such a case cannot meet a floor alone.
-     `case.md` cases are not loaded yet (#1291), so offline the check fails a `manual`-floor
-     scenario that offers only automated cases, and names them (#1506 F4); the required-row rule
-     is checked when those cases load.
+   - `floor: manual` is met **only** by a non-retired manual case: an automated sibling never
+     stands in for human coverage, so the last manual case of such a scenario cannot be retired,
+     and a retired `case.md` stops counting. A floor-meeting manual case must name at least one
+     **required** row (§6, D10): an optional row such as a macOS-only checklist never stands in
+     for coverage, so such a case cannot meet a floor alone. Offline the check fails a
+     `manual`-floor scenario that offers only automated cases, and names them (#1506 F4); it loads
+     `case.md` cases, applies the required-row rule, and does not run them (#1291).
 
     A floor-meeting case must apply to a **platform/backend row run by that cadence** (§1, §15):
     - For `nightly` and `weekly` floors, match the pinned Linux + `openai-compat` row (or use
@@ -702,8 +716,9 @@ No model calls, no network (invariant 12):
       row, D10, is recorded but never blocks).
     A floor met only by probation or quarantined cases is valid: applicable runs report the
     scenario `BLOCKED` until a case counts. Once `activated_at` is 14 days old, require at
-    least three non-retired cases (#1286). Reject future `activated_at` dates; do not infer
-    activation from git history.
+    least three non-retired cases (#1286); a non-retired `case.md` checklist is one of them,
+    even when all its rows are optional and it therefore cannot meet a floor (#1291). Reject
+    future `activated_at` dates; do not infer activation from git history.
 5. Sibling cases do not share `case_hash`.
 6. `quarantine.until` is **on or after** `quarantine.since` and at most 14 days after it;
    `since` is not in the future. A past `until` is valid (§10: the case counts again); the check only prints a notice
