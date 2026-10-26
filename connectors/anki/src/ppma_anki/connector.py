@@ -24,7 +24,9 @@ from ppma_bridge.sync import read_value, write_value
 from ppma_anki.client import AnkiConnect, AnkiRefused, AnkiUnavailable
 
 logger = logging.getLogger(__name__)
-CURSOR_KEY = "anki/cursor"
+# One high-water mark per deck: ``cardReviews`` is per deck, and a review id is global, so a single
+# shared mark could jump past a deck whose page ended below another deck's latest review (#1002 F1).
+CURSOR_PREFIX = "anki/cursor"
 CONNECTED_KEY = "anki/connected"
 REVIEWS_TABLE = "anki_reviews"
 TOPICS_TABLE = "anki_topics"
@@ -69,6 +71,11 @@ class Review:
             "lapsed": self.lapsed,
             "answered_at": self.answered_at.isoformat(),
         }
+
+
+def cursor_key(deck: str) -> str:
+    """Name one deck's own high-water mark in the connector's key/value store."""
+    return f"{CURSOR_PREFIX}:{deck}"
 
 
 def instant(review_id: int) -> datetime:
@@ -157,7 +164,11 @@ class Connector:
                 f"CREATE TABLE IF NOT EXISTS {TOPICS_TABLE} "
                 "(topic_key TEXT PRIMARY KEY, reported INTEGER NOT NULL)"
             )
-            self.cursor = int(read_value(conn, CURSOR_KEY) or 0)
+            self.cursors: dict[str, int] = {}
+            for deck in self.decks:
+                mark = read_value(conn, cursor_key(deck))
+                if mark is not None:
+                    self.cursors[deck] = int(mark)
             remembered = read_value(conn, CONNECTED_KEY)
             self.connected: bool | None = None if remembered is None else remembered == "1"
         # A different PPMA install must receive the history again, as an install-local fact.
@@ -167,12 +178,17 @@ class Connector:
         """Forget this connector's cursors and reported topics on a real install switch."""
         conn.execute(f"DELETE FROM {REVIEWS_TABLE}")
         conn.execute(f"DELETE FROM {TOPICS_TABLE}")
-        conn.execute("DELETE FROM kv WHERE key = ?", (CURSOR_KEY,))
+        conn.execute("DELETE FROM kv WHERE key LIKE ?", (f"{CURSOR_PREFIX}:%",))
         conn.execute("DELETE FROM kv WHERE key = ?", (CONNECTED_KEY,))
-        self.cursor = 0
+        self.cursors.clear()
         self.connected = None
         self.last_counts.clear()
         self.missing_decks = []
+
+    @property
+    def cursor(self) -> int:
+        """The highest review id committed for any selected deck; status still has one number."""
+        return max(self.cursors.values(), default=0)
 
     async def _selected(self) -> list[str]:
         """Return the selected decks the collection really has, recording the missing ones."""
@@ -185,7 +201,9 @@ class Connector:
 
     async def _reviews(self, deck: str) -> list[Review]:
         """Read one bounded page of this deck's unreported reviews, in review order."""
-        rows = await self.client.call("cardReviews", deck=deck, startID=self.cursor + 1)
+        rows = await self.client.call(
+            "cardReviews", deck=deck, startID=self.cursors.get(deck, 0) + 1
+        )
         if not isinstance(rows, list):
             raise AnkiUnavailable("AnkiConnect did not answer with a review list.")
         parsed = [row for value in rows if (row := _row(value)) is not None]
@@ -246,9 +264,14 @@ class Connector:
         return topics
 
     def _commit(self, reviews: list[Review], decks: list[str]) -> int:
-        """Insert the page, its events and the new cursor in one transaction."""
+        """Insert the page, its events and each deck's new high-water mark in one transaction."""
         fresh: list[Review] = []
         recovering = self.connected is False
+        marks = {
+            deck: max(review.review_id for review in reviews if review.deck == deck)
+            for deck in decks
+            if any(review.deck == deck for review in reviews)
+        }
         with self.runtime.transaction() as conn:
             for review in reviews:
                 inserted = conn.execute(
@@ -276,9 +299,8 @@ class Connector:
                 )
             for event, last_lapse in self._weak_topics(conn, fresh):
                 self.runtime.queue_event(conn, "anki.weak_topic", event, occurred_at=last_lapse)
-            if reviews:
-                self.cursor = max(review.review_id for review in reviews)
-                write_value(conn, CURSOR_KEY, str(self.cursor))
+            for deck, mark in marks.items():
+                write_value(conn, cursor_key(deck), str(mark))
             if self.connected is not True:
                 self.connected = True
                 write_value(conn, CONNECTED_KEY, "1")
@@ -289,6 +311,8 @@ class Connector:
                         "anki.reviews_available",
                         {"decks": decks, "reviews_seen": len(reviews)},
                     )
+        # Assigned only once the transaction committed: a rollback must not skip rows in memory.
+        self.cursors.update(marks)
         self.last_counts = {"reviews": len(fresh), "read": len(reviews)}
         return len(fresh)
 

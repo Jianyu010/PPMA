@@ -10,6 +10,7 @@ import pytest
 from ppma_bridge.sdk import accept, dismiss, reject
 
 from ppma_anki import tools as anki_tools
+from ppma_anki.manifest import manifest
 from ppma_anki.tools import AddNote, NoteWriter
 
 from .conftest import Harness, command, harness
@@ -91,6 +92,24 @@ def test_an_approved_write_creates_one_verified_note(tmp_path: Path) -> None:
         assert result["tags"] == sorted({"ppma", anki_tools.marker_tag(result["operation_id"])})
         assert result["fields_hash"]
         assert len(fake.add_calls) == 1
+
+
+def test_the_maximum_tag_selection_still_fits_the_declared_receipt(tmp_path: Path) -> None:
+    """20 requested tags plus this operation's marker is 21; the schema must admit all of them."""
+    fake = FakeAnki(decks=("Default",))
+    tags = [f"tag{index}" for index in range(20)]
+    with harness(tmp_path, ["Default"], fake=fake, allow_writes=True) as h:
+        receipt = asyncio.run(
+            NoteWriter(h.connector).add(AddNote.model_validate({**ARGS, "tags": tags}), "01TAGS")
+        )
+        assert receipt is not None
+        assert len(receipt["tags"]) == 21
+        declared = next(
+            int(tool.output_schema["properties"]["tags"]["maxItems"])
+            for tool in manifest(allow_writes=True).tools
+            if tool.name == "anki.add_note" and tool.output_schema is not None
+        )
+        assert declared == len(receipt["tags"])
 
 
 def test_a_rejected_confirmation_writes_nothing(tmp_path: Path) -> None:

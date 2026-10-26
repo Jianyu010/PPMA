@@ -173,6 +173,27 @@ def test_reading_is_bounded_and_the_rest_follows_on_the_next_poll(tmp_path: Path
         assert len(_reviews(h)) == 3
 
 
+def test_a_paged_deck_keeps_its_own_place_when_another_deck_is_newer(tmp_path: Path) -> None:
+    """A global cursor would jump past the paged deck's remaining rows and never read them."""
+    fake = FakeAnki(decks=("Spanish", "French"))
+    _, spanish = fake.note("Spanish", tags=["verbs"])
+    _, french = fake.note("French", tags=["nouns"])
+    # Spanish is paged: two rows today, one row older than that page stays unreported.
+    newest, middle, oldest = revlog_id(0.01), revlog_id(0.03), revlog_id(0.05)
+    fake.review("Spanish", spanish, review_id=newest, ease=3)
+    fake.review("Spanish", spanish, review_id=middle, ease=3)
+    fake.review("Spanish", spanish, review_id=oldest, ease=3)
+    # French has a single, newer review: a shared mark would move past Spanish's oldest row.
+    french_id = revlog_id(0.5)
+    fake.review("French", french, review_id=french_id, ease=3)
+    with harness(tmp_path, ["Spanish", "French"], fake=fake, max_reviews=2) as h:
+        assert sync(h.connector) == 3
+        assert h.connector.cursors == {"Spanish": middle, "French": french_id}
+        assert sync(h.connector) == 1
+        assert sync(h.connector) == 0
+        assert len(_reviews(h)) == 4
+
+
 def test_no_card_text_ever_leaves_the_collection(tmp_path: Path) -> None:
     fake = FakeAnki(decks=("Spanish",))
     _, card = fake.note("Spanish", fields={"Front": "SECRET-ANSWER-42"}, tags=["verbs"])

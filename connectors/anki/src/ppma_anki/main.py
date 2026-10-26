@@ -45,6 +45,17 @@ PORT_GUIDANCE = "Pass --port with a free loopback port; PPMA never moves its own
 logger = logging.getLogger(__name__)
 
 
+def _port(value: str) -> int:
+    """Refuse a port outside 1-65535 in the parser, not as an OverflowError from a socket."""
+    try:
+        port = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("--port must be a whole number") from None
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError("--port must be between 1 and 65535")
+    return port
+
+
 def _port_free(port: int) -> bool:
     """Return whether a loopback status port can be bound right now."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
@@ -203,7 +214,7 @@ def main() -> None:
         help="loopback URL of the AnkiConnect add-on; PPMA never changes Anki's port",
     )
     parser.add_argument("--data-dir", type=Path, default=app_data_dir(APP))
-    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument("--port", type=_port, default=DEFAULT_PORT)
     parser.add_argument("--poll", type=float, default=DEFAULT_POLL, help="seconds between reads")
     parser.add_argument("--window-days", type=int, default=DEFAULT_WINDOW_DAYS)
     parser.add_argument("--lapse-threshold", type=int, default=DEFAULT_LAPSE_THRESHOLD)

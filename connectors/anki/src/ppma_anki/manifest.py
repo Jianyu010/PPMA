@@ -165,7 +165,9 @@ _WRITE_TOOLS = (
                 "note_id": _INT,
                 "deck": _STRING,
                 "model": _STRING,
-                "tags": {"type": "array", "items": _STRING, "maxItems": 20},
+                # The receipt reports the note as Anki holds it: the 20 requested tags plus the
+                # ``ppma-op-<id>`` marker, so the honest maximum is 21 (#1002 F2).
+                "tags": {"type": "array", "items": _STRING, "maxItems": 21},
                 "fields_hash": _STRING,
                 "verified_in_anki": {"type": "boolean", "const": True},
             },

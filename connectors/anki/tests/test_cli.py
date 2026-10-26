@@ -140,6 +140,28 @@ def test_a_weakness_threshold_of_one_is_a_usage_error(
     assert "Traceback" not in stderr
 
 
+@pytest.mark.parametrize("port", ["70000", "0", "-1", "eighty"])
+def test_a_port_outside_the_loopback_range_is_a_usage_error(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path, port: str
+) -> None:
+    _argv(
+        monkeypatch,
+        "--deck",
+        "Default",
+        "--data-dir",
+        str(tmp_path / "data"),
+        "--port",
+        port,
+        "--check",
+    )
+    with pytest.raises(SystemExit) as error:
+        main()
+    assert error.value.code == 2
+    stderr = capsys.readouterr().err
+    assert "--port" in stderr
+    assert "Traceback" not in stderr
+
+
 def test_a_non_loopback_add_on_url_is_a_usage_error_with_guidance(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
