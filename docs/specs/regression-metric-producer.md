@@ -23,10 +23,15 @@ The command requires the source `run_id` to equal
 SHA, PASS verdict, one or more valid active cases, exactly three green
 contiguous repeats, and no more than 256 sanitized records. It validates
 numeric values and record identity with the same `extract()` as the
-historical comparator. It refuses an existing output directory, creates
-an incomplete sentinel before writing, and clears it **only on success**.
-A failed stage is BLOCKED and must **never** be uploaded. Inspect and
-quarantine a remaining `.publish-incomplete` directory before retrying.
+historical comparator. It refuses an existing output directory, writes only into a fresh private
+`.regression-stage-*` sibling directory, and atomically renames that entire
+complete `records/` tree into the requested output path **only on success**.
+A failed stage is BLOCKED and must **never** be uploaded; it removes its
+temporary tree (or raises a cleanup diagnostic). A process crash can leave
+an untrusted hidden staging directory requiring operator inspection, but
+cannot publish a partial output directory itself. The source `run.json`
+is never copied into the output. Identity names are checked as full SHA-256
+hex components before any record path is opened.
 
 Only `records/<identity>.json` from the resulting directory are uploadable,
 never the original `run.json`, prompts, cassettes, model transcript or

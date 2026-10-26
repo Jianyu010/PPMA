@@ -93,7 +93,7 @@ def test_green_three_repeat_stage_is_exactly_redacted_records_only() -> None:
         assert ready["state"] == "READY_FOR_UPLOAD"
         assert ready["artifact_name"] == "regression-metrics-42-2"
         assert ready["record_count"] == 1
-        assert not (output / ".publish-incomplete").exists()
+        assert not list(tmp.glob(".regression-stage-*"))
         emitted = sorted(
             path.relative_to(output).as_posix() for path in output.rglob("*") if path.is_file()
         )
@@ -196,8 +196,8 @@ def test_write_failure_quarantines_stage_and_does_not_claim_ready() -> None:
             pytest.raises(MetricsError, match="staging failed"),
         ):
             stage_records(run_file, out, expected_sha=SHA, actions_run_id=42, attempt=2)
-        assert (out / ".publish-incomplete").exists()
-        assert not list((out / "records").glob("*.json"))
+        assert not out.exists()
+        assert not list(tmp.glob(".regression-stage-*"))
 
 
 def test_cli_reports_blocked_for_missing_real_run(tmp_path: Path, capsys: Any) -> None:
@@ -218,3 +218,42 @@ def test_cli_reports_blocked_for_missing_real_run(tmp_path: Path, capsys: Any) -
     assert result == 2
     assert capsys.readouterr().err.startswith("BLOCKED:")
     assert not (tmp_path / "publish").exists()
+
+
+def test_failed_or_noncontiguous_repeat_is_not_eligible() -> None:
+    with tempfile.TemporaryDirectory() as root:
+        tmp = Path(root)
+        bad = example_run()
+        attempts = bad["scenarios"][0]["cases"][0]["attempts"]
+        attempts[1]["verdict"] = "FAIL"
+        with pytest.raises(MetricsError, match="non-passing"):
+            stage_records(_write(tmp, bad), tmp / "failed", expected_sha=SHA, actions_run_id=42, attempt=2)
+        bad = example_run()
+        bad["scenarios"][0]["cases"][0]["attempts"][2]["repeat"] = 4
+        with pytest.raises(MetricsError, match="contiguous"):
+            stage_records(_write(tmp, bad), tmp / "skipped", expected_sha=SHA, actions_run_id=42, attempt=2)
+        assert not (tmp / "failed").exists()
+        assert not (tmp / "skipped").exists()
+
+
+def test_non_hex_identity_is_rejected_before_path_creation() -> None:
+    with tempfile.TemporaryDirectory() as root:
+        tmp = Path(root)
+        report = _write(tmp, example_run())
+        with (
+            patch("scripts.ci_regression_publish._identity", return_value="../escaped"),
+            pytest.raises(MetricsError, match="unsafe metric record identity"),
+        ):
+            stage_records(report, tmp / "publish", expected_sha=SHA, actions_run_id=42, attempt=2)
+        assert not (tmp / "publish").exists()
+        assert not (tmp / "escaped.json").exists()
+
+
+def test_cli_scalar_json_returns_bounded_blocked(tmp_path: Path, capsys: Any) -> None:
+    path = tmp_path / "scalar.json"
+    path.write_text("null")
+    assert main([
+        "--run", str(path), "--out", str(tmp_path / "publish"),
+        "--expected-sha", SHA, "--actions-run-id", "42", "--attempt", "2",
+    ]) == 2
+    assert capsys.readouterr().err.startswith("BLOCKED:")

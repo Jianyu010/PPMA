@@ -9,11 +9,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
 from scripts.ci_regression_metrics import (
+    HASH_RE,
     MetricsError,
     _envelope,
     _identity,
@@ -53,31 +58,44 @@ def stage_records(
     if any(record["repeat_count"] != 3 for record in records):
         raise MetricsError("metric publisher requires exactly three green repeats per case")
 
-    # A fresh create-only directory prevents overwriting earlier provenance.
-    # Keep the incomplete sentinel on failure; workflows must upload only
-    # when this command returns successfully.
-    if (
-        output_dir.is_symlink()
-        or output_dir.exists()
-        or output_dir.parent.is_symlink()
-        or not output_dir.parent.is_dir()
-    ):
+    # Stage privately and move a complete records/ tree into place atomically.
+    # A crash or write failure leaves no upload directory containing partial
+    # evidence. The workflow uploads only if this command returns success.
+    if output_dir.is_symlink() or output_dir.exists():
         raise MetricsError("metric output must be a new directory under a real parent")
     try:
-        output_dir.mkdir(mode=0o700)
-        incomplete = output_dir / ".publish-incomplete"
-        incomplete.touch(exist_ok=False)
-        record_dir = output_dir / "records"
+        parent = output_dir.parent.resolve(strict=True)
+        if not parent.is_dir():
+            raise MetricsError("metric output parent is not a directory")
+        target = parent / output_dir.name
+        if target.is_symlink() or target.exists():
+            raise MetricsError("metric output already exists")
+        temporary = Path(tempfile.mkdtemp(prefix=".regression-stage-", dir=parent))
+    except OSError as exc:
+        raise MetricsError("metric output directory unavailable") from exc
+    try:
+        record_dir = temporary / "records"
         record_dir.mkdir(mode=0o700)
         for record in records:
-            destination = record_dir / f"{_identity(record)}.json"
-            _write_once(destination, _envelope(record))
-        # Never include this hidden marker in a successful upload directory.
-        incomplete.unlink()
-    except OSError as exc:
-        raise MetricsError(
-            "metric publication staging failed; inspect incomplete directory, do not upload"
-        ) from exc
+            identity = _identity(record)
+            # Identity is SHA-256 today; keep the on-disk contract fail-closed
+            # if a later refactor changes the identity generator.
+            if not re.fullmatch(HASH_RE, identity):
+                raise MetricsError("unsafe metric record identity")
+            _write_once(record_dir / f"{identity}.json", _envelope(record))
+        if target.is_symlink() or target.exists():
+            raise MetricsError("metric output already exists")
+        os.rename(temporary, target)
+    except BaseException as exc:
+        try:
+            shutil.rmtree(temporary)
+        except OSError as cleanup:
+            exc.add_note(
+                "metric staging cleanup failed; inspect temporary directory before retrying"
+            )
+        if isinstance(exc, OSError):
+            raise MetricsError("metric publication staging failed; do not upload") from exc
+        raise
     return {
         "state": "READY_FOR_UPLOAD",
         "artifact_name": f"regression-metrics-{actions_run_id}-{attempt}",
@@ -106,7 +124,7 @@ def main(argv: list[str] | None = None) -> int:
             actions_run_id=args.actions_run_id,
             attempt=args.attempt,
         )
-    except (MetricsError, TypeError, KeyError, ValueError) as exc:
+    except (MetricsError, TypeError, KeyError, ValueError, OSError, AttributeError) as exc:
         print(f"BLOCKED: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(result, sort_keys=True, allow_nan=False))
