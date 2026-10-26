@@ -561,6 +561,13 @@ terminal or non-terminal state is a permanent failure that is never resubmitted,
 same rule: one POST, and a wait that ends before the reply is reported as ambiguous ("reconcile
 remotely, never auto-resubmit") because the gateway may still be working on it.
 
+**Cancel and restart.** PPMA never sends `CancelTask` and never reconciles with `GetTask`:
+canceling a mission stops PPMA's wait only. The pinned release keeps tasks in memory, so a gateway
+restart loses them and an answer that never arrived cannot be recovered — that dispatch stays
+permanently ambiguous, and the owner resubmits only after checking the gateway themselves. An
+acknowledged cancel would say nothing about work the agent had already started, so it must not be
+read as one.
+
 **Health and Test connection.** `GET /_local/engines/health` reads the gateway's Agent Card
 (same-origin, pinned protocol, token attached) instead of spending an inference call; its detail
 names the endpoint as reachable or the refusal reason. **Test connection** still performs one
