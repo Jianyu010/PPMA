@@ -4,6 +4,12 @@ name: GUI controls browser report
 on:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      soft_fail:
+        description: Advisory fake GUI observation for the scheduled Nightly caller
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -15,7 +21,7 @@ concurrency:
 jobs:
   report:
     # Scheduled Nightly observation is advisory; manual dispatch remains strict.
-    continue-on-error: ${{ github.workflow == 'Nightly' }}
+    continue-on-error: ${{ inputs.soft_fail }}
     runs-on: [self-hosted, ppma-gate]
     timeout-minutes: 90
     steps:

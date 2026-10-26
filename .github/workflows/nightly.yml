@@ -188,6 +188,8 @@ jobs:
     needs: [night]
     if: ${{ !cancelled() && needs.night.outputs.run != 'false' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.night) }}
     uses: ./.github/workflows/gui-report.yml
+    with:
+      soft_fail: true
     permissions:
       contents: read
 

@@ -30,6 +30,10 @@ def test_fake_browser_runs_on_real_main_nightly_only() -> None:
     assert "github.event_name == 'schedule' || inputs.night" in condition
     assert job["uses"] == "./.github/workflows/gui-report.yml"
     assert job["permissions"] == {"contents": "read"}
+    assert job["with"] == {"soft_fail": True}
+    # D7 must not depend on the display name of the caller workflow.
+    nightly["name"] = "Renamed Nightly"
+    assert job["with"]["soft_fail"] is True
     events = NIGHTLY.read_text(encoding="utf-8").split("jobs:", 1)[0]
     assert "pull_request" not in events
 
@@ -51,7 +55,13 @@ def test_manual_report_is_reused_but_remains_strict() -> None:
     assert "workflow_dispatch" in triggers
     assert "workflow_call" in triggers
     job = gui["jobs"]["report"]
-    assert job["continue-on-error"] == "${{ github.workflow == 'Nightly' }}"
+    assert job["continue-on-error"] == "${{ inputs.soft_fail }}"
+    call_inputs = triggers["workflow_call"]["inputs"]
+    assert call_inputs["soft_fail"]["type"] == "boolean"
+    assert call_inputs["soft_fail"]["default"] is False
+    assert call_inputs["soft_fail"]["required"] is False
+    assert triggers["workflow_dispatch"] is None
+    assert "github.workflow" not in job["continue-on-error"]
     assert job["runs-on"] == ["self-hosted", "ppma-gate"]
     assert job["timeout-minutes"] == 90
     assert gui["permissions"] == {"contents": "read"}
@@ -130,3 +140,14 @@ def test_gui_job_timeout_reserves_artifact_upload_headroom() -> None:
     assert job["timeout-minutes"] >= sum(timed_steps) + 20
     verifier = next(step for step in job["steps"] if step.get("id") == "verify")
     assert verifier["run"].count("uv run") == 1
+
+
+def test_gui_spec_matches_reusable_nightly_contract() -> None:
+    """F8: operators must not be sent to a stale manual-only workflow name/cap."""
+    spec = (ROOT / "docs/specs/gui-browser-checks.md").read_text(encoding="utf-8")
+    assert "GUI controls browser report (manual)" not in spec
+    assert "**manual-only**" not in spec
+    assert "60-minute outer timeout" not in spec
+    assert "90-minute" in spec
+    assert "soft_fail" in spec
+    assert "gui-fake" in spec
