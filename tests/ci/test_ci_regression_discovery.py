@@ -145,9 +145,9 @@ def test_discovery_with_no_artifacts_is_not_a_green_baseline() -> None:
 def test_discovery_finds_named_metric_after_many_unrelated_artifacts() -> None:
     gh = FakeDiscovery()
     metric = gh.artifacts[5][0]
-    gh.artifacts[5] = [
-        {"name": f"unrelated-{index}", "expired": False} for index in range(250)
-    ] + [metric]
+    gh.artifacts[5] = [{"name": f"unrelated-{index}", "expired": False} for index in range(250)] + [
+        metric
+    ]
     with patch.object(socket, "socket", side_effect=AssertionError("network forbidden")):
         ids, details = _discover(gh)
     assert 5 in ids
@@ -181,7 +181,6 @@ def test_candidate_rerun_keeps_later_created_potential_history() -> None:
         ids, details = _discover(gh)
     assert ids == [8, 7, 6, 5, 4, 2, 1]
     assert details["newer_or_tied_creation"] == 5
-
 
 
 def test_cli_discovery_passes_selected_ids_to_authenticated_collector(
