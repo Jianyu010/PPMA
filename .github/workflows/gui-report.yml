@@ -36,7 +36,10 @@ jobs:
     # reusable workflow sees its caller's event, so a hand-dispatched Nightly would look like
     # a hand dispatch of this file, F2). It comes from the caller's own workflow file instead:
     # a dispatch cannot choose which file it is.
-    runs-on: [self-hosted, ppma-gate]
+    # The CN tier-1 pool, not `ppma-gate`: hp-laptop's `ppma-gate` runners are the only ones that
+    # ever answered this lane and they now fail at `Set up runner` before any step runs
+    # (run 40367573273, 2026-10-26), while the CN pool is online and needs nothing from this host.
+    runs-on: [self-hosted, ppma-ci-cn-check] # six-runner stage pool on the CN host (#1163)
     timeout-minutes: 5
     outputs:
       advisory: ${{ steps.decide.outputs.advisory }}
@@ -69,10 +72,15 @@ jobs:
     needs: [admission]
     # Advisory only when the admitted caller asked for it; every direct dispatch is strict.
     continue-on-error: ${{ needs.admission.outputs.advisory == 'true' }}
-    # Ubuntu 26.04 on ppma-gate cannot install the locked Playwright Chromium (2026-10-26); this
-    # lane is isolated fake-browser evidence, so it uses the supported ephemeral Ubuntu 24.04.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    # A self-hosted pool that can actually run the pinned browser. The locked Playwright 1.57.0
+    # publishes no Chromium for `ubuntu26.04-x64` (the hp-laptop host) and hosted minutes are
+    # billing-blocked (#342), so this lane runs on the CN host: Playwright falls back to its
+    # generic `chromium-linux.zip` there, and the host provides the browser's shared libraries
+    # (see docs/specs/gui-browser-checks.md, "Runner platform").
+    runs-on: [self-hosted, ppma-ci-cn-check] # six-runner stage pool on the CN host (#1163)
+    # The step caps already sum to 76 minutes; the outer cap keeps its 20-minute headroom for
+    # validation, receipts and the artifact upload on top of them.
+    timeout-minutes: 100
     steps:
       - name: Fetch exact main tree via GitHub API
         timeout-minutes: 5
@@ -91,6 +99,8 @@ jobs:
           rm -f "$RUNNER_TEMP/gui-tree.tar.gz"
 
       - name: Bootstrap uv on the clean hosted runner
+        # Only a hosted image needs uv installed; the CN pool ships it (as `check` assumes).
+        if: ${{ runner.environment == 'github-hosted' }}
         uses: astral-sh/setup-uv@v7
         with:
           enable-cache: false
@@ -107,14 +117,18 @@ jobs:
           uv sync ${PPMA_UV_LOCK:---locked} --group gui
 
       - name: Provision the locked Playwright's matching Chromium
-        timeout-minutes: 12
+        # ~170 MB from the Playwright CDN; the CN host measured ~1 MB/s, so allow more than the
+        # old 12 minutes without letting a stalled download hold the whole lane.
+        timeout-minutes: 20
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ppma-gui-browsers
         shell: bash
         run: |
           set -euo pipefail
-          # Browser download is never part of PR make check or the existing nightly.
-          uv run ${PPMA_UV_LOCK:---locked} --group gui python -m playwright install --with-deps chromium
+          # Browser download is never part of PR make check or the existing nightly. No
+          # `--with-deps`: the CN host is Huawei Cloud EulerOS with dnf and no apt, so its shared
+          # libraries are provisioned on the host once instead (docs/specs/gui-browser-checks.md).
+          uv run ${PPMA_UV_LOCK:---locked} --group gui python -m playwright install chromium
 
       - name: Execute isolated EN/ZH request-box and Settings control cases
         id: execute

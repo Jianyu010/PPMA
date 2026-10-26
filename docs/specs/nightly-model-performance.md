@@ -33,8 +33,8 @@ values; another run comments once, and a fully comparable recovery of the **same
 model/configuration** closes it. Changing models never clears a previous alert.
 The independent missing-Nightly watchdog still detects entirely absent runs.
 
-The browser-control GUI observation is separate and uses a supported
-`ubuntu-24.04` hosted runner because the pinned Playwright Chromium has no
-`ubuntu26.04-x64` download for the existing host. It is still a **fake-model
-browser observation**, not real-model UI/Electron acceptance, and cannot prove
-a release candidate on its own.
+The browser-control GUI observation is separate and runs on the CN tier-1
+self-hosted pool: the pinned Playwright Chromium has no `ubuntu26.04-x64`
+download for the hp-laptop host, and hosted minutes are billing-blocked
+(#342). It is still a **fake-model browser observation**, not real-model
+UI/Electron acceptance, and cannot prove a release candidate on its own.
