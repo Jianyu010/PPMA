@@ -179,6 +179,10 @@ jobs:
           # within the owner's D8 Weekly cap, before starting any paid child.
           for value in "$WEEKLY_MAX_CALLS" "$SOAK_MAX_CALLS" "$PPMA_LIVE_MAX_CALLS"; do
             [[ "$value" =~ ^[1-9][0-9]{0,5}$ ]] || { echo "::error::BLOCKED: invalid Weekly call ceiling"; exit 2; }
+            if (( value > 1500 )); then
+              echo "::error::BLOCKED: Weekly call ceiling exceeds owner D8 hard cap"
+              exit 2
+            fi
           done
           SCENARIO_MAX_CALLS=$((WEEKLY_MAX_CALLS - SOAK_MAX_CALLS - PPMA_LIVE_MAX_CALLS))
           if (( SCENARIO_MAX_CALLS <= 0 )); then
