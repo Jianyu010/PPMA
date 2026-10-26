@@ -8,19 +8,21 @@ threshold ratchets up with the surface, so a whole-surface grower is never bound
 stage controls.
 
 These asks read the part of the surface closest to what they judge instead: the ranking is
-``closeness``'s (the gate's, #950), with entries added that a record may have no word in common
-with yet still has to reach — the work PPMA has open on an entry, the entries that hold work
-(ADR-0039), and the durable ``profile`` tier. A surface that fits the budget is shown whole, so a
-small space, a replay cassette and a test surface read exactly what they read before.
+``closeness``'s (the gate's, #950), scored against the extracted records as well as the events,
+with the entries a record may have no word in common with yet still has to reach always packed
+first — the work PPMA has open on an entry, the entries that hold work (ADR-0039) and the durable
+``profile`` tier. A surface that fits the budget is shown whole, so a small space, a replay
+cassette and a test surface read exactly what they read before.
 """
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import datetime
 
 from ppma.core.flow.labels import Labeller
 from ppma.core.ingestor import closeness
 from ppma.core.ingestor.surfaces import SurfacePart, Surfaces
 from ppma.core.surface.entry import Entry, Tier
+from ppma.core.surface.verb_types import ExtractRecord
 from ppma_contracts.envelope import Message
 
 JURISDICTION_SLICE_TOKENS = 32_000
@@ -34,28 +36,25 @@ input tokens each (PPMA#1114, PPMA#1244); a 32k slice is one they can carry with
 deciding their cost.
 """
 
-_WORK = 4
-"""Points for an entry PPMA has work open on: a command's outcome or a reply may settle it (the
-same weight the gate gives a link naming the event)."""
 
-_HELD = 4
-"""Points for an entry that holds work (ADR-0039): a claim or release names it, whatever the
-record's words."""
+def _must_show(surfaces: Surfaces, entry: Entry) -> bool:
+    """Whether these asks must see ``entry`` whatever the events and records say.
 
-_PROFILE = 4
-"""Points for the durable tier: a record that matches nothing else still speaks to what lasts."""
+    A command's outcome or a reply may settle the work on an entry; a claim or a release names
+    the entry that holds work (ADR-0039); the durable tier speaks to what lasts, so a record that
+    matches nothing else still answers to it. Packed first, not merely weighted: enough
+    word-sharing entries would otherwise fill the budget ahead of them (#1114, review F1).
+    """
+    return (
+        bool(surfaces.open_work.get(entry.entry_id))
+        or entry.hold is not None
+        or entry.tier is Tier.PROFILE
+    )
 
 
-def _weight(surfaces: Surfaces, entry: Entry) -> int:
-    """What these asks count beyond closeness: the entries no record's words may point at."""
-    points = 0
-    if surfaces.open_work.get(entry.entry_id):
-        points += _WORK
-    if entry.hold is not None:
-        points += _HELD
-    if entry.tier is Tier.PROFILE:
-        points += _PROFILE
-    return points
+def _about(records: Iterable[ExtractRecord]) -> list[str]:
+    """What the ask is about besides the events: each record's category, text and data."""
+    return [text for record in records for text in closeness.strings(record.model_dump())]
 
 
 def part(
@@ -63,6 +62,7 @@ def part(
     labeller: Labeller,
     messages: Sequence[Message],
     *,
+    records: Iterable[ExtractRecord] = (),
     now: datetime,
     task: str,
 ) -> SurfacePart:
@@ -82,5 +82,6 @@ def part(
         labeller,
         messages,
         budget=JURISDICTION_SLICE_TOKENS,
-        weight=lambda entry: _weight(surfaces, entry),
+        keep=lambda entry: _must_show(surfaces, entry),
+        about=_about(records),
     )

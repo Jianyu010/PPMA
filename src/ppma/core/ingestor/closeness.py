@@ -68,12 +68,13 @@ _CONTRACTION = re.compile(r"n't$|'s$|'m$|'re$|'ve$|'ll$|'d$|'$")
 
 Work = Mapping[str, Sequence[OpenWorkItem]]
 
-Weight = Callable[[Entry], int]
-"""What a stage counts beyond closeness: an entry it must be able to see even when the event
-shares no word with it. Zero for the gate, which only judges what an event is about."""
+Keep = Callable[[Entry], bool]
+"""The entries a stage must see whether or not the ask shares a word with them (the gate keeps
+none). They are packed before the closest others, so no amount of word-sharing can push them out
+of a slice that still has room (#1114, review F1)."""
 
 
-def _strings(value: object) -> Iterable[str]:
+def strings(value: object) -> Iterable[str]:
     """Every string in a JSON value, mapping keys included: field names carry meaning."""
     if isinstance(value, str):
         yield value
@@ -81,10 +82,10 @@ def _strings(value: object) -> Iterable[str]:
         for key, child in value.items():
             if isinstance(key, str):
                 yield key
-            yield from _strings(child)
+            yield from strings(child)
     elif isinstance(value, (list, tuple)):
         for child in value:
-            yield from _strings(child)
+            yield from strings(child)
 
 
 def content_words(texts: Iterable[str]) -> frozenset[str]:
@@ -107,17 +108,17 @@ def content_words(texts: Iterable[str]) -> frozenset[str]:
 
 def _event_tokens(message: Message) -> frozenset[str]:
     """What the event talks about: its type, app and payload text (keys and values)."""
-    return content_words((message.type, message.source.app, *_strings(message.payload)))
+    return content_words((message.type, message.source.app, *strings(message.payload)))
 
 
 def _event_ids(message: Message) -> frozenset[str]:
     """The ids the event names: its own id and every payload string (links, threads, work)."""
-    return frozenset((message.id, *_strings(message.payload)))
+    return frozenset((message.id, *strings(message.payload)))
 
 
 def _entry_tokens(entry: Entry) -> frozenset[str]:
     """What an entry talks about: its category, claim text and claim data."""
-    return content_words((entry.category, entry.claim.text, *_strings(entry.claim.data)))
+    return content_words((entry.category, entry.claim.text, *strings(entry.claim.data)))
 
 
 def _score(
@@ -157,19 +158,26 @@ def _line_tokens(entry: Entry, open_work: Work) -> int:
 
 
 def _ranked(
-    surfaces: Surfaces, messages: Sequence[Message], weight: Weight | None = None
+    surfaces: Surfaces,
+    messages: Sequence[Message],
+    *,
+    keep: Keep | None = None,
+    about: Sequence[str] = (),
 ) -> list[Entry]:
-    """The active entries, closest first, for the events ``messages`` (#950, #1114).
+    """The active entries the ask may read, the kept ones first, then the closest (#950, #1114).
 
     An entry's score is its best score over the events: a burst must see what **any** of its
-    events comes near, and summing would let several vague matches outrank one exact one.
+    events comes near, and summing would let several vague matches outrank one exact one. The
+    records the ask is about score too (``about``: their category, text and data), so an entry
+    the event's payload does not name is still found through the record that names it.
     Ties go to the entry first seen, then to the id, so the same input always gives the same
     order.
     """
     wanted = [
         (_event_tokens(message), _event_ids(message), message.source.app) for message in messages
     ]
-    extra = weight or (lambda entry: 0)
+    if about:
+        wanted.append((content_words(about), frozenset(about), ""))
     shown = [
         entry
         for entry in surfaces.entries.values()
@@ -184,9 +192,9 @@ def _ranked(
                 for tokens, ids, app in wanted
             ),
             default=0,
-        ) + extra(entry)
+        )
 
-    return sorted(
+    order = sorted(
         shown,
         key=lambda entry: (
             -closeness(entry),
@@ -194,6 +202,9 @@ def _ranked(
             entry.entry_id,
         ),
     )
+    if keep is None:
+        return order
+    return [entry for entry in order if keep(entry)] + [entry for entry in order if not keep(entry)]
 
 
 def _split(
@@ -219,15 +230,20 @@ def select(
     messages: Sequence[Message],
     *,
     budget: int,
-    weight: Weight | None = None,
+    keep: Keep | None = None,
+    about: Sequence[str] = (),
 ) -> tuple[list[Entry], list[Entry]]:
-    """The entries closest to the events, under ``budget``, split ``(external, internal)``."""
+    """The entries closest to the events, under ``budget``, split ``(external, internal)``.
+
+    ``keep`` names the entries a stage must see whatever the words say, and ``about`` the text of
+    the records the ask is about, which scores like another event (#1114).
+    """
     if surfaces.size() <= budget:
         return surfaces.split()  # the whole surface fits: nothing to choose (review F1)
     available = budget - _FRAME_TOKENS
     selected: list[Entry] = []
     used = 0
-    closest = _ranked(surfaces, messages, weight)
+    closest = _ranked(surfaces, messages, keep=keep, about=about)
     for entry in closest:
         cost = _line_tokens(entry, surfaces.open_work)
         if used + cost > available:
@@ -245,7 +261,8 @@ def part(
     messages: Sequence[Message],
     *,
     budget: int,
-    weight: Weight | None = None,
+    keep: Keep | None = None,
+    about: Sequence[str] = (),
 ) -> SurfacePart:
     """The slice as a reducible part (#447): on a retry the slice is chosen again from the
     permitted entries, still under the same budget, never from the whole surface.
@@ -255,7 +272,7 @@ def part(
     budget is no slice, and says so, though it is still rendered plain: a caller that wants the
     stable layout for a whole surface asks ``Surfaces.part`` instead (#677).
     """
-    external, internal = select(surfaces, messages, budget=budget, weight=weight)
+    external, internal = select(surfaces, messages, budget=budget, keep=keep, about=about)
     shown = tuple(entry.entry_id for entry in (*external, *internal))
     labels = labeller.sensitivity(active_sources(surfaces.entries))
     # Worked out on the first ``less`` only: an ask no engine refused pays nothing (review F5).
@@ -272,7 +289,9 @@ def part(
         kept = permitted(every(), allowed)
         entries = {entry_id: surfaces.entries[entry_id] for entry_id in kept}
         reduced = replace(surfaces, entries=entries)
-        external_kept, internal_kept = select(reduced, messages, budget=budget, weight=weight)
+        external_kept, internal_kept = select(
+            reduced, messages, budget=budget, keep=keep, about=about
+        )
         return (
             surface_blocks(external_kept, internal_kept, reduced.open_work),
             kept_labels(kept),

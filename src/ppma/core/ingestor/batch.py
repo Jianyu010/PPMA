@@ -93,7 +93,12 @@ async def ingest_chunk(
                 categories=registered.categories,
                 reduction=Reduction(
                     part=jurisdiction_slice.part(
-                        surfaces, labeller, ordered, now=now, task=prompts.BATCH_JURISDICTION
+                        surfaces,
+                        labeller,
+                        ordered,
+                        records=extracted.records,
+                        now=now,
+                        task=prompts.BATCH_JURISDICTION,
                     ),
                     fixed=own | answers,
                     record=withheld.append,

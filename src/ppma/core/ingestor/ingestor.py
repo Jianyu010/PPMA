@@ -388,7 +388,12 @@ class Ingestor:
                     categories=registered.categories,
                     reduction=Reduction(
                         part=jurisdiction_slice.part(
-                            surfaces, labeller, (message,), now=now, task=prompts.JURISDICTION
+                            surfaces,
+                            labeller,
+                            (message,),
+                            records=extracted.records,
+                            now=now,
+                            task=prompts.JURISDICTION,
                         ),
                         fixed=(own if command is None else seen) | answer_labels | summary_labels,
                         record=withheld.append,
@@ -650,7 +655,12 @@ class Ingestor:
                 categories=registered.categories,
                 reduction=Reduction(
                     part=jurisdiction_slice.part(
-                        surfaces, labeller, (message,), now=now, task=prompts.JURISDICTION
+                        surfaces,
+                        labeller,
+                        (message,),
+                        records=item.records,
+                        now=now,
+                        task=prompts.JURISDICTION,
                     ),
                     fixed=item.own | answer_labels | item.summary_labels,
                     record=withheld.append,
@@ -727,7 +737,12 @@ class Ingestor:
             categories=registered.categories,
             reduction=Reduction(
                 part=jurisdiction_slice.part(
-                    surfaces, labeller, messages, now=now, task=prompts.BURST_JURISDICTION
+                    surfaces,
+                    labeller,
+                    messages,
+                    records=records,
+                    now=now,
+                    task=prompts.BURST_JURISDICTION,
                 ),
                 fixed=frozenset().union(*(item.own | item.summary_labels for item in items))
                 | answer_labels,
