@@ -8,22 +8,25 @@ gateway for a tool call, ``[tool_result:name] …`` for its result, and ``[PERMI
 by rule: tools.<name>`` when the deployment's permission rules refused it. A refused call still
 produces a ``[tool_result:name]`` part, carrying the denial text.
 
-A *refused* reply is evidence that this deployment refused that tool call. It is not proof for a
+A *refused* reply requires a matching denied result for every observed tool call; it is
+evidence that this deployment refused those specific calls. It is not proof for a
 different prompt or another deployment, so the owner attestation stays and the parser still drops
 every tool trace from an answer.
 """
 
 from __future__ import annotations
 
+import re
+from collections import Counter
 from collections.abc import Mapping
 from typing import Literal
 
 from ppma.hyper_agent.ports.errors import PermanentInferenceError
 
 ToolAttempt = Literal["refused", "not_refused", "none"]
-"""``refused`` — every tool event was a permission denial; ``not_refused`` — a tool call or a
-non-denied result was rendered, so the deployment did not refuse it; ``none`` — no tool event at
-all, which proves nothing either way."""
+"""``refused`` — every observed call has a matching denied result; ``not_refused`` — a call
+lacks its own denial or has an unknown result; ``none`` — no verifiable tool event, which
+proves nothing either way."""
 
 _DENIED = "[PERMISSION_DENIED] "
 _CALL = "[tool_call] "
@@ -53,9 +56,14 @@ def tool_attempt(response: object) -> ToolAttempt:
         return "none"
     if not isinstance(artifacts, list):
         raise PermanentInferenceError("A2A tool check: malformed artifacts")
-    called = False
-    denied = False
-    unrefused_result = False
+    # Match every call to its own denied result, including repeated calls to the same tool.
+    # One denied call cannot certify a second call whose outcome is absent or unknown.
+    calls: Counter[str] = Counter()
+    denials: Counter[str] = Counter()
+
+    def valid_name(name: str) -> bool:
+        return re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*", name) is not None
+
     for artifact in artifacts:
         if not isinstance(artifact, Mapping):
             raise PermanentInferenceError("A2A tool check: malformed artifact")
@@ -67,17 +75,23 @@ def tool_attempt(response: object) -> ToolAttempt:
                 raise PermanentInferenceError("A2A tool check: non-text artifact part")
             text = part["text"].lstrip()
             if text.startswith(_CALL):
-                called = True
+                fields = text[len(_CALL) :].split(maxsplit=1)
+                if not fields or not valid_name(fields[0]):
+                    return "not_refused"
+                calls[fields[0]] += 1
             elif text.startswith(_RESULT):
-                if _DENIED in text:
-                    denied = True
-                else:
-                    unrefused_result = True
-            elif text.startswith(_DENIED):
-                denied = True
-    if not called and not denied and not unrefused_result:
-        return "none"
-    if unrefused_result or (called and not denied):
-        # A call with no outcome is not a refusal, and a non-denied result is the opposite.
-        return "not_refused"
-    return "refused"
+                marker, close, content = text.partition("]")
+                if not close or not marker.startswith("[tool_result:"):
+                    return "not_refused"
+                name = marker[len("[tool_result:") :]
+                if not valid_name(name):
+                    return "not_refused"
+                expected = f"{_DENIED}Denied by rule: tools.{name}"
+                if content.strip() != expected:
+                    return "not_refused"
+                denials[name] += 1
+            # A standalone denial is not proof that a particular call was stopped.
+            # It may be prose; only a matching tool_result counts as evidence.
+    if not calls:
+        return "not_refused" if denials else "none"
+    return "refused" if calls == denials else "not_refused"
