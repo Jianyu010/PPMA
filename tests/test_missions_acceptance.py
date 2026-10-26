@@ -101,7 +101,14 @@ def test_artifact_accepts_positive_fixture_completion(completion: str, tmp_path:
 
 
 @pytest.mark.parametrize(
-    "completion", ["林演示稿未完成", "林尚未完成演示稿", "林演示稿未完成;周已完成数据核对"]
+    "completion",
+    [
+        "林演示稿未完成",
+        "林尚未完成演示稿",
+        "林演示稿未完成;周已完成数据核对",
+        "林演示稿完成度 80%",
+        "林演示稿完成了初稿",
+    ],
 )
 def test_artifact_rejects_an_unfinished_presentation(completion: str, tmp_path: Path) -> None:
     from scripts.missions_acceptance import validate_trace
@@ -144,3 +151,41 @@ def _artifact_trace(tmp_path: Path, completion: str) -> Path:
     path = tmp_path / "trace.json"
     path.write_text(json.dumps(trace), encoding="utf-8")
     return path
+
+
+@pytest.mark.parametrize("pending", ["周数据核对未完成", "周的数据核对尚未完成"])
+def test_artifact_requires_zhous_pending_clause(pending: str, tmp_path: Path) -> None:
+    import json
+
+    from scripts.missions_acceptance import validate_trace
+
+    path = _artifact_trace(tmp_path, "林演示稿已完成")
+    trace = json.loads(path.read_text(encoding="utf-8"))
+    trace["artifact"]["content"] = f"C会议室;林演示稿已完成;{pending}"
+    path.write_text(json.dumps(trace), encoding="utf-8")
+    validate_trace(path, "dispatch", tmp_path)
+
+
+def test_artifact_rejects_swapped_data_completion(tmp_path: Path) -> None:
+    import json
+
+    from scripts.missions_acceptance import validate_trace
+
+    path = _artifact_trace(tmp_path, "林演示稿已完成")
+    trace = json.loads(path.read_text(encoding="utf-8"))
+    trace["artifact"]["content"] = "C会议室;林演示稿已完成;周数据核对已完成;其他事项未完成"
+    path.write_text(json.dumps(trace), encoding="utf-8")
+    with pytest.raises(AcceptanceError, match="pending data check"):
+        validate_trace(path, "dispatch", tmp_path)
+
+
+@pytest.mark.parametrize("partial", ["林演示稿完成度80%", "林演示稿完成了初稿"])
+def test_history_rejects_partial_presentation(partial: str, tmp_path: Path) -> None:
+    class MemoryApi(Api):
+        def v0(self, path: str) -> Any:
+            return {"text": f"C会议室;B会议室已被替代;{partial};周数据核对未完成"}
+
+    with pytest.raises(AcceptanceError, match="Lin's presentation complete"):
+        assert_history_memory(
+            MemoryApi("http://localhost", "test", "me", 1), tmp_path, "memory.json"
+        )

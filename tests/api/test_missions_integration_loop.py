@@ -458,3 +458,24 @@ async def test_fresh_host_does_not_relaunch_a_claimed_attempt_or_invent_stop(
         assert len(harness.envelopes) == 1
         await fresh.close()
         harness.finish.set()
+
+
+@pytest.mark.anyio
+async def test_owner_missions_list_ignores_unreadable_records(tmp_path: Path) -> None:
+    from ppma.core.mission_control.plan import MissionCommit, MissionWrite
+
+    async with v0.v0_backend(tmp_path, _agent()) as app:
+        task = await _start(app, ControlledHarness())
+        host = app.state.runtime.mission_host
+        await host.core._mission_operations.committer.commit_mission(
+            v0.SPACE,
+            MissionCommit(
+                extra=(MissionWrite("mission_tasks/unreadable", {"schema_version": 999}),)
+            ),
+            trigger="test.corrupt_task",
+        )
+        listing = await helpers.request(
+            app, "GET", f"/_local/missions?space={v0.SPACE}", headers=v0.AUTH
+        )
+        assert listing.status == 200
+        assert any(row["task_id"] == task["task_id"] for row in listing.json())

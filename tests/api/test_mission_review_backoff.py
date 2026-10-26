@@ -86,3 +86,67 @@ async def test_failed_reviews_back_off_then_block_durably(
             assert len(reports) == 3, "restarting the Host cannot reset the durable failure cap"
         finally:
             await fresh.close()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("transient", ["snapshot", "transport"])
+async def test_transient_handoffs_do_not_spend_review_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, transient: str
+) -> None:
+    from ppma.common import mission_protocol as wire
+
+    monkeypatch.setenv("PPMA_MISSIONS", "on")
+    harness = ControlledHarness()
+    async with v0.v0_backend(tmp_path, _agent()) as app:
+        await _start(app, harness)
+        host = app.state.runtime.mission_host
+        original_read = host.core.get_mission_snapshot
+        original_submit = host._submit
+        armed = True
+        misses = 0
+
+        async def snapshot(*args: Any, **kwargs: Any) -> Any:
+            nonlocal misses
+            if armed and transient == "snapshot":
+                misses += 1
+                return wire.SnapshotRead(
+                    status=wire.SnapshotReadStatus.NOT_READY,
+                    error=wire.MissionError(
+                        code=wire.MissionErrorCode.REVISION_CONFLICT,
+                        explanation="concurrent commit",
+                        retryable=True,
+                    ),
+                )
+            return await original_read(*args, **kwargs)
+
+        async def submit(message: Any) -> None:
+            nonlocal misses
+            if armed and transient == "transport" and message.type == "mission.report":
+                misses += 1
+                raise wire.MissionTransportError("transient lane refusal")
+            await original_submit(message)
+
+        monkeypatch.setattr(host.core, "get_mission_snapshot", snapshot)
+        monkeypatch.setattr(host, "_submit", submit)
+        harness.finish.set()
+
+        async def attempted() -> bool:
+            return misses > 0 and not host._review_tasks
+
+        await v0.wait_for(attempted)
+        for _ in range(4):
+            await host.recover(v0.SPACE)
+            await asyncio.gather(*tuple(host._review_tasks.values()), return_exceptions=True)
+            await asyncio.sleep(0)
+        staged = next(iter((await v0.records(app, "staged_mission_results/")).values()))
+        assert staged.get("review_retry_count", 0) == 0
+        assert misses >= 3
+        assert not staged.get("review_retry_blocked", False)
+        armed = False
+
+        async def reviewed() -> bool:
+            await host.recover(v0.SPACE)
+            records = await v0.records(app, "staged_mission_results/")
+            return all(row.get("reviewed") for row in records.values())
+
+        await v0.wait_for(reviewed)

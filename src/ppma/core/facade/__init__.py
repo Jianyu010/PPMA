@@ -835,7 +835,20 @@ class EpistemicCore:
                         body_hash=body_digest(mission.message),
                     )
                     if receipt is not None and receipt.status is not SubmitStatus.REJECTED:
-                        return await self._review_mission(mission, handled, profile)
+                        try:
+                            return await self._review_mission(mission, handled, profile)
+                        except Exception:
+                            # Count only failures after entering Core review, never transport
+                            # refusal or a racing snapshot read in the Host.
+                            await self._mission_operations.handle(
+                                space,
+                                MissionOperation(
+                                    kind="mission.review_failed",
+                                    task_id=mission.message.task_id,
+                                    attempt_id=mission.message.attempt_id,
+                                ),
+                            )
+                            raise
                 return handled
         raise TypeError(f"unhandled trigger type: {type(trigger).__name__}")
 

@@ -127,3 +127,18 @@ live acceptance, probation promotion, default-on readiness or release attestatio
 F12 remains the explicitly deferred lifecycle/cache redesign in #1492. F22 adds no Host cache
 and no protocol record type. A supported owner reconciliation interface is still #1492 L/A5;
 this patch does not clear blocked records by editing SQLite or claim that capability complete.
+
+
+## Round-7 suggestions (F23–F27)
+
+| ID | Fix | Evidence |
+|---|---|---|
+| F23 | Count failures at Core review entry, not Host transport. NOT_READY and retryable receipt refusals preserve the budget. | Repeated synthetic snapshot races and transport refusals leave count zero, then recover to reviewed; actual repeated review exceptions still back off and block after three. |
+| F24 | Wake any wired sender after handled work, and bound quiet polling even with an injected peer and no Host. | Regression forces the drain to observe the space marker before the outbox commit; delivery completes without unrelated traffic. Deadline test fails before the fix. |
+| F25 | Match Zhou's unfinished data check as one subject/predicate phrase. | Completed Zhou data plus an unrelated unfinished item is rejected; both pending fixture forms pass. |
+| F26 | Remove bare `演示稿完成` from shared completion forms. | Artifact and history reject 80% completion and first draft while fixture positives pass. |
+| F27 | Parse task records before owner listing; skip unreadable rows without deleting them. | A retained future-schema row previously caused HTTP 500; listing now returns the valid task. |
+
+Merged main's weekly fake job and closed predicate-kind validation alongside the Missions job
+and Missions predicate; neither side of those additions was discarded during conflict resolution.
+F12 remains deferred to #1492; no live calls or graduation claims are added by these repairs.

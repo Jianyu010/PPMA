@@ -693,3 +693,12 @@ after three failures per staged attempt (#1477 F22). The owner Mission snapshot 
 blocking reason for a current attempt; its proposal and receipt are retained for inspection.
 A Host restart does not reset this cap. This is an internal review policy, not a new App command
 or public wire schema. The broader owner reconciliation action remains #1492 L/A5.
+
+
+PR #1477 review precision: only failures after Core enters report review consume the durable
+three-failure budget; transient snapshot/version races and transport refusals are retried by
+normal bounded polling. An explicitly injected Missions inbox has that polling even without a
+Host. The owner-only mission listing omits unreadable task records instead of failing the whole
+list; those records remain retained and blocked by recovery, not repaired or deleted.
+The manual Missions acceptance observer requires Zhou's pending data check in the same subject
+clause and rejects presentation completion percentages/first drafts as full completion (F25/F26).

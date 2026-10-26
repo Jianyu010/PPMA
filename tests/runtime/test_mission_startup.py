@@ -225,7 +225,9 @@ def test_start_raises_the_sender_and_stop_cancels_it(tmp_path: Path) -> None:
     _run(scenario())
 
 
-def test_a_space_created_after_start_is_drained(tmp_path: Path) -> None:
+def test_a_space_created_after_start_is_drained(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A space that appears while the runtime serves is delivered without a restart (§15, F4).
 
     ``start`` can only snapshot the spaces it knows. A mission commit in a fresh space marks it
@@ -281,11 +283,30 @@ def test_a_space_created_after_start_is_drained(tmp_path: Path) -> None:
                 created_at=AT,
                 updated_at=AT,
             )
+            original_mark = built.committer.mark_space
+            delivery = built.runtime.mission_delivery
+            assert delivery is not None
+            original_wait = delivery.wait_for_wake
+            drained_marker = asyncio.Event()
+
+            async def waiting_after_mark() -> None:
+                if space in built.runtime._mission_spaces:
+                    drained_marker.set()
+                await original_wait()
+
+            async def yielding_mark(marked_space: str) -> None:
+                await original_mark(marked_space)
+                delivery.wake()
+                # Force the sender to observe the marker before the outbox commit.
+                await asyncio.wait_for(drained_marker.wait(), timeout=2)
+
+            monkeypatch.setattr(delivery, "wait_for_wake", waiting_after_mark)
+            monkeypatch.setattr(built.committer, "mark_space", yielding_mark)
             await built.committer.commit_mission(
                 space, MissionCommit(records=(task,), intents=(intent,)), trigger="test.seed"
             )
 
-            await asyncio.wait_for(inbox.received.wait(), timeout=5)
+            await asyncio.wait_for(inbox.received.wait(), timeout=8)
             assert [sent.message_id for sent in inbox.messages] == [intent.message_id]
             assert space in built.runtime._mission_spaces, "the mark was picked up, not forgotten"
         finally:
@@ -631,3 +652,23 @@ def test_recovery_leaves_an_owed_send_owed_and_unacknowledged(tmp_path: Path) ->
         assert receipt is None
 
     _run(scenario())
+
+
+@pytest.mark.anyio
+async def test_injected_peer_wait_has_a_poll_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built = helpers.build_runtime(tmp_path, missions_inbox=_Inbox())
+    delivery = built.runtime.mission_delivery
+    assert delivery is not None
+    assert built.runtime.mission_host is None
+    seen = []
+
+    async def wait(awaitable: object, timeout: float | None) -> None:
+        seen.append(timeout)
+        awaitable.close()  # type: ignore[attr-defined]  # wait_for receives a coroutine.
+        raise TimeoutError
+
+    monkeypatch.setattr(service.asyncio, "wait_for", wait)
+    await built.runtime._wait_for_mission_work(delivery)
+    assert seen == [5.0]

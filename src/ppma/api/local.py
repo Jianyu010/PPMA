@@ -59,6 +59,7 @@ import ppma_contracts
 from ppma.common import mission_protocol as mission_wire
 from ppma.common.version import build_commit, build_version, install_record
 from ppma.core.filters import MAX_REREAD
+from ppma.core.mission_control.models import MissionTask, parse_mission_record
 from ppma.core.records import OWNER_SPACE
 from ppma.core.views import Views
 from ppma.runtime.observe.activity import ActivityBoard
@@ -283,7 +284,14 @@ def local_router(dependencies: Sequence[Depends]) -> APIRouter:
             return []
         result = []
         for record in await host.state.list(space, prefix="mission_tasks/"):
-            read = await host.core.get_mission_snapshot(space, str(record.value["task_id"]))
+            try:
+                task = parse_mission_record(record.key, record.value)
+            except (ValueError, TypeError):
+                # Recovery retains unreadable records as blocked; keep other tasks inspectable.
+                continue
+            if not isinstance(task, MissionTask):
+                continue
+            read = await host.core.get_mission_snapshot(space, task.task_id)
             if read.snapshot is not None:
                 result.append(read.snapshot.model_dump(mode="json"))
         return result

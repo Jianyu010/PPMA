@@ -395,6 +395,7 @@ def test_weekly_fake_uploads_observation_not_release_proof() -> None:
     assert '"weekly_checkpoint": "NOT_AUTHORIZED"' in receipt["run"]
     assert '"stable_release": "NOT_AUTHORIZED"' in receipt["run"]
 
+
 def test_missions_weekly_uses_the_authenticated_candidate_and_explicit_live_row() -> None:
     job = _jobs()["missions-weekly"]
     assert job["needs"] == "audit"

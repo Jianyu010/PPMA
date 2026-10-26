@@ -814,7 +814,7 @@ class Runtime:
         ``wait_for_wake`` alone is not enough: a send parked on ``next_due_at`` has nothing coming
         to wake it, so in a quiet space its retry would wait for a signal that is never sent. The
         sleep is capped at the soonest of those moments and then the drain runs again. When nothing
-        is parked there is no deadline and the wait is unbounded, which is what a doorbell is for.
+        is parked, a wired sender still polls every five seconds to discover yielding commits.
 
         ``cap`` bounds the wait when the pass before this one failed. The records it never attempted
         are still due, and a due moment already in the past contributes no deadline at all, so
@@ -827,7 +827,7 @@ class Runtime:
             if moment is not None and (soonest is None or moment < soonest):
                 soonest = moment
         # Reconciliation must also advance quiet ledger backlogs.
-        timeout = 5.0 if self.mission_host is not None else None
+        timeout = 5.0 if self.mission_delivery is not None else None
         if soonest is not None:
             due_timeout = max(0.0, (soonest - delivery.now()).total_seconds())
             timeout = min(timeout, due_timeout) if timeout is not None else due_timeout
@@ -961,15 +961,11 @@ class Runtime:
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
         fast_wake = False
-        if (
-            self.mission_host is not None
-            and self.mission_delivery is not None
-            and not (
-                isinstance(trigger, TimerTrigger)
-                and str(trigger.payload.get("kind", "")).startswith("mission.")
-                and not handled.mission_work
-                and trigger.payload.get("kind") != "mission.grant"
-            )
+        if self.mission_delivery is not None and not (
+            isinstance(trigger, TimerTrigger)
+            and str(trigger.payload.get("kind", "")).startswith("mission.")
+            and not handled.mission_work
+            and trigger.payload.get("kind") != "mission.grant"
         ):
             self.mission_delivery.wake()
         if self._scheduler is not None:

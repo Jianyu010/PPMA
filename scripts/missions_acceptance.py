@@ -100,7 +100,6 @@ PRESENTATION_COMPLETION_FORMS = (
     "演示稿已经完成",
     "演示稿已完成",
     "已完成演示稿",
-    "演示稿完成",
 )
 
 
@@ -185,7 +184,12 @@ def validate_trace(path: Path, dispatch_id: str, output: Path) -> dict[str, Any]
     for label, alternatives in {
         "current room C": (("C会议室",),),
         "completed presentation": tuple((form,) for form in PRESENTATION_COMPLETION_FORMS),
-        "pending data check": (("数据核对", "未完成"),),
+        "pending data check": (
+            ("周数据核对未完成",),
+            ("周的数据核对尚未完成",),
+            ("周的数据核对未完成",),
+            ("周数据核对尚未完成",),
+        ),
     }.items():
         if not any(all(term in normalized for term in terms) for terms in alternatives):
             raise AcceptanceError(f"meeting-brief.md is missing expected content: {label}")

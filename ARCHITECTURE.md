@@ -666,7 +666,13 @@ no model work before the due instant. The existing 1/2/4/8/16/30-second retry la
 pacing; after **three failures** the automatic review is blocked, with an owner-visible task
 reason where that attempt is still current. The proposal, receipt, artifacts and physical
 execution evidence remain intact; neither blocking nor restart fabricates a stop or resets the
-failure budget. General owner reconciliation remains #1492 L/A5. No new protocol record type.
+failure budget. Only exceptions after entering Core report review consume that budget; transient
+NOT_READY snapshots and transport refusals remain owed without incrementing it (#1477 F23).
+An injected Missions peer without a Host also wakes its sender after handled work and polls at
+most every five seconds, including across yielding marker/outbox commits (#1477 F24).
+The owner listing skips unreadable task rows while recovery retains them as blocked; valid task
+snapshots stay inspectable (#1477 F27). General owner reconciliation remains #1492 L/A5.
+No new protocol record type.
 
 #### Managed-work authority and rollout follow-up (#1477 A1–A4)
 

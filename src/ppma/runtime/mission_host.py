@@ -275,8 +275,12 @@ class MissionHost:
 
     async def _submit(self, message: wire.MissionToCore) -> None:
         receipt = await self.gateway.submit(message)
-        if receipt.message_id != message.message_id or receipt.status is wire.SubmitStatus.REJECTED:
-            raise wire.MissionTransportError("Core did not accept the result proposal")
+        if receipt.message_id != message.message_id:
+            raise ValueError("Core returned a receipt for another proposal")
+        if receipt.status is wire.SubmitStatus.REJECTED:
+            if receipt.error is not None and receipt.error.retryable:
+                raise wire.MissionTransportError("Core temporarily refused the result proposal")
+            raise ValueError("Core rejected the result proposal")
 
     async def _control_result(self, space: str, result: TaskControlResult) -> None:
         request = self.controls[(space, result.task_id, result.control_id)]
@@ -413,18 +417,11 @@ class MissionHost:
                 return False
             try:
                 await self._send_staged(space, attempt_id)
-            except Exception:
-                await self.operation(
-                    space, "review_failed", str(staged.value["task_id"]), attempt_id=attempt_id
-                )
-                raise
+            except wire.MissionTransportError:
+                # No model review was attempted: normal bounded Host polling retries this.
+                return False
             current = await self.state.get(space, STAGED_PREFIX + attempt_id)
-            if current is not None and current.value.get("reviewed"):
-                return True
-            await self.operation(
-                space, "review_failed", str(staged.value["task_id"]), attempt_id=attempt_id
-            )
-            return False
+            return current is not None and bool(current.value.get("reviewed"))
 
         task = asyncio.create_task(review())
         self._review_tasks[key] = task
@@ -447,6 +444,8 @@ class MissionHost:
         if staged is None or staged.value.get("reviewed"):
             return
         read = await self.core.get_mission_snapshot(space, str(staged.value["task_id"]))
+        if read.status is wire.SnapshotReadStatus.NOT_READY:
+            raise wire.MissionTransportError("staged result snapshot is not ready")
         if read.snapshot is None:
             raise ValueError("staged result lost its task")
         key = (space, str(staged.value["task_id"]), attempt_id, "mission.report")
