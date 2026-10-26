@@ -121,7 +121,8 @@ class FakeActions:
         return deepcopy(self.runs[number])
 
     def pages(self, path: str, *, key: str, limit: int) -> list[dict[str, Any]]:
-        assert key == "artifacts" and limit == 100
+        assert key == "artifacts"
+        assert limit == 100
         number = int(path.split("/")[3])
         assert path == f"/actions/runs/{number}/artifacts"
         return [deepcopy(self.artifacts[number])]
