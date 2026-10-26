@@ -69,3 +69,31 @@ def test_generic_worker_accepts_missions_receipt_without_granting_weekly_pass() 
     )
     assert result["state"] == "OBSERVED_PASS", result
     assert result["calls_used"] == 0
+
+
+def test_fake_entrypoint_accepts_zero_call_ceiling() -> None:
+    from tests.scenarios.missions_run import run
+
+    _, cases = next(
+        row
+        for row in load_reservoir(Path(__file__).parent)
+        if row[0].id == "missions-lifecycle-control"
+    )
+    case, _ = next(row for row in cases if row[0].id == "app-forged-control-result")
+    receipt = run(case.model_dump(mode="json"), {"backend": "fake", "max_calls": 0})
+    assert all(receipt["steps"])
+    assert all(receipt["predicates"])
+    assert receipt["calls_used"] == 0
+
+
+def test_live_entrypoint_still_refuses_zero_call_ceiling() -> None:
+    from tests.scenarios.missions_run import run
+
+    _, cases = next(
+        row
+        for row in load_reservoir(Path(__file__).parent)
+        if row[0].id == "missions-dispatch-kinds"
+    )
+    case, _ = next(row for row in cases if row[0].id == "dispatch-with-review")
+    with pytest.raises(ValueError, match="insufficient call budget"):
+        run(case.model_dump(mode="json"), {"backend": "openai-compat", "max_calls": 0})

@@ -154,7 +154,8 @@ def run(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
     """Compatibility receipt for main's isolated generic case_worker entrypoint contract."""
     parsed = Case.model_validate(case)
     backend = context["backend"]
-    if backend not in parsed.backends or context["max_calls"] < parsed.budget.calls:
+    required_calls = 0 if backend == "fake" else parsed.budget.calls
+    if backend not in parsed.backends or context["max_calls"] < required_calls:
         raise ValueError("inapplicable backend or insufficient call budget")
     if backend != "fake":
         os.environ["PPMA_LIVE_AGENT"] = "claude-code" if backend == "claude-code" else "openai"

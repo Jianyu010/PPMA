@@ -116,9 +116,8 @@ attempted, but the observation remains FAIL because descendants may survive.
 
 ### Missions cadence bridge (#1477, #1492 J/L)
 
-The generic `run` command now exists, but its full-reservoir preflight remains blocked by
-documented-only seeds and it does not select the fake row. Missions therefore uses an explicit
-in-suite cadence bridge:
+The generic `run` command now exists; newer main also supplies a zero-call fake row.
+Missions retains an explicit in-suite cadence bridge while full-reservoir coverage is incomplete:
 `python -m tests.scenarios.missions_run --tier nightly --backend fake --output <new-directory>`.
 It selects the checked-in entrypoints, runs real test setup/steps, then checks every `missions:
 {path: ..., value: ...}` predicate against `missions.json` exported from actual committed-state
@@ -133,3 +132,9 @@ case-hash/SHA evidence, not an imported release attestation or a probation-promo
 on the authenticated green Nightly candidate SHA.
 The latter calls the real engine only for `mission.run`; Core dispatch/review is deterministic.
 It is not north-star acceptance. PR `make check` never selects that `live` test.
+
+Fake Missions entrypoints accept the generic runner's `max_calls: 0` and return `calls_used: 0`.
+The manifest's positive call budget is a live reservation, not a minimum charge for an offline
+fake run. Real-engine entrypoints still reject a ceiling below their declared budget. Regression
+coverage exercises both contracts so an older branch runner passing `1` cannot hide an incompatibility
+with main's zero-call merge candidate (#1477).
