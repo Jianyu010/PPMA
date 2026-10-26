@@ -283,19 +283,19 @@ jobs:
   # Their observed result is NOT a release proof or a substitute for the live row.
   weekly_fake:
     needs: audit
-    if: \${{ needs.audit.result == 'success' && github.ref == 'refs/heads/main' }}
+    if: ${{ needs.audit.result == 'success' && github.ref == 'refs/heads/main' }}
     runs-on: [self-hosted, ppma-gate]
     timeout-minutes: 45
     permissions:
       actions: read
       contents: read
     env:
-      CANDIDATE_SHA: \${{ needs.audit.outputs.sha }}
+      CANDIDATE_SHA: ${{ needs.audit.outputs.sha }}
     steps:
       - name: Fetch exact proven SHA for fake cases
         shell: bash
         env:
-          GH_TOKEN: \${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 2
@@ -312,7 +312,7 @@ jobs:
       - uses: astral-sh/setup-uv@v7
 
       - name: Install pinned fake-profile dependencies
-        run: uv sync \${PPMA_UV_LOCK:---locked}
+        run: uv sync ${PPMA_UV_LOCK:---locked}
 
       - name: Execute zero-model-call Weekly fake cases
         shell: bash
@@ -322,16 +322,16 @@ jobs:
           # credentials and any Python path from this self-hosted runner.
           env -u PYTHONPATH -u PPMA_LLM_API_KEY -u OPENAI_API_KEY \
             -u PPMA_LLM_BASE_URL \
-            uv run \${PPMA_UV_LOCK:---locked} python -m tests.scenarios run \
+            uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios run \
               --tier weekly --agent fake --agent-model fake \
               --backend fake --platform linux --max-calls 0 \
               --out "$RUNNER_TEMP/weekly-fake"
 
       - name: Publish redacted fake observations (never a promotion receipt)
-        if: \${{ always() }}
+        if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: weekly-fake-\${{ github.run_id }}-\${{ github.run_attempt }}
-          path: \${{ runner.temp }}/weekly-fake/scenario-execution.json
+          name: weekly-fake-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/weekly-fake/scenario-execution.json
           retention-days: 30
           if-no-files-found: warn
