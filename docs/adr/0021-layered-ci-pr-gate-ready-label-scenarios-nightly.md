@@ -1066,9 +1066,13 @@ install there (docs/specs/gui-browser-checks.md, "Runner platform").
    used — the host is EulerOS with `dnf`, not `apt` — so the packages are installed once as root
    and recorded in the spec. The browser download itself stays in the job's `$RUNNER_TEMP`.
 4. **Acceptance.** A dispatch of `gui-report.yml` on `main` lands on a CN runner, downloads the
-   pinned Chromium and produces the SHA-bound EN/ZH artifact. That has **not** happened yet; this
-   amendment is Proposed on the strength of a host probe (the browser starts headlessly there as
-   root and as `ppma-ci`), not of a green lane.
+   pinned Chromium and produces the SHA-bound EN/ZH artifact. **Met on 2026-10-27**: run
+   [40377307929](https://github.com/Jianyu010/PPMA/actions/runs/40377307929) on `main` at
+   `4604498b` succeeded end to end — `admission` on `ppma-ci-cn-check-06`, `report` on
+   `ppma-ci-cn-check-05` — with both cases `PASS` in `en`/`zh` normal, their `en`/`zh`
+   broken-route runs in the expected `FAIL` state, and `verified: true` on all eight rows
+   (docs/specs/gui-browser-checks.md, "First CN-pool execution"). What remains Proposed is the
+   *policy* — that this lane, alone among main-only jobs, may share a CN pool — not the plumbing.
 
 **Consequences.** The GUI lane shares the six stage runners, and its ~172 MB browser download can
 delay a PR's `check` while it runs; the alternative was no browser evidence at all. If the owner
