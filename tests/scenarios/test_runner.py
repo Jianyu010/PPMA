@@ -147,7 +147,9 @@ def test_three_repeats_reserve_budget_before_any_model_call(
         runner, "_case_result", lambda *args, **kwargs: pytest.fail("budget bypassed")
     )
     monkeypatch.setattr(socket, "socket", lambda *args, **kwargs: pytest.fail("network"))
-    report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite", calls=4)], max_calls=11)
+    report = _invoke(
+        tmp_path, monkeypatch, [_case(implementation="in-suite", calls=4)], max_calls=11
+    )
     assert report["reserved_call_ceiling"] == 12
     assert report["reason"] == "no applicable cases or cumulative budget exceeds cap"
     assert report["observed_calls_used"] == 0
