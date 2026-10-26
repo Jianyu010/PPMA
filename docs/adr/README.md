@@ -48,6 +48,6 @@ Format: copy `template.md`, next number, kebab-case title.
 | [0040](0040-the-request-box-answers-first-from-memory.md) | The request box answers first from memory; the request is taken in beside it | Accepted |
 | [0041](0041-workers-are-checkpoints-with-a-layered-delta-track.md) | Workers are checkpoints with a layered delta track, not live sessions | Accepted |
 | [0042](0042-intake-filters-ppma-sets-and-lifts.md) | Intake filters PPMA sets and lifts from what it knows | Accepted (Amendment 1: user's filters; Amendment 2: owner lift) |
-| [0044](0044-missions-scoped-routes-and-confirmed-lifecycle.md) | Missions scoped routes, state ownership and confirmed lifecycle | Proposed |
+| [0044](0044-missions-scoped-routes-and-confirmed-lifecycle.md) | Missions scoped routes, state ownership and confirmed lifecycle | Accepted (Amendment 1: first-version limits of #1477) |
 | [0045](0045-execution-policy-defaults.md) | Execution-policy defaults, how thresholds move, and the interruption budget | Accepted |
 | [0046](0046-one-item-several-apps-entry-keeps-each-apps-handle.md) | One item, several apps: an entry keeps each app's handle | Accepted |

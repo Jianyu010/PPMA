@@ -1,6 +1,6 @@
 # ADR-0044: Missions scoped routes, state ownership and confirmed lifecycle
 
-- Status: Proposed
+- Status: Accepted (owner, 2026-10-26, together with #1477), as amended below (Amendment 1)
 - Date: 2026-10-22
 - Issues: #1030 (design review), #863 (Missions tracker), #170 (long-lived work),
   #279 (running inputs), #171 (restart)
@@ -314,3 +314,52 @@ developers and accept the ADR before implementation. Function/class names and co
 definitions belong to the next contract PR; they must preserve these semantics. No public API or
 runtime behavior is changed by this documentation update. Performance experiments may tune the
 configurable numeric defaults without weakening authorization, retention or takeover guarantees.
+
+## Amendment 1 (2026-10-26, PPMA#1477, #1492)
+
+- Status: Accepted (owner, 2026-10-26: "Accept ADR-0044 together with #1477, recording the known
+  deviations (unknown-resource locks, no egress clearance recheck, no Commander tools) as
+  amendments")
+
+**Why.** #1477 implements the first version of this ADR. It is a minimally working Missions
+component, and the owner accepted it for merge on that basis. The review of #1477 found three
+places where the first version is narrower than the decision above. This amendment accepts the
+ADR and records those three points as first-version limits. Each is narrower than the decision,
+never wider. The decision above stays the target, and its rules on authority, state ownership,
+confirmed stops and copy-not-divert apply now. The Consequences' "does not authorize changes …
+before acceptance" no longer holds: acceptance authorizes the implementation in #1477. Every
+other gap the review found is tracked in #1492, not here.
+
+1. **Every task takes the space-wide unknown-resource lock (§6.1).**
+   - §6.1's fallback ("if resource identity is unknown … the task takes a space-wide
+     unknown-resource lock") applies to every task for now. No connector supplies canonical
+     resource identities or aliases yet.
+   - So in a space only one mission task holds locks at a time, and the others queue. This is
+     safe, because it never runs two tasks on one resource. The cost is that independent tasks
+     run one after another.
+   - Canonical per-resource lock sets, and independent runs for disjoint sets, stay the target.
+     They arrive when the connectors declare resource identities (#1492 E).
+2. **Flow clearance is checked when inputs are claimed, not again at egress (§4, §6.3).**
+   - The Host rechecks lifecycle, owner epoch, route and binding immediately before each send. It
+     does not recheck rule 13 flow clearance there.
+   - Clearance is enforced at two other points:
+     - when an attempt claims its inputs, every input's labels are checked against the dispatch's
+       sensitivity;
+     - at run time, the roster selects the engine by the envelope's sensitivity.
+   - This is sufficient while nothing reaches a running engine except through that claim. The
+     first version advertises no live injection (§6.2), so inputs wait for the next authorized
+     turn.
+   - Before any backend advertises `inject`, or any other path sends data to a running engine,
+     the §6.3 egress recheck ("each actual delivery to an engine rechecks flow clearance") is
+     required.
+3. **The Commander has no mission tools yet; the owner holds those controls (§1, §6.2).**
+   - The Commander creates a mission task by an approved DISPATCH, as before.
+   - Granting route scope, pause, resume, revoke and paused-only specification updates are owner
+     operations only, on the loopback, owner-only `/_local/missions/*` endpoints.
+   - A mission's route request outside the committed grant is refused (`SCOPE_DENIED`), not turned
+     into a Commander decision request. So it fails closed: no route acts before the Core commits
+     it, and Missions still cannot widen its own scope.
+   - §1's "Commander grants scope" and "renewed authorization through Commander" stay the target.
+     The Commander gets grant/pause/resume/revoke tools and out-of-scope requests escalate to it in
+     a later change (#1492 B).
+
