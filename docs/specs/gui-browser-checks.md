@@ -258,10 +258,22 @@ does not prove real browser E2E or permit closing #1293.
 `.github/workflows/gui-report.yml` supports a strict `workflow_dispatch` on
 `main` and a reusable `workflow_call` from `nightly.yml`'s `gui-fake` job.
 The Nightly caller runs only for a real scheduled or timer-triggered night,
-after the duplicate-night guard, on `main`. It explicitly passes
-`with: soft_fail: true`; the reusable job uses `inputs.soft_fail` for
-`continue-on-error`. The manual entrypoint defaults to `soft_fail: false`
-and stays hard-failing. This does not depend on the Nightly display name.
+after the duplicate-night guard, on `main`, and asks for an advisory outcome
+with `with: soft_fail: true`.
+
+A hard-failing `admission` job alone decides whether the evidence job is
+advisory, and only then does the `report` job take
+`continue-on-error: ${{ needs.admission.outputs.advisory == 'true' }}`. Two
+tempting shortcuts are refused by construction: the dispatch input never drives
+tolerance (a hand run could otherwise make its own failure a pass), and the
+inherited event name is never inspected (a reusable workflow sees its caller's
+event, so a hand-dispatched Nightly would look hand-dispatched). The caller is
+identified by `github.workflow_ref` — its workflow **file**, which a dispatch
+cannot choose — so a direct dispatch of `gui-report.yml` is always strict, the
+Nightly is advisory whether scheduled or dispatched by hand, and any other
+caller is refused. `continue-on-error` is not a legal keyword on a `uses:` job,
+which is why the tolerance lives in the callee rather than on the Nightly job
+that calls it.
 
 Both paths fetch the exact `GITHUB_SHA` tree via the GitHub API on the Linux
 `ppma-gate` runner and install the locked optional `gui` dependency group
@@ -287,11 +299,11 @@ release-proof dependencies. Neither browser dependencies nor real-model calls
 enter PR `make check`, and this workflow does not change `merge-gate`.
 
 For a strict manual run, select **GUI controls browser report** in Actions,
-choose `main`, and dispatch. The dispatch trigger declares the same
-`soft_fail` input the Nightly caller passes, because a bare
-`workflow_dispatch:` leaves `inputs.soft_fail` undefined and GitHub then rejects
-the run before any job exists; the first step refuses `soft_fail: true` from a
-hand run, so a dispatch stays strict. Inspect the run's
+choose `main`, and dispatch. The dispatch trigger declares `soft_fail` only so
+the input always resolves — a job-level expression over an input a dispatch
+trigger does not declare made GitHub reject every dispatch at creation with no
+job at all. Its value is ignored for a dispatch, so the run's conclusion is the
+real one. Inspect the run's
 `gui-report-<sha>-<run-attempt>-<run-id>` artifact: the two case reports,
 per-language `result.json` files and failure screenshots. Verify the exact
 SHA, `status`, `verified`, denied-route counts and canonical zero-call
@@ -321,9 +333,14 @@ on a supported image. The same night showed the shared uv cache making
 `uv sync --group gui` take ~55 minutes, so that step is now bounded.
 
 The first two manual dispatches of this workflow also failed at creation with
-**no job at all**; the dispatch trigger now declares the same `soft_fail` input
-the Nightly caller passes, which restored job creation (verified on a non-main
-ref, where the run then fails at the main-only guard as intended).
+**no job at all**: a job-level `continue-on-error` reading an input the
+`workflow_dispatch` trigger did not declare made GitHub reject the run before it
+had a job. Declaring the input restored job creation, but that also handed a
+dispatch the switch for its own tolerance. The final shape keeps the
+declaration (so the input always resolves) but moves the decision to the
+`admission` job, whose verdict a dispatch cannot influence. Verified on a
+non-main ref: a dispatch now has jobs and fails at the main-only guard as
+intended.
 
 **Remaining acceptance:** The first actual SHA-bound Chromium EN/ZH normal
 and broken-route run on `ppma-gate` and its artifact have **not** been

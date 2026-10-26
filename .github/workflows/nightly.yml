@@ -187,6 +187,9 @@ jobs:
     name: GUI controls (fake, report-only)
     needs: [night]
     if: ${{ !cancelled() && needs.night.outputs.run != 'false' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.night) }}
+    # This job is the only caller allowed to borrow the advisory tolerance: gui-report.yml's
+    # admission job recognises the caller by this file's path in `github.workflow_ref` (#1293).
+    # `continue-on-error` is not a legal keyword on a `uses:` job, so tolerance stays callee-side.
     uses: ./.github/workflows/gui-report.yml
     with:
       soft_fail: true
