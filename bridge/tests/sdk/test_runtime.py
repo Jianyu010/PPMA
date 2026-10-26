@@ -968,6 +968,68 @@ async def test_set_threshold_updates_unpinned_policy(
     assert backend.outcome_posts()[-1]["payload"]["status"] == "executed"
 
 
+async def test_seed_policy_refreshes_a_default_row_but_not_learned_or_user_rows(
+    runtime: AppRuntime,
+) -> None:
+    """ADR-0045 point 2: a changed manifest default reaches untouched rows only."""
+    store = runtime._store
+    refreshed = PolicyEntry(tool="demo.do_thing", threshold=0.6)
+    store.seed_policy([refreshed])
+    row = store.get_policy("demo.do_thing")
+    assert row is not None
+    assert (row.threshold, row.origin) == (0.6, PolicyOrigin.DEFAULT)
+
+    for origin, pinned, threshold in (
+        (PolicyOrigin.LEARNED, False, 0.2),
+        (PolicyOrigin.USER, True, 0.1),
+    ):
+        moved = PolicyEntry(tool="demo.do_thing", threshold=threshold, pinned=pinned, origin=origin)
+        store.upsert_policy(moved)
+        store.seed_policy([refreshed])
+        assert store.get_policy("demo.do_thing") == moved
+
+
+async def test_seed_policy_leaves_a_pinned_row_alone_whatever_its_origin(
+    runtime: AppRuntime,
+) -> None:
+    """Invariant 11 is absolute: even a pinned row still at ``origin: default`` stays."""
+    pinned = PolicyEntry(tool="demo.do_thing", threshold=0.1, pinned=True)
+    runtime._store.upsert_policy(pinned)
+    runtime._store.seed_policy([PolicyEntry(tool="demo.do_thing", threshold=0.85)])
+    assert runtime._store.get_policy("demo.do_thing") == pinned
+
+
+async def test_seed_policy_inserts_a_new_tool_at_its_manifest_default(
+    runtime: AppRuntime,
+) -> None:
+    runtime._store.seed_policy([PolicyEntry(tool="demo.new_thing", threshold=0.5)])
+    row = runtime._store.get_policy("demo.new_thing")
+    assert row is not None
+    assert (row.threshold, row.origin) == (0.5, PolicyOrigin.DEFAULT)
+
+
+async def test_a_command_without_confidence_asks_even_on_a_just_do_it_row(
+    runtime: AppRuntime, command: CommandFactory
+) -> None:
+    """ADR-0045 point 4: reading a missing confidence as 0.0 would auto-run at threshold 0."""
+    tool = runtime.manifest.tool("demo.do_thing")
+    assert tool is not None
+    runtime._store.upsert_policy(
+        PolicyEntry(tool=tool.name, threshold=0.0, pinned=True, origin=PolicyOrigin.USER)
+    )
+    cmd = command("demo.do_thing", confidence=0.9).model_copy(update={"confidence": None})
+    assert runtime._route(cmd, tool) is OutcomePath.ASKED
+
+
+async def test_an_effect_none_command_without_confidence_still_runs(
+    runtime: AppRuntime, command: CommandFactory
+) -> None:
+    tool = runtime.manifest.tool("demo.query_thing")
+    assert tool is not None
+    cmd = command("demo.query_thing", confidence=0.9).model_copy(update={"confidence": None})
+    assert runtime._route(cmd, tool) is OutcomePath.AUTO
+
+
 async def test_registered_standard_command_executes(
     runtime: AppRuntime, backend: Any, command: CommandFactory
 ) -> None:

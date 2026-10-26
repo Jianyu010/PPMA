@@ -3,7 +3,14 @@
 Semver. While on 0.x, a breaking change bumps the minor version. Consumers must ignore unknown
 fields and message types (tolerant reader), so additive changes are non-breaking.
 
-## Unreleased
+## 0.7.0 — 2026-10-26
+Minor bump (0.x): execution-policy defaults by effect (ADR-0045, PPMA#1102).
+- `ToolDecl.default_threshold` is optional: a tool that omits it gets its effect's default —
+  `create` 0.6; reversible `update` 0.7; irreversible `update`, `delete` and `external` 0.85;
+  `none` 0.0; `send` 0.85 (never consulted: a send is always asked). An explicit value wins.
+- The bridge refreshes a policy row still at `origin: default` when its manifest default changes;
+  `learned` and `user` rows stay. A command without a confidence is asked, whatever the threshold.
+
 Additive (PPMA#1482): every HTTP status has its own `ErrorResponse.error` code.
 - New code constants in `ppma_contracts.errors`: `BAD_REQUEST` (`bad_request`, 400 and any
   other 4xx), `METHOD_NOT_ALLOWED` (405), `CONFLICT` (409), `PAYLOAD_TOO_LARGE` (413),

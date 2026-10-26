@@ -54,7 +54,7 @@ def test_conformance_manifest_declares_touch() -> None:
     assert manifest.app == CONFORMANCE_APP
     tool = manifest.tool(TOUCH_TOOL)
     assert tool is not None
-    assert tool.default_threshold == 0.5
+    assert tool.default_threshold == 0.7
     assert tool.effect is ToolEffect.UPDATE
 
 
