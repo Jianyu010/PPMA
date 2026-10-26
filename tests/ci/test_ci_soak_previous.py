@@ -57,9 +57,12 @@ class Fake:
     """The Actions API: the nightly's runs on ``main``, each with its own artifacts."""
 
     def __init__(
-        self, runs: list[dict[str, Any]], artifacts: dict[int, list[dict[str, Any]]]
+        self,
+        runs: list[dict[str, Any]],
+        artifacts: dict[int, list[dict[str, Any]]],
+        broken: set[int] | None = None,
     ) -> None:
-        self.runs, self.artifacts = runs, artifacts
+        self.runs, self.artifacts, self.broken = runs, artifacts, broken or set()
         self.paths: list[str] = []
 
     def pages(self, path: str, key: str | None = None, limit: int = 30) -> list[dict[str, Any]]:
@@ -71,6 +74,8 @@ class Fake:
         match = re.fullmatch(r"/actions/runs/(\d+)/artifacts", path)
         assert match, path
         assert key == "artifacts"
+        if int(match.group(1)) in self.broken:
+            raise OSError("the artifact listing of this run failed")  # an HTTPError is one too
         return self.artifacts.get(int(match.group(1)), [])
 
 
@@ -160,6 +165,42 @@ def test_a_damaged_member_is_a_skipped_candidate_not_a_crash(tmp_path: Path) -> 
     )
     assert copied is True
     assert message.endswith("(artifact 1)")
+
+
+def test_the_newest_report_survives_a_failed_listing_of_one_run(tmp_path: Path) -> None:
+    """F8: the run whose artifact listing fails costs itself, not the older runs."""
+    archive = _zip({"soak-20261024T000000000000Z.json": json.dumps(REPORT)})
+    api = Fake(
+        [_run(20), _run(10)],
+        {20: [_artifact(2, "2026-10-25T00:00:00Z")], 10: [_artifact(1, "2026-10-24T00:00:00Z")]},
+        broken={20},
+    )
+    copied, message = fetch_previous(api, lambda _: archive, tmp_path, agent="openai", model="m")
+    assert copied is True
+    assert message.endswith("(artifact 1)")
+    assert "/actions/runs/20/artifacts" in api.paths  # it was tried, then skipped
+
+
+def test_two_matching_reports_in_one_archive_pick_the_newest(tmp_path: Path) -> None:
+    """F9: ``infolist()`` follows upload order, so the name's stamp decides, not the position."""
+    archive = _zip(
+        {
+            "soak-20261025T000000000000Z.json": json.dumps(
+                {"run": {"agent": "openai", "agent_model": "m"}, "metrics": {"model_calls": 2}}
+            ),
+            "soak-20261024T000000000000Z.json": json.dumps(REPORT),
+        }
+    )
+    copied, message = fetch_previous(
+        Fake([_run(20)], {20: [_artifact(1, "2026-10-25T00:00:00Z")]}),
+        lambda _: archive,
+        tmp_path,
+        agent="openai",
+        model="m",
+    )
+    assert copied is True
+    assert message.startswith(f"soak previous: {tmp_path / 'soak-20261025T000000000000Z.json'}")
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["soak-20261025T000000000000Z.json"]
 
 
 def test_an_archive_without_a_matching_report_is_not_written(tmp_path: Path) -> None:

@@ -61,11 +61,16 @@ def _report(archive: bytes, agent: str, model: str) -> tuple[str, bytes] | None:
             return None
         if sum(info.file_size for info in infos) > MAX_UNCOMPRESSED:
             return None
+        best: tuple[str, bytes] | None = None
         for info in infos:
             name = info.filename
             # The artifact is ours, but a member name is still untrusted: only a plain report
             # file name in the archive's root is a report.
             if "/" in name or "\\" in name or not REPORT_NAME.fullmatch(name):
+                continue
+            # ``infolist()`` follows the uploader's order, not the clock (#563 review F9): the
+            # encoded stamp in the name is what makes one report newer than another.
+            if best is not None and name <= best[0]:
                 continue
             if info.file_size > MAX_REPORT:
                 continue
@@ -80,8 +85,8 @@ def _report(archive: bytes, agent: str, model: str) -> tuple[str, bytes] | None:
             if not isinstance(run, Mapping):
                 continue
             if run.get("agent") == agent and run.get("agent_model") == model:
-                return name, data
-    return None
+                best = (name, data)
+        return best
 
 
 def _candidates(items: Any) -> list[tuple[str, int]]:
@@ -137,7 +142,10 @@ def fetch_previous(
         # The query asks for ``main``; a run that says otherwise is still not this night's base.
         if type(source) is not int or source == run_id or branch not in (None, "main"):
             continue
-        artifacts = gh.pages(f"/actions/runs/{source}/artifacts", key="artifacts", limit=1)
+        try:  # one run that cannot be listed must not cost the search an older run (F8)
+            artifacts = gh.pages(f"/actions/runs/{source}/artifacts", key="artifacts", limit=1)
+        except _READ_ERRORS:
+            continue
         for artifact_id in (artifact for _, artifact in _candidates(artifacts)):
             try:
                 archive = download(artifact_id)
