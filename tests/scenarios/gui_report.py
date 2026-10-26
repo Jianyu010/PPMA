@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 from collections.abc import Callable
 from contextlib import redirect_stdout
 from io import StringIO
@@ -46,16 +47,52 @@ def _write_report(output_dir: Path, report: dict[str, Any]) -> None:
         temp_path.unlink(missing_ok=True)
 
 
-def _ledger_failure_prefixes(case: Path) -> tuple[str, ...]:
-    """Build expected ledger failures from the *validated* selected case."""
+def _case_ledger_predicates(case: Path) -> list[dict[str, str]]:
+    """The *validated* selected case's ledger predicates, in the driver's recorded shape."""
     validated = Case.model_validate(_read_yaml(case))
-    return tuple(
-        f"ledger {spec['kind']}/{spec['type']}:"
-        for item in validated.predicates
-        if isinstance((spec := item.get("ledger")), dict)
-        and isinstance(spec.get("kind"), str)
-        and isinstance(spec.get("type"), str)
+    specs: list[dict[str, str]] = []
+    for item in validated.predicates:
+        spec = item.get("ledger")
+        if (
+            isinstance(spec, dict)
+            and isinstance(spec.get("kind"), str)
+            and isinstance(spec.get("type"), str)
+            and isinstance(spec.get("count"), str)
+        ):
+            specs.append({key: spec[key] for key in ("kind", "type", "count")})
+    return specs
+
+
+def _ledger_failure_matches(evidence: dict[str, Any], case_ledger: list[dict[str, str]]) -> bool:
+    """The FAIL must be the selected predicate's shortfall, proven structurally (#1461 F5)."""
+    failure = evidence.get("failure")
+    if not isinstance(failure, dict) or failure.get("kind") != "ledger":
+        return False
+    predicate = failure.get("predicate")
+    found = failure.get("found")
+    error = evidence.get("error")
+    declared = evidence.get("case_ledger")
+    if not (
+        isinstance(predicate, dict)
+        and isinstance(declared, list)
+        and isinstance(found, int)
+        and not isinstance(found, bool)
+        and isinstance(error, str)
+    ):
+        return False
+    # Both the report's validated case and the run's own record must name this predicate.
+    if predicate not in case_ledger or predicate not in declared:
+        return False
+    if set(predicate) != {"kind", "type", "count"}:
+        return False
+    minimum = re.fullmatch(r">=(\d+)", str(predicate["count"]))
+    if minimum is None or not 0 <= found < int(minimum.group(1)):
+        return False
+    rendered = (
+        f"ledger {predicate['kind']}/{predicate['type']}: "
+        f"expected {predicate['count']}, found {found}"
     )
+    return rendered in error
 
 
 def _proof_ok(
@@ -64,22 +101,20 @@ def _proof_ok(
     *,
     broken: bool,
     language: str,
-    ledger_failure_prefixes: tuple[str, ...],
+    case_ledger: list[dict[str, str]],
 ) -> bool:
     """Never confuse a broken-run FAIL with an ordinary passing scenario."""
     if not isinstance(evidence, dict) or evidence.get("language") != language:
         return False
     if broken:
         hits = evidence.get("denied_request_count")
-        error = evidence.get("error", "")
         return (
             exit_code == 1
             and evidence.get("status") == "FAIL"
             and isinstance(hits, int)
             and not isinstance(hits, bool)
             and hits > 0
-            and isinstance(error, str)
-            and any(prefix in error for prefix in ledger_failure_prefixes)
+            and _ledger_failure_matches(evidence, case_ledger)
         )
     cursor = evidence.get("ledger_after")
     return (
@@ -105,8 +140,8 @@ def run_report(
     invoke = driver if driver is not None else gui_browser.main
     # A malformed or unsupported case can never produce a valid negative proof.
     try:
-        ledger_prefixes = _ledger_failure_prefixes(case)
-        if not ledger_prefixes:
+        case_ledger = _case_ledger_predicates(case)
+        if not case_ledger:
             raise ValueError("GUI report requires at least one ledger predicate")
     except (OSError, ValueError) as exc:
         invalid_report: dict[str, Any] = {
@@ -161,7 +196,7 @@ def run_report(
                         exit_code,
                         broken=broken,
                         language=language,
-                        ledger_failure_prefixes=ledger_prefixes,
+                        case_ledger=case_ledger,
                     ),
                     "result": str(slot / "result.json"),
                 }

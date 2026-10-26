@@ -45,6 +45,9 @@ def test_request_route_fault_only_blocks_local_submit(
     assert denied == [hits]
 
 
+_PREDICATE = {"kind": "event", "type": "user.request", "count": ">=1"}
+
+
 def _fake_driver(argv: list[str]) -> int:
     """The fake runner emits exactly the artifacts that a real browser must prove."""
     result_dir = Path(argv[argv.index("--out") + 1])
@@ -56,7 +59,9 @@ def _fake_driver(argv: list[str]) -> int:
             "language": language,
             "denied_request_count": 1,
             "ledger_after": 7,
-            "error": "GuiCaseError: ledger event/user.request: expected >=1, found 0",
+            "case_ledger": [_PREDICATE],
+            "failure": {"kind": "ledger", "predicate": _PREDICATE, "found": 0},
+            "error": "GuiLedgerError: ledger event/user.request: expected >=1, found 0",
         }
         exit_code = 1
     else:
@@ -261,8 +266,11 @@ def test_generic_case_ledger_type_drives_negative_proof(tmp_path: Path) -> None:
         if "--deny-request-route" in argv:
             result_path = Path(argv[argv.index("--out") + 1]) / "result.json"
             result = json.loads(result_path.read_text(encoding="utf-8"))
+            synthetic = {"kind": "event", "type": "test.synthetic-request", "count": ">=1"}
+            result["case_ledger"] = [synthetic]
+            result["failure"] = {"kind": "ledger", "predicate": synthetic, "found": 0}
             result["error"] = (
-                "GuiCaseError: ledger event/test.synthetic-request: expected >=1, found 0"
+                "GuiLedgerError: ledger event/test.synthetic-request: expected >=1, found 0"
             )
             result_path.write_text(json.dumps(result), encoding="utf-8")
         return code

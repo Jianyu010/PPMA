@@ -70,11 +70,12 @@ cleanup; the isolated runner still needs real process-lifecycle E2E.
 
 ## Dependency and runner provisioning still required
 
-Pin Playwright in an **optional test-only uv dependency group** and regenerate
-`uv.lock` in the authenticated full checkout; pin/install matching Chromium on
-the Linux `ppma-gate` runner. Do not add browser downloads to default PR CI.
-The pure validator/unit tests are compatible with `make check` without the
-browser package because the runtime import is lazy. A missing browser causes a
+Playwright is pinned in the **optional test-only uv dependency group** `gui`
+(`pyproject.toml`, resolved in `uv.lock`); install it with
+`uv sync --locked --group gui` and provision matching Chromium on the Linux
+`ppma-gate` runner. Never add the group or a browser download to default PR CI:
+`make check` and the nightly install the default and `dev` groups only, and the
+driver's lazy runtime import keeps them browser-free. A missing browser causes a
 FAIL artifact in the GUI runner, not an implicit skip or green status.
 
 When provisioned, the report-only invocation is:
@@ -101,11 +102,15 @@ runs where Playwright aborts the exact `/_local/requests` GUI submission
 route. The request-box click still runs through its accessible name, and the
 ledger assertion must fail after that deliberate route fault. A fault-injected
 FAIL is **only** a successful negative proof if an intercepted request was
-counted, the driver recorded a failed ledger predicate from the
-strictly validated selected case (not a hard-coded event name), and the exit
-code was nonzero. A browser crash, missing language,
-missing Chromium, missing/stale `result.json`, wrong endpoint or arbitrary
-FAIL cannot satisfy the negative proof.
+counted, the result carries the structured `failure` predicate the driver read
+from the strictly validated selected case, that predicate is also listed in the
+run's recorded `case_ledger` set, its recorded `found` count is below the
+predicate's declared `>=N` bound, the rendered error names that exact predicate
+and count, and the exit code was nonzero. Free text that merely mentions the
+ledger, a crash or settle failure after the interception, a predicate borrowed
+from another case, and a satisfied predicate all leave the check unverified. A
+browser crash, missing language, missing Chromium, missing/stale `result.json`,
+wrong endpoint or arbitrary FAIL cannot satisfy the negative proof.
 
 Each run writes its own `result.json` (and a screenshot where a page exists);
 the bilingual launcher emits `report.json` summarizing four evidence checks.
@@ -156,3 +161,43 @@ remain mandatory for promotion to `automated` and for closing #1293.
 The F5/F8/F9/F10 follow-up was merged as PR #1435 after exact-head
 `make check`, Hygiene, OpenCode Review and Gate Queue passed. That merge
 does not prove real browser E2E or permit closing #1293.
+
+## Opt-in real Linux browser report workflow (2026-10-26)
+
+`.github/workflows/gui-report.yml` provides a **manual-only** `workflow_dispatch`
+on `main`. It fetches the exact `GITHUB_SHA` tree via the GitHub API, uses
+the Linux `ppma-gate` runner, installs the locked `gui` dependency group
+(Playwright `1.57.0`) and its matching Chromium **only for this workflow**.
+It runs the four isolated EN/ZH normal and broken-route request-box cases,
+checks that `report.json` binds to the run SHA and contains four verified
+results using an explicit fail-closed validator (also under `python -O`), and
+uploads synthetic evidence with seven-day retention. Missing upload paths fail
+the job; non-`main` dispatches fail rather than producing a green skipped job.
+The job has a 60-minute outer timeout to leave time for evidence upload. An absent
+runner, package download, browser dependency, actual click, route intercept,
+or ledger assertion fails or blocks the run; no skipped/missing browser is PASS.
+The workflow never calls a real model and does not change PR CI, nightly,
+weekly, release promotion or `merge-gate`.
+
+From the Actions tab, select **GUI request-box browser report (manual)**,
+choose `main`, and dispatch. The run page's
+`gui-report-<sha>-<run-id>` artifact contains `report.json`, each language's
+`result.json`, and screenshots for failed browser cases where a page existed.
+Inspect the exact SHA, `status`, `verified`, and denied-route count; a
+workflow success is still **report-only**, not a release acceptance decision.
+
+**Runner admission:** The `ppma-gate` runner's `ACTIONS_RUNNER_HOOK_JOB_STARTED`
+allowlist must also admit exactly `gui-report.yml@refs/heads/main`. The
+repository's `tools/ci/gate-job-started` has that entry and is checked by
+`tests/ci/test_gate_hook_allowlist.py`, but a repository commit does **not**
+update an already installed hook on the runner host. The operator must deploy
+this exact main-only allowlist on the Linux gate host before dispatch; otherwise
+the run must remain BLOCKED/FAIL, never count as browser evidence. Do not
+weaken the hook or allow PR-sourced workflows to run on `ppma-gate`.
+
+**Remaining:** The `gui` group and this workflow are still report-only; a real
+Linux run on `ppma-gate` must actually succeed (and the host hook must admit the
+workflow) before promoting
+`web-request-box` from `documented/NOT_RUN`. The nightly live main path,
+weekly full control inventory and #1283 owner release policy remain separate
+acceptance work. Electron/native windows remain manual under #1288.
