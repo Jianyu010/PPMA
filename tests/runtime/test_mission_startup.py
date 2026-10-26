@@ -669,6 +669,6 @@ async def test_injected_peer_wait_has_a_poll_deadline(
         awaitable.close()  # type: ignore[attr-defined]  # wait_for receives a coroutine.
         raise TimeoutError
 
-    monkeypatch.setattr(service.asyncio, "wait_for", wait)
+    monkeypatch.setattr(asyncio, "wait_for", wait)
     await built.runtime._wait_for_mission_work(delivery)
     assert seen == [5.0]
