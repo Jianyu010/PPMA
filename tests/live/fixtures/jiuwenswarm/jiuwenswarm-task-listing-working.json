@@ -1,0 +1,18 @@
+{
+  "jsonrpc": "2.0",
+  "id": "synthetic-request",
+  "result": {
+    "tasks": [
+      {
+        "id": "synthetic-task-1",
+        "contextId": "synthetic-context",
+        "status": {
+          "state": "TASK_STATE_WORKING"
+        }
+      }
+    ],
+    "pageSize": 1,
+    "totalSize": 1,
+    "nextPageToken": ""
+  }
+}

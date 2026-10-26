@@ -387,10 +387,22 @@ one store for all callers and an unfiltered `ListTasks` returns their tasks too.
   cannot report a pending state; the deployment can, which is what the issue asked to validate.
 - *Cancellation.* `CancelTask` is answered for a working task, and the task keeps working: measured
   over a minute it stayed `TASK_STATE_WORKING` with `Processing...` and never became
-  `TASK_STATE_CANCELED`. A cancel is therefore not an effect stop, and PPMA's wall budget rightly
+  `TASK_STATE_CANCELED`. An hour after the send had answered, the same task was still listed as
+  `TASK_STATE_WORKING`. A cancel is therefore not an effect stop, and PPMA's wall budget rightly
   ends only the local wait and reports the send as ambiguous.
 - *Unknown id.* `GetTask` for a task the store does not hold is a remote JSON-RPC error, not an
   empty task, so a lost submission can only be reconciled by listing the context it was sent in.
+
+The two measured replies are not shareable as captured: a listing's status message repeats the
+task's ids, and the `CancelTask` answer echoes the submitted prompt in `history`. The
+`project_task_reply` and `project_task_listing` projections in `jiuwenswarm_live_fixture` admit one
+closed set of fields each and keep only the task state, so the committed
+`tests/live/fixtures/jiuwenswarm/jiuwenswarm-task-{listing-working,cancel-reply}.json` hold no
+prompt and no id, and the offline regressions parse those files through `jiuwenswarm_tasks` itself.
+
+The reader is fail-closed in the same direction: a reply whose result has no `tasks` field is a
+permanent error rather than an empty page (the deployment answers a context it holds nothing for
+with `[]`), and `TERMINAL_STATES` counts `TASK_STATE_REJECTED`, which A2A 1.0 never processes.
 
 **Still open.** Server-side effect-disablement can now be measured for a deployment with the tool
 bait, but a `refused` bait is evidence about that request, not proof that every later tool call is
