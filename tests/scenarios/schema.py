@@ -13,20 +13,64 @@ from typing import Any, Literal, cast
 import yaml  # type: ignore[import-untyped]  # PyYAML is supplied by the dev toolchain.
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from tests.scenarios.shapes import ShapeError, validate_predicate, validate_step
+
 TIERS = ("nightly", "weekly", "biweekly", "manual")
 FAMILIES = frozenset(
-    {"core", "apps", "history", "backends", "missions", "install", "gui", "linking"}
+    {
+        "core",
+        "apps",
+        "history",
+        "backends",
+        "missions",
+        "install",
+        "gui",
+        "linking",
+        "desktop",
+        "contract",
+        "runtime",
+        "data",
+        "trace",
+    }
 )
 PLATFORMS = frozenset({"linux", "macos", "windows"})
-BACKENDS = frozenset({"any", "openai-compat", "claude-code", "jiuwenswarm"})
+# `fake` is the deterministic `ppma serve --profile fake` row (§13 D7); `any` never matches it.
+BACKENDS = frozenset({"any", "openai-compat", "claude-code", "jiuwenswarm", "fake"})
+# The live row the nightly and weekly run on (§1, §15); a nightly or weekly floor needs it,
+# or a fake-only case on Linux (§11.1 item 4).
+LIVE_ROW_BACKENDS = frozenset({"any", "openai-compat"})
 STEP_KINDS = frozenset(
-    {"event", "request", "import", "answer", "wait", "parallel", "gui", "link", "install"}
+    {
+        "event",
+        "request",
+        "import",
+        "answer",
+        "wait",
+        "parallel",
+        "gui",
+        "link",
+        "install",
+        "restart",
+        "engine",
+    }
 )
 PREDICATE_KINDS = frozenset(
-    {"ledger", "feed", "app_received", "surface", "order", "absent", "install"}
+    {
+        "ledger",
+        "feed",
+        "app_received",
+        "surface",
+        "order",
+        "absent",
+        "install",
+        "status",
+        "artifact",
+    }
 )
 NIGHTLY_CALL_BUDGET = 300
 NIGHTLY_MINUTE_BUDGET = 45
+# Fake-only cases run in their own parallel nightly job, outside the live budget (§13 D7).
+NIGHTLY_FAKE_MINUTE_BUDGET = 45
 SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 
 
@@ -158,6 +202,18 @@ class Case(StrictModel):
         allowed = STEP_KINDS if info.field_name == "steps" else PREDICATE_KINDS
         if any(next(iter(item)) not in allowed for item in value):
             raise ValueError(f"unsupported {info.field_name} operation")
+        for item in value:
+            kind, operation = next(iter(item.items()))
+            try:
+                if info.field_name == "steps":
+                    validate_step(kind, operation)
+                    until = operation.get("until") if isinstance(operation, dict) else None
+                    if kind == "wait" and until and next(iter(until)) not in PREDICATE_KINDS:
+                        raise ShapeError("wait until names an unsupported predicate")
+                else:
+                    validate_predicate(kind, operation)
+            except ShapeError as exc:
+                raise ValueError(f"invalid {kind} {info.field_name[:-1]}: {exc}") from exc
         if info.field_name == "steps":
             # Validate GUI selectors at manifest-load time, not only after Chromium starts.
             # This import is browser-free: gui_browser imports Playwright lazily in run().
@@ -312,6 +368,24 @@ def case_hash(scenario: Scenario, case: Case, fixtures: list[Path], root: Path) 
     return _semantic_hash(scenario, case, fixtures, root, without_identity=False)
 
 
+def fake_only(case: Case) -> bool:
+    """A case the deterministic fake job runs, never a live one (`any` excludes `fake`)."""
+    return set(case.backends) == {"fake"}
+
+
+def on_floor_row(case: Case, floor: str) -> bool:
+    """Whether a case runs on a row its scenario's floor cadence actually runs (§11.1 item 4).
+
+    Nightly and weekly run Linux on the live row and, in parallel, the Linux fake job; the
+    biweekly and manual floors accept any supported matrix row.
+    """
+    if floor not in ("nightly", "weekly"):
+        return True
+    return "linux" in case.platforms and (
+        fake_only(case) or bool(LIVE_ROW_BACKENDS & set(case.backends))
+    )
+
+
 def load_reservoir(root: Path) -> list[tuple[Scenario, list[tuple[Case, str]]]]:
     """Fail closed on bad data, duplicated identities, or missing mandatory coverage."""
     root = root.resolve()
@@ -320,6 +394,7 @@ def load_reservoir(root: Path) -> list[tuple[Scenario, list[tuple[Case, str]]]]:
     seen: set[str] = set()
     nightly_calls = 0
     nightly_minutes = 0
+    fake_minutes = 0
     for scenario_path in sorted(root.glob("*/scenario.yaml")):
         try:
             scenario = Scenario.model_validate(_read_yaml(scenario_path))
@@ -351,12 +426,17 @@ def load_reservoir(root: Path) -> list[tuple[Scenario, list[tuple[Case, str]]]]:
                     and case.status != "retired"
                     and case.tier == "nightly"
                 ):
-                    nightly_calls += 2 * case.budget.calls
-                    nightly_minutes += 2 * case.budget.minutes
+                    if fake_only(case):
+                        fake_minutes += 2 * case.budget.minutes
+                    else:
+                        nightly_calls += 2 * case.budget.calls
+                        nightly_minutes += 2 * case.budget.minutes
             if not entries:
                 raise ValidationProblem(f"{scenario.id}: no cases")
             if scenario.status != "retired" and not any(
-                case.status != "retired" and TIERS.index(case.tier) <= TIERS.index(scenario.floor)
+                case.status != "retired"
+                and TIERS.index(case.tier) <= TIERS.index(scenario.floor)
+                and on_floor_row(case, scenario.floor)
                 for case, _ in entries
             ):
                 raise ValidationProblem(
@@ -378,6 +458,9 @@ def load_reservoir(root: Path) -> list[tuple[Scenario, list[tuple[Case, str]]]]:
         calls = f"{nightly_calls}/{NIGHTLY_CALL_BUDGET}"
         minutes = f"{nightly_minutes}/{NIGHTLY_MINUTE_BUDGET}"
         errors.append(f"nightly budget exceeded: {calls} calls, {minutes} minutes (retry included)")
+    if fake_minutes > NIGHTLY_FAKE_MINUTE_BUDGET:
+        minutes = f"{fake_minutes}/{NIGHTLY_FAKE_MINUTE_BUDGET}"
+        errors.append(f"nightly fake budget exceeded: {minutes} minutes (retry included)")
     if errors:
         raise ValidationProblem("\n".join(errors))
     return result

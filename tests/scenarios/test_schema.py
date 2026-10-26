@@ -244,6 +244,132 @@ class ReservoirTests(unittest.TestCase):
                 with pytest.raises(ValidationProblem):
                     load_reservoir(self.root)
 
+    def test_catalogue_families_accepted(self) -> None:
+        for family in ("desktop", "contract", "runtime", "data", "trace"):
+            with self.subTest(family=family):
+                self._broken_scenario(family=family)
+                assert load_reservoir(self.root)
+        self._broken_scenario(family="data + install")
+        with pytest.raises(ValidationProblem, match="family"):
+            load_reservoir(self.root)
+
+    def test_fake_backend_label(self) -> None:
+        self._broken_case(backends=["fake"])
+        assert load_reservoir(self.root)
+        self._broken_case(backends=["fake", "openai-compat"])
+        assert load_reservoir(self.root)
+        for invalid in (["any", "fake"], ["fake", "fake"]):
+            with self.subTest(backends=invalid):
+                self._broken_case(backends=invalid)
+                with pytest.raises(ValidationProblem, match="backends"):
+                    load_reservoir(self.root)
+
+    def test_fake_only_cases_leave_the_live_budget(self) -> None:
+        # Twice 23 minutes breaks the live cap, but a fake-only case is not in that sum.
+        self._broken_case(backends=["fake"], budget={"calls": 151, "minutes": 22})
+        assert load_reservoir(self.root)
+        self._broken_case(backends=["fake"], budget={"calls": 1, "minutes": 23})
+        with pytest.raises(ValidationProblem, match="nightly fake budget exceeded: 46/45"):
+            load_reservoir(self.root)
+        # A case that also lists a live backend still counts against the live budget.
+        self._broken_case(backends=["fake", "openai-compat"], budget={"calls": 151, "minutes": 2})
+        with pytest.raises(ValidationProblem, match="nightly budget exceeded"):
+            load_reservoir(self.root)
+
+    def test_floor_needs_the_cadence_row(self) -> None:
+        self._broken_case(backends=["fake"], tier="weekly")
+        self._broken_scenario(floor="weekly", floor_reason="Weekly is enough for this family")
+        assert load_reservoir(self.root)
+        for override in (
+            {"backends": ["fake"], "platforms": ["windows"]},
+            {"backends": ["claude-code"]},
+            {"backends": ["any"], "platforms": ["macos", "windows"]},
+        ):
+            with self.subTest(override=override):
+                self._broken_case(**override)
+                for floor in ("nightly", "weekly"):
+                    self._broken_scenario(floor=floor, floor_reason="Cadence row check")
+                    with pytest.raises(ValidationProblem, match="floor"):
+                        load_reservoir(self.root)
+                # Biweekly accepts any supported matrix row.
+                self._broken_scenario(floor="biweekly", floor_reason="Cadence row check")
+                assert load_reservoir(self.root)
+
+    def test_new_step_shapes(self) -> None:
+        valid: tuple[dict[str, Any], ...] = (
+            {"restart": True},
+            {"restart": {"signal": "term"}},
+            {"restart": {"signal": "kill"}},
+            {"engine": {"set": "dead_url"}},
+            {"engine": {"set": "restore"}},
+            {"engine": {"set": "claude-code"}},
+            {"wait": "settled"},
+            {"wait": {"seconds": 30}},
+            {"wait": {"until": {"status": {"path": "backup.last.ok", "value": True}}}},
+            {"wait": {"until": {"ledger": {"kind": "decision"}}, "seconds": 120}},
+        )
+        for step in valid:
+            with self.subTest(step=step):
+                self._broken_case(steps=[{"request": "Synthetic request"}, step])
+                assert load_reservoir(self.root)
+        invalid: tuple[dict[str, Any], ...] = (
+            {"restart": False},
+            {"restart": {}},
+            {"restart": "kill"},
+            {"restart": {"signal": "hup"}},
+            {"restart": {"signal": "term", "data_dir": "/tmp"}},
+            {"engine": "dead_url"},
+            {"engine": {"set": "gpt-secret"}},
+            {"engine": {"set": "restore", "url": "http://x"}},
+            {"wait": "forever"},
+            {"wait": {"seconds": 0}},
+            {"wait": {"seconds": True}},
+            {"wait": {"until": {}}},
+            {"wait": {"until": {"automatically_pass": {"value": True}}}},
+            {"wait": {"until": {"status": {"path": "a..b", "value": 1}}}},
+            {"wait": {"until": {"ledger": {"kind": "decision"}}, "seconds": -1}},
+            {"wait": {"until": {"ledger": {"kind": "decision"}}, "minutes": 1}},
+        )
+        for step in invalid:
+            with self.subTest(step=step):
+                self._broken_case(steps=[{"request": "Synthetic request"}, step])
+                with pytest.raises(ValidationProblem):
+                    load_reservoir(self.root)
+
+    def test_new_predicate_shapes(self) -> None:
+        valid: tuple[dict[str, Any], ...] = (
+            {"status": {"path": "workers.refusals", "value": 0}},
+            {"status": {"path": "backup.last.state", "value": "~^ok$"}},
+            {"status": {"path": "engines.main.connected", "value": None}},
+            {"artifact": {"pattern": "sk-[A-Za-z0-9]{20,}", "count": 0}},
+            {"artifact": {"pattern": "Bearer ", "files": "logs/*.log", "count": "<=0"}},
+            {"absent": {"artifact": {"pattern": "ya29\\."}}},
+        )
+        for predicate in valid:
+            with self.subTest(predicate=predicate):
+                self._broken_case(predicates=[predicate])
+                assert load_reservoir(self.root)
+        invalid: tuple[dict[str, Any], ...] = (
+            {"status": {"path": "workers.refusals"}},
+            {"status": {"path": "/_local/status", "value": 0}},
+            {"status": {"path": "a", "value": [1, 2]}},
+            {"status": {"path": "a", "value": "~("}},
+            {"status": {"path": "a", "value": 0, "count": 1}},
+            {"artifact": {"files": "logs/*.log"}},
+            {"artifact": {"pattern": "("}},
+            {"artifact": {"pattern": "x", "files": "../../etc/*"}},
+            {"artifact": {"pattern": "x", "files": "/etc/passwd"}},
+            {"artifact": {"pattern": "x", "count": "some"}},
+            {"artifact": {"pattern": "x", "count": -1}},
+            {"absent": {"status": {"path": "a"}}},
+            {"order": {"before": {"artifact": {"pattern": "("}}, "after": {"ledger": {}}}},
+        )
+        for predicate in invalid:
+            with self.subTest(predicate=predicate):
+                self._broken_case(predicates=[predicate])
+                with pytest.raises(ValidationProblem):
+                    load_reservoir(self.root)
+
     def test_index_and_check_are_offline(self) -> None:
         assert main(["check", "--root", str(self.root)]) == 0
         assert main(["index", "--root", str(self.root)]) == 0
