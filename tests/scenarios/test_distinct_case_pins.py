@@ -42,9 +42,7 @@ def _votes(
     cases: tuple[tuple[Case, EvidencePin], ...], *, tier: Tier = "weekly"
 ) -> tuple[CaseVote, ...]:
     """Make case votes without changing their independently pinned hashes."""
-    return tuple(
-        vote_case(sample, pin, tier=tier, today=TODAY) for sample, pin in cases
-    )
+    return tuple(vote_case(sample, pin, tier=tier, today=TODAY) for sample, pin in cases)
 
 
 def test_three_distinct_case_hashes_are_voted_and_audited() -> None:
