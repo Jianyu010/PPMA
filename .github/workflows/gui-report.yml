@@ -156,7 +156,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: gui-report-${{ github.sha }}-${{ github.run_id }}
+          name: gui-report-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: .ppma/gui-results/
           if-no-files-found: error
           retention-days: 7

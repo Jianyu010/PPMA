@@ -273,7 +273,7 @@ weekly, release promotion or `merge-gate`.
 
 From the Actions tab, select **GUI controls browser report (manual)**,
 choose `main`, and dispatch. The run page's
-`gui-report-<sha>-<run-id>` artifact contains a separate `<case>/report.json` for each seeded case, each language's
+`gui-report-<sha>-<run-id>-<run-attempt>` artifact contains a separate `<case>/report.json` for each seeded case, each language's
 `<case>/<language>/<mode>/result.json`, and screenshots for failed browser cases
 where a page existed.
 Inspect the exact SHA, `status`, `verified`, and denied-route count; a
