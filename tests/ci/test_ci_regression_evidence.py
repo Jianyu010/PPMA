@@ -225,3 +225,136 @@ def test_cli_without_credentials_is_bounded_blocked(
     assert error.value.code == 2
     assert capsys.readouterr().err.startswith("BLOCKED:")
     assert not output.exists()
+
+
+def test_provenance_marks_only_the_five_selected_prior_actions_runs() -> None:
+    gh = FakeActions(range(1, 9))
+    with patch.object(socket, "socket", side_effect=AssertionError("network forbidden")):
+        report = authenticated_report(
+            gh,
+            gh.download,
+            candidate_run_id=8,
+            candidate_sha=SHA,
+            prior_run_ids=[1, 2, 3, 4, 5, 6, 7],
+            case_id=CASE,
+        )
+    sources = report["evidence"]["sources"]
+    assert report["baseline_count"] == 5
+    assert [source["actions_run_id"] for source in sources if source["baseline_rank"]] == [
+        3, 4, 5, 6, 7
+    ]
+    assert [source["baseline_rank"] for source in sources] == [
+        None, None, 5, 4, 3, 2, 1, None
+    ]
+    assert all(source["case_comparable"] for source in sources[:-1])
+    assert sources[-1]["role"] == "CANDIDATE"
+    assert sources[-1]["baseline_rank"] is None
+    assert all(source["case_finished_at"] for source in sources)
+    from scripts.ci_regression_evidence import _provenance_markdown
+
+    markdown = _provenance_markdown(report)
+    assert "### Authenticated Actions provenance" in markdown
+    assert "ZIP SHA-256" in markdown
+    assert f"`{sources[2]['artifact_sha256']}`" in markdown
+    assert "3/1" in markdown
+    assert "8/1" in markdown
+
+
+def test_noncomparable_source_is_visible_but_never_selected_as_baseline() -> None:
+    gh = FakeActions(range(1, 8))
+    altered = _run(2)
+    altered["model"] = "different-synthetic-model"
+    record = extract(altered, SHA)[0]
+    archive_buffer = io.BytesIO()
+    with zipfile.ZipFile(archive_buffer, "w") as zipped:
+        zipped.writestr(f"records/{_identity(record)}.json", json.dumps(_envelope(record)))
+    archive = archive_buffer.getvalue()
+    gh.archives[502] = archive
+    gh.artifacts[2]["digest"] = "sha256:" + hashlib.sha256(archive).hexdigest()
+    report = _compare(gh, [1, 2, 3, 4, 5])
+    assert report["state"] == "NO_BASELINE"
+    assert report["baseline_count"] == 4
+    source = report["evidence"]["sources"][1]
+    assert source["case_comparable"] is False
+    assert source["baseline_rank"] is None
+    assert source["role"] == "NOT_SELECTED"
+
+
+def test_cli_serialization_failure_leaves_no_outputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    from scripts.ci_regression_evidence import main
+
+    monkeypatch.setenv("GITHUB_REPOSITORY", "test/repo")
+    monkeypatch.setenv("GITHUB_TOKEN", "test-token")
+    report = {"invalid_float": float("inf")}
+    with (
+        patch("scripts.ci_gate.GitHub"),
+        patch("scripts.ci_regression_evidence.authenticated_report", return_value=report),
+        pytest.raises(SystemExit) as error,
+    ):
+        main([
+            "--candidate-run-id", "6", "--candidate-sha", SHA,
+            "--case", CASE, "--out", str(tmp_path / "report.json"),
+        ])
+    assert error.value.code == 2
+    assert capsys.readouterr().err.startswith("BLOCKED:")
+    assert not (tmp_path / "report.json").exists()
+
+
+def test_cli_second_output_failure_rolls_back_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    from scripts.ci_regression_evidence import _write_new, main
+
+    monkeypatch.setenv("GITHUB_REPOSITORY", "test/repo")
+    monkeypatch.setenv("GITHUB_TOKEN", "test-token")
+    report = _compare(FakeActions(range(1, 7)), [1, 2, 3, 4, 5])
+    calls = 0
+
+    def fail_second(path: Path, content: bytes) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise PermissionError("injected write failure")
+        _write_new(path, content)
+
+    with (
+        patch("scripts.ci_gate.GitHub"),
+        patch("scripts.ci_regression_evidence.authenticated_report", return_value=report),
+        patch("scripts.ci_regression_evidence._write_new", side_effect=fail_second),
+        pytest.raises(SystemExit) as error,
+    ):
+        main([
+            "--candidate-run-id", "6", "--candidate-sha", SHA,
+            "--case", CASE, "--out", str(tmp_path / "report.json"),
+            "--markdown-out", str(tmp_path / "report.md"),
+        ])
+    assert error.value.code == 2
+    assert capsys.readouterr().err.startswith("BLOCKED:")
+    assert not (tmp_path / "report.json").exists()
+    assert not (tmp_path / "report.md").exists()
+
+
+def test_cli_broken_stdout_rolls_back_both_outputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts.ci_regression_evidence import main
+
+    monkeypatch.setenv("GITHUB_REPOSITORY", "test/repo")
+    monkeypatch.setenv("GITHUB_TOKEN", "test-token")
+    report = _compare(FakeActions(range(1, 7)), [1, 2, 3, 4, 5])
+    with (
+        patch("scripts.ci_gate.GitHub"),
+        patch("scripts.ci_regression_evidence.authenticated_report", return_value=report),
+        patch("builtins.print", side_effect=BrokenPipeError("closed stdout")),
+        pytest.raises(SystemExit) as error,
+    ):
+        main([
+            "--candidate-run-id", "6", "--candidate-sha", SHA,
+            "--case", CASE, "--out", str(tmp_path / "report.json"),
+            "--markdown-out", str(tmp_path / "report.md"),
+        ])
+    assert error.value.code == 2
+    assert not (tmp_path / "report.json").exists()
+    assert not (tmp_path / "report.md").exists()
