@@ -560,6 +560,22 @@ def vote_case(
     )
 
 
+def _run_pin_identity(pin: EvidencePin) -> tuple[object, ...]:
+    """Common trusted run identity; case hashes are intentionally independent."""
+    return (
+        pin.sha,
+        pin.platform,
+        pin.backend,
+        pin.agent,
+        pin.model,
+        pin.prompt_version,
+        pin.judge_model,
+        pin.rubric_version,
+        pin.judge_prompt_version,
+        pin.judge_min_score,
+    )
+
+
 def vote_scenario(
     cases: Sequence[CaseVote], *, tier: Tier, expected_case_ids: Sequence[str]
 ) -> ScenarioVote:
@@ -573,8 +589,14 @@ def vote_scenario(
         case.required_invariants != required for case in cases
     ):
         raise ValueError("case votes use inconsistent required hard invariants")
-    if cases and any(case.expected_pin != cases[0].expected_pin for case in cases):
-        raise ValueError("case votes use inconsistent evidence pins")
+    # Cases in a genuine stochastic scenario have *different* case_hash values.
+    # The old full-pin equality made real multi-case voting impossible.
+    if cases and any(
+        not isinstance(item.expected_pin, EvidencePin)
+        or _run_pin_identity(item.expected_pin) != _run_pin_identity(cases[0].expected_pin)
+        for item in cases
+    ):
+        raise ValueError("case votes use inconsistent run/model/judge evidence pins")
     if cases and any(
         type(case.assessed_on) is not date or case.assessed_on != cases[0].assessed_on
         for case in cases
