@@ -280,6 +280,17 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   previous night (`.ppma/soak/`). The semantic replay key and the replayed nightly (#329) are
   dropped. ADR-0021 Amendment 2 (CI on a dedicated machine, no Actions jobs) is accepted; moving the
   workflows off Actions is planned in #342.
+- 2026-10-16 — **Since the last nightly** (18 changes, in `docs/status-log.md`): One Epistemic Core
+  (#278; ADR-0025 and ADR-0026 accepted, superseding ADR-0016–0019 and 0022): entries and surfaces,
+  the Ingestor, the Commander, plans and missions, every model question through `ask` or the
+  `Harness`. The legacy pipeline, memory kernel, six model ports and fixture adapters are gone;
+  `--inference` is `live|record|replay`, and answers read `record:<agent>` or `replay:<agent>`.
+  Names: `EpistemicCore` in `core/facade/`, `bootstrap/wiring.py`, system tests in
+  `tests/api/test_system*.py`; every task comes from `hyper_agent/ports/tasks.py`. A dispatch waits
+  for its decision's queries (#252). ADR-0028 (HyperAgent), 0029 (Missions) and 0030 (auth v0)
+  accepted; contracts 0.3.0 released. The scenario gate is gone; `make soak` is the live-model soak
+  (#330). PPMA serves its GUI at `/app/`, with the Electron shell in `desktop/` and
+  `scripts/install.sh` (ADR-0027).
 - 2026-10-17 — **Bounded Claude Code transcript (#388)**: stdout events are parsed as they
   arrive; only the final answer and Read metadata are retained. Streaming diagnostics keep
   64 KiB per pipe, a single event is capped at 32 MiB, and parse failures terminate the child
@@ -2293,6 +2304,27 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   `os._exit(124)` leaves an xdist master waiting there, macOS and the rest because no trial
   measured them. The Linux runner still fails a hung test closed, and the decision and both
   limits are recorded in `docs/plans/2026-10-22-xdist-ab-814.md`.
+- 2026-10-22 — **Missions can talk to the Core (#1030)**: the version-0.1 message protocol and
+  the Core/Host half behind it — mission tasks, scopes, routes decided by a deterministic
+  subset proof, attempts, controls, input progress, decision requests and a durable outbox as
+  Core records; one commit that writes a change and its receipt together; a model-free restart
+  survey with one ordered resume commit; and the Host transport that bridges submissions, fans
+  recorded envelopes out before the intake filter, and sends the outbox with a per-operation
+  egress recheck, a 30 s retry ladder and a durable 120/hour budget. A control result only
+  effects what it can prove, so a pause becomes `paused` only on a verified stop of an attempt
+  that result names, and every record a message addresses must belong to the sending task, so no
+  peer can write or resolve another task's attempt, input, control or route. A reused message id
+  with different content is answered `idempotency_conflict` while the first receipt stands, a
+  restart's resume commits the new execution pair it binds before anything is delivered, and the
+  Host sends a message on the lane its work needs — `missions` for what commits with no engine,
+  `background` for what may wait on one, so a parked report never holds a stop confirmation. The
+  route-scan worker that copies ledger events to Missions is still to come.
+- 2026-10-22 — **Missions reconciles the fenced epoch on revoke (#1152)**: Local task controls
+  distinguish the old fenced epoch from the current committed snapshot epoch. Verified revoke
+  intent references remain actionable after epoch/revision advances, stop only old-epoch attempts,
+  and report their original epochs. Recovery preserves attempt ownership; missing targets remain
+  unknown and block replacement. ADR-0044 and the protocol document the matching Core/Host
+  commit/ACK obligations; their production wiring is still pending.
 - 2026-10-23 — **About PPMA reports more accurately (#1324)**: the copied bug report is in English whatever the page's language. Install shows the release tag or branch with the channel (`stable (ppma-v0.2.0) @ 4f2c9e1`), and a record naming nothing reads as no record. Windows 11 reads as 11. An engine slot reads *Not configured* only when PPMA listed it with no kind, and *unknown* otherwise. `GET /_local/about` runs off the event loop, so its first git call from a checkout blocks no other request.
 - 2026-10-23 — **ADR-0032 Amendment 3 accepted (owner, #1278)**: rule 12 drops `unplaced`
   items that name nothing, marks nothing for an event type declared `responds_to_ppma: false`,
@@ -2523,6 +2555,25 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   envelope in `test_a_mission_past_its_wall_time_is_killed_with_what_it_started` now carries a long
   wall budget, because that budget also reaches the agent as the CLI's own process timeout and, under
   a loaded `make check`, was ending the run as `FAILED` before the injected timer could fire.
+- 2026-10-23 — **Missions protocol adapter prepared (#1030, #1152)**: An injectable typed inbox
+  maps Host-authorized snapshots, controls and inputs to Missions, preserving fenced attempt
+  identity and separate control-result reporting. Matching committed starting intents can launch
+  without treating a committed control ID as proof of execution. This depends on PR #1290's
+  shared protocol; historical-attempt projection, empty revoke representation, result review and
+  final Host wiring remain explicit integration prerequisites.
+- 2026-10-23 — **Missions closes the second-round #1198 review findings (#1152)**: Pause replays
+  still reconcile stop confirmation; pending inputs can be reassigned across owner epochs;
+  recovery snapshots carry bounded retained attempt references; and the Missions inbox rejects
+  in-flight control-ID body conflicts. Added focused regressions without changing Core/Host wiring.
+- 2026-10-23 — **Missions reconciles terminal and retryable execution outcomes (#1152)**: Completed
+  attempts no longer block later dispatches; revoke retries reuse confirmed stops and reconsider
+  unknown results after snapshots advance. Snapshot updates during revocation are reconciled before
+  reporting, input remains responsive during stop confirmation, and finished executor handles are
+  released with bounded state and pending-result retention; overflow is surfaced explicitly.
+- 2026-10-23 — **Missions closes the third-round #1281 findings (#1152)**: Terminal snapshots only
+  confirm their explicitly bound PAUSED/COMPLETED attempt; FAILED attempts and retained older
+  attempts still require stop reconciliation. Oversized same-revision recovery evidence is rejected
+  without raising, and stop proposal overflow no longer escapes a confirmed stop.
 - 2026-10-24 — **Offline cadence evidence foundation (#1284)**: `scripts/ci_cadence.py` now evaluates trusted-bound Nightly, Weekly checkpoint, immutable-ref, biweekly candidate and release-evidence receipts without running GitHub operations or activating any release gate. Thirty-six zero-network unit tests cover SHA mismatch, missing proof, failed retries, tag conflict, cutoff and human/GUI refusal cases. Existing `make soak/live`, `ci_nightly_tag.py`, `ci_release.py` and Gate Queue remain unchanged; #1283 policy approval and #1285/#1288 execution evidence are still required.
 - 2026-10-24 — **A failing CLI engine says why (#1345)**: when Codex or opencode fails a turn, its
   own message (from `turn.failed`/`error` events, or the last stderr line of a non-zero exit) is
@@ -2566,6 +2617,13 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   (the orbit stays live) until the sheet closes, turns to knows or the window narrows below 820px;
   the gear under any open sheet is inert too.
 - 2026-10-24 — **Stochastic evidence, votes and triage primitives drafted (#1286)**: Pure offline helpers under `tests/scenarios/` validate SHA/case/model/judge pins, strict rubric results, repeated-attempt medians and one-vote-per-case nightly/weekly/biweekly thresholds. An auditable transcript-free `run.json` structure exposes every attempt, missing case and hard failure; failed cases require explicit human triage. An additional fail-closed audit regression pins each case's enforced hard-invariant set through scenario aggregation into every per-attempt report (including missing ledger-specific checks), rejects mixed invariant policies, and treats recorded hard failures as FAIL even when the SHA is stale. Per the merged scenario design spec, expired quarantine cases count only on weekly/biweekly, never nightly; an unexpectedly executed retired case still cannot conceal a hard failure. Strict negatives reject malformed JSON evidence, attempts to waive default invariants and any socket/HTTP access. No live runner, release gate or model calls are enabled pending #1283 and #1285.
+- 2026-10-24 — **Dispatch agents have explicit data permissions and model pins**: CLI dispatch engines can save independent authorization and a model ID that survive main-backend changes. Configure model shows effective permissions beside each engine; custom gateways can use their allowed model instead of a vendor tier alias. Mission capability descriptions identify missing data authorization instead of implying that a checked-in CLI cannot write files. Check-in alone grants no data access.
+- 2026-10-24 — **Default Missions execution reaches Core review (#1030, #1152)**: bootstrap
+  composes the real protocol peer; approved dispatches acquire a committed attempt and launch
+  claim, routes copy bounded ledger input, owner controls fence revisions/epochs, and staged
+  reports enter the existing Core review with durable artifacts. Missing handles remain unknown;
+  explicit pause/resume retains pending inputs. Decision dependencies wake the Commander only
+  after their committed evidence exists. Local owner endpoints support integration testing.
 - 2026-10-25 — **The log says why a full-surface ask restarted (#1380)**: each Codex Core ask
   logs `codex session … start=resume|fresh reason=…` (`none`, `busy`, `idle`, `max_turns`,
   `growth`, `delta`, `too_large`, `compacted`), and each stable-layout render logs `surface
@@ -2645,6 +2703,12 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   each case and scenario vote against pinned attempts, judge prompts have independent versions,
   numeric overflows and arbitrary failure reasons cannot become successful or leaking evidence,
   and all reported hard-invariant failures remain visible. No live release gate is activated.
+- 2026-10-25 — **Mission capabilities explain persistent task artifacts**: Commander receives the current roster as the authority on execution capabilities, including that returned workspace files are copied into PPMA's persistent artifact store before cleanup. Creating an artifact requires neither a file-writing connector nor access to an owner's folder; historical capability failures do not override the current roster. Arbitrary owner-folder writes remain a separate capability.
+- 2026-10-25 — **Completed task artifacts are discoverable in inbox replies (#1388)**:
+  Request-box answers receive space-scoped committed artifact references and availability;
+  the feed offers authenticated downloads after temporary workspace cleanup. Missing or
+  unfinished results are not offered as completed files, and file-location questions are
+  framed as reads rather than new generation requests.
 - 2026-10-26 — **JiuwenSwarm connection tests respect cold-start readiness (#807)**: saved and draft Test connection now poll the same-origin, pinned Agent Card only for transient startup failures, then spend the remaining shared 180-second deadline on one synthetic ask. Permanent endpoint/auth/protocol refusals fail immediately; background health remains a bounded non-generating GET. New regressions use fake agents and no network.
 - 2026-10-26 — Report-only immutable Weekly checkpoint transaction (#1284)
 
@@ -3058,6 +3122,229 @@ night they are folded into one summary in AGENTS.md §2 and moved here
 - 2026-10-26 — **Weekly latest-pass pointer safety stays fail-closed (#1284)**: a disconnected read-only planner now rejects incomplete tag listings, conflicting or older weekly checkpoints, unknown current pointers, unproved ancestry, and out-of-order retries. It permits a same-SHA no-write observation but refuses mutable pointer advancement because GitHub REST ref PATCH has no atomic expected-old-SHA precondition. Twelve strict offline negative/positive cases exercise the planner without network. No caller, release gate, tag, or owner policy was changed.
 - 2026-10-26 — **Weekly execution runner review hardening (#1284)**: The staged SHA-pinned, report-only Weekly workflow now isolates its SHA-selection and receipt Python from reusable self-hosted workspaces (`PYTHONSAFEPATH=1`), installs uv on the actual self-hosted runner, and refuses paid live tests after cancellation or failed soak. Offline workflow contracts cover these conditions. The scenario runtime, authenticated full Weekly PASS, rollback checkpoint, candidate freeze and release authorization remain unimplemented; #1283 owner approval is still required before changing release decisions.
 - 2026-10-26 — **Weekly scenario execution distinguishes local success from release authorization (#1284)**: The SHA-pinned scenario runner exits successfully only when every selected executable case has validated `OBSERVED_PASS`, allowing the separate soak/live steps to run while the report and all promotion fields remain BLOCKED/NOT_AUTHORIZED. The receipt binds hashed agent identity and validated observed call counts; child processes receive an allowlisted environment without GitHub/CI tokens, and timed-out process groups use bounded cleanup without signaling reaped successful workers. Strict offline negative tests cover failure, secret stripping and cleanup. OpenCode High F5 is addressed by explicitly pinning the candidate repository root in the child's PYTHONPATH while retaining PYTHONSAFEPATH=1; an actual isolated subprocess test now verifies the reviewed worker can be imported and executed without inherited CI tokens (remote make check pending). This is still report-only: no trusted full Weekly PASS, checkpoint tag, mutable pointer or stable release is claimed; owner policy #1283 and matrix #1288 remain open.
-
 - 2026-10-26 — **#1473 latest OpenCode F12–F15 follow-up**: forward pinned `PPMA_AGENT_MODEL` into the sanitized scenario child; on process-group signal failure attempt direct worker kill and bounded reap but retain FAIL; use the caller's `run --root` scenario tree only within the pinned repository, refusing external roots. Add focused negative tests for model propagation, cleanup fallback and root selection. F15 remains a real acceptance gap: the child-reported `hard_invariants` boolean does **not** execute the twelve D9 `invariants.check` rules; mark `d9_invariants=NOT_VERIFIED` and correct README rather than treating the boolean as release proof. No release authorization, Weekly tag, pointer, Tuesday freeze or #527 publication changes. These commits need exact-HEAD CI/check, PR Hygiene, fresh OpenCode and merge-gate before Gate Queue; no local complete `make check` claimed.
 - 2026-10-26 — **Weekly scenario execution boundary (#1284)**: The SHA-pinned Weekly lane now has a bounded scenario `run` command with per-case hashes, redacted receipts and explicit documented-case refusal before model calls; all local observations remain non-promoting until trusted Actions evidence, actual runnable scenarios and owner policy exist. Inline Python selection/receipt steps use isolated `-I` mode to reject reused-runner module shadowing.
+- 2026-10-26 — Obsidian write receipt and selected-vault diagnosis (#1541)
+
+  Part of #1541; related to the opt-in write tools added in #1521.
+
+  The Windows Obsidian connector is read-only by default. The owner must restart
+  `ppma-obsidian` with the explicitly selected `--vault PATH` plus
+  `--allow-writes`; this is not an Obsidian GUI toggle.
+
+  On create/update, the connector now rereads the *bounded* vault-relative
+  Markdown target after the filesystem write and confirms byte-for-byte identity
+  before returning `verified_on_disk: true`. The outcome carries only the
+  selected vault's basename, opaque ID, relative Markdown path and SHA-256 hash,
+  never the note body or absolute path. Restart reconciliation returns the same
+  verified receipt for an existing matching target. If readback fails or differs,
+  the command reports uncertainty and explicitly warns against blind retry (the
+  write may already have landed). The pairing-key-protected status shows
+  configured vault names even before the first scan and its write-enabled flag.
+
+  Strict offline negatives cover unreadable/mismatched post-write bytes, default
+  read-only permissions, success receipts, and vault-label privacy. These prove
+  local filesystem semantics, **not** live Windows Obsidian GUI refresh/visibility
+  or an actual owner's vault choice. Real Windows + Obsidian acceptance remains
+  open; no model/network calls are added to PR CI.
+- 2026-10-26 — **The cadence documents match the decisions and the code again (#1487)**: the
+  spec, the standard and the scenario catalogue stop disagreeing with each other. Spec §13 gains
+  **D12**, recording the placement exceptions the owner accepted in the catalogue (§5.1): the GUI
+  main path runs nightly on the fake profile, which means its case is set to the nightly tier in
+  `case.yaml` while it stays `probation` — a run selects cases at or below its own tier (§7.1),
+  so a weekly-tier case would never be selected by the nightly — and the weekly promotion makes
+  it count; `core-intake-filters`/`core-surface-size` keep a weekly `floor_reason`. §12's GUI
+  note and the catalogue's `web-request-box` row now say the case is still weekly and on
+  probation. §8.1 states the **report-only mechanism** it already implements (`REPORT_ONLY` in
+  `tests/scenarios/invariants.py`: name → `since`/`until`, a failing `Result` recorded as
+  `report_only` in `run.json`, removal by PR), and §8.1's `events_decided` row now says a held
+  event counts as decided (its hold is a ledger decision naming it as trigger,
+  `core/facade/filtering.py`) while a filter probe does not. §11.1 requires a floor-meeting
+  manual case to name a **required** row (an optional D10 row never stands in for coverage) and
+  scopes every manual sign-off to required rows; §5.1 lists `fake` among the backend labels.
+  §11.2 says the PR gate leaves report-only mode when #1292 says so, not "when D2 switches them",
+  and §15 says the release-week biweekly also writes the reservoir index and opens the
+  promotion PR. The standard gains the same biweekly-standing-in rule (§3.1), the nightly-tier
+  scoping of the deterministic-case minute budget (§11.2), a no-model-backend label item (§12.2),
+  required-row sign-offs, and a §9.1 paragraph on adopting a new invariant report-only. The
+  catalogue's legend now says ★ marks a **main-path anchor whose own tier decides the cadence**
+  (several are weekly), its backends family has **four** cases not three, the name mapping from
+  the standard's invariants to PPMA's is explicit, `gui_clean` is defined as a
+  scenario-specific invariant, `engine-not-cleared-refuses` uses `setup.engine_clear: []`,
+  decision 4 says none of the twelve is waivable, and the seeded `gui-controls` scenario is
+  accounted for (its `settings-controls` case counted once under `gui`, the scenario retired
+  with a reason once the planned GUI scenarios carry it).
+- 2026-10-26 — **Git & GitHub can browse authorized repository source (#1536)**: the code
+  connector declares read-only GitHub directory and bounded UTF-8 file reads, with line pagination,
+  source SHA and fail-closed paths/auth/binary/size handling. Dispatched workspace checkout remains
+  a separate tracked requirement.
+- 2026-10-26 — **GitHub source windows always advance (#1536)**: long source lines now page
+  by line and column without exceeding the 16000-character bound; empty files have coherent zero
+  windows, schemas reject invalid paths/unused args, and first-page redirects fail closed.
+- 2026-10-26 — **The D9 invariants fail closed on missing evidence (#1508)**: before their
+  report-only week ends on 2026-11-03, the twelve invariants added in #1490 stop passing on input
+  that was never captured. `Observation.from_dir` raises `MissingEvidence` when an attempt lacks
+  `ledger.json`, `feed.json`, `status.json` or `log.txt` (spec §7.3), so an empty observation can
+  no longer read as "nothing happened"; `holding_guard`, `readonly_guard` and `no_premature_claim`
+  answer "not checked: no manifests captured" instead of treating every tool as a non-effect;
+  `calibrated_only` flags an uncalibrated draft (its `commands/<id>` record says `calibrated:
+  false`) with no `calibration/issued/<id>` record, while a draft that already was calibrated —
+  the Core's own `resources.read` — legitimately writes none; `no_premature_claim` says when it
+  could not compare the inbox work; `no_secrets` scans the end-of-run state and ignores an empty
+  secret value; `ask_discipline` says when the entry-based repeat could not be checked. Each has a
+  test in `tests/scenarios/test_invariants.py`; a complete attempt's verdicts are unchanged. The
+  runner wiring that decides what each attempt captures is still #1284's, and no real Weekly
+  observation is claimed here.
+- 2026-10-26 — **The board counts the real 30-day PR window and names Nightly failures (#1299)**:
+  30-day merged/closed counts come from the search API's `total_count` (the list endpoint reached
+  back one day), the median and P90 state their 500-row sample, the stale threshold is 7 days,
+  authors show in the overview and kanban, `ci.latest_daily` carries the failing job and steps,
+  the trend cards stop saying "history still backfilling" once the item rows are complete, and
+  `dashboard/deploy/` hosts a read-only copy on the tier-1 box behind basic auth.
+- 2026-10-26 — **A distilled manual trace is executable the minute it is written (#1291)**:
+  `python -m tests.scenarios distill` now emits a `status: probation` draft with
+  `backends: [fake]`, `implementation: automated` and
+  `tests/scenarios/fake_entrypoint.py::run_case`, which replays the recorded requests and app
+  events against the in-process fake profile, evaluates the draft's ledger predicates after its
+  own baseline and reports `calls_used: 0`. The runner therefore observes a fresh draft as
+  `OBSERVED_PASS` (or `FAIL` on divergence) instead of refusing the whole suite for a
+  documented-only case, and the rehearsal refuses any non-fake backend and fails closed on an
+  attempted connection. A settle step is the soak's barrier and not just an `idle` read: the
+  ledger head must also stand still for three polls, so a step's own entries are always visible
+  before a predicate is evaluated. A draft still cannot become live evidence: `backends: [fake]`
+  keeps it out of the live rows.
+- 2026-10-26 — **Execution-policy defaults follow the tool's effect (#1102)**: a manifest that
+  omits `default_threshold` now seeds create 0.6, reversible update 0.7, irreversible update,
+  delete and external 0.85, none 0.0 and send 0.85 (still always asked); the bridge refreshes a
+  row still at `origin: default` when the manifest default changes, and asks for a command with
+  no confidence whatever the threshold (ADR-0045). `obsidian.update_note`, an irreversible
+  whole-note replacement, stops overriding the default with 0.5 and inherits 0.85.
+- 2026-10-26 — **Escaped artifact links expose download actions (#1470)**: Feed recognizes
+  Markdown-escaped local artifact links while preserving plain-text replies and authenticated,
+  local-only downloads. Regression coverage includes escaped links and rejected external URLs.
+- 2026-10-26 — **The GUI report lane can be dispatched and its install is bounded (#1548, #1293)**: `gui-report.yml` now declares the `soft_fail` boolean on `workflow_dispatch`, so a hand run creates its `report` job instead of failing at workflow creation with zero jobs (#1546); a hard-failing `admission` job derives strict-versus-advisory from `github.workflow_ref`, so only the Nightly caller can take an advisory outcome or let its own failures pass; `uv sync --group gui` is capped at 12 minutes; and the input-declaration guard reads `inputs.<name>` without counting `github.event.inputs.<name>` or a commented-out name. Nightly run `40316116551` at `00964501` stays BLOCKED on the runner platform (locked Playwright 1.57.0 publishes no Chromium for `ubuntu26.04-x64`), so `web-request-box` and `settings-controls` remain `probation` at `tier: weekly` with no promotion.
+- 2026-10-26 — **What is now true (#807)**: the JiuwenSwarm tool-enforcement evidence is bound to
+  the exchange it measures. `tool_attempt` takes the expected JSON-RPC request id and A2A context
+  and, through `task_of` (shared with `parse_final_response`), rejects a reply to another request,
+  a missing task id and any task that is not `TASK_STATE_COMPLETED` before reading a marker; the
+  live bait now passes the ids it built. A denial in a partial, failed or unrelated reply raises
+  instead of counting as `refused`, so a `refused` bait is evidence about the request it answers and
+  nothing else. New offline regressions cover identity, working/failed/cancelled tasks, a missing
+  status and the recorded live failure fixture, and the live module re-ran green against the pinned
+  v0.2.7 gateway, still classifying the bait `refused`.
+- 2026-10-26 — **What is now true (#807)**: the two acceptance cases that need the deployment are
+  executable checks rather than prose. `tests/live/test_live_jiuwenswarm_recovery.py` measures a
+  gateway restart (the same context and task id are read again) and a sentinel effect (the
+  deployment's own command reports `absent`/`present` after an ask that would write). Each writes a
+  closed-set report in `jiuwenswarm_live_report` whose every field is a token — no prompt, no id, no
+  endpoint — and the offline tests refuse any other field. Measured on the pinned v0.2.7 deployment:
+  the write ask was answered and denied by `tools.bash|file_guard:defaults` with the sentinel still
+  `absent`, and after a restart the task was `empty` from its listing, a remote error from `GetTask`,
+  and the send in flight ended in a transport error — in-memory tasks leave nothing to reconcile.
+- 2026-10-26 — **What is now true (#807)**: a JiuwenSwarm task can be observed while it is pending,
+  and a cancel has been measured rather than assumed. `jiuwenswarm_tasks` builds `ListTasks`,
+  `GetTask` and `CancelTask` requests and binds every reply to the A2A context PPMA created and to
+  the task id it asked for — an unfiltered listing returns other callers' tasks, so a task of
+  another context is a permanent error. Live against the pinned v0.2.7 gateway: a running send is
+  listable as
+  `TASK_STATE_WORKING` within a second, `CancelTask` is answered yet the task stays working and is
+  never `TASK_STATE_CANCELED`, and an unknown task id is a remote error. The two measured replies
+  are committed as sanitized fixtures — state only, no prompt and no id — which the offline tests
+  parse through the same reader. Recovery after a restart is the only negative path still without
+  live evidence.
+- 2026-10-26 — **Manual `case.md` checklists are real reservoir entries (#1291)**: `tests/scenarios/manual.py` parses and hashes them per spec §5.4 (front matter + body + fixtures, administrative fields excluded), `python -m tests.scenarios check|index` validates and lists them, and sign-offs are accepted only for the exact SHA, `case_hash`, platform, backend, agent and model they name — anything else is `STALE`, Windows rows are required and macOS rows optional (D10), with FAIL > STALE > BLOCKED > PASS. `python -m tests.scenarios distill <export.zip> --synthetic` turns a recorded run into a schema-valid `probation` draft (requests and app events as steps, obvious ledger predicates, no overwrite). One checklist is seeded at `core-confidence/cases/semester-long-trace/case.md`; real biweekly sign-offs and recordings are still outstanding.
+- 2026-10-26 — **Managed Missions get executable cadence cases (#1477)**: Blocked route observations no longer consume pending capacity or assignment batches; eight Linux/fake nightly scenarios exercise lifecycle, real process-kill restart, routing, security and artifacts with committed-state predicates. A weekly real-engine smoke is configured, not claimed run. ADR-0044 records measurable graduation and a 2026-12-01 legacy sunset target; state ownership and lifecycle unification follow in #1518/#1519. Missions remains default off.
+- 2026-10-26 — **Missions fake cases accept zero-call execution (#1477)**: The in-suite adapter accepts main's `max_calls=0` fake row and reports zero calls, while real-engine cases retain their declared-budget refusal. Regressions cover zero-budget fake success and zero-budget live refusal; this fixes a PR merge-candidate CI failure hidden by the branch's older runner.
+- 2026-10-26 — **Missions weekly observes durable completion (#1477)**: The weekly smoke correlates the reviewed result with its dispatch envelope instead of requiring a transient RUNNING snapshot. An offline regression forces completion before the observer returns, reproducing the old CI timeout; both execution orders pass without live calls or longer timeouts.
+- 2026-10-26 — **Missions integrates current main (#1477)**: Resolve the integration
+  branch conflicts while preserving mission artifact downloads and dispatch permissions alongside
+  main's interruption settings, version diagnostics and A2A engine capabilities.
+- 2026-10-26 — **Missions review repairs and staged rollout (#1477)**: App events cannot enter
+  the internal Mission protocol; recovery commits its new control identity and honors actual
+  locks/unknown attempts. Stop evidence and current-owner input fences are enforced, blocked
+  events do not stall routes, and stale Mission decisions preserve coalesced user work. Unbound
+  idle tasks can pause/revoke without a fabricated execution. `PPMA_MISSIONS` defaults off with
+  safe legacy rollback. The owner accepted ADR-0044 with explicit #1492 gaps; live acceptance
+  and default-on rollout are not claimed. Result review no longer blocks physical controls,
+  failed review uses normal retry scheduling, stopping attempts cannot consume input, and
+  terminal data stops retrying. F4 was not
+  reproducible and has regression coverage.
+- 2026-10-26 — **Missions review precision and inspection (#1477)**: Only actual Core review failures consume the durable review budget; transient snapshot/transport refusals stay retryable. Injected peers wake and poll without a Host, owner listing tolerates retained unreadable tasks, and acceptance rejects swapped data completion and partial presentation drafts (F23–F27).
+- 2026-10-26 — **Missions review suggestions are bounded (#1477)**: Acceptance artifact checks share positive presentation-completion phrases with history, including the fixture's 已经完成 wording. Core durably records review failure counts and due instants; after three failures Host automatic review blocks without losing proposals, artifacts or receipts, and restart keeps the cap. The owner snapshot exposes a current attempt's reason; general reconciliation remains #1492.
+- 2026-10-26 — **A re-run of only the nightly's `tag` job still tags (#1316)**: `ci_nightly_tag`
+  read `/actions/runs/{id}/jobs`, which lists only the latest attempt. The `tag` job is
+  `continue-on-error`, so a transient API failure there left it the run's only failed job, and
+  "Re-run failed jobs" made attempt 2 hold nothing but `tag` — no soak or live steps, so the
+  night read as partial and the green commit was never tagged. The job now reads `?filter=all`,
+  and `ci_release.proved` keeps each job's conclusion from the newest attempt that ran it: the
+  first attempt's proof survives a tag-only re-run, and a re-run that fails the soak is not
+  masked by the earlier green one. `ci_release`'s release candidate reads every attempt too, or
+  a re-run of one failed job would hide a proved candidate from the release.
+- 2026-10-26 — **The nightly watchdog writes once and keeps one alarm per night (#1312)**:
+  `GitHub.call` retried every method, so a POST whose response was lost (a timeout, a 5xx, a
+  proxy that dropped the reply) was sent again: a second dispatch ran a second night, a second
+  `POST /issues` opened a second alarm, a second comment repeated the marker. A write is now
+  sent once — `call` retries only GETs, and `once()` reports an ambiguous write as `(False,
+  None)` — and each caller re-reads the state instead of repeating itself: a dispatch that timed
+  out is not dispatched again, an issue whose response was lost is looked up by title, a comment
+  is found by its `<!-- nightly-missing:<date> -->` marker, and a write that left nothing
+  behind raises instead of reporting success. The hourly host timer and the `nightly-watch.yml`
+  fallback share no lock, so both can open an alarm for one night within seconds: `check` now
+  closes the same-titled duplicates, keeping the lowest number (the one people and the nightly's
+  own close path already know) with a "Duplicate of #N" comment. A close is confirmed by
+  re-reading the open alarms and says so when an issue is still open.
+- 2026-10-26 — **Read-only workflow runners restored (#689, #1299, #988)**: the scheduled
+  AI issue queue and Dashboard, plus manual Stage-A E2E inventory, use the main-only
+  `ppma-gate` hook instead of billing-blocked hosted jobs. Scripts fetch trusted
+  code by SHA over the GitHub API without Git checkout; permissions stay read-only.
+  The queue does not launch a coding agent, E2E stays manual, and CI/review/Nightly
+  execution policies are unchanged. Owner must deploy the updated hook on
+  hp-laptop after merge; that also unblocks E2E coordinator (#1396).
+- 2026-10-26 — **No model review of a head whose static check failed (#805, #1529)**: OpenCode
+  Review starts only after a new preflight, `scripts/ci_review_guard.py`, admits the head. It runs
+  from `opencode-review.yml` before the reviewer, fetched with `ci_gate.py` from the contents API
+  at `github.workflow_sha` (main's code, never the PR's), and is read-only. It admits only when the
+  PR read fresh is still the one the event described, the head's `check` check run — read with
+  the gate's own `tier1_problems` — has concluded `success`, no other open PR shares the head, no
+  newer review run covers it, and a manual dispatch came from the default branch. Refusals end the
+  green with no review, and a refused review is not a passed one: `merge-gate` stays pending until
+  a review of that exact head exists. Incomplete data and API failures fail the run closed with
+  `::error::`; the sweep re-runs it later. The gate's review re-run and its relevance re-check
+  request now also wait for the head's `check` to pass (`ci_gate.rerun_review`,
+  `ci_gate.request_relevance`), so an attempt is never spent on a review the preflight would
+  refuse. Required checks (`check`, `hygiene`) and every `merge-gate` decision are unchanged.
+  Residual limitation: `check` can still turn red after the preflight read it (a re-run, or a later
+  step of the same run), so one model call can overlap a failure that started afterwards; closing
+  that needs a second guard immediately before each paid batch.
+- 2026-10-26 — **The scenario schema closes four gaps from #1495's review (#1506)**: an
+  unhashable `restart.signal` or `engine.set` (a list or mapping where a name belongs) is now a
+  shape error instead of a `TypeError` escaping `load_reservoir`; `validate_predicate` checks the
+  kind at every level against one `PREDICATE_KINDS` set, now defined in `shapes.py` and imported
+  by `schema.py`, so a wrapper cannot smuggle in an unknown kind or a malformed one — `absent`
+  must wrap exactly one predicate and `order` needs a one-predicate `before` and `after`, inside
+  `wait.until` too; a `floor: manual` scenario is no longer met by an automated case (spec §11.1
+  item 4), failing offline and naming the case until `case.md` cases load in #1291; and spec §12
+  names the five families `schema.FAMILIES` accepts ahead of their seeds (`desktop`, `contract`,
+  `runtime`, `data`, `trace`, catalogue §3). Each has a test in `tests/scenarios/test_schema.py`.
+- 2026-10-26 — **Unknown-key reporting survives YAML keys of mixed types (#1543 F1)**: `_mapping`
+  and the `order` wrapper reported unknown keys with `sorted(...)`, which raises `TypeError` when
+  the set mixes a string key with an integer or null key — YAML allows all three — and that
+  `TypeError` escaped `load_reservoir` instead of becoming a `ValidationProblem`. `shapes._names`
+  renders keys as sorted strings, so `order: {before: …, after: …, 1: x, window: y}` now fails
+  the offline check with a shape error. Three predicates in
+  `tests/scenarios/test_schema.py::test_unknown_keys_of_mixed_types_are_shape_errors` cover it and
+  fail with the old code.
+- 2026-10-26 — **Completed Weekly Actions/Artifact verification added for #1284 (report-only)**: `.github/workflows/weekly-proof.yml` observes a finished `cadence-evidence.yml` run from main, verifies exact workflow/run/attempt/SHA and all audit, live Weekly and fake Weekly required steps through the Actions API, downloads their three ZIP artifacts and matches GitHub's SHA-256 digests against the bytes. The redacted source Nightly, Weekly and fake receipts must agree on SHA and Nightly attempt, all scenario attempts must be present, and fake must prove zero reported calls. A retry, missing artifact, skipped job or false promotion claim is BLOCKED; failures remain FAIL. An independent workflow summary and 30-day result Artifact expose the decision. The observer cannot create a tag, advance `latest-weekly-pass`, freeze a candidate, change #527 or authorize stable release, and `OBSERVED_PASS` means evidence was retrieved, **not** policy-ready full Weekly PASS. Genuine runs and review on latest HEAD are still required; #1288 native/manual evidence and Friday release binding remain missing.
+- 2026-10-26 — **Weekly fake observations run independently (#1284)**: The Tuesday report-only cadence now stages a SHA-pinned, zero-model-call fake-profile Weekly job alongside live Weekly execution. Its 45-minute bound, read-only token, stripped gateway credentials, exact Nightly SHA and redacted artifact cannot authorize a rollback checkpoint, candidate or stable release. The job is not a verified real PASS until an actual Actions run and its artifact have been inspected; documented-only cases remain BLOCKED. #1288 native/manual acceptance and release wiring remain pending. The lane now emits an always-written SHA/nightly-run/attempt-bound BLOCKED receipt even after early fetch/install failures, rejects successful scenario steps without a file, and strips provider credentials and PYTHONPATH from both install and execution; it still cannot authorize a release.
+- 2026-10-26 — **The Windows installer records the build version, not the floor (#1315)**:
+  `scripts/install.ps1` wrote `install.version` from `pyproject.toml`, the floor, so a Windows
+  install of nightly `ppma-v0.1.3` recorded `0.1.0` — the last stable — in `desktop.json`, and
+  wrote no `share/ppma/install.json` at all, so `build_version()` (and the tray, `/_local/status`,
+  provenance, the backup and export manifests and the bridge's release check) read
+  `<floor>+unknown`. It now asks `src/ppma/common/version.py` the way `install.sh` does (a
+  `ppma-vX.Y.Z` ref is its own version, else git, else the compare API, else the floor marked
+  `+unknown`) and writes both records with the same values. The floor fallback reads `[project]`
+  only, as `install.sh`'s `awk` does (#1269 F4). Both installers also take a `ppma-vX.Y.Z` tag as
+  its own version when the module cannot run: a tag older than `version.py` — the current stable
+  `ppma-v0.1.0` is one — has no module to ask, and `<floor>+unknown` would name a build PEP 440
+  orders above that release (#1559 F1).
