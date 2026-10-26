@@ -474,7 +474,7 @@ jobs:
       CADENCE_AUDIT_RESULT: ${{ needs.audit.result }}
       CADENCE_WEEKLY_RESULT: ${{ needs.weekly.result }}
       CADENCE_FAKE_RESULT: ${{ needs.weekly_fake.result }}
-      CADENCE_MISSIONS_RESULT: ${{ needs.missions-weekly.result }}
+      CADENCE_MISSIONS_RESULT: ${{ needs['missions-weekly'].result }}
       SOAK_AGENT: ${{ vars.SOAK_AGENT || 'openai' }}
       SOAK_MODEL: ${{ vars.SOAK_MODEL }}
       SOAK_BACKEND_REVISION: ${{ vars.SOAK_BACKEND_REVISION }}
