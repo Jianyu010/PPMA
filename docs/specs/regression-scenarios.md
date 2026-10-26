@@ -716,8 +716,9 @@ No model calls, no network (invariant 12):
       row, D10, is recorded but never blocks).
     A floor met only by probation or quarantined cases is valid: applicable runs report the
     scenario `BLOCKED` until a case counts. Once `activated_at` is 14 days old, require at
-    least three non-retired cases (#1286). Reject future `activated_at` dates; do not infer
-    activation from git history.
+    least three non-retired cases (#1286); a non-retired `case.md` checklist is one of them,
+    even when all its rows are optional and it therefore cannot meet a floor (#1291). Reject
+    future `activated_at` dates; do not infer activation from git history.
 5. Sibling cases do not share `case_hash`.
 6. `quarantine.until` is **on or after** `quarantine.since` and at most 14 days after it;
    `since` is not in the future. A past `until` is valid (§10: the case counts again); the check only prints a notice
