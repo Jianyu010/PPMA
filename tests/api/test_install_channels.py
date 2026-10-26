@@ -168,7 +168,41 @@ def test_the_installer_ships_itself_and_records_what_it_installed() -> None:
     # The build version (ADR-0021 Amendment 14), not the pyproject.toml floor.
     assert 'python -I "$SRC/src/ppma/common/version.py"' in text
     assert 'VERSION="${FLOOR:-0.0.0}+unknown"' in text
+    # #1269 F1: the warning must also fire when version.py returns <floor>+unknown, not only
+    # when it prints nothing.
+    assert 'case "$VERSION" in' in text
+    assert "*+unknown)" in text
+    assert "couldn't read $REPO's history" in text
     assert 'CHANNEL="${PPMA_CHANNEL:-stable}"' in text
+
+
+@pytest.mark.skipif(shutil.which("awk") is None, reason="needs awk")
+def test_the_installer_reads_the_floor_only_from_the_project_table(tmp_path: Path) -> None:
+    """#1269 F4: the installer's awk takes ``[project] version``, not another table's."""
+    text = INSTALL.read_text(encoding="utf-8")
+    program = re.search(r"""FLOOR="\$\(awk '(.*?)' "\$SRC/pyproject.toml"\)\"""", text, re.S)
+    assert program is not None
+    pyproject = tmp_path / "pyproject.toml"
+
+    def floor(body: str) -> str:
+        pyproject.write_text(body, encoding="utf-8")
+        done = subprocess.run(
+            ["awk", program.group(1), str(pyproject)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip()
+
+    # A tool table before [project] would win under a first-line search.
+    assert (
+        floor('[tool.x]\nversion = "9.9.9"\n\n[project]\nname = "ppma"\nversion = "0.1.0"\n')
+        == "0.1.0"
+    )
+    assert floor('[tool.x]\nversion = "9.9.9"\n\n[project]\nname = "ppma"\n') == ""
+    assert floor('[project]\nname = "ppma"\ndynamic = ["version"]\n') == ""
 
 
 needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="needs node")

@@ -305,6 +305,10 @@ class Candidate:
     jobs: tuple[tuple[str, str], ...]
 
 
+class IncompleteComparison(Exception):
+    """The compare API listed fewer commits than it reported ahead (#1269 F2)."""
+
+
 class Release:
     """The API calls of both commands, on one repository."""
 
@@ -346,6 +350,8 @@ class Release:
         """The commits ``sha`` adds to ``tag_sha`` (``None`` when it adds nothing).
 
         Paged: an unpaged comparison lists at most 250 commits, fewer than two weeks of ``main``.
+        The pages are checked against the compare's ``ahead_by``; a truncated list raises instead
+        of yielding a short ``devN`` (#1269 F2).
         """
         if tag_sha is None:
             return []
@@ -353,7 +359,13 @@ class Release:
         data = self.gh.call("GET", f"{path}?per_page=1") or {}
         if data.get("status") not in ("ahead", "diverged"):
             return None
-        return self.gh.pages(path, key="commits", limit=100)
+        ahead_by = data.get("ahead_by")
+        commits = self.gh.pages(path, key="commits", limit=100)
+        if not isinstance(ahead_by, int) or len(commits) != ahead_by:
+            raise IncompleteComparison(
+                f"the compare listed {len(commits)} commits but reported {ahead_by} ahead"
+            )
+        return commits
 
     def open_release_pull(self) -> dict[str, Any] | None:
         """The open release PR: a ``release-pr/`` branch of this repository, never a fork's."""
@@ -453,9 +465,23 @@ def prepare(rel: Release, today: date, *, force: bool, dry_run: bool, upgrade: U
     tags = rel.tags()
     newest = max(stable(list(tags)), default=None)
     newest_sha = tags.get(TAG_PREFIX + _text(newest)) if newest else None
-    commits = rel.commits_since(newest_sha, found.sha)
+    latest = f"{TAG_PREFIX}{_text(newest or (0, 0, 0))}"
+    try:
+        commits = rel.commits_since(newest_sha, found.sha)
+    except IncompleteComparison as exc:
+        if not dry_run:
+            rel.owed_issue(
+                f"A stable release is owed since {day.isoformat()}, but the comparison from "
+                f"`{latest}` to the newest proved `main` commit `{found.sha[:12]}` "
+                f"(Nightly {found.run_url}) was incomplete: {exc}. The release notes' build "
+                "range cannot be trusted, so the release job tries again every day.",
+                title="the compare was truncated",
+            )
+        return (
+            f"prepare: {found.sha[:7]}: comparison from {latest} incomplete; "
+            f"{'would open' if dry_run else 'opened'} the issue"
+        )
     if commits is None:
-        latest = f"{TAG_PREFIX}{_text(newest or (0, 0, 0))}"
         if not dry_run:
             rel.owed_issue(
                 f"A stable release is owed since {day.isoformat()}, but the newest proved `main` "

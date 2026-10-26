@@ -323,6 +323,23 @@ def test_an_unreachable_api_gives_no_version() -> None:
     assert v.from_github("o/r", "abc", fake({}, [])) is None
 
 
+def test_the_floor_is_only_the_project_version(tmp_path: Path) -> None:
+    """#1269 F4: another table's version is never the pyproject floor."""
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text(
+        '[project]\nname = "ppma"\nversion = "0.1.0"\n\n[tool.x]\nversion = "9.9.9"\n',
+        encoding="utf-8",
+    )
+    assert v.floor_of(pyproject) == "0.1.0"
+    pyproject.write_text(
+        '[project]\nname = "ppma"\ndynamic = ["version"]\n\n[tool.x]\nversion = "9.9.9"\n',
+        encoding="utf-8",
+    )
+    assert v.floor_of(pyproject) is None
+    pyproject.write_text("[project\n", encoding="utf-8")
+    assert v.floor_of(pyproject) is None
+
+
 def test_resolve_prefers_a_release_tag_then_git_then_the_api_then_the_floor(
     repo: Path, tmp_path: Path
 ) -> None:
