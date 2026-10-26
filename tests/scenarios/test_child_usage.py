@@ -128,14 +128,14 @@ def test_exit_at_deadline_is_reaped_before_timeout(monkeypatch: pytest.MonkeyPat
         ]
     )
     monkeypatch.setattr(child_usage, "monotonic", lambda: next(ticks))
-    monkeypatch.setattr(child_usage.os, "wait4", lambda *_args: next(waits))
+    monkeypatch.setattr("tests.scenarios.child_usage.os.wait4", lambda *_args: next(waits))
     monkeypatch.setattr(child_usage, "sleep", lambda _seconds: None)
     if hasattr(os, "pidfd_open"):
 
         def no_pidfd(_pid: int) -> int:
             raise OSError("unsupported pidfd")
 
-        monkeypatch.setattr(child_usage.os, "pidfd_open", no_pidfd)
+        monkeypatch.setattr("tests.scenarios.child_usage.os.pidfd_open", no_pidfd)
 
     code, metrics = wait_with_child_usage(cast("subprocess.Popen[bytes]", fake), timeout=1)
     assert code == 0
