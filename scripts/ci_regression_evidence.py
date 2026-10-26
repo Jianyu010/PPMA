@@ -17,13 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from scripts.ci_regression_actions import collect
-from scripts.ci_regression_metrics import (
-    MetricsError,
-    _atomic_report,
-    _load_history,
-    compare,
-    markdown_summary,
-)
+from scripts.ci_regression_metrics import MetricsError, _load_history, compare, markdown_summary
 
 _SHA = re.compile(r"[0-9a-f]{40}\Z")
 _MAX_SOURCE_RUNS = 64
@@ -103,6 +97,44 @@ def authenticated_report(
         if len(selected) != 1:
             raise MetricsError("authenticated candidate has no unique eligible case")
         report = compare(history, selected[0])
+        # Reuse the comparator's exact five selected identities; never guess
+        # provenance from input order or total artifact record counts.
+        baseline_ranks = {
+            (item["sha"], item["run_id"]): index
+            for index, item in enumerate(report["baseline_runs"], start=1)
+        }
+        candidate_time = selected[0]["finished_at"]
+        for source in sources:
+            source_run_id = f"actions-{source['actions_run_id']}-{source['attempt']}"
+            matching = [
+                item
+                for item in _load_history(history)
+                if item["run_id"] == source_run_id
+                and item["sha"] == source["sha"]
+                and item["key"]["case_id"] == case_id
+            ]
+            if len(matching) > 1:
+                raise MetricsError("ambiguous authenticated case provenance")
+            item = matching[0] if matching else None
+            identity = (source["sha"], source_run_id)
+            rank = baseline_ranks.get(identity)
+            source["case_finished_at"] = item["finished_at"] if item else None
+            source["case_comparable"] = bool(
+                item is not None
+                and item["key"] == selected[0]["key"]
+                and item["repeat_count"] == 3
+                and item["finished_at"] < candidate_time
+            )
+            source["baseline_rank"] = rank
+            source["role"] = (
+                "CANDIDATE"
+                if source["actions_run_id"] == candidate_run_id
+                else "BASELINE"
+                if rank is not None
+                else "NOT_SELECTED"
+            )
+            if rank is not None and not source["case_comparable"]:
+                raise MetricsError("baseline provenance disagrees with selected case")
         report["evidence"] = {
             "state": "AUTHENTICATED_ACTIONS",
             "sources": sources,
@@ -110,6 +142,41 @@ def authenticated_report(
             "retention": "Actions artifacts may expire; absent evidence is BLOCKED",
         }
         return report
+
+
+
+def _provenance_markdown(report: dict[str, Any]) -> str:
+    """Show exactly which authenticated Actions sources built the baseline."""
+    lines = [
+        "",
+        "### Authenticated Actions provenance",
+        "",
+        "| Run / attempt | SHA | ZIP SHA-256 | Case finished | Baseline rank | Role |",
+        "|---|---|---|---|---:|---|",
+    ]
+    for source in report["evidence"]["sources"]:
+        rank = source["baseline_rank"]
+        lines.append(
+            f"| {source['actions_run_id']}/{source['attempt']} | "
+            f"`{source['sha']}` | `{source['artifact_sha256']}` | "
+            f"{source['case_finished_at'] or 'not eligible'} | "
+            f"{rank if rank is not None else '—'} | {source['role']} |"
+        )
+    return "\\n".join(lines) + "\\n"
+
+
+def _write_new(path: Path, content: bytes) -> None:
+    """Create one complete output file atomically, never overwriting another run."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".authenticated-metrics-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(temporary, path)
+    finally:
+        os.unlink(temporary)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -122,6 +189,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path)
     parser.add_argument("--markdown-out", type=Path)
     args = parser.parse_args(argv)
+    created: list[Path] = []
     try:
         repo = (os.environ.get("GITHUB_REPOSITORY") or "").strip()
         token = (os.environ.get("GITHUB_TOKEN") or "").strip()
@@ -138,17 +206,37 @@ def main(argv: list[str] | None = None) -> int:
             prior_run_ids=args.prior_run_id,
             case_id=args.case,
         )
+        # Render and validate both outputs before publishing either one.
+        rendered = json.dumps(report, sort_keys=True, allow_nan=False) + "\\n"
+        markdown = (
+            markdown_summary(report) + _provenance_markdown(report)
+            if args.markdown_out
+            else None
+        )
+        targets = [path for path in (args.out, args.markdown_out) if path is not None]
+        if len(set(targets)) != len(targets) or any(
+            path.exists() or path.is_symlink() for path in targets
+        ):
+            raise MetricsError("authenticated report destinations must be new and distinct")
+        # JSON is the primary ready artifact: commit it last. Roll back the
+        # markdown on any subsequent failure, including broken stdout.
+        if args.markdown_out and markdown is not None:
+            _write_new(args.markdown_out, markdown.encode("utf-8"))
+            created.append(args.markdown_out)
         if args.out:
-            _atomic_report(args.out, report)
-        if args.markdown_out:
-            args.markdown_out.parent.mkdir(parents=True, exist_ok=True)
-            args.markdown_out.write_text(markdown_summary(report), encoding="utf-8")
-    except MetricsError as exc:
-        parser.exit(2, f"BLOCKED: {exc}\n")
-    except Exception:
+            _write_new(args.out, rendered.encode("utf-8"))
+            created.append(args.out)
+        print(rendered, end="")
+    except Exception as exc:
+        for path in reversed(created):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+        if isinstance(exc, MetricsError):
+            parser.exit(2, f"BLOCKED: {exc}\\n")
         # Never include tokens, API response bodies or private runner paths.
-        parser.exit(2, "BLOCKED: authenticated comparison evidence unavailable\n")
-    print(json.dumps(report, sort_keys=True, allow_nan=False))
+        parser.exit(2, "BLOCKED: authenticated comparison evidence unavailable\\n")
     return 0
 
 
