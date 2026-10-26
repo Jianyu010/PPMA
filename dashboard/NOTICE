@@ -10,26 +10,37 @@ Files PPMA changed, and how. Every change is ours; the rest of each file is
 upstream and unchanged:
 
   publish.py             --repo defaults to Jianyu010/PPMA; board-config.json
-                         is read as UTF-8
+                         is read as UTF-8; a --history store, one per repository,
+                         is read and extended on every collection (#1468)
   gsb/config.py          Config.repo defaults to Jianyu010/PPMA
+  gsb/github.py          a response cut short while it is read is a retryable
+                         network failure, not a crash of the whole collection
   collection_context.py  board-config.json is read as UTF-8
   gsb/history.py         history JSON is read as UTF-8
   gsb/run_changes.py     the run-changes file is read as UTF-8
   gsb/e2e_records.py     bundle.json is written as UTF-8
   .gitignore             .sync/ and site/ are ignored as well
   gsb/project.py         runs come from the lane run window; coverage is per lane;
+                         the per-day store fills the lanes and the trend cards;
                          detailed runs are chosen Nightly-first and the morning
                          section is appended to the export
   gsb/morning.py         new: read-only morning brief (verdict, soak/live proof,
                          release readiness, deduplicated triage, trends)
   gsb/collectors.py      the CI section reads the same merged window
+  gsb/ci_lanes.py        each lane reports its own collected_since and the
+                         per-day counts the store holds; weekly and bi-weekly
+                         layers and their cadence_days (#1468)
   gsb/incremental_project.py
                          the incremental views pass the board's rules to that aggregate
-  gsb/ci_lanes.py        each lane reports its own collected_since
-  static/app.js          morning card; only empty days a lane did not reach are hatched
-  static/style.css       morning card styles
+  static/app.js          morning card; only empty days a lane did not reach are hatched;
+                         stored days draw their counts instead of runs; the scheduled
+                         lanes say how many days should have run
+  static/style.css       morning card styles, the stored days' proportional blocks and
+                         legend, and the lane cadence label
 
 README.md replaces the template's own README with PPMA's integration notes.
-board-config.ppma.json, gsb/run_window.py, gsb/morning.py, tests/test_morning.py, UPSTREAM.md
-and this NOTICE are new files.
+board-config.ppma.json, gsb/run_window.py, gsb/daily_history.py,
+gsb/history_sync.py, backfill.py, gsb/morning.py, tests/test_morning.py,
+UPSTREAM.md and this NOTICE are new files.
+
 UPSTREAM.md records the pin, the copied files and the patches for re-vendoring.

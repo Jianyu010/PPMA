@@ -37,10 +37,10 @@ jobs:
         with:
           python-version: "3.12"
 
-      # Each run rebuilds the snapshot from one page of runs (the template's
-      # compatibility mode). Incremental history needs the upstream publisher
-      # to keep .sync/ and site/data/history between runs; PPMA never
-      # publishes, so it is a follow-up in #1299, not a cache here.
+      # Each run rebuilds the snapshot from the lane run window. The per-day history
+      # store (#1468) is disabled here on purpose: a runner keeps nothing between runs,
+      # so the store could only ever hold the window this run read, at the cost of
+      # paging that window back on every run. `make dashboard-backfill` fills it locally.
       - name: Collect the board
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -48,7 +48,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 dashboard/publish.py --repo "$GITHUB_REPOSITORY" --output dashboard/dist \
-            --settings dashboard/board-config.ppma.json | tee "$RUNNER_TEMP/dashboard-result.json"
+            --settings dashboard/board-config.ppma.json --history "" \
+            | tee "$RUNNER_TEMP/dashboard-result.json"
           test -s dashboard/dist/index.html
 
       - uses: actions/upload-artifact@v4

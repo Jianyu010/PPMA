@@ -48,6 +48,13 @@ class LaneClassificationTests(unittest.TestCase):
             ('CI', 'push', 'master', None),
             ('Nightly', 'schedule', 'main', 'daily'),
             ('Nightly', 'workflow_dispatch', 'main', 'daily'),
+            # The periodic layers (#1468): the longer cadence wins a shared word.
+            ('Weekly soak', 'schedule', 'main', 'weekly'),
+            ('Bi-weekly soak', 'schedule', 'main', 'biweekly'),
+            ('Biweekly regression', 'workflow_dispatch', 'main', 'biweekly'),
+            ('每周回归', 'schedule', 'main', 'weekly'),
+            ('每两周回归', 'schedule', 'main', 'biweekly'),
+            ('Nightly', 'workflow_call', 'main', None),
             ('Release', 'push', '0.3.0', 'release'),
             ('CI', 'workflow_call', 'main', None),
             # A CI run carrying its caller's trigger can only be a reusable call.
@@ -67,9 +74,26 @@ class LaneClassificationTests(unittest.TestCase):
         runs = [run(i, name, 'merge_group') for i, name in enumerate(('CI', 'Nightly', 'Release', 'Maintenance'), 1)]
         doc, by_key = lanes(runs)
         self.assertEqual([(lane['key'], lane['label']) for lane in doc['lanes']],
-                         [('pr', 'PR'), ('main', '主干'), ('merge_queue', '合并队列'), ('daily', 'Daily'), ('release', '版本')])
+                         [('pr', 'PR'), ('main', '主干'), ('merge_queue', '合并队列'), ('daily', 'Daily'),
+                          ('weekly', 'Weekly'), ('biweekly', 'Bi-weekly'), ('release', '版本')])
         self.assertEqual(points(by_key['merge_queue']), [1, 2, 3, 4])
         self.assertTrue(all(not points(lane) for key, lane in by_key.items() if key != 'merge_queue'))
+
+    def test_periodic_layers_carry_their_calendar_cadence(self):
+        # Only the scheduled layers promise a run every N days; an event lane has no
+        # cadence to be short of (#1468).
+        _, by_key = lanes([])
+        self.assertEqual({key: lane['cadence_days'] for key, lane in by_key.items()},
+                         {'pr': None, 'main': None, 'merge_queue': None, 'daily': 1,
+                          'weekly': 7, 'biweekly': 14, 'release': None})
+
+    def test_weekly_and_biweekly_runs_keep_their_own_lanes(self):
+        doc, by_key = lanes([run(1, 'Weekly soak', 'schedule', branch='main'),
+                             run(2, 'Bi-weekly soak', 'schedule', branch='main')])
+        self.assertEqual(points(by_key['weekly']), [1])
+        self.assertEqual(points(by_key['biweekly']), [2])
+        self.assertEqual(points(by_key['daily']), [])
+        self.assertEqual(points(by_key['main']), [])
 
     def test_hidden_categories_have_no_points_or_excluded_counts(self):
         visible = [run(1, 'Nightly', 'schedule'), run(2, 'Release', 'push')]
@@ -173,6 +197,35 @@ class LaneLayoutTests(unittest.TestCase):
         self.assertEqual({lane['collected_since'] for lane in doc['lanes']}, {'2026-09-10'})
 
 
+class StoredHistoryTests(unittest.TestCase):
+    """Days the daily store holds (#1468) carry counts where this collection has no runs."""
+
+    BUCKET = dict(success=3, failure=1, cancelled=0, running=0, other=0)
+
+    def test_each_day_carries_the_bucket_the_store_holds(self):
+        doc, by_key = lanes([run(1)], history={'2026-09-20': {'pr': dict(self.BUCKET)}})
+        # The axis is 30 days ending 9/22, so 9/20 is its third day from the end.
+        self.assertEqual(by_key['pr']['history'][-3], self.BUCKET)
+        self.assertIsNone(by_key['pr']['history'][-1])
+        # A day without a stored bucket stays null so the page can hatch it instead.
+        self.assertEqual(by_key['main']['history'], [None] * 30)
+        self.assertEqual(len(doc['days']), 30)
+
+    def test_no_store_leaves_the_lanes_as_they_were(self):
+        _, by_key = lanes([run(1)])
+        self.assertNotIn('history', by_key['pr'])
+
+    def test_stored_counts_join_the_summary_only_where_no_runs_were_read(self):
+        _, by_key = lanes([run(1)], history={'2026-09-20': {'pr': dict(self.BUCKET)}})
+        self.assertEqual(by_key['pr']['summary']['total'], 5)
+        self.assertEqual(by_key['pr']['summary']['success'], 4)
+        self.assertEqual(by_key['pr']['summary']['success_rate'], 80.0)
+
+    def test_a_day_with_runs_is_not_counted_twice(self):
+        _, by_key = lanes([run(1)], history={'2026-09-22': {'pr': dict(self.BUCKET)}})
+        self.assertEqual(by_key['pr']['summary']['total'], 1)
+
+
 class DurationTests(unittest.TestCase):
     def test_each_run_carries_its_duration_and_each_lane_the_median(self):
         runs = [run(1, duration_s=600), run(2, conclusion='failure', duration_s=300),
@@ -245,7 +298,8 @@ class SnapshotLaneTests(unittest.TestCase):
         ci = self.snapshot(sync)['sections']['ci']['data']
         lanes_by_key = {lane['key']: lane for lane in ci['lanes']['lanes']}
         self.assertEqual({k: points(v) for k, v in lanes_by_key.items()},
-                         {'pr': [1], 'main': [2, 5], 'merge_queue': [], 'daily': [3], 'release': [4]})
+                         {'pr': [1], 'main': [2, 5], 'merge_queue': [], 'daily': [3], 'weekly': [],
+                          'biweekly': [], 'release': [4]})
         self.assertEqual(lanes_by_key['pr']['days'][-1][0]['pr'], 7)
         self.assertEqual(ci['pull_request']['total'], 1)
         for name, content in sync.files().items():

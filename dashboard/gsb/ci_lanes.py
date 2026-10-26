@@ -15,9 +15,18 @@ import re
 WINDOW_DAYS = 30
 # The team reads the board in Asia/Shanghai, which has no daylight saving.
 DISPLAY_ZONE = timezone(timedelta(hours=8), "UTC+8")
-LANES = (("pr", "PR"), ("main", "主干"), ("merge_queue", "合并队列"), ("daily", "Daily"), ("release", "版本"))
+LANES = (("pr", "PR"), ("main", "主干"), ("merge_queue", "合并队列"), ("daily", "Daily"),
+         ("weekly", "Weekly"), ("biweekly", "Bi-weekly"), ("release", "版本"))
 # Mirrors board-config.json so a site without that section still classifies runs.
-DEFAULT_RULES = {"gate": ["^CI$"], "daily": ["nightly", "daily", "每日"], "release": ["release", "version", "版本"]}
+# Bi-weekly is listed before weekly: its names contain "weekly", so the longer
+# cadence has to be recognised first (#1468).
+DEFAULT_RULES = {"gate": ["^CI$"], "daily": ["nightly", "daily", "每日"],
+                 "biweekly": [r"bi-?weekly", "双周", "雙週", "每两周", "每兩週"],
+                 "weekly": ["weekly", "每周", "每週"],
+                 "release": ["release", "version", "版本"]}
+# Days between runs a lane promises, for the lanes that are a calendar commitment rather
+# than an event. It only says how many days *should* have run; it never invents a run.
+CADENCE_DAYS = {"daily": 1, "weekly": 7, "biweekly": 14}
 PR_EVENTS = ("pull_request", "pull_request_target")
 FAILED = ("failure", "timed_out", "startup_failure")
 CANCELLED = ("cancelled", "skipped")
@@ -69,7 +78,7 @@ def duration(run):
 
 
 def lane_of(run, rules=None, default_branch="main"):
-    """Return a displayed lane key, or None for a run outside these five lanes."""
+    """Return a displayed lane key, or None for a run outside these lanes."""
     rules = {**DEFAULT_RULES, **{kind: patterns for kind, patterns in (rules or {}).items() if patterns}}
     name, event = run.get("name") or "", run.get("event")
     matches = lambda kind: any(re.search(pattern, name, re.I) for pattern in rules[kind])
@@ -78,9 +87,14 @@ def lane_of(run, rules=None, default_branch="main"):
         return "merge_queue"
     if event == "workflow_call":
         return None
-    # Workflow names determine the category independently of the branch line.
+    # Workflow names determine the category independently of the branch line. Bi-weekly
+    # comes before weekly because "bi-weekly" contains "weekly" (#1468).
     if matches("release"):
         return "release"
+    if matches("biweekly"):
+        return "biweekly"
+    if matches("weekly"):
+        return "weekly"
     if matches("daily"):
         return "daily"
     if not matches("gate"):
@@ -123,12 +137,15 @@ def pr_number(run, prs=()):
 
 
 def build_lanes(runs, *, default_branch, now, rules=None, prs=(), days=WINDOW_DAYS, zone=DISPLAY_ZONE,
-                collected_since=None, lanes=LANES):
+                collected_since=None, lanes=LANES, history=None):
     """Group the latest attempt of each run into lanes aligned on one day axis.
 
     ``default_branch`` is the branch whose pushes form the "main" lane; a branch
     line passes its own branch and labels its push / manual lane with that ref.
-    Runs outside the displayed lanes remain in history, without a fallback row."""
+    Runs outside the displayed lanes remain in history, without a fallback row.
+    ``history`` maps a day to per-lane outcome counts kept by the daily store: a
+    day it holds but this collection did not re-read gets counts instead of runs,
+    so the calendar reaches past the pages one collection can afford."""
     first = now.astimezone(zone).date() - timedelta(days=days - 1)
     axis = [first + timedelta(days=offset) for offset in range(days)]
     position = {day: index for index, day in enumerate(axis)}
@@ -166,7 +183,14 @@ def build_lanes(runs, *, default_branch, now, rules=None, prs=(), days=WINDOW_DA
     bounds = collected_since if isinstance(collected_since, dict) else {key: collected_since for key, _ in lanes}
     for key, label in lanes:
         columns = [[cell for _, _, cell in sorted(column, key=lambda item: item[:2])] for column in cells[key]]
+        # A day this collection did not hold runs for keeps the counts its earlier read stored;
+        # a day that did hold them is recounted from the runs, never added to its own bucket.
+        buckets = [((history.get(day.isoformat()) or {}).get(key)) for day in axis] if history is not None else None
         counts = Counter(cell["outcome"] for column in columns for cell in column)
+        for column, bucket in zip(columns, buckets or [None] * len(axis)):
+            if column or not bucket:
+                continue
+            counts.update({name: bucket.get(name, 0) for name in ("success", "failure", "cancelled", "running", "other")})
         decided = counts["success"] + counts["failure"]
         # Cancelled runs stop early; the median is over runs that ran to a result.
         durations = [cell["duration_s"] for column in columns for cell in column
@@ -174,13 +198,17 @@ def build_lanes(runs, *, default_branch, now, rules=None, prs=(), days=WINDOW_DA
         # Each lane pages its own trigger, so each lane flags its own unread days.
         since = parse(bounds.get(key))
         since = since.astimezone(zone).date() if since else None
-        rows.append({"key": key, "label": label,
-                     # A bound on the window's first day still leaves part of that day unread.
-                     "collected_since": since.isoformat() if since and since >= first else None,
-                     "days": columns, "summary": {
-                         "total": sum(counts.values()), **{name: counts[name] for name in ("success", "failure", "cancelled", "running", "other")},
-                         "success_rate": round(counts["success"] * 100 / decided, 1) if decided else None,
-                         "median_duration_s": int(statistics.median(durations)) if durations else None}})
+        row = {"key": key, "label": label, "cadence_days": CADENCE_DAYS.get(key),
+               # A bound on the window's first day still leaves part of that day unread.
+               "collected_since": since.isoformat() if since and since >= first else None,
+               "days": columns, "summary": {
+                   "total": sum(counts.values()), **{name: counts[name] for name in ("success", "failure", "cancelled", "running", "other")},
+                   "success_rate": round(counts["success"] * 100 / decided, 1) if decided else None,
+                   "median_duration_s": int(statistics.median(durations)) if durations else None}}
+        if buckets is not None:
+            # Aligned with the day axis: the counts that day's bucket held, or null.
+            row["history"] = buckets
+        rows.append(row)
     return {"days": [day.isoformat() for day in axis], "window_days": days, "zone": zone.tzname(None),
             "order": "earliest_first",
             "branch": default_branch, "lanes": rows}

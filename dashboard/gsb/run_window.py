@@ -23,11 +23,14 @@ RECENT_PAGES = 1
 PAGE_SIZE = 100
 # Every trigger that can feed a lane. A lane is read only as deep as its shallowest feed:
 # a feed paged a long way back cannot stand in for another that stopped early, and a
-# refused feed marks the whole window unread. A night's lane follows the schedule, so a
-# night that was read and did not run stays an empty cell instead of being hatched as
-# unread.
+# refused feed marks the whole window unread. A scheduled layer follows the schedule (and
+# its manual dispatch), so a slot that was read and did not run stays an empty cell instead
+# of being hatched as unread. The periodic layers read the same two feeds as the night's
+# lane (#1468).
 LANE_CADENCE = {"pr": ("recent",), "main": ("push", "workflow_dispatch"),
                 "merge_queue": ("merge_group",), "daily": ("schedule", "workflow_dispatch"),
+                "weekly": ("schedule", "workflow_dispatch"),
+                "biweekly": ("schedule", "workflow_dispatch"),
                 "release": ("push", "workflow_dispatch")}
 
 

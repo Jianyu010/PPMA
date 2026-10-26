@@ -87,6 +87,23 @@ class CollectTests(unittest.TestCase):
         # The schedule was never paged, so only the manual slice bounds the night's lane.
         self.assertEqual(coverage['daily'], '2026-09-18T01:00:00+00:00')
 
+    def test_the_scheduled_layers_share_their_feeds(self):
+        # Daily, weekly and bi-weekly read the same two feeds — the schedule and a manual
+        # dispatch — so one read sets all three: a slot that was read and did not run is an
+        # empty cell, not a gap.
+        _, coverage, _ = collect_with({
+            ('schedule', 1): [run(1, 1, 'schedule'), run(2, 2, 'schedule')],
+            ('schedule', 2): [run(3, 40, 'schedule'), run(4, 41, 'schedule')],
+        })
+        self.assertEqual([coverage[key] for key in ('daily', 'weekly', 'biweekly')], [None, None, None])
+        # A manual page that stopped early bounds all three, not only the night's lane.
+        _, coverage, _ = collect_with({
+            ('schedule', 1): [run(1, 40, 'schedule')],
+            ('workflow_dispatch', 1): [run(5, 1, 'workflow_dispatch'), run(6, 2, 'workflow_dispatch')],
+        })
+        self.assertEqual([coverage[key] for key in ('daily', 'weekly', 'biweekly')],
+                         ['2026-09-22T01:00:00+00:00'] * 3)
+
     def test_paging_stops_at_the_window_start(self):
         _, coverage, gh = collect_with({
             ('schedule', 1): [run(1, 1, 'schedule'), run(2, 5, 'schedule')],
