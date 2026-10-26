@@ -883,7 +883,8 @@ chosen (the installer's `stable` channel, the release job, the upgrade test, sig
 is `X.Y.0` only; `PPMA_CHANNEL=nightly` installs the newest `X.Y.Z`.
 `scripts/install.sh` runs the module by path before PPMA is installed (git for a checkout with
 history, the compare API for its shallow clone) and records the result in `desktop.json` and the
-tool environment's `install.json`. The running PPMA (`build_version()`) reads that record, then
+tool environment's `install.json`; `scripts/install.ps1` does the same on Windows (#1315). The
+running PPMA (`build_version()`) reads that record, then
 its own checkout's git (`+dirty` with local edits), then the installed floor `+unknown`, and names
 it in `ppma --version`, `/_local/status` (`version`), `/_local/about` (with the commit, the
 install record and the platform, for Settings → General → About PPMA, #1314), provenance (`Source.app_version`) and the

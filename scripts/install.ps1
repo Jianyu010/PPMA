@@ -75,6 +75,48 @@ function Read-InstalledConfig {
     if (-not (Test-Path $path)) { return @{} }
     try { return Get-Content $path -Raw | ConvertFrom-Json } catch { return @{} }
 }
+function Get-ProjectFloor([string]$PyprojectPath) {
+    # [project] version only (#1269 F4): another table's version is not the project's, and a
+    # dynamic version has no floor to read.
+    if (-not (Test-Path $PyprojectPath)) { return $null }
+    $text = Get-Content -LiteralPath $PyprojectPath -Raw
+    $project = [regex]::Match($text, '(?ms)^\s*\[project\]\s*$(.*?)(?=^\s*\[|\z)')
+    if (-not $project.Success) { return $null }
+    $found = [regex]::Match($project.Groups[1].Value, '(?m)^\s*version\s*=\s*"([^"]+)"')
+    if ($found.Success) { return $found.Groups[1].Value }
+    return $null
+}
+function Get-BuildVersion([string]$UvExecutable, [string]$Python, [string]$SourceDir, [string]$Repo, [string]$Commit, [string]$Ref) {
+    # The build version (ADR-0021 Amendments 14 and 15), not pyproject.toml's floor: a
+    # ppma-vX.Y.Z tag is its own version, otherwise git for a source with history, otherwise the
+    # compare API for the shallow clone's commit (#1315). The rule lives in
+    # src/ppma/common/version.py, so Windows asks the module install.sh asks instead of reading
+    # the floor and naming a stable number for a nightly build; the tag is also the fallback
+    # when that module cannot run, which is every tag older than it (#1559 F1).
+    $versionScript = Join-Path $SourceDir 'src\ppma\common\version.py'
+    $version = ''
+    if (Test-Path $versionScript) {
+        $arguments = @('run','--no-project','--quiet','--python',$Python,'python','-I',$versionScript,'--source',$SourceDir)
+        if ($Repo) { $arguments += @('--repo',$Repo) }
+        if ($Commit) { $arguments += @('--commit',$Commit) }
+        if ($Ref) { $arguments += @('--ref',$Ref) }
+        try { $version = Invoke-UvCapture -UvExecutable $UvExecutable -Arguments $arguments } catch { $version = '' }
+    }
+    if (-not $version -or $version -like '*+unknown') {
+        # A ppma-vX.Y.Z install is that version without asking anyone (Amendment 13 point 5),
+        # which is all a tag from before version.py can say: the current stable is one, so its
+        # tree has no module to run and needs the tag itself (#1559 F1).
+        if ($Ref -match '^ppma-v([0-9]+\.[0-9]+\.[0-9]+)$') { $version = $Matches[1] }
+    }
+    if (-not $version -or $version -like '*+unknown') {
+        $floor = Get-ProjectFloor (Join-Path $SourceDir 'pyproject.toml')
+        $version = if ($floor) { "$floor+unknown" } else { '0.0.0+unknown' }
+    }
+    if ($version -like '*+unknown') {
+        Write-WarningLine "couldn't read $Repo's history for this source: recording $version, the pyproject.toml floor. Run 'gh auth login' or set GH_TOKEN to get the exact build version."
+    }
+    return $version
+}
 function Get-RunningProcessesAtPath([string]$Executable) {
     if (-not $Executable) { return @() }
     $target = [IO.Path]::GetFullPath($Executable)
@@ -296,7 +338,8 @@ try {
 
     $toolDir = Invoke-UvCapture -UvExecutable $uv -Arguments @('tool','dir')
     if (-not $toolDir) { throw 'Could not locate uv tool installations.' }
-    $offerDir = Join-Path $toolDir 'ppma\share\ppma\connectors'
+    $shareDir = Join-Path $toolDir 'ppma\share\ppma'
+    $offerDir = Join-Path $shareDir 'connectors'
     New-Item -ItemType Directory -Force -Path $offerDir | Out-Null
     foreach ($connectorFile in (Get-ChildItem (Join-Path $sourceDir 'connectors') -Filter pyproject.toml -Recurse -ErrorAction SilentlyContinue)) {
         if ((Get-Content $connectorFile.FullName -Raw) -match '\[project\.entry-points\."ppma\.connectors"\]') {
@@ -315,6 +358,18 @@ try {
         if ('code' -in $requestedConnectors -or 'obsidian' -in $requestedConnectors) { throw }
         Write-Warning "Standalone connector setup did not finish: $_"
     }
+
+    # What exactly is installed: its commit (ADR-0021 Amendment 4) and its build version
+    # (Amendments 14 and 15). Recorded here, beside the connectors, exactly as install.sh records
+    # it (#1315): build_version(), the tray, /_local/status, provenance, the backup and export
+    # manifests and the bridge (#543) all read this record.
+    $git = Get-CommandPath 'git'
+    $commit = if ($git) { (& $git -C $sourceDir rev-parse HEAD 2>$null) } else { $null }
+    $recordedCommit = if ($commit) { $commit.Trim() } else { $null }
+    $recordedRef = if ($install.Ref) { $install.Ref } else { $null }
+    $version = Get-BuildVersion -UvExecutable $uv -Python $python -SourceDir $sourceDir -Repo $Repo -Commit $recordedCommit -Ref $recordedRef
+    $record = [ordered]@{ channel=$install.Channel; ref=$recordedRef; version=$version; commit=$recordedCommit }
+    [IO.File]::WriteAllText((Join-Path $shareDir 'install.json'), ($record | ConvertTo-Json) + "`n", [Text.UTF8Encoding]::new($false))
 
     $electronArch = switch -Regex ($arch) { 'ARM64' { 'arm64'; break } 'AMD64' { 'x64'; break } default { throw "Unsupported Windows architecture: $arch" } }
     $zipName = "electron-v$ElectronVersion-win32-$electronArch.zip"
@@ -374,14 +429,9 @@ try {
     $config.port = $Port
     $config.auth = $oldAuth
     $config.agent = 'configured'
-    $commit = $null
-    $git = Get-CommandPath 'git'
-    if ($git) { $commit = (& $git -C $sourceDir rev-parse HEAD 2>$null) }
-    $versionLine = Select-String -Path (Join-Path $sourceDir 'pyproject.toml') -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
-    $version = if ($versionLine) { $versionLine.Matches[0].Groups[1].Value } else { $null }
     $sourceRecord = if ($install.Channel -eq 'source') { $sourceDir } else { $null }
-    $recordedRef = if ($install.Ref) { $install.Ref } else { $null }
-    $recordedCommit = if ($commit) { $commit.Trim() } else { $null }
+    # The same commit and build version install.json carries, so the tray and build_version()
+    # cannot name two different builds of one install (#1315).
     $config.install = @{ channel=$install.Channel; ref=$recordedRef; commit=$recordedCommit; version=$version; source=$sourceRecord; installed_at=[DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ') }
     $json = $config | ConvertTo-Json -Depth 20
     [IO.File]::WriteAllText($configPath, $json + "`n", [Text.UTF8Encoding]::new($false))

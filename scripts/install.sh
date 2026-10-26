@@ -274,8 +274,16 @@ if [ -f "$SRC/src/ppma/common/version.py" ]; then
 fi
 case "$VERSION" in
   "" | *+unknown)
-    [ -n "$VERSION" ] || VERSION="${FLOOR:-0.0.0}+unknown"
-    warn "couldn't read $REPO's history for this source: recording $VERSION, the pyproject.toml floor. Run 'gh auth login' or set GH_TOKEN to get the exact build version."
+    # A ppma-vX.Y.Z install is that version without asking anyone (Amendment 13 point 5), and a
+    # tag older than version.py has no module to run: the current stable is one (#1559 F1).
+    TAG_VERSION="$(printf '%s' "${REF:-}" |
+      sed -n 's/^ppma-v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p')"
+    if [ -n "$TAG_VERSION" ]; then
+      VERSION="$TAG_VERSION"
+    else
+      [ -n "$VERSION" ] || VERSION="${FLOOR:-0.0.0}+unknown"
+      warn "couldn't read $REPO's history for this source: recording $VERSION, the pyproject.toml floor. Run 'gh auth login' or set GH_TOKEN to get the exact build version."
+    fi
     ;;
 esac
 

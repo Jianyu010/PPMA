@@ -819,8 +819,8 @@ no meaning.
   (`version`), the tray (from `desktop.json`), provenance (`Source.app_version`), backup and
   export manifests.
 - A dev checkout counts its own local tags; one without `ppma-v*` tags fetched reads `0.1.0.devN`.
-- `scripts/install.ps1` still records the floor on Windows, and the installed PPMA there reads
-  `+unknown` until it writes the record too.
+- `scripts/install.ps1` recorded the floor on Windows, and the installed PPMA there read
+  `+unknown`; #1315 makes it record the build version and the `install.json` record too.
 
 ## Amendment 14 (Proposed 2026-10-23, #1303): the patch number belongs to the nightly
 
@@ -897,8 +897,14 @@ version of its own.
   moment a fixed commit's number changes besides a stable tag.
 - The first nightly tag can only be verified after the first green full nightly with this job
   on `main`.
-- `scripts/install.ps1` still records the floor on Windows (Amendment 13), so a Windows nightly
-  install reads `+unknown` until it writes the build version too.
+- `scripts/install.ps1` now records the build version too (#1315): it asks the same
+  `common.version` rule `install.sh` asks and writes the tool environment's `install.json`, so a
+  Windows install of `ppma-vX.Y.Z` reads `X.Y.Z` there as well, and one whose history is out of
+  reach reads `<floor>+unknown` as on the other platforms.
+- Both installers take a `ppma-vX.Y.Z` tag as its own version when the module cannot run
+  (#1559 F1, Amendment 13 point 5): a tag from before `common.version` — the current stable
+  `ppma-v0.1.0` is one — has no module to ask, and reading its `<floor>+unknown` would name a
+  build PEP 440 orders above the release it is.
 
 ## Amendment 15 (Proposed 2026-10-24, #1337): `devN` counts merges into `main`
 
