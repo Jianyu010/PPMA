@@ -156,11 +156,16 @@ class LaneLayoutTests(unittest.TestCase):
         self.assertEqual(by_key['pr']['summary'], dict(total=9, success=1, failure=3, cancelled=2, running=2, other=1, success_rate=25.0, median_duration_s=None))
         self.assertEqual([c['outcome'] for c in by_key['pr']['days'][-1]][-3:], ['running', 'running', 'other'])
 
-    def test_days_before_collected_history_are_marked(self):
+    def test_days_before_collected_history_are_marked_per_lane(self):
+        # Each lane pages its own trigger, so each lane flags its own unread days.
+        _, by_key = lanes([run(1)], collected_since={'pr': '2026-09-10T00:00:00Z'})
+        self.assertEqual(by_key['pr']['collected_since'], '2026-09-10')
+        self.assertIsNone(by_key['main']['collected_since'])
+        _, by_key = lanes([run(1)], collected_since={'pr': '2026-01-01T00:00:00Z'})
+        self.assertIsNone(by_key['pr']['collected_since'])
+        # A single instant still applies to every lane (the incremental path passes one).
         doc, _ = lanes([run(1)], collected_since='2026-09-10T00:00:00Z')
-        self.assertEqual(doc['collected_since'], '2026-09-10')
-        doc, _ = lanes([run(1)], collected_since='2026-01-01T00:00:00Z')
-        self.assertIsNone(doc['collected_since'])
+        self.assertEqual({lane['collected_since'] for lane in doc['lanes']}, {'2026-09-10'})
 
 
 class DurationTests(unittest.TestCase):

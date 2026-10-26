@@ -6,6 +6,7 @@ sub-queries (security alerts, traffic, search counts, ...) catch their own
 errors and record them in ``notes`` so one missing scope only degrades the
 piece that needs it.
 """
+# Modified by PPMA (#1468): see dashboard/NOTICE and UPSTREAM.md for the change.
 
 from __future__ import annotations
 
@@ -42,6 +43,9 @@ class Context:
     repo_meta: dict = field(default_factory=dict)
     # Optional CoverageStore: summaries read by earlier builds are not downloaded again.
     coverage_store: object = None
+    # Optional merged lane run window (PPMA #1468): the CI section reads it instead of
+    # paging the newest runs a second time.
+    lane_runs: object = None
 
     @property
     def repo(self) -> str:
@@ -430,8 +434,12 @@ def collect_ci(ctx: Context) -> dict:
     notes: list = []
     default = ctx.default_branch
     workflows = gh.get(f"/repos/{repo}/actions/workflows").get("workflows", [])
-    runs_raw = gh.paginate(f"/repos/{repo}/actions/runs", {"per_page": 100}, max_pages=cfg.run_pages, key="workflow_runs")
-    runs = [_slim_run(r, now) for r in runs_raw]
+    # The export collects one merged window (every lane's own trigger); paging the newest
+    # runs here would cover minutes on a repository that fans out per push.
+    runs_raw = getattr(ctx, "lane_runs", None)
+    if runs_raw is None:
+        runs_raw = gh.paginate(f"/repos/{repo}/actions/runs", {"per_page": 100}, max_pages=cfg.run_pages, key="workflow_runs")
+    runs = sorted((_slim_run(r, now) for r in runs_raw), key=lambda r: r.get("created_at") or "", reverse=True)
     week_ago = now - timedelta(days=7)
 
     def rate(items: list[dict]) -> dict:

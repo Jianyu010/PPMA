@@ -28,12 +28,21 @@ file also carries a one-line notice naming the change (Apache-2.0 section 4(b)).
    so a Windows checkout with a non-UTF-8 locale can still run a local collection.
 4. `gsb/e2e_records.py`: `bundle.json` is written as UTF-8.
 5. `.gitignore`: `.sync/` and `site/` are ignored in addition to the upstream runtime directories.
+6. `gsb/run_window.py` (new module): pages each displayed lane's own trigger back over the calendar
+   window instead of reading one page of the repository's newest runs, and reports how far each
+   lane reached. One page of the newest runs covers minutes on a repository that fans out into
+   several workflows per PR push, which left every lane but the PR lane empty.
+7. `gsb/project.py`, `gsb/collectors.py`, `gsb/ci_lanes.py`, `static/app.js`: the export and the CI
+   section read that window; each lane reports its own `collected_since` and hatches only the days
+   it did not reach; the push slice keeps only the workflows the board's patterns name, so a branch
+   pushing an unrelated workflow file cannot drown the main lane.
 
 ## Added, not patched
 
 - `board-config.ppma.json`: PPMA's workflows, branch line and self-deployment mapping. The
   upstream `board-config.json` is left untouched as the template default, so `dashboard/tests`
   keeps exercising upstream behaviour; every PPMA command passes `--settings` explicitly.
+- `gsb/run_window.py`: PPMA's lane run window (patch 6 above); upstream has no equivalent module.
 - `README.md`: upstream's template README is replaced by PPMA's integration notes (how to run
   this copy, what stays private). `UPSTREAM.md` (this file) and `NOTICE` are new.
 

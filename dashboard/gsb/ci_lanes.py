@@ -4,6 +4,7 @@ Each lane follows how the source repository triggers its Actions. All lanes
 share the same day axis in one fixed display zone; runs of one day stay in
 creation order so the page can stack them earliest-first.
 """
+# Modified by PPMA (#1468): see dashboard/NOTICE and UPSTREAM.md for the change.
 from __future__ import annotations
 
 from collections import Counter
@@ -162,6 +163,7 @@ def build_lanes(runs, *, default_branch, now, rules=None, prs=(), days=WINDOW_DA
             "title": (run.get("title") or "")[:120], "created_at": run.get("created_at"),
             "time": local.strftime("%H:%M")}))
     rows = []
+    bounds = collected_since if isinstance(collected_since, dict) else {key: collected_since for key, _ in lanes}
     for key, label in lanes:
         columns = [[cell for _, _, cell in sorted(column, key=lambda item: item[:2])] for column in cells[key]]
         counts = Counter(cell["outcome"] for column in columns for cell in column)
@@ -169,12 +171,15 @@ def build_lanes(runs, *, default_branch, now, rules=None, prs=(), days=WINDOW_DA
         # Cancelled runs stop early; the median is over runs that ran to a result.
         durations = [cell["duration_s"] for column in columns for cell in column
                      if cell["outcome"] in ("success", "failure") and cell["duration_s"] is not None]
-        rows.append({"key": key, "label": label, "days": columns, "summary": {
-            "total": sum(counts.values()), **{name: counts[name] for name in ("success", "failure", "cancelled", "running", "other")},
-            "success_rate": round(counts["success"] * 100 / decided, 1) if decided else None,
-            "median_duration_s": int(statistics.median(durations)) if durations else None}})
-    since = parse(collected_since)
-    since = since.astimezone(zone).date() if since else None
+        # Each lane pages its own trigger, so each lane flags its own unread days.
+        since = parse(bounds.get(key))
+        since = since.astimezone(zone).date() if since else None
+        rows.append({"key": key, "label": label,
+                     "collected_since": since.isoformat() if since and since > first else None,
+                     "days": columns, "summary": {
+                         "total": sum(counts.values()), **{name: counts[name] for name in ("success", "failure", "cancelled", "running", "other")},
+                         "success_rate": round(counts["success"] * 100 / decided, 1) if decided else None,
+                         "median_duration_s": int(statistics.median(durations)) if durations else None}})
     return {"days": [day.isoformat() for day in axis], "window_days": days, "zone": zone.tzname(None),
-            "order": "earliest_first", "collected_since": since.isoformat() if since and since > first else None,
+            "order": "earliest_first",
             "branch": default_branch, "lanes": rows}

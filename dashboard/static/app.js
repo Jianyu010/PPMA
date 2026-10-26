@@ -1,5 +1,6 @@
 /* GitHub 状态看板 — 单页渲染逻辑（无构建、无依赖）。
- * 数据来自同站点静态 snapshot.json；每个区块独立渲染，区块级错误只影响自己的卡片。 */
+ * 数据来自同站点静态 snapshot.json；每个区块独立渲染，区块级错误只影响自己的卡片。
+ * Modified by PPMA (#1468): see dashboard/NOTICE and UPSTREAM.md for the change. */
 (() => {
   'use strict';
 
@@ -221,7 +222,9 @@
   const ciLanes = (L, { notes: withNotes = true } = {}) => {
     if (!L) return empty('分层历史会在下一次采集后出现');
     const zone = L.zone || 'UTC+8';
-    const uncollected = (day) => L.collected_since && day < L.collected_since;
+    // Each lane pages its own trigger, so a lane hatches only the days it did not reach.
+    const uncollected = (lane, day) => lane.collected_since && day < lane.collected_since;
+    const gaps = L.lanes.some((lane) => lane.collected_since);
     const outcomes = (runs) => LANE_OUTCOMES.map(([key, name]) => [name, runs.filter((r) => r.outcome === key).length]).filter(([, count]) => count).map(([name, count]) => `${name} ${count}`).join(' · ');
     const rows = Object.keys(LANE_SOURCE).map((key) => L.lanes.find((lane) => lane.key === key)).filter(Boolean).map((lane) => {
       const s = lane.summary;
@@ -232,7 +235,7 @@
         + `<span class="ci-lane-sum">${s.total ? counts.map(([name, count]) => `<span>${name} ${count}</span>`).join(' · ') : '窗口内没有 run'}</span></div>`;
       const days = lane.days.map((runs, i) => {
         const day = L.days[i];
-        if (uncollected(day)) return `<div class="ci-lane-day uncollected" role="cell"${tip(`${laneDay(day)} 未采集`)}></div>`;
+        if (!runs.length && uncollected(lane, day)) return `<div class="ci-lane-day uncollected" role="cell"${tip(`${laneDay(day)} 未采集`)}></div>`;
         const more = runs.length > LANE_STACK ? `<span class="ci-day-more">${runs.length}</span>` : '';
         const note = runs.length ? tip(`${laneDay(day)} · ${lane.label} ${runs.length} 次\n${outcomes(runs)}`) : '';
         return `<div class="ci-lane-day${more ? ' dense' : ''}" role="cell"${note}><div class="ci-day-stack">${runs.map((r) => laneRun(lane.key, day, r, zone)).join('')}</div>${more}</div>`;
@@ -244,9 +247,9 @@
       '成功率 = 成功 ÷（成功 + 失败/超时），取消、运行中与其他不计入；重跑按最后一次尝试着色，仍放在 run 创建的那天。',
       '耗时为最后一次尝试从开始到结束的时间；中位耗时只统计成功与失败的运行，运行中的没有耗时。',
       '按 run ID 展示 PR、分支门禁、合并队列、Daily、版本五层；merge_group 优先归入合并队列。',
-      L.collected_since ? `${laneDay(L.collected_since)} 之前的日期尚未采集（斜纹），不代表没有运行。` : '',
+      gaps ? '斜纹空格表示该层那天还没有采集到（各层按自己的触发事件各自回读），不代表没有运行；有格子的日期不受影响。' : '',
     ].filter(Boolean);
-    const legendItems = LANE_OUTCOMES.map(([key, name]) => `<span><i class="ci-run ${key}"></i>${esc(name)}</span>`).join('') + (L.collected_since ? '<span><i class="ci-lane-day uncollected"></i>未采集</span>' : '');
+    const legendItems = LANE_OUTCOMES.map(([key, name]) => `<span><i class="ci-run ${key}"></i>${esc(name)}</span>`).join('') + (gaps ? '<span><i class="ci-lane-day uncollected"></i>未采集</span>' : '');
     return `<div class="ci-lanes-scroll"><div class="ci-lanes" role="table" aria-label="CI 分层历史" style="--days:${L.days.length}">${rows}<div class="ci-lane-row ci-axis" role="row"><div class="ci-lane-head" role="rowheader"></div>${axis}</div></div></div>`
       + `<div class="legend ci-legend">${legendItems}</div>${withNotes ? `<ul class="notes ci-lane-notes">${notes.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}`;
   };
@@ -399,13 +402,14 @@
   };
   const OUTCOME_TEXT = { success: ['成功', 'good'], failure: ['失败', 'bad'], cancelled: ['已取消', ''], running: ['运行中', 'warn'], other: ['待处理', 'warn'] };
   // The newest `count` days of the lane chart, with each lane's summary recomputed for that window.
-  const recentLanes = (L, count) => L && ({ ...L, days: L.days.slice(-count), collected_since: L.collected_since && L.collected_since > L.days[L.days.length - count] ? L.collected_since : null,
+  const recentLanes = (L, count) => L && ({ ...L, days: L.days.slice(-count),
     lanes: L.lanes.map((lane) => {
       const days = lane.days.slice(-count), runs = days.flat(), by = (o) => runs.filter((r) => r.outcome === o).length;
       const success = by('success'), failure = by('failure');
       const times = runs.filter((r) => (r.outcome === 'success' || r.outcome === 'failure') && r.duration_s != null).map((r) => r.duration_s).sort((a, b) => a - b);
       const median = times.length ? Math.floor(times.length % 2 ? times[(times.length - 1) / 2] : (times[times.length / 2 - 1] + times[times.length / 2]) / 2) : null;
-      return { ...lane, days, summary: { total: runs.length, success, failure, cancelled: by('cancelled'), running: by('running'), other: by('other'), success_rate: success + failure ? Math.round((success * 1000) / (success + failure)) / 10 : null, median_duration_s: median } };
+      const from = L.days[L.days.length - count];
+      return { ...lane, days, collected_since: lane.collected_since && lane.collected_since > from ? lane.collected_since : null, summary: { total: runs.length, success, failure, cancelled: by('cancelled'), running: by('running'), other: by('other'), success_rate: success + failure ? Math.round((success * 1000) / (success + failure)) / 10 : null, median_duration_s: median } };
     }) });
 
   function renderOverview(snap) {
