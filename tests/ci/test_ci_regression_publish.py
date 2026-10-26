@@ -420,9 +420,7 @@ def test_racing_empty_output_directory_is_never_replaced(tmp_path: Path) -> None
         patch.object(Path, "mkdir", new=racing_mkdir),
         pytest.raises(MetricsError, match="staging failed"),
     ):
-        stage_records(
-            run_file, output, expected_sha=SHA, actions_run_id=42, attempt=2
-        )
+        stage_records(run_file, output, expected_sha=SHA, actions_run_id=42, attempt=2)
     assert output.is_dir()
     assert not list(output.iterdir())
     assert not list(tmp_path.glob(".regression-stage-*"))
@@ -443,8 +441,6 @@ def test_failed_final_move_removes_reserved_output(tmp_path: Path) -> None:
         patch("scripts.ci_regression_publish.os.rename", side_effect=fail_move),
         pytest.raises(MetricsError, match="staging failed"),
     ):
-        stage_records(
-            run_file, output, expected_sha=SHA, actions_run_id=42, attempt=2
-        )
+        stage_records(run_file, output, expected_sha=SHA, actions_run_id=42, attempt=2)
     assert not output.exists()
     assert not list(tmp_path.glob(".regression-stage-*"))
