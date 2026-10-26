@@ -136,22 +136,16 @@ def render_scenario(
         raise ValueError("duplicate input case IDs")
     if set(originals) != {vote.id for vote in result.cases}:
         raise ValueError("case evidence and votes disagree")
+    candidate_pins = tuple(case_pins.values()) if isinstance(case_pins, Mapping) else ()
+    common_run_pin = _run_pin_identity(expected_pin)
     if case_pins is not None and (
         not isinstance(case_pins, Mapping)
         or set(case_pins) != set(expected_case_ids)
-        or any(
-            not isinstance(pin, EvidencePin) or not pin.valid()
-            for pin in case_pins.values()
-        )
-        or any(
-            _run_pin_identity(pin) != _run_pin_identity(expected_pin)
-            for pin in case_pins.values()
-        )
-        or len({pin.case_hash for pin in case_pins.values()}) != len(case_pins)
+        or not all(isinstance(pin, EvidencePin) and pin.valid() for pin in candidate_pins)
+        or any(_run_pin_identity(pin) != common_run_pin for pin in candidate_pins)
+        or len({pin.case_hash for pin in candidate_pins}) != len(candidate_pins)
     ):
-        raise ValueError(
-            "trusted manifest needs one distinct, valid case pin per selected case"
-        )
+        raise ValueError("trusted manifest requires distinct valid per-case pins")
     # Snapshot the runner's manifest once; a mutable mapping cannot drift during rendering.
     trusted_pins = (
         dict(case_pins) if case_pins is not None else {case.id: expected_pin for case in cases}
