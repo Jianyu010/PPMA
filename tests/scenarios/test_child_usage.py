@@ -105,3 +105,94 @@ def test_runner_includes_resources_on_real_completed_child_without_claiming_a_re
     else:
         assert "resource_measurement_source" not in observed
         assert "peak_rss_bytes" not in observed
+
+
+def test_exit_at_deadline_is_reaped_before_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The final wait4 closes the last-poll/deadline race (OpenCode F1)."""
+    if sys.platform != "linux" or not hasattr(os, "wait4"):
+        pytest.skip("Linux wait4 only")
+
+    from threading import Lock
+    from types import SimpleNamespace
+    from typing import cast
+
+    import tests.scenarios.child_usage as child_usage
+
+    fake = SimpleNamespace(pid=123, args=["fake"], returncode=None, _waitpid_lock=Lock())
+    ticks = iter([0.0, 0.0, 1.1])
+    waits = iter(
+        [
+            (0, 0, None),
+            (0, 0, None),
+            (123, 0, SimpleNamespace(ru_utime=0.1, ru_stime=0.2, ru_maxrss=4096)),
+        ]
+    )
+    monkeypatch.setattr(child_usage, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(child_usage.os, "wait4", lambda *_args: next(waits))
+    monkeypatch.setattr(child_usage, "sleep", lambda _seconds: None)
+    if hasattr(child_usage.os, "pidfd_open"):
+        def no_pidfd(_pid: int) -> int:
+            raise OSError("unsupported pidfd")
+        monkeypatch.setattr(child_usage.os, "pidfd_open", no_pidfd)
+
+    code, metrics = wait_with_child_usage(cast("subprocess.Popen[bytes]", fake), timeout=1)
+    assert code == 0
+    assert fake.returncode == 0
+    assert metrics["peak_rss_bytes"] == 4096 * 1024
+
+
+def test_pidfd_avoids_periodic_parent_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Supported Linux pidfd notification has no 10-ms polling jitter (F2)."""
+    if sys.platform != "linux" or not hasattr(os, "pidfd_open"):
+        pytest.skip("Linux pidfd only")
+    import tests.scenarios.child_usage as child_usage
+
+    try:
+        fd = os.pidfd_open(os.getpid())
+    except OSError:
+        pytest.skip("kernel pidfd unsupported")
+    os.close(fd)
+
+    def forbidden_sleep(_seconds: float) -> None:
+        raise AssertionError("pidfd path must not poll using sleep")
+
+    monkeypatch.setattr(child_usage, "sleep", forbidden_sleep)
+    process = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(0.05)"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        code, metrics = wait_with_child_usage(process, timeout=10)
+        assert code == 0
+        assert metrics["peak_rss_bytes"] > 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+
+
+def test_parallel_popen_poll_never_double_reaps_child() -> None:
+    """Popen.poll and wait4 share the waitpid lock (F3)."""
+    if sys.platform != "linux" or not hasattr(os, "wait4"):
+        pytest.skip("Linux wait4 only")
+    from threading import Thread
+
+    process = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(0.05)"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    watcher = Thread(target=lambda: [process.poll() for _ in range(2000)])
+    try:
+        watcher.start()
+        code, metrics = wait_with_child_usage(process, timeout=10)
+        watcher.join(timeout=5)
+        assert not watcher.is_alive()
+        assert code == 0
+        assert process.poll() == 0
+        assert not metrics or metrics["peak_rss_bytes"] > 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
