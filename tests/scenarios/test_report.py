@@ -8,7 +8,13 @@ from typing import Any, cast
 
 import pytest
 
-from tests.scenarios.judge import PROMPT_VERSION, RUBRIC_VERSION, Rubric, TrustedJudgeSource, verify_response
+from tests.scenarios.judge import (
+    PROMPT_VERSION,
+    RUBRIC_VERSION,
+    Rubric,
+    TrustedJudgeSource,
+    verify_response,
+)
 from tests.scenarios.report import (
     TriageRecord,
     triage_templates,
