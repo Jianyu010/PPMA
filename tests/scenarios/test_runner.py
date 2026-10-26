@@ -14,6 +14,7 @@ from typing import Any, cast
 import pytest
 
 from tests.scenarios import runner
+from tests.scenarios.schema import Scenario
 
 
 def _case(*, implementation: str = "documented", calls: int = 2) -> Any:
@@ -189,7 +190,7 @@ def test_successful_child_never_kills_reaped_process_and_strips_ci_secrets(
     )
     result = runner._case_result(
         tmp_path,
-        cast(runner.Scenario, SimpleNamespace(id="family")),
+        cast(Scenario, SimpleNamespace(id="family")),
         case,
         "a" * 64,
         agent="openai",
@@ -226,7 +227,7 @@ def test_timeout_cleanup_failure_is_bounded_and_fail_closed(
     monkeypatch.setattr(os, "killpg", denied)
     result = runner._case_result(
         tmp_path,
-        cast(runner.Scenario, SimpleNamespace(id="family")),
+        cast(Scenario, SimpleNamespace(id="family")),
         case,
         "a" * 64,
         agent="openai",
@@ -261,7 +262,7 @@ def test_timed_out_case_kills_process_group(
     monkeypatch.setattr(os, "killpg", lambda pid, sig: killed.append(pid))
     result = runner._case_result(
         tmp_path,
-        cast(runner.Scenario, SimpleNamespace(id="family")),
+        cast(Scenario, SimpleNamespace(id="family")),
         case,
         "a" * 64,
         agent="openai",
