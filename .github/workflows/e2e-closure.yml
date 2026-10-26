@@ -14,7 +14,7 @@ permissions:
 jobs:
   inventory:
     if: ${{ github.ref == 'refs/heads/main' }}
-    runs-on: [self-hosted, ppma-ci-cn-hygiene] # manual read-only inventory; no privileged gate runner
+    runs-on: [self-hosted, ppma-gate] # trusted main-only manual inventory
     timeout-minutes: 20
     steps:
       - name: Fetch the two trusted scripts at the workflow commit
