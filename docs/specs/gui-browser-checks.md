@@ -306,6 +306,25 @@ receipts. The artifact name is attempt-unique but deliberately ends in
 file does **not** deploy the installed hook on the runner host. Deploy the
 main-only allowlist before dispatch; never admit PR-sourced workflows.
 
+**First trusted execution (2026-10-26):** the D7 Nightly run `40316116551` on
+`main` at `00964501` reached the browser step for the first time and was
+**blocked by the runner's platform**, not by the product: the locked Playwright
+`1.57.0` publishes no Chromium for `ubuntu26.04-x64`
+(`ERROR: Playwright does not support chromium on ubuntu26.04-x64`), so
+`playwright install chromium` exits 1 and every later step reports
+`BLOCKED`/`FAIL`. Its artifact
+`gui-report-0096450104e84d0f5153a38e3afc3679f7fc3b40-1-40316116551` records that
+outcome and is **not** evidence of a working GUI. Provisioning must choose one
+of: a Playwright release that supports the runner's distribution, a
+host-provisioned Chromium passed through `PPMA_GUI_CHROMIUM`, or a browser job
+on a supported image. The same night showed the shared uv cache making
+`uv sync --group gui` take ~55 minutes, so that step is now bounded.
+
+The first two manual dispatches of this workflow also failed at creation with
+**no job at all**; the dispatch trigger now declares the same `soft_fail` input
+the Nightly caller passes, which restored job creation (verified on a non-main
+ref, where the run then fails at the main-only guard as intended).
+
 **Remaining acceptance:** The first actual SHA-bound Chromium EN/ZH normal
 and broken-route run on `ppma-gate` and its artifact have **not** been
 verified. The D7 scheduled fake Nightly wiring is code, not a successful
