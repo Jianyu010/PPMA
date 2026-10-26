@@ -343,8 +343,8 @@ rules denied the call before the gateway answered, so the client saw a refusal r
 result. That is evidence about *this* deployment, not proof about another one, so the owner
 attestation stays and the trace filter runs on every reply regardless.
 
-**Live negatives (2026-10-26).** Two failure paths are measured and saved, in
-`tests/live/test_live_jiuwenswarm_negative.py` (the `live` marker; it skips without
+**Live negatives (2026-10-26).** Two failure paths and the tool-enforcement check are measured and
+saved, in `tests/live/test_live_jiuwenswarm_negative.py` (the `live` marker; it skips without
 `PPMA_A2A_LIVE_ENDPOINT`):
 
 - *Gateway refusal.* An empty text part is answered as a JSON-RPC **success** whose task is

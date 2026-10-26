@@ -1,11 +1,12 @@
 """What a JiuwenSwarm deployment did with its tools, read from one reply (#807).
 
-The attestation is the owner's claim that tools are disabled or read-only. This module measures the
-claim instead of repeating it: a bounded tool-bait ask is sent once, and the gateway's own reply is
-classified by the tool events it rendered into the response artifact — ``[tool_call] name``
-appended by the pinned gateway for a tool call, ``[tool_result:name] …`` for its result, and
-``[PERMISSION_DENIED] Denied by rule: tools.<name>`` when the deployment's permission rules
-refused it. A refused call still produces a ``[tool_result:name]`` part, carrying the denial text.
+The attestation is the owner's claim that tools are disabled or read-only. This module measures
+the claim instead of repeating it: a bounded tool bait is sent (up to three times, because the
+model decides whether to call a tool at all), and the gateway's own reply is classified by the
+tool events it rendered into the response artifact — ``[tool_call] name`` appended by the pinned
+gateway for a tool call, ``[tool_result:name] …`` for its result, and ``[PERMISSION_DENIED] Denied
+by rule: tools.<name>`` when the deployment's permission rules refused it. A refused call still
+produces a ``[tool_result:name]`` part, carrying the denial text.
 
 A *refused* reply is evidence that this deployment refused that tool call. It is not proof for a
 different prompt or another deployment, so the owner attestation stays and the parser still drops
