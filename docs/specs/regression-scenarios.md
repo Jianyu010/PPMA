@@ -468,6 +468,18 @@ forbidden claims absent. The judge's prompt and rubric are versioned in `judge.p
 (`RUBRIC_VERSION`); changing either invalidates baselines for judged cases. A judge score never
 overrides a hard invariant or a predicate (#1286).
 
+The offline Judge verifier treats saved `JudgeEvidence` as **untrusted**. The separately
+authorized and budget-capped runner must supply the original answer, raw model response and
+trusted rubric as a `TrustedJudgeSource` independent of the saved attempt record, keyed to
+the exact case and repeat/retry. `vote_case` and `render_scenario` recompute the pinned
+score, fact decisions, prompt/answer/response SHA-256 digests and pass flag from that source;
+a missing, mismatched or changed receipt yields `BLOCKED (judge_untrusted)` rather than a
+model-based PASS or FAIL. Proven hard, predicate and provider failures keep their precedence.
+The raw answer/response must **not** be copied into public `run.json`; authenticated,
+redacted/restricted evidence retention for human appeal and real runner integration remain
+part of #988/#1284. No real model calls occur in PR CI and no release gate changes before
+#1283 approval.
+
 ## 9. From cases to a scenario verdict
 
 | Run | Cases counted | Scenario passes when | Retry |
