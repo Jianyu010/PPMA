@@ -58,3 +58,20 @@ def test_gui_driver_imports_playwright_lazily() -> None:
     ]
     assert top_level == []
     assert 'import_module("playwright.sync_api")' in source
+
+
+def test_gui_report_workflow_covers_both_seeded_cases_without_promotion() -> None:
+    """The manual gate must not accidentally validate one case twice."""
+    workflow = (_ROOT / ".github" / "workflows" / "gui-report.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "workflow_dispatch:" in workflow
+    assert "schedule:" not in workflow
+    assert "pull_request:" not in workflow
+    assert workflow.count("for case in web-request-box settings-controls; do") == 2
+    assert '--case "tests/scenarios/gui-controls/cases/$case/case.yaml"' in workflow
+    assert '--out ".ppma/gui-results/$case"' in workflow
+    assert '".ppma/gui-results/$case/report.json"' in workflow
+    assert '"tests/scenarios/gui-controls/cases/$case/case.yaml"' in workflow
+    assert "path: .ppma/gui-results/" in workflow
+    assert "if-no-files-found: error" in workflow
