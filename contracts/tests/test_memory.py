@@ -51,18 +51,6 @@ def test_zero_version_is_accepted() -> None:
     assert MemoryView(view=ABOUT_ME, version=0).version == 0
 
 
-def test_invalid_statement_origin_is_rejected() -> None:
-    with pytest.raises(ValidationError):
-        Statement(
-            id="s1",
-            text="x",
-            confidence=0.5,
-            origin="hallucinated",
-            editable=False,
-            updated_at=AT,
-        )
-
-
 def test_about_me_constant() -> None:
     assert ABOUT_ME == "about_me"
 
@@ -81,3 +69,32 @@ def test_summary_and_list_round_trip_through_json() -> None:
     summary = MemoryViewSummary(view=ABOUT_ME, version=1, title="About me")
     listing = MemoryViewList(views=[summary])
     assert MemoryViewList.model_validate_json(listing.model_dump_json()) == listing
+
+
+def test_unknown_origin_reads_as_inferred(caplog: pytest.LogCaptureFixture) -> None:
+    """ADR-0024: a newer PPMA's origin this reader does not know reads as ``inferred`` (#1480)."""
+    raw = {
+        "view": ABOUT_ME,
+        "version": 1,
+        "statements": [
+            {
+                "id": "s1",
+                "text": "I prefer morning study sessions.",
+                "confidence": 0.9,
+                "origin": "shared_space",
+                "editable": False,
+                "updated_at": AT.isoformat(),
+            }
+        ],
+    }
+    with caplog.at_level("WARNING", logger="ppma_contracts.memory"):
+        view = MemoryView.model_validate(raw)
+    assert view.statements[0].origin is StatementOrigin.INFERRED
+    assert "shared_space" in caplog.text
+
+
+@pytest.mark.parametrize("origin", ["User", "", "not-a-word", 3, None])
+def test_malformed_origin_is_rejected(origin: object) -> None:
+    raw = _statement().model_dump(mode="json") | {"origin": origin}
+    with pytest.raises(ValidationError):
+        Statement.model_validate(raw)
