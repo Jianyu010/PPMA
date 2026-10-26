@@ -5,7 +5,16 @@ from datetime import datetime, timedelta
 from ppma.core.ingestor.shrink import shrink
 from ppma.core.ingestor.surfaces import Surfaces, Thresholds
 from ppma.core.surface import primitives as prim
-from ppma.core.surface.entry import Entry, Hold, Link, LinkKind, Origin, Tier, Times
+from ppma.core.surface.entry import (
+    Entry,
+    Hold,
+    Lifecycle,
+    Link,
+    LinkKind,
+    Origin,
+    Tier,
+    Times,
+)
 from ppma.core.surface.render import OpenWorkItem
 from tests.core.ingestor.helpers import EVENT, at, entry
 
@@ -94,3 +103,39 @@ def test_only_unlinked_unheld_old_episodes_leave_the_surface() -> None:
             "open-work",
         )
     )
+
+
+def test_a_link_to_an_entry_that_already_left_does_not_pin_an_episode() -> None:
+    """#1279 review F1: history is not a live relationship."""
+    now = at(0)
+    gone = _last_seen(entry("gone", category="episode"), now - timedelta(days=60))
+    gone = gone.model_copy(
+        update={"lifecycle": Lifecycle(state="retired", reason="an earlier trim")}
+    )
+    stale = _last_seen(entry("stale", category="episode"), now - timedelta(days=40))
+    stale = stale.model_copy(update={"links": (Link(kind=LinkKind.ABOUT, to="gone"),)})
+    surfaces = Surfaces({"gone": gone, "stale": stale}, {}, Thresholds({}, 0.5))
+    actor = prim.Actor(event_id=EVENT, at=now, source_app=None, user=False, core=True)
+
+    rationale = shrink(surfaces, actor, now=now)
+
+    assert "1 stale episode" in rationale[0]
+    assert not surfaces.entries["stale"].active
+
+
+def test_an_episode_kept_by_an_overdue_situation_leaves_in_the_same_pass() -> None:
+    """#1279 review F3: the reference set is taken after the overdue situations left."""
+    now = at(0)
+    released = _last_seen(entry("released", category="episode"), now - timedelta(days=40))
+    overdue = _last_seen(
+        entry("overdue", category="episode", until=now - timedelta(days=1)),
+        now - timedelta(days=40),
+    ).model_copy(update={"links": (Link(kind=LinkKind.ABOUT, to="released"),)})
+    surfaces = Surfaces({"released": released, "overdue": overdue}, {}, Thresholds({}, 0.5))
+    actor = prim.Actor(event_id=EVENT, at=now, source_app=None, user=False, core=True)
+
+    rationale = shrink(surfaces, actor, now=now)
+
+    assert "1 overdue situation and 1 stale episode" in rationale[0]
+    assert not surfaces.entries["overdue"].active
+    assert not surfaces.entries["released"].active

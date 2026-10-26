@@ -12,6 +12,7 @@ truth. Old unlinked episodes also leave attention after 30 days without new evid
 depends on the entries alone, so a re-apply on fresh entries makes the same one.
 """
 
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 
@@ -42,52 +43,67 @@ def _overdue(entry: Entry, open_work: Mapping[str, Sequence[OpenWorkItem]], now:
 
 def _stale_episode(
     entry: Entry,
-    referenced: set[str],
+    live: set[str],
+    referenced: Counter[str],
     open_work: Mapping[str, Sequence[OpenWorkItem]],
     now: datetime,
 ) -> bool:
-    """Whether an old episode can leave the surface without losing a live relationship."""
-    if (
-        not entry.active
-        or entry.category != "episode"
-        or entry.tier is not Tier.SITUATION
-        or entry.origin is Origin.APP
-        or entry.times.last_seen > now - STALE_EPISODE_RETENTION
-        or (entry.until is not None and entry.until > now)
-        or entry.hold is not None
-        or open_work.get(entry.entry_id)
-        or entry.links
-    ):
-        return False
-    return entry.entry_id not in referenced
+    """Whether an old episode can leave the surface without losing a live relationship.
 
-
-def shrink(surfaces: Surfaces, actor: prim.Actor, *, now: datetime) -> list[str]:
-    """Retire overdue situations and stale, unlinked episodes, stalest first."""
-    before = surfaces.size()
-    referenced = {
-        link.to for other in surfaces.entries.values() if other.active for link in other.links
-    }
-    candidates = sorted(
-        (
-            (entry, _overdue(entry, surfaces.open_work, now))
-            for entry in surfaces.entries.values()
-            if _overdue(entry, surfaces.open_work, now)
-            or _stale_episode(entry, referenced, surfaces.open_work, now)
-        ),
-        key=lambda item: (item[0].times.last_seen, item[0].entry_id),
+    A link to an entry that has itself left the surface is history, not a relationship, and does
+    not pin the episode (#1279 review F1). ``referenced`` comes from the entries still active
+    after this pass's overdue situations left, so one they alone kept does not outlive them
+    (#1279 review F3).
+    """
+    return (
+        entry.active
+        and entry.category == "episode"
+        and entry.tier is Tier.SITUATION
+        and entry.origin is not Origin.APP
+        and entry.times.last_seen <= now - STALE_EPISODE_RETENTION
+        and (entry.until is None or entry.until <= now)
+        and entry.hold is None
+        and not open_work.get(entry.entry_id)
+        and not referenced[entry.entry_id]
+        and not any(link.to in live for link in entry.links)
     )
-    retired_overdue = 0
-    retired_episodes = 0
-    for entry, overdue in candidates:
+
+
+def _retire(surfaces: Surfaces, actor: prim.Actor, entries: Sequence[Entry]) -> int:
+    """Retire ``entries`` in order, skip the ones a rule refuses, and count what left."""
+    retired = 0
+    for entry in entries:
         try:
             prim.retire(surfaces.entries, actor, entry.entry_id, REASON)
         except prim.SurfaceError:
             continue
-        if overdue:
-            retired_overdue += 1
-        else:
-            retired_episodes += 1
+        retired += 1
+    return retired
+
+
+def shrink(surfaces: Surfaces, actor: prim.Actor, *, now: datetime) -> list[str]:
+    """Retire overdue situations, then stale episodes, stalest first."""
+    before = surfaces.size()
+    overdue = sorted(
+        (entry for entry in surfaces.entries.values() if _overdue(entry, surfaces.open_work, now)),
+        key=lambda entry: (entry.times.last_seen, entry.entry_id),
+    )
+    retired_overdue = _retire(surfaces, actor, overdue)
+    # A second wave, after the overdue situations left: an episode kept only by a link from one
+    # of them loses that link here, and a link to an entry that already left does not pin it.
+    live = {entry_id for entry_id, entry in surfaces.entries.items() if entry.active}
+    referenced = Counter(
+        link.to for entry in surfaces.entries.values() if entry.active for link in entry.links
+    )
+    stale = sorted(
+        (
+            entry
+            for entry in surfaces.entries.values()
+            if _stale_episode(entry, live, referenced, surfaces.open_work, now)
+        ),
+        key=lambda entry: (entry.times.last_seen, entry.entry_id),
+    )
+    retired_episodes = _retire(surfaces, actor, stale)
     if not retired_overdue and not retired_episodes:
         return []
     counts = []
