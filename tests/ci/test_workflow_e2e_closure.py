@@ -28,8 +28,8 @@ def test_workflow_fetches_the_trusted_workflow_sha_without_git() -> None:
     assert "ci_api.py ci_e2e_closure.py" in source
     assert "--connect-timeout 10 --max-time 30" in source
     assert "--retry 2 --retry-delay 2" in source
-    assert 'curl -sSfL --config -' in source
-    assert 'Authorization: Bearer %s' in source
+    assert "curl -sSfL --config -" in source
+    assert "Authorization: Bearer %s" in source
     assert 'mkdir -p "$RUNNER_TEMP/source/scripts"' in source
 
 
