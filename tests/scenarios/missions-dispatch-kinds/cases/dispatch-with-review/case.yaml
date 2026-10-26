@@ -1,0 +1,16 @@
+id: dispatch-with-review
+title: Mission is dispatched and its result reviewed
+tier: weekly
+status: probation
+implementation: documented
+differs_by: route
+platforms: [linux, macos, windows]
+backends: [openai-compat]
+budget: {calls: 10, minutes: 4}
+setup: {profile: fresh}
+steps:
+  - request: "Investigate a synthetic project risk."
+  - wait: settled
+predicates:
+  - ledger: {kind: dispatch, count: ">=1"}
+source_tests: [tests/api/test_mission_workspaces.py]

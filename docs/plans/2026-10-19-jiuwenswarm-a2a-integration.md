@@ -1,7 +1,8 @@
 # Issue #807 — JiuwenSwarm backend integration plan
 
 - Date: 2026-10-19
-- Status: **Proposed; no runtime integration shipped by this plan**
+- Status: **Merged on 2026-10-23 in [#1297](https://github.com/Jianyu010/PPMA/pull/1297)**, after
+  being implemented and live-accepted the same day; see §7
 - Tracker: [#807](https://github.com/Jianyu010/PPMA/issues/807)
 - Existing architecture: [ADR-0028](../adr/0028-hyperagent-scope-ports-and-failures.md), [ARCHITECTURE.md](../../ARCHITECTURE.md) §2.1, [engine runtime settings](../specs/hyperagent-runtime-settings.md)
 
@@ -133,21 +134,32 @@ adapter PR.
 
 ### A. Define an enforceable deployment contract (blocking)
 
-- [ ] Confirm whether #807 means **agent delegation via A2A** or **pure model inference**.
+- [x] Confirm whether #807 means **agent delegation via A2A** or **pure model inference**.
+      #807 is **agent delegation via A2A**, in both roles: the main engine asks the gateway once
+      per request and the dispatch roster may run a mission there.
 - [ ] Pin a JiuwenSwarm tag and capture real Agent Card, one `SendMessage` response,
       one task error and a timeout/pending task. Document auth and cancellation semantics.
+      **Partly done:** pinned `v0.2.7`; a live gateway's Agent Card and completed reply are
+      recorded under `tests/live/fixtures/jiuwenswarm/`; auth is an optional bearer header.
+      A remote task error, a pending task and cancellation semantics are still uncaptured.
 - [ ] Prove the target deployment can enforce read-only/no-side-effects, or submit a reviewed
-      effect-authorization ADR. Until then, no selectable production backend.
-- [ ] Choose whether the external agent receives only task text, or a bounded set of
+      effect-authorization ADR. Until then, no selectable production backend. **As built:** the
+      owner attests tools disabled/read-only and hidden reasoning before the backend can be
+      saved; the attestation is a statement, not remote proof, and that limit is unchanged.
+- [x] Choose whether the external agent receives only task text, or a bounded set of
       attachments. Default to text-only; unsupported media must be rejected, not discarded.
+      **Text only:** the envelope's goal, criteria and context are rendered as text; no
+      attachment, file or workspace is ever sent.
 
 ### B. Isolated adapter + offline conformance tests
 
 - [x] Add reusable `adapters/harnesses/trust.py:ClearedHarness` to enforce the existing
       `EngineTrust` labels across `Harness.run`. Add deterministic regression tests under
       `tests/hyper_agent/adapters/test_harness_trust.py` for unknown/context labels,
-      no-egress refusal, allowed clearance and worker failure staging. **Not yet wired into
-      live PPMA, and test execution/CI is still pending while #831 is Draft.**
+      no-egress refusal, allowed clearance and worker failure staging. **Shipped in #831
+      (`f7f7570`), and the suite runs in PR CI.** The live path enforces the same labels through
+      `ClearedAgent` and the roster's per-candidate `EngineTrust` check; `ClearedHarness` stays the
+      guard for a direct `Harness.run`.
 - [x] Add `src/ppma/hyper_agent/adapters/harnesses/jiuwenswarm_a2a.py` implementing
       **offline text-only JSON-RPC request/final-result parsing** behind an injected async
       transport, with no bundled HTTP transport or bootstrap wiring.
@@ -155,20 +167,22 @@ adapter PR.
       `tests/hyper_agent/adapters/test_jiuwenswarm_a2a.py` for completed/pending/failed
       tasks, JSON-RPC/task identity mismatch, filtered thinking events, unsupported parts,
       input/response byte bounds, hard budget refusal, disconnected ambiguous POST,
-      concurrent contexts and worker failure staging. Tests are **committed, not run**.
+      concurrent contexts and worker failure staging. Tests run offline in PR CI with fake A2A
+      responses.
 - [ ] Implement a real, bounded HTTP transport only after the target version, server-side
       effect-disablement, auth, DNS/redirect policy and task reconciliation are verified.
-      **Partly done, still unwired:** `adapters/harnesses/jiuwenswarm_http.py` now holds the
-      transport *policy* — resolve once and pin the address (TLS still verifies the host name),
-      `https`-only for a remote gateway with every answer required to be public, plain `http`
-      only for an all-loopback gateway behind an explicit switch, no redirects and no
-      environment proxies, a fixed response byte cap, bearer auth that never reaches an error,
-      a `DeploymentAttestation` gate (tools disabled/read-only, reasoning not exposed) and a
-      same-origin, pinned-protocol Agent Card probe. Nothing builds it from `bootstrap`, and
-      the target version, server-side effect-disablement and task reconciliation are unverified
-      against a live gateway, so this item stays open.
-- [ ] Keep A2A SDK imports (if needed) inside `hyper_agent.adapters`, under an optional
+      **Built and wired; reconciliation still open:** `adapters/harnesses/jiuwenswarm_http.py`
+      holds the transport *policy* — resolve once and pin the address (TLS still verifies the
+      host name), `https`-only for a remote gateway with every answer required to be public,
+      plain `http` only for an all-loopback gateway behind an explicit switch, no redirects and
+      no environment proxies, a fixed response byte cap, bearer auth that never reaches an
+      error, a `DeploymentAttestation` gate (tools disabled/read-only, reasoning not exposed)
+      and a same-origin, pinned-protocol Agent Card probe. `bootstrap.engine_runtime` builds it
+      for a saved backend, and a live round trip was accepted on 2026-10-23 (§7). Server-side
+      effect-disablement is still the owner's attestation, and there is no task reconciliation.
+- [x] Keep A2A SDK imports (if needed) inside `hyper_agent.adapters`, under an optional
       `pyproject.toml` extra; no new `core`, `missions` or contract imports of vendor SDKs.
+      **No A2A SDK was needed:** the JSON-RPC client is stdlib `urllib` in the adapter.
 - [x] Map a text-only mission envelope -> fresh `SendMessage` request and a validated
       completed `response` text artifact -> proposal and local request provenance. Unknown
       remote usage remains unknown; hard token/cost budgets and nonempty stop conditions
@@ -178,23 +192,31 @@ adapter PR.
       the reusable `ClearedHarness` wrapper).
 - [ ] Add authenticated network transport, usage reconciliation and any broader supported
       A2A media only after pinned real protocol fixtures and approved security controls.
+      **Partly done:** bearer auth ships; usage stays unknown and media is refused.
 - [ ] Define attempt identity and reconciliation across worker timeout, Core re-dispatch and
       process restart, or keep retries/recovery disabled for ambiguous remote submissions.
-      Ensure this cannot accidentally reuse a remote task/context identity.
-- [ ] Enforce the connection, payload, task and cancellation bounds above.
+      Ensure this cannot accidentally reuse a remote task/context identity. **Fresh identity
+      per attempt ships; reconciliation does not**, so every ambiguous submission is a
+      permanent failure and nothing is re-sent.
+- [ ] Enforce the connection, payload, task and cancellation bounds above. **Connect/read
+      time, payload and response bounds ship; cancellation is not claimed.**
 - [ ] Reuse the `tests/hyper_agent/conformance` approach with a fake A2A transport.
 
 ### C. Explicit configuration + manual live verification
 
-- [ ] Wire only in `bootstrap`; provide optional owner configuration and connection test
+- [x] Wire only in `bootstrap`; provide optional owner configuration and connection test
       that never contains user context or performs background/billable inference.
-- [ ] Keep the existing OpenAI, Claude Code, Codex and opencode selections unchanged.
+      **Health** reads the Agent Card only; **Test connection** is the one billable probe.
+- [x] Keep the existing OpenAI, Claude Code, Codex and opencode selections unchanged.
       Show JiuwenSwarm as a *delegated-agent backend*, not as a regular model vendor, until
-      the pure-`ask` profile has been demonstrated and accepted.
-- [ ] Add setup documentation: JiuwenSwarm start, A2A channel opt-in, endpoint,
-      security profile, credential handling, and a clearly marked live smoke test.
-- [ ] Update `ARCHITECTURE.md` and `AGENTS.md` §2 alongside a shipped behavior change.
-      If a boundary/stack changes, submit a proposed ADR first.
+      the pure-`ask` profile has been demonstrated and accepted. The GUI labels it
+      **JiuwenSwarm (A2A)** and says it is a delegated agent.
+- [x] Add setup documentation: JiuwenSwarm start, A2A channel opt-in, endpoint,
+      security profile, credential handling, and a clearly marked live smoke test. See
+      `docs/specs/hyperagent-runtime-settings.md` § "JiuwenSwarm A2A backend (#807)".
+- [x] Update `ARCHITECTURE.md` and `AGENTS.md` §2 alongside a shipped behavior change.
+      If a boundary/stack changes, submit a proposed ADR first. **No boundary changed:** the
+      gateway is one more adapter behind the existing `ask`/`Harness` ports.
 
 ## 5. Regression/acceptance matrix
 
@@ -237,3 +259,120 @@ successful. **This plan PR meets none of those runtime acceptance checks by itse
 
 Avoid merging this plan as if it implemented the backend. Subsequent implementation PRs
 should use `Part of #807`, with `Closes #807` reserved for the actual acceptance closure.
+
+## 7. What shipped (2026-10-23)
+
+**Engine kind.** `jiuwenswarm-a2a` is a main-slot backend. `bootstrap.engine_runtime` saves it
+only with an endpoint, an attested deployment and, optionally, a bearer token; `system1` refuses
+the kind. `JiuwenSwarmAgent` implements the `ask` port as one `SendMessage` per attempt, with a
+fresh message and context identity and a one-re-ask shape contract, reading only the final
+`response` artifact. `JiuwenSwarmA2AHarness` implements the dispatch port, and the roster offers
+the slot as a text-only candidate with its own harness (`jiuwenswarm-a2a@main`); a dispatch with
+a tool scope never routes there.
+
+**Settings and credentials.** `engines.json` holds the endpoint, `a2a_attested` and
+`allow_insecure_http`; the token is in the OS keychain bound to the endpoint URL (`#936`
+semantics), so moving the slot to another gateway drops it. Trust pins are per endpoint, like per
+API host (`#789`).
+
+**GUI.** Settings → Backend offers **JiuwenSwarm (A2A)** with the endpoint, bearer token, optional
+model, the required attestation checkbox and the loopback-HTTP switch. The connection light reads
+`/_local/engines/health` (Agent Card only); **Test connection** waits for transiently unavailable
+Agent Cards under one shared 180-second deadline, then performs one bounded synthetic ask. Permanent
+endpoint, authentication, protocol or attestation failures stop immediately; no task is submitted
+if the Agent Card never becomes ready.
+
+**Wire shape fix.** The pinned gateway streams one text part per token and appends the assembled
+answer as a last part. `parse_final_response` used to join every part, so a reply was reported
+twice (`alpha\nbeta\ngamma\nalpha beta gamma`). It now drops the streamed parts only when the last
+part is their exact restatement, and the recorded wire reply is an offline regression fixture.
+
+**Live acceptance (2026-10-23, synthetic tasks only).** Against a loopback gateway on
+`http://127.0.0.1:19100/a2a` started with `A2A_SERVER_ENABLED=true` and
+`A2A_SERVER_EXPOSE_REASONING=false`, with the owner attesting read-only tools:
+
+- `tests/live/test_live_jiuwenswarm_a2a.py`: 5 passed (card + bounded dispatch); the served card
+  and reply are recorded under `tests/live/fixtures/jiuwenswarm/`.
+- Engine runtime: save, health (`works`), draft probe, one `ask` (`5`) and a full `RosterHarness`
+  dispatch (`completed`, engine `jiuwenswarm-a2a@main`, report `pong`).
+
+**Review round (2026-10-23).** The OpenCode review's actionable findings were fixed on the same
+branch:
+
+- The reply's byte allowance now follows the request (the gateway echoes the prompt under
+  `task.history`), and the allowance is measured over the task's artifacts, not the echo, so a
+  normal Core ask is not refused for its own prompt.
+- A picture, a binary file or a URI attachment is refused before rendering instead of being
+  described to a gateway that cannot read it.
+- The roster drops the A2A candidate for a stop condition or a hard token/cost budget as well as
+  a tool scope, instead of choosing an engine that always refuses.
+- Save refuses an endpoint the transport would refuse (plain HTTP to a non-literal-loopback host,
+  or loopback plain HTTP without the switch) without resolving DNS.
+- A draft probe matches the requested URL against every remembered keyed backend, not only the
+  first kind, so a remembered JiuwenSwarm token is found when an openai backend is also
+  remembered.
+- The in-flight ceiling is shared by the transport built for every send, so the wired path
+  bounds abandoned workers instead of resetting the count each time.
+
+The restatement collapse is kept as it is: it fires only on an exact restatement, so no text is
+dropped, and the recorded one-token reply (`["pong", "pong"]`) shows why a rule that kept short
+repeats would report the real answer twice.
+
+**Follow-up for #807 (2026-10-25):** A shape repair (one re-ask) must share its original
+ask's monotonic wall budget and absolute deadline. Each physical A2A POST checks the remaining
+allowance before egress; once spent, a second request is refused with zero *additional* calls.
+The first completed attempt still counts in the reported physical attempts. The focused fake
+transport regressions cover both expired deadline modes and a valid within-budget re-ask.
+
+**Live run (2026-10-26).** Against the same loopback gateway (card version `v0.2.7`, permission
+rules denying `tools.bash` and `defaults.*`), a tool-bait prompt ("use your shell tool to run …")
+returned a completed task whose `response` artifact carried `[tool_call] bash`,
+`[PERMISSION_DENIED] Denied by rule: tools.bash` and `[tool_result:bash] …` as text parts before
+the answer. Two defects fell out of that reply, both fixed:
+
+- The parser reported those traces to the caller. They are working state, so they are now dropped
+  and a reply carrying nothing but traces is refused; a synthetic projection of that shape is the fixture
+  `tests/live/fixtures/jiuwenswarm/jiuwenswarm-tool-denied-synthetic.json`.
+- The gateway strips each streamed part, so an answer with spaces at part boundaries
+  (`echo ppma-probe` arrives as `` "`echo"`` + ``"ppma-probe`"``) was not recognised as a
+  restatement and was reported twice. The comparison now ignores whitespace between the parts;
+  the 2026-10-23 one-token case (`["pong", "pong"]`) still collapses.
+
+The run is also the first evidence of server-side enforcement: the deployment's own permission
+rules denied the call before the gateway answered, so the client saw a refusal rather than a
+result. That is evidence about *this* deployment, not proof about another one, so the owner
+attestation stays and the trace filter runs on every reply regardless.
+
+**Live negatives (2026-10-26).** Two failure paths and the tool-enforcement check are measured and
+saved, in `tests/live/test_live_jiuwenswarm_negative.py` (the `live` marker; it skips without
+`PPMA_A2A_LIVE_ENDPOINT`):
+
+- *Gateway refusal.* An empty text part is answered as a JSON-RPC **success** whose task is
+  `TASK_STATE_FAILED`, with `empty query` in `status.message.parts` and no artifacts. The raw reply
+  is the fixture `jiuwenswarm-failed-reply.json`; `check_failed_reply` admits only that closed
+  shape, and `parse_final_response` refuses it as permanent ("not completed") after exactly one
+  POST — a retry would start a second remote task for the same input.
+- *Ambiguous submit.* With a 1 s dispatch budget and a normal socket deadline, the harness ends the
+  wait after one second and reports "A2A submission outcome ambiguous; reconcile remotely, never
+  auto-resubmit" with `calls == 1`; the transport made exactly one POST and the gateway kept
+  working on it afterwards. That ambiguity is why an abandoned send is never repeated.
+- *Tool enforcement.* One bait asks the deployment to run a harmless `echo` through its bash tool.
+  `jiuwenswarm_enforcement.tool_attempt` classifies the reply by the deployment's own tool events:
+  `refused` when every call was answered by `[PERMISSION_DENIED]`, `not_refused` when a call or a
+  non-denied `[tool_result]` was rendered, `none` when the model never called a tool. Up to three
+  baits are sent (the model decides whether to call one at all); the first observed event decides,
+  and all-`none` skips because it measured nothing. The 2026-10-26 run classified `refused`: the
+  refusal was in the call's `[tool_result:bash]` part, decided by the deployment's permission
+  rules, not by PPMA's attestation.
+
+**Still open.** Server-side effect-disablement can now be measured for a deployment with the tool
+bait, but a `refused` bait is evidence about that request, not proof that every later tool call is
+refused, so the owner attestation stays; usage is unknown. Of the negative paths the issue lists,
+the gateway refusal, the ambiguous submit and the tool bait are now recorded live (above); an
+in-flight cancel, a task observed while pending, and recovery after a gateway restart are not. The
+pinned release answers a send only once it is terminal, so a task id never exists while a send is
+still running, and its `cancel` merely marks the A2A task canceled without interrupting the agent —
+driving those paths needs control of the deployment, and its in-memory task store means a restart
+cannot be reconciled from PPMA at all. The offline gate was green (`ruff`, `mypy --strict`,
+`lint-imports`, full `pytest`) and the work merged as
+[#1297](https://github.com/Jianyu010/PPMA/pull/1297) (commit `0a7a5b5e`).

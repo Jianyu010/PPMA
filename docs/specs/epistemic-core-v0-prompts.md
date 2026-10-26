@@ -30,22 +30,27 @@ byte-for-byte as it was, then — only when something differs — one fixed line
 JSON-lines list of what changed since:
 
 ```
-CHANGED SINCE THE LIST ABOVE (a line here replaces every earlier line with the same id, above or in this list):
+CHANGED SINCE THE LIST ABOVE (a line here replaces every earlier line with the same id, above or in this list; a line with "removed": true means that entry left the surface):
 ```
 
 The second list is a log: lines are only ever appended, and a later line for an `id`
 replaces every earlier one, so changing the same entry twice appends a second line instead
-of editing the first. Read both lists together: they are the surface now. Anything
-already sent that the ask's sensitivity labels no longer cover rebases at once (ADR-0033): an
-entry shown in the base or the log that left the surface, or answered open work a shown line
-carried (its answering app's information) that has since settled; a plan or an unanswered
-command ending only appends. The base also rebases to the plain rendering on the first
-render after a restart, when the
-provider's cache is cold anyway (10 minutes since the last render), when the log grows larger
-than the base, or **once re-sending the log has cost one rebase**. Each ask re-sends the log
-at the cached price, and a rebase sends everything once at the uncached price, so the base
-rebases when the log's accumulated cost reaches `PPMA_CACHE_PRICE_RATIO × base`, in cached
-tokens (default 10, OpenAI's ratio; about 50 for DeepSeek). For a log that grows at a steady
+of editing the first. Read both lists together: they are the surface now. **An entry that
+left the surface** — retired, expired, trimmed, below its threshold, a bare hold, whatever took
+it off — appends a removal marker, `{"id": "<id>", "removed": true}`, and its old line stays in
+the base (#1387): a rebuild here reset every task's cached prompt (#1380). The ask's labels
+count every id the layout still carries, departed ones included, so the old line stays covered
+(ADR-0033); an engine not cleared for it refuses the ask as for any other material. What the
+labels cannot keep covering rebases at once: a departed line that showed an answered command
+or dispatch, and answered open work a shown line carried (its answering app's information)
+that has since settled; a plan or an unanswered command ending only appends. The base also
+rebases to the plain rendering on the first render after a restart, when the provider's cache
+is cold anyway (10 minutes since the last render), when the log grows larger than the base,
+when the departed entries' old lines pass a quarter of the base (`flush`), or **once
+re-sending the log and those lines has cost one rebase**. Each ask re-sends them at the cached
+price, and a rebase sends everything once at the uncached price, so the base rebases when
+their accumulated cost reaches `PPMA_CACHE_PRICE_RATIO × base`, in cached tokens (default 10,
+OpenAI's ratio; about 50 for DeepSeek). For a log that grows at a steady
 rate this is the cost-optimal point, a log of about `√(2 × ratio × base × growth per ask)`.
 A rebase looks exactly like the old single list. The gate's slice (#950) and a sliced trim (#953) are partial views and always
 render the plain single list. Replay keys on the exact request, so a cassette recorded
@@ -292,11 +297,16 @@ Context: `CATEGORIES`, `VERBS`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`,
 > invitation, an answer to a question, a confirmation of a booking. If it does, and neither surface
 > nor the open work shows PPMA doing that, list in `unplaced` what it takes for granted, each as a
 > short noun phrase ("an invitation sent on the user's behalf"); give your reasoning in the
-> rationale, not there. Do not apply verbs as if the earlier action had happened.
+> rationale, not there. Do not apply verbs as if the earlier action had happened. Only an action
+> PPMA itself took counts: what the user, other people or bots did is never PPMA's, however much
+> the event answers it. When nothing is unplaced, leave `unplaced` empty; never write "nothing"
+> or "none" in it.
 
 The last paragraph is single-event only (`RESPONDS_ADDITION`); batch intake (§4) keeps the
 paragraphs above it. A non-empty `unplaced` on an app event marks the entries the event created,
-or an `episode` the Core creates (spec §14 rule 12, #262).
+or an `episode` the Core creates (spec §14 rule 12, #262). The Core drops an item that is blank
+or says "nothing"/"none", and marks nothing for an event type its app declares
+`responds_to_ppma: false` (ADR-0032 Amendment 3, #1278).
 
 The `until` and `tier` lines are strict about leaving `until` out (#1148, owner): `until` is the
 only thing that lets a situation leave the surface (no age-out, no size limit), and live on
@@ -542,10 +552,15 @@ the last two weeks failed or was rejected), `NOW`.
 > - An entry marked `challenged` was contradicted by a newer claim, `challenged.by`, which
 >   prevails: act on that one as the truth. A challenged app record still holds the ids its app
 >   knows it by: use them when you command that app to bring the record in line.
-> - An entry whose data says `changeable: false` (its text says PPMA can read it but not change it)
->   belongs to another app's calendar or list. Never issue `move_block` or `remove_block` for it,
->   and never offer moving or deleting it as a `ui.ask` option: add the new event to PPMA's
->   calendar (`eventkit.add_block`) and ask the user to move or delete the original themselves.
+> - An entry's `handles` list every app that knows its item: that app's `id` for it, its calendar
+>   or list, and `changeable`. To move, change or delete the item, command an app whose handle is
+>   not `changeable: false`, with that handle's `id`; offer it in a `ui.ask` only if such a handle
+>   exists.
+> - An entry whose data says `changeable: false` (its text says PPMA can read it but not change it),
+>   or whose every handle does, belongs to another app's calendar or list. Never issue
+>   `move_block` or `remove_block` for it, and never offer moving or deleting it as a `ui.ask`
+>   option: add the new event to PPMA's calendar (`eventkit.add_block`) and ask the user to move or
+>   delete the original themselves.
 > - An entry with a `holder` is a piece of an app's work someone may be responsible for. When you
 >   act on it, bind it in `about`. PPMA does not do work someone else holds, and it claims the
 >   work first when nobody does. `handed_over` means the user gave this work to PPMA: take it,

@@ -39,7 +39,7 @@ class RuntimeAgent:
     def __init__(self) -> None:
         self._main: Agent | None = None
         self._system1: Agent | None = None
-        self._on_result: Callable[[str, bool], None] | None = None
+        self._on_result: Callable[[str, bool, str | None], None] | None = None
         self._wrap: Callable[[Agent], Agent] | None = None
         self._retry: Callable[[Agent], Agent] | None = None
 
@@ -47,8 +47,9 @@ class RuntimeAgent:
     def name(self) -> str:
         return "runtime"
 
-    def bind_status(self, callback: Callable[[str, bool], None]) -> None:
-        """Record success/failure without allowing the observer to affect an answer."""
+    def bind_status(self, callback: Callable[[str, bool, str | None], None]) -> None:
+        """Record success/failure, and the engine's reason for a failure, without allowing the
+        observer to affect an answer."""
         self._on_result = callback
 
     def wrap_calls(
@@ -116,22 +117,26 @@ class RuntimeAgent:
         try:
             answer = await (self._wrap(agent) if self._wrap is not None else agent).ask(request)
         except Exception as exc:
+            reason = failure_reason(exc)
             try:
                 _unavailable(exc)
             except EngineUnavailableError:
-                self._observe(slot, agent, False)
+                self._observe(slot, agent, False, reason)
                 raise
             if not _request_fault(exc):
-                self._observe(slot, agent, False)
+                self._observe(slot, agent, False, reason)
             raise
         self._observe(slot, agent, True)
         return answer
 
-    def _observe(self, slot: str, used: Agent, ok: bool) -> None:
+    def _observe(self, slot: str, used: Agent, ok: bool, reason: str | None = None) -> None:
+        if not ok and reason is not None:
+            # The engine's own words, already redacted: what the log needs to explain a failure.
+            _log.warning("%s engine %s failed: %s", slot, used.name, reason)
         # A superseded in-flight call must not change the NEW engine's health.
         if self.selected(slot) is used and self._on_result is not None:
             try:
-                self._on_result(slot, ok)
+                self._on_result(slot, ok, reason)
             except Exception as exc:
                 # Never expose callback error messages (they may contain credentials).
                 _log.warning("status observer failed (%s)", type(exc).__name__)
@@ -155,6 +160,18 @@ def _request_fault(exc: Exception) -> bool:
     )
 
 
+def failure_reason(exc: BaseException) -> str | None:
+    """The engine's own reason for ``exc``, from it or the errors it was raised from (#1345)."""
+    cause: BaseException | None = exc
+    seen: set[int] = set()
+    while cause is not None and id(cause) not in seen:
+        seen.add(id(cause))
+        if isinstance(cause, InferenceError) and cause.reason is not None:
+            return cause.reason
+        cause = cause.__cause__ or cause.__context__
+    return None
+
+
 def _unavailable(exc: Exception) -> None:
     """Translate transport/authentication failures, preserving other typed failures."""
     if isinstance(exc, EngineUnavailableError):
@@ -170,5 +187,6 @@ def _unavailable(exc: Exception) -> None:
         ):
             error = EngineUnavailableError("The configured model is unavailable; awaiting recovery")
             error.calls = exc.calls if isinstance(exc, InferenceError) else 1
+            error.reason = failure_reason(exc)
             raise error from exc
         cause = cause.__cause__

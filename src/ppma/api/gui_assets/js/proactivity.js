@@ -4,6 +4,7 @@
 
 import { PpmaError, proactivity, sources } from "./client.js";
 import { fill, h } from "./dom.js";
+import { renderInterruptions } from "./interruptions.js";
 import { t, tn, tx } from "./i18n.js";
 
 const NAMES = { off: t("Off"), quiet: t("Quiet"), balanced: t("Balanced"), active: t("Active"), eager: t("Eager") };
@@ -20,6 +21,7 @@ function countLabel(key, n) {
 }
 
 export function renderProactivity(root) {
+  const budgetRoot = h("section", { class: "slot", "data-interruptions": "" });
   const state = { setting: null, index: 2, busy: false, message: null };
 
   const levels = () => state.setting?.levels ?? [];
@@ -131,6 +133,7 @@ export function renderProactivity(root) {
             }),
           ),
         ),
+      budgetRoot,
       state.message && h("p", { class: `message ${state.message.tone}`, "data-proactivity-message": "" }, state.message.text),
     );
     follow();
@@ -160,6 +163,7 @@ export function renderProactivity(root) {
 
   draw();
   load();
+  renderInterruptions(budgetRoot);
 }
 
 function describe(error) {

@@ -5,7 +5,8 @@
   an app's record stays until its app changes it; a contradicted one is marked `challenged` by
   the claim stated last); 2026-10-22 (Amendment 2, accepted by the owner 2026-10-22, #1032: a
   correction that names its statement is applied by the Core; `about_me` statements are
-  editable)
+  editable); 2026-10-23 by ADR-0046 (accepted by the owner, #1319: an entry keeps each
+  reporting app's handle; rule 5 is read per handle)
 - Date: 2026-10-16
 - Supersedes: ADR-0016 (memory model: items, tiers, fixed shape), ADR-0018 (the
   surface: hubs and attention); amends ADR-0013 and ADR-0017's scope rule (categories and verbs

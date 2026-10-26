@@ -1,0 +1,10 @@
+id: install-clean
+title: Clean install keeps the correct stable channel
+goal: Installation selects an approved channel and starts a usable PPMA instance.
+family: install
+feature_issue: 527
+owner: "@Jianyu010"
+status: active
+floor: weekly
+floor_reason: Clean install uses platform-specific packaging outside the in-process soak.
+hard_invariants: default

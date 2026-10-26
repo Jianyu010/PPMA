@@ -1,0 +1,15 @@
+id: linux-upgrade
+title: Upgrade an existing stable synthetic installation
+tier: biweekly
+status: probation
+implementation: documented
+differs_by: state
+platforms: [linux]
+backends: [any]
+budget: {calls: 1, minutes: 5}
+setup: {profile: installed-stable, channel: stable}
+steps:
+  - install: {platform: linux, action: upgrade, channel: stable}
+predicates:
+  - install: {channel: stable, prior_state: preserved}
+source_tests: [tests/api/test_install_channels.py, tests/api/test_windows_installer.py]

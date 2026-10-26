@@ -3,7 +3,8 @@
 ``Runner`` holds the injected pieces (state reader, ``Asks``, registry, clock, ids, threshold)
 and the one step every path ends with: apply the pending verb applications on the working copy,
 run rule 14 (#691: the user's newer word supersedes, one entry per thing said), the rule 2
-fallback and rule 12's marking (#262), build the proposal. The holder step (ADR-0039,
+fallback and rule 12's marking (#262), build the proposal. Each app's handle (ADR-0046) joins
+the entry its report landed on right after the verbs. The holder step (ADR-0039,
 ``holding``) runs right after the verbs, on the run's events. ``ingestor``,
 ``batch`` and ``trim`` each put their stages in front of it (a trim's leftover is the Core's own
 trim, ``shrink``); ``Ingestor.reapply`` runs it again
@@ -14,6 +15,8 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
+
+from pydantic import ValidationError
 
 from ppma.core import changeability
 from ppma.core import filters as intake
@@ -33,6 +36,7 @@ from ppma.core.ingestor.applying import (
 )
 from ppma.core.ingestor.changeability import mark_unchangeable
 from ppma.core.ingestor.corrections import apply_correction
+from ppma.core.ingestor.handles import attach_handles, item_of
 from ppma.core.ingestor.holding import apply_holding
 from ppma.core.ingestor.liveness import apply_stream_liveness
 from ppma.core.ingestor.prevailing import yield_to_app
@@ -41,7 +45,7 @@ from ppma.core.ingestor.shrink import shrink
 from ppma.core.ingestor.surfaces import Surfaces, Thresholds, load, load_open_work
 from ppma.core.ingestor.user_words import merge_restatements, supersede_contradicted, user_actors
 from ppma.core.plugins.registry import PluginRegistry
-from ppma.core.records import SYSTEM_SPACE
+from ppma.core.records import SYSTEM_SPACE, manifest_key
 from ppma.core.surface.categories import Category
 from ppma.core.surface.entry import Entries, EventSource
 from ppma.core.surface.layout import SurfaceLayouts
@@ -50,6 +54,7 @@ from ppma.core.surface.verb_types import Verb
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.storage.ports.read import StateReader
 from ppma_contracts.envelope import Message
+from ppma_contracts.manifest import AppManifest
 
 NO_COST = Cost()
 """The cost of a run that asked nothing (``let_go``, ``keep``)."""
@@ -101,6 +106,20 @@ class Runner:
     async def labeller(self, space: str) -> Labeller:
         """How ``space`` labels event sources now (ADR-0033): the asks are stamped with it."""
         return await load_labeller(self.state, space)
+
+    async def may_respond(self, message: Message) -> bool:
+        """Rule 12 (ADR-0032 Amendment 3, #1278): whether ``message`` may respond to something
+        PPMA did. Only its app's manifest declaring the type ``responds_to_ppma: false`` says
+        no; an unregistered app, an undeclared type or a manifest that does not parse may."""
+        record = await self.state.get(SYSTEM_SPACE, manifest_key(message.source.app))
+        if record is None or not isinstance(record.value, Mapping):
+            return True  # a record that is not an object never aborts the replay (#1282 F3)
+        try:
+            manifest = AppManifest.model_validate(dict(record.value))
+        except (ValidationError, ValueError, TypeError):
+            return True
+        declared = next((decl for decl in manifest.emits if decl.type == message.type), None)
+        return declared is None or declared.responds_to_ppma
 
     async def work_answers(self, space: str) -> tuple[EventSource, ...]:
         """The sources of the answers the space's open work renders (an answering app's own
@@ -223,14 +242,24 @@ class Runner:
         """Run a replay's applications on ``surfaces`` and build its proposal."""
         now = self.clock()
         before = frozenset(surfaces.entries)
+        named = {message.id: item_of(message) for message in replay.events}
         applications = apply_all(
             surfaces.entries,
             replay.pending,
             verbs=registered.verbs,
             categories=registered.categories,
             ids=self.ids,
+            items={
+                event_id: (item.app, item.item_id)
+                for event_id, item in named.items()
+                if item is not None
+            },
         )
         lines = [*replay.notes, *applications.lines()]
+        # ADR-0046: each app's handle joins the entry its report landed on, from typed facts.
+        lines.extend(
+            attach_handles(surfaces.entries, replay.events, before, applications.applied, now=now)
+        )
         # #1092: an item the app can read but not change says so on the entry it shaped.
         lines.extend(
             mark_unchangeable(
@@ -278,6 +307,10 @@ class Runner:
                 lines.append(f"rule 2: episode {entry.entry_id} holds the user's request")
         for event in replay.unplaced:
             # Rule 12 (#262): each event's own entries carry its mark, in its event's burst too.
+            if not await self.may_respond(event.message):
+                # ADR-0032 Amendment 3 (#1278): the app says this type never answers PPMA.
+                lines.append(f"rule 12: {event.message.type} never responds to PPMA; not marked")
+                continue
             marked = mark_unplaced(surfaces.entries, surfaces.before, event, ids=self.ids, now=now)
             if marked:
                 held = ", ".join(entry.entry_id for entry in marked)

@@ -50,11 +50,12 @@ bound once, on first load, to the URL `engines.json` names for its slot (its
 current or remembered API backend), and rewritten bound right away — a best-effort
 rewrite, retried on the next load. A plain entry no load can bind, because the slot
 names no API URL, is deleted: on load, on a save that supplies no key and on
-Disconnect, never left in the vault for a later save to bind. A keychain value that
+a Disconnect or Forget, never left in the vault for a later save to bind. A keychain value that
 is a JSON object but not the exact bound shape is malformed, not a key: it fails
 closed, never handed out or rewritten. A blank key keeps the existing credential at
 the same endpoint; changing the endpoint clears it unless a new key is supplied.
-Disconnect removes the credential. Remote HTTP endpoints require the GUI's explicit
+A Disconnect keeps the credential while the slot remembers an API backend; Forget removes it
+(#1344). Remote HTTP endpoints require the GUI's explicit
 insecure-HTTP checkbox; HTTPS is the default requirement.
 
 Each slot remembers every backend's last saved settings (#904), under `remembered` in
@@ -62,8 +63,17 @@ Each slot remembers every backend's last saved settings (#904), under `remembere
 `has_api_key`. Saving a CLI backend leaves the slot's API key in the keychain for the base URL it
 was saved with, so switching back to API at that URL with a blank key keeps it, and a draft test
 there may use it. The GUI refills a backend's fields from its unsaved edits in this session, else
-from what the slot remembers. Saving API at another URL without a key, clearing the key, or
-**Not configured (remove saved model)** deletes the key; the last also forgets every backend.
+from what the slot remembers. Saving API at another URL without a key, or clearing the key,
+deletes the key.
+
+Removing the model (`PUT /_local/engines/{slot}` with `{"kind": null}`, the GUI's **Not configured
+(keep saved settings)**) only disconnects it (#1344): the slot keeps every remembered backend, its
+pins and its API key, so picking the same backend again with a blank key needs no retyping. Only
+`{"kind": null, "forget": true}` (the GUI's **Also forget every saved model and its API key**,
+confirmed before it is sent) erases them; `forget` with any other kind is refused. A Disconnect
+that keeps an API backend's key never touches the keychain; a Forget on a keychain that cannot be
+read fails rather than leave the key behind. A failing engine, such as a gateway answering 502,
+used to invite a Disconnect that erased what the owner had typed.
 
 ## Engine trust per slot (#433, ADR-0033)
 
@@ -79,7 +89,7 @@ own pin in `engines.json` (`pins`, keyed by CLI kind or by `openai` and the base
 back restores it; a switch to a provider with no pin of
 its own keeps the previous pin and marks it `trust_kept_from` (the previous provider: its CLI kind
 or API host) until the owner sets the trust again, keeping or changing it. A slot with no pin stays
-on the default; removing the slot's model forgets every pin. `EngineView` reports `trust`,
+on the default; forgetting the slot's model forgets every pin (a plain Disconnect keeps them, #1344). `EngineView` reports `trust`,
 `cleared`, `trust_source` (`owner` or `default`) and `trust_kept_from`. The connection test carries nothing of the user's, so it passes any trust. A System-1
 engine the request may not reach hands it to main, which applies its own check; a refusal sends
 nothing, so it never marks an engine as failing.
@@ -360,9 +370,11 @@ the entered values and the editor open.
 
 ### Review follow-up: removing Main without a Disconnect button
 
-The Main provider selector includes **Not configured (remove saved model)**.
-Selecting it and pressing the existing Save button sends `{kind: null}`
-and deletes the OS-vault credential, while retaining the original GUI layout
+The Main provider selector includes **Not configured (keep saved settings)**.
+Selecting it and pressing the existing Save button sends `{kind: null}`, which
+disconnects and keeps the saved settings and credential (#1344); ticking **Also
+forget every saved model and its API key** sends `{kind: null, forget: true}`
+after a confirmation and deletes them, while retaining the original GUI layout
 and **not** reintroducing a Disconnect button. A modified but unsaved
 provider/URL/model/key makes Test connection unavailable with a Save-first hint;
 it must never test the previous saved adapter while appearing to test the new
@@ -498,4 +510,75 @@ without replacing the active model or persisting the draft key; Save is still
 needed to activate the model. For HTTPS URLs, the insecure-remote-HTTP opt-in
 is disabled and sent as `false`; switching back to a remote HTTP URL requires
 an explicit fresh opt-in. The backend independently enforces the HTTP policy.
+
+## JiuwenSwarm A2A backend (#807)
+
+The main slot accepts a fifth kind, `jiuwenswarm-a2a`, for a running JiuwenSwarm Gateway's A2A
+JSON-RPC entry (upstream default `http://127.0.0.1:19100/a2a`). It is a *delegated agent*, shown
+in Settings as **JiuwenSwarm (A2A)**, not a model vendor: every ask is one `SendMessage` carrying
+the rendered prompt as text, and only the final `response` artifact is read back. Working-state,
+reasoning and tool-trace events are never surfaced, stored or logged. System-1 does not accept the
+kind (closed-option asks keep an OpenAI-compatible engine), and the A2A endpoint is not the
+JiuwenSwarm web UI or a model `api_base`.
+
+The form takes the endpoint, an optional bearer token, an optional model label and a required
+attestation checkbox. Saving without the attestation fails with 422; the attestation says the
+gateway runs the pinned release with tools disabled or read-only and reasoning exposure off.
+`engines.json` keeps the endpoint, the attested flag and the insecure-HTTP opt-in — never the
+token. The token goes to the native OS keychain bound to the endpoint URL, like an API key
+(#936): moving the slot to another gateway drops it, and a draft probe uses only a key supplied
+in the form.
+
+Plain `http` is admitted only for an all-loopback endpoint, and only after the explicit switch;
+a remote gateway must be `https` and resolve to a public address. Save applies that rule to the
+literal host without resolving it, so it refuses a slot the transport would always refuse; a name
+that only resolves to loopback is saved by its address or over `https`. The transport resolves
+once and pins the address, follows no redirects, ignores environment proxies, caps the response
+and never puts the token in an error. The read bound follows the request (the pinned gateway
+echoes the submitted message in its reply's history) plus a fixed reply allowance, and the reply
+allowance itself is measured over the task's artifacts, not the echo. Remote usage is unknown, so
+answers report it as unknown, a hard `max_cost_usd` ceiling is refused before egress, and an
+unanswered send is reported as ambiguous rather than retried.
+
+**Attachments.** The ask sends one text part: an inline text attachment is rendered into that
+part, while a picture, a binary file or a URI the remote would have to fetch is refused before
+the prompt is built, rather than answered without it.
+
+**Tool traces.** When the gateway's agent calls a tool, the pinned release appends the event to
+the same `response` artifact as plain text — `[tool_call] bash`, `[tool_result:bash] …`, and, for
+a call the deployment's permission rules refuse, `[PERMISSION_DENIED] Denied by rule: tools.bash`.
+Those parts are working state: the parser drops them before building the answer, and a reply that
+carries nothing but traces is refused rather than reported. A dispatch therefore shows the answer
+even when the deployment denied a tool call, and never shows what the deployment did with its
+tools. The streamed parts are stripped by the gateway, so the assembled last part is recognised
+as the answer even when whitespace was lost between the tokens.
+
+**Terminal failures.** A submission the gateway refuses still comes back as a JSON-RPC *success*:
+the task is `TASK_STATE_FAILED` and its `status.message` carries the reason (`empty query` for an
+empty part), with no artifacts. Only `TASK_STATE_COMPLETED` is read as an answer; every other
+terminal or non-terminal state is a permanent failure that is never resubmitted, because a second
+`SendMessage` would start a second remote task for the same input. An abandoned send follows the
+same rule: one POST, and a wait that ends before the reply is reported as ambiguous ("reconcile
+remotely, never auto-resubmit") because the gateway may still be working on it.
+
+**Cancel and restart.** PPMA never sends `CancelTask` and never reconciles with `GetTask`:
+canceling a mission stops PPMA's wait only. The pinned release keeps tasks in memory, so a gateway
+restart loses them and an answer that never arrived cannot be recovered — that dispatch stays
+permanently ambiguous, and the owner resubmits only after checking the gateway themselves. An
+acknowledged cancel would say nothing about work the agent had already started, so it must not be
+read as one.
+
+**Health and Test connection.** `GET /_local/engines/health` reads the gateway's Agent Card
+(same-origin, pinned protocol, token attached) instead of spending an inference call; its detail
+names the endpoint as reachable or the refusal reason. **Test connection** still performs one
+bounded synthetic ask, so it can spend the gateway's own model budget.
+
+**Dispatch roster.** With the slot checked in, `jiuwenswarm-a2a@main` is a text-only candidate
+after every workspace CLI and before other URL engines: the roster runs it through the slot's own
+`JiuwenSwarmA2AHarness`, records `jiuwenswarm-a2a@main` as the engine and describes the mission as
+research-and-draft only. A dispatch with a tool scope, a stop condition or a hard token/cost
+budget never routes there — each is a refusal at send time, so the roster drops the candidate
+before `choose` rather than failing a mission another engine could answer. The gateway is never
+given a workspace.
+
 

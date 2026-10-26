@@ -30,6 +30,29 @@ them verbatim to `docs/status-log.md` and deletes the files. The ten newest summ
 changes since the last night are in `docs/status/`. Each entry describes what was true on its
 date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-10-26 — **Since the last nightly** (16 changes, in `docs/status-log.md`): Read-only cadence
+  evidence now exists in scripts/ci_cadence_actions.py, scripts/ci_cadence_refs.py and a scheduled
+  report-only workflow (#1284): they validate Actions provenance, exact SHA/attempt, ZIP
+  bytes/members, reject malformed evidence as BLOCKED; ci_cadence_refs.py is standalone/unconnected,
+  no tag created, and release gates remain pending #1283/#1288. Portable regression histories and
+  imported release metrics reject rewritten, non-finite or private-field evidence (#1287),
+  thresholds remain advisory. Feature-closing PR checks now inspect title, body and commit messages,
+  distinguish Closes from Part of, and remain report-only (#1292). OpenCode now gives binary-only
+  PRs a verdict (#1419); AI relevance verdicts are tied to what the run read (#1420); stochastic
+  evidence audits are fail-closed (#1286); a GUI browser driver prototype exists (#1293); and
+  JiuwenSwarm A2A re-asks share one time budget (#807).
+
+- 2026-10-25 — **Since the last nightly** (138 changes, in `docs/status-log.md`): E2E evidence is
+  SHA-bound and budgeted, redacts secrets, and never closes Issues (#988). ADR-0045 sets
+  execution-policy defaults (#1031); send always asks (#1033); --agent-timeout sets per-ask limits
+  (#564). POST /_local/corrections gives Edit/That's wrong/Forget this (#1032); Settings→Privacy's
+  write-scope lets PPMA change chosen calendars (#1094). code coalesces a round into one report
+  (#1147); Codex Core asks resume per-task sessions, chunk over-limit prompts, and skip compaction
+  (#1199/#1261/#1238). Configure app lists and stops filters via POST /_local/filters/{id}/lift
+  (#1149); read-only EventKit items are not moved (#1092). make test uses -n 2 on Linux (#814).
+  Rolling devN builds count first-parent merges (#1337), nightly restarted (#1325), JiuwenSwarm A2A
+  engine (#807), dashboard (#1299), ADR-0046 per-app handles (#1319).
+
 - 2026-10-22 — **Since the last nightly** (52 changes, in `docs/status-log.md`): The PR relevance
   gate (#924, #1027) now waits twenty merges or linked Issue changes and lets main's OpenCode review
   re-judge; `pr/still-relevant` is an optional override. `PPMA_WORKERS` defaults on and
@@ -143,22 +166,6 @@ date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 - 2026-10-15 — **Since the last nightly** (1 change, in `docs/status-log.md`): A failed dispatch
   keeps bounded diagnostics on its record: harness report, evidence, worker log and verdict.
 
-- 2026-10-14 — **Since the last nightly** (2 changes, in `docs/status-log.md`): Enum values are
-  extensible (ADR-0024): an unknown value reads as the enum's documented fallback, so adding a value
-  is additive and `breaking.py` reports it as info. A demo drain barrier was added (gone with the
-  demo since #113).
-
-- 2026-10-13 — **Since the last nightly** (16 changes, in `docs/status-log.md`): Real models behind
-  one OpenAI-compatible adapter (ADR-0022; the client is now
-  `hyper_agent/adapters/agents/llm_client.py`) with record/replay cassettes: the model proposes, the
-  Core gates, calibrates and commits. Still true from this day: a transient engine failure is
-  retried and a permanent one is recorded (`ppma.trigger_failed`, a NOOP decision);
-  `StatementOrigin.app` marks a record its owning app reported and is set only from a verified app,
-  never by a model; the Core itself pins a `user.correction` and acknowledges a `user.request`;
-  commands record the memory they relied on. Layered CI drafted (ADR-0021). The package layout
-  follows the component map (ADR-0023): `api/`, `runtime/`, `core/`, `missions/`, `storage/`,
-  `hyper_agent/`, `common/`, `bootstrap/`; `ARCHITECTURE.md` §2 has the system map.
-
 ## 3. Read before working
 
 | Task | Read |
@@ -260,6 +267,8 @@ bridge/              dist `ppma-bridge` — links apps from the GUI (#290, #391)
 connectors/          one dist per existing app (#391 layout); imports only ppma_contracts
   eventkit/            macOS Calendar + Reminders (#402): senses all, writes only the PPMA calendar/list
 desktop/             Electron shell for PPMA's GUI (ADR-0027); installed by scripts/install.sh
+dashboard/           PPMA's own read-only board (#1299): vendored agent-CI-Infra single-repo
+                     collector and site; local and Actions-artifact only, never published
 tools/opencode-review/  the OpenCode PR reviewer run by the hp-laptop runner (stdlib; README)
 tests/               tests for src/ppma (fake adapters only); test_layout.py guards the component list
   native_app/          a minimal native App on the bridge SDK for linking conformance (#1028)
@@ -339,14 +348,15 @@ uv run ppma serve --profile fake     # local backend: v0 Core on the fake agent 
 uv run ppma backup DIR | restore DIR  # copy the data dir / restore into an empty one (#461)
 open http://127.0.0.1:8765/app/      # PPMA's GUI, served by that backend (?sample=1 for samples)
 PPMA_SOURCE=. sh scripts/install.sh  # install this tree as the desktop app (macOS/Linux)
-sh scripts/install.sh                # the newest ppma-v* tag (PPMA_CHANNEL=main: rolling; PPMA_REF pins)
-uv run ppma --version                # build X.(Y+1).0.devN, N = commits since ppma-vX.Y.0 (ADR-0021 Am. 13)
+sh scripts/install.sh                # the newest ppma-vX.Y.0 (PPMA_CHANNEL=nightly|main; PPMA_REF pins)
+uv run ppma --version                # X.Y.(Z+1).devN, N = merges into main since the newest ppma-vX.Y.Z (Am. 15)
 make hygiene | secrets               # tier 1 PR rules (needs gh) / secrets scan (needs gitleaks)
 make nightly                         # tier 5 locally: tier 1 on main
 uv run ppma export me.zip            # the owner's readable copy of space `me` (plaintext zip)
 uv run ppma serve --agent claude-code --inference record  # cassette in <data dir>/cassettes/ (#463)
 make soak [SOAK_ARGS=...]            # live soak (claude-code by hand, openai nightly; spends tokens; --max-calls N caps it); report in .ppma/soak/
 make live                            # live system tests (PPMA_LIVE_AGENT=claude-code|openai; never in PR CI)
+make dashboard                       # PPMA's own read-only board on 127.0.0.1:8790 (docs/dashboard.md)
 ```
 
 Secrets: `.env` (gitignored). Never commit keys. `.env.example` lists variables.
@@ -361,6 +371,13 @@ failure locally with the same target.
 
 1. **Tier 1** on a PR that is ready for review and every push to it (drafts skipped): `check`
    (`make check`, table below) and `hygiene` (PR rules, secrets).
+   A PR whose base is not `main` (an integration branch such as `integration/missions`) takes
+   tier 1 only (#1298): `check` and `hygiene` run, while OpenCode review, its relevance
+   judgement and the Gate are skipped and no `merge-gate` is posted. The merger never merges
+   such a PR (tier 4 lists PRs into `main`), so its maintainer merges it by hand. A PR
+   retargeted away from `main` has the verdict its old base earned replaced by a pending
+   `targets a non-default branch; tier 1 only` note. The `opencode-review` label still asks for
+   a review of any base.
 2. **Tier 2**, two routes to a green `merge-gate` (ADR-0021 Amendment 3):
    - **automatic** (no label, #440): tier 1 passed on the head, main's OpenCode review of that
      head says "no blocking findings", **every open finding in that review's ledger has an
@@ -389,6 +406,8 @@ failure locally with the same target.
    matter (Amendment 6). A stable release PR merges the same way, and `release-ppma.yml` then
    tags its head (Amendment 4, #527). No ruleset enforces it until the
    repository is public (owner, 2026-10-17): never merge by hand on a red or missing `merge-gate`.
+   A PR into another branch has no `merge-gate` (§11 tier 1): its maintainer merges it by hand
+   once tier 1 is green.
 5. **Tier 5** nightly on `main` (`make nightly`): tier 1, plus the live-model soak (on since
    2026-10-17: `SOAK_NIGHTLY=true`; `nightly.yml` `soak`, #442; `openai` through the box's model gateway,
    capped at `SOAK_MAX_CALLS` model calls), then the live system tests (`nightly.yml` `live`,
@@ -398,11 +417,19 @@ failure locally with the same target.
    With `FINDINGS_NIGHTLY=true` (off by default, the owner turns it on), a findings step after the
    report reads the night's artifacts and files what a passing run still hid (#594, Amendment 10);
    a finding never gates a release and the step fails soft.
+   The night starts from the runner's host (#1304, Amendment 8): hp-laptop's `nightly-start.timer`
+   dispatches `nightly.yml` with `night=true` at 18:00 UTC; the workflow's own `schedule` is the
+   fallback, and its `night` job cancels a scheduled run when tonight's already exists. Every hour
+   `nightly-watchdog.timer` opens one `Nightly missing (date)` issue when no night completed on
+   `main` in 26 hours and none is running. Install both with `sh tools/ci/install-nightly-timers`
+   (from a checkout of `main`).
 
 | Step | Fails when | Fix |
 |---|---|---|
 | hygiene: issue link | the PR body has no `Closes #n` / `Part of #n` | edit the PR body (re-runs only hygiene) |
 | hygiene: title | the title is not a Conventional Commit | edit the title |
+| hygiene: feature scenarios (#1292) | PR lacks a valid `Use cases:` declaration, feature-closing case/approved exception, or retirement reason | add/update real case or explain waiver; **warning only** pending #1283 D2; `make check` still enforces floor |
+| hygiene: protected reservoir #1370 | PR body, title or commit message would close the permanent scenario index | replace closing keywords with `Refs #1370`/`Part of #1370`; **always hard-fail** |
 | hygiene: generated | `contracts/generated/` changed without `contracts/src/` | change the models, `make contracts` |
 | hygiene: secrets | gitleaks finds a secret in the PR's commits | remove it from history, rotate the secret |
 | `ready` removed | not a maintainer / draft / conflicts (or not computed yet) / tier 1 not green / new commits / title, body or base edited | nothing to do: the automatic route judges the PR; fix what it names and push |
@@ -461,7 +488,8 @@ failure locally with the same target.
   4. Never merges by hand: no `gh pr merge`, no web merge button, no `--admin`, no merging on a
      red or missing `merge-gate`. The merger merges a green PR on its own. When it is stuck, the
      agent reads the Gate queue run's `merge` job and tells the owner; only a person merges by
-     hand (the refused-merge case above).
+     hand (the refused-merge case above). A PR into an integration branch has no `merge-gate`
+     (#1298): a maintainer merges it by hand once tier 1 is green.
 - **Issue first, PR next.** New work starts as an issue; every PR links one (`Closes #n` or
   `Part of #n`).
 - **Assign before you work** (#712): an agent assigns the issue to its developer and adds

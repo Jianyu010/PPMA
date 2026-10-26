@@ -12,6 +12,9 @@ name: OpenCode Review
 #   values reach the script only through env.
 # - Automatic PR runs only for OWNER/MEMBER/COLLABORATOR authors. Anyone else's PR is
 #   reviewed only after a maintainer adds the `opencode-review` label.
+# - An automatic PR run reviews only a PR into `main`, never into an integration branch
+#   (#1298, the literal scripts/ci_merge.py merges): such a PR gets tier 1 (check, hygiene)
+#   only. The label still reviews any base.
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
@@ -32,12 +35,20 @@ permissions:
 
 concurrency:
   # One review per PR at a time; a newer commit cancels the older run.
-  # A label other than `opencode-review` reviews nothing, so it gets a group of its own: in the
-  # PR's group it would cancel a running review (the merger labels `merge-queue` around a branch
-  # update, which left that head unreviewed and the queue stuck, #515).
+  # A run that reviews nothing gets a group of its own: in the PR's group it would cancel a
+  # running review. That is a label other than `opencode-review` (the merger labels
+  # `merge-queue` around a branch update, which left that head unreviewed and the queue stuck,
+  # #515), and an automatic run the job's `if` skips — a draft, a base other than `main`
+  # (#1298, review F8), or an outside contributor's PR (review F9); the group applies before
+  # the job's `if` does.
   group: >-
     opencode-review-${{ github.repository }}-${{ (github.event.action == 'labeled'
         && github.event.label.name != 'opencode-review' && format('label-{0}', github.run_id))
+    || (github.event_name == 'pull_request_target' && github.event.action != 'labeled'
+        && (github.event.pull_request.draft || github.event.pull_request.base.ref != 'main'
+            || !contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'),
+                          github.event.pull_request.author_association))
+        && format('skip-{0}', github.run_id))
     || (github.event.pull_request.number || inputs.pr) }}
   cancel-in-progress: true
 
@@ -48,6 +59,7 @@ jobs:
       (github.event.action == 'labeled' && github.event.label.name == 'opencode-review') ||
       (github.event_name == 'pull_request_target' && github.event.action != 'labeled' &&
        !github.event.pull_request.draft &&
+       github.event.pull_request.base.ref == 'main' &&
        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association))
     runs-on: [self-hosted, opencode-review]
     timeout-minutes: 35

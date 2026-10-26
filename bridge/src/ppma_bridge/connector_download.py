@@ -1,12 +1,16 @@
 """Connectors downloaded from this install's own release, signed and pinned (#543).
 
-A stable release (``ppma-vX.Y.Z``) carries each connector's wheel, ``connectors.json`` (one entry
+A stable release (``ppma-vX.Y.0``) carries each connector's wheel, ``connectors.json`` (one entry
 per connector: app, version, wheel, sha256, the PPMA version it is built for) and
 ``connectors.json.sig``, an Ed25519 signature over the index's exact bytes made on the release
 runner. The Bridge ships the public key, so a download is trusted only when:
 
 1. this install is that release: its install record names the tag ``ppma-v<installed version>``
-   (a rolling ``main`` install has no release and offers its shipped wheels only);
+   and that version is stable, ``X.Y.0`` (a rolling ``main`` install has no release and offers
+   its shipped wheels only; so does a nightly install, ``ppma-vX.Y.Z`` with ``Z > 0``: a nightly
+   is a tag with no GitHub Release, and its base stable release's connectors are signed for that
+   release's PPMA version, so they would never verify against the nightly's (ADR-0021
+   Amendment 14));
 2. the index verifies against ``PUBLIC_KEY``, names that tag, and its entry's ``ppma`` equals the
    installed version;
 3. the wheel's sha256 equals the entry's.
@@ -42,6 +46,8 @@ logger = logging.getLogger(__name__)
 REPOSITORY = "Jianyu010/PPMA"
 API = "https://api.github.com"
 TAG_PREFIX = "ppma-v"
+STABLE = re.compile(r"^\d+\.\d+\.0$")
+"""A stable version: ``X.Y.0`` only; ``X.Y.Z`` with ``Z > 0`` is a nightly build (no release)."""
 INDEX = "connectors.json"
 SIGNATURE = "connectors.json.sig"
 PUBLIC_KEY = "chWHnXRMM/rsoq1eQlLi1JFiXbe69XmzbSzoCmLuM6A="
@@ -108,8 +114,9 @@ def ppma_version() -> str | None:
 
 
 def release_of(installed: str | None, record: Path = RECORD) -> str | None:
-    """The release tag this install is, or None for a rolling, pinned or development install."""
-    if installed is None:
+    """The release tag this install is, or None for a rolling, nightly, pinned or development
+    install."""
+    if installed is None or not STABLE.match(installed):
         return None
     try:
         data = json.loads(record.read_text(encoding="utf-8"))

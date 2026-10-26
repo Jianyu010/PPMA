@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -178,3 +179,17 @@ def test_windows_installer_always_removes_temporary_work_directory() -> None:
     script = INSTALLER.read_text(encoding="utf-8")
     assert "} finally {\n    Remove-Item -LiteralPath $workDir" in script
     assert "if (-not $env:PPMA_SOURCE) { Remove-Item -LiteralPath $workDir" not in script
+
+
+def test_windows_stable_means_x_y_0_and_nightly_takes_any_version_tag() -> None:
+    """ADR-0021 Amendment 14: a ``ppma-vX.Y.Z`` tag with ``Z > 0`` is a nightly, never stable."""
+    script = INSTALLER.read_text(encoding="utf-8")
+    found = re.search(
+        r"\$pattern = if \(\$channel -eq 'nightly'\) \{ '([^']+)' \} else \{ '([^']+)' \}", script
+    )
+    assert found is not None
+    nightly, stable = (re.compile(p) for p in found.groups())
+    tags = ["ppma-v0.1.0", "ppma-v0.1.3", "ppma-v0.2.0", "ppma-v0.2.0-rc1", "contracts-v0.4.0"]
+    assert [t for t in tags if stable.match(t)] == ["ppma-v0.1.0", "ppma-v0.2.0"]
+    assert [t for t in tags if nightly.match(t)] == ["ppma-v0.1.0", "ppma-v0.1.3", "ppma-v0.2.0"]
+    assert "(stable, nightly or main)" in script

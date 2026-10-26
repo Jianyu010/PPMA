@@ -1,0 +1,9 @@
+id: history-import-then-operate
+title: Imported synthetic history survives an operation
+goal: PPMA maintains coherent state and outcomes across import and subsequent work.
+family: history
+feature_issue: 158
+owner: "@Jianyu010"
+status: active
+floor: nightly
+hard_invariants: default

@@ -1,0 +1,16 @@
+id: receiver-only
+title: Receiver-only commands are settled with correlated outcomes
+tier: weekly
+status: probation
+implementation: documented
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [openai-compat]
+budget: {calls: 4, minutes: 2}
+setup: {apps: [{id: fake_receiver, role: receiver, tools: [fake.act], outcome: executed}]}
+steps:
+  - request: "Ask the fictional receiver to do its test operation."
+  - wait: settled
+predicates:
+  - ledger: {kind: outcome, app: fake_receiver, count: ">=1"}
+source_tests: [tests/soak/test_apps.py]

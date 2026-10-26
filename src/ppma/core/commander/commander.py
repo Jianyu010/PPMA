@@ -23,7 +23,7 @@ from ppma.core.expiry import ExpiryPolicy
 from ppma.core.ingestor import prompts as event_prompts
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.surface.entry import EventSource
-from ppma.core.surface.layout import SurfaceLayouts
+from ppma.core.surface.layout import SURFACE_EXTERNAL, SurfaceLayouts
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.hyper_agent.ports.errors import TransientInferenceError
 from ppma.storage.ports.read import StateReader
@@ -120,7 +120,13 @@ class Commander:
             blocks = (*blocks, text_block("RESPONSE_RECEIPTS", receipt_text))
         try:
             # A label failure is a contained skipped decision, as before #861.
-            labels = call.decide_labels(space_view, woke_by, now=now, fast=fast)
+            # Rendered above: what the stable layout holds now is exactly what this ask carries.
+            held = (
+                self._layouts.held(space, SURFACE_EXTERNAL, prompts.DECIDE_TASK)
+                if self._layouts is not None
+                else frozenset()
+            )
+            labels = call.decide_labels(space_view, woke_by, now=now, fast=fast, held=held)
             reduction = (
                 None
                 # Receipts are model-written command arguments from an earlier wake: nothing

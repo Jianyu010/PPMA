@@ -9,9 +9,12 @@ PPMA_UV_LOCK ?= --locked
 RUN := uv run $(PPMA_UV_LOCK)
 
 .DEFAULT_GOAL := check
-.PHONY: check lint fmt types arch test hygiene secrets nightly soak live conformance-profiles conformance-fake conformance-default conformance-linking conformance-connectors contracts contracts-check contracts-breaking conformance contracts-ts review-tool-test security-suppressions
+.PHONY: scenarios-check check lint fmt types arch test hygiene secrets nightly soak live conformance-profiles conformance-fake conformance-default conformance-linking conformance-connectors contracts contracts-check contracts-breaking conformance contracts-ts review-tool-test dashboard dashboard-collect dashboard-test security-suppressions
 
-check: lint types arch test review-tool-test conformance-profiles conformance-linking conformance-connectors contracts-check contracts-breaking security-suppressions ## Full gate = CI
+check: lint types arch test review-tool-test dashboard-test conformance-profiles conformance-linking conformance-connectors contracts-check contracts-breaking security-suppressions ## Full gate = CI
+
+scenarios-check: ## Offline scenario schema, fixtures, floor and nightly-budget checks (#1285)
+	$(RUN) python -m tests.scenarios check
 
 security-suppressions: ## Reject blanket nosec escapes in locked workspace source packages
 	$(RUN) python scripts/ci_suppression_gate.py
@@ -36,11 +39,23 @@ arch: ## Import boundaries (AGENTS.md §4 invariants 3-7, layer order)
 # watchdog's os._exit(124), so a stalled test would hang instead of failing closed. Never auto.
 XDIST_ARGS ?= $(if $(filter Linux,$(shell uname -s)),-n 2)
 
-test: ## Unit + integration tests, fake adapters only; the tested xdist count; emit 30 slowest
+test: scenarios-check ## Unit + integration tests, fake adapters only; the tested xdist count; emit 30 slowest
 	$(RUN) pytest --durations=30 $(XDIST_ARGS)
 
 review-tool-test: ## Unit tests of the OpenCode PR reviewer (tools/opencode-review, stdlib only)
 	cd tools/opencode-review && python3 -m unittest discover -q tests
+
+# PPMA's own board (#1299), vendored from agent-CI-Infra/dashboard single-repo. It is private:
+# collection needs GSB_ALLOW_PRIVATE=1 and only exports to loopback. dashboard/ keeps its own
+# style, like tools/opencode-review, so it is out of ruff and mypy; its tests run here.
+dashboard-collect: ## Collect PPMA's board into dashboard/dist (needs GITHUB_TOKEN or gh auth)
+	GSB_ALLOW_PRIVATE=1 python3 dashboard/publish.py --repo Jianyu010/PPMA --output dashboard/dist --settings dashboard/board-config.ppma.json
+
+dashboard: dashboard-collect ## Collect the board and serve it on 127.0.0.1:8790
+	python3 dashboard/server.py
+
+dashboard-test: ## Unit tests of the vendored dashboard collector (stdlib only)
+	cd dashboard && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -q tests
 
 # ---- Layered CI beyond `make check` (ADR-0021, amended 2026-10-16). Tier 1 also runs `hygiene`
 # and `secrets`; tier 5 (`nightly`) runs on main. The fixture scenario gate (tier 3) is gone (#278).

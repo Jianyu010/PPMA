@@ -1,0 +1,16 @@
+id: url-key-request
+title: OpenAI-compatible URL and key configuration answers a request
+tier: weekly
+status: probation
+implementation: documented
+differs_by: route
+platforms: [linux, macos, windows]
+backends: [openai-compat]
+budget: {calls: 4, minutes: 3}
+setup: {profile: fresh, engine: configured-openai-compat}
+steps:
+  - request: "Summarize fictional project Atlas."
+  - wait: settled
+predicates:
+  - ledger: {kind: decision, count: ">=1"}
+source_tests: [tests/api/test_engine_wiring.py]

@@ -9,6 +9,7 @@ import subprocess
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -27,7 +28,7 @@ from ppma.hyper_agent.ports.ask import (
     OptionsShape,
     TextShape,
 )
-from ppma.hyper_agent.ports.errors import EngineUnavailableError
+from ppma.hyper_agent.ports.errors import EngineUnavailableError, ProviderUnavailableError
 from ppma.hyper_agent.ports.settings import EngineUpdate, Kind, Slot
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
@@ -117,8 +118,8 @@ async def test_model_discovery_cannot_clear_generation_failure(
     manager._record("main", False)
     assert (await manager.refresh_health())[0].status == "failing"
 
-    async def success(selected: Agent) -> bool:
-        return True
+    async def success(selected: Agent) -> tuple[bool, str | None]:
+        return True, None
 
     monkeypatch.setattr(EngineManager, "_connection_probe", staticmethod(success))
     assert (await manager.test("main")).status == "works"
@@ -150,7 +151,7 @@ def test_secrets_never_enter_settings_file_and_survive_restart(tmp_path: Path) -
     reopened = EngineManager(path=path, secrets=keychain)
     assert reopened.views()[0].has_api_key
     assert reopened.views()[0].status == "untested"
-    reopened.update("main", EngineUpdate(kind=None))
+    reopened.update("main", EngineUpdate(kind=None, forget=True))
     assert "main" not in keychain.data
 
 
@@ -185,6 +186,178 @@ def test_test_connection_updates_health_without_dialling_real_engine(
 
 
 @pytest.mark.anyio
+async def test_jiuwenswarm_test_waits_for_agent_card_before_one_bounded_ask(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cold gateway is polled by its Agent Card before the single synthetic SendMessage."""
+    from ppma.bootstrap import engine_runtime
+
+    events: list[str] = []
+    budgets: list[float] = []
+
+    class OrderedReply(ReplyAgent):
+        async def ask(self, request: AskRequest) -> AskAnswer:
+            events.append("ask")
+            max_seconds = request.budget.max_seconds
+            assert max_seconds is not None
+            budgets.append(max_seconds)
+            return await super().ask(request)
+
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(
+        manager, "_build", lambda value, secret: OrderedReply("stub") if value["kind"] else None
+    )
+    card_results = iter(
+        [
+            (False, "A2A gateway could not be reached", True),
+            (True, "JiuwenSwarm gateway 0.1.0 reachable", False),
+        ]
+    )
+
+    def card_probe(
+        config: dict[str, Any], token: str | None, timeout: float
+    ) -> tuple[bool, str | None, bool]:
+        events.append("card")
+        assert token is None
+        return next(card_results)
+
+    monkeypatch.setattr(manager, "_a2a_card_probe", card_probe)
+    monkeypatch.setattr(engine_runtime, "A2A_READINESS_INTERVAL", 0.0)
+    manager.update(
+        "main",
+        EngineUpdate(
+            kind="jiuwenswarm-a2a",
+            base_url="http://127.0.0.1:19100/a2a",
+            allow_insecure_http=True,
+            a2a_attested=True,
+        ),
+    )
+
+    result = await manager.test("main")
+
+    assert result.status == "works"
+    assert events == ["card", "card", "ask"]
+    assert len(budgets) == 1
+    assert budgets[0] > 30
+
+
+@pytest.mark.anyio
+async def test_jiuwenswarm_test_does_not_send_an_ask_after_permanent_card_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bad auth/protocol/config is not retried as a cold start and never triggers inference."""
+    events: list[str] = []
+
+    class NoAsk(ReplyAgent):
+        async def ask(self, request: AskRequest) -> AskAnswer:
+            events.append("ask")
+            return await super().ask(request)
+
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(manager, "_build", lambda value, secret: NoAsk("stub"))
+    monkeypatch.setattr(
+        manager,
+        "_a2a_card_probe",
+        lambda config, token, timeout: (
+            False,
+            "A2A gateway refused the request (HTTP 401)",
+            False,
+        ),
+    )
+    manager.update(
+        "main",
+        EngineUpdate(
+            kind="jiuwenswarm-a2a",
+            base_url="http://127.0.0.1:19100/a2a",
+            allow_insecure_http=True,
+            a2a_attested=True,
+        ),
+    )
+
+    result = await manager.test("main")
+
+    assert result.status == "failing"
+    assert "HTTP 401" in (result.detail or "")
+    assert events == []
+
+
+@pytest.mark.anyio
+async def test_jiuwenswarm_draft_probe_uses_only_its_draft_token_for_readiness(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A draft URL/token is tested as entered; it never borrows a saved endpoint's token."""
+    tokens: list[str | None] = []
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(manager, "_build", lambda value, secret: ReplyAgent("draft"))
+
+    def card_probe(
+        config: dict[str, Any], token: str | None, timeout: float
+    ) -> tuple[bool, str | None, bool]:
+        tokens.append(token)
+        return True, "JiuwenSwarm gateway reachable", False
+
+    monkeypatch.setattr(manager, "_a2a_card_probe", card_probe)
+    view = await manager.probe(
+        "main",
+        EngineUpdate(
+            kind="jiuwenswarm-a2a",
+            base_url="http://127.0.0.1:19100/a2a",
+            api_key="draft-token",
+            allow_insecure_http=True,
+            a2a_attested=True,
+        ),
+    )
+
+    assert view.status == "works"
+    assert tokens == ["draft-token"]
+    assert manager.views()[0].status == "not_configured"
+
+
+@pytest.mark.anyio
+async def test_jiuwenswarm_test_stops_when_agent_card_never_becomes_ready(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Repeated transient readiness failures consume one deadline and do not submit a task."""
+    from ppma.bootstrap import engine_runtime
+
+    events: list[str] = []
+
+    class NoAsk(ReplyAgent):
+        async def ask(self, request: AskRequest) -> AskAnswer:
+            events.append("ask")
+            return await super().ask(request)
+
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(manager, "_build", lambda value, secret: NoAsk("stub"))
+    monkeypatch.setattr(
+        manager,
+        "_a2a_card_probe",
+        lambda config, token, timeout: (
+            False,
+            "A2A gateway could not be reached",
+            True,
+        ),
+    )
+    monkeypatch.setattr(engine_runtime, "A2A_CONNECTION_TEST_TIMEOUT", 0.01)
+    monkeypatch.setattr(engine_runtime, "A2A_READINESS_INTERVAL", 0.001)
+    manager.update(
+        "main",
+        EngineUpdate(
+            kind="jiuwenswarm-a2a",
+            base_url="http://127.0.0.1:19100/a2a",
+            allow_insecure_http=True,
+            a2a_attested=True,
+        ),
+    )
+
+    result = await manager.test("main")
+
+    assert result.status == "failing"
+    assert "did not become ready" in (result.detail or "")
+    assert events == []
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     ("reply", "expected"),
     [("OK", True), ("OK — connection ready", True), ("   ", False)],
@@ -201,7 +374,7 @@ async def test_connection_test_accepts_real_response_not_only_literal_ok(
             return replace(await super().ask(request), text=reply)
 
     manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
-    assert await manager._connection_probe(FlexibleReply("cli")) is expected
+    assert (await manager._connection_probe(FlexibleReply("cli")))[0] is expected
 
 
 @pytest.mark.anyio
@@ -1905,7 +2078,7 @@ def test_a_refused_migration_rewrite_still_hands_out_the_key(
     }
 
 
-def test_removing_the_model_forgets_every_backend_and_the_key(tmp_path: Path) -> None:
+def test_forgetting_the_model_forgets_every_backend_and_the_key(tmp_path: Path) -> None:
     keychain = MemorySecrets()
     manager = EngineManager(path=tmp_path / "engines.json", secrets=keychain)
     manager.update(
@@ -1913,9 +2086,61 @@ def test_removing_the_model_forgets_every_backend_and_the_key(tmp_path: Path) ->
         EngineUpdate(kind="openai", base_url="https://a.example/v1", model="m", api_key="k"),
     )
     manager.update("main", EngineUpdate(kind="opencode", model="x/y"))
-    removed = manager.update("main", EngineUpdate(kind=None))
+    removed = manager.update("main", EngineUpdate(kind=None, forget=True))
     assert removed.remembered == {}
     assert "main" not in keychain.data
+
+
+def test_a_disconnect_keeps_every_backend_and_the_key(tmp_path: Path) -> None:
+    """#1344: removing the model only stops using it; reconnecting needs no retyping."""
+    path = tmp_path / "engines.json"
+    keychain = MemorySecrets()
+    url = "https://a.example/v1"
+    manager = EngineManager(path=path, secrets=keychain)
+    manager.update("main", EngineUpdate(kind="openai", base_url=url, model="m", api_key="k"))
+    manager.update("main", EngineUpdate(kind="opencode", model="x/y"))
+    removed = manager.update("main", EngineUpdate(kind=None))
+    assert removed.kind is None
+    assert removed.status == "not_configured"
+    assert set(removed.remembered) == {"openai", "opencode"}
+    assert removed.remembered["openai"].has_api_key
+    assert json.loads(keychain.data["main"]) == {"base_url": url, "key": "k"}
+    # A restart keeps it too, and reconnecting with a blank key field uses the saved key.
+    reopened = EngineManager(path=path, secrets=keychain)
+    assert reopened.views()[0].remembered["openai"].has_api_key
+    view = reopened.update("main", EngineUpdate(kind="openai", base_url=url, model="m"))
+    assert view.has_api_key
+    assert view.status == "untested"
+
+
+def test_a_disconnect_on_an_unreadable_vault_keeps_a_remembered_key(tmp_path: Path) -> None:
+    """#1344: a Disconnect that keeps the key never touches the vault, so a locked one is fine;
+    a Forget on it still fails rather than leave the key behind (#936)."""
+
+    class Unreadable(MemorySecrets):
+        def get(self, slot: str) -> str | None:
+            raise RuntimeError("OS keychain is locked")
+
+    keychain = MemorySecrets()
+    path = tmp_path / "engines.json"
+    url = "https://a.example/v1"
+    EngineManager(path=path, secrets=keychain).update(
+        "main", EngineUpdate(kind="openai", base_url=url, model="m", api_key="k")
+    )
+    locked = Unreadable()
+    locked.data = dict(keychain.data)
+    manager = EngineManager(path=path, secrets=locked)
+    assert manager.update("main", EngineUpdate(kind=None)).kind is None
+    assert "main" in locked.data
+    with pytest.raises(RuntimeError):
+        manager.update("main", EngineUpdate(kind=None, forget=True))
+    assert "main" in locked.data
+
+
+def test_only_removing_the_model_can_forget(tmp_path: Path) -> None:
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    with pytest.raises(ValueError, match="Only removing the model"):
+        manager.update("main", EngineUpdate(kind="opencode", model="x/y", forget=True))
 
 
 def test_malformed_remembered_entry_is_dropped_not_fatal(tmp_path: Path) -> None:
@@ -2092,5 +2317,127 @@ def test_saving_codex_again_retires_the_replaced_agents_sessions(tmp_path: Path)
     assert built[0]._sessions is None
 
 
-async def _never_probe(selected: object) -> bool:
-    return False
+async def _never_probe(selected: object) -> tuple[bool, str | None]:
+    return False, None
+
+
+class _LimitedAgent(ReplyAgent):
+    """A CLI engine whose provider refuses every turn and says why (#1345)."""
+
+    limited = True
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        if not self.limited:
+            return await super().ask(request)
+        error = ProviderUnavailableError("codex: provider reported failure: usage limit")
+        error.reason = "You've hit your usage limit. Try again at 9:00."
+        raise error
+
+
+@pytest.mark.anyio
+async def test_failing_cli_engine_says_why(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#1345: a failed ask and Test show the CLI's own reason, not a generic disconnect."""
+    from ppma.bootstrap import engine_runtime
+
+    monkeypatch.setattr(engine_runtime, "_cli_ready", lambda kind, hidden: (True, None))
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(
+        manager, "_build", lambda value, secret: _LimitedAgent("codex") if value["kind"] else None
+    )
+    manager.update("main", EngineUpdate(kind="codex"))
+    expected = "codex reported: You've hit your usage limit. Try again at 9:00."
+
+    with caplog.at_level(logging.WARNING), pytest.raises(EngineUnavailableError) as raised:
+        await manager.agent.ask(_ask())
+    assert raised.value.reason == "You've hit your usage limit. Try again at 9:00."
+    view = manager.views()[0]
+    assert (view.status, view.detail) == ("failing", expected)
+    assert "You've hit your usage limit" in caplog.text
+
+    tested = await manager.test("main")
+    assert (tested.status, tested.detail) == ("failing", expected)
+    probed = await manager.probe("main", EngineUpdate(kind="codex", model="other"))
+    assert (probed.status, probed.detail) == ("failing", expected)
+
+
+@pytest.mark.anyio
+async def test_failing_engine_without_a_reason_keeps_the_generic_detail(tmp_path: Path) -> None:
+    """#1345: with no reason from the engine, the detail stays what it was."""
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    manager._record("main", False)
+    assert manager.views()[0].detail == "The last model request failed"
+
+
+@pytest.mark.anyio
+async def test_login_probe_keeps_a_failure_the_cli_explained(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1354: a logged-in CLI does not clear a usage-limit failure; a successful ask does."""
+    from ppma.bootstrap import engine_runtime
+
+    monkeypatch.setattr(engine_runtime, "_cli_ready", lambda kind, hidden: (True, None))
+    monkeypatch.setattr(engine_runtime, "HEALTH_INTERVAL", 0.0)
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    agent = _LimitedAgent("codex")
+    monkeypatch.setattr(manager, "_build", lambda value, secret: agent if value["kind"] else None)
+    manager.update("main", EngineUpdate(kind="codex"))
+    expected = "codex reported: You've hit your usage limit. Try again at 9:00."
+
+    with pytest.raises(EngineUnavailableError):
+        await manager.agent.ask(_ask())
+    probed = (await manager.refresh_health())[0]
+    assert (probed.status, probed.detail) == ("failing", expected)
+
+    agent.limited = False
+    await manager.agent.ask(_ask())
+    recovered = (await manager.refresh_health())[0]
+    assert (recovered.status, recovered.detail) == ("works", None)
+
+
+@pytest.mark.anyio
+async def test_login_probe_recovers_a_failure_without_a_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1354 keeps #536: a failure the CLI did not explain recovers on a logged-in probe."""
+    from ppma.bootstrap import engine_runtime
+
+    monkeypatch.setattr(engine_runtime, "_cli_ready", lambda kind, hidden: (True, None))
+    monkeypatch.setattr(engine_runtime, "HEALTH_INTERVAL", 0.0)
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(
+        manager, "_build", lambda value, secret: ReplyAgent("codex") if value["kind"] else None
+    )
+    manager.update("main", EngineUpdate(kind="codex"))
+    manager._record("main", False)
+    assert manager.views()[0].status == "failing"
+
+    recovered = (await manager.refresh_health())[0]
+    assert (recovered.status, recovered.detail) == ("works", None)
+
+
+@pytest.mark.anyio
+async def test_logout_replaces_an_explained_failure_and_a_login_recovers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1354 F1: after a logout replaces the CLI's reason, logging back in recovers (#376)."""
+    from ppma.bootstrap import engine_runtime
+
+    monkeypatch.setattr(engine_runtime, "HEALTH_INTERVAL", 0.0)
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(
+        manager, "_build", lambda value, secret: _LimitedAgent("codex") if value["kind"] else None
+    )
+    manager.update("main", EngineUpdate(kind="codex"))
+    with pytest.raises(EngineUnavailableError):
+        await manager.agent.ask(_ask())
+
+    logout = "codex is not logged in"
+    monkeypatch.setattr(engine_runtime, "_cli_ready", lambda kind, hidden: (False, logout))
+    out = (await manager.refresh_health())[0]
+    assert (out.status, out.detail) == ("failing", logout)
+
+    monkeypatch.setattr(engine_runtime, "_cli_ready", lambda kind, hidden: (True, None))
+    back = (await manager.refresh_health())[0]
+    assert (back.status, back.detail) == ("works", None)

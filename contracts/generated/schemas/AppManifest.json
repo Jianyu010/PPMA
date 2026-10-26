@@ -22,6 +22,12 @@
           "title": "Payload Schema",
           "type": "object"
         },
+        "responds_to_ppma": {
+          "default": true,
+          "description": "False: an event of this type reports activity the app observes (the user's, other people's, bots'), never a response to something PPMA did, so PPMA never treats it as one it cannot place (ADR-0032 Amendment 3). Absent: it may be a response.",
+          "title": "Responds To Ppma",
+          "type": "boolean"
+        },
         "sensitivity": {
           "anyOf": [
             {

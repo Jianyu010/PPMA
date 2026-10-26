@@ -1,0 +1,10 @@
+id: backends-same-answer
+title: Equivalent response goals across backend adapters
+goal: A request can be answered without breaching auth and provenance on supported backends.
+family: backends
+feature_issue: 807
+owner: "@Jianyu010"
+status: active
+floor: weekly
+floor_reason: Backend-specific integration requires an enabled runner and capped live calls.
+hard_invariants: default

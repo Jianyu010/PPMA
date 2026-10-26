@@ -286,12 +286,14 @@ def test_newer_version_compares_releases() -> None:
     assert backup_module.newer_version("0.2.0", "0.1.9")
     assert not backup_module.newer_version("0.1.0", "0.1")
     assert not backup_module.newer_version("0.1.0", "0.10.0")
-    # Dev builds of the next release (ADR-0021 Amendment 13): after the last release, before
-    # their own, in build order; a local part is ignored.
-    assert backup_module.newer_version("0.2.0.dev140", "0.2.0.dev137+dirty")
-    assert backup_module.newer_version("0.2.0.dev1", "0.1.0")
-    assert backup_module.newer_version("0.2.0", "0.2.0.dev999")
-    assert not backup_module.newer_version("0.2.0.dev5", "0.2.0")
+    # Dev builds of the next nightly (ADR-0021 Amendment 14): after the last tag, before their
+    # own nightly, in build order; a nightly before the next stable; a local part is ignored.
+    assert backup_module.newer_version("0.1.1.dev140", "0.1.1.dev137+dirty")
+    assert backup_module.newer_version("0.1.1.dev1", "0.1.0")
+    assert backup_module.newer_version("0.1.1", "0.1.1.dev999")
+    assert backup_module.newer_version("0.1.2.dev1", "0.1.1")
+    assert backup_module.newer_version("0.2.0", "0.1.17")
+    assert not backup_module.newer_version("0.1.1.dev5", "0.1.1")
     assert not backup_module.newer_version("0.1.0+unknown", "0.1.0")
 
 

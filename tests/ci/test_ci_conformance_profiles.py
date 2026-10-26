@@ -100,7 +100,10 @@ def test_workflow_still_guards_full_profile_gate() -> None:
     assert "continue-on-error" not in step
     makefile = (root / "Makefile").read_text(encoding="utf-8")
     assert "conformance-profiles:" in makefile
-    assert "check: lint types arch test review-tool-test conformance-profiles" in makefile
+    assert (
+        "check: lint types arch test review-tool-test dashboard-test conformance-profiles"
+        in makefile
+    )
     assert "$(RUN) python scripts/ci_conformance_profiles.py" in makefile
     assert "conformance-fake:" in makefile
     assert "conformance-default:" in makefile

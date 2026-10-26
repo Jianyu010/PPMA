@@ -46,7 +46,7 @@ from typing import Any
 
 from scripts import ci_upgrade
 from scripts.ci_gate import API, GitHub
-from scripts.ci_release import TAG_PREFIX, Release, _text, released
+from scripts.ci_release import TAG_PREFIX, Release, _text, stable
 
 GROUP = "ppma.connectors"
 INDEX = "connectors.json"
@@ -158,8 +158,9 @@ class Assets:
         self.gh = gh
 
     def newest_tags(self, count: int = REPAIR) -> list[str]:
-        """The newest ``count`` release tags, newest first."""
-        versions = released(list(Release(self.gh).tags()))
+        """The newest ``count`` stable release tags (``X.Y.0``; a nightly has no release), newest
+        first."""
+        versions = stable(list(Release(self.gh).tags()))
         return [TAG_PREFIX + _text(v) for v in reversed(versions[-count:])]
 
     def release(self, tag: str) -> dict[str, Any] | None:

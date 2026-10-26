@@ -63,6 +63,24 @@ INSTRUCTIONS = "INSTRUCTIONS"
 TOOLS = "TOOLS"
 """The section name of an ask's tool list in a session."""
 
+RESUMED = "resumed"
+NO_SESSION = "none"
+BUSY = "busy"
+IDLE = "idle"
+MAX_TURNS = "max_turns"
+GROWTH = "growth"
+DELTA = "delta"
+TOO_LARGE = "too_large"
+COMPACTED = "compacted"
+"""Why an ask resumed its partition's session or started a fresh one (#1380): there was none
+(never opened, or retired after a failure, a flush or an unfollowable turn), another ask of the
+partition held it (``BUSY``), it expired (``IDLE``, ``MAX_TURNS``, ``GROWTH``), what changed was
+most of a fresh prompt (``DELTA``, a surface rebase) or too long for one turn (``TOO_LARGE``),
+or codex compacted it (``COMPACTED``). Names only: they are logged, never prompt text."""
+
+MAX_SWEPT = 256
+"""The most swept-as-idle partitions a store remembers for attribution; oldest go first."""
+
 MAX_DROPPED_LINES = 3
 """How many trailing lines of the previous version a grown block may rewrite (a list's
 closing bracket and its last item's comma) and still be sent as a continuation."""
@@ -139,13 +157,20 @@ class CodexSession:
     turns: int = 1
     totals: Totals = field(default_factory=Totals)
 
+    def expiry(self, policy: SessionPolicy, now: float) -> str | None:
+        """Why this session must not be resumed, whatever the next ask holds (``IDLE``,
+        ``MAX_TURNS`` or ``GROWTH``), or ``None`` while it may be (#1380)."""
+        if now - self.used_at > policy.idle_seconds:
+            return IDLE
+        if self.turns >= policy.max_turns:
+            return MAX_TURNS
+        if self.last_tokens - self.base_tokens > policy.growth_ratio * self.base_tokens:
+            return GROWTH
+        return None
+
     def expired(self, policy: SessionPolicy, now: float) -> bool:
         """Whether this session must not be resumed, whatever the next ask holds."""
-        return (
-            now - self.used_at > policy.idle_seconds
-            or self.turns >= policy.max_turns
-            or self.last_tokens - self.base_tokens > policy.growth_ratio * self.base_tokens
-        )
+        return self.expiry(policy, now) is not None
 
     def charge(self, reported: Usage) -> Usage:
         """This turn's usage from Codex's running ``reported`` totals; the totals advance."""
@@ -316,25 +341,56 @@ class SessionStore:
     def __init__(self, policy: SessionPolicy | None = None) -> None:
         self.policy = policy or SessionPolicy()
         self._sessions: dict[SessionKey, CodexSession] = {}
+        self._busy: dict[SessionKey, int] = {}
+        # Partitions whose session another partition's ``take`` retired as idle, oldest first,
+        # so their next ask says ``IDLE``, not ``NO_SESSION`` (#1382 F3).
+        self._swept: dict[SessionKey, None] = {}
         self._lock = threading.Lock()
         self._closed = False
 
-    def take(self, key: SessionKey, now: float) -> CodexSession | None:
-        """The partition's session, removed from the store, or ``None``; stale ones retire."""
+    def take(self, key: SessionKey, now: float) -> tuple[CodexSession | None, str]:
+        """The partition's session, removed from the store, or ``None``, and why (``RESUMED``,
+        ``BUSY``, ``NO_SESSION`` or the session's expiry); stale ones retire. The partition
+        counts as busy until ``release``, so a concurrent ask of it says ``BUSY`` (#1380)."""
         with self._lock:
             found = self._sessions.pop(key, None)
+            busy = self._busy.get(key, 0) > 0
+            self._busy[key] = self._busy.get(key, 0) + 1
             stale = [
                 other
                 for other, session in self._sessions.items()
                 if now - session.used_at > self.policy.idle_seconds
             ]
             retired = [self._sessions.pop(other) for other in stale]
-        if found is not None and found.expired(self.policy, now):
-            retired.append(found)
-            found = None
+            for other in stale:
+                self._swept[other] = None
+            while len(self._swept) > MAX_SWEPT:
+                del self._swept[next(iter(self._swept))]
+            swept = key in self._swept or key in stale
+            self._swept.pop(key, None)
+        if found is not None:
+            reason = RESUMED
+        elif busy:
+            reason = BUSY
+        else:
+            reason = IDLE if swept else NO_SESSION
+        if found is not None:
+            expiry = found.expiry(self.policy, now)
+            if expiry is not None:
+                retired.append(found)
+                found, reason = None, expiry
         for session in retired:
             forget(session.thread_id)
-        return found
+        return found, reason
+
+    def release(self, key: SessionKey) -> None:
+        """The ask that took ``key`` is done with it, whether it kept a session or not."""
+        with self._lock:
+            left = self._busy.get(key, 0) - 1
+            if left > 0:
+                self._busy[key] = left
+            else:
+                self._busy.pop(key, None)
 
     def keep(self, key: SessionKey, session: CodexSession) -> None:
         """Return ``session`` to the store; an older one under the same key retires, and so

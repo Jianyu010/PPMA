@@ -8,6 +8,8 @@ breaches are reported beside it and never change it.
 """
 
 import json
+import os
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -20,7 +22,16 @@ PREFIX = "soak-"
 
 
 def git_head() -> str | None:
-    """The checkout's commit, if git can tell."""
+    """The explicitly bound test commit, or the checkout's commit when git can tell.
+
+    API-tarball executors deliberately have no ``.git`` directory.  Their trusted workflow sets
+    ``PPMA_TESTED_SHA`` to the exact workflow commit, so the report remains SHA-bound.
+    """
+    explicit = os.environ.get("PPMA_TESTED_SHA", "").strip().lower()
+    if explicit:
+        if re.fullmatch(r"[0-9a-f]{40}", explicit) is None:
+            raise ValueError("PPMA_TESTED_SHA must be a full 40-character commit SHA")
+        return explicit
     try:
         done = subprocess.run(
             ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True, timeout=10

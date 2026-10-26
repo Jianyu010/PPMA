@@ -209,11 +209,15 @@ def test_old_sha_or_acceptance_fingerprint_is_stale() -> None:
         ("SKIPPED", closure.State.E2E_SKIPPED),
         ("BLOCKED", closure.State.BLOCKED),
         ("NOT_RUN", closure.State.E2E_NOT_RUN),
+        ("STALE", closure.State.STALE),
     ],
 )
 def test_nonpassing_receipt_results_are_distinct(value: str, expected: closure.State) -> None:
     data = snapshot()
-    assert one(data, [receipt(data, "offline", value)]).state == expected
+    item = receipt(data, "offline", value)
+    if value in {"BLOCKED", "NOT_RUN", "STALE"}:
+        item["assertions"] = []
+    assert one(data, [item]).state == expected
 
 
 def test_untrusted_or_malformed_receipt_fails_closed() -> None:

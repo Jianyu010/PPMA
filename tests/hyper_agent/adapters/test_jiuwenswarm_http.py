@@ -13,7 +13,7 @@ import json
 import threading
 import time
 import urllib.request
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -23,7 +23,6 @@ from typing import Any, cast
 
 import pytest
 
-from ppma.hyper_agent.adapters.harnesses import jiuwenswarm_http
 from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_a2a import JiuwenSwarmA2AHarness
 from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_http import (
     AGENT_CARD_PATH,
@@ -34,6 +33,8 @@ from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_http import (
     A2AEndpoint,
     A2AHttpTransport,
     DeploymentAttestation,
+    InFlightCeiling,
+    LazyA2AHttpTransport,
     _read_json,
     fetch_agent_card,
     read_agent_card,
@@ -252,6 +253,26 @@ def test_transport_refuses_a_deployment_that_can_leak_or_act(
         A2AHttpTransport(endpoint, attestation=attestation)
 
 
+@pytest.mark.parametrize("timeout", [0.0, -1.0, float("nan"), float("inf"), float("-inf")])
+def test_transport_refuses_an_unusable_timeout(timeout: float) -> None:
+    with pytest.raises(ValueError, match="finite and positive"):
+        A2AHttpTransport(_remote_endpoint(), attestation=_attested(), timeout=timeout)
+
+
+@pytest.mark.parametrize("timeout", [0.0, -1.0, float("nan"), float("inf"), float("-inf")])
+def test_agent_card_probe_refuses_an_unusable_timeout_before_egress(timeout: float) -> None:
+    called = False
+
+    def get(endpoint: A2AEndpoint, headers: Mapping[str, str], admitted_timeout: float) -> object:
+        nonlocal called
+        called = True
+        return {}
+
+    with pytest.raises(ValueError, match="finite and positive"):
+        fetch_agent_card(_remote_endpoint(), attestation=_attested(), timeout=timeout, get=get)
+    assert called is False
+
+
 def test_request_reaches_the_pinned_address_with_the_configured_host_name() -> None:
     with _gateway([_Reply(body=b'{"ok":true}')]) as server:
         transport = _transport(server, token="OWNER_TOKEN")
@@ -263,6 +284,7 @@ def test_request_reaches_the_pinned_address_with_the_configured_host_name() -> N
     assert request["path"] == "/a2a"
     assert request["headers"]["host"] == f"gateway.test:{port}"
     assert request["headers"]["authorization"] == "Bearer OWNER_TOKEN"
+    assert request["headers"]["a2a-version"] == PROTOCOL_VERSION
     assert json.loads(request["body"]) == {"jsonrpc": "2.0", "id": "r1"}
 
 
@@ -298,6 +320,56 @@ def test_an_unreachable_gateway_is_reported_as_transient() -> None:
     assert (caught.value.status, caught.value.transient) == (None, True)
     # A send that may have started before the socket failed is never reported as no egress.
     assert caught.value.calls == 1
+
+
+def test_a_lazy_transport_reads_its_token_at_send_time_not_when_built() -> None:
+    reads: list[str] = []
+
+    def token() -> str | None:
+        reads.append("read")
+        return "OWNER_TOKEN"
+
+    with _gateway() as server:
+        port = cast(tuple[str, int], server.server_address)[1]
+        transport = LazyA2AHttpTransport(
+            f"http://127.0.0.1:{port}/a2a",
+            attestation=_attested(),
+            token=token,
+            allow_plain_http=True,
+        )
+        assert reads == []  # building a slot's transport touches no vault and no network
+        asyncio.run(transport({"jsonrpc": "2.0", "id": "r1"}))
+        (request,) = server.requests
+    assert reads == ["read"]
+    assert request["headers"]["authorization"] == "Bearer OWNER_TOKEN"
+
+
+def test_an_unreadable_lazy_token_refuses_before_anything_is_sent() -> None:
+    def token() -> str | None:
+        raise RuntimeError("keychain LOCKED_SECRET is unavailable")
+
+    with _gateway() as server:
+        port = cast(tuple[str, int], server.server_address)[1]
+        transport = LazyA2AHttpTransport(
+            f"http://127.0.0.1:{port}/a2a",
+            attestation=_attested(),
+            token=token,
+            allow_plain_http=True,
+        )
+        with pytest.raises(A2AEgressError) as caught:
+            asyncio.run(transport({"jsonrpc": "2.0", "id": "r1"}))
+        assert server.requests == []
+    assert caught.value.calls == 0
+    assert "LOCKED_SECRET" not in str(caught.value)
+
+
+def test_a_lazy_transport_admits_its_endpoint_only_on_the_first_send() -> None:
+    """Saving a backend never resolves a host; the send does, and a refusal is zero-egress."""
+    # The refused scheme proves the point without making the test depend on a DNS answer.
+    transport = LazyA2AHttpTransport("ftp://gateway.invalid/a2a", attestation=_attested())
+    with pytest.raises(A2AEgressError) as caught:
+        asyncio.run(transport({"jsonrpc": "2.0", "id": "r1"}))
+    assert caught.value.calls == 0
 
 
 def test_a_dripped_response_cannot_hold_the_call_past_the_timeout() -> None:
@@ -412,7 +484,9 @@ def test_a_cancelled_call_leaves_the_shared_thread_pool_free() -> None:
     release = threading.Event()
     names: list[str] = []
 
-    def post(endpoint: A2AEndpoint, headers: Any, body: bytes, timeout: float) -> object:
+    def post(
+        endpoint: A2AEndpoint, headers: Any, body: bytes, timeout: float, limit: int
+    ) -> object:
         names.append(threading.current_thread().name)
         started.set()
         release.wait(5)
@@ -447,7 +521,9 @@ def test_a_cancelled_dispatch_never_delays_the_next_one() -> None:
     release = threading.Event()
     sent: list[str] = []
 
-    def post(endpoint: A2AEndpoint, headers: Any, body: bytes, timeout: float) -> object:
+    def post(
+        endpoint: A2AEndpoint, headers: Any, body: bytes, timeout: float, limit: int
+    ) -> object:
         call_id = json.loads(body)["id"]
         sent.append(call_id)
         if call_id == "r1":
@@ -512,19 +588,23 @@ def test_a_settled_failure_nobody_awaits_is_not_reported_unretrieved() -> None:
     assert asyncio.run(scenario()) == []
 
 
-def test_a_dispatch_beyond_the_in_flight_ceiling_is_refused(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(jiuwenswarm_http, "MAX_IN_FLIGHT_DISPATCHES", 1)
+def test_a_dispatch_beyond_the_in_flight_ceiling_is_refused() -> None:
     started = threading.Event()
     release = threading.Event()
 
-    def post(endpoint: A2AEndpoint, headers: Any, body: bytes, timeout: float) -> object:
+    def post(
+        endpoint: A2AEndpoint, headers: Any, body: bytes, timeout: float, limit: int
+    ) -> object:
         started.set()
         release.wait(10)
         return {}
 
-    transport = A2AHttpTransport(_remote_endpoint(), attestation=_attested(), post=post)
+    transport = A2AHttpTransport(
+        _remote_endpoint(),
+        attestation=_attested(),
+        post=post,
+        ceiling=InFlightCeiling(1),
+    )
 
     async def scenario() -> None:
         first = asyncio.create_task(transport({"jsonrpc": "2.0", "id": "r1"}))
@@ -544,6 +624,38 @@ def test_a_dispatch_beyond_the_in_flight_ceiling_is_refused(
         asyncio.run(asyncio.wait_for(scenario(), 10))
     finally:
         release.set()
+
+
+def test_a_lazy_transport_shares_one_in_flight_ceiling_across_sends() -> None:
+    """A transport built per send must not reset the count that bounds abandoned workers."""
+    lazy = LazyA2AHttpTransport(
+        "http://127.0.0.1:9/a2a", attestation=_attested(), allow_plain_http=True
+    )
+    built = [lazy._build() for _ in range(3)]
+    assert built[0]._ceiling is built[1]._ceiling is built[2]._ceiling
+
+
+def test_the_reply_bound_grows_with_the_echoed_request() -> None:
+    """The pinned gateway echoes the prompt, so the read cap follows the request it answers."""
+    seen: list[int] = []
+
+    def post(
+        endpoint: A2AEndpoint, headers: Any, body: bytes, timeout: float, limit: int
+    ) -> object:
+        seen.append(limit)
+        return {"jsonrpc": "2.0", "id": "r1"}
+
+    transport = A2AHttpTransport(
+        _remote_endpoint(),
+        attestation=_attested(),
+        post=post,
+        max_request_bytes=4 * MAX_RESPONSE_BYTES,
+    )
+    prompt = "x" * (MAX_RESPONSE_BYTES + 1)
+    asyncio.run(transport({"jsonrpc": "2.0", "id": "r1", "params": {"prompt": prompt}}))
+    assert seen, "the request left the transport"
+    assert seen[0] > len(prompt), "an echoed prompt of this size still fits the read bound"
+    assert seen[0] > MAX_RESPONSE_BYTES
 
 
 def test_a_worker_that_cannot_start_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:

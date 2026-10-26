@@ -1,0 +1,15 @@
+# Tonight's nightly starts at 18:00 UTC from the runner's host (#1304), as the gate sweep does
+# (ADR-0021 Amendment 8): GitHub's `schedule` started it about three hours late and on 2026-10-22
+# never. Persistent: a host that was off at 18:00 starts the night once it boots. Install with
+# tools/ci/install-nightly-timers.
+[Unit]
+Description=Start the PPMA nightly at 18:00 UTC (#1304)
+
+[Timer]
+OnCalendar=*-*-* 18:00:00 UTC
+AccuracySec=1min
+Persistent=true
+Unit=nightly-start.service
+
+[Install]
+WantedBy=timers.target

@@ -416,3 +416,26 @@ def test_a_connector_that_gives_up_closes_the_window(
 
     asyncio.run(run())
     assert "aborted" in _stop(process)
+
+
+def test_referenced_notices_defer_without_claiming_or_bypassing_the_budget(tmp_path: Path) -> None:
+    out = _node(
+        """
+      (async () => {
+        let shown = 0, claimed = 0;
+        const server = await n.startNotices({
+          discovery: __DISCOVERY__, defer: notice => Boolean(notice.ref),
+          notify: async () => { shown++; return true; },
+          claim: () => { claimed++; return true; }, ask: async () => null,
+        });
+        try {
+          const response = await fetch(`http://127.0.0.1:${server.port}/v1/notify`, {
+            method: "POST", headers: {Authorization: `Bearer ${server.token}`},
+            body: JSON.stringify({title: "News", ref: "command-1"}),
+          });
+          console.log(JSON.stringify({status: response.status, shown, claimed}));
+        } finally { await server.close(); }
+      })();
+    """.replace("__DISCOVERY__", json.dumps(str(tmp_path / "notices.json")))
+    )
+    assert out == {"status": 202, "shown": 0, "claimed": 0}

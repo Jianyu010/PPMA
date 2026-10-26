@@ -3,7 +3,8 @@
 //
 // scripts/install.sh records desktop.json "install" = { channel, ref, commit, version, source,
 // installed_at } and copies itself next to this file. Updating re-runs that copy for the same
-// channel: `stable` (the newest ppma-v* tag), `main` (the rolling version), `ref` (the pinned
+// channel: `stable` (the newest ppma-vX.Y.0 tag), `nightly` (the newest ppma-vX.Y.Z tag, a build
+// that passed the full nightly; ADR-0021 Amendment 14), `main` (the rolling version), `ref` (the pinned
 // branch or tag again) or `source` (the same local checkout). An install made before channels
 // fetched `main`, so it keeps updating from `main`. The copy fetches the new version and hands
 // over to that version's own installer (#659), so new install steps apply on this update.
@@ -14,7 +15,7 @@
 
 const { t } = require("./i18n");
 
-const CHANNELS = new Set(["stable", "main", "ref", "source"]);
+const CHANNELS = new Set(["stable", "nightly", "main", "ref", "source"]);
 
 /** The recorded install, or the one an install before channels implies (`main`, unknown commit). */
 function installInfo(config) {
@@ -43,6 +44,9 @@ function versionLabel(info) {
       return commit
         ? t("{version} · stable (no release yet: main @ {commit})", { version, commit })
         : t("{version} · stable (no release yet: main)", { version });
+    case "nightly":
+      if (info.ref !== "main") return `${version} · nightly`;
+      return `${version} · nightly · main${commit ? ` @ ${commit}` : ""}`;
     case "main":
       return `${version} · main${commit ? ` @ ${commit}` : ""}`;
     case "ref":
@@ -62,7 +66,7 @@ function updateEnv(info, env) {
   for (const name of ["PPMA_CHANNEL", "PPMA_REF", "PPMA_SOURCE", "PPMA_NO_OPEN", ...internal]) delete next[name];
   if (info.channel === "ref" && info.ref) next.PPMA_REF = info.ref;
   else if (info.channel === "source" && info.source) next.PPMA_SOURCE = info.source;
-  else next.PPMA_CHANNEL = info.channel === "stable" ? "stable" : "main";
+  else next.PPMA_CHANNEL = info.channel === "stable" || info.channel === "nightly" ? info.channel : "main";
   return next;
 }
 
@@ -71,6 +75,8 @@ function updateLabel(info) {
   switch (info.channel) {
     case "stable":
       return t("Update to the newest stable version…");
+    case "nightly":
+      return t("Update to the newest nightly build…");
     case "main":
       return t("Update to the newest main…");
     case "ref":

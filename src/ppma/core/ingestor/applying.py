@@ -18,7 +18,9 @@ repaired before the verb applies and the repair is named in the rationale (#961)
 ``supersede`` of an app's own record becomes a ``contradict`` (primitives rule 10, #1122): the
 user's words are kept as a new entry, and the app's record stays until the app changes it; a
 user's ``until`` that would give an app record an end or bring it forward is left out and the
-rest applies.
+rest applies. Rule 20 (#1318) runs last: an app event's record whose every binding application
+was dropped (an unknown entry, a failed precondition) is observed as its own entry, so a model's
+bad verb never loses the app's facts.
 """
 
 from collections.abc import Callable, Mapping, Sequence
@@ -38,7 +40,8 @@ from ppma.core.surface.entry import (
     Tier,
     Unplaced,
 )
-from ppma.core.surface.identity import find_held, find_same
+from ppma.core.surface.handles import find_holder
+from ppma.core.surface.identity import differs, find_held, find_same, identity_key
 from ppma.core.surface.primitives import Actor, add_evidence, create_entry, derive_origin
 from ppma.core.surface.verb_types import (
     Applied,
@@ -183,9 +186,15 @@ def apply_all(
     verbs: Mapping[str, Verb],
     categories: Mapping[str, Category],
     ids: Callable[[], str],
+    items: Mapping[str, tuple[str, str]] | None = None,
 ) -> Applications:
-    """Apply every pending application in order; an unknown verb is dropped like a bad one."""
+    """Apply every pending application in order; an unknown verb is dropped like a bad one.
+
+    ``items`` maps an event id to the ``(app, item id)`` its payload names (ADR-0046): an observe
+    of that item goes to the entry holding the app's handle.
+    """
     before = dict(entries)
+    items = items or {}
     results: list[Applied | Dropped] = []
     relied: list[str] = []
     for item in pending:
@@ -198,9 +207,9 @@ def apply_all(
         # Only the model's own ids are repaired (#961): a redirect's target is the Core's.
         application, repairs = repair_application(item.application, verb, before)
         if application.verb == "observe" and "reinforce" in verbs:
-            redirect = _same_identity_redirect(
-                application, item.actor, item.records, entries, categories
-            )
+            redirect = _handle_redirect(
+                application, items.get(item.actor.event_id), item.records, entries, categories
+            ) or _same_identity_redirect(application, item.actor, item.records, entries, categories)
             if redirect is not None:
                 # The redirect keeps only the record, so no repaired id reaches the verb.
                 application, repairs = redirect, ()
@@ -230,7 +239,190 @@ def apply_all(
         elif repairs:
             result = Dropped(result.verb, f"{result.reason} ({'; '.join(repairs)})")
         results.append(result)
+    landed = _land_dropped_records(
+        entries, pending, results, verbs=verbs, categories=categories, ids=ids, items=items
+    )
+    results.extend(landed)
     return Applications(tuple(results), tuple(relied))
+
+
+LANDED_CONFIDENCE = 0.9
+"""The confidence of a rule 20 entry when the dropped application named none (an app's asserted
+record still gets 1.0, rule 4)."""
+LANDED_TTL = timedelta(days=3)
+"""How long a rule 20 situation stays when the dropped application gave no usable ``until``: it
+reaches the exit check like every situation, as rule 12's episode does (#1321 review F2)."""
+RECORD_ARG = "record"
+"""The record argument's name when the dropped verb is unknown or declares none (#1321 F1)."""
+
+
+def _bound_index(verb: Verb | None, application: VerbApplication) -> object:
+    """The record index an application names: by its verb's record argument, else ``record``."""
+    name = verb.record_arg.name if verb is not None and verb.record_arg is not None else RECORD_ARG
+    return application.args.get(name)
+
+
+def _landed_placement(
+    application: VerbApplication, category: Category | None, at: datetime
+) -> dict[str, JsonValue]:
+    """The tier and ``until`` a rule 20 observe carries: the dropped application's when usable,
+    and a situation always gets an ``until`` so it leaves the surfaces in time (#1321 F2)."""
+    placement: dict[str, JsonValue] = {}
+    tier = application.args.get("tier")
+    if tier not in (Tier.PROFILE.value, Tier.SITUATION.value):
+        tier = None
+    default = category.default_tier if category is not None else None
+    effective = Tier(tier) if isinstance(tier, str) else default or Tier.SITUATION
+    if isinstance(tier, str):
+        placement["tier"] = tier
+        reason = application.args.get("tier_reason")
+        if isinstance(reason, str) and reason.strip():
+            placement["tier_reason"] = reason
+    if effective is not Tier.SITUATION:
+        return placement
+    until = None
+    raw = application.args.get("until")
+    if isinstance(raw, str):
+        try:
+            parsed = datetime.fromisoformat(raw)
+        except ValueError:
+            parsed = None
+        if parsed is not None and parsed.tzinfo is not None and parsed > at:
+            until = parsed
+    placement["until"] = (until or at + LANDED_TTL).isoformat()
+    return placement
+
+
+def _land_dropped_records(
+    entries: Entries,
+    pending: Sequence[Pending],
+    results: Sequence[Applied | Dropped],
+    *,
+    verbs: Mapping[str, Verb],
+    categories: Mapping[str, Category],
+    ids: Callable[[], str],
+    items: Mapping[str, tuple[str, str]],
+) -> list[Applied | Dropped]:
+    """Rule 20 (#1318): an app event's record whose every binding application was dropped is
+    observed as its own entry, so the app's facts never vanish with a model's bad verb.
+
+    An unknown verb binds by its ``record`` argument. Held work (ADR-0039) keeps its one entry:
+    the record reinforces it. A situation keeps the dropped application's tier and ``until``,
+    else gets ``LANDED_TTL``. A record no application bound was left out by the model's
+    judgment, and stays out.
+    """
+    observe = verbs.get("observe")
+    if observe is None:
+        return []
+    placed: set[tuple[str, int]] = set()
+    orphans: dict[tuple[str, int], tuple[Pending, Dropped]] = {}
+    for item, result in zip(pending, results, strict=False):
+        index = _bound_index(verbs.get(item.application.verb), item.application)
+        if isinstance(index, bool) or not isinstance(index, int):
+            continue
+        if not 0 <= index < len(item.records):
+            continue
+        key = (item.actor.event_id, index)
+        if isinstance(result, Applied):
+            placed.add(key)
+        elif item.actor.source_app is not None and not item.actor.user and not item.actor.core:
+            orphans.setdefault(key, (item, result))
+    landed: list[Applied | Dropped] = []
+    for key, (item, dropped) in orphans.items():
+        if key in placed:
+            continue
+        index = key[1]
+        record = item.records[index]
+        reason = f"rule 20: kept {item.actor.source_app}'s record after dropped {dropped.verb}"
+        category = categories.get(record.category)
+        held = find_held(entries.values(), category, record.data) if category else None
+        if held is None and category is not None:
+            # ADR-0046 point 4: the entry holding the app's handle, else one of the same
+            # identity, takes the record (its handle joins after the verbs) instead of a duplicate.
+            held = _holder_of(items.get(item.actor.event_id), category, record, entries)
+            held = held or find_same(entries.values(), category, record.data)
+        if held is not None and "reinforce" in verbs:
+            verb = verbs["reinforce"]
+            args: dict[str, JsonValue] = {"entry": held.entry_id, "record": index}
+        else:
+            verb = observe
+            confidence = item.application.args.get("confidence")
+            if (
+                isinstance(confidence, bool)
+                or not isinstance(confidence, int | float)
+                or not 0.0 <= confidence <= 1.0
+            ):
+                confidence = LANDED_CONFIDENCE  # a confidence that broke the verb breaks this too
+            args = {
+                "record": index,
+                "confidence": confidence,
+                **_landed_placement(item.application, category, item.actor.at),
+            }
+        application = VerbApplication(verb=verb.name, args=args, reason=reason)
+        landed.append(
+            apply_verb(
+                entries,
+                item.actor,
+                verb,
+                application,
+                records=item.records,
+                ids=ids,
+                categories=categories,
+            )
+        )
+    return landed
+
+
+def _holder_of(
+    item: tuple[str, str] | None,
+    category: Category,
+    record: ExtractRecord,
+    entries: Entries,
+) -> Entry | None:
+    """The active entry holding ``item``'s handle, when the record restates it: the same
+    category and identity, and no field both carry differs (a changed report is a new claim,
+    #1143)."""
+    if item is None:
+        return None
+    holder = find_holder(entries.values(), *item)
+    if holder is None or holder.category != category.name:
+        return None
+    if differs(category, record.data, holder.claim.data):
+        return None
+    mine, held = identity_key(category, record.data), identity_key(category, holder.claim.data)
+    if mine is not None and held is not None and mine != held:
+        return None  # another identity under the same handle: the item changed (#1143)
+    return holder
+
+
+def _handle_redirect(
+    application: VerbApplication,
+    item: tuple[str, str] | None,
+    records: Sequence[ExtractRecord],
+    entries: Entries,
+    categories: Mapping[str, Category],
+) -> VerbApplication | None:
+    """ADR-0046 point 3: an observe of an item whose app's handle an entry holds reinforces it."""
+    index = application.args.get("record")
+    if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(records):
+        return None
+    record = records[index]
+    name = application.args.get("category")
+    category = categories.get(name if isinstance(name, str) else record.category)
+    if category is None or item is None:
+        return None
+    links = application.args.get("links")
+    if isinstance(links, list) and any(
+        isinstance(link, dict) and link.get("kind") == "contradicts" for link in links
+    ):
+        return None  # rule 11 needs the link, as the identity redirect keeps it (#697, #1333 F4)
+    holder = _holder_of(item, category, record, entries)
+    if holder is None:
+        return None
+    reason = f"the entry holding {item[0]}'s handle {item[1]}; {application.reason}"
+    return VerbApplication(
+        verb="reinforce", args={"entry": holder.entry_id, "record": index}, reason=reason
+    )
 
 
 def _user_contradicts_app(

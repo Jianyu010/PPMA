@@ -66,6 +66,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      pull-requests: read # the head's PRs: a base other than the default branch takes no gate (#1298)
       statuses: write
     steps:
       - name: Fetch main's gate scripts (contents API, not git)

@@ -11,12 +11,13 @@ from typing import Any
 
 import pytest
 
+from ppma.core.commander import prompts
 from ppma.core.commander.commander import Commander
 from ppma.core.commander.proposal import CommandProposal
 from ppma.core.expiry import ExpiryPolicy
 from ppma.core.plugins.registry import PluginRegistry
-from ppma.core.surface.entry import EventSource
-from ppma.core.surface.layout import SurfaceLayouts
+from ppma.core.surface.entry import EventSource, Lifecycle
+from ppma.core.surface.layout import SURFACE_EXTERNAL, SurfaceLayouts, removal_marker
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.ports import EngineTrust, TrustLevel
@@ -173,3 +174,56 @@ async def test_model_written_receipts_keep_the_refusal() -> None:
     assert proposal.refusal is not None
     assert "health" in proposal.refusal.missing
     assert agent.requests == [], "receipts are never carried under a stamp the retry lowered"
+
+
+async def _wake_after_departure(
+    layouts: SurfaceLayouts, *, carried: bool
+) -> tuple[CommandProposal, FakeAgent]:
+    """Only a general entry on the surface; a health entry has left it. With ``carried`` the
+    decide layout's base still holds the health entry's old line (#1387)."""
+    state = InMemoryStateStore(clock=clock)
+    await seed_system(
+        state, (health_manifest(), shell_manifest(), _diet_manifest()), usage={HEALTH: "Health."}
+    )
+    health = entry("s1")
+    # Enough general entries that one departure stays under the flush share (FLUSH_SHARE).
+    general = [_general_entry().model_copy(update={"entry_id": f"g{n}"}) for n in range(1, 13)]
+    if carried:
+        layouts.render(
+            SPACE, SURFACE_EXTERNAL, (health, *general), {}, clock(), task=prompts.DECIDE_TASK
+        )
+    gone = health.model_copy(update={"lifecycle": Lifecycle(state="retired", reason="settled")})
+    await seed(state, SPACE, [entry_delta(gone), *(entry_delta(item) for item in general)])
+    engine = FakeAgent({"command.decide": decide(review="Nothing to do.")}, clock=clock)
+    commander = Commander(
+        state,
+        ClearedAgent(engine, EngineTrust.of(TrustLevel.CLOUD)),
+        PluginRegistry(state),
+        clock=clock,
+        ids=ids("plan"),
+        expiry=ExpiryPolicy(),
+        layouts=layouts,
+    )
+    proposal = await commander.wake(SPACE, woke(("surface_change",), ("g1",)))
+    return proposal, engine
+
+
+@pytest.mark.anyio
+async def test_a_departed_entry_the_layout_still_carries_counts_in_the_decide_labels() -> None:
+    """#1387: the removal marker keeps the health entry's old line in the cached base, so the
+    ask still carries health material and a general-only engine refuses it (ADR-0033)."""
+    layouts = SurfaceLayouts()
+    proposal, agent = await _wake_after_departure(layouts, carried=True)
+    assert proposal.skipped is not None
+    assert proposal.refusal is not None
+    assert "health" in proposal.refusal.missing
+    assert agent.requests == []
+    assert "s1" in layouts.held(SPACE, SURFACE_EXTERNAL, prompts.DECIDE_TASK)
+
+
+@pytest.mark.anyio
+async def test_a_layout_that_never_showed_the_entry_asks_as_before() -> None:
+    proposal, agent = await _wake_after_departure(SurfaceLayouts(), carried=False)
+    assert proposal.skipped is None
+    assert len(agent.requests) == 1
+    assert removal_marker("s1") not in _sent(agent)

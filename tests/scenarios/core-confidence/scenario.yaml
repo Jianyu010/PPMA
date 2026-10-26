@@ -1,0 +1,9 @@
+id: core-confidence
+title: The Core respects calibrated command confidence
+goal: A request results in a justified command, a question or an explicit non-action.
+family: core
+feature_issue: null
+owner: "@Jianyu010"
+status: active
+floor: nightly
+hard_invariants: default

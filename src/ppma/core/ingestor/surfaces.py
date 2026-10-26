@@ -23,13 +23,14 @@ from ppma.core.flow.labels import (
     Labeller,
     active_sources,
     entry_labels,
+    entry_sources,
     kept_labels,
     permitted,
     withheld_of,
 )
 from ppma.core.ingestor.prompts import stable_surface_blocks, surface_blocks
 from ppma.core.surface.entry import Entries, Entry, ensure_utc
-from ppma.core.surface.layout import SurfaceLayouts
+from ppma.core.surface.layout import SURFACE_EXTERNAL, SURFACE_INTERNAL, SurfaceLayouts
 from ppma.core.surface.render import OpenWorkItem, on_surface, render_surface, split
 from ppma.core.surface.size import DEFAULT_TRIM_THRESHOLD, measure, resistance_level
 from ppma.hyper_agent.ports.ask import ContextBlock
@@ -176,6 +177,16 @@ class Surfaces:
             self.space, external, internal, self.open_work, self.layouts, now, task=task
         )
 
+    def held(self, task: str) -> frozenset[str]:
+        """The ids the stable layouts of ``task`` still carry on both surfaces, departed entries
+        included (#1387); empty without a layout registry. An ask through those layouts counts
+        their labels, so a departed entry's old line stays covered (ADR-0033)."""
+        if self.layouts is None:
+            return frozenset()
+        return self.layouts.held(self.space, SURFACE_EXTERNAL, task) | self.layouts.held(
+            self.space, SURFACE_INTERNAL, task
+        )
+
     def size(self) -> int:
         """The rendered size of both surfaces, in estimated tokens."""
         external, internal = self.split()
@@ -223,7 +234,11 @@ class Surfaces:
         a refusal over them is never reduced away.
         """
         blocks = self.blocks(now=now, task=task)
-        labels = labeller.sensitivity(active_sources(self.entries))
+        # Both surfaces, and the departed entries whose old lines the layout still carries
+        # (#1387): rendered above, so ``held`` is exactly what these blocks hold.
+        labels = labeller.sensitivity(
+            active_sources(self.entries) | entry_sources(self.entries, self.held(task))
+        )
         external, internal = self.split()
         shown = tuple(entry.entry_id for entry in (*external, *internal))
         # Each entry's transitive labels are only needed when a retry renders the view, so they

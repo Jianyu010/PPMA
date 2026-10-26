@@ -20,9 +20,14 @@ class InferenceError(Exception):
     exact egress is unknown. Each failed invocation must raise its own exception instance:
     wrappers update ``calls`` as they propagate it, so reusing an old error object across
     independent invocations would double-count and violate this accounting contract.
+
+    ``reason`` is the engine's own account of the failure (a CLI's error event, say), already
+    one redacted line safe to show the owner and to log; ``None`` when the engine gave none
+    (#1345).
     """
 
     calls: int = 1
+    reason: str | None = None
 
 
 class TransientInferenceError(InferenceError):

@@ -5,6 +5,9 @@ same width as left padding (so "PPMA is listening." stays visible beside it), no
 the sheet is not modal; closing removes the padding. Below 820px the sheet still slides over a
 dimmed home. The right pane is too narrow for feed and orbit side by side until 1440px, so there
 they stack, as on a narrow window.
+
+#1342: only "What PPMA knows" moves the home (``body.sheet-push``); a settings sheet sits over the
+home's left side and leaves it, orbit included, where it was.
 """
 
 import re
@@ -35,24 +38,38 @@ def test_wide_window_docks_the_sheet_and_moves_the_home_right() -> None:
     docked = _media("(min-width: 820px)")
     assert "--sheet-w: clamp(" in docked
     assert ".sheet { width: var(--sheet-w);" in docked
-    assert "body.sheet-open #app { padding-left: var(--sheet-w); }" in docked
+    assert "body.sheet-push #app { padding-left: var(--sheet-w); }" in docked
     # No dimmed backdrop beside a docked sheet.
     assert ".scrim { display: none; }" in docked
 
 
 def test_closing_the_sheet_restores_the_full_width_home() -> None:
-    # The padding exists only while body has sheet-open, and closing removes that class.
-    assert re.findall(r"padding-left: var\(--sheet-w\)", STYLES) == ["padding-left: var(--sheet-w)"]
+    # The padding exists only while body has sheet-push, and closing removes that class.
+    assert re.findall(r"\S+ #app \{ padding-left: var\(--sheet-w\)", STYLES) == [
+        "body.sheet-push #app { padding-left: var(--sheet-w)"
+    ]
     close = MAIN.split("function closeSheet()", 1)[1].split("\n  }\n", 1)[0]
-    assert 'document.body.classList.remove("sheet-open");' in close
+    assert 'document.body.classList.remove("sheet-open", "sheet-push");' in close
+
+
+def test_only_what_ppma_knows_moves_the_home() -> None:
+    # #1342: openSheet sets sheet-push for knows and clears it for every settings page, so a
+    # settings sheet never pads or restacks the home and the orbit stays in view.
+    open_sheet = MAIN.split("function openSheet(page)", 1)[1].split("\n  }\n", 1)[0]
+    assert 'document.body.classList.toggle("sheet-push", page === "knows");' in open_sheet
+    assert "body.sheet-open #app" not in STYLES
+    assert "body.sheet-open .home" not in STYLES
+    assert "body.sheet-open .orbit" not in STYLES
+    # A sheet over the still home keeps its edge shadow.
+    assert "body:not(.sheet-push) .sheet { box-shadow:" in _media("(min-width: 820px)")
 
 
 def test_the_right_pane_stacks_feed_and_orbit_until_both_fit() -> None:
     stacked = _media("(min-width: 820px) and (max-width: 1440px)")
-    assert "body.sheet-open .home.linked { display: block; padding: 0; }" in stacked
-    assert "body.sheet-open .orbit-side { position: static;" in stacked
+    assert "body.sheet-push .home.linked { display: block; padding: 0; }" in stacked
+    assert "body.sheet-push .orbit-side { position: static;" in stacked
     # Percent, not vw: the orbit sits in the pane, not the window, so it never overflows it.
-    assert "body.sheet-open .orbit { width: min(340px, 86%); }" in stacked
+    assert "body.sheet-push .orbit { width: min(340px, 86%); }" in stacked
 
 
 def test_narrow_window_keeps_the_overlay_and_main_js_matches_the_breakpoint() -> None:
@@ -80,3 +97,46 @@ def test_narrowing_with_a_sheet_open_moves_focus_into_it() -> None:
     assert "!sheet.hidden" in on_dock_change
     assert "sheet.contains(document.activeElement)" in on_dock_change
     assert 'sheet.querySelector(".icon-btn")?.focus()' in on_dock_change
+
+
+def test_the_knows_button_stays_beside_a_settings_sheet() -> None:
+    # #1346: the knows button sits in the titlebar under the fixed sheet; beside a settings sheet
+    # it moves past the sheet's edge, so What PPMA knows stays one click away. The selector
+    # outranks the macOS shell's `left: 80px`.
+    docked = _media("(min-width: 820px)")
+    assert (
+        "body.sheet-open:not(.sheet-push) .knows-btn { left: calc(var(--sheet-w) + 12px); }"
+        in docked
+    )
+
+
+def test_a_settings_sheet_leaves_every_orbit_bubble_in_view_on_a_stacked_home() -> None:
+    # #1346: up to 900px the home stacks and centres the orbit, which a settings sheet would
+    # half cover; the orbit side starts at the sheet's edge instead.
+    stacked = _media("(min-width: 820px) and (max-width: 900px)")
+    assert (
+        "body.sheet-open:not(.sheet-push) .orbit-side { padding-left: var(--sheet-w); }" in stacked
+    )
+
+
+def test_the_feed_under_a_docked_settings_sheet_is_inert() -> None:
+    # #1346: a docked sheet is not modal, so the feed it covers is inert while a settings page is
+    # docked; dock() recomputes it on open (after unhiding), on close and on a breakpoint change.
+    dock = MAIN.split("const dock = () => {", 1)[1].split("\n  };\n", 1)[0]
+    assert (
+        'feedRoot.inert = DOCKED.matches && !sheet.hidden && sheet.dataset.page !== "knows";'
+        in dock
+    )
+    assert "orbitRoot.inert" not in MAIN
+    # The gear sits in the bottom-left corner, under any open sheet.
+    assert "gear.inert = !sheet.hidden;" in dock
+    open_sheet = MAIN.split("function openSheet(page)", 1)[1].split("\n  }\n", 1)[0]
+    assert open_sheet.index("sheet.hidden = false;") < open_sheet.index("dock();")
+    close = MAIN.split("function closeSheet()", 1)[1].split("\n  }\n", 1)[0]
+    # Inert lifts before focus returns to where it was, which may be in the feed.
+    assert (
+        close.index("sheet.hidden = true;")
+        < close.index("dock();")
+        < close.index("lastFocus?.focus?.();")
+    )
+    assert "dock();" in MAIN.split("const onDockChange = ", 1)[1].split("\n", 1)[0]

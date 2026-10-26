@@ -1,0 +1,15 @@
+# Every hour, the watchdog asks whether a nightly completed on main in the last 26 hours (#1304).
+# A missed night opens one `Nightly missing (date)` issue within an hour of the window closing,
+# so it is visible by the next morning in Asia/Shanghai. Install with
+# tools/ci/install-nightly-timers.
+[Unit]
+Description=Check that a PPMA nightly completed in the last 26 hours (#1304)
+
+[Timer]
+OnCalendar=hourly
+AccuracySec=1min
+Persistent=true
+Unit=nightly-watchdog.service
+
+[Install]
+WantedBy=timers.target

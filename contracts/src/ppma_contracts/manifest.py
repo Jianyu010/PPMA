@@ -72,6 +72,14 @@ class EventTypeDecl(ContractModel):
             "unlabelled, which PPMA treats as health, financial and personal at once."
         ),
     )
+    responds_to_ppma: bool = Field(
+        default=True,
+        description=(
+            "False: an event of this type reports activity the app observes (the user's, other "
+            "people's, bots'), never a response to something PPMA did, so PPMA never treats it "
+            "as one it cannot place (ADR-0032 Amendment 3). Absent: it may be a response."
+        ),
+    )
 
 
 class ToolHolding(StrEnum):

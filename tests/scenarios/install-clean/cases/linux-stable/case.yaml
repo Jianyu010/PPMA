@@ -1,0 +1,15 @@
+id: linux-stable
+title: Install the current stable release on Linux
+tier: weekly
+status: probation
+implementation: documented
+differs_by: state
+platforms: [linux]
+backends: [any]
+budget: {calls: 1, minutes: 5}
+setup: {profile: clean-install, channel: stable}
+steps:
+  - install: {platform: linux, channel: stable}
+predicates:
+  - install: {channel: stable, startup: succeeds}
+source_tests: [tests/api/test_install_channels.py]

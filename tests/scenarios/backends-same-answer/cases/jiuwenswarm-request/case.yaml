@@ -1,0 +1,16 @@
+id: jiuwenswarm-request
+title: JiuwenSwarm request preserves the caller's provenance
+tier: weekly
+status: probation
+implementation: documented
+differs_by: route
+platforms: [linux]
+backends: [jiuwenswarm]
+budget: {calls: 4, minutes: 3}
+setup: {profile: fresh}
+steps:
+  - request: "Summarize the fictional project Atlas."
+  - wait: settled
+predicates:
+  - ledger: {kind: decision, count: ">=1"}
+source_tests: [tests/live/test_live_jiuwenswarm_a2a.py, tests/api/test_engine_wiring.py]

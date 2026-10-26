@@ -2,8 +2,9 @@
 
 The split is a derived view, never stored. An entry renders as its id, category, claim, origin,
 confidence, tier, ``until``, links, ``challenged`` (#1143), ``unplaced`` (#262), ``holder``
-(ADR-0039), open work, evidence count and times: never the evidence list (spec §14 rule 6). The
-rendering is JSON text, one entry per line, in ascending creation order (then id).
+(ADR-0039), ``handles`` (ADR-0046), open work, evidence count and times: never the evidence
+list (spec §14 rule 6). The rendering is JSON text, one entry per line, in ascending creation
+order (then id).
 """
 
 import json
@@ -14,7 +15,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict
 
 from ppma.core.surface.challenges import Challenge, challenges
-from ppma.core.surface.entry import AwareUtc, Entry, JsonValue
+from ppma.core.surface.entry import AwareUtc, Entry, Handle, JsonValue
 
 DEFAULT_THRESHOLD = 0.5
 """Confidence at or above which an active entry is on the external surface (spec §5)."""
@@ -135,6 +136,8 @@ def render_entry(
         }
     if entry.hold is not None:
         rendered["holder"] = render_hold(entry)
+    if entry.handles:
+        rendered["handles"] = [render_handle(handle) for handle in entry.handles]
     if open_work:
         rendered["open_work"] = [_render_open_work(item) for item in open_work]
     rendered["evidence_count"] = entry.evidence_count
@@ -142,6 +145,16 @@ def render_entry(
     rendered["last_seen"] = entry.times.last_seen.isoformat()
     rendered["last_changed"] = entry.times.last_changed.isoformat()
     return rendered
+
+
+def render_handle(handle: Handle) -> dict[str, JsonValue]:
+    """One app's address of the item (ADR-0046): what the Commander needs to command it."""
+    shown: dict[str, JsonValue] = {"app": handle.app, "id": handle.item_id}
+    if handle.container is not None and handle.kind is not None:
+        shown[handle.kind] = handle.container
+    if handle.changeable is not None:
+        shown["changeable"] = handle.changeable
+    return shown
 
 
 def render_hold(entry: Entry) -> dict[str, JsonValue]:

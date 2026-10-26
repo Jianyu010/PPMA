@@ -47,8 +47,8 @@ hints at the component or port closest to them.
 |---|---|---|---|---|
 | **North** | Apps: native apps (App SDK), or existing third-party apps through `ppma-bridge` connectors | The user's world: facts in, commands out | **North contract v0** (`docs/contract.md`), public and versioned | Built; bridge planned (#137) |
 | **West** | Agents that *consult* PPMA (a chat agent, the user's assistant) | Read-only use of memory; what they do comes back as ordinary events from the north (ADR-0020) | Memory views, `explain`, `recall` (planned), exposed over MCP | Views and `explain` built; `recall` and MCP planned (#94) |
-| **East** | Third-party agents (Claude Code, Codex, opencode, …) | Work PPMA *delegates*: autonomous, bounded, results are proposals | HyperAgent's `Harness` port, called by Missions | One bounded call per dispatch (ADR-0022); with live Claude Code, a confined process per mission (#164); containers planned |
-| **South** | Model vendors (LLM, VLM, JEV); storage backends (SQLite; Mem0-like systems only as a derived index) | What PPMA *runs on*: no autonomy, called and answered | HyperAgent's `ask` port; Storage ports | Built (fake, record/replay, headless Claude Code, OpenAI-compatible; SQLite) |
+| **East** | Third-party agents (Claude Code, Codex, opencode, JiuwenSwarm, …) | Work PPMA *delegates*: autonomous, bounded, results are proposals | HyperAgent's `Harness` port, called by Missions | One bounded call per dispatch (ADR-0022); with live Claude Code, a confined process per mission (#164); a JiuwenSwarm gateway over A2A, text-only (#807); containers planned |
+| **South** | Model vendors (LLM, VLM, JEV); storage backends (SQLite; Mem0-like systems only as a derived index) | What PPMA *runs on*: no autonomy, called and answered | HyperAgent's `ask` port; Storage ports | Built (fake, record/replay, headless Claude Code, OpenAI-compatible, a JiuwenSwarm gateway over A2A as one bounded ask; SQLite) |
 
 **How other software plugs in.** As an app (north: the contract, or a bridge connector), as a
 consulting agent (west: read-only memory), or as an engine (south/east: an adapter behind a
@@ -346,6 +346,19 @@ isolated by `ContextVar`, cleared after Core handling. No prompt, context, attac
 message ID or exception message is logged by these diagnostics. Together with
 `/_local/status` activity timings, this distinguishes lane queueing, model wall time and
 the remaining commit/delivery interval without changing inference, retries or persisted state.
+
+**Cache-reset attribution (#1380).** Two more no-prompt log lines say why a full-surface ask
+paid for its prompt again. Each Codex Core ask on a session logs `codex session task=…
+start=resume|fresh reason=… slot=…`, where the reason is one of `resumed`, `none` (no session
+kept), `busy` (another ask of the same task holds its session or its slot 0), `idle` (expired,
+or swept as idle by another partition's ask), `max_turns`, `growth`, `delta` (the surface
+rebased), `too_large` or `compacted`. A Core CLI ask runs in a stable cwd slot (#951), and a
+codex session belongs to its slot; session-mode codex asks take the lowest free slot of **their
+task's own** directory (#1399), so another task's ask never pushes one off its warm session. Each stable-layout render logs `surface
+layout render task=… label=… reason=… appended=… log_lines=… base_tokens=…`, where the reason
+is `appended` or the rebase cause: `first`, `idle`, `left` (an entry left the surface),
+`settled` (answered open work settled), `costly` (rent or buy) or `long_log`. `core.surface`
+stays pure: `SurfaceLayouts` hands a `LayoutRender` to an observer, and bootstrap logs it.
 
 ### Epistemic Core — `src/ppma/core/` (built; `{surface,plugins,skeleton,ingestor,commander,v0}/`)
 
@@ -714,6 +727,26 @@ base). The fake agent is used by
 all tests and by `ppma serve --profile fake`, the mock backend app repos develop against. The
 ports are internal and unversioned until they need to be published.
 
+**JiuwenSwarm over A2A (#807).** JiuwenSwarm is an agent system, not a model vendor: its opt-in
+A2A gateway is one more engine behind the same ports, never a chat-completions endpoint. Selecting
+`jiuwenswarm-a2a` as the main backend asks it once per request (one `SendMessage` carrying one text
+part, a fresh message and context identity per attempt) and reads only the final `response`
+artifact; working-state, reasoning and tool traces never enter PPMA's answers, evidence or logs.
+The same slot is offered to the dispatch roster as a text-only candidate with its own
+`JiuwenSwarmA2AHarness`; a dispatch with a tool scope, a stop condition or a hard token/cost budget
+never routes there, and the gateway never gets a workspace. Only an inline text attachment travels
+with an ask: a picture, a binary file or a URI the remote would fetch is refused rather than
+answered without it. The endpoint is owner-configured, its bearer token lives in the OS keychain
+bound to that URL, and the backend is saved only after the owner attests the deployment profile this
+client was written against (pinned release, tools disabled or read-only, reasoning not exposed). Save
+admits only what the transport admits (plain `http` to a literal loopback host with the explicit
+switch, `https` otherwise) without resolving DNS, and the bounded transport then resolves the
+endpoint once and pins the address, follows no redirects, caps the response — sized to the request
+the gateway echoes — permits plain `http` only for an all-loopback gateway behind the switch and
+requires `https` for a remote one. Remote usage is unknown: answers report it as unknown and a hard
+cost ceiling is refused before egress, and a submission whose outcome cannot be proven is never
+retried.
+
 **In HyperAgent** (planned, #162): routing and fallback chains (#156), vendor translation, strict
 answer validation and honest provenance (#155), timeouts, retries and budgets (#157; no rate limits, ADR-0028 Amendment 1),
 record/replay per service class (#158), shadow runs (#160), and a
@@ -776,15 +809,23 @@ deadline falls back to a rule. The core decides when to escalate; HyperAgent ret
 Types that cross a component boundary, the Protocols every component publishes, and domain-free
 utilities (ids, time). Nothing in it does work, and it imports nothing from any component.
 
-**Build version (#1262, ADR-0021 Amendment 13).** `common.version` is where PPMA's version comes
-from: a `main` commit is a dev build of the next release, `X.(Y+1).0.devN`, with `X.Y` from the
-newest ancestor stable tag `ppma-vX.Y.0` (`0.0` before one) and `N` the commits since it
-(`git rev-list --count`, the compare API's `ahead_by`); the tagged commit is `X.Y.0`. No PR writes it; `pyproject.toml`'s version is only the floor the release PR sets.
+**Build version (#1262, #1303, #1337, ADR-0021 Amendments 14 and 15).** `common.version` is where PPMA's version
+comes from. The patch number belongs to the nightly: a stable release is `X.Y.0`, a `main` commit
+that passed the full nightly is tagged `ppma-vX.Y.(Z+1)` by the nightly's `tag` job
+(`scripts/ci_nightly_tag.py`), and a commit between tags is a dev build of the next nightly,
+`X.Y.(Z+1).devN`, with `X.Y.Z` from the newest ancestor `ppma-vX.Y.Z` tag (stable or nightly;
+`0.0.0` before one, so `0.0.1.devN`) and `N` the merges into `main` since it
+(`git rev-list --first-parent --count`; through the API, a first-parent walk of the compare
+response's commits); a tagged commit is its tag's version. No PR writes it;
+`pyproject.toml`'s version is only the floor the release PR sets. Wherever a stable version is
+chosen (the installer's `stable` channel, the release job, the upgrade test, signed connectors) it
+is `X.Y.0` only; `PPMA_CHANNEL=nightly` installs the newest `X.Y.Z`.
 `scripts/install.sh` runs the module by path before PPMA is installed (git for a checkout with
 history, the compare API for its shallow clone) and records the result in `desktop.json` and the
 tool environment's `install.json`. The running PPMA (`build_version()`) reads that record, then
 its own checkout's git (`+dirty` with local edits), then the installed floor `+unknown`, and names
-it in `ppma --version`, `/_local/status` (`version`), provenance (`Source.app_version`) and the
+it in `ppma --version`, `/_local/status` (`version`), `/_local/about` (with the commit, the
+install record and the platform, for Settings → General → About PPMA, #1314), provenance (`Source.app_version`) and the
 backup and export manifests; the tray shows `desktop.json`'s. Standard library only. Under
 #152 no component imports another: they depend on `common`, and only `bootstrap` wires
 implementations together. Inside a component, modules form a star (one orchestrator; leaf modules
@@ -800,7 +841,7 @@ import only `common` and the component's own `_common`). Until then, CI enforces
 | Epistemic Core | `core.core` (the `Core` seam), `triggers`, `decisions`, `records`, `observations`, `calibration`, `expiry`, `commit`, `credentials` (app tokens as committed records, ADR-0030), `flow` (labels, clearances, rule 13; ADR-0033), `dispatch_diagnostics`, `asking`, `views`; `core.facade` (facade: `commits`, `events`, `wake`, `timers`, `imports`, `flow`); `core.surface.*` (entry, primitives, verbs, categories, render, chunking, size); `core.plugins.*`; `core.skeleton.*` (nodes, links, explain); `core.ingestor.*`; `core.commander.*` (plans, plan_check, tools, wakes, work) | bridge re-check of flow policy (#137); media routing live; Codex/opencode agents |
 | Missions | `missions.sandbox`, `worker`, `staging` | scope (#169); long-lived missions (#170); durability (#171); isolation (#164) |
 | Storage | `storage.ports.read`, `write`, `backup`; `storage.adapters.memory`, `sqlite`, `files`, `backup` | other backends; a derived index builder |
-| HyperAgent | `hyper_agent.ports.{types, harness, errors, ask, tasks}`; `hyper_agent.adapters.agents.{fake, claude_code, _sandbox, openai_compat, llm_client, replay, routing}`, `adapters.harnesses.ask`, `adapters.replay.cassette` | #154–#161, #165; JEV (#91), Qwen-VL (#90) |
+| HyperAgent | `hyper_agent.ports.{types, harness, errors, ask, tasks}`; `hyper_agent.adapters.agents.{fake, claude_code, _sandbox, openai_compat, llm_client, replay, routing, jiuwenswarm}`, `adapters.harnesses.{ask, roster, jiuwenswarm_a2a, jiuwenswarm_http}`, `adapters.replay.cassette` | #154–#161, #165; JEV (#91), Qwen-VL (#90) |
 | Common | `common.version` (the build version, #1262) | boundary types and Protocols (#152) |
 | Composition | `bootstrap.build(profile)`, `bootstrap.wiring` (agents, the object graph, plug-in dirs), `bootstrap.data_dir`, `bootstrap.backups`, `bootstrap.suite_guide`, `cli` (`serve`, `backup`, `restore`) | the agent routing table as configuration |
 
@@ -850,7 +891,12 @@ Three levels, raw to meaning:
    changes after. An app's own record stays (rule 10): the user's entry (for *Forget this*, "the
    user asked PPMA not to rely on this") stands beside it, linked `contradicts`, prevails as the
    newer claim and marks the record `challenged` on every surface (`core/surface/challenges.py`,
-   #1143) until that app reports a change, which takes the user's entry back (spec §14 rule 19).
+   #1143) until that app reports a change, which takes the user's entry back (spec §14 rule 19). An
+   app's record a model bound to a verb that was dropped (an entry id that does not exist) is
+   observed as its own entry, never lost (spec §14 rule 20, #1318). One item several apps
+   report is one entry holding each app's handle: its item id, container and `changeable`
+   (ADR-0046, `core/surface/handles.py`, `core/ingestor/handles.py`). Only the Core sets
+   handles; the Commander sees them and the read-only guard reads the target app's.
 3. **Skeleton** — the permanent record of what PPMA did and why: a node per event, entry,
    decision, command, outcome, mission, plan and plug-in version, with typed links and a one-line
    summary, written in the same commit as the change. `explain` reads it.
@@ -865,12 +911,14 @@ gate and jurisdiction see both. Rendering shows id, category, claim, key data, o
 tier, `until`, links, open work, evidence count and times, **never the replicas** (spec §14 rule 6).
 A task that reads a full surface renders it through the stable, append-only layout
 (`core/surface/layout.py`, #677): per `(space, surface, task)`, the remembered base verbatim, then an append-only log of the lines
-that changed since under a fixed separator (a later line for an id wins). It rebases to the plain
-rendering when a shown entry left the surface or its shown answered open work settled (the ask's labels
-must cover every line), when idle,
-when the log outgrows the base, or once re-sending the log has cost one
-rebase at `PPMA_CACHE_PRICE_RATIO` (rent or buy), so a provider's token-prefix cache holds
-across asks. The gate's slice and a
+that changed since under a fixed separator (a later line for an id wins). An entry that left
+the surface, by any path, appends a removal marker and keeps its old line in the base (#1387);
+every stable-layout ask counts the ids the layout still carries (`SurfaceLayouts.held`) in its
+labels, so each line it sends stays covered (ADR-0033). It rebases to the plain rendering when a
+departed line showed an answered command or dispatch, or a shown answered open work settled,
+when idle, when the log outgrows the base, when departed lines pass `FLUSH_SHARE` of it, or once
+re-sending the log and those lines has cost one rebase at `PPMA_CACHE_PRICE_RATIO` (rent or
+buy), so a provider's token-prefix cache holds across asks. The gate's slice and a
 sliced trim are partial views and always render plain.
 
 **The only memory rules** are nine primitives in pure code (`core/surface/primitives.py`):

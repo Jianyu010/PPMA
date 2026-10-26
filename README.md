@@ -16,6 +16,7 @@ the south. Details: [`ARCHITECTURE.md`](ARCHITECTURE.md) §2.
 - Architecture: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 - North contract (apps ⇄ PPMA): [`docs/contract.md`](docs/contract.md)
 - Decisions: [`docs/adr/`](docs/adr/README.md)
+- Development board: [`docs/dashboard.md`](docs/dashboard.md)
 - Vision: [`docs/vision/`](docs/vision/)
 
 ## Install the PPMA app
@@ -35,9 +36,12 @@ On Windows, run this in PowerShell:
 gh api repos/Jianyu010/PPMA/contents/scripts/install.ps1 -H 'Accept: application/vnd.github.raw' | iex
 ```
 
-It installs the newest **stable** version, the newest `ppma-v*` tag (released every other Friday,
-ADR-0021 Amendment 4); until the first one exists it installs `main` and says so. `PPMA_CHANNEL=main`
-installs the **rolling** version (`main` as it is now), `PPMA_REF=<branch or tag>` pins one:
+It installs the newest **stable** version, the newest `ppma-vX.Y.0` tag (released every other
+Friday, ADR-0021 Amendment 4); until the first one exists it installs `main` and says so.
+`PPMA_CHANNEL=nightly` installs the newest **nightly** build, the newest `ppma-vX.Y.Z` tag (a `main`
+commit that passed the full nightly, Amendment 14; connectors download only on stable),
+`PPMA_CHANNEL=main` the **rolling** version (`main` as it is now), and `PPMA_REF=<branch or tag>`
+pins one:
 
 ```bash
 gh api repos/Jianyu010/PPMA/contents/scripts/install.sh -H 'Accept: application/vnd.github.raw' | PPMA_CHANNEL=main sh

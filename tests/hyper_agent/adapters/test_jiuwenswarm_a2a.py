@@ -5,6 +5,7 @@ exercise JSON-RPC protocol parsing and preflight with a fake async transport onl
 """
 
 import asyncio
+import json
 from collections.abc import Callable
 from datetime import UTC, datetime
 from itertools import count
@@ -15,7 +16,9 @@ import pytest
 
 from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_a2a import (
     MAX_REPORT_BYTES,
+    MAX_RESPONSE_BYTES,
     JiuwenSwarmA2AHarness,
+    parse_final_response,
 )
 from ppma.hyper_agent.ports.errors import (
     BudgetExhaustedError,
@@ -330,6 +333,205 @@ def test_auxiliary_tool_artifact_cannot_contaminate_final_answer(tmp_path: Path)
     result = asyncio.run(_harness(FakeTransport(response)).run(_envelope(tmp_path)))
     assert result.report == "final"
     assert "HIDDEN_TOOL_TRACE" not in result.log
+
+
+def test_a_streamed_answer_is_reported_once(tmp_path: Path) -> None:
+    """One part per token plus the assembled text is the pinned gateway's real reply shape."""
+
+    def response(payload: dict[str, Any]) -> dict[str, Any]:
+        return _result(
+            payload,
+            artifacts=[
+                {
+                    "name": "response",
+                    "parts": [
+                        {"text": "alpha"},
+                        {"text": "beta"},
+                        {"text": "gamma"},
+                        {"text": "alpha beta gamma"},
+                    ],
+                }
+            ],
+        )
+
+    result = asyncio.run(_harness(FakeTransport(response)).run(_envelope(tmp_path)))
+    assert result.report == "alpha beta gamma"
+
+
+def test_parts_that_are_not_a_restatement_are_kept_in_order(tmp_path: Path) -> None:
+    def response(payload: dict[str, Any]) -> dict[str, Any]:
+        return _result(
+            payload,
+            artifacts=[
+                {
+                    "name": "response",
+                    "parts": [{"text": "First paragraph."}, {"text": "Second paragraph."}],
+                }
+            ],
+        )
+
+    result = asyncio.run(_harness(FakeTransport(response)).run(_envelope(tmp_path)))
+    assert result.report == "First paragraph.\nSecond paragraph."
+
+
+def test_the_recorded_wire_reply_is_read_as_one_answer() -> None:
+    """The fixture is what the pinned gateway served, not a hand-written shape (#807)."""
+    path = (
+        Path(__file__).parents[2]
+        / "live"
+        / "fixtures"
+        / "jiuwenswarm"
+        / "jiuwenswarm-dispatch-reply.json"
+    )
+    response = json.loads(path.read_text(encoding="utf-8"))
+    task = response["result"]["task"]
+    assert parse_final_response(response, response["id"], task["contextId"]) == "pong"
+
+
+def test_the_synthetic_denied_tool_reply_reports_only_the_answer() -> None:
+    """Synthetic regression: leading tool Parts are filtered, then the answer is assembled.
+
+    This fixed-ID, fixed-text projection models the 2026-10-26 gateway's observed part
+    sequence; it is not a recorded wire reply or proof of server-side enforcement.
+    """
+    path = (
+        Path(__file__).parents[2]
+        / "live"
+        / "fixtures"
+        / "jiuwenswarm"
+        / "jiuwenswarm-tool-denied-synthetic.json"
+    )
+    response = json.loads(path.read_text(encoding="utf-8"))
+    task = response["result"]["task"]
+    parts = [part["text"] for part in task["artifacts"][0]["parts"]]
+    report = parse_final_response(response, response["id"], task["contextId"])
+
+    assert parts[0].startswith("[tool_call] "), "the fixture must carry the tool event"
+    assert report == parts[-1]
+    assert "[tool_call]" not in report
+    assert "[tool_result" not in report
+    assert not report.startswith("[PERMISSION_DENIED]")
+    # The stripped stream is not the assembled part, so a naive restatement check would report
+    # the answer twice rather than once.
+    assert "".join(parts[:-1]) != parts[-1]
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        ["`echo", "ppma", "-probe`", "`echo ppma-probe`"],
+        ["你好", "!很", "高 兴", "见到你。", "你好!很高兴见到你。"],
+    ],
+)
+def test_a_stream_stripped_between_parts_is_reported_once(parts: list[str]) -> None:
+    """The gateway strips each part, so the stream can differ from the answer by whitespace only."""
+    response = {
+        "jsonrpc": "2.0",
+        "id": "r1",
+        "result": {
+            "task": {
+                "id": "t1",
+                "contextId": "c1",
+                "status": {"state": "TASK_STATE_COMPLETED"},
+                "artifacts": [{"name": "response", "parts": [{"text": p} for p in parts]}],
+            }
+        },
+    }
+    assert parse_final_response(response, "r1", "c1") == parts[-1]
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        ["[tool_call] bash"],
+        ["[tool_call] bash", "[PERMISSION_DENIED] Denied by rule: tools.bash"],
+        ["[tool_result:bash] output"],
+    ],
+)
+def test_a_reply_carrying_only_tool_traces_is_refused(parts: list[str]) -> None:
+    """With nothing but traces there is no answer, and the traces must not become one."""
+    response = {
+        "jsonrpc": "2.0",
+        "id": "r1",
+        "result": {
+            "task": {
+                "id": "t1",
+                "contextId": "c1",
+                "status": {"state": "TASK_STATE_COMPLETED"},
+                "artifacts": [{"name": "response", "parts": [{"text": p} for p in parts]}],
+            }
+        },
+    }
+    with pytest.raises(PermanentInferenceError, match="tool traces"):
+        parse_final_response(response, "r1", "c1")
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        ["[", "tool_call", "] bash", "[tool_call] bash"],
+        ["a valid answer", "[tool_result:bash] output"],
+        ["a valid answer", "[PERMISSION_DENIED] Denied by rule: tools.bash"],
+    ],
+)
+def test_tool_marker_after_answer_text_refuses_instead_of_leaking_stream(
+    parts: list[str],
+) -> None:
+    """A marker after answer text starts is ambiguous, even in a final assembled part (F1)."""
+    response = {
+        "jsonrpc": "2.0",
+        "id": "r1",
+        "result": {
+            "task": {
+                "id": "t1",
+                "contextId": "c1",
+                "status": {"state": "TASK_STATE_COMPLETED"},
+                "artifacts": [{"name": "response", "parts": [{"text": p} for p in parts]}],
+            }
+        },
+    }
+    with pytest.raises(PermanentInferenceError, match="mixes tool traces"):
+        parse_final_response(response, "r1", "c1")
+
+
+def test_a_tool_trace_before_the_answer_is_dropped(tmp_path: Path) -> None:
+    """A refused or completed tool call is working state: the report is the answer after it."""
+
+    def response(payload: dict[str, Any]) -> dict[str, Any]:
+        return _result(
+            payload,
+            artifacts=[
+                {
+                    "name": "response",
+                    "parts": [
+                        {"text": "[tool_call] bash"},
+                        {
+                            "text": "[tool_result:bash] [PERMISSION_DENIED] "
+                            "Denied by rule: tools.bash"
+                        },
+                        {"text": "the answer"},
+                    ],
+                }
+            ],
+        )
+
+    result = asyncio.run(_harness(FakeTransport(response)).run(_envelope(tmp_path)))
+    assert result.report == "the answer"
+    assert "tool_call" not in result.log
+
+
+def test_a_reply_that_echoes_a_large_prompt_is_still_read(tmp_path: Path) -> None:
+    """The gateway echoes the submitted message under task.history, not the answer (#807 F1)."""
+
+    def response(payload: dict[str, Any]) -> dict[str, Any]:
+        result = _result(payload)
+        result["result"]["task"]["history"] = [
+            {"role": "ROLE_USER", "parts": [{"text": "P" * (2 * MAX_RESPONSE_BYTES)}]}
+        ]
+        return result
+
+    result = asyncio.run(_harness(FakeTransport(response)).run(_envelope(tmp_path)))
+    assert result.report == "final answer"
 
 
 def test_oversized_nonfinal_artifact_is_rejected_before_output(tmp_path: Path) -> None:

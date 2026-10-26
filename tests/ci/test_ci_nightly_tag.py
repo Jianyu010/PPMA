@@ -1,0 +1,217 @@
+"""The nightly tag (scripts/ci_nightly_tag.py, ADR-0021 Amendment 14, #1303).
+
+Red, partial, duplicate, out-of-order and already-tagged runs, all offline (invariant 12).
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import re
+import urllib.error
+from email.message import Message
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml  # type: ignore[import-untyped]
+
+from scripts import ci_nightly_tag
+from scripts.ci_gate import GitHub
+from scripts.ci_nightly_tag import Decision, decide, next_tag, run
+
+SHA = "c" * 40
+MAIN = "refs/heads/main"
+GREEN = {
+    "check": {"result": "success"},
+    "soak": {"result": "success"},
+    "live": {"result": "success"},
+}
+FULL: list[dict[str, Any]] = [
+    {"name": "check / check", "conclusion": "success", "steps": []},
+    {"name": "soak", "steps": [{"name": "Soak night (make soak)", "conclusion": "success"}]},
+    {"name": "live", "steps": [{"name": "Live tests (make live)", "conclusion": "success"}]},
+]
+OFF: list[dict[str, Any]] = [
+    {"name": "soak", "steps": [{"name": "The soak is off", "conclusion": "success"}]},
+    {"name": "live", "steps": [{"name": "The live tests are off", "conclusion": "success"}]},
+]
+
+
+def _decide(
+    *,
+    ref: str = MAIN,
+    needs: dict[str, Any] | None = None,
+    jobs: list[dict[str, Any]] | None = None,
+    tags: dict[str, str] | None = None,
+    status: str = "ahead",
+) -> Decision:
+    asked: list[str] = []
+
+    def compare(tag: str) -> str:
+        asked.append(tag)
+        return status
+
+    found = decide(
+        ref=ref,
+        sha=SHA,
+        needs=GREEN if needs is None else needs,
+        jobs=FULL if jobs is None else jobs,
+        tags={"ppma-v0.1.0": "s" * 40} if tags is None else tags,
+        compare=compare,
+    )
+    assert len(asked) <= 1  # only the newest tag is ever compared
+    return found
+
+
+def test_a_green_full_night_tags_the_next_patch() -> None:
+    assert _decide().tag == "ppma-v0.1.1"
+    after_nightlies = {"ppma-v0.1.0": "s" * 40, "ppma-v0.1.1": "a" * 40, "ppma-v0.1.2": "b" * 40}
+    assert _decide(tags=after_nightlies).tag == "ppma-v0.1.3"
+    after_stable = {**after_nightlies, "ppma-v0.2.0": "r" * 40, "contracts-v0.9.0": "x" * 40}
+    assert _decide(tags=after_stable).tag == "ppma-v0.2.1"
+    assert _decide(tags={}).tag == "ppma-v0.0.1"
+    assert next_tag((0, 1, 9)) == "ppma-v0.1.10"
+
+
+def test_a_red_night_tags_nothing() -> None:
+    red = {**GREEN, "live": {"result": "failure"}}
+    assert _decide(needs=red) == Decision(None, "the night is red: live did not succeed")
+    cancelled = {**GREEN, "check": {"result": "cancelled"}, "soak": {"result": "skipped"}}
+    assert _decide(needs=cancelled).reason == ("the night is red: check, soak did not succeed")
+
+
+def test_a_partial_night_tags_nothing() -> None:
+    """The soak and the live tests off: every job succeeds, but nothing was proved."""
+    found = _decide(jobs=OFF)
+    assert found.tag is None
+    assert "partial" in found.reason
+
+
+def test_a_commit_already_tagged_is_left_alone() -> None:
+    nightly = {"ppma-v0.1.0": "s" * 40, "ppma-v0.1.1": SHA}  # a re-run of a tagged night
+    assert _decide(tags=nightly) == Decision(None, f"{SHA[:7]} is already tagged ppma-v0.1.1")
+    stable = {"ppma-v0.2.0": SHA}  # the release tag on the same commit
+    assert _decide(tags=stable).tag is None
+
+
+@pytest.mark.parametrize("status", ["behind", "diverged"])
+def test_a_stale_run_tags_nothing(status: str) -> None:
+    """An older commit's night finishing after a newer one's (or a re-run days later)."""
+    tags = {"ppma-v0.1.0": "s" * 40, "ppma-v0.1.4": "n" * 40}
+    found = _decide(tags=tags, status=status)
+    assert found == Decision(None, f"the run is stale: {SHA[:7]} is {status} of ppma-v0.1.4")
+
+
+def test_only_main_is_tagged() -> None:
+    assert _decide(ref="refs/heads/feat/x").tag is None
+
+
+class FakeGitHub(GitHub):
+    """Canned tags and run; records every write; ``taken`` makes the create a 422."""
+
+    def __init__(self, tags: dict[str, str], *, status: str = "ahead", taken: str | None = None):
+        super().__init__("o/r", "t")
+        self.tag_refs = tags
+        self.compare_status = status
+        self.taken = taken
+        self.writes: list[tuple[str, str, Any]] = []
+
+    def call(self, method: str, path: str, body: Any = None) -> Any:
+        if method == "POST":
+            self.writes.append((method, path, body))
+            if self.taken is not None:
+                self.tag_refs[body["ref"].removeprefix("refs/tags/")] = self.taken
+                raise urllib.error.HTTPError(path, 422, "exists", Message(), io.BytesIO(b""))
+            return {}
+        if path.startswith("/git/matching-refs/tags/ppma-v"):
+            return [
+                {"ref": f"refs/tags/{t}", "object": {"sha": s, "type": "commit"}}
+                for t, s in self.tag_refs.items()
+            ]
+        if path.startswith("/compare/"):
+            return {"status": self.compare_status}
+        if path.startswith("/actions/runs/7/jobs"):
+            return {"jobs": FULL}
+        raise AssertionError(f"unexpected {method} {path}")
+
+
+def _run(gh: FakeGitHub, *, dry: bool = False, needs: dict[str, Any] | None = None) -> str:
+    return run(gh, ref=MAIN, sha=SHA, run_id="7", needs=GREEN if needs is None else needs, dry=dry)
+
+
+def test_the_job_creates_the_tag_once_through_the_rest_api() -> None:
+    gh = FakeGitHub({"ppma-v0.1.0": "s" * 40})
+    assert _run(gh).startswith("nightly tag: tagged ppma-v0.1.1 on ccccccc")
+    assert gh.writes == [("POST", "/git/refs", {"ref": "refs/tags/ppma-v0.1.1", "sha": SHA})]
+    # The same run again (a re-run): the commit is tagged now, so nothing is written.
+    gh.tag_refs["ppma-v0.1.1"] = SHA
+    assert "already tagged" in _run(gh)
+    assert len(gh.writes) == 1
+
+
+def test_a_tag_that_appeared_meanwhile_is_never_moved(capsys: pytest.CaptureFixture[str]) -> None:
+    same = FakeGitHub({"ppma-v0.1.0": "s" * 40}, taken=SHA)
+    assert "ppma-v0.1.1 was already on ccccccc" in _run(same)
+    other = FakeGitHub({"ppma-v0.1.0": "s" * 40}, taken="d" * 40)
+    assert "ppma-v0.1.1 exists on ddddddd; left as it is" in _run(other)
+    assert "::warning::ppma-v0.1.1 already exists" in capsys.readouterr().out
+    assert [w[0] for w in other.writes] == ["POST"]  # one create; never a PATCH
+
+
+def test_a_dry_run_and_a_refused_run_write_nothing() -> None:
+    gh = FakeGitHub({"ppma-v0.1.0": "s" * 40})
+    assert "would tag ppma-v0.1.1" in _run(gh, dry=True)
+    assert "the night is red" in _run(gh, needs={**GREEN, "soak": {"result": "failure"}})
+    stale = FakeGitHub({"ppma-v0.1.0": "s" * 40}, status="behind")
+    assert "stale" in _run(stale)
+    assert gh.writes == stale.writes == []
+
+
+def test_main_writes_the_line_to_the_run_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    summary = tmp_path / "summary.md"
+    gh = FakeGitHub({"ppma-v0.1.0": "s" * 40})
+    monkeypatch.setattr(ci_nightly_tag, "GitHub", lambda repo, token: gh)
+    for key, value in {
+        "GITHUB_REPOSITORY": "o/r",
+        "GITHUB_TOKEN": "t",
+        "GITHUB_REF": MAIN,
+        "GITHUB_SHA": SHA,
+        "GITHUB_RUN_ID": "7",
+        "GITHUB_STEP_SUMMARY": str(summary),
+    }.items():
+        monkeypatch.setenv(key, value)
+    assert ci_nightly_tag.main(["--needs", json.dumps(GREEN), "--dry-run"]) == 0
+    assert "would tag ppma-v0.1.1" in summary.read_text(encoding="utf-8")
+
+
+WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "nightly.yml"
+SCRIPTS = WORKFLOW.parents[2] / "scripts"
+
+
+def _imports(name: str, seen: set[str]) -> set[str]:
+    """``name`` and every ``scripts`` module it imports at load time, transitively."""
+    if name in seen:
+        return seen
+    seen.add(name)
+    text = (SCRIPTS / f"{name}.py").read_text(encoding="utf-8")
+    for match in re.finditer(r"^from scripts(?:\.(\w+))? import (\w+)", text, re.MULTILINE):
+        _imports(match.group(1) or match.group(2), seen)
+    return seen
+
+
+def test_the_tag_job_is_last_on_main_and_fetches_what_it_imports() -> None:
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    tag = jobs["tag"]
+    assert tag["needs"] == ["check", "soak", "live"]
+    assert "github.ref == 'refs/heads/main'" in tag["if"]
+    assert tag["runs-on"] == ["self-hosted", "ppma-gate"]
+    assert tag["permissions"] == {"actions": "read", "contents": "write"}
+    assert tag["continue-on-error"] is True  # a failed tag never turns the night red
+    assert "tag" not in jobs["report"]["needs"]
+    fetch = tag["steps"][0]["run"]
+    listed = set(re.search(r"for f in ([^;]+);", fetch).group(1).split())  # type: ignore[union-attr]
+    assert {f"{name}.py" for name in _imports("ci_nightly_tag", set())} <= listed
+    assert "scripts.ci_nightly_tag" in tag["steps"][1]["run"]

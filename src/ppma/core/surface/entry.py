@@ -215,6 +215,28 @@ class Hold(_Frozen):
         return self.handover is not None
 
 
+type HandleBy = Literal["own", "identity", "model", "rule-20", "legacy"]
+"""How a handle joined its entry (ADR-0046 point 1); ``legacy`` is derived from an entry stored
+before handles (point 7) and never stored."""
+
+
+class Handle(_Frozen):
+    """One app's address of the item an entry is about (ADR-0046): set only by the Core."""
+
+    app: str
+    item_id: str
+    container: str | None = None
+    """The calendar, list or repository the item lives in, as the app names it."""
+    kind: str | None = None
+    """``calendar`` or ``list`` when the app's report names the container."""
+    changeable: bool | None = None
+    """Whether PPMA may change the item through this app; ``None`` when no report said."""
+    event_id: str
+    """The report that last stated this handle."""
+    seen_at: AwareUtc
+    by: HandleBy = "own"
+
+
 class Entry(_Frozen):
     """One thing PPMA holds: identity, current claim, origin, confidence, tier, links, evidence."""
 
@@ -239,13 +261,18 @@ class Entry(_Frozen):
     stored before the field existed (unknown). Kept inside the Core, like the evidence."""
     hold: Hold | None = None
     """Who holds this piece of an app's work (ADR-0039): set only by the Core, never a verb."""
+    handles: tuple[Handle, ...] = ()
+    """Each reporting app's address of the item (ADR-0046): set only by the Core, never a verb."""
 
     @model_serializer(mode="wrap")
     def serialize_entry(self, handler: SerializerFunctionWrapHandler) -> dict[str, JsonValue]:
-        """No ``hold`` key on an entry that carries none: records keep their old shape."""
+        """No ``hold`` or ``handles`` key on an entry that carries none: records keep their old
+        shape."""
         value: dict[str, JsonValue] = handler(self)
         if self.hold is None:
             value.pop("hold", None)
+        if not self.handles:
+            value.pop("handles", None)
         return value
 
     @model_validator(mode="after")

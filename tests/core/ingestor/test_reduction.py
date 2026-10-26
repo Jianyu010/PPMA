@@ -442,3 +442,44 @@ async def test_a_resumed_checkpoint_the_engine_may_see_is_asked() -> None:
     )
     assert proposal.skipped is None
     assert tasks(agent) == ["ingest.extract", "ingest.jurisdiction"]
+
+
+def test_a_full_surface_part_counts_the_departed_entries_its_layout_still_carries() -> None:
+    """#1387: a departed entry's old line stays in the layout's base behind a removal marker,
+    so the ask's labels still count it (ADR-0033); without a layout nothing is carried."""
+    from ppma.core.flow.labels import Labeller
+    from ppma.core.ingestor.surfaces import Surfaces, Thresholds
+    from ppma.core.surface.entry import Lifecycle
+    from ppma.core.surface.layout import removal_marker
+
+    labeller = Labeller(
+        manifests={
+            "diet": _manifest("diet", "diet.meal_logged", "general"),
+            "clinic": _manifest("clinic", "clinic.visit", "health"),
+        },
+        owner_labels={},
+    )
+    layouts = SurfaceLayouts()
+    meal, health = _meal_entry(), _health_entry()
+    # Enough general entries that one departure stays under the flush share (FLUSH_SHARE).
+    meals = [meal.model_copy(update={"entry_id": f"e-meal-{n}"}) for n in range(12)]
+
+    def part(*entries: Entry, wired: SurfaceLayouts | None) -> Any:
+        surfaces = Surfaces(
+            {item.entry_id: item for item in (*meals, *entries)},
+            {},
+            Thresholds({}, 0.5),
+            64_000,
+            space=SPACE,
+            layouts=wired,
+        )
+        return surfaces.part(labeller, now=at(), task=prompts.JURISDICTION)
+
+    assert "health" in part(meal, health, wired=layouts).labels
+    gone = health.model_copy(update={"lifecycle": Lifecycle(state="retired", reason="settled")})
+
+    later = part(meal, gone, wired=layouts)
+
+    assert any(removal_marker("e-health") in block.content for block in later.blocks)
+    assert "health" in later.labels
+    assert "health" not in part(meal, gone, wired=None).labels

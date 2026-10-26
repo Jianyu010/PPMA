@@ -12,6 +12,7 @@
 //   proactivity -> Core       /_local/proactivity       (#820, how readily PPMA acts)
 //   holding  ->  Core         /v0/spaces/me/holding     (ADR-0039, #735: take_open per app)
 //   writeScope -> Core        /v0/spaces/me/write-scope (ADR-0037 A2, #1094: what PPMA may change)
+//   about    ->  API          /_local/about             (#1314, version and platform for About PPMA)
 //
 // Each area is "live" when PPMA answers its collection route, and falls back to "preview" (in-memory
 // stand-in, labelled in the UI) when that route is missing (404/405) or PPMA is unreachable. Only
@@ -63,6 +64,7 @@ export const sources = {
   writeScope: { mode: "preview", reason: UNCHECKED },
   memory: { mode: "preview", reason: UNCHECKED },
   work: { mode: "preview", reason: UNCHECKED },
+  about: { mode: "preview", reason: UNCHECKED },
 };
 
 /**
@@ -203,11 +205,11 @@ export const intakeFilters = {
 // ------------------------------------------------------------------ engines (HyperAgent, #289)
 //
 // EngineView   { slot: "main"|"system1", kind, base_url, model, has_api_key,
-//                status: "not_configured"|"untested"|"works"|"failing", detail }
-// EngineUpdate { kind: Kind|null, base_url?, model?, api_key?, clear_api_key?, allow_insecure_http? }
-// Kind         "claude-code" | "codex" | "opencode" | "openai"
-//              (#325 serves claude-code and openai; codex and opencode arrive with #292 and are
-//               refused with a 422 until then, which the page shows in plain words)
+//                status: "not_configured"|"untested"|"works"|"failing", detail,
+//                a2a_attested }   (#807: the owner attested the gateway's deployment)
+// EngineUpdate { kind: Kind|null, base_url?, model?, api_key?, clear_api_key?,
+//                allow_insecure_http?, a2a_attested? }
+// Kind         "claude-code" | "codex" | "opencode" | "openai" | "jiuwenswarm-a2a"
 // DispatchAgentView { id, kind, available, checked_in, detail, workspace, trust, cleared, trust_source, model }
 // DispatchCheckIn   { checked_in, authorization?: { trust, cleared }, model?: string | null }
 
@@ -414,6 +416,16 @@ export const timezone = {
     }
     return call("PUT", "/_local/timezone", { zone });
   },
+};
+
+// ------------------------------------------------------------------ about (#1314)
+//
+// About { version, commit, install: { channel, ref, version, commit } | null, contracts,
+//         os: { name, version }, arch, python }   (names and versions only, never a secret)
+// Preview shows sample values with ?sample=1 and nothing otherwise.
+
+export const about = {
+  get: () => live("about", () => call("GET", "/_local/about"), preview.about, PROBE),
 };
 
 // ------------------------------------------------------------------ proactivity (Core, #820)
@@ -765,3 +777,8 @@ export async function downloadArtifact(path) {
   if (!response.ok) throw new PpmaError(response.status, await detailOf(response));
   return response.blob();
 }
+// Interruption settings have no writable preview: only the owner can pin the real policy.
+export const interruptions = {
+  get: () => call("GET", "/_local/interruptions"),
+  set: (setting) => call("PUT", "/_local/interruptions", setting),
+};

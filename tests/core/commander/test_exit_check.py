@@ -122,3 +122,60 @@ def test_the_exit_check_is_stamped_with_the_answers_its_open_work_shows() -> Non
     stamped = asyncio.run(run(answered=True))
     assert stamped is not None
     assert stamped >= {"health", "financial", "personal"}
+
+
+def test_a_whole_surface_exit_check_counts_departed_entries_the_layout_carries() -> None:
+    """#1387: the whole-surface exit check renders through the stable layout, whose base may
+    keep a departed health entry's old line behind a removal marker; the ask counts it."""
+    from ppma.core.commander import prompts
+    from ppma.core.commander.commander import Commander
+    from ppma.core.expiry import ExpiryPolicy
+    from ppma.core.plugins.registry import PluginRegistry
+    from ppma.core.surface.entry import EventSource, Lifecycle
+    from ppma.core.surface.layout import SURFACE_EXTERNAL, SurfaceLayouts
+    from ppma_contracts.flow import Sensitivity
+    from tests.core.commander.helpers import ids
+
+    def owned(label: Sensitivity) -> tuple[EventSource, ...]:
+        return (EventSource(app="app", type="app.thing", owner_label=label),)
+
+    async def run(carried: bool) -> frozenset[str] | None:
+        state = InMemoryStateStore(clock=clock)
+        await seed_system(state, (health_manifest(),))
+        general = [
+            entry(f"g{n}", f"Walked the dog, day {n}").model_copy(
+                update={"shaped_by": owned(Sensitivity.GENERAL)}
+            )
+            for n in range(12)
+        ]
+        target = general[0].model_copy(update={"entry_id": "s1", "until": at(-1)})
+        secret = entry("h1").model_copy(update={"shaped_by": owned(Sensitivity.HEALTH)})
+        layouts = SurfaceLayouts()
+        if carried:
+            layouts.render(
+                SPACE,
+                SURFACE_EXTERNAL,
+                (secret, target, *general[1:]),
+                {},
+                clock(),
+                task=prompts.EXIT_TASK,
+            )
+        gone = secret.model_copy(update={"lifecycle": Lifecycle(state="retired", reason="old")})
+        await seed(state, SPACE, [entry_delta(item) for item in (gone, target, *general[1:])])
+        agent = FakeAgent({"command.exit_check": {"verdict": "let_go", "reason": "x"}}, clock=clock)
+        checker = Commander(
+            state,
+            agent,
+            PluginRegistry(state),
+            clock=clock,
+            ids=ids("plan"),
+            expiry=ExpiryPolicy(),
+            layouts=layouts,
+        )
+        await checker.exit_check(SPACE, "s1")
+        return agent.requests[0].sensitivity
+
+    assert asyncio.run(run(carried=False)) == frozenset({"general"})
+    stamped = asyncio.run(run(carried=True))
+    assert stamped is not None
+    assert "health" in stamped

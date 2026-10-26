@@ -20,7 +20,8 @@ are persisted, under ``"dispatch"`` in engines.json.
 Each slot also remembers every backend's last saved settings (#904), under ``"remembered"``:
 switching the slot to another backend and back offers them again. A slot's API key stays in the
 keychain while the slot uses a CLI backend, for the base URL it was saved with; another URL, a
-cleared key or removing the slot's model (kind ``None``) deletes it, as before. The keychain entry
+cleared key or forgetting the slot's model (kind ``None`` with ``forget``) deletes it. A plain
+Disconnect (kind ``None``) keeps the remembered backends, pins and key (#1344). The keychain entry
 stores that URL beside the key (``{"base_url": …, "key": …}``), and the key is handed out — on
 load, for draft probes, for the health probe and for ``has_api_key`` — only when the entry was
 saved for the URL the request targets (#936); a pre-#936 plain entry is bound, once, to the URL
@@ -52,6 +53,7 @@ import urllib.request
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
+from ipaddress import ip_address
 from pathlib import Path
 from typing import Any, Literal, Protocol, cast
 from urllib.parse import urlsplit
@@ -63,10 +65,20 @@ from ppma.hyper_agent.adapters.agents._sandbox import SandboxUnavailable, sandbo
 from ppma.hyper_agent.adapters.agents._subprocess import child_env, windows_cli_argv
 from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
 from ppma.hyper_agent.adapters.agents.cli_agents import CliAgent
+from ppma.hyper_agent.adapters.agents.jiuwenswarm import MAX_ASK_BYTES, JiuwenSwarmAgent
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
 from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
-from ppma.hyper_agent.adapters.agents.runtime import RuntimeAgent
+from ppma.hyper_agent.adapters.agents.runtime import RuntimeAgent, failure_reason
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
+from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_a2a import JiuwenSwarmA2AHarness
+from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_http import (
+    PINNED_VERSION,
+    A2AEgressError,
+    A2AEndpoint,
+    DeploymentAttestation,
+    LazyA2AHttpTransport,
+    fetch_agent_card,
+)
 from ppma.hyper_agent.adapters.harnesses.roster import Candidate
 from ppma.hyper_agent.ports.ask import Agent, AskBudget, AskRequest, TextShape
 from ppma.hyper_agent.ports.settings import (
@@ -88,6 +100,20 @@ KEYCHAIN_SERVICE = "PPMA HyperAgent"
 DEFAULT_PATH = Path.home() / ".config" / "ppma" / "engines.json"
 CLI_KINDS: tuple[str, ...] = ("claude-code", "codex", "opencode")
 """The CLI kinds the dispatch roster detects by their executable (#855)."""
+JIUWENSWARM_KIND = "jiuwenswarm-a2a"
+"""The delegated-agent backend of a running JiuwenSwarm gateway (#807)."""
+KEYED_KINDS: tuple[str, ...] = ("openai", JIUWENSWARM_KIND)
+"""Kinds whose endpoint is a URL and whose credential is bound to that URL in the keychain.
+
+The keychain holds one entry per slot, so at most one of these can have a key there at a
+time; a tuple rather than a set so which remembered backend is looked at first is stable.
+"""
+A2A_REQUEST_TIMEOUT = 300.0
+"""One A2A socket deadline; the harness and the ask bound the wait they are willing to do."""
+A2A_CONNECTION_TEST_TIMEOUT = 180.0
+"""One shared deadline for an explicit JiuwenSwarm test, including readiness and inference."""
+A2A_READINESS_INTERVAL = 1.0
+"""Poll interval only; readiness is decided by a validated Agent Card response."""
 # The UI polls at 1 Hz, but an actual remote/CLI check may need longer.
 # The async lock coalesces probes; it never launches overlapping model calls.
 HEALTH_HTTP_TIMEOUT = 3.0
@@ -126,8 +152,20 @@ def _model_ready(base_url: str, model: str, secret: str | None) -> tuple[bool, s
         return False, "Model discovery unreachable (use Test connection)"
 
 
+def _reported(kind: str | None, reason: str | None) -> str | None:
+    """A failure's detail in the engine's own words, when it gave any (#1345)."""
+    if reason is None:
+        return None
+    return f"{kind or 'The model'} reported: {reason}"
+
+
 def _connection_failure_detail(kind: str, platform: str, sandbox: str | None) -> str:
     """Explain the Windows fail-closed policy without suggesting a CLI login error."""
+    if kind == JIUWENSWARM_KIND:
+        return (
+            "JiuwenSwarm gateway did not answer a test ask; check its endpoint, the bearer "
+            "token and that the gateway is running with tools disabled or read-only"
+        )
     if platform == "win32" and kind in {"claude-code", "codex", "opencode"} and sandbox != "off":
         return (
             "Windows CLI isolation is unavailable. To use a trusted local CLI, "
@@ -420,6 +458,50 @@ def _url(value: str, *, allow_insecure_http: bool) -> str:
     return url
 
 
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _loopback_host(host: str) -> bool:
+    """Whether a host names this machine without resolving anything."""
+    if host in _LOOPBACK_HOSTS:
+        return True
+    try:
+        return ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _a2a_url(value: str, *, allow_insecure_http: bool) -> str:
+    """Admit the endpoint the A2A transport itself would admit, without resolving the host.
+
+    A settings save must not do network work, so the transport's own rule — plain HTTP only to
+    a loopback gateway, never to a remote one — is applied to the literal host. A name that only
+    resolves to loopback is served by its address or by HTTPS, and a save never leaves a slot
+    that every ask, test and health check would then refuse (#807 review F4).
+    """
+    url = value.strip().rstrip("/")
+    parsed = urlsplit(url)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError("Enter an HTTP(S) endpoint without embedded credentials or query")
+    if not url.isascii() or any(char.isspace() for char in url):
+        raise ValueError("Enter an ASCII endpoint without whitespace")
+    if parsed.scheme == "http":
+        if not _loopback_host(parsed.hostname):
+            raise ValueError("A remote A2A endpoint must use HTTPS")
+        if not allow_insecure_http:
+            raise ValueError(
+                "Plain HTTP is only for a loopback gateway; enable insecure HTTP to use it"
+            )
+    return url
+
+
 def _pinned(value: TrustUpdate) -> dict[str, Any]:
     """The persisted form of the owner's trust pin: none, or the level and its labels."""
     if value.trust is None:
@@ -444,16 +526,27 @@ def _same_provider(old: dict[str, Any], new: dict[str, Any]) -> bool:
 
 def _provider(config: dict[str, Any]) -> str:
     """How the app names a slot's provider: the CLI, or the API's host."""
-    if config["kind"] != "openai":
+    if config["kind"] not in KEYED_KINDS:
         return str(config["kind"])
     return urlsplit(config["base_url"]).netloc or str(config["base_url"])
 
 
 def _provider_key(config: dict[str, Any]) -> str:
-    """The key of a slot's provider in its pins: the CLI kind, or ``openai`` and the URL."""
-    if config["kind"] != "openai":
+    """The key of a slot's provider in its pins: the CLI kind, or the URL engine and its URL."""
+    if config["kind"] not in KEYED_KINDS:
         return str(config["kind"])
-    return f"openai {config['base_url']}"
+    return f"{config['kind']} {config['base_url']}"
+
+
+def _a2a_attestation() -> DeploymentAttestation:
+    """The deployment profile a saved JiuwenSwarm backend implies (#807).
+
+    The owner's one checkbox covers both properties the transport requires: the gateway runs
+    with tools disabled or read-only, and it does not expose reasoning as working state.
+    ``tools`` is recorded as ``read-only``, the weaker of the two admitted profiles; this
+    client treats both alike — neither may take effects on the owner's behalf.
+    """
+    return DeploymentAttestation(version=PINNED_VERSION, tools="read-only", reasoning_exposed=False)
 
 
 def _with_pin(pins: dict[str, dict[str, Any]], config: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -512,7 +605,7 @@ def _retire_sessions(agent: Agent | None) -> None:
 
 
 def _normalize(slot: Slot, value: EngineUpdate) -> dict[str, Any]:
-    if slot == "system1" and value.kind in {"claude-code", "codex", "opencode"}:
+    if slot == "system1" and value.kind in {"claude-code", "codex", "opencode", JIUWENSWARM_KIND}:
         raise ValueError("System-1 supports OpenAI-compatible APIs only")
     if value.kind is None:
         if value.api_key or value.base_url or value.model:
@@ -528,6 +621,23 @@ def _normalize(slot: Slot, value: EngineUpdate) -> dict[str, Any]:
             # A codex Core ask resumes its task's session unless the owner chose fresh (#1199).
             return {"kind": "codex", "model": model or None, "session": value.session or "same"}
         return {"kind": value.kind, "model": model or None}
+    if value.kind == JIUWENSWARM_KIND:
+        # A delegated agent names its own model, so the owner may leave that blank; what is
+        # mandatory is the endpoint the owner pinned and the attestation of how it runs (#807).
+        if not value.base_url:
+            raise ValueError("JiuwenSwarm requires the A2A endpoint of the running gateway")
+        if not value.a2a_attested:
+            raise ValueError(
+                "JiuwenSwarm requires attesting that the gateway runs with tools disabled or "
+                "read-only and does not expose reasoning"
+            )
+        return {
+            "kind": JIUWENSWARM_KIND,
+            "base_url": _a2a_url(value.base_url, allow_insecure_http=value.allow_insecure_http),
+            "model": value.model.strip() if value.model and value.model.strip() else None,
+            "allow_insecure_http": value.allow_insecure_http,
+            "a2a_attested": True,
+        }
     if not value.base_url or not value.model or not value.model.strip():
         raise ValueError("OpenAI-compatible engines require a base URL and model")
     return {
@@ -567,6 +677,8 @@ class EngineManager:
         # Reject a readiness response started before a newer model call/test.
         self._cli_observation_id: dict[str, int] = {slot: 0 for slot in SLOTS}
         self._request_failed: dict[str, bool] = {slot: False for slot in SLOTS}
+        # A CLI failure in the engine's own words: a login probe cannot clear it (#1354).
+        self._failure_reported: dict[str, bool] = {slot: False for slot in SLOTS}
         # The dispatch roster's check-ins (#855): {CLI kind or openai slot id: checked in}.
         # Only these booleans are persisted; no credential ever is.
         self._dispatch: dict[str, bool] = {}
@@ -612,8 +724,61 @@ class EngineManager:
                 files=self._files,
                 session=value.get("session", "same") == "same",
             )
+        if value["kind"] == JIUWENSWARM_KIND:
+            # No resolution here: the transport admits the endpoint on first use, so a save
+            # never does network work, and every ask re-admits a changed DNS answer (#807).
+            return JiuwenSwarmAgent(
+                self._a2a_transport(value, secret),
+                clock=self._clock,
+                model=value.get("model"),
+            )
         client = LLMClient(base_url=value["base_url"], model=value["model"], api_key=secret)
         return OpenAIAgent(client, clock=self._clock, files=self._files)
+
+    def _a2a_transport(
+        self,
+        value: dict[str, Any],
+        token: str | Callable[[], str | None] | None,
+        *,
+        max_request_bytes: int = MAX_ASK_BYTES,
+    ) -> LazyA2AHttpTransport:
+        """One lazily admitted transport for a JiuwenSwarm endpoint (#807).
+
+        Saving settings only checks the attestation and the token's shape; the endpoint is
+        resolved, classified and pinned on the first send. A dispatch passes a token *callable*
+        so the key is read from the vault at send time, never held by the roster.
+        """
+        return LazyA2AHttpTransport(
+            value["base_url"],
+            attestation=_a2a_attestation(),
+            token=token,
+            allow_plain_http=value.get("allow_insecure_http", False),
+            timeout=A2A_REQUEST_TIMEOUT,
+            max_request_bytes=max_request_bytes,
+        )
+
+    def _build_harness(self, slot: Slot, value: dict[str, Any]) -> JiuwenSwarmA2AHarness:
+        """The dispatch harness of a JiuwenSwarm slot, rebuilt with its current trust (#807)."""
+        return JiuwenSwarmA2AHarness(
+            self._a2a_transport(
+                value,
+                functools.partial(self._token_for, slot, value["base_url"]),
+                max_request_bytes=MAX_ASK_BYTES,
+            ),
+            trust=self._trust(value),
+            clock=self._clock,
+        )
+
+    def _token_for(self, slot: Slot, base_url: str) -> str | None:
+        """The slot's bearer token for ``base_url``, read at send time; ``None`` if unbound.
+
+        A dispatch never rewrites the vault, so a plain pre-#936 entry is used as it is and the
+        load's migration binds it; an unavailable keychain simply means no token is sent.
+        """
+        try:
+            return self._load_key(slot, base_url, migrate=False)
+        except RuntimeError:
+            return None
 
     def _trust(self, value: dict[str, Any]) -> EngineTrust:
         """The slot's pinned trust, else the install's default."""
@@ -647,6 +812,7 @@ class EngineManager:
                         model=raw.get("model"),
                         allow_insecure_http=raw.get("allow_insecure_http", False),
                         session=raw.get("session") if raw.get("kind") == "codex" else None,
+                        a2a_attested=raw.get("a2a_attested", False),
                     ),
                 )
                 if config["kind"] is not None:
@@ -665,7 +831,7 @@ class EngineManager:
                     try:
                         secret = (
                             self._load_key(slot, config["base_url"])
-                            if config["kind"] == "openai"
+                            if config["kind"] in KEYED_KINDS
                             else None
                         )
                         self._has_key[slot] = bool(secret)
@@ -674,19 +840,25 @@ class EngineManager:
                     except RuntimeError:
                         self._status[slot] = "failing"
                         self._detail[slot] = "OS keychain is unavailable"
-                if config["kind"] != "openai" and "openai" in self._remembered[slot]:
+                if config["kind"] not in KEYED_KINDS:
                     # Only what the summary says of a remembered key: never fails the slot.
                     # A disconnected slot (kind None) binds its remembered key too (#936).
-                    try:
-                        remembered_url = self._remembered[slot]["openai"].get("base_url")
-                        self._has_key[slot] = bool(self._load_key(slot, remembered_url))
-                    except RuntimeError:
-                        self._has_key[slot] = False
-                if config["kind"] != "openai" and "openai" not in self._remembered[slot]:
-                    # The slot names no openai URL, current or remembered, so no load
-                    # can ever bind a plain pre-#936 entry: drop it rather than leave
-                    # it in the vault for whatever URL a later save names (#936).
-                    self._drop_unbindable_key(slot)
+                    self._has_key[slot] = False
+                    for kind in KEYED_KINDS:
+                        remembered_url = self._remembered[slot].get(kind, {}).get("base_url")
+                        if not isinstance(remembered_url, str):
+                            continue
+                        try:
+                            self._has_key[slot] = bool(self._load_key(slot, remembered_url))
+                        except RuntimeError:
+                            self._has_key[slot] = False
+                        if self._has_key[slot]:
+                            break
+                    if not any(kind in self._remembered[slot] for kind in KEYED_KINDS):
+                        # The slot names no keyed URL, current or remembered, so no load
+                        # can ever bind a plain pre-#936 entry: drop it rather than leave
+                        # it in the vault for whatever URL a later save names (#936).
+                        self._drop_unbindable_key(slot)
             # The dispatch roster's check-ins (#855): a file without the key (before #855)
             # loads with nothing checked in; a value that is not a boolean is dropped.
             roster = data.get("dispatch", {})
@@ -845,9 +1017,10 @@ class EngineManager:
             kind=current["kind"],
             base_url=current.get("base_url"),
             model=current.get("model"),
-            has_api_key=self._has_key[slot] and current["kind"] == "openai",
+            has_api_key=self._has_key[slot] and current["kind"] in KEYED_KINDS,
             allow_insecure_http=current.get("allow_insecure_http", False),
             session=current.get("session"),
+            a2a_attested=bool(current.get("a2a_attested", False)),
             status=self._status[slot],
             detail=self._detail[slot],
             trust=self._trust(current).level.value,
@@ -856,7 +1029,8 @@ class EngineManager:
             trust_kept_from=current.get("trust_kept_from"),
             remembered={
                 cast(Kind, kind): RememberedEngine(
-                    **_engine_settings(value), has_api_key=kind == "openai" and self._has_key[slot]
+                    **_engine_settings(value),
+                    has_api_key=kind in KEYED_KINDS and self._has_key[slot],
                 )
                 for kind, value in self._remembered[slot].items()
             },
@@ -902,19 +1076,27 @@ class EngineManager:
                 )
             )
         for slot in SLOTS:
-            if self._config[slot]["kind"] != "openai":
+            config = self._config[slot]
+            if config["kind"] not in KEYED_KINDS:
                 continue
             selected = self.agent.selected(slot)
             entries.append(
                 Candidate(
                     id=slot,
-                    kind="openai",
+                    kind=config["kind"],
                     available=selected is not None,
                     checked_in=self._dispatch.get(slot, False),
                     workspace=False,
-                    trust=self._trust(self._config[slot]),
-                    model=self._config[slot].get("model"),
+                    trust=self._trust(config),
+                    model=config.get("model"),
                     agent=selected,
+                    # A JiuwenSwarm dispatch is one A2A ``SendMessage``, so it runs through its
+                    # own harness, rebuilt with the slot's current trust on every read (#807).
+                    harness=(
+                        self._build_harness(slot, config)
+                        if config["kind"] == JIUWENSWARM_KIND
+                        else None
+                    ),
                 )
             )
         return entries
@@ -927,7 +1109,7 @@ class EngineManager:
                 # An openai slot shows its health detail; a CLI why it cannot run, if known.
                 detail = (
                     self._detail.get(entry.id)
-                    if entry.kind == "openai"
+                    if entry.kind in KEYED_KINDS
                     else self._cli_problem(entry.kind)
                 )
                 views.append(
@@ -1064,45 +1246,57 @@ class EngineManager:
             with self._guard:
                 if change.clear_api_key and change.api_key is not None:
                     raise ValueError("Specify api_key or clear_api_key, not both")
+                if change.forget and change.kind is not None:
+                    raise ValueError("Only removing the model can forget its saved settings")
                 config = _normalize(slot, change)
                 old = dict(self._config[slot])
                 config |= _carried_pin(old, config, self._pins[slot])
                 next_config = dict(self._config)
                 next_config[slot] = config
                 dispatch = dict(self._dispatch)
-                if config["kind"] != "openai":
-                    # A slot's check-in names its openai engine; a CLI kind has its own id.
+                if config["kind"] not in KEYED_KINDS:
+                    # A slot's check-in names its URL engine; a CLI kind has its own id.
                     dispatch.pop(slot, None)
-                # Every backend keeps its last saved settings in the slot; removing the slot's
-                # model forgets them all, with the key (#904).
+                # Every backend keeps its last saved settings in the slot (#904). A Disconnect
+                # keeps them, with the pins and the key; only an explicit Forget erases them
+                # (#1344), so a failing engine never costs the owner what they saved.
                 remembered = dict(self._remembered)
                 pins = dict(self._pins)
-                if config["kind"] is None:
+                if config["kind"] is None and change.forget:
                     remembered[slot] = {}
                     pins[slot] = {}
-                else:
+                elif config["kind"] is not None:
                     remembered[slot] = self._remembered[slot] | {
                         config["kind"]: _remembered(config)
                     }
                     pins[slot] = _with_pin(self._pins[slot], config)
-                # The openai settings the slot's key was saved with, current or remembered.
-                keyed = old if old["kind"] == "openai" else self._remembered[slot].get("openai")
-            cli = config["kind"] is not None and config["kind"] != "openai"
-            if cli and not change.clear_api_key:
+                # The keyed settings the slot's key may have been saved with, current or
+                # remembered: the key is kept only if one of them names the draft's URL (#936).
+                keyed = [old] if old["kind"] in KEYED_KINDS else []
+                keyed += [
+                    settings
+                    for kind, settings in self._remembered[slot].items()
+                    if kind in KEYED_KINDS
+                ]
+            cli = config["kind"] is not None and config["kind"] not in KEYED_KINDS
+            # A Disconnect that keeps a keyed backend keeps its key as it is, bound or plain:
+            # the next load binds a plain one to that remembered URL (#936, #1344).
+            kept = config["kind"] is None and not change.forget and bool(keyed)
+            if (cli or kept) and not change.clear_api_key:
                 # A CLI backend leaves the API key where it is: no keychain access at all.
                 old_entry = new_entry = None
                 api_key = None
                 changed_key = False
             else:
-                # The vault is read even when no openai backend is remembered, so a
+                # The vault is read even when no keyed backend is remembered, so a
                 # plain pre-#936 entry cannot survive this save to be bound to the
                 # URL it names later (#936); it counts as no key and is deleted.
                 try:
                     old_entry = self._secrets.get(slot)
                 except RuntimeError:
-                    if config["kind"] is not None or change.clear_api_key or keyed is not None:
+                    if config["kind"] is not None or change.clear_api_key or keyed:
                         raise
-                    # A Disconnect with no openai backend on a vault that cannot be read:
+                    # A Disconnect with no keyed backend on a vault that cannot be read:
                     # the credential is still removed, whatever its form, or the Disconnect
                     # fails here and says so; it never leaves a key behind (#936).
                     self._secrets.delete(slot)
@@ -1111,14 +1305,13 @@ class EngineManager:
                 # The key is kept only when the keychain entry itself was saved for the
                 # URL being configured (#936); the file's word alone is not enough.
                 keep_key = (
-                    config["kind"] == "openai"
-                    and keyed is not None
+                    config["kind"] in KEYED_KINDS
                     and change.api_key is None
                     and not change.clear_api_key
-                    and keyed.get("base_url") == config.get("base_url")
+                    and any(item.get("base_url") == config.get("base_url") for item in keyed)
                     and bound == config.get("base_url")
                 )
-                if config["kind"] == "openai" and not change.clear_api_key:
+                if config["kind"] in KEYED_KINDS and not change.clear_api_key:
                     if keep_key:
                         new_entry, api_key = old_entry, saved_key
                     elif change.api_key:
@@ -1153,13 +1346,14 @@ class EngineManager:
                 self._dispatch = dispatch
                 self._remembered = remembered
                 self._pins = pins
-                if not cli or change.clear_api_key:
+                if not (cli or kept) or change.clear_api_key:
                     self._has_key[slot] = bool(api_key)
                 self._status[slot] = "untested" if replacement is not None else "not_configured"
                 self._detail[slot] = None
                 self._last_health[slot] = 0.0
                 self._cli_verified[slot] = None
                 self._request_failed[slot] = False
+                self._failure_reported[slot] = False
                 self._cli_observation_id[slot] += 1
                 previous = self.agent.selected(slot)
                 self.agent.replace(slot, replacement)
@@ -1194,13 +1388,98 @@ class EngineManager:
                     self.agent.replace(slot, ClearedAgent(inner, self._trust(config)))
                 return self._view(slot)
 
-    def _record(self, slot: str, ok: bool) -> None:
+    def _a2a_card_probe(
+        self, config: dict[str, Any], token: str | None, timeout: float = HEALTH_HTTP_TIMEOUT
+    ) -> tuple[bool, str | None, bool]:
+        """Make one bounded Agent Card GET and classify only safe-to-repeat failures.
+
+        This request carries no user context and cannot submit a task. Transport timeouts,
+        dropped connections and server-side 5xx responses can mean a cold-starting gateway;
+        authentication, endpoint-policy and protocol failures must fail immediately.
+        """
+        try:
+            endpoint = A2AEndpoint.parse(
+                config["base_url"],
+                allow_plain_http=config.get("allow_insecure_http", False),
+            )
+            card = fetch_agent_card(
+                endpoint,
+                attestation=_a2a_attestation(),
+                token=token,
+                timeout=timeout,
+            )
+        except A2AEgressError as exc:
+            transient = (
+                exc.transient
+                or exc.status in {408, 425, 429}
+                or (exc.status is not None and exc.status >= 500)
+            )
+            return False, str(exc), transient
+        except (OSError, ValueError, RuntimeError):
+            return False, "JiuwenSwarm gateway unavailable", False
+        return True, f"JiuwenSwarm gateway {card.version or PINNED_VERSION} reachable", False
+
+    async def _wait_for_a2a_ready(
+        self, config: dict[str, Any], token: str | None, *, deadline: float
+    ) -> tuple[bool, str | None]:
+        """Wait for a real Agent Card, retrying only bounded, side-effect-free transient GETs.
+
+        The deadline is shared with the subsequent synthetic ask, so a cold start cannot make
+        Test connection wait forever or silently gain a second full timeout budget.
+        """
+        last_reason = "No Agent Card response yet"
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return (
+                    False,
+                    "JiuwenSwarm gateway did not become ready before the "
+                    f"{A2A_CONNECTION_TEST_TIMEOUT:g}-second connection-test deadline; "
+                    f"last Agent Card probe: {last_reason}",
+                )
+            ready, reason, transient = await asyncio.to_thread(
+                self._a2a_card_probe,
+                config,
+                token,
+                min(HEALTH_HTTP_TIMEOUT, remaining),
+            )
+            if ready:
+                return True, None
+            last_reason = reason or "Agent Card probe failed"
+            if not transient:
+                return False, last_reason
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return (
+                    False,
+                    "JiuwenSwarm gateway did not become ready before the "
+                    f"{A2A_CONNECTION_TEST_TIMEOUT:g}-second connection-test deadline; "
+                    f"last Agent Card probe: {last_reason}",
+                )
+            await asyncio.sleep(min(A2A_READINESS_INTERVAL, remaining))
+
+    def _a2a_ready(self, slot: Slot, config: dict[str, Any]) -> tuple[bool, str | None]:
+        """Read the Agent Card for background health; never wait or run a billable ask."""
+        try:
+            token = self._token_for(slot, config["base_url"])
+        except (OSError, ValueError, RuntimeError):
+            return False, "OS keychain is unavailable"
+        ready, reason, _transient = self._a2a_card_probe(config, token, HEALTH_HTTP_TIMEOUT)
+        return ready, reason
+
+    def _record(self, slot: str, ok: bool, reason: str | None = None) -> None:
         with self._guard:
             self._status[slot] = "works" if ok else "failing"
-            self._detail[slot] = None if ok else "The last model request failed"
+            self._detail[slot] = (
+                None
+                if ok
+                else _reported(self._config[slot]["kind"], reason)
+                or "The last model request failed"
+            )
             self._request_failed[slot] = not ok
+            self._failure_reported[slot] = not ok and reason is not None
             self._cli_observation_id[slot] += 1
-            if self._config[slot]["kind"] in {"claude-code", "codex", "opencode"}:
+            if self._config[slot]["kind"] in CLI_KINDS:
                 self._cli_verified[slot] = ok
 
     async def _probe_slot(self, slot: Slot) -> None:
@@ -1230,6 +1509,9 @@ class EngineManager:
                     result = await asyncio.to_thread(
                         _model_ready, config["base_url"], config["model"], key
                     )
+            elif config["kind"] == JIUWENSWARM_KIND:
+                # A card read is a bounded GET that sends no user context and runs no task.
+                result = await asyncio.to_thread(self._a2a_ready, slot, config)
             else:
                 result = await asyncio.to_thread(_cli_ready, config["kind"], self.path.parent)
         except Exception:
@@ -1239,12 +1521,12 @@ class EngineManager:
                 return
             if observed_id != self._cli_observation_id[slot]:
                 return
-            if config["kind"] == "openai" and result[0] and self._request_failed[slot]:
+            if config["kind"] not in CLI_KINDS and result[0] and self._request_failed[slot]:
                 # /models says nothing about generation quota or permissions. Only a real
                 # successful ask/test or changed settings can clear a generation failure.
                 self._last_health[slot] = time.monotonic()
                 return
-            if config["kind"] != "openai":
+            if config["kind"] in CLI_KINDS:
                 verified = self._cli_verified[slot]
                 # A successful login probe can recover a previous failed
                 # ask. An explicit logout or removed executable invalidates
@@ -1259,8 +1541,16 @@ class EngineManager:
                 if verified is not None and not result[0] and not revoked:
                     self._last_health[slot] = time.monotonic()
                     return
+                if result[0] and self._failure_reported[slot]:
+                    # Still logged in says nothing about quota or an outage: a failure the
+                    # CLI explained stays until a real ask or Test succeeds (#1354).
+                    self._last_health[slot] = time.monotonic()
+                    return
                 if (verified is False and result[0]) or revoked:
                     self._cli_verified[slot] = None
+                if revoked:
+                    # The logout or missing CLI replaces the reason on display (#1354 F1).
+                    self._failure_reported[slot] = False
             self._status[slot] = "works" if result[0] else "failing"
             # A Windows sandbox refusal is not a login failure. Preserve definitive
             # missing-executable/logout evidence, and never mask a verified real ask.
@@ -1271,7 +1561,7 @@ class EngineManager:
             }
             if (
                 not result[0]
-                and config["kind"] in {"claude-code", "codex", "opencode"}
+                and config["kind"] in CLI_KINDS
                 and sys.platform == "win32"
                 and os.environ.get("PPMA_AGENT_SANDBOX") != "off"
                 and inconclusive
@@ -1292,11 +1582,14 @@ class EngineManager:
             return self.views()
 
     @staticmethod
-    async def _connection_probe(selected: Agent) -> bool:
+    async def _connection_probe(
+        selected: Agent, *, timeout: float = 30.0
+    ) -> tuple[bool, str | None]:
         """Check that a bounded synthetic ask returns usable text, not a literal token.
 
-        Real providers may prefix/format an OK reply, even when inference works.
-        The adapter already rejects CLI exit errors and malformed responses.
+        Real providers may prefix/format an OK reply, even when inference works. JiuwenSwarm
+        passes the remaining shared cold-start deadline; every other backend keeps the existing
+        30-second bound.
         """
         request = AskRequest(
             task="hyper_agent.connection_test",
@@ -1304,25 +1597,49 @@ class EngineManager:
             question="Reply with OK.",
             shape=TextShape(),
             # A reasoning model (GLM-5.3) may spend a small cap thinking and return no text (#852).
-            budget=AskBudget(max_seconds=30, max_tokens=1024),
+            budget=AskBudget(max_seconds=timeout, max_tokens=1024),
             sensitivity=frozenset({"general"}),
         )
         try:
-            answer = await asyncio.wait_for(selected.ask(request), timeout=30)
-            return isinstance(answer.text, str) and bool(answer.text.strip())
-        except Exception:
-            return False
+            answer = await asyncio.wait_for(selected.ask(request), timeout=timeout)
+            return isinstance(answer.text, str) and bool(answer.text.strip()), None
+        except Exception as exc:
+            return False, failure_reason(exc)
+
+    async def _test_selected_connection(
+        self, config: dict[str, Any], selected: Agent, token: str | None
+    ) -> tuple[bool, str | None]:
+        """Use a readiness GET before the one billable A2A test ask, under one deadline."""
+        if config["kind"] != JIUWENSWARM_KIND:
+            # Preserve the existing per-engine timeout and retry policy for other backends.
+            return await self._connection_probe(self.agent.retrying(selected))
+
+        deadline = time.monotonic() + A2A_CONNECTION_TEST_TIMEOUT
+        ready, reason = await self._wait_for_a2a_ready(config, token, deadline=deadline)
+        if not ready:
+            return False, reason
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False, "JiuwenSwarm gateway became ready too late to run the test ask"
+        return await self._connection_probe(self.agent.retrying(selected), timeout=remaining)
 
     def _saved_probe_key(self, slot: Slot, base_url: str) -> str | None:
         """Read one matching saved credential atomically with respect to settings writes."""
         with self._update_lock:
             with self._guard:
                 current = self._config[slot]
-                keyed = (
-                    current if current["kind"] == "openai" else self._remembered[slot].get("openai")
-                )
-                # The key of the slot's current or remembered openai backend (#904) ...
-                matches = keyed is not None and keyed.get("base_url") == base_url
+                # The key of the slot's current or remembered keyed backend (#904), matched on
+                # the URL, not on KEYED_KINDS order: openai and jiuwenswarm remember separate
+                # endpoints, and a token bound to one must never be offered to the other
+                # (#807 review F5).
+                if current["kind"] in KEYED_KINDS:
+                    matches = current.get("base_url") == base_url
+                else:
+                    matches = any(
+                        self._remembered[slot][kind].get("base_url") == base_url
+                        for kind in KEYED_KINDS
+                        if kind in self._remembered[slot]
+                    )
             if not matches:
                 return None
             # ... and only when the keychain entry itself is bound to that URL (#936): read
@@ -1338,8 +1655,8 @@ class EngineManager:
         if change.kind is None or change.clear_api_key:
             raise ValueError("Select a model to test; clearing a credential cannot be previewed")
         config = _normalize(slot, change)
-        secret = (change.api_key or None) if config["kind"] == "openai" else None
-        if config["kind"] == "openai" and secret is None:
+        secret = (change.api_key or None) if config["kind"] in KEYED_KINDS else None
+        if config["kind"] in KEYED_KINDS and secret is None:
             # Serialize the vault read with writers: a concurrent URL change
             # must not make us send another provider's key to the draft URL.
             secret = await asyncio.to_thread(self._saved_probe_key, slot, config["base_url"])
@@ -1349,8 +1666,7 @@ class EngineManager:
         selected = self._guarded(config, self._build(draft, secret))
         if selected is None:
             raise ValueError("Select a model to test")
-        # The same retry as any ask, so one 429 does not read as a broken engine (#852).
-        valid = await self._connection_probe(self.agent.retrying(selected))
+        valid, reason = await self._test_selected_connection(config, selected, secret)
         trust = self._trust(config)
         return EngineView(
             slot=slot,
@@ -1359,11 +1675,13 @@ class EngineManager:
             model=config.get("model"),
             allow_insecure_http=config.get("allow_insecure_http", False),
             has_api_key=bool(secret),
+            a2a_attested=bool(config.get("a2a_attested", False)),
             status="works" if valid else "failing",
             detail=(
                 None
                 if valid
-                else _connection_failure_detail(
+                else _reported(config["kind"], reason)
+                or _connection_failure_detail(
                     config["kind"], sys.platform, os.environ.get("PPMA_AGENT_SANDBOX")
                 )
             ),
@@ -1375,25 +1693,38 @@ class EngineManager:
         """Test the *saved* engine and update only its live status."""
         with self._guard:
             selected = self.agent.selected(slot)
+            config = dict(self._config[slot])
         if selected is None:
             with self._guard:
                 return self._view(slot)
-        # The same retry as any ask, so one 429 does not read as a broken engine (#852).
-        valid = await self._connection_probe(self.agent.retrying(selected))
+        token: str | None = None
+        valid: bool
+        reason: str | None
+        if config["kind"] == JIUWENSWARM_KIND:
+            try:
+                token = await asyncio.to_thread(self._token_for, slot, config["base_url"])
+            except (OSError, ValueError, RuntimeError):
+                valid, reason = False, "OS keychain is unavailable"
+            else:
+                valid, reason = await self._test_selected_connection(config, selected, token)
+        else:
+            valid, reason = await self._test_selected_connection(config, selected, token)
         with self._guard:
             if self.agent.selected(slot) is selected:
                 self._status[slot] = "works" if valid else "failing"
                 self._detail[slot] = (
                     None
                     if valid
-                    else _connection_failure_detail(
+                    else _reported(self._config[slot]["kind"], reason)
+                    or _connection_failure_detail(
                         self._config[slot]["kind"],
                         sys.platform,
                         os.environ.get("PPMA_AGENT_SANDBOX"),
                     )
                 )
                 self._request_failed[slot] = not valid
+                self._failure_reported[slot] = not valid and reason is not None
                 self._cli_observation_id[slot] += 1
-                if self._config[slot]["kind"] in {"claude-code", "codex", "opencode"}:
+                if self._config[slot]["kind"] in CLI_KINDS:
                     self._cli_verified[slot] = valid
             return self._view(slot)

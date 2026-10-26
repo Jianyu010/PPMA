@@ -1,4 +1,5 @@
-"""Install channels (ADR-0021 Amendment 4 point 6): stable by default, main on request, or a ref.
+"""Install channels (ADR-0021 Amendment 4 point 6, Amendment 14): stable by default, nightly or
+main on request, or a ref.
 
 ``scripts/install.sh --print-ref`` resolves the channel with stub ``gh`` and ``git`` commands, so
 nothing here touches the network. The desktop.json merge is the installer's own Python, run with
@@ -23,7 +24,15 @@ UPDATE = REPO / "desktop" / "update.js"
 LS_REMOTE = "\n".join(
     f"{i:040x}\trefs/tags/{tag}"
     for i, tag in enumerate(
-        ["contracts-v0.4.0", "ppma-v0.1.0", "ppma-v0.9.0", "ppma-v0.10.0", "ppma-v0.11.0-rc1"]
+        [
+            "contracts-v0.4.0",
+            "ppma-v0.1.0",
+            "ppma-v0.9.0",
+            "ppma-v0.10.0",
+            "ppma-v0.10.2",
+            "ppma-v0.10.10",
+            "ppma-v0.11.0-rc1",
+        ]
     )
 )
 
@@ -56,8 +65,28 @@ def test_stable_installs_the_newest_release_tag(tmp_path: Path) -> None:
     listing.write_text(LS_REMOTE + "\n")
     result = _resolve(tmp_path, git=f'cat "{listing}"\n')
     assert result.returncode == 0, result.stderr
-    # Numeric order (0.10 after 0.9); contracts tags and pre-releases are not stable versions.
+    # Numeric order (0.10 after 0.9); contracts tags, pre-releases and nightly builds
+    # (X.Y.Z with Z > 0, ADR-0021 Amendment 14) are not stable versions.
     assert result.stdout == "stable ppma-v0.10.0\n"
+
+
+def test_nightly_installs_the_newest_version_tag(tmp_path: Path) -> None:
+    listing = tmp_path / "ls-remote.txt"
+    listing.write_text(LS_REMOTE + "\n")
+    result = _resolve(tmp_path, git=f'cat "{listing}"\n', env={"PPMA_CHANNEL": "nightly"})
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "nightly ppma-v0.10.10\n"  # numeric patch order, 10 after 2
+    stable_newer = tmp_path / "stable-newer.txt"
+    stable_newer.write_text(LS_REMOTE + "\n" + f"{'f' * 40}\trefs/tags/ppma-v0.11.0\n")
+    newer = _resolve(tmp_path, git=f'cat "{stable_newer}"\n', env={"PPMA_CHANNEL": "nightly"})
+    assert newer.stdout == "nightly ppma-v0.11.0\n"  # a stable release newer than every nightly
+    none = _resolve(
+        tmp_path,
+        git="printf '%s\\trefs/tags/contracts-v0.4.0\\n' abc\n",
+        env={"PPMA_CHANNEL": "nightly"},
+    )
+    assert (none.returncode, none.stdout) == (0, "nightly main\n")
+    assert "no nightly or stable version" in none.stderr
 
 
 def test_stable_falls_back_to_main_with_a_warning_before_the_first_tag(tmp_path: Path) -> None:
@@ -136,7 +165,7 @@ def test_the_installer_ships_itself_and_records_what_it_installed() -> None:
     text = INSTALL.read_text(encoding="utf-8")
     assert 'cp "$SRC/scripts/install.sh" "$1/app/install.sh"' in text
     assert 'COMMIT="$(git -C "$SRC" rev-parse HEAD' in text
-    # The build version (ADR-0021 Amendment 13), not the pyproject.toml floor.
+    # The build version (ADR-0021 Amendment 14), not the pyproject.toml floor.
     assert 'python -I "$SRC/src/ppma/common/version.py"' in text
     assert 'VERSION="${FLOOR:-0.0.0}+unknown"' in text
     assert 'CHANNEL="${PPMA_CHANNEL:-stable}"' in text
@@ -172,6 +201,10 @@ def test_the_desktop_updates_within_its_channel() -> None:
         "PPMA_CHANNEL": "stable",
     }
     assert env('{ channel: "main", ref: "main" }') == {"PATH": "/p", "PPMA_CHANNEL": "main"}
+    assert env('{ channel: "nightly", ref: "ppma-v0.1.3" }') == {
+        "PATH": "/p",
+        "PPMA_CHANNEL": "nightly",
+    }
     assert env('{ channel: "ref", ref: "feat/x" }') == {"PATH": "/p", "PPMA_REF": "feat/x"}
     assert env('{ channel: "source", source: "/src" }') == {"PATH": "/p", "PPMA_SOURCE": "/src"}
     # The installer's hand-over state never reaches the next update (#659).
@@ -198,6 +231,11 @@ def test_the_tray_shows_version_channel_and_commit() -> None:
         "PPMA 0.1.0 · main @ 0123456"
     )
     assert _update("u.versionLabel(u.installInfo({}))") == "PPMA · main"
+    nightly = f'{{ channel: "nightly", ref: "ppma-v0.1.3", version: "0.1.3", commit: {commit} }}'
+    assert label(nightly) == "PPMA 0.1.3 · nightly"
+    assert _update(f"u.updateLabel(u.installInfo({{ install: {nightly} }}))") == (
+        "Update to the newest nightly build…"
+    )
 
 
 def test_the_installer_records_what_it_installed_for_the_bridge(tmp_path: Path) -> None:

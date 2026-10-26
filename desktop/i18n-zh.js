@@ -98,6 +98,7 @@ module.exports = {
   "Update (quit the attached PPMA first)": "更新（请先退出另外启动的 PPMA）",
   "Update and restart": "更新并重启",
   "Update to the newest main…": "更新到最新的 main…",
+  "Update to the newest nightly build…": "更新到最新的每夜构建…",
   "Update to the newest stable version…": "更新到最新稳定版…",
   "Updating PPMA…": "正在更新 PPMA…",
   "Watch": "关注",

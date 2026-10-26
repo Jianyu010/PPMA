@@ -4,6 +4,8 @@ Runs the real ``ppma.bootstrap.build`` app on both profiles over the fake agent 
 over the ASGI test client. No model call, no clock move.
 """
 
+import platform
+import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -12,9 +14,11 @@ from typing import Any
 
 import pytest
 
+import ppma.api.local as local_routes
 import ppma.cli as cli
+import ppma_contracts
 from ppma.bootstrap import build
-from ppma.common.version import build_version
+from ppma.common.version import build_version, install_record
 from ppma.core import filters
 from ppma.storage.ports.read import CommitProvenance
 from ppma.storage.ports.write import StateChange
@@ -85,7 +89,7 @@ async def test_status_ledger_and_settle_follow_a_request(
     monkeypatch.delenv("PPMA_WORKERS", raising=False)  # the default: on (#990 F3)
     async with running(tmp_path, profile) as app:
         status = await _get(app, f"/_local/status?space={SPACE}")
-        assert status["version"] == build_version()  # ADR-0021 Amendment 13
+        assert status["version"] == build_version()  # ADR-0021 Amendment 14
         assert status["state"] == "idle"
         assert status["head"] == 0
         assert status["inference"]["mode"] == "live"
@@ -216,7 +220,7 @@ async def test_settle_reports_504_when_work_never_settles(tmp_path: Path) -> Non
 @pytest.mark.parametrize("client", ["10.0.0.7", "192.168.1.20", "testclient"])
 async def test_local_routes_reject_a_non_loopback_client(tmp_path: Path, client: str) -> None:
     async with running(tmp_path, "fake") as app:
-        for path in ("/_local/status", "/_local/ledger"):
+        for path in ("/_local/status", "/_local/ledger", "/_local/about"):
             response = await helpers.request(app, "GET", path, headers=AUTH, client=(client, 40000))
             assert response.status == 403
 
@@ -237,6 +241,7 @@ async def test_local_routes_need_the_owner(tmp_path: Path, monkeypatch: pytest.M
     async with running(tmp_path, "fake", auth="strict") as app:
         anonymous = await helpers.request(app, "GET", "/_local/status")
         assert anonymous.status == 401
+        assert (await helpers.request(app, "GET", "/_local/about")).status == 401
         wrong = await helpers.request(
             app, "GET", "/_local/status", headers={"authorization": "Bearer nope"}
         )
@@ -245,6 +250,78 @@ async def test_local_routes_need_the_owner(tmp_path: Path, monkeypatch: pytest.M
             app, "GET", "/_local/status", headers={"authorization": f"Bearer {OWNER}"}
         )
         assert owner.status == 200
+
+
+@pytest.mark.anyio
+async def test_about_names_the_build_the_install_and_the_platform(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1314: what About PPMA copies into a bug report; names and versions, never a secret."""
+    monkeypatch.setenv("PPMA_OWNER_TOKEN", OWNER)
+    record = {"channel": "stable", "ref": "ppma-v0.2.0", "version": "0.2.0", "commit": "c" * 40}
+    monkeypatch.setattr(local_routes, "install_record", lambda: record)
+    async with running(tmp_path, "fake", auth="strict") as app:
+        response = await helpers.request(
+            app, "GET", "/_local/about", headers={"authorization": f"Bearer {OWNER}"}
+        )
+        assert response.status == 200, response.body
+        about = response.json()
+    assert about["version"] == build_version()
+    assert about["install"] == record
+    assert about["contracts"] == ppma_contracts.__version__
+    assert about["os"]["name"] in {"macOS", "Linux", "Windows"}
+    assert about["os"]["version"]
+    assert about["python"] == platform.python_version()
+    assert about["arch"] == (platform.machine() or None)
+    assert OWNER not in response.body.decode()
+    assert str(tmp_path) not in response.body.decode()
+
+
+def test_install_record_reads_what_the_installer_wrote(tmp_path: Path) -> None:
+    record = tmp_path / "install.json"
+    assert install_record(record) is None  # a checkout run: nothing installed it
+    record.write_text('{"channel": "main", "ref": "main", "version": "", "commit": "abc"}')
+    assert install_record(record) == {
+        "channel": "main",
+        "ref": "main",
+        "version": None,
+        "commit": "abc",
+    }
+    record.write_text("[]")
+    assert install_record(record) is None
+    record.write_text('{"version": "", "channel": null}')  # #1324: a record naming nothing
+    assert install_record(record) is None
+
+
+@pytest.mark.parametrize(
+    ("release", "version", "shown"),
+    [("10", "10.0.22631", "11"), ("10", "10.0.19045", "10"), ("11", "10.0.26100", "11")],
+)
+def test_windows_11_reads_as_windows_11(
+    monkeypatch: pytest.MonkeyPatch, release: str, version: str, shown: str
+) -> None:
+    """#1324: Python may report Windows 11 as release 10; the build number tells them apart."""
+    monkeypatch.setattr(platform, "system", lambda: "Windows")
+    monkeypatch.setattr(platform, "release", lambda: release)
+    monkeypatch.setattr(platform, "version", lambda: version)
+    assert local_routes.about()["os"] == {"name": "Windows", "version": shown}
+
+
+@pytest.mark.anyio
+async def test_about_runs_off_the_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1324: the first call from a checkout runs git, which must not block other requests."""
+    seen: list[bool] = []
+
+    def about() -> dict[str, Any]:
+        seen.append(threading.current_thread() is threading.main_thread())
+        return {}
+
+    monkeypatch.setattr(local_routes, "about", about)
+    async with running(tmp_path, "fake") as app:
+        await _get(app, "/_local/about")
+    assert seen == [False]
 
 
 @pytest.mark.anyio

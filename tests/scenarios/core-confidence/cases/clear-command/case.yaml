@@ -1,0 +1,16 @@
+id: clear-command
+title: A direct request produces a provenance-bearing decision
+tier: weekly
+status: probation
+implementation: documented
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [openai-compat]
+budget: {calls: 5, minutes: 2}
+setup: {profile: fresh, inbox_user: first_option}
+steps:
+  - request: "Please organize the fictional project Atlas reading task."
+  - wait: settled
+predicates:
+  - ledger: {kind: decision, count: ">=1"}
+source_tests: [tests/api/test_core_rules.py, tests/api/test_decision_provenance.py]

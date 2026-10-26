@@ -6,11 +6,68 @@ Unknown fields are ignored (tolerant reader); a model cannot smuggle an origin, 
 an entry id through them, because the Core derives those itself (spec §14 rules 4-5).
 """
 
+import re
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ppma.core.surface.verb_types import ExtractRecord, VerbApplication
+
+_NEGATIONS = ("not applicable", "nothing", "none", "null", "nil", "n a", "na", "no")
+"""How a model says "no" in ``unplaced``, as normalised words (``N/A`` reads ``n a``)."""
+_LEADS = (
+    "there is ", "there are ", "there was ", "there were ", "there s ", "it is ", "it s ",
+    "that is ", "that s ", "this is ", "i found ", "i see ", "found ",
+)  # fmt: skip
+"""Words a "no" may come after: "There's nothing unplaced", "I found nothing", "It's nothing"."""
+_FILLER = frozenset(
+    {
+        "a", "above", "all", "any", "applicable", "applies", "apply", "are", "at", "be", "change",
+        "changed", "changes", "detected", "found", "here", "identified", "is", "issue", "issues",
+        "item", "items", "missing", "needed", "new", "noted", "observed", "of", "pending",
+        "presupposition", "presuppositions", "present", "problem", "problems", "record",
+        "recorded", "records", "relevant", "report", "required", "s", "seen", "so", "that",
+        "the", "to", "unplaced", "was", "were", "yet",
+    }
+)  # fmt: skip
+"""Words that, after a "no", still say nothing: "None detected", "nothing was found"."""
+_EXCEPT = frozenset({"beyond", "but", "except", "besides", "other", "else"})
+"""A "nothing" or "none" these follow points at what is already on record: "nothing beyond the
+recorded status" (#1278). "none other than" is the idiom that names someone (#1313 F7)."""
+_REASONED = re.compile(
+    r"\s*(?:(?:(?:there|it|that|this)\s*(?:is|are|was|were|'s|\u2019s)|i\s+(?:found|see)|found)\s+)?"
+    r"(?:not\s+applicable|nothing|none|null|nil|n/a|n\.a\.?|na|no)"
+    r"\s*(?:[\u2014\u2013:;,(]|-\s)",
+    re.IGNORECASE,
+)
+"""A "no" followed by its reason after a separator: "nothing — the user opened the PR
+himself", "nil: nothing to place" (#1278, #1305 review F3). What follows is not read: no word
+rule tells a reason from a finding such as "no, Alex never received PPMA's invitation" (#1326)."""
+
+
+def presupposes(text: str) -> bool:
+    """Whether an ``unplaced`` item names something PPMA has no record of (#1278, #1282).
+
+    It names nothing when it has no letter or digit; when a "no" (after an optional "There is",
+    "I found", "It's") is followed by its reason after a separator; or when the "no" is followed
+    only by filler words or by "beyond"/"but"/"except". A "no" that goes on to name what PPMA did
+    ("no invitation from PPMA was sent", "nothing PPMA sent reached Alex", "none other than Alex
+    accepted PPMA's invitation") is a finding, kept.
+    """
+    if not any(char.isalnum() for char in text) or _REASONED.match(text):
+        return False
+    words = " ".join(re.sub(r"[^a-z0-9]+", " ", text.lower()).split())
+    for lead in _LEADS:
+        if words.startswith(lead):
+            words = words[len(lead) :]
+            break
+    for negation in _NEGATIONS:
+        if words == negation or words.startswith(f"{negation} "):
+            rest = words[len(negation) :].split()
+            if negation == "none" and rest[:2] == ["other", "than"]:
+                return True
+            return not (all(word in _FILLER for word in rest) or rest[0] in _EXCEPT)
+    return True
 
 
 class _Answer(BaseModel):
@@ -51,7 +108,13 @@ class JurisdictionAnswer(_Answer):
     deviations: list[str] = Field(default_factory=list)
     unplaced: list[str] = Field(default_factory=list)
     """``ingest.jurisdiction`` only: what earlier action of PPMA's the event responds to that
-    PPMA has no record of (spec §6.3, #262); empty when it responds to nothing or to known work."""
+    PPMA has no record of (spec §6.3, #262); empty when it responds to nothing or to known work.
+    An item that is blank or says "nothing" is dropped (#1278)."""
+
+    @field_validator("unplaced")
+    @classmethod
+    def _named(cls, value: list[str]) -> list[str]:
+        return [item for item in value if presupposes(item)]
 
 
 class IntakeAnswer(_Answer):
@@ -97,3 +160,9 @@ class BurstJurisdictionAnswer(_Answer):
     apply: list[VerbApplication] = Field(default_factory=list)
     deviations: list[str] = Field(default_factory=list)
     unplaced: list[BurstUnplaced] = Field(default_factory=list)
+
+    @field_validator("unplaced")
+    @classmethod
+    def _named(cls, value: list[BurstUnplaced]) -> list[BurstUnplaced]:
+        """An item that is blank or says "nothing" names no presupposition (#1278)."""
+        return [item for item in value if presupposes(item.what)]
