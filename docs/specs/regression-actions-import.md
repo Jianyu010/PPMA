@@ -28,9 +28,11 @@ history write. Unexpected files, symlinks, traversal, duplicate members,
 invalid numeric values, private fields, changed SHA/run identity, and digest
 mismatches fail closed. A second runner importing the same record is idempotent;
 a conflicting identity cannot overwrite existing evidence. The Actions importer,
-direct offline `ingest`, and baseline readers now share one portable-history
-atomic directory lock (`.import-lock`, 60-second bounded wait). Readers take
-a consistent snapshot and cannot consume records from an importer that later
+direct offline `ingest`, and Windows baseline readers share one portable-history
+atomic directory lock (`.import-lock`, 60-second bounded wait). POSIX baseline
+readers instead take a shared directory `flock`, coordinated with writers'
+exclusive `flock` after they acquire the portable lock. Readers take a
+consistent snapshot and cannot consume records from an importer that later
 rolls back. The lock spans the authenticated final run/attempt rechecks, so a
 busy timeout means **a writer may still be alive**, not an abandoned lock.
 On POSIX filesystems where readers use the shared `flock`, writers first
