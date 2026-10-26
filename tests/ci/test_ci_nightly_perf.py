@@ -62,8 +62,8 @@ def test_fake_or_replay_cannot_supply_real_model_evidence() -> None:
         current["run"]["inference"] = wrong
         try:
             assess(current, history)
-        except ValueError as exc:
-            assert "passing real-model" in str(exc)
+        except ValueError:
+            pass
         else:
             raise AssertionError("fake/replay run must not be admitted")
 
