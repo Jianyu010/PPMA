@@ -188,6 +188,10 @@ class Recovery:
     async def _resume(
         self, space: str, dispatch_id: str, value: Mapping[str, Any]
     ) -> ResumedDispatch | None:
+        if value.get("mission_task_id"):
+            # The mission's committed claim/attempt is reconciled by Host, never relaunched
+            # through the legacy dispatch path after its process-local handle disappeared.
+            return None
         request, attempt, why = _resumable(value)
         if request is None or why is not None:
             await self._fail(space, dispatch_id, why or "its record keeps no envelope to rerun")

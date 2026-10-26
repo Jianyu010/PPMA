@@ -621,3 +621,33 @@ def test_desktop_only_releases_the_setup_token_after_authentication() -> None:
     main = (DESKTOP / "main.js").read_text(encoding="utf-8")
     assert 'ipcMain.handle("ppma:setup-token", async (event) =>' in main
     assert "return (await verifyAttachedOwner(ORIGIN, token)) ? token : null;" in main
+
+
+def test_task_artifact_download_authenticates_only_the_local_route() -> None:
+    client = (ASSETS / "js" / "client.js").as_uri()
+    seen = _node(
+        """
+        globalThis.window = { location: { search: "" } };
+        globalThis.location = { origin: "http://127.0.0.1:8765" };
+        const calls = [];
+        globalThis.fetch = async (path, init) => {
+          calls.push({ path, headers: init.headers });
+          return new Response("brief", { status: 200 });
+        };
+        const client = await import(__CLIENT__);
+        client.setSetupToken("owner-token");
+        const path = "/_local/artifacts/task/" + "a".repeat(64) + "?space=me";
+        const blob = await client.downloadArtifact(path);
+        let rejected = false;
+        try { await client.downloadArtifact("https://example.com" + path); }
+        catch { rejected = true; }
+        console.log(JSON.stringify({ calls, content: await blob.text(), rejected }));
+        """.replace("__CLIENT__", json.dumps(client)),
+        module=True,
+    )
+    assert isinstance(seen, dict)
+    assert seen["content"] == "brief"
+    assert seen["rejected"] is True
+    assert len(seen["calls"]) == 1
+    assert "owner-token" not in seen["calls"][0]["path"]
+    assert seen["calls"][0]["headers"]["Authorization"] == "Bearer owner-token"

@@ -113,3 +113,28 @@ repository; an external directory is refused instead of silently loading the def
 The sanitized worker forwards `PPMA_AGENT_MODEL` along with `PPMA_LLM_MODEL`.
 If process-group termination fails, direct worker termination and bounded reap are
 attempted, but the observation remains FAIL because descendants may survive.
+
+### Missions cadence bridge (#1477, #1492 J/L)
+
+The generic `run` command now exists; newer main also supplies a zero-call fake row.
+Missions retains an explicit in-suite cadence bridge while full-reservoir coverage is incomplete:
+`python -m tests.scenarios.missions_run --tier nightly --backend fake --output <new-directory>`.
+It selects the checked-in entrypoints, runs real test setup/steps, then checks every `missions:
+{path: ..., value: ...}` predicate against `missions.json` exported from actual committed-state
+reads in the entrypoint. This source is separate from `/_local/status`; a missing key never
+matches null. No observation, zero collected tests, skips, errors, timeouts or false predicates
+can count as PASS. The generic adapter can adopt this same source later. The manifests also expose `missions_run.py::run(case, context)` receipts compatible with the
+generic worker, with the actual pytest selector in `setup.pytest_entrypoint`. The output is diagnostic
+case-hash/SHA evidence, not an imported release attestation or a probation-promotion vote.
+
+`nightly.yml` calls the fake row with `PPMA_MISSIONS=on`, and a failed row fails the night.
+`cadence-evidence.yml` separately schedules the real weekly dispatch-with-review entrypoint
+on the authenticated green Nightly candidate SHA.
+The latter calls the real engine only for `mission.run`; Core dispatch/review is deterministic.
+It is not north-star acceptance. PR `make check` never selects that `live` test.
+
+Fake Missions entrypoints accept the generic runner's `max_calls: 0` and return `calls_used: 0`.
+The manifest's positive call budget is a live reservation, not a minimum charge for an offline
+fake run. Real-engine entrypoints still reject a ceiling below their declared budget. Regression
+coverage exercises both contracts so an older branch runner passing `1` cannot hide an incompatibility
+with main's zero-call merge candidate (#1477).

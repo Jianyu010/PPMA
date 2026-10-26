@@ -14,6 +14,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from ppma.core import records
+from ppma.core.artifacts import MissionArtifacts
 from ppma.core.commander.plan_ops import parse_plans
 from ppma.core.commander.plans import PLANS_PREFIX, Plan, Step, first_occurrence
 from ppma.core.commander.tools import load_manifests
@@ -26,7 +27,7 @@ from ppma.core.skeleton.explain import explain
 from ppma.core.surface.challenges import challenges
 from ppma.core.surface.entry import Entry, Origin
 from ppma.core.surface.render import split
-from ppma.storage.ports.read import EventLedgerReader, StateReader, StateRecord
+from ppma.storage.ports.read import EventLedgerReader, FileReader, StateReader, StateRecord
 from ppma_contracts.dispatches import DispatchList, DispatchStatus, DispatchView
 from ppma_contracts.envelope import Message, ResourceRef
 from ppma_contracts.explain import Explanation
@@ -64,7 +65,9 @@ class Views:
         state: StateReader,
         registry: PluginRegistry | None = None,
         ledger: EventLedgerReader | None = None,
+        files: FileReader | None = None,
     ) -> None:
+        self.artifacts = MissionArtifacts(state, files)
         self._state = state
         self._registry = registry if registry is not None else PluginRegistry(state)
         self._ledger = ledger

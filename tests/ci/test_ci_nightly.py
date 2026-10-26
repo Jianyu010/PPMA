@@ -206,7 +206,7 @@ def test_the_nightly_fetches_no_git() -> None:
     root = Path(__file__).resolve().parents[2]
     source = (root / ".github" / "workflows" / "nightly.yml").read_text()
     assert "uses: actions/checkout" not in source
-    assert source.count("/tarball/$GITHUB_SHA") == 2  # soak and live
+    assert source.count("/tarball/$GITHUB_SHA") == 3  # soak, live and fake Missions cadence
     report = source.split("\n  report:\n", 1)[1].split("\n  tag:\n", 1)[0]
     tag = source.split("\n  tag:\n", 1)[1]
     assert tag.count("/contents/scripts/") == 1  # the tag job's scripts, one bounded loop (#1303)

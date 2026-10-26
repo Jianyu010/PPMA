@@ -642,3 +642,64 @@ Paraphrases and inferred facts remain outside this safeguard. No wire schema cha
 owner's inbox is exempt. The waking event's app exemption (ADR-0033 Amendment 1) covers the
 declared binding only: the app the event came in has that event's own data, never another
 app's, so copied facts are still matched for a `ui.*` addressed to it.
+
+
+### Local Missions supervision (#1030, #1152)
+
+Managed execution and owner mutations require `PPMA_MISSIONS=on`; the default is off until
+live acceptance and a later owner rollout decision (#1477). Reads and persisted artifacts remain
+available with it off. Existing managed/unknown attempts are retained, never replayed through
+the legacy runner. Explicit injected peers opt in unless the owner explicitly sets `off`.
+
+The default server exposes owner-only loopback endpoints (these are not app contract commands):
+`GET /_local/missions?space=me`,
+`POST /_local/missions/{task_id}/control/{operation}?space=me`, and
+`POST /_local/missions/{task_id}/route-request?space=me`.
+Controls accept `task_revision` and `owner_epoch`; stale or illegal operations return HTTP 409.
+Operations are `pause`, `resume`, `revoke`, `grant` and `update`. Grants require an explicit matcher
+and future `expires_at`; route requests still undergo the Core's subset proof. Updates require a
+confirmed paused attempt; tool scope may only narrow. Engine/model overrides are explicitly
+unsupported by this backend. See [local testing](plans/missions-integration-testing.md).
+The public `/v0` app contract and generated schemas are unchanged.
+
+Ordinary App events remain facts even if they use an internal Mission message type. The app
+messages endpoint cannot authenticate a Mission peer or mutate its control state. Internal
+protocol traffic uses only the trusted in-process gateway. Every input-progress phase, including
+`received`, must belong to the current owner and a live task; assignment ACKs name the matching
+dispatch/attempt. An unbound task with no possibly-live attempt can be paused or revoked by a
+Core-only audited transition, with no fabricated execution pair or impossible remote stop ACK.
+Missing stop evidence leaves revocation retryable and resources held.
+
+
+### Local task artifact retrieval
+
+The PPMA owner's GUI can retrieve a completed task artifact at
+`GET /_local/artifacts/{dispatch_id}/{file_id}?space=me`. This local route is outside the
+published north contract and requires loopback plus owner authentication. It returns an
+attachment with `application/octet-stream`, `nosniff` and `no-store`, or 404 when the dispatch
+is not completed, the artifact is not committed to that dispatch, or its bytes are unavailable
+in that space. Paths on the owner's filesystem are not accepted. Request-box answers can cite
+these links; the GUI downloads them with the owner header and never puts credentials in a URL.
+Feed accepts both plain and Markdown-escaped artifact links and renders a download button.
+Use that button: opening the internal URL directly does not supply the owner header.
+
+Blocked Mission route observations are retained as reference/reason only, without unauthorized
+content. They do not consume the 1,000 pending-input capacity or eligible delivery batch (#1477).
+Before disabling Missions, reconcile any live/UNKNOWN attempt: off preserves records but does
+not hand those tasks to legacy execution, and legacy work does not consult managed locks.
+The remaining owner reconciliation interface is tracked in #1492 L/A5.
+
+For managed Mission report reviews, repeated failures are durably paced and stop automatically
+after three failures per staged attempt (#1477 F22). The owner Mission snapshot exposes the
+blocking reason for a current attempt; its proposal and receipt are retained for inspection.
+A Host restart does not reset this cap. This is an internal review policy, not a new App command
+or public wire schema. The broader owner reconciliation action remains #1492 L/A5.
+
+
+PR #1477 review precision: only failures after Core enters report review consume the durable
+three-failure budget; transient snapshot/version races and transport refusals are retried by
+normal bounded polling. An explicitly injected Missions inbox has that polling even without a
+Host. The owner-only mission listing omits unreadable task records instead of failing the whole
+list; those records remain retained and blocked by recovery, not repaired or deleted.
+The manual Missions acceptance observer requires Zhou's pending data check in the same subject
+clause and rejects presentation completion percentages/first drafts as full completion (F25/F26).

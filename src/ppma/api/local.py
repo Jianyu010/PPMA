@@ -48,15 +48,18 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any, cast
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.params import Depends
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 import ppma_contracts
+from ppma.common import mission_protocol as mission_wire
 from ppma.common.version import build_commit, build_version, install_record
 from ppma.core.filters import MAX_REREAD
+from ppma.core.mission_control.models import MissionTask, parse_mission_record
 from ppma.core.records import OWNER_SPACE
 from ppma.core.views import Views
 from ppma.runtime.observe.activity import ActivityBoard
@@ -68,6 +71,7 @@ from ppma.runtime.observe.surface import SurfaceGrowth
 from ppma.runtime.observe.tap import LedgerTap
 from ppma.runtime.observe.workers import WorkersReport
 from ppma.runtime.service import Runtime
+from ppma_contracts.ids import new_ulid
 
 WINDOWS_11_BUILD = 22000
 """The first Windows 11 build: Python may still call Windows 11 release ``10`` (#1324)."""
@@ -235,9 +239,121 @@ class FilterLiftRequest(BaseModel):
     reread: int = Field(default=0, ge=0, le=MAX_REREAD)
 
 
+class MissionOwnerControl(BaseModel):
+    """Local owner's optimistic-concurrency basis and optional explicit data grant."""
+
+    model_config = ConfigDict(extra="forbid")
+    task_revision: int = Field(ge=0)
+    owner_epoch: int = Field(ge=0)
+    matcher: mission_wire.MissionMatcher | None = None
+    expires_at: mission_wire.AwareUtc | None = None
+    spec: mission_wire.TaskSpecUpdate | None = None
+
+
 def local_router(dependencies: Sequence[Depends]) -> APIRouter:
     """The ``/_local`` observation routes behind ``dependencies`` (loopback, then owner auth)."""
     router = APIRouter(tags=["local"], dependencies=list(dependencies))
+
+    @router.get("/_local/artifacts/{dispatch_id}/{file_id}")
+    async def artifact_download(
+        request: Request, dispatch_id: str, file_id: str, space: str = LOCAL_SPACE
+    ) -> Response:
+        """Download one completed task artifact through the authenticated local owner route."""
+        views = cast(Views, request.app.state.views)
+        try:
+            name, content = await views.artifacts.read(space, dispatch_id, file_id)
+        except (KeyError, FileNotFoundError):
+            raise HTTPException(status_code=404, detail="task artifact is unavailable") from None
+        # Always download: even HTML artifacts must not execute in the GUI origin.
+        filename = name.replace("\\", "/").rsplit("/", 1)[-1] or "artifact"
+        return Response(
+            content,
+            media_type="application/octet-stream",
+            headers={
+                "Content-Disposition": "attachment; filename*=UTF-8''" + quote(filename, safe=""),
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    @router.get("/_local/missions")
+    async def missions(request: Request, space: str = LOCAL_SPACE) -> list[dict[str, Any]]:
+        """Committed mission snapshots for the authenticated local owner."""
+        host = _runtime(request).mission_host
+        if host is None:
+            return []
+        result = []
+        for record in await host.state.list(space, prefix="mission_tasks/"):
+            try:
+                task = parse_mission_record(record.key, record.value)
+            except (ValueError, TypeError):
+                # Recovery retains unreadable records as blocked; keep other tasks inspectable.
+                continue
+            if not isinstance(task, MissionTask):
+                continue
+            read = await host.core.get_mission_snapshot(space, task.task_id)
+            if read.snapshot is not None:
+                result.append(read.snapshot.model_dump(mode="json"))
+        return result
+
+    @router.post("/_local/missions/{task_id}/control/{operation}")
+    async def mission_control(
+        task_id: str,
+        operation: str,
+        body: MissionOwnerControl,
+        request: Request,
+        space: str = LOCAL_SPACE,
+    ) -> dict[str, Any]:
+        """The owner commissions a revision/epoch-bound operation; Core decides its legality."""
+        if operation not in {"pause", "resume", "revoke", "grant", "update"}:
+            raise HTTPException(status_code=404, detail="unknown mission operation")
+        host = _runtime(request).mission_host
+        if host is None:
+            raise HTTPException(status_code=503, detail="Missions is not wired")
+        try:
+            await host.operation(
+                space,
+                operation,
+                task_id,
+                expected_revision=body.task_revision,
+                expected_epoch=body.owner_epoch,
+                matcher=body.matcher,
+                expires_at=body.expires_at,
+                spec=body.spec,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        delivery = _runtime(request).mission_delivery
+        if delivery is not None:
+            delivery.wake()
+        read = await host.core.get_mission_snapshot(space, task_id)
+        return read.model_dump(mode="json")
+
+    @router.post("/_local/missions/{task_id}/route-request")
+    async def mission_route(
+        task_id: str,
+        body: mission_wire.RouteRequestPayload,
+        request: Request,
+        space: str = LOCAL_SPACE,
+    ) -> dict[str, Any]:
+        """Submit an owner's subscription proposal through the same task-scoped gateway."""
+        host = _runtime(request).mission_host
+        if host is None:
+            raise HTTPException(status_code=503, detail="Missions is not wired")
+        read = await host.core.get_mission_snapshot(space, task_id)
+        if read.snapshot is None:
+            raise HTTPException(status_code=404, detail="unknown mission")
+        message = mission_wire.MissionToCore(
+            message_id=new_ulid(),
+            space=space,
+            task_id=task_id,
+            owner_epoch=read.snapshot.owner_epoch,
+            task_revision=read.snapshot.task_revision,
+            occurred_at=host.clock(),
+            type="route.request",
+            payload=body,
+        )
+        return (await host.gateway.submit(message)).model_dump(mode="json")
 
     @router.get("/_local/metrics/attention")
     async def attention(

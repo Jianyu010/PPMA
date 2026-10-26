@@ -581,6 +581,117 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
 
 Missions write their sandbox and staging only. Never authoritative state; never memory (invariant 4).
 
+### Mission control — the Core/Host side (ADR-0044; #1030)
+
+Missions proposes; the Core decides and commits. This is the seam that carries that, built as
+`docs/specs/missions-message-protocol-v0.md` (version 0.1) plus the Core/Host machinery behind it.
+Missions stays its own component and reaches PPMA only over that protocol.
+
+The managed stack is opt-in with `PPMA_MISSIONS=on` (default off, #1477). With it off,
+ordinary dispatches use `DispatchRunner`; existing managed/unknown attempts remain durable and
+are never replayed through that path. Explicit peer injection opts in unless `off` is set.
+Owner controls and managed recovery require the stack to be enabled. ADR-0044 is accepted with
+the staged-rollout gaps recorded there and tracked in #1492; offline tests do not prove live
+acceptance.
+
+The gateway is an internal in-process capability. App messages on `/messages` remain ordinary
+facts even when their type matches a Mission protocol type; they cannot supply a sender identity
+or confirm a stop. Doorbell fan-out only wakes the durable event scanner. A selected event beyond
+the dispatch's clearance gets an explicit blocked reference without copying its payload, and
+the cursor continues to later authorized events. Blocked inputs are excluded from next-turn
+context. Current-owner/lifecycle and assignment checks apply to input ACKs as well as processing
+claims. Ended attempts cannot be relabelled by later execution status; revocation is resolved
+only from complete stop evidence. Stale Mission decision wakes are retired without discarding
+coalesced user work or overwriting concurrently resolved requests.
+Terminal proposals are durably staged before model review. The Host schedules review separately
+from its mechanical drain, with one task per attempt and at most 64 in flight; a parked engine
+cannot hold a result lock or physical stop confirmation. Staged results remain recoverable after
+cancellation/restart. Pausing/stopped attempts cannot consume buffered input; terminal-task data
+intents receive non-retryable dispositions instead of an endless retry loop.
+
+- **Protocol** (`common/mission_protocol.py`, v0): frozen envelopes in both directions, typed
+  payloads, submit/delivery receipts, snapshot reads and the three ports Missions holds
+  (`MissionGateway`, `MissionInbox`, `TaskSnapshotReader`). Parsing keeps `unsupported_version`,
+  `unknown_type` and `invalid_message` apart, and never echoes a payload.
+- **Records** (`core/mission_control/`): a task with its scopes, routes, attempts, controls, input
+  attempts, decision requests, send intents (the outbox) and route scan cursors, each keyed by its
+  own identity. `plan.py` renders them into one `MissionCommit`; `scope.py` decides a requested
+  route by a deterministic subset proof against the granted matcher and never merges its verdicts
+  (in scope, out of scope, unsupported).
+- **One write path** (`core/facade/mission_messages.py`): an inbound message commits its state
+  change and its `MissionReceipt` in the same commit, so an answer never exists without the change
+  it answers. Dedupe is per sender namespace (§12.1), and a stale compare-and-set re-decides
+  instead of dropping the message. A control result may only effect what it can prove: the attempt
+  must belong to this task, have run under the dispatch the result names, and be one the control
+  itself targeted. A verified stop of a pause writes `paused` over a stopped execution and
+  releases that dead execution's locks, where a bare `applied` changes nothing about execution
+  (§13.2 L02/L03).
+- **Restart** (`core/facade/mission_recovery.py`): a model-free survey of the committed records,
+  then at most one ordered resume commit — inspect what is active or unconfirmed first, re-arm what
+  is still owed under its own message id, and hand a route's scan over with its committed boundary
+  untouched. A resume also allocates the new dispatch/attempt pair it authorizes and commits the
+  task bound to it, because a start/resume control carries a fresh pair and the Host has nothing to
+  execute until the Core has committed that binding; the body it hands the delivery side is the
+  rendered `task.control` itself. Nothing is fabricated: an ACK is not processing, a timeout is not
+  a stop, and a missing liveness record stays missing.
+- **Host transport** (`runtime/mission_bridge.py`, `runtime/mission_delivery.py`): the bridge is the
+  gateway Missions submits to and reads snapshots from; it queues a message on the model-free
+  `missions` lane and reads the receipt back, so it never invents an acceptance. The doorbell wakes
+  route scanning for recorded app facts before the intake filter screens them (§14.2); it never
+  converts them to internal Mission envelopes. The
+  delivery side drains the committed outbox, rechecks egress per operation against committed state,
+  and commits every outcome through the Core; the retry ladder settles at 30 s and the data budget
+  is 120/hour with a burst of 10, both durable. The lane follows the work: a message the Core
+  commits with no engine goes on the `missions` lane, while one that may have to wait for a model
+  (`mission.report`, `decision.request`) goes on `background`, so a parked item never holds a stop
+  confirmation behind it.
+- **Default execution loop** (`runtime/mission_host.py`, `core/mission_control/operations.py`):
+  bootstrap composes the protocol inbox, task manager, proxy and executor. Core-approved dispatches
+  become atomic task/attempt/control/lock/outbox commits. A durable launch claim precedes process
+  creation. Ledger scans register bounded, clearance-checked inputs and assignments; pauses buffer
+  them for explicit resume with a fresh execution pair. Owner controls use revision/epoch checks.
+  Host stages results and persists artifacts before the existing Core ingestion/Worker review;
+  accepted terminal results retire routes, return unconsumed inputs and release resources. Receipt
+  is never processing evidence. Dependency readiness creates a correlated Commander wake.
+- **Recovery:** managed attempts with missing local handles are inspected and remain unknown;
+  neither a restart nor a timeout proves stop or authorizes replay. The prior legacy dispatch
+  recovery remains for records without a managed task. Paused tasks require explicit owner resume.
+  See `docs/plans/missions-integration-testing.md` for local endpoints and backend limitations.
+- **Not here:** the Missions process itself, review verdicts and model questions (the Core's
+  Commander), lanes and timers (the Runtime).
+
+Failed staged-result review is paced through Core-committed metadata on the existing staged
+record: `review_retry_count`, `review_retry_at` and `review_retry_blocked`. Host polling performs
+no model work before the due instant. The existing 1/2/4/8/16/30-second retry ladder determines
+pacing; after **three failures** the automatic review is blocked, with an owner-visible task
+reason where that attempt is still current. The proposal, receipt, artifacts and physical
+execution evidence remain intact; neither blocking nor restart fabricates a stop or resets the
+failure budget. Only exceptions after entering Core report review consume that budget; transient
+NOT_READY snapshots and transport refusals remain owed without incrementing it (#1477 F23).
+An injected Missions peer without a Host also wakes its sender after handled work and polls at
+most every five seconds, including across yielding marker/outbox commits (#1477 F24).
+The owner listing skips unreadable task rows while recovery retains them as blocked; valid task
+snapshots stay inspectable (#1477 F27). General owner reconciliation remains #1492 L/A5.
+No new protocol record type.
+
+#### Managed-work authority and rollout follow-up (#1477 A1–A4)
+
+| Record | Authoritative fact | Link to the other records |
+|---|---|---|
+| Dispatch record | One dispatch's scheduling, staged result and Core review outcome | `mission_task_id` identifies managed work; dispatch status alone cannot prove physical stop |
+| Worker | Work/partition checkpoint, transcript and next pending turn | `running`/`current` refer to the dispatch under review, not an independent physical-process claim |
+| MissionTask | Task lifecycle, owner epoch, revision, scopes and current binding | Binding names the current dispatch/attempt; task terminality alone cannot free a possibly live attempt |
+| MissionAttempt | One execution's physical condition, status sequence and stop evidence | Attempt/task/dispatch/epoch must agree; UNKNOWN remains possibly live and retains protection |
+
+This describes current responsibilities, not a claim that all cross-record invariants are
+mechanically checked. #1518 (Evelynn-V) owns precise consistency checks at recovery and the
+ADR question of consolidating dispatch/task status. #1519 (Evelynn-V) owns removing the duplicate
+owner/protocol lifecycle state machines. Both are explicit post-merge work, not completed here.
+Managed Missions stays default-off. Nightly fake and weekly real-engine reservoir cases opt in;
+ADR-0044 records default-on exit criteria and the 2026-12-01 legacy retirement target.
+Blocked route observations keep their reason and no unauthorized content, but consume neither
+pending input capacity nor the bounded eligible assignment batch.
+
 ### Storage — `src/ppma/storage/` (Built)
 
 A thin translation layer to storage backends, the counterpart of HyperAgent for bytes. It keeps and
@@ -1170,3 +1281,12 @@ Exact `(target, type, arguments)` receipts survive settled work and follow query
 receipts are shown in later response context. Reworded actions are not semantic duplicates:
 richer explicit intent amendments, admission/backpressure and measured rollout gates remain open.
 The north wire schema is unchanged. ADR-0026 Amendment 1 is Proposed; keep this rollout opt-in.
+
+
+Completed dispatch artifacts are read through `core.artifacts.MissionArtifacts` using the
+space-scoped state and file read ports. The inbox conversation receives a bounded list of
+committed artifacts with availability and authenticated local download URLs. `GET
+/_local/artifacts/{dispatch_id}/{file_id}` is loopback and owner-only and always downloads
+as an attachment; temporary workspace paths are never presented as permanent artifact locations.
+Feed recognizes plain and Markdown-escaped local artifact links and exposes authenticated
+download buttons; copying the internal URL into a browser does not supply owner authentication.

@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from ppma.common.mission_protocol import MissionToCore
 from ppma.hyper_agent.ports.harness import DispatchResult
 from ppma.hyper_agent.ports.tasks import check_route_key
 from ppma_contracts.converse import ConverseRequest
@@ -95,6 +96,45 @@ SURFACE_TRIGGER_PREFIXES: tuple[str, ...] = (
 ``SurfaceChangedTrigger``: the entries, open work and
 wake records (plan 2026-10-16 §9.1 rule 5)."""
 
+
+@dataclass(frozen=True, slots=True)
+class MissionMessageTrigger:
+    """One typed message from Missions, routed on the mission lane (handoff §16).
+
+    The Host bridge authenticated the sender and parsed the envelope; the Core re-checks the
+    message against committed state (task, revision, epoch, locks) before anything changes. This
+    is deterministic type routing, never a new "where does this message go" prompt, and it is not
+    a second reasoning path: it reaches the same ``EpistemicCore.handle`` as every other trigger.
+    """
+
+    space: str
+    message: MissionToCore
+
+
+MODEL_FREE_MISSION_TYPES: frozenset[str] = frozenset(
+    {"execution.status", "control.result", "input.progress", "route.request"}
+)
+"""The mission messages the Core handles with no engine at all (handoff §16, first table row).
+
+``mission.report`` needs the existing Ingestor/review and ``decision.request`` needs the
+Commander, so both keep the ordinary outage semantics; the four above must still be committed
+while the engine is offline, a stop confirmation included.
+"""
+
+
+def is_model_free(trigger: "Trigger") -> bool:
+    """Whether ``trigger`` may run while no engine is available (handoff §16).
+
+    The Runtime exempts such a trigger from its engine-readiness wait. That is necessary but not
+    sufficient: the trigger also has to reach its commit without queueing behind a lane item that
+    is waiting on a model, which is why these messages have their own lane and their own lock.
+    """
+    return (
+        isinstance(trigger, MissionMessageTrigger)
+        and trigger.message.type in MODEL_FREE_MISSION_TYPES
+    )
+
+
 COMMAND_EXPIRY = "command_expiry"
 """``TimerTrigger.payload["kind"]`` for a command that reached its deadline without an outcome."""
 
@@ -116,6 +156,7 @@ Trigger = (
     | DispatchResultTrigger
     | SurfaceChangedTrigger
     | ContinuationTrigger
+    | MissionMessageTrigger
 )
 
 
@@ -147,3 +188,10 @@ DISPATCHES = Profile(name="dispatches", latency_budget_s=300.0)
 
 RESPONSES = Profile(name="responses", latency_budget_s=30.0)
 """Reserved Commander capacity so slow intake cannot occupy every response worker (#405)."""
+
+MISSIONS = Profile(name="missions", latency_budget_s=30.0)
+"""The mission lane: typed control/status/receipt traffic, never a model call (handoff §16).
+
+Its own lane is the point: a stop confirmation or an in-scope route commit must not queue behind
+an intake that is waiting on a model, so it does not share the ingest or command lanes.
+"""

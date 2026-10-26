@@ -30,6 +30,7 @@ PREDICATE_KINDS = frozenset(
         "install",
         "status",
         "artifact",
+        "missions",
     }
 )
 DOTTED_PATH_RE = re.compile(r"^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*$")
@@ -122,7 +123,7 @@ def validate_predicate(kind: str, value: Any) -> None:
     """
     if kind not in PREDICATE_KINDS:
         raise ShapeError(f"predicate kind must be one of {sorted(PREDICATE_KINDS)}")
-    if kind == "status":
+    if kind in {"status", "missions"}:
         predicate = _mapping("status", value, {"path", "value"}, set())
         if not isinstance(predicate["path"], str) or not DOTTED_PATH_RE.match(predicate["path"]):
             raise ShapeError("status path must be a dotted path into /_local/status")

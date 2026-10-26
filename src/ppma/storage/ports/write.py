@@ -10,7 +10,7 @@ implements one type per store. Value types that readers need (``LedgerEntry``, `
 ``CommitProvenance``, ``FileRef``, ``IndexHit``) live in ``read``.
 """
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -38,6 +38,14 @@ class ConflictError(Exception):
         self.expected = expected
         self.actual = actual
         super().__init__(f"version conflict: expected {expected}, actual {actual}")
+
+
+class BoundaryUnavailable(RuntimeError):
+    """The adapter cannot fix a ledger boundary: this deployment has no ordered ledger/state pair.
+
+    Raised by an implementation that needs one database (or one ordering point) shared with the
+    event ledger and cannot see it; never raised on the state path itself.
+    """
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,6 +101,48 @@ class StateStore(StateReader, Protocol):
         *,
         expected_version: int | None = None,
     ) -> CommitResult: ...
+
+
+@dataclass(frozen=True, slots=True)
+class BoundaryCommitResult:
+    """Outcome of one ``commit_with_boundary``.
+
+    ``version`` and ``records`` are the state commit's own result; ``boundary`` is the ledger
+    sequence the commit is ordered against — every ledger entry with ``seq <= boundary`` was
+    durable before this state became visible, and no entry with ``seq > boundary`` was.
+    """
+
+    version: int
+    records: tuple[StateRecord, ...]
+    boundary: int
+
+
+class BoundaryStore(Protocol):
+    """The narrow authorized-boundary capability (handoff 2026-10-22 §12.3).
+
+    ``commit_with_boundary`` publishes state and fixes the ledger boundary in ONE all-or-nothing
+    step: it calls ``build(boundary)`` while the ordering point is held and commits exactly those
+    changes. A caller that must reason about "the authorization in effect" — an approved route's
+    ``start_sequence`` — may use ONLY this boundary. A sequence read through
+    ``EventLedgerReader.head`` in a separate step is ordered against nothing and must never be
+    stored as one.
+
+    Ordering contract, identical for every adapter: a concurrent ``EventLedger.append`` in the
+    same space lands either entirely before (its ``seq <= boundary``) or entirely after (its
+    ``seq > boundary``) the published state. ``build`` must be synchronous and must not touch a
+    store: it runs while the ordering point is held. Raises ``ConflictError`` on an
+    ``expected_version`` mismatch, ``ValueError`` when ``build`` returns no changes, and
+    ``BoundaryUnavailable`` when the deployment has no ordered ledger/state pair.
+    """
+
+    async def commit_with_boundary(
+        self,
+        space: str,
+        build: Callable[[int], Sequence[StateChange]],
+        provenance: CommitProvenance,
+        *,
+        expected_version: int | None = None,
+    ) -> BoundaryCommitResult: ...
 
 
 class FileStore(FileReader, Protocol):

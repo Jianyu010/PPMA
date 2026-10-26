@@ -54,6 +54,14 @@ Sidecar log: `ppma.log` in Electron's logs directory (`~/Library/Logs/PPMA/ppma.
 `ppma.log.1` before a write would take it past 5 MB, shifts older files up to `ppma.log.4` and
 deletes the oldest. It can hold personal data from errors, so it stays bounded.
 
+In **Configure model → Dispatch agents**, checking in a CLI enables selection but does not
+authorize sensitive data. Expand **Data permissions** to review and save the labels that its
+provider may receive. These CLI permissions persist independently of the main model. A missing
+label can exclude an otherwise available engine; the Commander receives that reason.
+For a custom gateway, also set **Mission model (optional)** to a model ID the gateway allows
+(for example `GLM-5.3`). Leaving it empty restores the normal per-task model selection, including
+Claude tier aliases. API dispatch agents keep the permissions and model of their existing slot.
+
 Run it during development, without installing (needs Node):
 
 ```bash

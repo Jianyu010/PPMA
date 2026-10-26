@@ -394,3 +394,18 @@ def test_weekly_fake_uploads_observation_not_release_proof() -> None:
     assert all("contents: write" not in str(step) for step in fake["steps"])
     assert '"weekly_checkpoint": "NOT_AUTHORIZED"' in receipt["run"]
     assert '"stable_release": "NOT_AUTHORIZED"' in receipt["run"]
+
+
+def test_missions_weekly_uses_the_authenticated_candidate_and_explicit_live_row() -> None:
+    job = _jobs()["missions-weekly"]
+    assert job["needs"] == "audit"
+    assert "github.ref == 'refs/heads/main'" in job["if"]
+    assert job["env"]["CANDIDATE_SHA"] == "${{ needs.audit.outputs.sha }}"
+    assert job["env"]["PPMA_MISSIONS"] == "on"
+    assert job["env"]["TIER"] == "weekly"
+    assert job["env"]["BACKEND"] == "openai-compat"
+    commands = "\n".join(step.get("run", "") for step in job["steps"])
+    assert "tarball/$CANDIDATE_SHA" in commands
+    assert "tarball/$GITHUB_SHA" not in commands
+    assert "tests.scenarios.missions_run" in commands
+    assert job["permissions"] == {"contents": "read"}
