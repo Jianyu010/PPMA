@@ -42,6 +42,7 @@ jobs:
           touch "$RUNNER_TEMP/weekly-proof/scripts/__init__.py"
 
       - name: Authenticate completed jobs and downloaded artifact ZIPs
+        id: verify
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -62,36 +63,107 @@ jobs:
           SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
           SOURCE_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
+          VERIFY_OUTCOME: ${{ steps.verify.outcome }}
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
           python3 -I - <<'PY'
           import json
           import os
+          import tempfile
           from pathlib import Path
 
           target = Path(os.environ["RUNNER_TEMP"], "weekly-proof-result", "proof.json")
-          if not target.is_file():
+          run_id = int(os.environ["SOURCE_RUN_ID"])
+          attempt = int(os.environ["SOURCE_ATTEMPT"])
+          sha = os.environ["SOURCE_SHA"]
+          fields = {
+              "schema_version", "source_run_id", "source_attempt", "source_sha",
+              "proven_nightly_sha", "state", "reason", "job_results", "artifact_sha256",
+              "weekly_checkpoint", "latest_weekly_pass",
+              "biweekly_candidate", "stable_release",
+          }
+
+          def trustworthy_shape(proof):
+              if not isinstance(proof, dict) or set(proof) != fields:
+                  return False
+              if (
+                  type(proof["schema_version"]) is not int
+                  or proof["schema_version"] != 1
+                  or type(proof["source_run_id"]) is not int
+                  or proof["source_run_id"] != run_id
+                  or type(proof["source_attempt"]) is not int
+                  or proof["source_attempt"] != attempt
+                  or proof["source_sha"] != sha
+                  or proof["state"] not in ("OBSERVED_PASS", "BLOCKED", "FAIL")
+                  or not isinstance(proof["reason"], str)
+                  or not isinstance(proof["job_results"], dict)
+                  or not isinstance(proof["artifact_sha256"], dict)
+                  or any(
+                      proof[field] != "NOT_AUTHORIZED"
+                      for field in (
+                          "weekly_checkpoint", "latest_weekly_pass",
+                          "biweekly_candidate", "stable_release",
+                      )
+                  )
+              ):
+                  return False
+              if proof["proven_nightly_sha"] is not None and (
+                  not isinstance(proof["proven_nightly_sha"], str)
+                  or len(proof["proven_nightly_sha"]) != 40
+              ):
+                  return False
+              if proof["state"] == "OBSERVED_PASS":
+                  return (
+                      proof["proven_nightly_sha"] is not None
+                      and set(proof["job_results"]) == {"audit", "weekly", "weekly_fake"}
+                      and all(v == "success" for v in proof["job_results"].values())
+                      and set(proof["artifact_sha256"]) == {"audit", "weekly", "weekly_fake"}
+                      and all(
+                          isinstance(v, str) and len(v) == 64
+                          for v in proof["artifact_sha256"].values()
+                      )
+                  )
+              return True
+
+          valid = False
+          if os.environ.get("VERIFY_OUTCOME") == "success":
+              try:
+                  valid = trustworthy_shape(json.loads(target.read_text(encoding="utf-8")))
+              except (OSError, ValueError, TypeError, KeyError):
+                  pass
+          if not valid:
+              blocked = {
+                  "schema_version": 1,
+                  "source_run_id": run_id,
+                  "source_attempt": attempt,
+                  "source_sha": sha,
+                  "proven_nightly_sha": None,
+                  "state": "BLOCKED",
+                  "reason": "verifier incomplete or invalid; no trusted evidence",
+                  "job_results": {},
+                  "artifact_sha256": {},
+                  "weekly_checkpoint": "NOT_AUTHORIZED",
+                  "latest_weekly_pass": "NOT_AUTHORIZED",
+                  "biweekly_candidate": "NOT_AUTHORIZED",
+                  "stable_release": "NOT_AUTHORIZED",
+              }
               target.parent.mkdir(parents=True, exist_ok=True)
-              target.write_text(
-                  json.dumps(
-                      {
-                          "schema_version": 1,
-                          "source_run_id": os.environ.get("SOURCE_RUN_ID"),
-                          "source_attempt": os.environ.get("SOURCE_ATTEMPT"),
-                          "source_sha": os.environ.get("SOURCE_SHA"),
-                          "state": "BLOCKED",
-                          "reason": "verifier could not complete; no trusted evidence",
-                          "weekly_checkpoint": "NOT_AUTHORIZED",
-                          "latest_weekly_pass": "NOT_AUTHORIZED",
-                          "biweekly_candidate": "NOT_AUTHORIZED",
-                          "stable_release": "NOT_AUTHORIZED",
-                      },
-                      indent=2,
-                      sort_keys=True,
-                  ) + "\n",
-                  encoding="utf-8",
-              )
+              temporary = None
+              try:
+                  with tempfile.NamedTemporaryFile(
+                      mode="w", encoding="utf-8", dir=target.parent,
+                      prefix=".proof.json.", delete=False,
+                  ) as handle:
+                      temporary = Path(handle.name)
+                      json.dump(blocked, handle, sort_keys=True, indent=2)
+                      handle.write("\n")
+                      handle.flush()
+                      os.fsync(handle.fileno())
+                  os.replace(temporary, target)
+              finally:
+                  if temporary is not None:
+                      temporary.unlink(missing_ok=True)
           PY
 
       - name: Upload redacted verified-run decision (no release authorization)
