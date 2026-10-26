@@ -43,7 +43,6 @@ def test_parent_wait4_reports_actual_direct_child_usage_not_child_claims() -> No
         assert metrics == {}
 
 
-
 @pytest.mark.skipif(
     sys.platform != "linux" or not hasattr(os, "wait4"),
     reason="Linux wait4 descendant accounting only",
