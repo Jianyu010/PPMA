@@ -68,6 +68,7 @@ from ppma.core.mission_control.inputs import PhaseStep
 from ppma.core.mission_control.lifecycle import LifecycleAction
 from ppma.core.mission_control.models import (
     ControlState,
+    DecisionStatus,
     DependencyState,
     MissionAttempt,
     MissionControl,
@@ -1381,6 +1382,14 @@ class MissionMessages:
             )
         readiness = dependencies.progress(resolved)
         outstanding = (*readiness.pending, *readiness.failed, *readiness.unavailable)
+        # A request whose wake already fired is not pending: re-deriving READY would carry the
+        # consumed wake_ref into a new status and leave it dormant, so keep the settled status.
+        status = readiness.status()
+        if existing is not None and existing.status in (
+            DecisionStatus.WOKEN,
+            DecisionStatus.RESOLVED,
+        ):
+            status = existing.status
         fresh = MissionDecisionRequest(
             request_id=payload.request_id,
             task_id=task.task_id,
@@ -1392,7 +1401,7 @@ class MissionMessages:
             observation_event_ids=payload.observation_event_ids,
             requires_commits=payload.requires_commits,
             dependencies=resolved,
-            status=readiness.status(),
+            status=status,
             wake_ref=existing.wake_ref if existing is not None else None,
             resolution_ref=existing.resolution_ref if existing is not None else None,
             blocked_reason=(

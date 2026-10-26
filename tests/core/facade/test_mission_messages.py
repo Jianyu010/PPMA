@@ -50,6 +50,7 @@ from ppma.core.mission_control.models import (
     DependencyState,
     MissionAttempt,
     MissionControl,
+    MissionDecisionRequest,
     MissionInput,
     MissionInputAttempt,
     MissionRecord,
@@ -1023,6 +1024,39 @@ def test_a_request_id_cannot_be_rebound_to_a_different_question() -> None:
         request = await harness.stored(keys.decision_request_key("request-3"))
         assert request["question"] == "first wording?"
         assert request["created_at"] == created_at
+
+    _run(scenario())
+
+
+def test_a_resubmitted_resolved_request_keeps_its_resolution() -> None:
+    """F17: a resolved obligation is not reopened as READY with an already-fired wake."""
+    harness = Harness()
+
+    async def scenario() -> None:
+        task = await harness.task()
+        resolved = MissionDecisionRequest(
+            request_id="request-resolved",
+            task_id=TASK_ID,
+            owner_epoch=0,
+            task_revision=0,
+            question="may I file the chapter?",
+            status=DecisionStatus.RESOLVED,
+            wake_ref="mission/wake-1",
+            resolution_ref="decision:dec-1",
+            created_at=AT,
+            updated_at=AT,
+        )
+        await harness.seed(task, resolved)
+        message = _message(
+            DecisionRequestPayload(
+                request_id="request-resolved", question="may I file the chapter?"
+            )
+        )
+        await harness.handle(message)
+        request = await harness.stored(keys.decision_request_key("request-resolved"))
+        assert request["status"] == DecisionStatus.RESOLVED.value
+        assert request["resolution_ref"] == "decision:dec-1"
+        assert request["wake_ref"] == "mission/wake-1"
 
     _run(scenario())
 
