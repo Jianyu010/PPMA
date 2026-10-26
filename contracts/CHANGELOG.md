@@ -16,6 +16,11 @@ Behaviour (PPMA#1481): a `Last-Event-ID` on `/stream` that is not a non-negative
 refused with 422 `validation_error` naming the header, instead of silently replaying the whole
 stream. A blank header still means "from the start".
 
+Fix (PPMA#1480, ADR-0024): an unknown `Statement.origin` reads as `inferred`, as documented.
+- A well-formed origin this reader does not know (lowercase letters and `_`) is read as
+  `inferred` and logged, instead of failing validation; a wrong-case, empty or non-string origin
+  still fails, as for `ToolEffect`. Readers accept more; nothing they accepted before changes.
+
 Additive (PPMA#1278, ADR-0032 Amendment 3): an event type may say it never responds to PPMA.
 - `EventTypeDecl.responds_to_ppma` (bool, default `true`): `false` marks activity the app
   observes, never a response to something PPMA did; PPMA then never treats such an event as one
