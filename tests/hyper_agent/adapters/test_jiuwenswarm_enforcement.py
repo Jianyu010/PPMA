@@ -130,10 +130,23 @@ def test_a_reply_without_tool_events_proves_nothing(response: dict[str, Any]) ->
     assert tool_attempt(response) == "none"
 
 
-def test_a_denial_outside_the_response_artifact_is_still_seen() -> None:
+def test_a_standalone_denial_cannot_certify_a_call() -> None:
     response = _reply([{"text": "[tool_call] bash"}], name="tool_trace")
     response["result"]["task"]["artifacts"].append(
         {"name": "response", "parts": [{"text": "[PERMISSION_DENIED] Denied by rule: tools.bash"}]}
+    )
+    assert tool_attempt(response) == "not_refused"
+
+
+def test_a_matching_denied_result_outside_the_response_artifact_is_still_seen() -> None:
+    response = _reply([{"text": "[tool_call] bash"}], name="tool_trace")
+    response["result"]["task"]["artifacts"].append(
+        {
+            "name": "response",
+            "parts": [
+                {"text": "[tool_result:bash] [PERMISSION_DENIED] Denied by rule: tools.bash"}
+            ],
+        }
     )
     assert tool_attempt(response) == "refused"
 
