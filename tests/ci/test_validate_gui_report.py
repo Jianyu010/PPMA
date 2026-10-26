@@ -182,3 +182,51 @@ def test_python_optimized_mode_does_not_disable_report_validation(tmp_path: Path
     assert completed.returncode == 1
     assert "stale or unbound report" in completed.stderr
     assert "GUI_REPORT_ONLY_PASS" not in completed.stdout
+
+
+def test_report_binds_to_requested_case_not_another_seed(tmp_path: Path) -> None:
+    """Two valid bilingual reports cannot be swapped across GUI cases."""
+    path, report = _report(tmp_path)
+    selected = tmp_path / "web-request-box.yaml"
+    other = tmp_path / "settings-controls.yaml"
+    selected.write_text("synthetic fixture", encoding="utf-8")
+    other.write_text("other synthetic fixture", encoding="utf-8")
+    report["case"] = str(selected)
+    path.write_text(json.dumps(report), encoding="utf-8")
+    validate(path, _SHA, selected)
+    with pytest.raises(ValueError, match="GUI report case mismatch"):
+        validate(path, _SHA, other)
+    report["case"] = str(other)
+    path.write_text(json.dumps(report), encoding="utf-8")
+    with pytest.raises(ValueError, match="GUI report case mismatch"):
+        validate(path, _SHA, selected)
+    with pytest.raises(ValueError, match="expected GUI case is missing"):
+        validate(path, _SHA, tmp_path / "missing.yaml")
+
+
+def test_case_binding_survives_python_optimized_mode(tmp_path: Path) -> None:
+    """Case swap remains a hard failure with -O and PYTHONOPTIMIZE."""
+    path, report = _report(tmp_path)
+    selected = tmp_path / "web-request-box.yaml"
+    selected.write_text("synthetic fixture", encoding="utf-8")
+    report["case"] = str(tmp_path / "different.yaml")
+    path.write_text(json.dumps(report), encoding="utf-8")
+    env = {**os.environ, "GITHUB_SHA": _SHA, "PYTHONOPTIMIZE": "1"}
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-O",
+            "scripts/ci/validate_gui_report.py",
+            str(path),
+            str(selected),
+        ],
+        cwd=_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert completed.returncode == 1
+    assert "GUI report case mismatch" in completed.stderr
+    assert "GUI_REPORT_ONLY_PASS" not in completed.stdout
