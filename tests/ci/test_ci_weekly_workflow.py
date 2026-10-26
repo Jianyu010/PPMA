@@ -71,7 +71,8 @@ def test_report_cannot_write_tags_or_authorize_release() -> None:
     assert "git/refs" not in WORKFLOW.read_text(encoding="utf-8")
     upload = weekly["steps"][-1]
     assert upload["uses"] == "actions/upload-artifact@v4"
-    assert upload["with"]["path"] == "${{ runner.temp }}/weekly-execution.json"
+    assert "${{ runner.temp }}/weekly-execution.json" in upload["with"]["path"]
+    assert "${{ runner.temp }}/weekly-scenarios/scenario-execution.json" in upload["with"]["path"]
 
 
 def test_python_receipts_never_import_from_reused_workspace() -> None:
@@ -86,8 +87,28 @@ def test_python_receipts_never_import_from_reused_workspace() -> None:
     for step in (audit_select, weekly_receipt):
         script = step["run"]
         assert 'cd "$RUNNER_TEMP"' in script
-        assert "PYTHONSAFEPATH=1 python3 - <<'PY'" in script
-        assert script.index('cd "$RUNNER_TEMP"') < script.index("python3 - <<'PY'")
+        assert "env -u PYTHONPATH python3 -I - <<'PY'" in script
+        assert script.index('cd "$RUNNER_TEMP"') < script.index("python3 -I - <<'PY'")
+
+
+def test_weekly_scenario_step_isolation_model_pin_and_backend() -> None:
+    """An old runner environment must not replace the reviewed candidate or model."""
+    source = WORKFLOW.read_text(encoding="utf-8")
+    scenario = next(
+        step["run"] for step in _jobs()["weekly"]["steps"] if step.get("id") == "scenarios"
+    )
+    assert "env -u PYTHONPATH uv run" in scenario
+    assert "SOAK_MODEL=$(env -u PYTHONPATH uv run" in scenario
+    assert "python -I -c \\" in scenario
+    assert "SOAK_MODEL=$(uv run" not in scenario
+    assert 'export PPMA_LLM_MODEL="$SOAK_MODEL" PPMA_AGENT_MODEL="$SOAK_MODEL"' in scenario
+    assert scenario.index("export PPMA_LLM_MODEL=") < scenario.index("python -m tests.scenarios")
+    assert "openai) BACKEND=openai-compat" in scenario
+    assert "claude-code) BACKEND=claude-code" in scenario
+    assert "jiuwenswarm) BACKEND=jiuwenswarm" in scenario
+    assert '--backend "$BACKEND"' in scenario
+    assert "--backend openai-compat" not in scenario
+    assert 'cron: "0 15 * * 2"' in source
 
 
 def test_uv_bootstraps_on_self_hosted_runner() -> None:
@@ -130,7 +151,13 @@ def test_sha_selector_rejects_workspace_stdlib_shadowing_and_bad_proof(
     output = tmp_path / "github-output"
     output.touch()
     env = os.environ.copy()
-    env.update({"RUNNER_TEMP": str(runner_temp), "GITHUB_OUTPUT": str(output)})
+    env.update(
+        {
+            "RUNNER_TEMP": str(runner_temp),
+            "GITHUB_OUTPUT": str(output),
+            "PYTHONPATH": str(workspace),
+        }
+    )
     result = subprocess.run(
         ["bash", "-e", "-c", select["run"]],
         cwd=workspace,
@@ -146,3 +173,34 @@ def test_sha_selector_rejects_workspace_stdlib_shadowing_and_bad_proof(
     else:
         assert output.read_text(encoding="utf-8") == ""
     assert "workspace poisoned" not in result.stderr
+
+
+def test_weekly_model_lookup_strips_poisoned_runner_pythonpath(tmp_path: Path) -> None:
+    """Offline negative: the model lookup cannot inherit the runner's PYTHONPATH."""
+    if shutil.which("bash") is None:
+        pytest.skip("The production Actions lane uses bash on Linux")
+    scenario = next(
+        step["run"] for step in _jobs()["weekly"]["steps"] if step.get("id") == "scenarios"
+    )
+    start = scenario.index("SOAK_MODEL=$(")
+    end = scenario.index("\nfi", start)
+    lookup = scenario[start:end]
+    fake_uv = tmp_path / "uv"
+    fake_uv.write_text(
+        '#!/bin/sh\n[ -z "${PYTHONPATH+x}" ] || exit 93\nprintf "trusted-model\\n"\n',
+        encoding="utf-8",
+    )
+    fake_uv.chmod(0o755)
+    env = os.environ.copy()
+    env["PATH"] = f"{tmp_path}:{env.get('PATH', '')}"
+    env["PYTHONPATH"] = str(tmp_path / "untrusted")
+    result = subprocess.run(
+        ["bash", "-e", "-c", lookup + '\n[ "$SOAK_MODEL" = trusted-model ]'],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr

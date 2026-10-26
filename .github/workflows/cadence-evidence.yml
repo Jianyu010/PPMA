@@ -1,9 +1,10 @@
 # Weekly observation only (#1284); no tag/ref writes, candidate cutoff or release gate.
-# The real full automated Weekly lane remains blocked on owner policy #1283.
+# This lane runs checks but cannot promote without trusted Weekly proof and approved release policy.
 name: Cadence evidence (report-only)
 on:
   schedule:
-    - cron: "0 3 * * 1"
+    # Owner D11 (#1283): Tuesday 23:00 Asia/Shanghai, after Tuesday 02:00 nightly.
+    - cron: "0 15 * * 2"
   workflow_dispatch:
 
 concurrency:
@@ -60,7 +61,7 @@ jobs:
         run: |
           # Never import Python modules from a reused self-hosted workspace.
           cd "$RUNNER_TEMP"
-          PYTHONSAFEPATH=1 python3 - <<'PY'
+          env -u PYTHONPATH python3 -I - <<'PY'
           import json
           import os
           import re
@@ -147,8 +148,7 @@ jobs:
         id: check
         run: make check
 
-      # #1285 currently has a schema/index but no executable 'run' command.
-      # This must FAIL, not silently count documented cases as Weekly PASS.
+      # Runner blocks documented-only cases and cannot authorize promotion.
       - name: Execute every applicable Weekly scenario
         id: scenarios
         shell: bash
@@ -161,13 +161,24 @@ jobs:
               echo "::error::BLOCKED: non-default agent needs a pinned model"
               exit 2
             fi
-            SOAK_MODEL=$(uv run ${PPMA_UV_LOCK:---locked} python -c \
+            SOAK_MODEL=$(env -u PYTHONPATH uv run ${PPMA_UV_LOCK:---locked} python -I -c \
               'from ppma.bootstrap import DEFAULT_LLM_MODEL; print(DEFAULT_LLM_MODEL)')
           fi
+          # GITHUB_ENV applies only to subsequent steps. Pin this step's
+          # worker and its children to the same model before any paid call.
+          export PPMA_LLM_MODEL="$SOAK_MODEL" PPMA_AGENT_MODEL="$SOAK_MODEL"
           printf 'PPMA_LLM_MODEL=%s\nPPMA_AGENT_MODEL=%s\n' "$SOAK_MODEL" "$SOAK_MODEL" >> "$GITHUB_ENV"
-          uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios run --tier weekly \
+          case "$SOAK_AGENT" in
+            openai) BACKEND=openai-compat ;;
+            claude-code) BACKEND=claude-code ;;
+            jiuwenswarm) BACKEND=jiuwenswarm ;;
+            *) echo "::error::BLOCKED: unsupported pinned Weekly agent"; exit 2 ;;
+          esac
+          # The checked-out candidate is the only import root. Never inherit
+          # PYTHONPATH from the persistent self-hosted runner.
+          env -u PYTHONPATH uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios run --tier weekly \
             --agent "$SOAK_AGENT" --agent-model "$SOAK_MODEL" \
-            --backend openai-compat --platform linux \
+            --backend "$BACKEND" --platform linux \
             --max-calls "$SOAK_MAX_CALLS" --out "$RUNNER_TEMP/weekly-scenarios"
 
       - name: Full live-model soak (make soak)
@@ -199,7 +210,7 @@ jobs:
         run: |
           # A checked-out candidate must not shadow stdlib during receipt creation.
           cd "$RUNNER_TEMP"
-          PYTHONSAFEPATH=1 python3 - <<'PY'
+          env -u PYTHONPATH python3 -I - <<'PY'
           import json
           import os
           import re
@@ -247,6 +258,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: weekly-execution-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/weekly-execution.json
+          path: |
+            ${{ runner.temp }}/weekly-execution.json
+            ${{ runner.temp }}/weekly-scenarios/scenario-execution.json
           retention-days: 30
           if-no-files-found: error
