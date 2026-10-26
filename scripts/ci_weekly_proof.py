@@ -336,6 +336,14 @@ def write_proof_atomic(path: Path, proof: Mapping[str, Any]) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary, path)
+        # The file fsync alone does not make the directory rename durable.
+        # POSIX directory fsync is supported on the trusted Linux runner.
+        if os.name == "posix":
+            directory_fd = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
