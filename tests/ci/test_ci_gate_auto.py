@@ -1505,6 +1505,18 @@ def test_the_sweep_spends_a_re_run_only_after_the_static_check_passed() -> None:
     assert gh.posted == []  # revoke has already failed the gate; nothing to add
 
 
+def test_an_unreadable_check_leaves_the_review_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """F3: the read sits inside the function, so a failed one cannot take the sweep down."""
+
+    def check_runs(sha: str) -> list[dict[str, Any]]:
+        raise urllib.error.URLError("connection reset")
+
+    gh = _unreviewed()
+    monkeypatch.setattr(gh, "check_runs", check_runs)
+    assert ci_gate.rerun_review(gh, SHA) == ""
+    assert gh.reruns == []
+
+
 def test_a_failed_re_run_call_does_not_stop_the_sweep(monkeypatch: pytest.MonkeyPatch) -> None:
     gh = _unreviewed()
     original = gh.call

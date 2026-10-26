@@ -523,6 +523,27 @@ def _only_waiting(problems: list[str]) -> bool:
     )
 
 
+def _static_check_passed(gh: GitHub, sha: str) -> bool | None:
+    """Whether the head's static ``check`` passed; ``None`` when it could not be read.
+
+    ``rerun_review`` and ``request_relevance`` both spend a review attempt, and neither may take
+    the whole sweep down on one unreadable read: the failure is logged and the sweep moves on to
+    the next PR (#1529 F3). ``False`` means GitHub answered and the check has not passed.
+    """
+    try:
+        return not tier1_problems(gh.check_runs(sha), [STATIC_CHECK])
+    except (
+        urllib.error.URLError,  # HTTPError too
+        TimeoutError,
+        ValueError,
+        KeyError,
+        TypeError,
+        http.client.HTTPException,  # a truncated or reset body
+    ) as exc:
+        print(f"auto: {sha[:7]}: `{STATIC_CHECK}` unreadable: {exc}{_http_detail(exc)}")
+        return None
+
+
 def rerun_review(gh: GitHub, sha: str, now: float | None = None) -> str:
     """Re-run the head's last review run when it ended with no review of ``sha``; a note if it did.
 
@@ -543,9 +564,11 @@ def rerun_review(gh: GitHub, sha: str, now: float | None = None) -> str:
     ]
     if not runs:
         return ""
-    if tier1_problems(gh.check_runs(sha), [STATIC_CHECK]):
-        # One model call per PR (#805): it waits until the check it is guarded by has passed.
-        print(f"auto: {sha[:7]} has no review; `{STATIC_CHECK}` has not passed; not re-running")
+    passed = _static_check_passed(gh, sha)
+    if passed is not True:
+        if passed is False:
+            # One model call per PR (#805): it waits until the check it guards has passed.
+            print(f"auto: {sha[:7]} has no review; `{STATIC_CHECK}` has not passed; not re-running")
         return ""
     run = max(runs, key=lambda r: str(r.get("run_started_at") or r.get("created_at") or ""))
     attempt = int(run.get("run_attempt") or 1)
@@ -599,8 +622,10 @@ def request_relevance(
     sha = str((pull.get("head") or {}).get("sha") or "")
     if not problems or not re.fullmatch(r"[0-9a-f]{40}", sha):
         return ""
-    if tier1_problems(gh.check_runs(sha), [STATIC_CHECK]):
-        print(f"auto: {sha[:7]}: no relevance re-check; `{STATIC_CHECK}` has not passed")
+    passed = _static_check_passed(gh, sha)
+    if passed is not True:
+        if passed is False:
+            print(f"auto: {sha[:7]}: no relevance re-check; `{STATIC_CHECK}` has not passed")
         return ""
     step = "checkpoint"
     try:

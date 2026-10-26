@@ -133,6 +133,23 @@ def test_no_request_is_spent_before_the_static_check_passed(check: dict[str, Any
     assert gh.reruns == []
 
 
+def test_an_unreadable_check_read_does_not_escape_the_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F3: a failed read logs and returns, so the sweep keeps evaluating the other PRs."""
+    gh = Fake()
+    gh.runs = [run(7)]
+
+    def check_runs(sha: str) -> list[dict[str, Any]]:
+        raise urllib.error.URLError("connection reset")
+
+    monkeypatch.setattr(gh, "check_runs", check_runs)
+    note = request_relevance(cast(GitHub, gh), PULL, [PROBLEM], now=NOW)
+    assert note == ""
+    assert gh.posts == []
+    assert gh.reruns == []
+
+
 def test_a_recent_request_for_the_same_checkpoint_is_not_reposted() -> None:
     gh = Fake()
     gh.comments = [request_comment(created="2026-10-19T23:00:00Z")]
