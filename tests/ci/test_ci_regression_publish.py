@@ -95,7 +95,11 @@ def test_green_three_repeat_stage_is_exactly_redacted_records_only() -> None:
         assert ready["artifact_name"] == "regression-metrics-42-2"
         assert ready["record_count"] == 1
         assert not (output / ".publish-incomplete").exists()
-        emitted = sorted(path.relative_to(output).as_posix() for path in output.rglob("*") if path.is_file())
+        emitted = sorted(
+            path.relative_to(output).as_posix()
+            for path in output.rglob("*")
+            if path.is_file()
+        )
         assert len(emitted) == 1
         assert emitted[0].startswith("records/")
         payload = (output / emitted[0]).read_text()
@@ -105,7 +109,7 @@ def test_green_three_repeat_stage_is_exactly_redacted_records_only() -> None:
         assert json.loads(payload)["record"]["repeat_count"] == 3
 
 
-@pytest.mark.parametrize("run_id,attempt", [(43, 2), (42, 1), (0, 2), (42, 0)])
+@pytest.mark.parametrize(("run_id", "attempt"), [(43, 2), (42, 1), (0, 2), (42, 0)])
 def test_wrong_or_invalid_actions_identity_cannot_publish(run_id: int, attempt: int) -> None:
     with tempfile.TemporaryDirectory() as root:
         tmp = Path(root)
@@ -122,7 +126,9 @@ def test_wrong_sha_and_non_green_verdict_refuse_output() -> None:
         report = example_run()
         run_file = _write(tmp, report)
         with pytest.raises(MetricsError, match="stale run SHA"):
-            stage_records(run_file, tmp / "one", expected_sha="c" * 40, actions_run_id=42, attempt=2)
+            stage_records(
+                run_file, tmp / "one", expected_sha="c" * 40, actions_run_id=42, attempt=2
+            )
         report["verdict"] = "BLOCKED"
         _write(tmp, report)
         with pytest.raises(MetricsError, match="non-green"):
@@ -133,11 +139,20 @@ def test_two_repeats_and_nonfinite_metrics_never_publish() -> None:
     with tempfile.TemporaryDirectory() as root:
         tmp = Path(root)
         with pytest.raises(MetricsError, match="exactly three"):
-            stage_records(_write(tmp, example_run(repeats=2)), tmp / "two", expected_sha=SHA, actions_run_id=42, attempt=2)
+            stage_records(
+                _write(tmp, example_run(repeats=2)),
+                tmp / "two",
+                expected_sha=SHA,
+                actions_run_id=42,
+                attempt=2,
+            )
         report = example_run()
         report["scenarios"][0]["cases"][0]["attempts"][0]["metrics"]["input_tokens"] = float("inf")
         with pytest.raises(MetricsError):
-            stage_records(_write(tmp, report), tmp / "nonfinite", expected_sha=SHA, actions_run_id=42, attempt=2)
+            stage_records(
+                _write(tmp, report), tmp / "nonfinite",
+                expected_sha=SHA, actions_run_id=42, attempt=2,
+            )
         assert not (tmp / "nonfinite").exists()
 
 
@@ -174,7 +189,10 @@ def test_write_failure_quarantines_stage_and_does_not_claim_ready() -> None:
         run_file = _write(tmp, example_run())
         out = tmp / "publish"
         with (
-            patch("scripts.ci_regression_publish._write_once", side_effect=PermissionError("fake write failed")),
+            patch(
+                "scripts.ci_regression_publish._write_once",
+                side_effect=PermissionError("fake write failed"),
+            ),
             pytest.raises(MetricsError, match="staging failed"),
         ):
             stage_records(run_file, out, expected_sha=SHA, actions_run_id=42, attempt=2)
