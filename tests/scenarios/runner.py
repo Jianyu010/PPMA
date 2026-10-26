@@ -237,7 +237,9 @@ def run(
         "mode": "report-only; no promotion",
         "candidate_sha": sha if SHA.fullmatch(sha) else None,
         "tier": tier,
-        "repeats_per_case": WEEKLY_REPEATS if tier in ("weekly", "biweekly") and backend != "fake" else 1,
+        "repeats_per_case": (
+            WEEKLY_REPEATS if tier in ("weekly", "biweekly") and backend != "fake" else 1
+        ),
         "platform": platform,
         "backend": backend,
         "model_sha256": hashlib.sha256(model.encode()).hexdigest(),
@@ -288,7 +290,11 @@ def run(
         ]
         repeats = report["repeats_per_case"]
         # Reserve every repeat before starting any child or spending model calls.
-        budget = 0 if backend == "fake" else sum(case.budget.calls * repeats for _, case, _ in selected)
+        budget = (
+            0
+            if backend == "fake"
+            else sum(case.budget.calls * repeats for _, case, _ in selected)
+        )
         report["selected_cases"] = len(selected)
         report["planned_attempts"] = len(selected) * repeats
         report["reserved_call_ceiling"] = budget
