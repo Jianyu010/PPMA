@@ -104,12 +104,11 @@ def test_all_local_assertions_allow_soak_but_never_promotion(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
-        runner, "_case_result",
+        runner,
+        "_case_result",
         lambda *args, **kwargs: {"state": "OBSERVED_PASS", "calls_used": 1},
     )
-    report = _invoke(
-        tmp_path, monkeypatch, [_case(implementation="in-suite")], expected_exit=0
-    )
+    report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite")], expected_exit=0)
     assert report["observed_calls_used"] == 1
     assert report["weekly_checkpoint"] == "NOT_AUTHORIZED"
     assert report["stable_release"] == "NOT_AUTHORIZED"
@@ -201,9 +200,7 @@ def test_successful_child_never_kills_reaped_process_and_strips_ci_secrets(
     assert result["calls_used"] == 1
     assert child_env["PPMA_LLM_BASE_URL"] == "http://127.0.0.1:18081/v1"
     assert child_env["PYTHONSAFEPATH"] == "1"
-    assert not {"GITHUB_TOKEN", "GH_TOKEN", "AWS_SECRET_ACCESS_KEY", "PYTHONPATH"} & set(
-        child_env
-    )
+    assert not {"GITHUB_TOKEN", "GH_TOKEN", "AWS_SECRET_ACCESS_KEY", "PYTHONPATH"} & set(child_env)
 
 
 def test_timeout_cleanup_failure_is_bounded_and_fail_closed(
