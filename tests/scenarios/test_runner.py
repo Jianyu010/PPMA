@@ -1,4 +1,5 @@
 """Zero-network refusal tests for the Weekly scenario execution boundary (#1284)."""
+
 from __future__ import annotations
 
 import json
@@ -14,23 +15,35 @@ from tests.scenarios import runner
 
 def _case(*, implementation: str = "documented", calls: int = 2) -> Any:
     return SimpleNamespace(
-        id="synthetic", tier="weekly", status="active", platforms=["linux"],
-        backends=["openai-compat"], implementation=implementation,
+        id="synthetic",
+        tier="weekly",
+        status="active",
+        platforms=["linux"],
+        backends=["openai-compat"],
+        implementation=implementation,
         entrypoint="tests/scenarios/fake.py::run" if implementation != "documented" else None,
         budget=SimpleNamespace(calls=calls, minutes=1),
     )
 
 
-def _invoke(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cases: list[Any],
-            max_calls: int = 10) -> dict[str, Any]:
+def _invoke(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cases: list[Any], max_calls: int = 10
+) -> dict[str, Any]:
     scenario = SimpleNamespace(id="synthetic-family", status="active")
-    monkeypatch.setattr(runner, "load_reservoir",
-                        lambda root: [(scenario, [(case, "a" * 64) for case in cases])])
+    monkeypatch.setattr(
+        runner, "load_reservoir", lambda root: [(scenario, [(case, "a" * 64) for case in cases])]
+    )
     out = tmp_path / "receipt"
     result = runner.run(
-        root=tmp_path, tier="weekly", agent="openai", model="synthetic-model",
-        backend="openai-compat", platform="linux", max_calls=max_calls,
-        out=out, sha="b" * 40,
+        root=tmp_path,
+        tier="weekly",
+        agent="openai",
+        model="synthetic-model",
+        backend="openai-compat",
+        platform="linux",
+        max_calls=max_calls,
+        out=out,
+        sha="b" * 40,
     )
     assert result == 2
     report = json.loads((out / "scenario-execution.json").read_text())
@@ -59,7 +72,8 @@ def test_over_budget_blocks_before_execution(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
-        runner.subprocess, "run",
+        runner.subprocess,
+        "run",
         lambda *args, **kwargs: pytest.fail("over-budget entrypoint executed"),
     )
     report = _invoke(tmp_path, monkeypatch, [_case(implementation="in-suite", calls=11)])
@@ -81,14 +95,24 @@ def test_even_all_local_assertions_cannot_promote(
 def test_invalid_sha_is_never_reported_as_candidate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(runner, "load_reservoir",
-                        lambda root: pytest.fail("invalid SHA attempted a run"))
+    monkeypatch.setattr(
+        runner, "load_reservoir", lambda root: pytest.fail("invalid SHA attempted a run")
+    )
     out = tmp_path / "receipt"
-    assert runner.run(
-        root=tmp_path, tier="weekly", agent="openai", model="fake",
-        backend="openai-compat", platform="linux", max_calls=10,
-        out=out, sha="not-a-sha",
-    ) == 2
+    assert (
+        runner.run(
+            root=tmp_path,
+            tier="weekly",
+            agent="openai",
+            model="fake",
+            backend="openai-compat",
+            platform="linux",
+            max_calls=10,
+            out=out,
+            sha="not-a-sha",
+        )
+        == 2
+    )
     report = json.loads((out / "scenario-execution.json").read_text())
     assert report["candidate_sha"] is None
     assert report["state"] == "BLOCKED"
