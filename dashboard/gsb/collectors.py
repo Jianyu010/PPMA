@@ -341,6 +341,61 @@ def _enrich_prs_rest(ctx: Context, prs: list[dict], notes: list) -> None:
             break
 
 
+SEARCH_PR_PAGES = 5  # 100 items each: the window's sample for medians and the "最近合并" list
+
+
+def _slim_search_pr(item: dict, now: datetime) -> dict:
+    """A search hit is an issue document with a ``pull_request`` stub; keep the PR fields the
+    summary and the board read (search returns body/assignees, but no review/check detail)."""
+    pr = item.get("pull_request") or {}
+    return {
+        "body": (item.get("body") or "")[:50000],
+        "linked_issues": _linked_issues(item),
+        "number": item.get("number"),
+        "title": item.get("title"),
+        "url": item.get("html_url"),
+        "state": item.get("state"),
+        "draft": bool(item.get("draft")),
+        "author": _user(item.get("user")),
+        "labels": _labels(item.get("labels")),
+        "assignees": [_user(a) for a in item.get("assignees") or []],
+        "requested_reviewers": [],
+        "base": None,
+        "head": None,
+        "created_at": item.get("created_at"),
+        "updated_at": item.get("updated_at"),
+        "merged_at": pr.get("merged_at"),
+        "closed_at": item.get("closed_at"),
+        "age_days": days_between(now, item.get("created_at")),
+        "idle_days": days_between(now, item.get("updated_at")),
+        "comments": item.get("comments", 0),
+        "review_decision": None,
+        "mergeable": None,
+        "reviews": [],
+        "ci": {"state": None, "checks": []},
+    }
+
+
+def _search_pr_window(ctx: Context, qualifier: str, notes: list) -> dict:
+    """Count and sample one closed-PR window through the search API.
+
+    ``/pulls?state=closed`` pages by update time, so its first page only reaches back a day in a
+    busy repository; search returns ``total_count`` for the whole window plus a sample to measure.
+    """
+    gh, repo = ctx.gh, ctx.repo
+    query = f"repo:{repo} is:pr {qualifier}"
+    first = gh.get("/search/issues", {"q": query, "per_page": 1}) or {}
+    items = gh.paginate("/search/issues", {"q": query, "per_page": 100, "sort": "updated", "order": "desc"},
+                        max_pages=SEARCH_PR_PAGES, key="items")
+    total = int(first.get("total_count") or 0)
+    if first.get("incomplete_results"):
+        note(notes, f"search:{qualifier}", GitHubError(f"搜索结果不完整（{qualifier}），计数只是下限"),
+             f"{qualifier} 的搜索计数")
+    return {"total": total, "items": [_slim_search_pr(i, ctx.now) for i in items],
+            "sampled": len(items) < total,
+            "incomplete": bool(first.get("incomplete_results"))}
+
+
 def collect_prs(ctx: Context) -> dict:
     gh, repo, cfg, now = ctx.gh, ctx.repo, ctx.cfg, ctx.now
     notes: list = []
@@ -359,13 +414,33 @@ def collect_prs(ctx: Context) -> dict:
         raw_closed = []
         note(notes, "closed", err, "最近关闭的 PR")
     closed = [_slim_pr(p, now) for p in raw_closed]
-    return summarize_prs(prs, closed, cfg, now, notes)
+
+    window = None
+    start = (now - timedelta(days=30)).date().isoformat()
+    try:
+        merged = _search_pr_window(ctx, f"is:merged merged:>={start}", notes)
+        unmerged = _search_pr_window(ctx, f"is:unmerged is:closed closed:>={start}", notes)
+        window = {"days": 30, "merged_total": merged["total"], "merged_items": merged["items"],
+                  "merged_incomplete": merged["incomplete"],
+                  "closed_unmerged_total": unmerged["total"]}
+    except GitHubError as err:
+        note(notes, "search:prs", err, "30 天合并/关闭统计（search API），已退回最近关闭页")
+    return summarize_prs(prs, closed, cfg, now, notes, window=window)
 
 
-def summarize_prs(prs, closed, cfg, now, notes=None):
-    merged = [p for p in closed if p["merged_at"]]
+def summarize_prs(prs, closed, cfg, now, notes=None, window=None):
     cutoff = now - timedelta(days=30)
-    merged_30d = [p for p in merged if (parse_ts(p["merged_at"]) or cutoff) >= cutoff]
+    if window is not None:
+        # The search window is authoritative for the last 30 days; ``closed`` only covers the
+        # newest page, so reuse its richer rows where they overlap the sample.
+        by_number = {p["number"]: p for p in closed}
+        merged = [by_number.get(p["number"], p) for p in window["merged_items"]]
+        merged_total = window["merged_total"]
+        closed_unmerged_total = window["closed_unmerged_total"]
+    else:
+        merged = [p for p in closed if p["merged_at"]]
+        merged_total = len([p for p in merged if (parse_ts(p["merged_at"]) or cutoff) >= cutoff])
+        closed_unmerged_total = len([p for p in closed if not p["merged_at"] and (parse_ts(p["closed_at"]) or cutoff) >= cutoff])
     closed_unmerged_30d = [p for p in closed if not p["merged_at"] and (parse_ts(p["closed_at"]) or cutoff) >= cutoff]
     ttm, ttm_human = [], []
     for p in merged:
@@ -405,8 +480,11 @@ def summarize_prs(prs, closed, cfg, now, notes=None):
         "review_sla_days": cfg.review_sla_days,
         "ci_states": dict(ci_states),
         "review_decisions": dict(decisions),
-        "merged_30d": len(merged_30d),
-        "closed_unmerged_30d": len(closed_unmerged_30d),
+        "merged_30d": merged_total,
+        "merged_30d_sample": len(merged),
+        "merged_30d_incomplete": bool(window and window.get("merged_incomplete")),
+        "merged_window_days": 30,
+        "closed_unmerged_30d": closed_unmerged_total,
         "median_time_to_merge_h": round(statistics.median(ttm), 2) if ttm else None,
         "p90_time_to_merge_h": round(sorted(ttm)[int(len(ttm) * 0.9) - 1], 2) if len(ttm) >= 2 else None,
         "median_time_to_merge_h_human": round(statistics.median(ttm_human), 2) if ttm_human else None,
@@ -420,6 +498,19 @@ def summarize_prs(prs, closed, cfg, now, notes=None):
 
 
 # --------------------------------------------------------------------- ci
+def _slim_job(j: dict) -> dict:
+    """One Actions job as the board shows it, including the steps that failed."""
+    s, e = parse_ts(j.get("started_at")), parse_ts(j.get("completed_at"))
+    return {
+        "name": j.get("name"),
+        "conclusion": j.get("conclusion"),
+        "status": j.get("status"),
+        "url": j.get("html_url"),
+        "duration_s": round((e - s).total_seconds()) if s and e else None,
+        "failed_steps": [st.get("name") for st in j.get("steps") or [] if st.get("conclusion") == "failure"],
+    }
+
+
 def _slim_run(r: dict, now: datetime) -> dict:
     started, updated = parse_ts(r.get("run_started_at")), parse_ts(r.get("updated_at"))
     duration = round((updated - started).total_seconds()) if started and updated and r.get("status") == "completed" else None
@@ -519,26 +610,36 @@ def collect_ci(ctx: Context) -> dict:
         inspected += 1
         slim_jobs = []
         for j in jobs:
-            s, e = parse_ts(j.get("started_at")), parse_ts(j.get("completed_at"))
-            dur = round((e - s).total_seconds()) if s and e else None
-            failed_steps = [st.get("name") for st in j.get("steps", []) if st.get("conclusion") == "failure"]
-            slim_jobs.append({"name": j.get("name"), "conclusion": j.get("conclusion"), "status": j.get("status"),
-                              "url": j.get("html_url"), "duration_s": dur, "failed_steps": failed_steps})
+            slim = _slim_job(j)
+            slim_jobs.append(slim)
             entry = jobs_by_name.setdefault(j.get("name"), {"name": j.get("name"), "runs": 0, "success": 0, "failure": 0,
                                                             "cancelled": 0, "skipped": 0, "durations": [], "last": None,
                                                             "failed_steps": Counter()})
             entry["runs"] += 1
-            concl = j.get("conclusion") or "unknown"
+            concl = slim["conclusion"] or "unknown"
             if concl in entry:
                 entry[concl] += 1
-            if dur:
-                entry["durations"].append(dur)
+            if slim["duration_s"]:
+                entry["durations"].append(slim["duration_s"])
             if entry["last"] is None:
-                entry["last"] = {"conclusion": concl, "url": j.get("html_url"), "run_id": r["id"], "created_at": r["created_at"]}
-            for st in failed_steps:
+                entry["last"] = {"conclusion": concl, "url": slim["url"], "run_id": r["id"], "created_at": r["created_at"]}
+            for st in slim["failed_steps"]:
                 entry["failed_steps"][st] += 1
         if latest_main_jobs is None:
             latest_main_jobs = {"run": r, "jobs": slim_jobs}
+
+    # The newest completed run of the daily lane, so the overview can name the job and step that
+    # failed instead of only saying the nightly is red. One run, one extra call.
+    latest_daily = None
+    daily_done = next((r for r in runs if r["status"] == "completed"
+                       and lane_of({**r, "name": workflow_name(r, names)}, rules, default) == "daily"), None)
+    if daily_done is not None:
+        jobs, err = _try(fetch_jobs, daily_done)
+        if err is not None:
+            note(notes, f"jobs:{daily_done['id']}", err, f"run {daily_done['id']} 的 job 列表")
+            latest_daily = {"run": daily_done, "jobs": []}
+        else:
+            latest_daily = {"run": daily_done, "jobs": [_slim_job(j) for j in jobs]}
 
     job_health = []
     for entry in jobs_by_name.values():
@@ -568,6 +669,7 @@ def collect_ci(ctx: Context) -> dict:
         "job_history_runs": inspected,
         "job_health": job_health,
         "latest_main": latest_main_jobs,
+        "latest_daily": latest_daily,
         "recent_failures": [r for r in runs if r["conclusion"] in FAILED][:15],
     }
 

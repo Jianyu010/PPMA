@@ -202,6 +202,18 @@ class SyncTests(unittest.TestCase):
         self.assertFalse(summary['complete'])
         self.assertFalse(store['backfilled'])
 
+    def test_finished_item_lists_mark_the_trends_complete_even_when_runs_page_on(self):
+        # PPMA fans out thousands of runs a day: the run walk can stop at the page budget for
+        # many collections while the pull and issue lists already reached their end, and the
+        # trend cards draw only those rows.
+        gh = FakeGH(runs=[[run(1, 0), run(2, 1)], [run(3, 2)]], pulls=[[issue(7, 2)]], issues=[[issue(5, 2)]])
+        summary, store = sync_with(gh, full=True, run_pages=1)
+        self.assertEqual(summary['runs_stop'], 'pages')
+        self.assertFalse(summary['complete'])
+        self.assertFalse(store['backfilled'])
+        self.assertTrue(store['items_complete'])
+        self.assertTrue(daily_history.trend(store, 'prs', '2026-10-25')['complete'])
+
     def test_pull_requests_and_issues_are_stored_apart(self):
         gh = FakeGH(runs=[[run(1, 1)]], pulls=[[issue(7, 2), issue(8, 3)]],
                     issues=[[issue(5, 2), issue(6, 1, pull_request=True)]])

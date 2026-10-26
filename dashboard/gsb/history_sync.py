@@ -157,6 +157,10 @@ def sync(gh, repo, store, *, rules=None, default_branch="main", zone=DISPLAY_ZON
     # them, and a refused or budget-limited pulls / issues read leaves series that a
     # later collection retries. So "complete" and the backfilled flag wait for both.
     items_finished = prs_stop in ("end", "done") and issues_stop in ("end", "done")
+    # The trend cards draw these item rows, not the run days: a repository whose pull and issue
+    # lists were read to the end has complete series even while the run history still pages (PPMA
+    # fans out thousands of runs a day, so its run read needs many collections).
+    store["items_complete"] = bool(store.get("items_complete") or items_finished)
     summary["complete"] = bool(summary["complete"] and items_finished)
     if full and summary["complete"]:
         store["backfilled"] = True

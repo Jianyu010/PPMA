@@ -1,0 +1,12 @@
+[Unit]
+Description=Collect the PPMA dashboard every 30 minutes
+
+[Timer]
+OnCalendar=*:0/30
+OnBootSec=3min
+AccuracySec=1min
+RandomizedDelaySec=90
+Unit=ppma-dashboard-collect.service
+
+[Install]
+WantedBy=timers.target

@@ -34,7 +34,8 @@ FIELDS = {"prs": ("created", "closed", "merged"), "issues": ("created", "closed"
 
 def empty():
     return {"schema": SCHEMA, "first_day": None, "final_through": None, "backfilled": False,
-            "runs_exhausted": False, "runs": {}, "items": {kind: {} for kind in KINDS}, "synced": {}}
+            "items_complete": False, "runs_exhausted": False, "runs": {}, "items": {kind: {} for kind in KINDS},
+            "synced": {}}
 
 
 def load(path):
@@ -50,6 +51,7 @@ def load(path):
         if isinstance(data.get(key), str):
             store[key] = data[key]
     store["backfilled"] = bool(data.get("backfilled"))
+    store["items_complete"] = bool(data.get("items_complete"))
     store["runs_exhausted"] = bool(data.get("runs_exhausted"))
     # A store is re-creatable, so a container of the wrong type reads as empty instead of
     # aborting the collection with an AttributeError.
@@ -180,8 +182,10 @@ def aggregate(store, kind):
 
 
 def trend(store, kind, today, *, zone=DISPLAY_ZONE):
-    """The series the trend cards read: complete once the whole history was backfilled."""
-    series = daily_trend(aggregate(store, kind), kind, today, complete=bool(store.get("backfilled")))
+    """The series the trend cards read: complete once the item history was read to its end
+    (``backfilled`` also requires the run days, which PPMA's fan-out makes slow to page)."""
+    series = daily_trend(aggregate(store, kind), kind, today,
+                         complete=bool(store.get("backfilled") or store.get("items_complete")))
     if series:
         # The store keeps its days in the board's display zone, not in UTC as upstream does.
         series["timezone"] = zone.tzname(None)
@@ -191,6 +195,7 @@ def trend(store, kind, today, *, zone=DISPLAY_ZONE):
 def totals(store):
     """What the store holds, for the board's own note about where its history ends."""
     return {"first_day": store.get("first_day"), "final_through": store.get("final_through"),
-            "backfilled": bool(store.get("backfilled")), "run_days": len(store["runs"]),
+            "backfilled": bool(store.get("backfilled")), "items_complete": bool(store.get("items_complete")),
+            "run_days": len(store["runs"]),
             "runs": sum(sum(counts.values()) for lane in store["runs"].values() for counts in lane.values()),
             "prs": len(store["items"]["prs"]), "issues": len(store["items"]["issues"])}
