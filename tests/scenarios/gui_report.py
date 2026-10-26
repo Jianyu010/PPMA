@@ -142,7 +142,7 @@ def run_report(
                     "result": str(slot / "result.json"),
                 }
             )
-    report: dict[str, Any] = {
+    report = {
         "status": "PASS" if all(row["verified"] for row in rows) else "FAIL",
         "report_only": True,
         "release_evidence": False,
