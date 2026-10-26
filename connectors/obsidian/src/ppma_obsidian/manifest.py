@@ -132,6 +132,14 @@ MANIFEST = AppManifest(
     ),
 )
 
+_WRITE_RESULT_FIELDS = {
+    "vault_id": _STRING,
+    "vault_label": _STRING,
+    "path": _STRING,
+    "content_hash": _STRING,
+    "verified_on_disk": {"type": "boolean", "const": True},
+}
+
 _WRITE_TOOLS = (
     ToolDecl(
         name="obsidian.create_note",
@@ -151,6 +159,10 @@ _WRITE_TOOLS = (
             },
             ["vault_id", "path", "content"],
         ),
+        output_schema=_object(
+            _WRITE_RESULT_FIELDS,
+            ["vault_id", "vault_label", "path", "content_hash", "verified_on_disk"],
+        ),
         effect=ToolEffect.CREATE,
         reversible=True,
         default_threshold=0.5,
@@ -165,6 +177,10 @@ _WRITE_TOOLS = (
             {"vault_id": _STRING, "note_id": _STRING, "content": _WRITE_CONTENT},
             ["vault_id", "note_id", "content"],
         ),
+        output_schema=_object(
+            {**_WRITE_RESULT_FIELDS, "note_id": _STRING},
+            ["vault_id", "vault_label", "path", "content_hash", "verified_on_disk", "note_id"],
+        ),
         effect=ToolEffect.UPDATE,
         # Nothing retains the replaced body, so a whole-note update cannot be undone (#1521 F9).
         reversible=False,
@@ -178,5 +194,5 @@ def manifest(*, allow_writes: bool = False) -> AppManifest:
     if not allow_writes:
         return MANIFEST
     return MANIFEST.model_copy(
-        update={"display_name": "Obsidian", "version": VERSION, "tools": _WRITE_TOOLS}
+        update={"display_name": "Obsidian (writes enabled)", "version": VERSION, "tools": _WRITE_TOOLS}
     )
