@@ -89,6 +89,11 @@ them, and the owner adds one from the GUI, which installs it into the bridge's d
 A stable install can also add the connectors its own release carries, signed (Ed25519, key on the
 release runner) and checked against the public key the bridge ships.
 
+The Git & GitHub connector provides read-only, authenticated GitHub directory and UTF-8
+file-window tools to the Core through its north manifest (#1536). This is not a local filesystem
+mount: a dispatched HyperAgent mission still needs its own explicitly provisioned, isolated
+worktree if it must build or test code.
+
 Standalone connectors run as their own tools rather than inside the bridge. `connectors/code`
 (Git & GitHub) supports macOS and Windows; macOS uses a LaunchAgent and Windows a per-user
 Scheduled Task. `connectors/eventkit` uses Apple EventKit and remains macOS-only. `connectors/obsidian`

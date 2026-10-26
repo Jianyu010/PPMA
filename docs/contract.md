@@ -176,6 +176,15 @@ AppManifest {
   app takes every one of them. PPMA sends an app no `ui.*` it does not list. In the owner's space
   PPMA sends it to its own inbox instead; elsewhere it is withheld. The App SDK fills
   `ui_commands` from the `ui.*` handlers the app registered.
+- **Repository source reads (#1536):** the `code` app exposes
+  `code.list_repository_files` (repo, optional directory path/ref/offset/limit) and
+  `code.read_repository_file` (repo, file path, optional ref/start_line/max_lines) as tools
+  with `effect: none`, not arbitrary local filesystem resources. Both use the linked GitHub
+  account's existing access, including authorized private repositories. The listing reports
+  `next_offset` and `incomplete` at GitHub's directory cap; source reads return a bounded
+  UTF-8 line window, blob SHA, `total_lines`, `next_line`, and `truncated`. Directory
+  traversal, binary/oversize contents and missing or unauthorized repos fail as tool outcomes.
+  This does not assert that a dispatched mission's worktree has been cloned.
 - **One tool per effect.** `calendar.add_block` and `calendar.delete_block`, not one tool with a
   mode flag — execution thresholds key on the tool name.
 - Resource reads travel over the command channel (`resources.read`), so an app needs no

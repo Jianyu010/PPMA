@@ -150,6 +150,61 @@ def status(runtime: AppRuntime, command_id: str) -> Any:
 
 
 @pytest.mark.anyio
+async def test_source_reads_are_registered_and_auto_executed_in_app_runtime(
+    tmp_path: Path,
+) -> None:
+    """A manifest tool must also have a runtime handler; no approval or GitHub write."""
+    requests: list[str] = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        assert request.headers["Authorization"] == "Bearer token"
+        requests.append(request.url.path)
+        if request.url.path == "/repos/o/private/contents":
+            return httpx.Response(
+                200,
+                json=[
+                    {"name": "a.py", "path": "a.py", "type": "file", "sha": "blob", "size": 2},
+                ],
+            )
+        assert request.url.path == "/repos/o/private/contents/a.py"
+        return httpx.Response(
+            200,
+            json={
+                "type": "file",
+                "size": 2,
+                "sha": "blob",
+                "encoding": "base64",
+                "content": "YQo=",
+            },
+        )
+
+    gh = GitHub("token", transport=httpx.MockTransport(reply))
+    asker = FakeAsker()
+    _, client, runtime, _app = build(tmp_path, github=gh, asker=asker)
+    try:
+        listing = command("code.list_repository_files", {"repo": "o/private"}, confidence=0.01)
+        await runtime._handle_command(listing)
+        assert status(runtime, listing.id) == "executed"
+
+        reading = command(
+            "code.read_repository_file",
+            {"repo": "o/private", "path": "a.py"},
+            confidence=0.01,
+        )
+        await runtime._handle_command(reading)
+        assert status(runtime, reading.id) == "executed"
+        assert requests == [
+            "/repos/o/private/contents",
+            "/repos/o/private/contents/a.py",
+        ]
+        assert asker.shown == []
+    finally:
+        await close(runtime, client)
+        await gh.aclose()
+
+
+@pytest.mark.anyio
 async def test_first_poll_is_one_import_session_then_only_changes(
     tmp_path: Path, github: Any
 ) -> None:
