@@ -156,3 +156,32 @@ remain mandatory for promotion to `automated` and for closing #1293.
 The F5/F8/F9/F10 follow-up was merged as PR #1435 after exact-head
 `make check`, Hygiene, OpenCode Review and Gate Queue passed. That merge
 does not prove real browser E2E or permit closing #1293.
+
+## Opt-in real Linux browser report workflow (2026-10-26)
+
+`.github/workflows/gui-report.yml` provides a **manual-only** `workflow_dispatch`
+on `main`. It fetches the exact `GITHUB_SHA` tree via the GitHub API, uses
+the Linux `ppma-gate` runner, and installs pinned Playwright `1.57.0` and its
+matching Chromium **only for this invocation** using `uv run --with`.
+It runs the four isolated EN/ZH normal and broken-route request-box cases,
+checks that `report.json` binds to the run SHA and contains four verified
+results, and uploads synthetic evidence with seven-day retention. An absent
+runner, package download, browser dependency, actual click, route intercept,
+or ledger assertion fails or blocks the run; no skipped/missing browser is PASS.
+The workflow never calls a real model and does not change PR CI, nightly,
+weekly, release promotion or `merge-gate`.
+
+From the Actions tab, select **GUI request-box browser report (manual)**,
+choose `main`, and dispatch. The run page's
+`gui-report-<sha>-<run-id>` artifact contains `report.json`, each language's
+`result.json`, and screenshots for failed browser cases where a page existed.
+Inspect the exact SHA, `status`, `verified`, and denied-route count; a
+workflow success is still **report-only**, not a release acceptance decision.
+
+**Remaining:** This opt-in `--with` pin is transitional, not the requested
+optional test-only uv dependency group in `pyproject.toml`/`uv.lock`.
+Regenerate that lock in an authenticated checkout before replacing this
+bootstrap. Real Linux E2E must actually succeed before promoting
+`web-request-box` from `documented/NOT_RUN`. The nightly live main path,
+weekly full control inventory and #1283 owner release policy remain separate
+acceptance work. Electron/native windows remain manual under #1288.
