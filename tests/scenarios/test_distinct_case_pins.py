@@ -168,8 +168,14 @@ def test_case_local_judge_threshold_and_optional_judge_do_not_split_one_run() ->
     pin_a = replace(first[1], **judge_fields, judge_min_score=0.8)
     pin_b = replace(second[1], **judge_fields, judge_min_score=0.9)
     changed = (
-        (replace(first[0], attempts=tuple(replace(a, pin=pin_a) for a in first[0].attempts)), pin_a),
-        (replace(second[0], attempts=tuple(replace(a, pin=pin_b) for a in second[0].attempts)), pin_b),
+        (
+            replace(first[0], attempts=tuple(replace(a, pin=pin_a) for a in first[0].attempts)),
+            pin_a,
+        ),
+        (
+            replace(second[0], attempts=tuple(replace(a, pin=pin_b) for a in second[0].attempts)),
+            pin_b,
+        ),
         third,
     )
     votes = _votes(changed)
