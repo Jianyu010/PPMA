@@ -58,11 +58,25 @@ def _shaped(item: Entry, source: EventSource) -> Entry:
     return item.model_copy(update={"shaped_by": (source,)})
 
 
+def _body(words: int = 300) -> str:
+    """Enough unrelated words to make one entry cost a budget's worth of dozens."""
+    return " ".join(f"errand{index}" for index in range(words))
+
+
 def _fillers(count: int, words: int = 300) -> list[Entry]:
     """Unrelated entries, each long enough that a few dozen outgrow the budget."""
-    body = " ".join(f"errand{index}" for index in range(words))
+    body = _body(words)
     return [
         _shaped(entry(f"f{index:04d}", text=f"Unrelated note {index} {body}"), MEAL)
+        for index in range(count)
+    ]
+
+
+def _sharing_fillers(count: int, words: int = 300) -> list[Entry]:
+    """Entries sharing the event's words and app: on closeness alone they would fill the budget."""
+    body = _body(words)
+    return [
+        _shaped(entry(f"f{index:04d}", text=f"Lunch of 1200 kcal {body}", source_app="diet"), MEAL)
         for index in range(count)
     ]
 
@@ -162,6 +176,79 @@ async def test_the_work_the_core_holds_stays_without_a_shared_word() -> None:
     assert '"id": "pending"' in shown
     assert '"id": "held"' in shown
     assert '"id": "durable"' in shown
+
+
+async def test_kept_entries_survive_a_surface_that_shares_the_events_words() -> None:
+    """Kept entries are packed first, not merely weighted (#1114, review F1).
+
+    The event's every word is shared by eighty other entries of its own app, so closeness alone
+    would fill the budget before the work PPMA has open, the held entry and the profile — and
+    each kept entry is long enough that the gap the fillers leave cannot take it.
+    """
+    ingestor, agent, state = build(SCRIPT)
+    await seed(
+        state,
+        _shaped(entry("pending", text=f"A quiet diary page {_body()}", source_app="diary"), MEAL),
+        _shaped(
+            entry("held", text=f"A note about a parcel {_body()}").model_copy(
+                update={"hold": Hold(work="w1", holder="ppma", event_id="e1", held_since=at(-2))}
+            ),
+            MEAL,
+        ),
+        _shaped(entry("durable", text=f"Prefers mornings {_body()}", tier=Tier.PROFILE), MEAL),
+        *_sharing_fillers(80),
+    )
+    await write(
+        state,
+        SPACE,
+        [
+            Delta(
+                "surface/work/c1",
+                {
+                    "kind": "command",
+                    "id": "c1",
+                    "about": ["pending"],
+                    "type": "diary.digest",
+                    "title": "a query",
+                    "issued_at": at(-1).isoformat(),
+                    "status": "open",
+                },
+            )
+        ],
+    )
+
+    await ingestor.ingest(SPACE, message(), skip_gate=False, decision_id=DECISION)
+
+    _, shown = _asked(agent, prompts.JURISDICTION)
+    assert measure(shown, "") <= JURISDICTION_SLICE_TOKENS
+    assert '"id": "f0079"' not in shown, "the surface is past the budget, so this is a slice"
+    assert '"id": "pending"' in shown
+    assert '"id": "held"' in shown
+    assert '"id": "durable"' in shown
+
+
+async def test_a_record_the_event_does_not_name_still_finds_its_entry() -> None:
+    """The slice is picked for the records as well as the events (#1114, review F2).
+
+    The event says nothing about a parcel; the record extract made of it does, so the entry the
+    record is about is found even though no event word reaches it.
+    """
+    script = {
+        "ingest.gate": gate("digest", ["fact"], "a logged meal"),
+        "ingest.extract": extract(record("fact", "A parcel of books arrived")),
+        "ingest.jurisdiction": jurisdiction(observe(0, 0.8)),
+    }
+    ingestor, agent, state = build(script)
+    await seed(
+        state, _shaped(entry("parcel", text="A parcel of books is due"), MEAL), *_fillers(80)
+    )
+
+    await ingestor.ingest(SPACE, message(), skip_gate=False, decision_id=DECISION)
+
+    _, shown = _asked(agent, prompts.JURISDICTION)
+    assert measure(shown, "") <= JURISDICTION_SLICE_TOKENS
+    assert '"id": "f0079"' not in shown, "the surface is past the budget, so this is a slice"
+    assert '"id": "parcel"' in shown
 
 
 def test_a_burst_slice_follows_every_event_of_the_burst() -> None:
