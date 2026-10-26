@@ -135,7 +135,7 @@ export function renderBlocks(root, { openPrivacy }) {
             ? t("{n} app event(s) from the last 7 days ({m} more still being re-read)", { n: eventCount, m: pendingCount })
             : t("{n} app event(s) from the last 7 days", { n: eventCount }),
         ),
-        h("button", { class: "btn", type: "button", disabled: readingEvents, onclick: readEventsAgain },
+        h("button", { class: "btn", type: "button", "aria-label": t("Read again: app events"), disabled: readingEvents, onclick: readEventsAgain },
           busyLabel(readingEvents, t("Read again"), t("Reading again…"))),
       ),
       again.map((job) =>
@@ -148,7 +148,7 @@ export function renderBlocks(root, { openPrivacy }) {
             job.file_name,
             h("span", { class: "rule-sub", title: (job.reasons ?? []).join("\n") }, job.detail),
           ),
-          h("button", { class: "btn", type: "button", onclick: () => readAgain(job) }, t("Read again")),
+          h("button", { class: "btn", type: "button", "aria-label": t("Read again: {name}", { name: job.file_name }), onclick: () => readAgain(job) }, t("Read again")),
         ),
       ),
       status,

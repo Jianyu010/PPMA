@@ -46,7 +46,7 @@ steps:
   - gui: {action: click, role: button, name: {en: "Close settings", zh: 关闭设置}}
   # The walk must not wedge the app: the request box still submits a real ledger event.
   - gui: {action: fill, role: textbox, name: {en: "Ask PPMA", zh: 交给 PPMA}, value: "Summarize fictional project Atlas."}
-  - gui: {action: click, role: button, name: {en: Ask, zh: 发送}}
+  - gui: {action: click, role: button, name: {en: Ask, zh: 提交}}
   - wait: settled
 predicates:
   - ledger: {kind: event, type: user.request, count: ">=1"}

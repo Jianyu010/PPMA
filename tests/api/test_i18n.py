@@ -40,6 +40,19 @@ def test_zh_catalog_names_each_key_once() -> None:
     assert repeated == []
 
 
+def test_every_gui_string_has_a_zh_entry() -> None:
+    """#1478: a key the GUI passes to t/tx/tn with no zh entry shows English to a zh user."""
+    missing = sorted(i18n_report.keys() - i18n_report.catalog("zh").keys())
+    assert missing == []
+
+
+def test_zh_keeps_different_controls_apart() -> None:
+    """#1479: controls that do different things must not share one accessible name in zh."""
+    zh = i18n_report.catalog("zh")
+    for one, other in (("Ask", "Send"), ("Link", "Link it"), ("Allow", "Allowed")):
+        assert zh[one] != zh[other], (one, other)
+
+
 def test_report_finds_t_tx_and_tn_keys() -> None:
     keys = i18n_report.keys()
     assert {"Language", "Settings", "{n} min ago"} <= keys
