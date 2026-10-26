@@ -343,7 +343,10 @@ def test_failed_judge_fact_text_redacted_and_bad_pin_types_blocked() -> None:
 
     # Tampered failures without original source are BLOCKED, never trusted judge FAIL.
     for field in ("missing_facts", "forbidden_found"):
-        forged = replace(judge, passed=False, **{field: ("SECRET-JUDGE-TEXT",)})
+        if field == "missing_facts":
+            forged = replace(judge, passed=False, missing_facts=("SECRET-JUDGE-TEXT",))
+        else:
+            forged = replace(judge, passed=False, forbidden_found=("SECRET-JUDGE-TEXT",))
         verdict, row = audit(forged)
         assert verdict == "BLOCKED"
         assert row["judge"] is None
