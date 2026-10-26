@@ -208,6 +208,8 @@ class SurfacePart:
     blocks: tuple[ContextBlock, ...]
     labels: frozenset[str]
     render: Callable[[frozenset[str]], tuple[tuple[ContextBlock, ...], frozenset[str], Withheld]]
+    sliced: bool = False
+    """Decide reads the surface whole: no wake is told it sees a part (#1114)."""
 
     def less(
         self, allowed: frozenset[str]

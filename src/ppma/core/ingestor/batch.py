@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from ppma.core.asking import Cost, Reduction, Withheld
 from ppma.core.decisions import BasisRef
 from ppma.core.flow.import_labels import source_for
-from ppma.core.ingestor import prompts
+from ppma.core.ingestor import jurisdiction_slice, prompts
 from ppma.core.ingestor.answers import JurisdictionAnswer
 from ppma.core.ingestor.applying import Pending, actor_for
 from ppma.core.ingestor.extract import run_batch_extract
@@ -92,7 +92,14 @@ async def ingest_chunk(
                 verbs=registered.verbs,
                 categories=registered.categories,
                 reduction=Reduction(
-                    part=surfaces.part(labeller, now=now, task=prompts.BATCH_JURISDICTION),
+                    part=jurisdiction_slice.part(
+                        surfaces,
+                        labeller,
+                        ordered,
+                        records=extracted.records,
+                        now=now,
+                        task=prompts.BATCH_JURISDICTION,
+                    ),
                     fixed=own | answers,
                     record=withheld.append,
                 ),

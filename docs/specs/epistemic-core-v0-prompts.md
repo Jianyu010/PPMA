@@ -108,7 +108,7 @@ source app and linked or held/open work, rendered under the `GATE_SLICE_TOKENS` 
 tokens, both blocks together, counted as the surface-size check counts). Each entry renders exactly
 as the surface renders it, keeping its external/internal side and its sensitivity labels, so a
 small space (one that fits the budget) sees the whole surface, unchanged. Digestion is unaffected:
-extract and jurisdiction still read the whole surface.
+extract reads the event alone, and jurisdiction reads its own slice (§3).
 
 > A new event arrived. Decide whether it is worth digesting into memory or is noise.
 >
@@ -206,7 +206,7 @@ twice (#858, spec §6.2a): the one answer carries §2's records and §3's applic
 Context: `CATEGORIES` (full descriptions; every registered category is offered, since a user
 event skips the gate), `VERBS`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`, `EVENT` (with
 attachments), `NOW`. No `RECORDS` block: a verb's `record` argument indexes the answer's own
-`records` list (0-based).
+`records` list (0-based). The surfaces are §3's slice, picked for this event (#1114).
 
 The framing is this records part, then §3's body (every paragraph after its first line — the
 records part's "Second…" already says what that line said), then §3's user-words addition
@@ -261,7 +261,17 @@ took 12.7 s, with the same results.
 ## 3. Jurisdiction (`ingest.jurisdiction`)
 
 Context: `CATEGORIES`, `VERBS`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`,
-`EVENT` (summary), `RECORDS`, `NOW`.
+`EVENT` (summary), `RECORDS`, `NOW`. The two surfaces are a **relevant slice** of the space's
+entries, as the gate's are (§1, #1114): the same closeness ranking plus the entries a record may
+have no word in common with yet still has to reach — the entries PPMA has work open on, the
+entries that hold work (ADR-0039) and the durable `profile` tier, packed first but over half the
+budget at most, so they can neither be crowded out nor crowd out the entries the records name —
+rendered under `JURISDICTION_SLICE_TOKENS` (32k, both blocks together). A surface that fits the
+budget is the whole surface, rendered exactly as before, stable layout included (#677); only a
+larger one is sliced, and its blocks render plain, like the gate's, because a view that differs
+per event has no stable base to cache. This is what bounds these asks: the trim pass only keeps
+the surface near a threshold that ratchets up with it, so a stage that reads it whole is bounded
+by nothing it controls (PPMA#1114).
 
 > Decide what these records do to PPMA's memory, using the verbs offered.
 >
@@ -344,17 +354,27 @@ stick it stays the same however large the surface grows. Adding is never refused
 
 Level 1:
 
-> The surface is getting large, and every call PPMA makes carries it whole. Before you create an
-> entry, look for one that already holds the thing, and prefer reinforcing, updating, merging into
-> or superseding it. Create an entry only for something no existing entry covers.
+> The surface is getting large, and adding to it costs PPMA more on every call. Before you create
+> an entry, look for one that already holds the thing, and prefer reinforcing, updating, merging
+> into or superseding it. Create an entry only for something no existing entry covers.
 
 Level 2:
 
-> The surface is large, and every call PPMA makes carries it whole. Creating an entry is the last
-> resort: first look for an entry that holds the thing or something close to it, and reinforce,
-> update, merge into or supersede that one instead; fold a detail into the entry it belongs to.
-> When nothing on either surface fits, create the entry, and begin its reason with "new:" and why
-> no existing entry fits. Adding is never refused.
+> The surface is large, and adding to it costs PPMA more on every call. Creating an entry is the
+> last resort: first look for an entry that holds the thing or something close to it, and
+> reinforce, update, merge into or supersede that one instead; fold a detail into the entry it
+> belongs to. When no entry you are shown fits, create the entry, and begin its reason with "new:"
+> and why no existing entry fits. Adding is never refused.
+
+**The slice (#1114).** A sliced ask is told so, before the resistance addition, so the two never
+contradict each other:
+
+> The surface is too large to show whole, so you see the part of it closest to what you are
+> judging: the entries sharing words or ids with it, the entries of the same app, the entries PPMA
+> has work open on or holds from a claim, and the profile entries, which take at most half the part
+> so the entries closest to what you judge always fit. Judge only against these. Nothing outside
+> them is offered here, so create the entry a record needs when none of these fits; a later trim
+> merges what overlaps.
 
 Each such proposal records `size` in its basis: `before=<tokens> level=<n> after=<tokens>
 created=<n> changed=<n>`, where `before` and `level` are what the framing was given (measured on
@@ -374,7 +394,10 @@ single-event paragraph, plus this addition.
 Context: `CATEGORIES`, `VERBS`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`, `EVENTS`, `RECORDS`,
 `NOW`. `EVENTS` lists each event's id, type, app, time and gate summary, in the order they
 happened; `RECORDS` holds every event's records, indexed across the whole burst, each naming
-its `event_id`.
+its `event_id`. The surfaces are §3's slice, picked for every event of the burst at once: an entry
+any event of the burst comes near is scored for it, and while the budget has room it is in the
+slice; a burst whose events alone outgrow the budget is filled by score across all of them, so an
+event whose entries score low may be starved of them (#1114).
 
 > These events arrived together and are listed in EVENTS in the order they happened. Judge them in
 > that order, as if each came alone: what an earlier event in the list establishes counts as held
@@ -397,7 +420,8 @@ rule 12). A permanent failure of the ask judges each member alone on §3's path.
 
 ## 4. Batch intake (`ingest.batch_extract`, `ingest.batch_jurisdiction`)
 
-Same as 2 and 3, with `CHUNK` instead of `EVENT`, and these additions.
+Same as 2 and 3, with `CHUNK` instead of `EVENT`, and these additions. Jurisdiction's surfaces are
+§3's slice, picked for every event of the chunk at once (#1114).
 
 Extract:
 
@@ -451,12 +475,12 @@ dollar price of any route:
 
 The final row **must not** use the history batch shortcut: single-event
 jurisdiction can identify an unplaced earlier PPMA action or deviations even
-when extraction produced no records. Gate and jurisdiction see both surfaces;
-ordinary event extraction deliberately sees only the event and its attachment
-labels. Merging these tasks without protecting that privacy boundary is not
-a safe cost optimization. The one merge made is scoped to a fresh `user.*` event
-(§2a, #858): the user's own words, asked once with both surfaces; every app
-event keeps extract on the event alone.
+when extraction produced no records. Gate and jurisdiction see the same slice
+of the surface (§1, §3, #1114); ordinary event extraction deliberately sees only
+the event and its attachment labels. Merging these tasks without protecting that
+privacy boundary is not a safe cost optimization. The one merge made is scoped
+to a fresh `user.*` event (§2a, #858): the user's own words, asked once with the
+surface slice; every app event keeps extract on the event alone.
 
 `Cost.calls` and each decision's `cost` basis count successful answered asks;
 `core ask completed task=… calls=… input_tokens=… output_tokens=… cache_read_tokens=…

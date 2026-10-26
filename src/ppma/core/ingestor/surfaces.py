@@ -152,6 +152,10 @@ class Surfaces:
     before: Entries = field(init=False)
     asked: tuple[int, int] | None = field(init=False, default=None)
     """The size and resistance level the last creating framing was given (#953), or None."""
+    measured: int | None = field(init=False, default=None)
+    """The size the last slice was picked at (#1114, review F8). ``size()`` renders the whole
+    surface, so the stage that just measured it to pick its slice leaves the value here and the
+    resistance framing reads it rather than rendering the surface again."""
 
     def __post_init__(self) -> None:
         self.before = dict(self.entries)
@@ -198,8 +202,13 @@ class Surfaces:
         """How firmly jurisdiction is told to update rather than add (#953), kept in ``asked``
         for the proposal. Measured on the plain surface, like the trim trigger: an ask may carry
         the stable layout's base plus its changes log, which is not the surface's size (#1056
-        F2)."""
-        size = self.size()
+        F2).
+
+        A slice picked from this working copy already measured it (``measured``), and the stage
+        slices before it asks, so the surface is not rendered again here (#1114, review F8)."""
+        size = self.measured
+        if size is None:
+            size = self.size()
         level = resistance_level(size, self.size_base)
         self.asked = (size, level)
         return level
@@ -271,13 +280,20 @@ class SurfacePart:
 
     ``surfaces`` is the working copy the ask read (a stage reads its size and resistance);
     ``blocks`` what it carries now; ``labels`` what the surface adds to its stamp; ``render``
-    re-renders it from the material whose labels are all in the set it is given.
+    re-renders it from the material whose labels are all in the set it is given. ``sliced`` says
+    the blocks are one part of a larger surface (#1114): the stage tells the model so, and a
+    slice never renders through the stable layout, whose base was built for a full surface.
     """
 
     surfaces: Surfaces
     blocks: tuple[ContextBlock, ...]
     labels: frozenset[str]
     render: Callable[[frozenset[str]], tuple[tuple[ContextBlock, ...], frozenset[str], Withheld]]
+    sliced: bool = False
+    size: int | None = None
+    """The whole surface's measured size, when the part was picked by measuring it (#1114,
+    review F8): the stage's resistance framing and the proposal's basis read it rather than
+    render the surface again."""
 
     def less(
         self, allowed: frozenset[str]

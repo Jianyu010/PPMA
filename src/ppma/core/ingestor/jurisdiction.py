@@ -1,9 +1,10 @@
 """The jurisdiction stage (spec §6.3, prompts doc §3, §4 and §7): what the records do to memory.
 
-Context: ``NOW``, both surfaces, the ``EVENT`` (summary) or the ``CHUNK`` (summary), the
-``RECORDS``, the ``VERBS`` and the ``CATEGORIES``. The answer is a list of verb applications and
-the deviations noticed; applying them is ``applying.apply_all``'s job. The trimming pass asks
-the same shape with its own framing and no records (prompts doc §7).
+Context: ``NOW``, the surface slice closest to them (#1114, ``jurisdiction_slice``), the ``EVENT``
+(summary) or the ``CHUNK`` (summary), the ``RECORDS``, the ``VERBS`` and the ``CATEGORIES``. The
+answer is a list of verb applications and the deviations noticed; applying them is
+``applying.apply_all``'s job. The trimming pass asks the same shape with its own framing and no
+records (prompts doc §7).
 """
 
 from collections.abc import Mapping, Sequence
@@ -32,15 +33,18 @@ async def run_jurisdiction(
     categories: Mapping[str, Category],
     reduction: Reduction,
 ) -> tuple[JurisdictionAnswer, Cost]:
-    """One ``ingest.jurisdiction`` ask over the event's records and both surfaces.
+    """One ``ingest.jurisdiction`` ask over the event's records and the surface slice.
 
-    ``reduction`` is the ask's surface part and its fixed labels: a refusal over the surface is
+    ``reduction`` is the ask's slice (#1114) and its fixed labels: a refusal over the surface is
     retried once from the permitted entries (#447).
     """
     level = surfaces.resistance()
     answer, raw = await asks.json(
         prompts.JURISDICTION,
-        prompts.resisted(prompts.jurisdiction_framing(message), level),
+        prompts.resisted(
+            prompts.with_slice(prompts.jurisdiction_framing(message), reduction.part.sliced),
+            level,
+        ),
         prompts.JURISDICTION_QUESTION,
         JurisdictionAnswer,
         context=[
@@ -103,17 +107,19 @@ async def run_burst_jurisdiction(
     categories: Mapping[str, Category],
     reduction: Reduction,
 ) -> tuple[BurstJurisdictionAnswer, Cost]:
-    """One ``ingest.burst_jurisdiction`` ask over a burst's records and both surfaces (#859).
+    """One ``ingest.burst_jurisdiction`` ask over a burst's records and the surface slice (#859).
 
     ``records`` are indexed across the whole burst and each names its ``event_id``; the answer's
     ``unplaced`` is per event too. A permanent failure propagates to the facade, which judges
-    each member alone on today's path. ``reduction`` is the ask's surface part and fixed labels
-    (#447).
+    each member alone on today's path. ``reduction`` is the ask's slice, picked for every event
+    of the burst (#1114), and its fixed labels (#447).
     """
     level = surfaces.resistance()
     answer, raw = await asks.json(
         prompts.BURST_JURISDICTION,
-        prompts.resisted(prompts.BURST_JURISDICTION_FRAMING, level),
+        prompts.resisted(
+            prompts.with_slice(prompts.BURST_JURISDICTION_FRAMING, reduction.part.sliced), level
+        ),
         prompts.JURISDICTION_QUESTION,
         BurstJurisdictionAnswer,
         context=[
@@ -141,11 +147,13 @@ async def run_batch_jurisdiction(
     categories: Mapping[str, Category],
     reduction: Reduction,
 ) -> tuple[JurisdictionAnswer, Cost]:
-    """One ``ingest.batch_jurisdiction`` ask over the chunk's records and both surfaces."""
+    """One ``ingest.batch_jurisdiction`` ask over the chunk's records and the surface slice."""
     level = surfaces.resistance()
     answer, raw = await asks.json(
         prompts.BATCH_JURISDICTION,
-        prompts.resisted(prompts.BATCH_JURISDICTION_FRAMING, level),
+        prompts.resisted(
+            prompts.with_slice(prompts.BATCH_JURISDICTION_FRAMING, reduction.part.sliced), level
+        ),
         prompts.JURISDICTION_QUESTION,
         JurisdictionAnswer,
         context=[
