@@ -85,6 +85,8 @@ KEY_FIELDS = (
     "runner_class",
     "cost_model_revision",
 )
+ADVISORY_POLICY = "ADVISORY: #1283 has not authorized a release-blocking metric gate"
+"""Every comparison says this: no measured breach blocks a release until #1283 decides."""
 MAX_BYTES = 2_000_000
 MAX_RESET_IDENTITIES = 20_000
 MAX_STORED_REPEATS = 1000
@@ -781,7 +783,7 @@ def compare(history: Path, candidate: dict[str, Any]) -> dict[str, Any]:
     prior = ordered[:5]
     report: dict[str, Any] = {
         "format": FORMAT,
-        "policy": "ADVISORY: #1283 has not authorized a release-blocking metric gate",
+        "policy": ADVISORY_POLICY,
         "case_id": key["case_id"],
         "key": key,
         "candidate": {"sha": candidate["sha"], "run_id": candidate["run_id"]},
@@ -885,6 +887,151 @@ def markdown_summary(report: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _scenario_id(case_id: str) -> str:
+    """The scenario a case belongs to: ``scenario`` in ``scenario/case``."""
+    return case_id.split("/", 1)[0]
+
+
+SCENARIO_METRIC_STATES = ("CRITICAL", "WARN", "NOISY")
+"""Metric states that make a compared scenario anything other than ``OK``, worst first.
+
+``UNCALIBRATED`` and ``NO_BASELINE`` metric states are listed but cannot decide the scenario's:
+resources are uncalibrated for every case, so letting them decide would leave no scenario ``OK``.
+"""
+
+
+def _scenario_state(cases: list[dict[str, Any]]) -> str:
+    """One scenario state from its cases: a missing baseline outranks every metric state."""
+    judged = [case for case in cases if case["state"] != "NO_BASELINE"]
+    if not judged:
+        return "NO_BASELINE"
+    if len(judged) != len(cases):
+        return "INCOMPLETE"
+    states = {item["state"] for case in cases for item in case["metrics"].values()}
+    return next((state for state in SCENARIO_METRIC_STATES if state in states), "OK")
+
+
+def compare_scenario(history: Path, candidates: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compare every case of one scenario in one candidate run to its own five-run baseline.
+
+    Each case keeps its own baseline: cases of a scenario have different fixtures, so pooling
+    their medians would compare unlike measurements. The scenario state is therefore a summary of
+    its cases, not a new measurement — ``INCOMPLETE`` when at least one case lacks its five
+    earlier runs and ``NO_BASELINE`` when none has them.
+    """
+    if not candidates:
+        raise MetricsError("select at least one passing active case of the scenario")
+    scenarios = {_scenario_id(candidate["key"]["case_id"]) for candidate in candidates}
+    if len(scenarios) != 1:
+        raise MetricsError("a scenario report needs cases of exactly one scenario")
+    case_ids = [candidate["key"]["case_id"] for candidate in candidates]
+    if len(set(case_ids)) != len(case_ids):
+        raise MetricsError("a scenario report needs distinct cases")
+    runs = {(candidate["sha"], candidate["run_id"]) for candidate in candidates}
+    if len(runs) != 1:
+        raise MetricsError("a scenario report needs cases from one candidate run")
+    reports = [
+        compare(history, candidate)
+        for candidate in sorted(candidates, key=lambda item: item["key"]["case_id"])
+    ]
+    scenario_id = scenarios.pop()
+    sha, run_id = runs.pop()
+    with_baseline = sum(1 for case in reports if case["state"] != "NO_BASELINE")
+    return {
+        "format": FORMAT,
+        "policy": ADVISORY_POLICY,
+        "scenario_id": scenario_id,
+        "candidate": {"sha": sha, "run_id": run_id},
+        "state": _scenario_state(reports),
+        "summary": {
+            "cases": len(reports),
+            "with_baseline": with_baseline,
+            "without_baseline": len(reports) - with_baseline,
+        },
+        "cases": reports,
+    }
+
+
+def scenario_markdown(report: dict[str, Any]) -> str:
+    """A compact per-scenario trend: each case's identity, state and only the flagged deltas."""
+    summary = report["summary"]
+    lines = [
+        f"## {report['scenario_id']} — {report['state']}",
+        "",
+        (
+            f"Candidate SHA: `{report['candidate']['sha']}`; "
+            f"{summary['with_baseline']}/{summary['cases']} cases have a five-run baseline. "
+            "Policy: advisory, never a release gate (#1283)."
+        ),
+        "",
+        "| Case | Fixture hash | Cost model | Baseline | State |",
+        "|---|---|---|---:|---|",
+    ]
+    for case in report["cases"]:
+        lines.append(
+            f"| `{case['case_id']}` | `{case['key']['case_hash']}` | "
+            f"`{case['key']['cost_model_revision'] or 'unreported'}` | "
+            f"{case['baseline_count']}/5 | {case['state']} |"
+        )
+    flagged = [
+        (case["case_id"], name, item)
+        for case in report["cases"]
+        for name, item in case["metrics"].items()
+        if item["state"] in {"WARN", "CRITICAL", "NOISY"}
+    ]
+    lines.append("")
+    if report["state"] in {"NO_BASELINE", "INCOMPLETE"}:
+        missing = summary["without_baseline"]
+        lines.append(
+            f"NO_BASELINE for {missing}/{summary['cases']} cases: fewer than five comparable green "
+            "earlier runs, so nothing is judged for them."
+        )
+    elif flagged:
+        lines.extend(
+            (
+                "| Case | Metric | Prior median | Candidate median | Signed Δ | Δ% | State |",
+                "|---|---|---:|---:|---:|---:|---|",
+            )
+        )
+        for case_id, name, item in flagged:
+            percent = item["delta_percent"]
+            shown = f"{percent:+.2f}%" if percent is not None else "n/a (zero base)"
+            lines.append(
+                f"| `{case_id}` | `{name}` | {item['baseline']['median']:.3f} | "
+                f"{item['candidate']['median']:.3f} | {item['delta']:+.3f} | {shown} | "
+                f"{item['state']} |"
+            )
+    else:
+        lines.append("No metric breached the advisory bar.")
+    unjudged = sorted(
+        {
+            name
+            for case in report["cases"]
+            for name, item in case["metrics"].items()
+            if item["state"] in {"UNCALIBRATED", "NO_BASELINE"}
+        }
+    )
+    if unjudged:
+        lines.extend(
+            (
+                "",
+                "Not judged: "
+                + ", ".join(f"`{name}`" for name in unjudged)
+                + " (uncalibrated or without a baseline).",
+            )
+        )
+    baseline_refs: list[str] = []
+    for case in report["cases"]:
+        for run_ref in case["baseline_runs"]:
+            text = f"`{run_ref['sha']}` / `{run_ref['run_id']}`"
+            if text not in baseline_refs:
+                baseline_refs.append(text)
+    if baseline_refs:
+        lines.extend(("", "Baseline runs (newest first, per case):"))
+        lines.extend(f"- {text}" for text in baseline_refs)
+    return "\n".join(lines) + "\n"
+
+
 def _atomic_report(path: Path, report: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=".metric-report-", dir=path.parent)
@@ -905,6 +1052,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--run", type=Path, required=True, help="scenario runner's run.json")
     parser.add_argument("--expected-sha", required=True, help="exact, trusted tested commit SHA")
     parser.add_argument("--case", help="scenario/case; needed when the run has multiple cases")
+    parser.add_argument("--scenario", help="compare every case of this scenario together")
     parser.add_argument("--out", type=Path, help="optional advisory JSON report file")
     parser.add_argument("--markdown-out", type=Path, help="optional safe Markdown diff")
     parser.add_argument("--reason", help="audited reset reason")
@@ -915,12 +1063,33 @@ def main(argv: list[str] | None = None) -> int:
             result: dict[str, Any] = ingest(args.history, args.run, args.expected_sha)
         else:
             records = extract(_read_json(args.run), args.expected_sha)
-            selected = [r for r in records if args.case is None or r["key"]["case_id"] == args.case]
-            if len(selected) != 1:
-                raise MetricsError("select exactly one passing active case with --case")
             if args.action == "reset":
+                if args.scenario is not None:
+                    raise MetricsError("reset acts on one case: pass --case, not --scenario")
+                selected = [
+                    r for r in records if args.case is None or r["key"]["case_id"] == args.case
+                ]
+                if len(selected) != 1:
+                    raise MetricsError("select exactly one passing active case with --case")
                 result = {"audit_file": reset(args.history, selected[0], args.reason, args.actor)}
+            elif args.scenario is not None:
+                if args.case is not None:
+                    raise MetricsError("compare takes --case or --scenario, not both")
+                selected = [
+                    r for r in records if _scenario_id(r["key"]["case_id"]) == args.scenario
+                ]
+                result = compare_scenario(args.history, selected)
+                if args.out:
+                    _atomic_report(args.out, result)
+                if args.markdown_out:
+                    args.markdown_out.parent.mkdir(parents=True, exist_ok=True)
+                    args.markdown_out.write_text(scenario_markdown(result), encoding="utf-8")
             else:
+                selected = [
+                    r for r in records if args.case is None or r["key"]["case_id"] == args.case
+                ]
+                if len(selected) != 1:
+                    raise MetricsError("select exactly one passing active case with --case")
                 result = compare(args.history, selected[0])
                 if args.out:
                     _atomic_report(args.out, result)
