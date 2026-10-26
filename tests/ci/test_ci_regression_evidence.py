@@ -15,7 +15,12 @@ from unittest.mock import patch
 
 import pytest
 
-from scripts.ci_regression_evidence import _provenance_markdown, _write_new, authenticated_report, main
+from scripts.ci_regression_evidence import (
+    _provenance_markdown,
+    _write_new,
+    authenticated_report,
+    main,
+)
 from scripts.ci_regression_metrics import MetricsError, _envelope, _identity, extract
 
 SHA = "a" * 40
