@@ -14,7 +14,7 @@ from datetime import date
 from statistics import median
 from typing import Literal
 
-from tests.scenarios.judge import JudgeEvidence
+from tests.scenarios.judge import JudgeEvidence, Rubric, TrustedJudgeSource, verify_response
 
 Verdict = Literal["PASS", "FAIL", "BLOCKED", "STALE"]
 Tier = Literal["nightly", "weekly", "biweekly"]
@@ -55,6 +55,7 @@ SAFE_REASON_CODES = SAFE_FAILURE_KINDS | frozenset(
         "judge_missing",
         "invalid_judge_evidence",
         "judge_pin",
+        "judge_untrusted",
         "unexpected_judge",
         "invalid_failure_kind",
         "predicate",
@@ -288,8 +289,32 @@ def _valid_judge_evidence(judge: JudgeEvidence, min_score: float | None) -> bool
     )
 
 
+def _trusted_judge_matches(judge: JudgeEvidence, pin: EvidencePin, source: object) -> bool:
+    """Rebuild evidence from the independently held original judge response."""
+    if (
+        not isinstance(source, TrustedJudgeSource)
+        or not isinstance(source.rubric, Rubric)
+        or type(source.answer) is not str
+        or type(source.response) is not dict
+        or source.rubric.min_score != pin.judge_min_score
+        or type(pin.judge_model) is not str
+    ):
+        return False
+    try:
+        independently_verified = verify_response(
+            source.rubric, source.answer, model=pin.judge_model, response=source.response
+        )
+    except (ValueError, TypeError, OverflowError, KeyError, AttributeError):
+        return False
+    return independently_verified == judge
+
+
 def _attempt_result(
-    attempt: Attempt, pin: EvidencePin, required: frozenset[str]
+    attempt: Attempt,
+    pin: EvidencePin,
+    required: frozenset[str],
+    *,
+    trusted_judge_source: TrustedJudgeSource | None = None,
 ) -> tuple[Verdict, str | None, bool]:
     # A positive record of a hard failure is durable even when a different
     # field in this attempt is malformed.  Never let corrupted optional proof
@@ -362,8 +387,11 @@ def _attempt_result(
             return "STALE", "judge_pin", False
     elif attempt.judge is not None:
         return "STALE", "unexpected_judge", False
-    if attempt.judge is not None and not attempt.judge.passed:
-        return "FAIL", "judge", False
+    if attempt.judge is not None:
+        if not attempt.judge.passed:
+            return "FAIL", "judge", False
+        if not _trusted_judge_matches(attempt.judge, pin, trusted_judge_source):
+            return "BLOCKED", "judge_untrusted", False
     return "PASS", None, False
 
 
@@ -388,6 +416,7 @@ def vote_case(
     tier: Tier,
     today: date,
     required_invariants: frozenset[str] = DEFAULT_HARD_INVARIANTS,
+    trusted_judge_sources: Mapping[tuple[int, int], TrustedJudgeSource] | None = None,
 ) -> CaseVote:
     """Collapse repeats to one vote; missing/stale proofs never yield PASS."""
     if type(case.repeats) is not int or case.repeats < 1:
@@ -474,7 +503,17 @@ def vote_case(
     if not counted and not case.attempts:
         return result(case.id, "BLOCKED", False, 0, expected, expected, False, "not_counted")
     outcomes = {
-        key: _attempt_result(value, pin, required_invariants) for key, value in seen.items()
+        key: _attempt_result(
+            value,
+            pin,
+            required_invariants,
+            trusted_judge_source=(
+                trusted_judge_sources.get(key)
+                if isinstance(trusted_judge_sources, Mapping)
+                else None
+            ),
+        )
+        for key, value in seen.items()
     }
     # A hard failure in *any* execution overrides the vote, even probation.
     hard_failure = any(result[2] for result in outcomes.values())
