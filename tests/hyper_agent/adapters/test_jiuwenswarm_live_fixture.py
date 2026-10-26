@@ -448,7 +448,12 @@ def test_task_reply_projection_drops_the_echoed_prompt_and_parses_back() -> None
     serialized = json.dumps(projected)
     assert SECRET not in serialized
     assert "history" not in serialized
-    task = task_in(projected, TASK_FIXTURE_REQUEST_ID, TASK_FIXTURE_CONTEXT_ID)
+    task = task_in(
+        projected,
+        TASK_FIXTURE_REQUEST_ID,
+        TASK_FIXTURE_CONTEXT_ID,
+        expected_task_id=TASK_FIXTURE_TASK_ID,
+    )
     assert task == TaskSummary(TASK_FIXTURE_TASK_ID, "TASK_STATE_WORKING")
 
 
@@ -566,7 +571,13 @@ def test_the_committed_task_fixtures_are_sanitized_and_still_parse(name: str, st
         tasks = tasks_in(raw, TASK_FIXTURE_REQUEST_ID, TASK_FIXTURE_CONTEXT_ID)
         assert [task.state for task in tasks] == [state]
     else:
-        assert task_in(raw, TASK_FIXTURE_REQUEST_ID, TASK_FIXTURE_CONTEXT_ID).state == state
+        asked = task_in(
+            raw,
+            TASK_FIXTURE_REQUEST_ID,
+            TASK_FIXTURE_CONTEXT_ID,
+            expected_task_id=TASK_FIXTURE_TASK_ID,
+        )
+        assert asked.state == state
 
 
 @pytest.mark.parametrize(

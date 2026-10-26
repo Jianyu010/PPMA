@@ -208,7 +208,9 @@ def test_cancel_is_accepted_and_the_task_is_not_stopped(
         pytest.skip(f"the task was already {task.state} before the cancel: {waiting}")
 
     cancel_reply = _rpc(endpoint, build_cancel_task("live-cancel-request", task.task_id))
-    cancelled = task_in(cancel_reply, "live-cancel-request", context_id)
+    cancelled = task_in(
+        cancel_reply, "live-cancel-request", context_id, expected_task_id=task.task_id
+    )
     print(f"[live] cancel answered with: {cancelled.state}")
     _record(
         "jiuwenswarm-task-cancel-reply.json",
@@ -220,7 +222,9 @@ def test_cancel_is_accepted_and_the_task_is_not_stopped(
     def read() -> str:
         reply = _rpc(endpoint, build_get_task("live-cancel-get", task.task_id))
         try:
-            return task_in(reply, "live-cancel-get", context_id).state
+            return task_in(
+                reply, "live-cancel-get", context_id, expected_task_id=task.task_id
+            ).state
         except PermanentInferenceError:
             # A deployment that drops the task instead of cancelling it is a different outcome,
             # and a stronger one: the assertion below fails rather than reading it as success.
@@ -247,11 +251,12 @@ def test_an_unknown_task_is_refused_by_the_deployment(endpoint: A2AEndpoint) -> 
     It bounds what a client can reconcile: a send whose id was lost before the task was created
     cannot be recovered by guessing, only by listing the context it was sent in.
     """
-    reply = _rpc(endpoint, build_get_task("live-unknown", str(uuid4())))
+    unknown = str(uuid4())
+    reply = _rpc(endpoint, build_get_task("live-unknown", unknown))
     print(f"[live] unknown task answered: {json.dumps(reply)[:200]}")
     # The evidence is the wire shape: a JSON-RPC error member, not an empty or partial success.
     assert isinstance(reply, Mapping), "an unknown task must not be answered with a bare value"
     assert "error" in reply, "an unknown task must be a remote error"
     assert "result" not in reply, "an unknown task must not be answered with a result"
     with pytest.raises(PermanentInferenceError, match="refused the lookup"):
-        task_in(reply, "live-unknown", "live-unknown-ctx")
+        task_in(reply, "live-unknown", "live-unknown-ctx", expected_task_id=unknown)

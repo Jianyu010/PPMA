@@ -129,9 +129,21 @@ def tasks_in(response: object, request_id: str, context_id: str) -> tuple[TaskSu
     return tuple(_summary(task, context_id) for task in tasks)
 
 
-def task_in(response: object, request_id: str, context_id: str) -> TaskSummary:
-    """The one task a ``GetTask`` or ``CancelTask`` reply names, bound to this context."""
-    return _summary(_result(response, request_id), context_id)
+def task_in(
+    response: object, request_id: str, context_id: str, *, expected_task_id: str
+) -> TaskSummary:
+    """The task a ``GetTask`` or ``CancelTask`` reply names, bound to this context *and* that id.
+
+    A context can hold several tasks, so the context alone does not say the reply is about the one
+    that was asked for: a reply naming a different task in the same context is a permanent error,
+    not an answer — otherwise a cancel could be recorded as applied to a task it never touched.
+    """
+    if not expected_task_id:
+        raise ValueError("A2A lookup: the task id that was asked for is required")
+    summary = _summary(_result(response, request_id), context_id)
+    if summary.task_id != expected_task_id:
+        raise PermanentInferenceError("A2A lookup: the reply names another task")
+    return summary
 
 
 def _result(response: object, request_id: str) -> Mapping[str, Any]:

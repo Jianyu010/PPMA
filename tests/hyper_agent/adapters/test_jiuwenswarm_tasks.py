@@ -119,16 +119,29 @@ def test_a_remote_error_is_a_failure_and_its_text_is_not_repeated() -> None:
         tasks_in(reply, REQUEST, CONTEXT)
     assert SECRET not in str(raised.value)
     with pytest.raises(PermanentInferenceError) as raised:
-        task_in(reply, REQUEST, CONTEXT)
+        task_in(reply, REQUEST, CONTEXT, expected_task_id="t1")
     assert SECRET not in str(raised.value)
 
 
 def test_one_task_is_read_from_its_own_context() -> None:
     reply = {"jsonrpc": "2.0", "id": REQUEST, "result": _task("t1")}
-    assert task_in(reply, REQUEST, CONTEXT) == ("t1", "TASK_STATE_WORKING")
+    assert task_in(reply, REQUEST, CONTEXT, expected_task_id="t1") == (
+        "t1",
+        "TASK_STATE_WORKING",
+    )
     reply["result"] = _task("t1", context="another-context")
     with pytest.raises(PermanentInferenceError, match="another context"):
-        task_in(reply, REQUEST, CONTEXT)
+        task_in(reply, REQUEST, CONTEXT, expected_task_id="t1")
+
+
+def test_a_reply_that_names_another_task_is_a_failure_not_an_answer() -> None:
+    """A context can hold several tasks, so the reply must name the one that was asked for."""
+    reply = {"jsonrpc": "2.0", "id": REQUEST, "result": _task("t2")}
+    with pytest.raises(PermanentInferenceError, match="another task"):
+        task_in(reply, REQUEST, CONTEXT, expected_task_id="t1")
+    with pytest.raises(ValueError, match="asked for") as raised:
+        task_in(reply, REQUEST, CONTEXT, expected_task_id="")
+    assert "t2" not in str(raised.value)
 
 
 def test_the_terminal_states_are_the_ones_that_will_not_change() -> None:
