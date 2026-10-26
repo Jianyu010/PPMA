@@ -211,9 +211,7 @@ def parse_final_response(response: object, request_id: str, context_id: str) -> 
                 # with a marker while earlier streamed tokens remain in `texts`.
                 # Refuse instead of displaying broken-up tool-event text (F1).
                 if texts:
-                    raise PermanentInferenceError(
-                        "A2A response mixes tool traces with an answer"
-                    )
+                    raise PermanentInferenceError("A2A response mixes tool traces with an answer")
                 traces = True
                 continue
             texts.append(value)
