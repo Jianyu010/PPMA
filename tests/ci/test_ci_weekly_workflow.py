@@ -111,6 +111,19 @@ def test_weekly_scenario_step_isolation_model_pin_and_backend() -> None:
     assert 'cron: "0 15 * * 2"' in source
 
 
+def test_weekly_budget_pre_admission_reserves_all_lanes() -> None:
+    """Owner D8: 3 repeats plus soak/live share the bounded Weekly ceiling."""
+    weekly = _jobs()["weekly"]
+    assert weekly["env"]["WEEKLY_MAX_CALLS"] == "${{ vars.WEEKLY_MAX_CALLS || '1500' }}"
+    scenario = next(
+        step["run"] for step in weekly["steps"] if step.get("id") == "scenarios"
+    )
+    assert "SCENARIO_MAX_CALLS=$((WEEKLY_MAX_CALLS - SOAK_MAX_CALLS - PPMA_LIVE_MAX_CALLS))" in scenario
+    assert '--max-calls "$SCENARIO_MAX_CALLS"' in scenario
+    assert "SCENARIO_MAX_CALLS <= 0" in scenario
+    assert '[[ "$value" =~ ^[1-9][0-9]{0,5}$ ]]' in scenario
+
+
 def test_uv_bootstraps_on_self_hosted_runner() -> None:
     """Do not silently skip uv installation on the only supported runner."""
     weekly = _jobs()["weekly"]
