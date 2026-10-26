@@ -61,8 +61,18 @@ def _case_result(
             },
         }
         (location / "input.json").write_text(json.dumps(request), encoding="utf-8")
-        env = os.environ.copy()
-        env.pop("PYTHONPATH", None)
+        # Deliberately do not forward the self-hosted runner's entire environment:
+        # GitHub tokens, cloud credentials and arbitrary secrets are not needed
+        # by reviewed scenario entrypoints. Provider keys are explicit exceptions.
+        allowed = (
+            "PATH", "SYSTEMROOT", "WINDIR", "VIRTUAL_ENV", "SSL_CERT_FILE",
+            "PPMA_LLM_BASE_URL", "PPMA_LLM_MODEL", "PPMA_AGENT_TIMEOUT",
+            "PPMA_LLM_API_KEY", "OPENAI_API_KEY",
+        )
+        env = {key: os.environ[key] for key in allowed if key in os.environ}
+        env["HOME"] = str(location)
+        env["TMPDIR"] = str(location)
+        env["PYTHONSAFEPATH"] = "1"
         try:
             process = subprocess.Popen(
                 [
@@ -81,22 +91,33 @@ def _case_result(
         except OSError:
             result["reason"] = "entrypoint process unavailable"
             return result
+        timed_out = False
         try:
             returncode = process.wait(timeout=case.budget.minutes * 60)
         except subprocess.TimeoutExpired:
+            timed_out = True
+            returncode = None
+        # Never signal a reaped successful worker: its PID may have been
+        # recycled. On timeout, terminate the entire isolated process group.
+        if timed_out or process.poll() is None:
+            try:
+                if os.name == "posix":
+                    os.killpg(process.pid, signal.SIGKILL)
+                else:
+                    process.kill()
+            except ProcessLookupError:
+                pass
+            except OSError:
+                result["state"], result["reason"] = "FAIL", "entrypoint cleanup failed"
+                return result
+            try:
+                process.wait(timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                result["state"], result["reason"] = "FAIL", "entrypoint cleanup failed"
+                return result
+        if timed_out:
             result["state"], result["reason"] = "FAIL", "entrypoint timeout"
             return result
-        finally:
-            # Kill the whole isolated process group, not just the Python
-            # worker: a timed-out case may have spawned model subprocesses.
-            if os.name == "posix":
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-            elif process.poll() is None:
-                process.kill()
-            process.wait()
         if returncode != 0:
             result["state"], result["reason"] = "FAIL", "entrypoint failed"
             return result
@@ -126,7 +147,11 @@ def _case_result(
         or not 0 <= receipt["calls_used"] <= case.budget.calls
     ):
         result["reason"] = "incomplete or over-budget executable evidence"
-    elif (
+    else:
+        result["calls_used"] = receipt["calls_used"]
+    if "calls_used" not in result:
+        return result
+    if (
         not all(receipt["steps"])
         or not all(receipt["predicates"])
         or not receipt["hard_invariants"]
@@ -159,7 +184,9 @@ def run(
         "platform": platform,
         "backend": backend,
         "model_sha256": hashlib.sha256(model.encode()).hexdigest(),
+        "agent_sha256": hashlib.sha256(agent.encode()).hexdigest(),
         "cases": [],
+        "observed_calls_used": 0,
         "state": "BLOCKED",
         "weekly_checkpoint": "NOT_AUTHORIZED",
         "stable_release": "NOT_AUTHORIZED",
@@ -223,8 +250,16 @@ def run(
             )
             for scenario, case, digest in selected
         ]
-        report["reason"] = "observations require authenticated Actions/Artifact and policy evidence"
-        return 2  # Never return a successful Weekly promotion from self-reported results.
+        report["observed_calls_used"] = sum(
+            case_result.get("calls_used", 0) for case_result in report["cases"]
+        )
+        if all(case_result["state"] == "OBSERVED_PASS" for case_result in report["cases"]):
+            # Exit success means the scenario execution stage completed, not
+            # that the report grants Weekly checkpoint or release authorization.
+            report["reason"] = "local observations only; authenticated proof pending"
+            return 0
+        report["reason"] = "one or more scenario observations failed or were blocked"
+        return 2
     except (OSError, ValueError):
         report["reason"] = "reservoir validation or filesystem failed"
         return 2
