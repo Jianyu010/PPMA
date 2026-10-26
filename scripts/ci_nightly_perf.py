@@ -20,7 +20,7 @@ import sys
 import urllib.request
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 from urllib.parse import quote
 
 TITLE = "Nightly model performance regression"
@@ -38,7 +38,12 @@ REPORT = re.compile(r"soak-\d{8}T\d{12}Z\.json\Z")
 
 
 def _number(value: object) -> float | None:
-    if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+    if (
+        not isinstance(value, (int, float))
+        or isinstance(value, bool)
+        or not math.isfinite(value)
+        or value < 0
+    ):
         return None
     return float(value)
 
@@ -200,6 +205,10 @@ class GitHub:
         return json.loads(data) if data else None
 
 
+class IssueAPI(Protocol):
+    def call(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any: ...
+
+
 def _body(result: dict[str, Any], run_url: str, sha: str, marker: str) -> str:
     rows = [
         f"Automated real-model Nightly performance assessment for `{sha[:12]}`: [run]({run_url}).",
@@ -228,7 +237,7 @@ def _body(result: dict[str, Any], run_url: str, sha: str, marker: str) -> str:
     return "\n".join(rows)
 
 
-def notify(gh: GitHub, result: dict[str, Any], run_url: str, sha: str, run_id: str) -> str:
+def notify(gh: IssueAPI, result: dict[str, Any], run_url: str, sha: str, run_id: str) -> str:
     """One persistent issue; idempotent per run; incomplete nights never close an alert."""
     issue_path = f"/issues?state=open&labels={quote('source/nightly')}&per_page=100"
     issues = gh.call("GET", issue_path) or []

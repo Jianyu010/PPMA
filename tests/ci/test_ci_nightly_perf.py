@@ -3,6 +3,7 @@
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 from scripts.ci_nightly_perf import assess, notify, previous_reports
 
@@ -15,7 +16,7 @@ def report(
     p95: float | None = 10.0,
     tokens: float = 2000.0,
     errors: float = 0.0,
-) -> dict:
+) -> dict[str, Any]:
     when = (datetime(2026, 10, 20, tzinfo=UTC) + timedelta(days=day)).isoformat()
     return {
         "passed": passed,
@@ -78,12 +79,12 @@ def test_prior_reports_only_same_model_budget_real_passed_older_and_unique_night
 
 
 class FakeGH:
-    def __init__(self, opened=False, body="") -> None:
+    def __init__(self, opened: bool = False, body: str = "") -> None:
         self.opened = opened
         self.body = body
-        self.calls = []
+        self.calls: list[tuple[str, str, dict[str, Any] | None]] = []
 
-    def call(self, method, path, body=None):
+    def call(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
         self.calls.append((method, path, body))
         if path.startswith("/issues?"):
             if not self.opened:
