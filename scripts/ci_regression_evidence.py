@@ -25,7 +25,7 @@ from scripts.ci_regression_metrics import (
     markdown_summary,
 )
 
-_SHA = re.compile(r"[0-9a-f]{40}\\Z")
+_SHA = re.compile(r"[0-9a-f]{40}\Z")
 _MAX_SOURCE_RUNS = 64
 
 
@@ -143,10 +143,10 @@ def main(argv: list[str] | None = None) -> int:
             args.markdown_out.parent.mkdir(parents=True, exist_ok=True)
             args.markdown_out.write_text(markdown_summary(report), encoding="utf-8")
     except MetricsError as exc:
-        parser.exit(2, f"BLOCKED: {exc}\\n")
+        parser.exit(2, f"BLOCKED: {exc}\n")
     except Exception:
         # Never include tokens, API response bodies or private runner paths.
-        parser.exit(2, "BLOCKED: authenticated comparison evidence unavailable\\n")
+        parser.exit(2, "BLOCKED: authenticated comparison evidence unavailable\n")
     print(json.dumps(report, sort_keys=True, allow_nan=False))
     return 0
 
