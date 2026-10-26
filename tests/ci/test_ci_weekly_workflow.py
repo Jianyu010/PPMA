@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any, cast
 
@@ -264,3 +265,132 @@ def test_weekly_model_lookup_strips_poisoned_runner_pythonpath(tmp_path: Path) -
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_weekly_fake_lane_is_exact_sha_model_free_and_read_only() -> None:
+    """Owner D7: a separate fake row cannot spend calls or authorize release."""
+    jobs = _jobs()
+    fake = jobs["weekly_fake"]
+    live = jobs["weekly"]
+    assert fake["needs"] == "audit"
+    assert "needs.audit.result == 'success'" in fake["if"]
+    assert fake["env"]["CANDIDATE_SHA"] == "${{ needs.audit.outputs.sha }}"
+    assert fake["permissions"] == {"actions": "read", "contents": "read"}
+    assert fake["timeout-minutes"] == 45
+    assert "weekly_fake" not in str(live.get("needs", ""))
+    fetch = next(step["run"] for step in fake["steps"] if "Fetch exact" in step.get("name", ""))
+    assert "tarball/$CANDIDATE_SHA" in fetch
+    assert "tarball/main" not in fetch
+    assert "--config -" in fetch
+    command = next(
+        step["run"] for step in fake["steps"] if "Execute zero-model-call" in step.get("name", "")
+    )
+    assert "--tier weekly" in command
+    assert "--agent fake --agent-model fake" in command
+    assert "--backend fake --platform linux --max-calls 0" in command
+    install = next(
+        step["run"] for step in fake["steps"] if "Install pinned fake" in step.get("name", "")
+    )
+    for secret in (
+        "PYTHONPATH",
+        "PPMA_LLM_API_KEY",
+        "OPENAI_API_KEY",
+        "PPMA_LLM_BASE_URL",
+        "OPENAI_BASE_URL",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+        "AZURE_OPENAI_API_KEY",
+        "HF_TOKEN",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "GOOGLE_API_KEY",
+    ):
+        assert f"-u {secret}" in command
+        assert f"-u {secret}" in install
+    # Unset even a poisoned inherited safe-path flag: -m must import tests
+    # from the authenticated candidate checkout, not from a global package.
+    assert "-u PYTHONSAFEPATH" in command
+    assert "-u PYTHONSAFEPATH" in install
+    assert "PYTHONSAFEPATH=1" not in command
+    assert "PYTHONSAFEPATH=1" not in install
+    assert "make live" not in command
+    assert "make soak" not in command
+    assert "git push" not in command
+
+
+def test_weekly_fake_candidate_import_with_poisoned_runner_safe_path(tmp_path: Path) -> None:
+    """A runner-level -P must not hide either authenticated Weekly scenario module."""
+    for job in ("weekly", "weekly_fake"):
+        scenario = next(
+            step["run"] for step in _jobs()[job]["steps"] if step.get("id") == "scenarios"
+        )
+        assert "env -u PYTHONPATH -u PYTHONSAFEPATH" in scenario
+        assert "python -m tests.scenarios run" in scenario
+    if shutil.which("bash") is None:
+        pytest.skip("The production Actions lane uses bash on Linux")
+    package = tmp_path / "tests" / "scenarios"
+    package.mkdir(parents=True)
+    (package.parent / "__init__.py").write_text("", encoding="utf-8")
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "__main__.py").write_text('print("PINNED_CANDIDATE_OK")\n', encoding="utf-8")
+    env = os.environ.copy()
+    env.update(
+        PYTHONPATH=str(tmp_path / "poisoned-runner-site"),
+        PYTHONSAFEPATH="1",
+        PYTHON_BIN=sys.executable,
+    )
+    # Negative control: stripping PYTHONPATH alone does not undo inherited -P.
+    blocked = subprocess.run(
+        ["bash", "-c", 'env -u PYTHONPATH "$PYTHON_BIN" -m tests.scenarios'],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert blocked.stdout.strip() != "PINNED_CANDIDATE_OK"
+
+    recovered = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'env -u PYTHONPATH -u PYTHONSAFEPATH "$PYTHON_BIN" -m tests.scenarios',
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert recovered.returncode == 0, recovered.stderr
+    assert recovered.stdout.strip() == "PINNED_CANDIDATE_OK"
+
+
+def test_weekly_fake_uploads_observation_not_release_proof() -> None:
+    """Failure or missing fake coverage remains inspectable, never promoted."""
+    fake = _jobs()["weekly_fake"]
+    upload = fake["steps"][-1]
+    assert upload["if"] == "${{ always() }}"
+    assert upload["uses"] == "actions/upload-artifact@v4"
+    assert upload["with"]["if-no-files-found"] == "error"
+    assert "weekly-fake/scenario-execution.json" in upload["with"]["path"]
+    assert "weekly-fake-execution.json" in upload["with"]["path"]
+    assert fake["env"]["SOURCE_RUN_ID"] == "${{ needs.audit.outputs.nightly_run_id }}"
+    assert fake["env"]["SOURCE_ATTEMPT"] == "${{ needs.audit.outputs.nightly_attempt }}"
+    receipt = next(
+        step for step in fake["steps"] if "Write redacted SHA-bound fake" in step.get("name", "")
+    )
+    assert receipt["if"] == "${{ always() }}"
+    # A failed receipt write must fail the step, never silently report green.
+    assert receipt["run"].lstrip().startswith("set -euo pipefail")
+    assert "python3 -I" in receipt["run"]
+    assert "nightly_run_id" in receipt["run"]
+    assert "nightly_attempt" in receipt["run"]
+    assert '"state": "BLOCKED"' in receipt["run"]
+    assert "successful fake runner produced no evidence" in receipt["run"]
+    assert all("contents: write" not in str(step) for step in fake["steps"])
+    assert '"weekly_checkpoint": "NOT_AUTHORIZED"' in receipt["run"]
+    assert '"stable_release": "NOT_AUTHORIZED"' in receipt["run"]
