@@ -324,7 +324,10 @@ def write_proof_atomic(path: Path, proof: Mapping[str, Any]) -> None:
     temporary: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.",
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
             delete=False,
         ) as handle:
             temporary = Path(handle.name)
