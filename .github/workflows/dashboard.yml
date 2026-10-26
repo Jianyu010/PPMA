@@ -26,8 +26,8 @@ concurrency:
 jobs:
   collect:
     if: ${{ github.ref == 'refs/heads/main' }}
-    runs-on: [self-hosted, ppma-ci-cn-hygiene] # existing non-privileged CI pool; hosted billing blocked
-    timeout-minutes: 15
+    runs-on: [self-hosted, ppma-gate] # main-only host hook protects private CI data
+    timeout-minutes: 20
     steps:
       # The CN runner cannot rely on git access to github.com; fetch main by API.
       - name: Fetch trusted main tree without git
@@ -39,7 +39,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/dashboard-source"
           printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
             curl -fsSL --config - --location-trusted --proto-redir =https \
-              --connect-timeout 10 --max-time 30 --retry 2 --retry-delay 2 --retry-all-errors \
+              --connect-timeout 10 --max-time 120 --retry 2 --retry-delay 2 --retry-all-errors \
               -H "Accept: application/vnd.github+json" \
               -o "$RUNNER_TEMP/dashboard-tree.tar.gz" \
               "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$REF"
