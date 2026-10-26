@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
@@ -48,33 +49,48 @@ def test_parent_wait4_reports_actual_direct_child_usage_not_child_claims() -> No
     reason="Linux wait4 descendant accounting only",
 )
 def test_wait4_includes_grandchild_waited_for_by_child() -> None:
-    """wait4(child) can report the peak RSS of a grandchild the child reaped."""
+    """Isolate the wait4 probe from pytest-xdist's high-memory parent process.
 
-    def peak_rss(script: str) -> int:
-        process = subprocess.Popen(
-            [sys.executable, "-c", script],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+    A fork may inherit the test worker's peak RSS before exec, masking the
+    difference between small and large descendants on busy CI runners.
+    """
+    probe = dedent(
+        """
+        import subprocess
+        import sys
+        from tests.scenarios.child_usage import wait_with_child_usage
+
+        def peak_rss(script):
+            process = subprocess.Popen(
+                [sys.executable, "-c", script],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            try:
+                code, metrics = wait_with_child_usage(process, timeout=20)
+                assert code == 0
+                return int(metrics["peak_rss_bytes"])
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=5)
+
+        descendant_script = (
+            "import subprocess, sys; subprocess.run("
+            "[sys.executable, '-c', 'buffer = bytearray(64 * 1024 * 1024); "
+            "assert len(buffer) == 64 * 1024 * 1024'], check=True)"
         )
-        try:
-            code, metrics = wait_with_child_usage(process, timeout=20)
-            assert code == 0
-            assert process.returncode == 0
-            return int(metrics["peak_rss_bytes"])
-        finally:
-            if process.poll() is None:
-                process.kill()
-                process.wait(timeout=5)
-
-    direct_rss = peak_rss("pass")
-    waited_descendant_rss = peak_rss(
-        "import subprocess, sys\n"
-        "subprocess.run([sys.executable, '-c', "
-        "'buffer = bytearray(64 * 1024 * 1024); "
-        "assert len(buffer) == 64 * 1024 * 1024'], check=True)"
+        print(peak_rss("pass"), peak_rss(descendant_script))
+        """
     )
-    # Linux wait4 aggregates waited descendants; a direct-child-only label
-    # would incorrectly attribute this 64 MiB peak to the parent process.
+    completed = subprocess.run(
+        [sys.executable, "-c", probe],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=45,
+    )
+    direct_rss, waited_descendant_rss = map(int, completed.stdout.split())
     assert waited_descendant_rss - direct_rss >= 24 * 1024 * 1024
 
 
