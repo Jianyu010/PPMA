@@ -294,3 +294,61 @@ def test_cli_scalar_json_returns_bounded_blocked(tmp_path: Path, capsys: Any) ->
     ]
     assert main(args) == 2
     assert capsys.readouterr().err.startswith("BLOCKED:")
+
+
+def test_empty_sibling_scenario_cannot_disappear_from_published_metrics() -> None:
+    """A green wrapper with an unfinished scenario is never upload-ready."""
+    with tempfile.TemporaryDirectory() as root:
+        tmp = Path(root)
+        report = example_run()
+        report["scenarios"].append(
+            {"id": "unfinished-sibling", "verdict": "PASS", "cases": []}
+        )
+        with pytest.raises(MetricsError, match="empty scenario case"):
+            stage_records(
+                _write(tmp, report),
+                tmp / "publish",
+                expected_sha=SHA,
+                actions_run_id=42,
+                attempt=2,
+            )
+        assert not (tmp / "publish").exists()
+
+
+def test_cli_surfaces_cleanup_error_without_ready_claim(
+    tmp_path: Path, capsys: Any
+) -> None:
+    """Both an original write failure and a failed cleanup stay visible."""
+    source = _write(tmp_path, example_run())
+    output = tmp_path / "publish"
+    with (
+        patch(
+            "scripts.ci_regression_publish._write_once",
+            side_effect=PermissionError("fake denied write"),
+        ),
+        patch(
+            "scripts.ci_regression_publish.shutil.rmtree",
+            side_effect=PermissionError("fake denied cleanup"),
+        ),
+    ):
+        status = main(
+            [
+                "--run",
+                str(source),
+                "--out",
+                str(output),
+                "--expected-sha",
+                SHA,
+                "--actions-run-id",
+                "42",
+                "--attempt",
+                "2",
+            ]
+        )
+    assert status == 2
+    stderr = capsys.readouterr().err
+    assert "BLOCKED: metric publication staging failed" in stderr
+    assert "BLOCKED cleanup: metric staging cleanup failed at" in stderr
+    assert "PermissionError" in stderr
+    assert "READY_FOR_UPLOAD" not in stderr
+    assert not output.exists()
