@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
+import signal
+import socket
 import subprocess
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -200,6 +204,7 @@ def test_stale_and_unordered_ledger_rows_fail_even_if_api_ignores_after(
             _check_ledger("http://127.0.0.1:8765", predicate, after=7)
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="listener identity requires Linux /proc")
 def test_isolated_fake_server_uses_sanitized_env_and_always_stops(monkeypatch: Any) -> None:
     """No inherited API keys; success and browser failure both terminate the child."""
     from tests.scenarios import gui_browser
@@ -261,6 +266,7 @@ def test_isolated_fake_server_uses_sanitized_env_and_always_stops(monkeypatch: A
     monkeypatch.setenv("PPMA_OWNER_TOKEN", "should-never-inherit")
     monkeypatch.setattr(subprocess, "Popen", launch)
     monkeypatch.setattr(http.client, "HTTPConnection", Connection)
+    monkeypatch.setattr(gui_browser, "_listener_owned_by_child", lambda _pid, _port: True)
     with gui_browser.isolated_fake_server() as origin:
         assert origin.startswith("http://127.0.0.1:")
     assert processes[-1].stopped
@@ -271,6 +277,7 @@ def test_isolated_fake_server_uses_sanitized_env_and_always_stops(monkeypatch: A
     assert processes[-1].waited
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="listener identity requires Linux /proc")
 def test_isolated_fake_server_exiting_early_is_not_pass(monkeypatch: Any) -> None:
     """Never accept an unrelated local service after our fake backend exits."""
     from tests.scenarios import gui_browser
@@ -290,6 +297,7 @@ def test_isolated_fake_server_exiting_early_is_not_pass(monkeypatch: Any) -> Non
         pytest.fail("a failed backend cannot yield an origin")
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="listener identity requires Linux /proc")
 def test_fake_readiness_refuses_http_redirect_even_with_ledger_shaped_body(
     monkeypatch: Any,
 ) -> None:
@@ -336,6 +344,101 @@ def test_fake_readiness_refuses_http_redirect_even_with_ledger_shaped_body(
         gui_browser.isolated_fake_server(startup_seconds=0.01),
     ):
         pytest.fail("a redirect cannot satisfy readiness")
+
+
+def _proc_address_for_host() -> str:
+    return f"{int.from_bytes(socket.inet_aton('127.0.0.1'), sys.byteorder):08X}"
+
+
+def test_proc_ipv4_address_is_endianness_aware() -> None:
+    from tests.scenarios.gui_browser import _proc_loopback_hex
+
+    assert _proc_loopback_hex("little") == "0100007F"
+    assert _proc_loopback_hex("big") == "7F000001"
+    assert _proc_loopback_hex(sys.byteorder) == _proc_address_for_host()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux /proc socket identity")
+def test_fake_listener_identity_requires_own_socket_inode(tmp_path: Path) -> None:
+    """F1: a foreign or absent listener cannot be mistaken for the child."""
+    from tests.scenarios.gui_browser import _listener_owned_by_child
+
+    (tmp_path / "net").mkdir()
+    fd = tmp_path / "43210" / "fd"
+    fd.mkdir(parents=True)
+    (fd / "3").symlink_to("socket:[54321]")
+    wrong_fd = tmp_path / "43211" / "fd"
+    wrong_fd.mkdir(parents=True)
+    (wrong_fd / "4").symlink_to("socket:[99999]")
+    (tmp_path / "net" / "tcp").write_text(
+        "sl local_address rem_address st tx_queue tr_queue retrnsmt uid timeout inode\n"
+        "\n"
+        "not a valid tcp row\n"
+        "0: BOGUS\n"
+        f"1: {_proc_address_for_host()}:2233 00000000:0000 0A 00000000:00000000 "
+        "00:00000000 00000000 1000 0 54321\n",
+        encoding="ascii",
+    )
+    assert _listener_owned_by_child(43210, 0x2233, proc_root=tmp_path)
+    assert not _listener_owned_by_child(43210, 0x2234, proc_root=tmp_path)
+    assert _listener_owned_by_child(43211, 0x2233, proc_root=tmp_path) is False
+    assert _listener_owned_by_child(0, 0x2233, proc_root=tmp_path) is False
+    (fd / "3").unlink()
+    (fd / "3").symlink_to("socket:[99999]")
+    assert _listener_owned_by_child(43210, 0x2233, proc_root=tmp_path) is False
+    assert _listener_owned_by_child(43210, 0x2233, proc_root=tmp_path / "missing") is None
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="listener identity requires Linux /proc")
+@pytest.mark.parametrize(
+    ("owner_result", "error"),
+    [(False, "not owned by spawned fake PPMA"), (None, "Linux /proc unavailable")],
+)
+def test_ledger_shaped_foreign_listener_is_rejected(
+    monkeypatch: Any, owner_result: bool | None, error: str
+) -> None:
+    """F1: valid-looking readiness data does not prove the launched process owns it."""
+    from tests.scenarios import gui_browser
+
+    class Process:
+        stopped = False
+
+        def poll(self) -> int | None:
+            return 0 if self.stopped else None
+
+        def terminate(self) -> None:
+            self.stopped = True
+
+        def wait(self, *, timeout: int) -> int:
+            return 0
+
+    class Response:
+        status = 200
+
+        def read(self, *_args: Any) -> bytes:
+            return b'{"head": 0, "entries": []}'
+
+    class Connection:
+        def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        def request(self, *_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        def getresponse(self) -> Response:
+            return Response()
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(subprocess, "Popen", lambda *_args, **_kwargs: Process())
+    monkeypatch.setattr(http.client, "HTTPConnection", Connection)
+    monkeypatch.setattr(gui_browser, "_listener_owned_by_child", lambda _pid, _port: owner_result)
+    with (
+        pytest.raises(GuiCaseError, match=error),
+        gui_browser.isolated_fake_server(startup_seconds=2),
+    ):
+        pytest.fail("a foreign listener must never be accepted as fake PPMA")
 
 
 def test_owner_api_uses_direct_loopback_socket_and_never_redirects(
@@ -520,3 +623,501 @@ def test_invalid_case_yaml_writes_fail_artifact(tmp_path: Path, text: str) -> No
     result = json.loads((out / "result.json").read_text(encoding="utf-8"))
     assert result["status"] == "FAIL"
     assert "error" in result
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process groups only")
+def test_process_group_cleanup_escalates_and_reaps_descendants(monkeypatch: Any) -> None:
+    """F5: TERM then KILL the whole group, even when the leader has exited."""
+    from tests.scenarios import gui_browser
+
+    sent: list[tuple[int, int]] = []
+
+    class Process:
+        pid = 43210
+
+        def __init__(self, *, timeout_once: bool) -> None:
+            self.timeout_once = timeout_once
+            self.wait_calls = 0
+
+        def wait(self, *, timeout: int) -> int:
+            assert timeout == 5
+            self.wait_calls += 1
+            if self.timeout_once and self.wait_calls == 1:
+                raise subprocess.TimeoutExpired("fake-ppma", timeout)
+            return 0
+
+        def poll(self) -> int:
+            return 0
+
+    monkeypatch.setattr(os, "killpg", lambda pid, sig: sent.append((pid, sig)))
+    for timeout_once in (False, True):
+        process = Process(timeout_once=timeout_once)
+        gui_browser._stop_server_process(cast(subprocess.Popen[bytes], process))
+        assert process.wait_calls == 1
+        assert sent[-2:] == [(43210, signal.SIGTERM), (43210, signal.SIGKILL)]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process groups only")
+def test_process_group_cleanup_handles_gone_group(monkeypatch: Any) -> None:
+    """F5: already-exited group does not make cleanup fail."""
+    from tests.scenarios import gui_browser
+
+    class Process:
+        pid = 43211
+
+        def kill(self) -> None:
+            return None
+
+        def wait(self, *, timeout: int) -> int:
+            assert timeout == 5
+            return 0
+
+    def missing_group(_pid: int, _signal: int) -> None:
+        raise ProcessLookupError
+
+    monkeypatch.setattr(os, "killpg", missing_group)
+    gui_browser._stop_server_process(cast(subprocess.Popen[bytes], Process()))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process groups only")
+def test_reaped_leader_never_signals_recycled_process_group(monkeypatch: Any) -> None:
+    """F4: an already reaped session leader cannot prove PGID ownership."""
+    from tests.scenarios import gui_browser
+
+    class Process:
+        pid = 43213
+        returncode = 1
+
+    monkeypatch.setattr(os, "killpg", lambda *_args: pytest.fail("reaped PGID may be recycled"))
+    gui_browser._stop_server_process(cast(subprocess.Popen[bytes], Process()))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process groups only")
+def test_group_sweep_precedes_reap_and_ignores_signal_errors(monkeypatch: Any) -> None:
+    """F4: the leader reserves the PGID until after the final signal."""
+    from tests.scenarios import gui_browser
+
+    events: list[str] = []
+
+    class Process:
+        pid = 43214
+        returncode = None
+
+        def wait(self, *, timeout: int) -> int:
+            assert timeout == 5
+            events.append("wait")
+            return 0
+
+    def signal_group(_pid: int, sig: int) -> None:
+        events.append("term" if sig == signal.SIGTERM else "kill")
+        if sig == signal.SIGKILL:
+            raise PermissionError("mocked process-group error")
+
+    monkeypatch.setattr(os, "killpg", signal_group)
+    monkeypatch.setattr(time, "sleep", lambda _delay: None)
+    gui_browser._stop_server_process(cast(subprocess.Popen[bytes], Process()))
+    assert events == ["term", "kill", "wait"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process groups only")
+def test_group_term_error_is_not_replaced_by_teardown(monkeypatch: Any) -> None:
+    """F4: failed group signalling must not mask the initial case error."""
+    from tests.scenarios import gui_browser
+
+    class Process:
+        pid = 43215
+        returncode = None
+
+        def kill(self) -> None:
+            return None
+
+        def wait(self, *, timeout: int) -> int:
+            return 0
+
+    def denied_group(_pid: int, _sig: int) -> None:
+        raise PermissionError("simulated signal denial")
+
+    monkeypatch.setattr(os, "killpg", denied_group)
+    gui_browser._stop_server_process(cast(subprocess.Popen[bytes], Process()))
+
+
+def test_process_cleanup_without_group_uses_child_fallback() -> None:
+    """F5: legacy process doubles and non-POSIX launchers remain supported."""
+    from tests.scenarios import gui_browser
+
+    class Process:
+        stopped = False
+
+        def poll(self) -> int | None:
+            return 0 if self.stopped else None
+
+        def terminate(self) -> None:
+            self.stopped = True
+
+        def wait(self, *, timeout: int) -> int:
+            assert timeout == 5
+            return 0
+
+    process = Process()
+    gui_browser._stop_server_process(cast(subprocess.Popen[bytes], process))
+    assert process.stopped
+
+
+def test_duplicate_yaml_keys_fail_before_browser_start(monkeypatch: Any, tmp_path: Path) -> None:
+    """F10: direct CLI cannot silently discard earlier steps or predicates."""
+    from tests.scenarios import gui_browser
+
+    case = tmp_path / "case.yaml"
+    case.write_text(
+        "steps: [{gui: {action: click, role: button, name: Ask}}]\n"
+        "steps: [{gui: {action: click, role: button, name: Delete}}]\n"
+        "predicates: [{ledger: {kind: event, type: user.request, count: '>=1'}}]\n",
+        encoding="utf-8",
+    )
+
+    def should_not_start() -> Any:
+        pytest.fail("duplicate YAML must be rejected before spawning fake PPMA")
+
+    monkeypatch.setattr(gui_browser, "isolated_fake_server", should_not_start)
+    out = tmp_path / "result"
+    assert gui_browser.main(["--spawn-fake", "--case", str(case), "--out", str(out)]) == 1
+    result = json.loads((out / "result.json").read_text(encoding="utf-8"))
+    assert result["status"] == "FAIL"
+    assert "duplicate YAML key" in result["error"]
+
+
+def test_schema_invalid_gui_case_fails_before_start(monkeypatch: Any, tmp_path: Path) -> None:
+    """F10: even unique-key YAML must pass the canonical case schema."""
+    from tests.scenarios import gui_browser
+
+    case = tmp_path / "case.yaml"
+    case.write_text("steps: [{gui: {action: click, selector: '#ask'}}]\n", encoding="utf-8")
+    monkeypatch.setattr(
+        gui_browser,
+        "isolated_fake_server",
+        lambda: pytest.fail("invalid schema must be rejected before fake PPMA starts"),
+    )
+    out = tmp_path / "result"
+    assert gui_browser.main(["--spawn-fake", "--case", str(case), "--out", str(out)]) == 1
+    result = json.loads((out / "result.json").read_text(encoding="utf-8"))
+    assert result["status"] == "FAIL"
+    assert "error" in result
+
+
+def test_startup_failure_removes_stale_screenshot(tmp_path: Path) -> None:
+    """F9: a failed case load must not retain an unrelated failure screenshot."""
+    from tests.scenarios.gui_browser import main
+
+    out = tmp_path / "results"
+    out.mkdir()
+    (out / "failure.png").write_bytes(b"yesterday's screenshot")
+    case = tmp_path / "invalid.yaml"
+    case.write_text("[not a case mapping]", encoding="utf-8")
+    assert main(["--spawn-fake", "--case", str(case), "--out", str(out)]) == 1
+    assert not (out / "failure.png").exists()
+    assert json.loads((out / "result.json").read_text(encoding="utf-8"))["status"] == "FAIL"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="listener identity requires Linux /proc")
+def test_oversized_readiness_fails_immediately(monkeypatch: Any) -> None:
+    """F8: oversize is a semantic safety error, not a transient retry."""
+    from tests.scenarios import gui_browser
+
+    requests = 0
+
+    class Process:
+        def __init__(self) -> None:
+            self.stopped = False
+
+        def poll(self) -> int | None:
+            return 0 if self.stopped else None
+
+        def terminate(self) -> None:
+            self.stopped = True
+
+        def wait(self, *, timeout: int) -> int:
+            return 0
+
+    class Response:
+        status = 200
+
+        def read(self, *_args: Any) -> bytes:
+            return b"x" * 17
+
+    class Connection:
+        def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        def request(self, *_args: Any, **_kwargs: Any) -> None:
+            nonlocal requests
+            requests += 1
+
+        def getresponse(self) -> Response:
+            return Response()
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(gui_browser, "_MAX_OWNER_RESPONSE", 16)
+    monkeypatch.setattr(subprocess, "Popen", lambda *_args, **_kwargs: Process())
+    monkeypatch.setattr(http.client, "HTTPConnection", Connection)
+    with (
+        pytest.raises(GuiCaseError, match="readiness response exceeded size limit"),
+        gui_browser.isolated_fake_server(startup_seconds=2),
+    ):
+        pytest.fail("oversized response must not become ready")
+    assert requests == 1
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process groups only")
+def test_process_group_teardown_timeout_does_not_mask_original_error(monkeypatch: Any) -> None:
+    """F1: even the post-KILL reap timeout must not mask the original error."""
+    from tests.scenarios import gui_browser
+
+    class Process:
+        pid = 43212
+
+        def wait(self, *, timeout: int) -> int:
+            raise subprocess.TimeoutExpired("fake-ppma", timeout)
+
+    monkeypatch.setattr(os, "killpg", lambda _pid, _sig: None)
+    gui_browser._stop_server_process(cast(subprocess.Popen[bytes], Process()))
+
+
+def test_fallback_teardown_timeout_does_not_mask_original_error() -> None:
+    """F1: a stubborn non-group child must not raise from final cleanup."""
+    from tests.scenarios import gui_browser
+
+    class Process:
+        pid = None
+
+        def poll(self) -> None:
+            return None
+
+        def terminate(self) -> None:
+            return None
+
+        def kill(self) -> None:
+            return None
+
+        def wait(self, *, timeout: int) -> int:
+            raise subprocess.TimeoutExpired("fake-ppma", timeout)
+
+    gui_browser._stop_server_process(cast(subprocess.Popen[bytes], Process()))
+
+
+def test_direct_file_cli_uses_strict_schema_from_other_working_dir(tmp_path: Path) -> None:
+    """F2: python path/to/gui_browser.py must reject duplicate YAML keys."""
+    case = tmp_path / "duplicate.yaml"
+    case.write_text("steps: []\nsteps: []\n", encoding="utf-8")
+    out = tmp_path / "out"
+    script = Path(__file__).with_name("gui_browser.py").resolve()
+    result = subprocess.run(
+        [sys.executable, str(script), "--spawn-fake", "--case", str(case), "--out", str(out)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert result.returncode == 1
+    payload = json.loads((out / "result.json").read_text(encoding="utf-8"))
+    assert payload["status"] == "FAIL"
+    assert "duplicate YAML key" in payload["error"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process groups only")
+@pytest.mark.parametrize("error", [ProcessLookupError, PermissionError])
+def test_failed_group_term_kills_only_owned_child(monkeypatch: Any, error: type[OSError]) -> None:
+    """F5: a failed group SIGTERM must not leak the Popen child."""
+    from tests.scenarios import gui_browser
+
+    events: list[str] = []
+
+    class Process:
+        pid = 43216
+        returncode = None
+
+        def kill(self) -> None:
+            events.append("child-kill")
+
+        def wait(self, *, timeout: int) -> int:
+            assert timeout == 5
+            events.append("wait")
+            return 0
+
+    def fail_group(_pid: int, sig: int) -> None:
+        assert sig == signal.SIGTERM  # Never risk SIGKILL on an unowned PGID.
+        events.append("term-error")
+        raise error("simulated group signalling failure")
+
+    monkeypatch.setattr(os, "killpg", fail_group)
+    gui_browser._stop_server_process(cast(subprocess.Popen[bytes], Process()))
+    assert events == ["term-error", "child-kill", "wait"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process groups only")
+def test_failed_group_and_child_kill_do_not_mask_original_error(monkeypatch: Any) -> None:
+    """F5: cleanup failure is bounded even when the child cannot be killed."""
+    from tests.scenarios import gui_browser
+
+    class Process:
+        pid = 43217
+        returncode = None
+
+        def kill(self) -> None:
+            raise PermissionError("simulated child kill failure")
+
+        def wait(self, *, timeout: int) -> int:
+            raise subprocess.TimeoutExpired("fake-ppma", timeout)
+
+    def fail_group(_pid: int, _sig: int) -> None:
+        raise PermissionError("simulated group signal failure")
+
+    monkeypatch.setattr(os, "killpg", fail_group)
+    gui_browser._stop_server_process(cast(subprocess.Popen[bytes], Process()))
+
+
+def test_valid_gui_click_cli_preserves_step_shape(monkeypatch: Any, tmp_path: Path) -> None:
+    """F6: a valid click survives canonical Case validation without a value key."""
+    from tests.scenarios import gui_browser
+
+    case = {
+        "id": "gui-click",
+        "title": "Click a named button",
+        "tier": "nightly",
+        "status": "active",
+        "implementation": "documented",
+        "differs_by": "route",
+        "platforms": ["linux"],
+        "backends": ["any"],
+        "budget": {"calls": 1, "minutes": 1},
+        "setup": {},
+        "steps": [{"gui": {"action": "click", "role": "button", "name": "Ask"}}],
+        "predicates": [{"ledger": {"kind": "event", "type": "user.request", "count": ">=1"}}],
+    }
+    source = tmp_path / "case.yaml"
+    source.write_text(json.dumps(case), encoding="utf-8")
+    received: list[dict[str, Any]] = []
+
+    def fake_run(
+        _origin: str, validated: dict[str, Any], _out: Path, **_kwargs: Any
+    ) -> dict[str, Any]:
+        received.append(validated)
+        return {"status": "PASS"}
+
+    monkeypatch.setattr(gui_browser, "run", fake_run)
+    assert (
+        gui_browser.main(
+            [
+                "--base-url",
+                "http://127.0.0.1:8765",
+                "--case",
+                str(source),
+                "--out",
+                str(tmp_path / "out"),
+            ]
+        )
+        == 0
+    )
+    assert received[0]["steps"] == case["steps"]
+    assert "value" not in received[0]["steps"][0]["gui"]
+
+
+def test_non_posix_teardown_terminate_race_preserves_failure() -> None:
+    """F7: a process exiting between poll and terminate must not mask a GUI error."""
+    from tests.scenarios import gui_browser
+
+    class Process:
+        def poll(self) -> None:
+            return None
+
+        def terminate(self) -> None:
+            raise ProcessLookupError("already exited")
+
+        def wait(self, *, timeout: int) -> int:
+            assert timeout == 5
+            return 0
+
+    gui_browser._stop_server_process(cast(subprocess.Popen[bytes], Process()))
+
+
+def test_non_posix_teardown_kill_denied_preserves_failure() -> None:
+    """F7: a denied kill and reap timeout must not mask the original error."""
+    from tests.scenarios import gui_browser
+
+    class Process:
+        waits = 0
+
+        def poll(self) -> None:
+            return None
+
+        def terminate(self) -> None:
+            raise PermissionError("terminate denied")
+
+        def kill(self) -> None:
+            raise PermissionError("kill denied")
+
+        def wait(self, *, timeout: int) -> int:
+            assert timeout == 5
+            self.waits += 1
+            raise subprocess.TimeoutExpired("fake-ppma", timeout)
+
+    process = Process()
+    gui_browser._stop_server_process(cast(subprocess.Popen[bytes], process))
+    assert process.waits == 2
+
+
+def test_non_linux_fake_launcher_explicitly_blocks_before_spawn(monkeypatch: Any) -> None:
+    """F1: unsupported platforms do not start a server they cannot verify."""
+    from tests.scenarios import gui_browser
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(
+        subprocess,
+        "Popen",
+        lambda *_args, **_kwargs: pytest.fail("unsupported platform must not spawn"),
+    )
+    assert gui_browser._listener_owned_by_child(1234, 8765) is None
+    with (
+        pytest.raises(GuiCaseError, match="requires Linux /proc"),
+        gui_browser.isolated_fake_server(),
+    ):
+        pytest.fail("non-Linux listener must never be treated as ready")
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux /proc socket identity")
+@pytest.mark.parametrize("failure", ["all-denied", "partial-denied", "child-exited"])
+def test_listener_fd_unverifiable_is_not_classified_as_foreign(
+    tmp_path: Path, monkeypatch: Any, failure: str
+) -> None:
+    """F4: unreadable or vanished child fds cannot prove a foreign listener."""
+    from tests.scenarios.gui_browser import _listener_owned_by_child
+
+    (tmp_path / "net").mkdir()
+    fd = tmp_path / "43210" / "fd"
+    fd.mkdir(parents=True)
+    (fd / "3").symlink_to("socket:[99999]")
+    (fd / "4").symlink_to("socket:[54321]")
+    (tmp_path / "net" / "tcp").write_text(
+        "sl local_address rem_address st tx_queue tr_queue retrnsmt uid timeout inode\n"
+        f"1: {_proc_address_for_host()}:2233 00000000:0000 0A 00000000:00000000 "
+        "00:00000000 00000000 1000 0 54321\n",
+        encoding="ascii",
+    )
+
+    if failure == "child-exited":
+        fd.rename(tmp_path / "former-child-fds")
+        assert _listener_owned_by_child(43210, 0x2233, proc_root=tmp_path) is None
+        return
+
+    original_readlink = os.readlink
+
+    def readlink(path: Path) -> str:
+        if failure == "all-denied" or path.name == "4":
+            raise PermissionError("restricted procfs")
+        return original_readlink(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "readlink", readlink)
+        assert _listener_owned_by_child(43210, 0x2233, proc_root=tmp_path) is None

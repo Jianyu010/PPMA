@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import socket
 import unittest
-from typing import Any
+from types import MappingProxyType
+from typing import Any, cast
 from unittest.mock import patch
 
 from scripts.ci_cadence import (
@@ -22,6 +23,7 @@ B = "b" * 40
 D = "d" * 64
 E = "e" * 64
 TIME = "2026-10-24T08:00:00+00:00"
+MALFORMED_APPROVALS: tuple[object, ...] = (False, None, 0, 1, "false", [], {})
 
 
 def night(**changes: Any) -> dict[str, Any]:
@@ -106,6 +108,25 @@ class NightlyTests(unittest.TestCase):
     def test_green_nightly(self) -> None:
         assert nightly(night(), sha=A).state == "PASS"
 
+    def test_malformed_receipts_and_unhashable_steps_are_blocked(self) -> None:
+        """Corrupt JSON shapes must not crash or suppress a newer failed Nightly."""
+        with patch.object(socket.socket, "connect", side_effect=AssertionError("network")):
+            invalid_receipts: tuple[object, ...] = (None, [], "receipt", 42)
+            for bad in invalid_receipts:
+                with self.subTest(receipt=bad):
+                    assert nightly(cast(Any, bad), sha=A).state == "BLOCKED"
+                    assert newest_nightly(cast(Any, [bad, night()]), sha=A).state == "BLOCKED"
+            for bad in (None, 42, "not-a-list"):
+                with self.subTest(receipts=bad):
+                    assert newest_nightly(cast(Any, bad), sha=A).state == "BLOCKED"
+            for bad_sha in (None, "", True, "short"):
+                with self.subTest(sha=bad_sha):
+                    corrupted: dict[str, Any] = {"sha": bad_sha}
+                    # A malformed Mapping cannot be ignored to reveal an old PASS.
+                    assert newest_nightly([corrupted, night()], sha=A).state == "BLOCKED"
+            bad_steps = night(steps={"check": [], "soak": "success", "live": "success"})
+            assert nightly(bad_steps, sha=A).state == "BLOCKED"
+
     def test_wrong_sha_is_stale(self) -> None:
         assert nightly(night(), sha=B).state == "STALE"
 
@@ -166,6 +187,22 @@ class WeeklyTests(unittest.TestCase):
             checkpoint_date="2026-10-24",
         )
 
+    def test_malformed_weekly_decisions_block(self) -> None:
+        with patch.object(socket.socket, "connect", side_effect=AssertionError("network")):
+            missing_night = weekly(week(), sha=A, night=cast(Any, {}), checkpoint_date="2026-10-24")
+            assert missing_night.state == "BLOCKED"
+            bad_receipt = weekly(
+                cast(Any, []), sha=A, night=self.green, checkpoint_date="2026-10-24"
+            )
+            assert bad_receipt.state == "BLOCKED"
+            bad_ref = immutable_ref(
+                name="weekly/2026-10-24",
+                desired_sha=A,
+                current_sha=None,
+                proof=cast(Any, {}),
+            )
+            assert bad_ref.state == "BLOCKED"
+
     def test_weekly_proposes_immutable_reference(self) -> None:
         result = self.assess()
         assert (result.state, result.planned_ref) == ("PASS", "weekly/2026-10-24")
@@ -212,13 +249,24 @@ class WeeklyTests(unittest.TestCase):
 
 
 class CandidateTests(unittest.TestCase):
+    def test_malformed_freeze_inputs_block_without_exception(self) -> None:
+        with patch.object(socket.socket, "connect", side_effect=AssertionError("network")):
+            invalid_pins: tuple[object, ...] = (None, [], "invalid", 123)
+            for bad in invalid_pins:
+                with self.subTest(bad=bad):
+                    assert frozen(manifest=cast(Any, bad)).state == "BLOCKED"
+                    assert frozen(night=cast(Any, bad)).state == "BLOCKED"
+
     def test_freeze_is_report_only(self) -> None:
         result = frozen()
         assert (result.state, result.planned_ref) == ("PASS", "biweekly/candidate")
         assert len(result.manifest_digest or "") == 64
 
     def test_policy_unapproved_blocks(self) -> None:
-        assert frozen(policy_approved=False).state == "BLOCKED"
+        with patch.object(socket.socket, "connect", side_effect=AssertionError("network touched")):
+            for value in MALFORMED_APPROVALS:
+                with self.subTest(policy=value):
+                    assert frozen(policy_approved=value).state == "BLOCKED"
 
     def test_cutoff_rejects_late_nightly(self) -> None:
         assert frozen(nightly_completed_at="2026-10-24T10:00:00Z").state == "STALE"
@@ -229,13 +277,49 @@ class CandidateTests(unittest.TestCase):
     def test_input_pin_required(self) -> None:
         assert frozen(manifest={"fixtures": D}).state == "BLOCKED"
 
+    def test_valid_non_dict_mapping_can_be_canonically_frozen(self) -> None:
+        with patch.object(socket.socket, "connect", side_effect=AssertionError("network")):
+            expected = frozen()
+            wrapped = MappingProxyType(pins())
+            actual = frozen(manifest=wrapped)
+        assert actual.state == "PASS"
+        assert actual.manifest_digest == expected.manifest_digest
+
     def test_manifest_digest_changes_on_revision(self) -> None:
         alternative = pins()
         alternative["fixtures"] = E
         assert frozen().manifest_digest != frozen(manifest=alternative).manifest_digest
 
     def test_freeze_deterministic(self) -> None:
-        assert frozen() == frozen(existing_sha=A)
+        first = frozen()
+        assert first == frozen(existing_sha=A, existing_manifest_digest=first.manifest_digest)
+
+    def test_same_sha_without_authenticated_old_pins_is_blocked(self) -> None:
+        assert frozen(existing_sha=A).state == "BLOCKED"
+        assert frozen(existing_manifest_digest=D).state == "BLOCKED"
+
+    def test_same_sha_changed_pins_or_cutoff_cannot_rewrite_candidate(self) -> None:
+        first = frozen()
+        altered = pins()
+        altered["backend"] = E
+        with patch.object(socket.socket, "connect", side_effect=AssertionError("network touched")):
+            assert (
+                frozen(
+                    existing_sha=A,
+                    existing_manifest_digest=first.manifest_digest,
+                    manifest=altered,
+                ).state
+                == "BLOCKED"
+            )
+            assert (
+                frozen(
+                    existing_sha=A,
+                    existing_manifest_digest=first.manifest_digest,
+                    cutoff_at="2026-10-24T08:59:00Z",
+                ).state
+                == "BLOCKED"
+            )
+            assert frozen(existing_sha=A, existing_manifest_digest=first.manifest_digest) == first
 
     def test_equivalent_utc_cutoff_spelling_has_one_manifest_digest(self) -> None:
         for cutoff in ("2026-10-24T09:00:00+00:00", "2026-10-24T09:00:00.000Z"):
@@ -264,11 +348,40 @@ class ReleaseTests(unittest.TestCase):
             policy_approved=approved,
         )
 
+    def test_malformed_release_proofs_and_rows_block(self) -> None:
+        proof = frozen()
+        with patch.object(socket.socket, "connect", side_effect=AssertionError("network")):
+            invalid_release: tuple[object, ...] = (None, {}, "bad", 123)
+            for bad in invalid_release:
+                with self.subTest(bad=bad):
+                    bad_freeze = release_evidence(
+                        frozen=cast(Any, bad),
+                        release_parent_sha=A,
+                        manifest_digest=proof.manifest_digest or "",
+                        required_rows=[row()],
+                        manual_signoff=signoff(),
+                        policy_approved=True,
+                    )
+                    bad_rows = release_evidence(
+                        frozen=proof,
+                        release_parent_sha=A,
+                        manifest_digest=proof.manifest_digest or "",
+                        required_rows=cast(Any, bad),
+                        manual_signoff=signoff(),
+                        policy_approved=True,
+                    )
+                    assert bad_freeze.state == "BLOCKED"
+                    assert bad_rows.state == "BLOCKED"
+
     def test_full_synthetic_evidence(self) -> None:
         assert self.assess().state == "PASS"
 
     def test_unapproved_release_stays_blocked(self) -> None:
-        assert self.assess(approved=False).state == "BLOCKED"
+        with patch.object(socket.socket, "connect", side_effect=AssertionError("network touched")):
+            for value in MALFORMED_APPROVALS:
+                with self.subTest(policy=value):
+                    # Deliberately feed malformed external approval values.
+                    assert self.assess(approved=cast(bool, value)).state == "BLOCKED"
 
     def test_weekly_proof_is_not_a_frozen_candidate(self) -> None:
         nightly_proof = nightly(night(), sha=A)

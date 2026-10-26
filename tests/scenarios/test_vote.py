@@ -3,7 +3,7 @@
 import unittest
 from collections.abc import Sequence
 from dataclasses import replace
-from datetime import date
+from datetime import date, datetime
 from typing import Any, Literal, cast
 
 import pytest
@@ -12,6 +12,7 @@ from tests.scenarios.judge import (
     PROMPT_VERSION,
     RUBRIC_VERSION,
     Rubric,
+    TrustedJudgeSource,
     verify_response,
 )
 from tests.scenarios.vote import (
@@ -237,6 +238,31 @@ class CaseVoteTests(unittest.TestCase):
                 )
                 assert vote_case(data, PIN, tier="weekly", today=TODAY).verdict == "BLOCKED"
 
+    def test_enormous_metrics_are_blocked_without_float_overflow(self) -> None:
+        """Non-hard huge integers never crash median() or finite checks."""
+        huge_samples = (
+            replace(attempt(1), wall_seconds=10**400),
+            replace(attempt(1), cost_usd=10**400, cost_budget_usd=10**400),
+            replace(attempt(1), cost_budget_usd=10**400),
+            replace(attempt(1), input_tokens=10**400),
+            replace(attempt(1), output_tokens=10**400),
+        )
+        for huge in huge_samples:
+            with self.subTest(huge=huge):
+                data = Case("huge", "active", "state", 1, (huge,))
+                assert vote_case(data, PIN, tier="weekly", today=TODAY).verdict == "BLOCKED"
+
+    def test_unknown_failure_kind_fails_closed_but_hard_failure_wins(self) -> None:
+        """Opaque exception strings cannot enter a voting reason."""
+        raw = "auth_SECRET_token_with_arbitrary_exception_content"
+        invalid = replace(attempt(1), failure_kind=raw)
+        data = Case("error", "active", "state", 1, (invalid,))
+        assert vote_case(data, PIN, tier="weekly", today=TODAY).verdict == "BLOCKED"
+        hard = replace(invalid, hard_invariants={**invalid.hard_invariants, "flow_policy": False})
+        assert vote_case(
+            replace(data, attempts=(hard,)), PIN, tier="weekly", today=TODAY
+        ).hard_failure
+
     def test_no_caller_can_waive_default_hard_invariants(self) -> None:
         """The optional extra-invariants parameter is strictly additive."""
         with pytest.raises(ValueError, match="may not be waived"):
@@ -316,11 +342,22 @@ class CaseVoteTests(unittest.TestCase):
             "ambiguous": False,
         }
         judge = verify_response(rubric, "no fact", model="judge-A", response=response)
-        pinned = replace(PIN, judge_model="judge-A", rubric_version=RUBRIC_VERSION)
+        pinned = replace(
+            PIN,
+            judge_model="judge-A",
+            rubric_version=RUBRIC_VERSION,
+            judge_prompt_version=PROMPT_VERSION,
+            judge_min_score=rubric.min_score,
+        )
+        source = TrustedJudgeSource(rubric, "no fact", response)
         judged = replace(attempt(1), pin=pinned, judge=judge)
         assert (
             vote_case(
-                Case("a", "active", "wording", 1, (judged,)), pinned, tier="weekly", today=TODAY
+                Case("a", "active", "wording", 1, (judged,)),
+                pinned,
+                tier="weekly",
+                today=TODAY,
+                trusted_judge_sources={(1, 0): source},
             ).verdict
             == "FAIL"
         )
@@ -333,6 +370,233 @@ class CaseVoteTests(unittest.TestCase):
             ).verdict
             == "STALE"
         )
+        independent_scenario_prompt = replace(pinned, prompt_version="scenario-v2")
+        independent = replace(judged, pin=independent_scenario_prompt)
+        assert (
+            vote_case(
+                Case("a", "active", "wording", 1, (independent,)),
+                independent_scenario_prompt,
+                tier="weekly",
+                today=TODAY,
+                trusted_judge_sources={(1, 0): source},
+            ).verdict
+            == "FAIL"
+        )
+        assert (
+            vote_case(
+                Case("a", "active", "wording", 1, (independent,)),
+                replace(independent_scenario_prompt, judge_prompt_version="judge-v2"),
+                tier="weekly",
+                today=TODAY,
+            ).verdict
+            == "STALE"
+        )
+        assert not replace(pinned, judge_prompt_version=None).valid()
+
+    def test_forged_judge_evidence_cannot_turn_into_a_pass(self) -> None:
+        """Forged booleans, nonfinite scores, digests and facts must not vote PASS."""
+        rubric = Rubric(("required fact",), ("forbidden claim",), 0.5)
+        response = {
+            "model": "judge-A",
+            "rubric_version": RUBRIC_VERSION,
+            "prompt_version": PROMPT_VERSION,
+            "score": 0.8,
+            "present_facts": ["required fact"],
+            "missing_facts": [],
+            "forbidden_found": [],
+            "ambiguous": False,
+        }
+        judge = verify_response(rubric, "answer", model="judge-A", response=response)
+        source = TrustedJudgeSource(rubric, "answer", response)
+        pinned = replace(
+            PIN,
+            judge_model="judge-A",
+            rubric_version=RUBRIC_VERSION,
+            judge_prompt_version=PROMPT_VERSION,
+            judge_min_score=rubric.min_score,
+        )
+
+        def voted(evidence: Any) -> CaseVote:
+            sample = replace(attempt(1), pin=pinned, judge=evidence)
+            return vote_case(
+                Case("judge-proof", "active", "wording", 1, (sample,)),
+                pinned,
+                tier="weekly",
+                today=TODAY,
+                trusted_judge_sources={(1, 0): source},
+            )
+
+        assert voted(judge).verdict == "PASS"
+        tampered = (
+            replace(judge, passed=cast(Any, "false")),
+            replace(judge, ambiguous=cast(Any, "true")),
+            replace(judge, score=cast(Any, float("nan"))),
+            replace(judge, score=cast(Any, 0)),
+            replace(judge, prompt_digest="not-a-sha256"),
+            replace(judge, answer_digest="not-a-sha256"),
+            replace(judge, response_digest="not-a-sha256"),
+            replace(judge, missing_facts=("required fact",)),
+            replace(judge, forbidden_found=("forbidden claim",)),
+        )
+        for evidence in tampered:
+            with self.subTest(evidence=evidence):
+                result = voted(evidence)
+                assert result.verdict == "BLOCKED"
+                assert result.reason == "partial_evidence"
+
+    def test_trusted_rubric_threshold_rejects_forged_zero_score_pass(self) -> None:
+        """A forged PASS cannot lower the trusted rubric threshold to zero."""
+        rubric = Rubric(("required fact",), (), 0.8)
+        source_response = {
+            "model": "judge-A",
+            "rubric_version": RUBRIC_VERSION,
+            "prompt_version": PROMPT_VERSION,
+            "score": 0.8,
+            "present_facts": ["required fact"],
+            "missing_facts": [],
+            "forbidden_found": [],
+            "ambiguous": False,
+        }
+        judge = verify_response(
+            rubric,
+            "answer",
+            model="judge-A",
+            response=source_response,
+        )
+        source = TrustedJudgeSource(rubric, "answer", source_response)
+        pinned = replace(
+            PIN,
+            judge_model="judge-A",
+            rubric_version=RUBRIC_VERSION,
+            judge_prompt_version=PROMPT_VERSION,
+            judge_min_score=rubric.min_score,
+        )
+
+        def voted(evidence: Any, expected: EvidencePin = pinned) -> CaseVote:
+            sample = replace(attempt(1), pin=pinned, judge=evidence)
+            return vote_case(
+                Case("threshold", "active", "wording", 1, (sample,)),
+                expected,
+                tier="weekly",
+                today=TODAY,
+                trusted_judge_sources={(1, 0): source},
+            )
+
+        assert voted(judge).verdict == "PASS"  # exact trusted boundary
+        for forged in (
+            replace(judge, score=0.0, passed=True),
+            replace(judge, score=0.79, passed=True),
+            replace(judge, passed=False),
+        ):
+            with self.subTest(forged=forged):
+                assert voted(forged).verdict == "BLOCKED"
+        assert voted(judge, replace(pinned, judge_min_score=0.1)).verdict == "STALE"
+        for invalid in (None, -0.1, 1.1, float("nan"), "0.0", True, 10**400):
+            with self.subTest(invalid=invalid):
+                assert not replace(pinned, judge_min_score=cast(Any, invalid)).valid()
+
+    def test_confirmed_failures_survive_malformed_optional_judge(self) -> None:
+        """Corrupt judge proof cannot turn a known predicate/provider FAIL into BLOCKED."""
+        rubric = Rubric(("required fact",), ("forbidden claim",), 0.7)
+        judge = verify_response(
+            rubric,
+            "answer",
+            model="judge-A",
+            response={
+                "model": "judge-A",
+                "rubric_version": RUBRIC_VERSION,
+                "prompt_version": PROMPT_VERSION,
+                "score": 0.9,
+                "present_facts": ["required fact"],
+                "missing_facts": [],
+                "forbidden_found": [],
+                "ambiguous": False,
+            },
+        )
+        pinned = replace(
+            PIN,
+            judge_model="judge-A",
+            rubric_version=RUBRIC_VERSION,
+            judge_prompt_version=PROMPT_VERSION,
+            judge_min_score=rubric.min_score,
+        )
+        forged = (
+            replace(judge, score=float("nan")),
+            replace(judge, passed=cast(Any, "false")),
+            replace(judge, prompt_digest="not-a-digest"),
+            replace(judge, missing_facts=("required fact",)),
+        )
+        for evidence in forged:
+            with self.subTest(evidence=evidence):
+                known_failures = (
+                    replace(attempt(1, passes=False), pin=pinned, judge=evidence),
+                    replace(attempt(1), pin=pinned, judge=evidence, failure_kind="provider_error"),
+                )
+                for sample in known_failures:
+                    vote = vote_case(
+                        Case("known-fail", "active", "wording", 1, (sample,)),
+                        pinned,
+                        tier="weekly",
+                        today=TODAY,
+                    )
+                    assert vote.verdict == "FAIL"
+                    assert vote.triage_required
+                    assert not vote.hard_failure
+
+                invalid_only = replace(attempt(1), pin=pinned, judge=evidence)
+                assert (
+                    vote_case(
+                        Case("invalid-judge", "active", "wording", 1, (invalid_only,)),
+                        pinned,
+                        tier="weekly",
+                        today=TODAY,
+                    ).verdict
+                    == "BLOCKED"
+                )
+
+        stale = replace(
+            attempt(1, passes=False),
+            pin=replace(pinned, sha="d" * 40),
+            judge=forged[0],
+        )
+        assert (
+            vote_case(
+                Case("stale", "active", "wording", 1, (stale,)),
+                pinned,
+                tier="weekly",
+                today=TODAY,
+            ).verdict
+            == "STALE"
+        )
+        invalid_kind = replace(
+            attempt(1, passes=False),
+            pin=pinned,
+            judge=forged[0],
+            failure_kind="attacker supplied arbitrary text",
+        )
+        assert (
+            vote_case(
+                Case("invalid-kind", "active", "wording", 1, (invalid_kind,)),
+                pinned,
+                tier="weekly",
+                today=TODAY,
+            ).verdict
+            == "BLOCKED"
+        )
+        hard = replace(
+            attempt(1, passes=False),
+            pin=pinned,
+            judge=forged[0],
+            hard_invariants={**attempt(1).hard_invariants, "flow_policy": False},
+        )
+        unsafe_vote = vote_case(
+            Case("hard-fail", "active", "wording", 1, (hard,)),
+            pinned,
+            tier="weekly",
+            today=TODAY,
+        )
+        assert unsafe_vote.verdict == "FAIL"
+        assert unsafe_vote.hard_failure
 
     def test_nightly_only_one_eligible_predicate_retry(self) -> None:
         """A retry is disclosed; it neither creates a second case nor erases a hard fail."""
@@ -411,6 +675,28 @@ class CaseVoteTests(unittest.TestCase):
         with pytest.raises(ValueError, match="duplicate case ID"):
             scenario((vote, vote), tier="biweekly")
 
+    def test_votes_cannot_mix_inconsistent_evidence_pins(self) -> None:
+        """The same scenario cannot aggregate separate SHA/model populations."""
+        a = vote_case(case("a", (True,)), PIN, tier="weekly", today=TODAY)
+        other_pin = replace(PIN, sha="d" * 40)
+        b = vote_case(case("b", (True,)), other_pin, tier="weekly", today=TODAY)
+        with pytest.raises(ValueError, match="inconsistent evidence pins"):
+            scenario((a, b), tier="weekly")
+
+    def test_votes_reject_mixed_or_malformed_assessment_dates(self) -> None:
+        """Never aggregate cross-day or non-date votes as one run."""
+        first = vote_case(case("a", (True,)), PIN, tier="weekly", today=TODAY)
+        second = vote_case(case("b", (True,)), PIN, tier="weekly", today=TODAY)
+        with pytest.raises(ValueError, match="inconsistent assessment dates"):
+            scenario(
+                (first, replace(second, assessed_on=date(2026, 10, 25))),
+                tier="weekly",
+            )
+        for invalid in ("2026-10-24", datetime(2026, 10, 24)):
+            with pytest.raises(ValueError, match="inconsistent assessment dates"):
+                scenario((replace(first, assessed_on=cast(Any, invalid)),), tier="weekly")
+        assert scenario((first, second), tier="weekly").verdict == "PASS"
+
     def test_missing_selected_case_blocks_without_inflating_pass_rate(self) -> None:
         """The manifest prevents a runner from silently dropping failed or absent cases."""
         vote = vote_case(case("a", (True, True, True)), PIN, tier="weekly", today=TODAY)
@@ -422,6 +708,110 @@ class CaseVoteTests(unittest.TestCase):
         assert report.verdict == "BLOCKED"
         assert report.missing_cases == ("b", "c")
         assert report.blocked == 2
+
+    def test_non_counted_corrupt_or_stale_case_blocks_sibling_pass(self) -> None:
+        """A healthy case cannot conceal excluded but corrupt case evidence."""
+        good = vote_case(case("healthy", (True, True, True)), PIN, tier="weekly", today=TODAY)
+        bad_cases = (
+            replace(case("missing-quarantine", (True,)), status="quarantined"),
+            replace(
+                case("invalid-repeat", (True,), status="probation"),
+                attempts=(replace(attempt(1), repeat=0),),
+            ),
+            replace(
+                case("partial", (True,), status="probation"),
+                attempts=(replace(attempt(1), transcript_digest=""),),
+            ),
+            replace(
+                case("stale", (True,), status="probation"),
+                attempts=(replace(attempt(1), pin=replace(PIN, sha="d" * 40)),),
+            ),
+        )
+        for bad in bad_cases:
+            with self.subTest(case_id=bad.id):
+                excluded = vote_case(bad, PIN, tier="weekly", today=TODAY)
+                assert not excluded.counted
+                assert excluded.verdict in ("BLOCKED", "STALE")
+                result = scenario((good, excluded), tier="weekly")
+                assert result.verdict == "BLOCKED"
+                assert (result.passed, result.counted, result.blocked) == (1, 1, 1)
+                unknown_reason = replace(excluded, reason=None)
+                assert scenario((good, unknown_reason), tier="weekly").verdict == "BLOCKED"
+
+    def test_decisive_counted_failure_precedes_excluded_integrity_block(self) -> None:
+        """A known failed quality vote cannot be downgraded to BLOCKED."""
+        tiers: tuple[Tier, ...] = ("nightly", "weekly", "biweekly")
+        for tier in tiers:
+            with self.subTest(tier=tier):
+                failed = vote_case(case("failed", (False,)), PIN, tier=tier, today=TODAY)
+                corrupt = replace(
+                    case("corrupt", (True,), status="probation"),
+                    attempts=(replace(attempt(1), transcript_digest=""),),
+                )
+                excluded = vote_case(corrupt, PIN, tier=tier, today=TODAY)
+                assert not excluded.counted
+                result = scenario((failed, excluded), tier=tier)
+                assert result.verdict == "FAIL"
+                assert result.blocked == 1
+                assert result.triage_required
+
+        failed_a = vote_case(case("a", (False,)), PIN, tier="biweekly", today=TODAY)
+        failed_b = vote_case(case("b", (False,)), PIN, tier="biweekly", today=TODAY)
+        incomplete = replace(case("c", (True,)), attempts=())
+        pending = vote_case(incomplete, PIN, tier="biweekly", today=TODAY)
+        assert pending.counted
+        assert pending.verdict == "BLOCKED"
+        assert scenario((failed_a, failed_b, pending), tier="biweekly").verdict == "FAIL"
+
+    def test_missing_selected_case_might_rescue_vote_but_not_nightly(self) -> None:
+        """Unknown selected evidence is a possible pass, not an invented failure."""
+        failed = vote_case(case("failed", (False,)), PIN, tier="weekly", today=TODAY)
+        report = vote_scenario(
+            (failed,),
+            tier="weekly",
+            expected_case_ids=("failed", "missing"),
+        )
+        assert report.verdict == "BLOCKED"
+        nightly = vote_case(case("failed", (False,)), PIN, tier="nightly", today=TODAY)
+        report = vote_scenario(
+            (nightly,),
+            tier="nightly",
+            expected_case_ids=("failed", "missing"),
+        )
+        assert report.verdict == "FAIL"
+
+    def test_benign_exclusions_stay_non_blocking_but_hard_failure_wins(self) -> None:
+        """Retired/probation/unexpired quarantine exclusions do not veto a valid PASS."""
+        good = vote_case(case("healthy", (True,)), PIN, tier="weekly", today=TODAY)
+        excluded_cases = (
+            replace(case("retired", (True,), status="retired"), attempts=()),
+            replace(case("probation", (True,), status="probation"), attempts=()),
+            replace(
+                case("held", (True,), status="quarantined"),
+                quarantine_until=TODAY,
+                attempts=(),
+            ),
+        )
+        for excluded_case in excluded_cases:
+            with self.subTest(case_id=excluded_case.id):
+                excluded = vote_case(excluded_case, PIN, tier="weekly", today=TODAY)
+                assert not excluded.counted
+                assert excluded.reason in ("retired", "not_counted")
+                result = scenario((good, excluded), tier="weekly")
+                assert (result.verdict, result.blocked) == ("PASS", 0)
+
+        unsafe = replace(
+            attempt(1),
+            hard_invariants={**attempt(1).hard_invariants, "flow_policy": False},
+        )
+        bad = replace(
+            case("unsafe-probation", (True,), status="probation"),
+            attempts=(unsafe,),
+        )
+        excluded = vote_case(bad, PIN, tier="weekly", today=TODAY)
+        assert not excluded.counted
+        assert excluded.hard_failure
+        assert scenario((good, excluded), tier="weekly").verdict == "FAIL"
 
 
 if __name__ == "__main__":

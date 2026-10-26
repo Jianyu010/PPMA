@@ -1,12 +1,18 @@
 """Strict offline negative coverage for release metric baselines (#1287)."""
 
+import io
 import json
+import os
+import sys
 import tempfile
 import unittest
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import UTC, datetime, tzinfo
 from pathlib import Path
+from threading import Event
 from typing import Any, Self
 from unittest.mock import patch
 
@@ -14,12 +20,15 @@ import pytest
 
 from scripts.ci_regression_metrics import (
     MetricsError,
+    _digest,
+    _history_lock,
     compare,
     extract,
     ingest,
     markdown_summary,
     reset,
 )
+from scripts.ci_regression_metrics import main as metrics_main
 
 SHA = "a" * 40
 HASH = "b" * 64
@@ -105,12 +114,180 @@ class TestRegressionMetrics(unittest.TestCase):
         file.write_text(json.dumps(report))
         return ingest(self.history, file, SHA)
 
+    def test_lock_release_failure_preserves_primary_error(self) -> None:
+        # The cleanup failure must not replace the real import/compare failure.
+        with (
+            patch.object(Path, "rmdir", side_effect=PermissionError("synthetic release failure")),
+            pytest.raises(MetricsError, match="original evidence failure") as caught,
+            _history_lock(self.history),
+        ):
+            raise MetricsError("original evidence failure")
+        assert any(
+            "metric history lock release failed" in note
+            for note in getattr(caught.value, "__notes__", [])
+        )
+
+    def test_lock_release_failure_after_success_fails_closed(self) -> None:
+        # A lock that cannot be released is not proof of a safe committed state.
+        with (
+            patch.object(Path, "rmdir", side_effect=PermissionError("synthetic release failure")),
+            pytest.raises(MetricsError, match="metric history lock release failed"),
+            _history_lock(self.history),
+        ):
+            pass
+
+    def test_cli_surfaces_lock_cleanup_note_and_preserves_error(self) -> None:
+        failure = MetricsError("original evidence failure")
+        failure.add_note("metric history lock release failed (PermissionError)")
+        stderr = io.StringIO()
+        with (
+            patch("scripts.ci_regression_metrics.ingest", side_effect=failure),
+            patch.object(sys, "stderr", stderr),
+        ):
+            code = metrics_main(
+                [
+                    "ingest",
+                    "--history",
+                    str(self.history),
+                    "--run",
+                    str(self.path / "synthetic-run.json"),
+                    "--expected-sha",
+                    SHA,
+                ]
+            )
+        assert code == 2
+        output = stderr.getvalue()
+        assert "original evidence failure" in output
+        assert "metric history lock release failed" in output
+        assert "inspect the lock before retrying" in output
+
     def _five(self) -> None:
         for i in range(1, 6):
             assert self._ingest(run(i))["inserted"] == 1
 
     def _compare(self, candidate: dict[str, Any]) -> dict[str, Any]:
         return compare(self.history, extract(candidate, SHA)[0])
+
+    def test_missing_history_read_does_not_create_a_directory(self) -> None:
+        assert self._compare(run(7))["state"] == "NO_BASELINE"
+        assert not self.history.exists()
+
+    def test_read_only_history_uses_shared_lock_or_blocks_safely(self) -> None:
+        self.history.mkdir()
+        original_mkdir = Path.mkdir
+
+        def read_only_lock(path: Path, *args: Any, **kwargs: Any) -> None:
+            if path.name == ".import-lock":
+                raise PermissionError("synthetic read-only mount")
+            original_mkdir(path, *args, **kwargs)
+
+        with patch.object(Path, "mkdir", read_only_lock):
+            if os.name == "nt":
+                with pytest.raises(MetricsError, match="lock unavailable"):
+                    self._compare(run(7))
+            else:
+                assert self._compare(run(7))["state"] == "NO_BASELINE"
+        assert not (self.history / ".import-lock").exists()
+
+    @unittest.skipIf(os.name == "nt", "POSIX shared locks are required")
+    def test_stalled_portable_writer_does_not_block_read_only_baseline(self) -> None:
+        """F15: a stalled .import-lock must not hold a POSIX exclusive flock."""
+        from scripts import ci_regression_metrics as metrics
+
+        self.history.mkdir()
+        writer_waiting = Event()
+        release_portable = Event()
+        original = metrics._history_directory_lock
+
+        @contextmanager
+        def observe_wait(history: Path) -> Iterator[None]:
+            writer_waiting.set()
+            if not release_portable.wait(15):
+                raise AssertionError("synthetic portable lock was never released")
+            with original(history):
+                yield
+
+        def writer() -> None:
+            with metrics._history_lock(self.history):
+                pass
+
+        # Deterministic two-worker handoff: the writer is paused before the
+        # portable lock while the independent POSIX reader must complete.
+        # No real stale lock or 60-second retry cycle is necessary.
+        with (
+            patch.object(metrics, "_history_directory_lock", observe_wait),
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            waiting_writer = pool.submit(writer)
+            try:
+                assert writer_waiting.wait(15), "writer never reached portable lock"
+                reader = pool.submit(self._compare, run(7))
+                assert reader.result(timeout=15)["state"] == "NO_BASELINE"
+            finally:
+                release_portable.set()
+            waiting_writer.result(timeout=15)
+        assert not (self.history / ".import-lock").exists()
+
+    def test_failed_multi_case_ingest_rolls_back_all_new_records(self) -> None:
+        candidate = run(1)
+        second = deepcopy(candidate["scenarios"][0]["cases"][0])
+        second["id"] = "respond-twice"
+        second["case_hash"] = "c" * 64
+        candidate["scenarios"][0]["cases"].append(second)
+        from scripts import ci_regression_metrics as metrics
+
+        original = metrics._write_once
+        calls = 0
+
+        def fail_second(path: Path, data: dict[str, Any]) -> bool:
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise OSError("synthetic disk full")
+            return original(path, data)
+
+        with (
+            patch.object(metrics, "_write_once", side_effect=fail_second),
+            pytest.raises(MetricsError, match="write failed"),
+        ):
+            self._ingest(candidate)
+        assert not list((self.history / "records").glob("*.json"))
+        assert not (self.history / ".import-incomplete").exists()
+        assert self._compare(run(7))["state"] == "NO_BASELINE"
+
+    def test_failed_rollback_quarantines_offline_history(self) -> None:
+        candidate = run(1)
+        second = deepcopy(candidate["scenarios"][0]["cases"][0])
+        second["id"] = "respond-twice"
+        second["case_hash"] = "c" * 64
+        candidate["scenarios"][0]["cases"].append(second)
+        from scripts import ci_regression_metrics as metrics
+
+        original_write = metrics._write_once
+        original_unlink = Path.unlink
+        calls = 0
+
+        def fail_second(path: Path, data: dict[str, Any]) -> bool:
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise OSError("synthetic disk full")
+            return original_write(path, data)
+
+        def deny_rollback(path: Path, *args: Any, **kwargs: Any) -> None:
+            if path.suffix == ".json" and path.parent.name == "records":
+                raise PermissionError("synthetic rollback denied")
+            original_unlink(path, *args, **kwargs)
+
+        with (
+            patch.object(metrics, "_write_once", side_effect=fail_second),
+            patch.object(Path, "unlink", deny_rollback),
+            pytest.raises(MetricsError, match="rollback incomplete"),
+        ):
+            self._ingest(candidate)
+        assert (self.history / ".import-incomplete").exists()
+        with pytest.raises(MetricsError, match="incomplete import"):
+            self._compare(run(7))
 
     def test_four_green_runs_are_no_baseline_five_are_exact_median(self) -> None:
         for i, metric in enumerate((90, 100, 500, 110), 1):
@@ -179,6 +356,77 @@ class TestRegressionMetrics(unittest.TestCase):
         result = self._compare(run(7, 160))["metrics"]
         assert result["wall_seconds"]["state"] == "NOISY"
         assert result["input_tokens"]["state"] == "CRITICAL"
+
+    def test_even_repeat_extreme_finite_median_is_safe_to_store_and_read(self) -> None:
+        candidate = run(1, repeats=4)
+        for attempt in candidate["scenarios"][0]["cases"][0]["attempts"]:
+            attempt["metrics"]["input_tokens"] = 1e308
+        record = extract(candidate, SHA)[0]
+        assert record["medians"]["input_tokens"] == 1e308
+        assert self._ingest(candidate)["inserted"] == 1
+        # The 4-repeat run cannot seed the three-repeat baseline, but is readable.
+        assert self._compare(run(7))["state"] == "NO_BASELINE"
+
+    def test_subnormal_even_repeat_median_does_not_underflow_to_zero(self) -> None:
+        candidate = run(1, repeats=2)
+        tiny = 5e-324
+        for attempt in candidate["scenarios"][0]["cases"][0]["attempts"]:
+            attempt["metrics"]["input_tokens"] = tiny
+        record = extract(candidate, SHA)[0]
+        assert record["medians"]["input_tokens"] == tiny
+        assert record["medians"]["input_tokens"] > 0
+        assert self._ingest(candidate)["inserted"] == 1
+        # Read the stored median back through the semantic history validator.
+        assert self._compare(run(7))["state"] == "NO_BASELINE"
+
+    def test_large_finite_signed_rss_growth_delta_fails_closed(self) -> None:
+        for i in range(1, 6):
+            historical = run(i)
+            for attempt in historical["scenarios"][0]["cases"][0]["attempts"]:
+                attempt["metrics"]["rss_growth_bytes"] = -1e308
+            self._ingest(historical)
+        candidate = run(7)
+        for attempt in candidate["scenarios"][0]["cases"][0]["attempts"]:
+            attempt["metrics"]["rss_growth_bytes"] = 1e308
+        with pytest.raises(MetricsError, match="derived metric arithmetic"):
+            self._compare(candidate)
+
+    def test_large_finite_percentage_is_reported_when_ratio_is_representable(self) -> None:
+        for i in range(1, 6):
+            historical = run(i)
+            for attempt in historical["scenarios"][0]["cases"][0]["attempts"]:
+                attempt["metrics"]["input_tokens"] = 1e308
+            self._ingest(historical)
+        candidate = run(7)
+        for attempt in candidate["scenarios"][0]["cases"][0]["attempts"]:
+            attempt["metrics"]["input_tokens"] = 1.5e308
+        metric = self._compare(candidate)["metrics"]["input_tokens"]
+        assert metric["delta_percent"] == pytest.approx(50)
+        assert metric["state"] == "CRITICAL"
+
+    def test_large_finite_token_percentage_fails_closed(self) -> None:
+        for i in range(1, 6):
+            historical = run(i)
+            for attempt in historical["scenarios"][0]["cases"][0]["attempts"]:
+                attempt["metrics"]["input_tokens"] = 1e-300
+            self._ingest(historical)
+        candidate = run(7)
+        for attempt in candidate["scenarios"][0]["cases"][0]["attempts"]:
+            attempt["metrics"]["input_tokens"] = 1e308
+        with pytest.raises(MetricsError, match="derived metric arithmetic"):
+            self._compare(candidate)
+
+    def test_signed_rss_growth_mad_overflow_fails_closed(self) -> None:
+        for i in range(1, 6):
+            historical = run(i)
+            for attempt in historical["scenarios"][0]["cases"][0]["attempts"]:
+                attempt["metrics"]["rss_growth_bytes"] = -1e308 if i <= 3 else 1e308
+            self._ingest(historical)
+        candidate = run(7)
+        for attempt in candidate["scenarios"][0]["cases"][0]["attempts"]:
+            attempt["metrics"]["rss_growth_bytes"] = -1e308
+        with pytest.raises(MetricsError, match="derived metric arithmetic"):
+            self._compare(candidate)
 
     def test_exact_comparability_key_prevents_wrong_history(self) -> None:
         self._five()
@@ -276,12 +524,65 @@ class TestRegressionMetrics(unittest.TestCase):
         with pytest.raises(MetricsError, match="integrity"):
             self._compare(run(7))
 
+    def test_rehashed_imported_history_rejects_extra_private_fields(self) -> None:
+        self._ingest(run(1))
+        artifact = next((self.history / "records").glob("*.json"))
+        original = json.loads(artifact.read_text())
+        for location, message in (
+            ("record", "historical record fields"),
+            ("envelope", "historical envelope fields"),
+        ):
+            content = deepcopy(original)
+            target = content["record"] if location == "record" else content
+            target["private_prompt"] = "NEVER_PUBLISH_PRIVATE_DATA"
+            content["digest"] = _digest(content["record"])
+            artifact.write_text(json.dumps(content))
+            with pytest.raises(MetricsError, match=message):
+                self._compare(run(7))
+
+    def test_ingest_and_history_reader_agree_on_repeat_limit(self) -> None:
+        assert self._ingest(run(1, repeats=1000))["inserted"] == 1
+        with pytest.raises(MetricsError, match="too many repeats"):
+            self._ingest(run(2, repeats=1001))
+        assert self._compare(run(7))["state"] == "NO_BASELINE"
+
+    def test_rehashed_imported_history_recomputes_medians_and_sample_count(self) -> None:
+        self._ingest(run(1))
+        artifact = next((self.history / "records").glob("*.json"))
+        original = json.loads(artifact.read_text())
+        for defect, message in (
+            ("median", "median disagrees"),
+            ("samples", "sample count mismatch"),
+            ("count", "repeat count"),
+            ("cost", "cost needs"),
+        ):
+            content = deepcopy(original)
+            record = content["record"]
+            if defect == "median":
+                record["medians"]["input_tokens"] = 10000.0
+            elif defect == "samples":
+                record["samples"]["input_tokens"].pop()
+            elif defect == "count":
+                record["repeat_count"] = True
+            else:
+                record["samples"]["cost_usd"][0] = 1.0
+            content["digest"] = _digest(content["record"])
+            artifact.write_text(json.dumps(content))
+            with pytest.raises(MetricsError, match=message):
+                self._compare(run(7))
+        artifact.write_text(json.dumps(original))
+        assert self._compare(run(7))["state"] == "NO_BASELINE"
+
     def test_untrusted_identity_cannot_inject_text_or_secrets_in_report(self) -> None:
         for malicious in ("model|prompt", "foo\nsecret", "sk-" + "x" * 40):
             candidate = run(7)
             candidate["model"] = malicious
             with pytest.raises(MetricsError, match="unsafe"):
                 extract(candidate, SHA)
+        candidate = run(7)
+        candidate["scenarios"][0]["id"] = "sk-" + "a" * 40
+        with pytest.raises(MetricsError, match="case identity"):
+            extract(candidate, SHA)
 
     def test_secret_detection_covers_additional_tokens_without_false_positives(self) -> None:
         for valid in ("task-model-v2", "risk-model-v3", "task-runner-x64"):

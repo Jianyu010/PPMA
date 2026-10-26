@@ -12,16 +12,17 @@ import http.client
 import json
 import os
 import re
+import signal
 import socket
 import subprocess
 import sys
 import tempfile
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from importlib import import_module
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 
 _MAX_OWNER_RESPONSE = 16 * 1024 * 1024  # A bounded ledger read, never a proxy or redirect.
@@ -182,13 +183,39 @@ def _check_ledger(origin: str, spec: Any, *, after: int = 0) -> None:
         )
 
 
-def _guard(route: Any, origin: str) -> None:
-    """Block even redirects and subresources outside the one isolated PPMA origin."""
+def _guard(
+    route: Any,
+    origin: str,
+    *,
+    deny_request_route: bool = False,
+    denied_hits: list[int] | None = None,
+) -> None:
+    """Block other origins; optionally fault-inject only the fake GUI request route."""
     target = route.request.url
+    if (
+        deny_request_route
+        and target.startswith(origin + "/")
+        and urlsplit(target).path == "/_local/requests"
+    ):
+        if denied_hits is not None:
+            denied_hits[0] += 1
+        route.abort("blockedbyclient")
+        return
     if target == origin or target.startswith(origin + "/"):
         route.continue_()
     else:
         route.abort("blockedbyclient")
+
+
+def _finalize_request_route_fault(outcome: dict[str, Any], denied_hits: int) -> None:
+    """A route fault is FAIL even if the GUI/ledger otherwise returned PASS."""
+    outcome["denied_request_count"] = denied_hits
+    if denied_hits == 0:
+        outcome["status"] = "FAIL"
+        outcome.setdefault("error", "request-route fault was never exercised")
+    elif outcome["status"] == "PASS":
+        outcome["status"] = "FAIL"
+        outcome["error"] = "denied request route unexpectedly passed ledger assertions"
 
 
 def run(
@@ -198,6 +225,7 @@ def run(
     *,
     language: str = "en",
     executable_path: str | None = None,
+    deny_request_route: bool = False,
 ) -> dict[str, Any]:
     """Execute GUI actions and strict ledger checks; always capture a failure screenshot.
 
@@ -211,6 +239,7 @@ def run(
     # A successful rerun must not inherit an earlier attempt's failure artifact.
     (output_dir / "failure.png").unlink(missing_ok=True)
     outcome: dict[str, Any] = {"status": "FAIL", "language": language}
+    denied_hits = [0]
     page: Any | None = None
     try:
         # The Playwright dependency belongs to the optional gui test group, not
@@ -225,7 +254,15 @@ def run(
                 context.add_init_script(
                     "window.localStorage.setItem('ppma.language', " + json.dumps(language) + ");"
                 )
-                context.route("**/*", lambda route: _guard(route, origin))
+                context.route(
+                    "**/*",
+                    lambda route: _guard(
+                        route,
+                        origin,
+                        deny_request_route=deny_request_route,
+                        denied_hits=denied_hits,
+                    ),
+                )
                 context.route_web_socket("**/*", lambda socket: socket.close())
                 page = context.new_page()
                 # Only the fake/dev profile is supported. The development fragment is
@@ -271,6 +308,10 @@ def run(
                 outcome["error"] = f"{type(original_error).__name__}: {original_error}"
                 raise
             finally:
+                # Make the *final* denial verdict before capturing screenshots or
+                # closing Chromium; post-close page.screenshot is unreliable.
+                if deny_request_route:
+                    _finalize_request_route_fault(outcome, denied_hits[0])
                 if page is not None and outcome["status"] != "PASS":
                     try:
                         page.screenshot(path=str(output_dir / "failure.png"), full_page=True)
@@ -294,10 +335,123 @@ def run(
                 page.screenshot(path=str(output_dir / "failure.png"), full_page=True)
             except Exception as screenshot_error:
                 outcome["screenshot_error"] = str(screenshot_error)
+    # Browser launch can fail before entering the inner try/finally.
+    if deny_request_route and "denied_request_count" not in outcome:
+        _finalize_request_route_fault(outcome, denied_hits[0])
     (output_dir / "result.json").write_text(
         json.dumps(outcome, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
     return outcome
+
+
+def _stop_server_process(process: subprocess.Popen[bytes]) -> None:
+    """Stop the disposable server session, including surviving child processes.
+
+    start_new_session=True makes the child PID its POSIX process-group ID.
+    Never signal the caller's own process group.
+    """
+    pid = getattr(process, "pid", None)
+    if os.name == "posix" and isinstance(pid, int) and pid > 0:
+        # poll()/wait() reap the session leader and release its PID/PGID.
+        # Never signal that PGID after reaping: the ID may be recycled.
+        if getattr(process, "returncode", None) is not None:
+            return
+        term_sent = True
+        try:
+            os.killpg(pid, signal.SIGTERM)
+        except OSError:
+            term_sent = False  # Do not replace the original browser failure.
+        if term_sent:
+            # Do not reap the leader before the final group sweep: its zombie
+            # reserves the PGID even if TERM exits it while children remain.
+            time.sleep(0.1)
+            with suppress(OSError):
+                os.killpg(pid, signal.SIGKILL)
+        else:
+            # The child may have left its original process group (setsid).
+            # Kill only the known Popen child; never signal an unowned PGID.
+            with suppress(OSError):
+                process.kill()
+        with suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=5)
+        return
+
+    # Non-POSIX and test doubles without a session PID. The child can exit
+    # between poll and terminate; teardown must preserve the first GUI error.
+    if process.poll() is None:
+        with suppress(OSError):
+            process.terminate()
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        with suppress(OSError):
+            process.kill()
+        # A stubborn process must not mask the original GUI failure.
+        with suppress(OSError, subprocess.TimeoutExpired):
+            process.wait(timeout=5)
+    except OSError:
+        pass
+
+
+def _proc_loopback_hex(byteorder: Literal["little", "big"]) -> str:
+    """Linux /proc/net/tcp stores IPv4 words in the host's byte order."""
+    return f"{int.from_bytes(socket.inet_aton('127.0.0.1'), byteorder):08X}"
+
+
+def _listener_owned_by_child(
+    pid: int, port: int, *, proc_root: Path = Path("/proc")
+) -> bool | None:
+    """Verify loopback listener ownership without trusting ledger-shaped HTTP.
+
+    True means the listener inode is open by the spawned PID, False means
+    no such owned listener was found; None means ownership could not be
+    verified on this platform or with these procfs permissions. Only True
+    permits readiness. The fake server is explicitly IPv4 loopback-bound:
+    wildcard and IPv6 listeners are not accepted as proof.
+    """
+    if sys.platform != "linux":
+        return None
+    if pid <= 0 or not 0 < port <= 65535:
+        return False
+    try:
+        inodes: set[str] = set()
+        loopback_hex = _proc_loopback_hex(sys.byteorder)
+        for row in (proc_root / "net" / "tcp").read_text(encoding="ascii").splitlines()[1:]:
+            fields = row.split()
+            if len(fields) < 10:
+                continue  # A malformed procfs row is not evidence of ownership.
+            try:
+                address, raw_port = fields[1].split(":")
+                matches = (
+                    int(address, 16) == int(loopback_hex, 16)
+                    and fields[3] == "0A"
+                    and int(raw_port, 16) == port
+                )
+            except ValueError:
+                continue
+            if matches:
+                inodes.add(fields[9])
+        if not inodes:
+            return False
+        owned_inodes = {f"socket:[{inode}]" for inode in inodes}
+        any_readable = False
+        any_unreadable = False
+        for fd in (proc_root / str(pid) / "fd").iterdir():
+            try:
+                target = os.readlink(fd)
+            except OSError:
+                any_unreadable = True
+                continue
+            any_readable = True
+            if target in owned_inodes:
+                return True
+        # A denied or vanished fd may have owned the socket. Likewise an
+        # empty fd directory cannot prove that a live child lacks the socket.
+        if any_unreadable or not any_readable:
+            return None
+    except OSError:
+        return None
+    return False
 
 
 @contextmanager
@@ -308,6 +462,8 @@ def isolated_fake_server(*, startup_seconds: float = 20.0) -> Iterator[str]:
     environment without inherited model credentials. The server is terminated
     even if browser navigation or assertions fail.
     """
+    if sys.platform != "linux":
+        raise GuiCaseError("isolated fake listener identity requires Linux /proc")
     with tempfile.TemporaryDirectory(prefix="ppma-gui-fake-") as directory:
         root = Path(directory)
         # The server must bind its own port; a failed bind exits rather than
@@ -386,6 +542,8 @@ def isolated_fake_server(*, startup_seconds: float = 20.0) -> Iterator[str]:
                         and not isinstance(payload["head"], bool)
                         and isinstance(payload.get("entries"), list)
                     )
+                except GuiCaseError:
+                    raise  # A semantic safety violation must not be retried.
                 except (OSError, ValueError, TimeoutError, http.client.HTTPException):
                     pass
                 finally:
@@ -394,18 +552,19 @@ def isolated_fake_server(*, startup_seconds: float = 20.0) -> Iterator[str]:
                     # A process that dies during readiness is not evidence.
                     if process.poll() is not None:
                         raise GuiCaseError("isolated fake PPMA died during readiness")
+                    ownership = _listener_owned_by_child(getattr(process, "pid", -1), port)
+                    if ownership is None:
+                        raise GuiCaseError(
+                            "cannot verify readiness listener: Linux /proc unavailable"
+                        )
+                    if not ownership:
+                        raise GuiCaseError("readiness listener is not owned by spawned fake PPMA")
                     yield origin
                     return
                 time.sleep(0.1)
             raise GuiCaseError("isolated fake PPMA did not become ready before timeout")
         finally:
-            if process.poll() is None:
-                process.terminate()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=5)
+            _stop_server_process(process)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -422,13 +581,27 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--language", choices=("en", "zh"), default="en")
     parser.add_argument("--chromium", default=os.environ.get("PPMA_GUI_CHROMIUM"))
+    parser.add_argument(
+        "--deny-request-route",
+        action="store_true",
+        help="Negative browser test: abort /_local/requests (isolated --spawn-fake only)",
+    )
     args = parser.parse_args(argv)
-    import yaml  # type: ignore[import-untyped]  # The scenario dev toolchain supplies PyYAML.
 
     try:
-        case: Any = yaml.safe_load(args.case.read_text(encoding="utf-8"))
-        if not isinstance(case, dict):
-            raise GuiCaseError("case YAML must be a mapping")
+        args.out.mkdir(parents=True, exist_ok=True)
+        (args.out / "failure.png").unlink(missing_ok=True)
+        if args.deny_request_route and not args.spawn_fake:
+            raise GuiCaseError("--deny-request-route requires --spawn-fake")
+        # Running this file directly sets sys.path[0] to tests/scenarios,
+        # so add the checked-out repository root for canonical schema imports.
+        if not __package__:
+            sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        # Both module and file CLI forms must validate through the reservoir.
+        from tests.scenarios.schema import Case, _read_yaml
+
+        # Preserve user-specified GUI step shape, without synthesized None values.
+        case = Case.model_validate(_read_yaml(args.case)).model_dump(mode="json", exclude_none=True)
         if args.spawn_fake:
             with isolated_fake_server() as origin:
                 result = run(
@@ -437,6 +610,7 @@ def main(argv: list[str] | None = None) -> int:
                     args.out,
                     language=args.language,
                     executable_path=args.chromium,
+                    deny_request_route=args.deny_request_route,
                 )
         else:
             result = run(

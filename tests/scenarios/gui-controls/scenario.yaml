@@ -6,5 +6,5 @@ feature_issue: 1293
 owner: "@Jianyu010"
 status: active
 floor: weekly
-floor_reason: Headless GUI executor is tracked in #1293; Electron remains manual.
+floor_reason: Web controls remain weekly; Electron shell and native question windows stay manual under #1288 until a desktop runner exists.
 hard_invariants: default

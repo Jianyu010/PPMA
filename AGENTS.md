@@ -30,6 +30,18 @@ them verbatim to `docs/status-log.md` and deletes the files. The ten newest summ
 changes since the last night are in `docs/status/`. Each entry describes what was true on its
 date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-10-26 — **Since the last nightly** (16 changes, in `docs/status-log.md`): Read-only cadence
+  evidence now exists in scripts/ci_cadence_actions.py, scripts/ci_cadence_refs.py and a scheduled
+  report-only workflow (#1284): they validate Actions provenance, exact SHA/attempt, ZIP
+  bytes/members, reject malformed evidence as BLOCKED; ci_cadence_refs.py is standalone/unconnected,
+  no tag created, and release gates remain pending #1283/#1288. Portable regression histories and
+  imported release metrics reject rewritten, non-finite or private-field evidence (#1287),
+  thresholds remain advisory. Feature-closing PR checks now inspect title, body and commit messages,
+  distinguish Closes from Part of, and remain report-only (#1292). OpenCode now gives binary-only
+  PRs a verdict (#1419); AI relevance verdicts are tied to what the run read (#1420); stochastic
+  evidence audits are fail-closed (#1286); a GUI browser driver prototype exists (#1293); and
+  JiuwenSwarm A2A re-asks share one time budget (#807).
+
 - 2026-10-25 — **Since the last nightly** (138 changes, in `docs/status-log.md`): E2E evidence is
   SHA-bound and budgeted, redacts secrets, and never closes Issues (#988). ADR-0045 sets
   execution-policy defaults (#1031); send always asks (#1033); --agent-timeout sets per-ask limits
@@ -153,11 +165,6 @@ date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
 - 2026-10-15 — **Since the last nightly** (1 change, in `docs/status-log.md`): A failed dispatch
   keeps bounded diagnostics on its record: harness report, evidence, worker log and verdict.
-
-- 2026-10-14 — **Since the last nightly** (2 changes, in `docs/status-log.md`): Enum values are
-  extensible (ADR-0024): an unknown value reads as the enum's documented fallback, so adding a value
-  is additive and `breaking.py` reports it as info. A demo drain barrier was added (gone with the
-  demo since #113).
 
 ## 3. Read before working
 

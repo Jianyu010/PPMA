@@ -1,0 +1,49 @@
+# #1284 — safe `latest-weekly-pass` design, report-only
+
+## Inventory and gap matrix (2026-10-26)
+
+| Surface | Implemented | Still missing / must not infer |
+| --- | --- | --- |
+| `.github/workflows/nightly.yml`, `scripts/ci_nightly.py`, `make nightly/soak/live` | Existing real nightly check/soak/live; nightly tagger (#1303) | This is **not** a full weekly scenario suite |
+| `scripts/ci_cadence_actions.py`, `.github/workflows/cadence-evidence.yml` | Authenticated read-only Nightly Actions/ZIP audit and redacted report | Real successful cadence audit run; full Weekly receipts and artifact retention |
+| `scripts/ci_cadence_refs.py` | Disconnected create-only immutable `weekly/YYYY-MM-DD` helper | Owner approval, trusted full weekly PASS, actual authorized workflow caller and tag evidence |
+| `scripts/ci_cadence.py` | Pure Weekly/candidate/matrix decision predicates | Tuesday immutable on-server candidate manifest; #1288 real matrix/manual receipts |
+| `scripts/ci_release.py`, `.github/workflows/release-ppma.yml` | Existing #527 newest-green-nightly release PR path | Owner-approved exact frozen candidate/Thursday-Friday release binding and real failing-candidate zero-stable-tag audit |
+| `scripts/ci_cadence_pointer.py` | New disconnected monotonic **read-only** pointer planner | A real server-atomic expected-old-SHA update primitive; no mutable write permitted yet |
+
+## Why a plain GitHub REST PATCH is unsafe
+
+GitHub REST `PATCH /git/refs/{ref}` accepts a desired SHA and `force`, but **does not
+accept an expected old SHA**. Two independently running workflows can both read
+pointer A, then a later completion can overwrite a newer B with an older C.
+A workflow-level concurrency group reduces overlap among cooperating jobs but
+is not a cross-writer, cross-token atomic compare-and-swap. A GET before and
+after PATCH does not repair the window. The planner therefore **does not write**
+`latest-weekly-pass` and returns BLOCKED for every proposed mutation.
+
+Its `PASS` is only an *already-correct, no-write observation*; never interpret
+it as release authorization. Callers must independently authenticate a fully
+paginated tag listing **before filtering**, normalize `refs/tags/weekly/YYYY-MM-DD`
+to `weekly/YYYY-MM-DD`, and pass only those checkpoint refs into the planner.
+Nightly/release tags and the `latest-weekly-pass` alias must not be passed as
+checkpoint entries. Exact lightweight tag SHA, candidate artifact digests, and
+GitHub compare ancestry also require independent authentication. Any
+missing/ambiguous value blocks.
+
+## Next steps after #1283 owner decision
+
+Choose and implement an atomic expected-old-SHA mechanism (for example, a
+trusted serialized writer with an enforceable exclusive lease covering **all**
+writers, not merely one Actions concurrency group), or explicitly replace the
+mutable alias with a read-only newest-immutable-checkpoint view. Test competing
+writers, lost replies, duplicate events, out-of-order completion, and process
+crash recovery before enabling any pointer update. Preserve #527 and existing
+`merge-gate`/Gate Queue until the owner approves the full release policy.
+
+Run the focused offline suite with:
+
+```sh
+python3 -m pytest -q tests/ci/test_ci_cadence_pointer.py
+```
+
+This is not a claim of a real Weekly PASS or a complete `make check`.

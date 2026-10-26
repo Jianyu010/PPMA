@@ -36,7 +36,12 @@ The four required names are reused from `tests/soak/metrics.py` wherever possibl
 measurements are nullable until the runner instruments them. Do not compute total tokens by
 adding cache-read to input tokens: provider input totals may already include cache hits. Unknown
 cost is **null**, not zero; non-finite, negative (except signed RSS growth), booleans masquerading
-as numbers and incomplete repeats are rejected.
+as numbers and incomplete repeats are rejected. **Finite input is not sufficient to guarantee
+finite derived values:** even-repeat medians use overflow-safe averaging without rounding
+subnormal pairs down to zero; a delta, percentage or
+MAD that cannot be represented as a finite number returns a bounded evidence error instead of
+emitting Infinity/NaN or a corrupted JSON report. Synthetic offline negatives exercise all
+three overflow paths; no live model traffic is needed.
 
 The runner's `case_hash` must change when a case's semantic YAML, scenario goal/invariants or
 fixtures change (#1295), but need not change for an owner/title/status edit. The comparator does
@@ -88,6 +93,14 @@ An ingest writes only numeric, allowlisted `records/<identity-digest>.json` unde
 `--history` directory, independent of runner-local `$HOME`. These records contain no raw
 prompts, ledger, answers, logs or image paths; identifiers are length-/character-allowlisted,
 and common provider tokens (including AWS, Slack and JWT shapes) are rejected before publishing.
+Imported portable history records are validated again on read: only the exact schema fields
+are accepted, all baseline identifiers are checked, each stored sample is finite and within
+its metric range, and each median must be reproducible from its declared repeat samples.
+The enclosing artifact also has an exact three-field schema; ingestion and replay share the
+same maximum of 1000 repeats (three for baseline eligibility), so a writer cannot create a
+history record that the reader rejects solely for its repeat count.
+This fails closed even when an altered file has had its own self-reported SHA-256 recomputed;
+it does **not** establish who published the file.
 The common-token matcher checks realistic lengths, including tokens attached directly to a
 word prefix; long hyphenated `task-model-2026-10-24-experimental-v2`-style identifiers
 remain valid. Key-like `sk-` tails without word separators and known scoped prefixes
