@@ -5,16 +5,22 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import socket
+import subprocess
+import sys
+import tempfile
+import textwrap
 import unittest
 import zipfile
 from copy import deepcopy
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
 import pytest
 
-from scripts.ci_weekly_proof import ARTIFACTS, JOBS, _zip_json, inspect
+from scripts.ci_weekly_proof import ARTIFACTS, JOBS, _zip_json, inspect, write_proof_atomic
 
 A = "a" * 40
 B = "b" * 40
@@ -294,6 +300,86 @@ class WeeklyProofTests(unittest.TestCase):
                 options.update(kwargs)
                 report = inspect(gh, gh.download, **options)
                 assert report["state"] == "BLOCKED"
+
+
+class WeeklyReceiptTests(unittest.TestCase):
+    """The observer must upload a well-typed BLOCKED result on failure."""
+
+    def test_atomic_publication_never_leaves_a_truncated_proof(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "result" / "proof.json"
+            write_proof_atomic(target, {"state": "BLOCKED"})
+            assert json.loads(target.read_text(encoding="utf-8")) == {"state": "BLOCKED"}
+            with (
+                patch("scripts.ci_weekly_proof.os.replace", side_effect=OSError("no rename")),
+                pytest.raises(OSError, match="no rename"),
+            ):
+                write_proof_atomic(target, {"state": "OBSERVED_PASS"})
+            assert json.loads(target.read_text(encoding="utf-8")) == {"state": "BLOCKED"}
+            assert list(target.parent.iterdir()) == [target]
+
+    @staticmethod
+    def fallback(initial: str | None, *, outcome: str) -> dict[str, Any]:
+        workflow = (
+            Path(__file__).resolve().parents[2] / ".github" / "workflows" / "weekly-proof.yml"
+        ).read_text(encoding="utf-8")
+        assert "id: verify" in workflow
+        assert "VERIFY_OUTCOME: $" "{{ steps.verify.outcome }}" in workflow
+        code = workflow.split("python3 -I - <<'PY'\n", 1)[1].split("\n          PY", 1)[0]
+        code = textwrap.dedent(code)
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "weekly-proof-result" / "proof.json"
+            dest.parent.mkdir(parents=True)
+            if initial is not None:
+                dest.write_text(initial, encoding="utf-8")
+            env = {
+                **os.environ,
+                "RUNNER_TEMP": tmp,
+                "SOURCE_RUN_ID": str(RUN_ID),
+                "SOURCE_ATTEMPT": str(ATTEMPT),
+                "SOURCE_SHA": A,
+                "VERIFY_OUTCOME": outcome,
+            }
+            subprocess.run([sys.executable, "-I", "-c", code], check=True, env=env)
+            result = json.loads(dest.read_text(encoding="utf-8"))
+            assert isinstance(result, dict)
+            assert not list(dest.parent.glob(".proof.json.*"))
+            return result
+
+    def test_missing_truncated_wrong_types_and_partial_schema_block(self) -> None:
+        gh = MockGH()
+        verified = inspect(
+            gh, gh.download, repo=REPO, run_id=RUN_ID, attempt=ATTEMPT, sha=A
+        )
+        cases = (
+            None,
+            '{"schema_version": 1, "source_run_id":',
+            json.dumps({**verified, "source_run_id": str(RUN_ID)}),
+            json.dumps({**verified, "artifact_sha256": {}}),
+            json.dumps({"schema_version": 1, "state": "OBSERVED_PASS"}),
+        )
+        for value in cases:
+            with self.subTest(value=value):
+                result = self.fallback(value, outcome="success")
+                assert result["state"] == "BLOCKED"
+                assert type(result["source_run_id"]) is int
+                assert result["source_run_id"] == RUN_ID
+                assert type(result["source_attempt"]) is int
+                assert result["source_attempt"] == ATTEMPT
+                assert result["proven_nightly_sha"] is None
+                assert result["job_results"] == {}
+                assert result["artifact_sha256"] == {}
+                assert set(result) == set(verified)
+
+    def test_valid_observation_retained_only_after_successful_verifier(self) -> None:
+        gh = MockGH()
+        verified = inspect(gh, gh.download, repo=REPO, run_id=RUN_ID, attempt=ATTEMPT, sha=A)
+        assert verified["state"] == "OBSERVED_PASS"
+        initial = json.dumps(verified)
+        assert self.fallback(initial, outcome="success") == verified
+        blocked = self.fallback(initial, outcome="failure")
+        assert blocked["state"] == "BLOCKED"
+        assert blocked["artifact_sha256"] == {}
 
 
 if __name__ == "__main__":
