@@ -105,30 +105,35 @@ def content_words(texts: Iterable[str]) -> frozenset[str]:
     return frozenset(found)
 
 
-def event_tokens(message: Message) -> frozenset[str]:
+def _event_tokens(message: Message) -> frozenset[str]:
     """What the event talks about: its type, app and payload text (keys and values)."""
     return content_words((message.type, message.source.app, *_strings(message.payload)))
 
 
-def event_ids(message: Message) -> frozenset[str]:
+def _event_ids(message: Message) -> frozenset[str]:
     """The ids the event names: its own id and every payload string (links, threads, work)."""
     return frozenset((message.id, *_strings(message.payload)))
 
 
-def entry_tokens(entry: Entry) -> frozenset[str]:
+def _entry_tokens(entry: Entry) -> frozenset[str]:
     """What an entry talks about: its category, claim text and claim data."""
     return content_words((entry.category, entry.claim.text, *_strings(entry.claim.data)))
 
 
-def score(
+def _score(
     entry: Entry,
+    words: frozenset[str],
     tokens: frozenset[str],
     ids: frozenset[str],
     app: str,
     open_work: Work,
 ) -> int:
-    """A deterministic closeness score: shared words and ids, app, links, held and open work."""
-    points = 2 * len(entry_tokens(entry) & tokens)
+    """A deterministic closeness score: shared words and ids, app, links, held and open work.
+
+    ``words`` is ``_entry_tokens(entry)``, given: a burst scores one entry against every event,
+    and reading the entry's words again per event would cost more than the ranking.
+    """
+    points = 2 * len(words & tokens)
     if entry.source_app is not None and entry.source_app == app:
         points += 3
     if entry.entry_id in ids:
@@ -145,13 +150,13 @@ def score(
     return points
 
 
-def line_tokens(entry: Entry, open_work: Work) -> int:
+def _line_tokens(entry: Entry, open_work: Work) -> int:
     """An entry's rendered token cost (+1 for its separator), the counter the size check uses."""
     line = json.dumps(render_entry(entry, open_work.get(entry.entry_id, ())), ensure_ascii=False)
     return estimate_tokens(line) + 1
 
 
-def ranked(
+def _ranked(
     surfaces: Surfaces, messages: Sequence[Message], weight: Weight | None = None
 ) -> list[Entry]:
     """The active entries, closest first, for the events ``messages`` (#950, #1114).
@@ -162,22 +167,27 @@ def ranked(
     order.
     """
     wanted = [
-        (event_tokens(message), event_ids(message), message.source.app) for message in messages
+        (_event_tokens(message), _event_ids(message), message.source.app) for message in messages
     ]
     extra = weight or (lambda entry: 0)
+    shown = [
+        entry
+        for entry in surfaces.entries.values()
+        if on_surface(entry, surfaces.open_work.get(entry.entry_id, ()))
+    ]
+    words = {entry.entry_id: _entry_tokens(entry) for entry in shown}
 
     def closeness(entry: Entry) -> int:
         return max(
-            (score(entry, tokens, ids, app, surfaces.open_work) for tokens, ids, app in wanted),
+            (
+                _score(entry, words[entry.entry_id], tokens, ids, app, surfaces.open_work)
+                for tokens, ids, app in wanted
+            ),
             default=0,
         ) + extra(entry)
 
     return sorted(
-        (
-            entry
-            for entry in surfaces.entries.values()
-            if on_surface(entry, surfaces.open_work.get(entry.entry_id, ()))
-        ),
+        shown,
         key=lambda entry: (
             -closeness(entry),
             entry.times.first_seen,
@@ -217,9 +227,9 @@ def select(
     available = budget - _FRAME_TOKENS
     selected: list[Entry] = []
     used = 0
-    closest = ranked(surfaces, messages, weight)
+    closest = _ranked(surfaces, messages, weight)
     for entry in closest:
-        cost = line_tokens(entry, surfaces.open_work)
+        cost = _line_tokens(entry, surfaces.open_work)
         if used + cost > available:
             continue
         selected.append(entry)
