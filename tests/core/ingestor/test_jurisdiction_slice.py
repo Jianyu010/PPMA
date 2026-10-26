@@ -1,0 +1,242 @@
+"""The surface slice the stages that create entries read (#1114, after #950).
+
+Jurisdiction, burst jurisdiction, batch jurisdiction and the one-ask intake used to carry both
+whole surfaces: on the owner's install each ask was 163-497k input tokens under the space's ingest
+lock, because nothing the stage controls bounded a surface the trim pass keeps near a threshold
+that ratchets up with it. These asks now read the part of the surface closest to what they judge,
+under ``JURISDICTION_SLICE_TOKENS``; a surface that fits is still read whole, so nothing changes
+until the surface outgrows the budget.
+
+The slice keeps what closeness alone would miss: the entries PPMA has work open on, the entries
+that hold work (ADR-0039) and the durable profile tier, whatever words the records use.
+"""
+
+from collections.abc import Mapping
+from typing import Any
+
+import pytest
+
+from ppma.core.decisions import Delta
+from ppma.core.flow.labels import Labeller
+from ppma.core.ingestor import jurisdiction_slice, prompts
+from ppma.core.ingestor.jurisdiction_slice import JURISDICTION_SLICE_TOKENS
+from ppma.core.ingestor.surfaces import Surfaces, Thresholds
+from ppma.core.surface.entry import Entry, EventSource, Hold, Tier
+from ppma.core.surface.size import measure
+from ppma_contracts.manifest import AppManifest, EventTypeDecl
+from tests.core.ingestor.helpers import (
+    DECISION,
+    SPACE,
+    at,
+    build,
+    entry,
+    extract,
+    gate,
+    jurisdiction,
+    message,
+    observe,
+    record,
+    seed,
+    tasks,
+    user_request,
+    write,
+)
+
+pytestmark = pytest.mark.anyio
+
+MEAL = EventSource(app="diet", type="diet.meal_logged")
+VISIT = EventSource(app="clinic", type="clinic.visit")
+
+SCRIPT = {
+    "ingest.gate": gate("digest", ["fact"], "a logged meal"),
+    "ingest.extract": extract(record("fact", "Lunch of 1200 kcal", kcal=1200)),
+    "ingest.jurisdiction": jurisdiction(observe(0, 0.8)),
+}
+
+
+def _shaped(item: Entry, source: EventSource) -> Entry:
+    return item.model_copy(update={"shaped_by": (source,)})
+
+
+def _fillers(count: int, words: int = 300) -> list[Entry]:
+    """Unrelated entries, each long enough that a few dozen outgrow the budget."""
+    body = " ".join(f"errand{index}" for index in range(words))
+    return [
+        _shaped(entry(f"f{index:04d}", text=f"Unrelated note {index} {body}"), MEAL)
+        for index in range(count)
+    ]
+
+
+def _surface(*entries: Entry, work: Mapping[str, Any] | None = None) -> Surfaces:
+    return Surfaces({item.entry_id: item for item in entries}, work or {}, Thresholds({}, 0.5))
+
+
+def _labeller() -> Labeller:
+    """A labeller that calls ``clinic`` events health and everything else general."""
+    visit = EventTypeDecl(
+        type="clinic.visit", description="A visit.", payload_schema={}, sensitivity="health"
+    )
+    clinic = AppManifest(app="clinic", version="1", display_name="Clinic", emits=(visit,))
+    meal = EventTypeDecl(
+        type="diet.meal_logged", description="A meal.", payload_schema={}, sensitivity="general"
+    )
+    diet = AppManifest(app="diet", version="1", display_name="Diet", emits=(meal,))
+    return Labeller(manifests={"clinic": clinic, "diet": diet}, owner_labels={})
+
+
+def _asked(agent: Any, task: str) -> tuple[str, str]:
+    """One request's instructions and the text of its two surface blocks."""
+    request = next(item for item in agent.requests if item.task == task)
+    blocks = [block.content for block in request.context if block.label.startswith("SURFACE_")]
+    return request.instructions, "".join(blocks)
+
+
+async def test_jurisdiction_reads_the_slice_under_the_budget_not_the_whole_surface() -> None:
+    """The ask carries the entries the records come near, and stops at the budget."""
+    ingestor, agent, state = build(SCRIPT)
+    await seed(state, _shaped(entry("related", text="Lunch of 1200 kcal"), MEAL), *_fillers(80))
+
+    await ingestor.ingest(SPACE, message(), skip_gate=False, decision_id=DECISION)
+
+    instructions, shown = _asked(agent, prompts.JURISDICTION)
+    assert measure(shown, "") <= JURISDICTION_SLICE_TOKENS
+    assert '"id": "related"' in shown
+    assert '"id": "f0079"' not in shown, "the surface's last entry is not in the slice"
+    assert prompts.SURFACE_SLICE_ADDITION in instructions
+
+
+async def test_a_small_surface_is_read_whole_and_never_called_a_slice() -> None:
+    """Nothing changes below the budget: the same entries, and no note about a part (#950)."""
+    ingestor, agent, state = build(SCRIPT)
+    await seed(
+        state,
+        _shaped(entry("related", text="Lunch of 1200 kcal"), MEAL),
+        _shaped(entry("spare", text="A quiet diary page"), MEAL),
+    )
+
+    await ingestor.ingest(SPACE, message(), skip_gate=False, decision_id=DECISION)
+
+    instructions, shown = _asked(agent, prompts.JURISDICTION)
+    assert prompts.SURFACE_SLICE_ADDITION not in instructions
+    assert '"id": "related"' in shown
+    assert '"id": "spare"' in shown
+
+
+async def test_the_work_the_core_holds_stays_without_a_shared_word() -> None:
+    """A command in flight, a held entry and a profile entry are seen whatever the event says."""
+    ingestor, agent, state = build(SCRIPT)
+    await seed(
+        state,
+        _shaped(entry("pending", text="A quiet diary page", source_app="diary"), MEAL),
+        _shaped(
+            entry("held", text="A note about a parcel").model_copy(
+                update={"hold": Hold(work="w1", holder="ppma", event_id="e1", held_since=at(-2))}
+            ),
+            MEAL,
+        ),
+        _shaped(entry("durable", text="Prefers mornings", tier=Tier.PROFILE), MEAL),
+        *_fillers(80),
+    )
+    await write(
+        state,
+        SPACE,
+        [
+            Delta(
+                "surface/work/c1",
+                {
+                    "kind": "command",
+                    "id": "c1",
+                    "about": ["pending"],
+                    "type": "diary.digest",
+                    "title": "a query",
+                    "issued_at": at(-1).isoformat(),
+                    "status": "open",
+                },
+            )
+        ],
+    )
+
+    await ingestor.ingest(SPACE, message(), skip_gate=False, decision_id=DECISION)
+
+    _, shown = _asked(agent, prompts.JURISDICTION)
+    assert '"id": "pending"' in shown
+    assert '"id": "held"' in shown
+    assert '"id": "durable"' in shown
+
+
+def test_a_burst_slice_follows_every_event_of_the_burst() -> None:
+    """An entry either event comes near is in the slice: the burst is judged as one ask (#859)."""
+    diet = _shaped(entry("diet-note", text="A lunch of 1200 kcal", source_app="diet"), MEAL)
+    clinic = _shaped(
+        entry("clinic-note", text="A blood pressure reading", source_app="clinic"), VISIT
+    )
+    surfaces = _surface(diet, clinic, *_fillers(80))
+    second = message(
+        message_id="01J0000000000000000000EV02",
+        kind="clinic.visit",
+        app="clinic",
+        payload={"bp": 150},
+    )
+
+    part = jurisdiction_slice.part(
+        surfaces, _labeller(), (message(), second), now=at(), task=prompts.BURST_JURISDICTION
+    )
+    shown = "".join(block.content for block in part.blocks)
+
+    assert '"id": "diet-note"' in shown
+    assert '"id": "clinic-note"' in shown
+
+
+def test_a_sliced_part_is_reduced_from_the_permitted_entries() -> None:
+    """ADR-0033 #447: a refusal re-picks the slice from the permitted entries, under the budget."""
+    labeller = _labeller()
+    health = _shaped(entry("health-note", text="Lunch of 1200 kcal", source_app="clinic"), VISIT)
+    meal = _shaped(entry("meal-note", text="Lunch of 1200 kcal", source_app="diet"), MEAL)
+    surfaces = _surface(health, meal, *_fillers(80))
+
+    whole = surfaces.part(labeller, now=at(), task=prompts.JURISDICTION)
+    sliced = jurisdiction_slice.part(
+        surfaces, labeller, (message(),), now=at(), task=prompts.JURISDICTION
+    )
+    shown = "".join(block.content for block in sliced.blocks)
+
+    assert '"id": "health-note"' in shown
+    assert '"id": "meal-note"' in shown
+    assert whole.sliced is False
+    assert sliced.sliced is True
+
+    blocks, labels, withheld = sliced.less(frozenset({"general"}))
+    kept = "".join(block.content for block in blocks)
+
+    assert '"id": "health-note"' not in kept
+    assert '"id": "meal-note"' in kept
+    assert measure(kept, "") <= JURISDICTION_SLICE_TOKENS
+    assert "health" not in labels
+    assert any("health-note" in name for name in withheld.entries)
+
+
+def test_the_slice_is_deterministic() -> None:
+    surfaces = _surface(_shaped(entry("a", text="Lunch of 1200 kcal"), MEAL), *_fillers(80))
+    first = jurisdiction_slice.part(
+        surfaces, _labeller(), (message(),), now=at(), task=prompts.JURISDICTION
+    )
+    second = jurisdiction_slice.part(
+        surfaces, _labeller(), (message(),), now=at(), task=prompts.JURISDICTION
+    )
+    assert [block.content for block in first.blocks] == [block.content for block in second.blocks]
+
+
+async def test_the_one_ask_intake_reads_the_slice_too() -> None:
+    """A user's words get the same bounded read (#858's path, #1114)."""
+    ingestor, agent, state = build(
+        {"ingest.intake": {"records": [], "apply": [], "deviations": []}}
+    )
+    await seed(state, _shaped(entry("related", text="Plan my week"), MEAL), *_fillers(80))
+
+    await ingestor.ingest(SPACE, user_request(), skip_gate=True, decision_id=DECISION)
+
+    assert tasks(agent) == ["ingest.intake"]
+    instructions, shown = _asked(agent, prompts.INTAKE)
+    assert measure(shown, "") <= JURISDICTION_SLICE_TOKENS
+    assert '"id": "related"' in shown
+    assert prompts.SURFACE_SLICE_ADDITION in instructions

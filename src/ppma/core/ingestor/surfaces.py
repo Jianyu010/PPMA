@@ -271,13 +271,16 @@ class SurfacePart:
 
     ``surfaces`` is the working copy the ask read (a stage reads its size and resistance);
     ``blocks`` what it carries now; ``labels`` what the surface adds to its stamp; ``render``
-    re-renders it from the material whose labels are all in the set it is given.
+    re-renders it from the material whose labels are all in the set it is given. ``sliced`` says
+    the blocks are one part of a larger surface (#1114): the stage tells the model so, and a
+    slice never renders through the stable layout, whose base was built for a full surface.
     """
 
     surfaces: Surfaces
     blocks: tuple[ContextBlock, ...]
     labels: frozenset[str]
     render: Callable[[frozenset[str]], tuple[tuple[ContextBlock, ...], frozenset[str], Withheld]]
+    sliced: bool = False
 
     def less(
         self, allowed: frozenset[str]

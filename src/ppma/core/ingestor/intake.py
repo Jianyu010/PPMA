@@ -87,11 +87,14 @@ async def run_intake(
 
     Returns what the two-call path returns: the kept records with their notes, the jurisdiction
     answer (``unplaced`` always empty, rule 12) and the cost of the ask. ``reduction`` is the
-    ask's surface part and fixed labels (#447).
+    ask's surface slice (#1114) and fixed labels (#447).
     """
     answer, raw = await asks.json(
         prompts.INTAKE,
-        prompts.resisted(prompts.USER_INTAKE_FRAMING, surfaces.resistance()),
+        prompts.resisted(
+            prompts.with_slice(prompts.USER_INTAKE_FRAMING, reduction.part.sliced),
+            surfaces.resistance(),
+        ),
         prompts.INTAKE_QUESTION,
         IntakeAnswer,
         context=[

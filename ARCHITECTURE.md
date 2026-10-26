@@ -980,8 +980,8 @@ labels, so each line it sends stays covered (ADR-0033). It rebases to the plain 
 departed line showed an answered command or dispatch, or a shown answered open work settled,
 when idle, when the log outgrows the base, when departed lines pass `FLUSH_SHARE` of it, or once
 re-sending the log and those lines has cost one rebase at `PPMA_CACHE_PRICE_RATIO` (rent or
-buy), so a provider's token-prefix cache holds across asks. The gate's slice and a
-sliced trim are partial views and always render plain.
+buy), so a provider's token-prefix cache holds across asks. The gate's slice, the jurisdiction
+slice (#1114) and a sliced trim are partial views and always render plain.
 
 **The only memory rules** are nine primitives in pure code (`core/surface/primitives.py`):
 `create_entry`, `set_claim`, `set_confidence`, `set_tier`, `set_until`, `add_evidence`,
@@ -1037,11 +1037,11 @@ an ingestion commit is two calls, one commit each, and never a second commit per
 - **Ingestor** — one event at a time per space, in ledger order: **gate** (noise or digest, which
   categories; `user.*` events, outcomes, answers and mission reports skip it), **extract** (records
   from the event alone, each marked `asserted` when it is the app's own record), **jurisdiction**
-  (verbs over both surfaces), one commit. An outcome lives on its command's work record and
-  becomes an entry only when it can change a belief: a query's answer, an `expired` or `failed`
-  outcome and a plainly shown notice (#688) reach no model; a plain auto-shown notice also
-  leaves its answer and label on record without waking the Commander (#721). Any other outcome
-  is extracted with its `COMMAND` (#297). A
+  (verbs over the slice of both surfaces closest to the records, #1114), one commit. An outcome
+  lives on its command's work record and becomes an entry only when it can change a belief: a
+  query's answer, an `expired` or `failed` outcome and a plainly shown notice (#688) reach no
+  model; a plain auto-shown notice also leaves its answer and label on record without waking the
+  Commander (#721). Any other outcome is extracted with its `COMMAND` (#297). A
   `user.request` always reaches the external surface: if the model created nothing for it, the
   Core adds an `episode` situation itself (rule 2). An app event that responds to something PPMA
   has no record of (jurisdiction's `unplaced`) marks what it created `unplaced`, or an `episode`

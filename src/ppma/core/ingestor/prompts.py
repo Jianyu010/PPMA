@@ -345,19 +345,33 @@ def trim_framing(sliced: bool) -> str:
 RESISTANCE_ADDITIONS = (
     "",
     """\
-The surface is getting large, and every call PPMA makes carries it whole. Before you create an
-entry, look for one that already holds the thing, and prefer reinforcing, updating, merging into
-or superseding it. Create an entry only for something no existing entry covers.""",
+The surface is getting large, and adding to it costs PPMA more on every call. Before you create
+an entry, look for one that already holds the thing, and prefer reinforcing, updating, merging
+into or superseding it. Create an entry only for something no existing entry covers.""",
     """\
-The surface is large, and every call PPMA makes carries it whole. Creating an entry is the last
-resort: first look for an entry that holds the thing or something close to it, and reinforce,
-update, merge into or supersede that one instead; fold a detail into the entry it belongs to.
-When nothing on either surface fits, create the entry, and begin its reason with "new:" and why
-no existing entry fits. Adding is never refused.""",
+The surface is large, and adding to it costs PPMA more on every call. Creating an entry is the
+last resort: first look for an entry that holds the thing or something close to it, and
+reinforce, update, merge into or supersede that one instead; fold a detail into the entry it
+belongs to. When no entry you are shown fits, create the entry, and begin its reason with "new:"
+and why no existing entry fits. Adding is never refused.""",
 )
 """What jurisdiction is told at each resistance level (``size.resistance_level``): nothing while
 the surface is small, then more firmly to update rather than add. The wording is fixed per level,
-never the size itself, so a framing stays the same across calls (prompt caching, #677)."""
+never the size itself, so a framing stays the same across calls (prompt caching, #677). It no
+longer says the ask carries the surface whole: above ``JURISDICTION_SLICE_TOKENS`` it does not
+(#1114)."""
+
+
+SURFACE_SLICE_ADDITION = """\
+The surface is too large to show whole, so you see the part of it closest to what you are
+judging: the entries sharing words or ids with it, the entries of the same app, and the work and
+profile entries PPMA holds. Judge only against these. Nothing outside them is offered here, so
+create the entry a record needs when none of these fits; a later trim merges what overlaps."""
+
+
+def with_slice(framing: str, sliced: bool) -> str:
+    """``framing`` with the note that the surface shown is one part of a larger one (#1114)."""
+    return f"{framing}\n\n{SURFACE_SLICE_ADDITION}" if sliced else framing
 
 
 def resisted(framing: str, level: int) -> str:

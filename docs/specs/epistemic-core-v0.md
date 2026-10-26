@@ -49,9 +49,9 @@ must hold whatever the model says (§14).
 
 ```
 apps ──events──► Runtime doorbell ──► Ingestor ─────────────────────────────┐
-                                        1 gate         (sees both surfaces) │
+                                        1 gate         (sees a surface slice)│
                                         2 extract      (sees the event only)│ commit
-                                        3 jurisdiction (sees both surfaces) │
+                                        3 jurisdiction (sees a surface slice)│
                                                                             ▼
                                                               entries + skeleton
                                                                             │ surface changed,
@@ -202,7 +202,8 @@ the event with each read resource re-pointed to its stored file, and deletes the
 
 - A `user.*` event that answers no command (`command` is `None`) and resumes from no gate
   checkpoint is asked **once**, task `ingest.intake`, instead of extract then jurisdiction.
-- **In:** the event (with attachments), both surfaces, the verbs and the categories (full
+- **In:** the event (with attachments), a relevant slice of both surfaces under
+  `JURISDICTION_SLICE_TOKENS` (#1114, prompts doc §3), the verbs and the categories (full
   descriptions; every registered category is offered, since a user event skips the gate). There
   is no `RECORDS` block: a verb's `record` argument indexes the answer's own `records` list.
 - **Answer shape:** records plus what they do to memory in one answer —
@@ -221,7 +222,11 @@ the event with each read resource re-pointed to its stored file, and deletes the
 
 ### 6.3 Jurisdiction
 
-- **In:** the extracted records, both surfaces, and the descriptions of the registered verbs.
+- **In:** the extracted records, a relevant slice of both surfaces under
+  `JURISDICTION_SLICE_TOKENS` (#1114; prompts doc §3 — the entries closest to the records, plus the
+  entries PPMA has work open on, the entries that hold work and the durable `profile` tier; a
+  surface within the budget is read whole, stable layout and all), and the descriptions of the
+  registered verbs.
 - **Asks:** what does each record do to memory? Also: what in this deviates from what PPMA holds?
 - **Answer shape:** a list of verb applications, each `{"verb", "args", "reason"}` (verbs: §7.2).
 - The model chooses confidence, tier (override), `until` and links.
@@ -284,7 +289,8 @@ urgent first, on §6.2a's one ask (#858).
   event taken by another holder's burst is never handled twice: its call returns that burst's
   `Handled`.
 - **The ask.** One `ingest.burst_jurisdiction` over two or more prepared events: the
-  single-event jurisdiction framing plus a burst addition, `NOW`, both surfaces, an `EVENTS`
+  single-event jurisdiction framing plus a burst addition, `NOW`, §6.3's slice of both surfaces
+  (picked for every event of the burst at once, #1114), an `EVENTS`
   block (each event's id, type, app, time and gate summary, in the order they happened), all
   the records indexed across the burst (each naming its `event_id`), the verbs and the
   categories, with one output budget. A burst of one asks exactly today's `ingest.jurisdiction`
@@ -324,9 +330,9 @@ Ingestor:
   target alone forms its own chunk. A chunk boundary prefers a change of day, so events of one
   day stay together when they fit.
 - **Per chunk:** one extract call over the chunk (all categories), then one jurisdiction call
-  with the chunk's records and both surfaces as they stand after the previous chunk, then one
-  commit. Patterns across the whole history can form because each chunk sees what the earlier
-  chunks committed.
+  with the chunk's records and §6.3's slice of both surfaces as they stand after the previous
+  chunk (#1114), then one commit. Patterns across the whole history can form because each chunk
+  sees what the earlier chunks committed.
 - **No Commander wakes during the batch.** When the batch ends, the Commander wakes once, with
   "batch intake finished" and the surface as it stands.
 - Batch intake is entered only through an **import** (§6.6). The dedicated import module (#251)
