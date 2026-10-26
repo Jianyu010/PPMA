@@ -27,14 +27,13 @@ def _reply() -> dict[str, Any]:
                 "contextId": "context-secret",
                 "status": {
                     "state": "TASK_STATE_COMPLETED",
-                    "message": {"text": SECRET},
                 },
                 "history": [{"parts": [{"text": SECRET}]}],
                 "artifacts": [
                     {
                         "name": "response",
                         "parts": [{"text": "pong"}, {"text": "pong"}],
-                        "metadata": {"external_session_id": SECRET},
+                        "metadata": {"external_session_id": "context-secret"},
                     },
                 ],
             }
@@ -87,7 +86,13 @@ def test_projection_refuses_unexpected_envelopes(mutation: str) -> None:
         task["artifacts"].append({"name": "response", "parts": [{"text": "pong"}]})
     else:
         task["artifacts"][0]["parts"] = [{"data": SECRET}]
-    with pytest.raises(ValueError, match="A2A reply fixture"):
+    expected = {
+        "missing": "missing result",
+        "pending": "nonterminal task",
+        "duplicate": "unexpected artifact",
+        "invalid_parts": "unexpected part content",
+    }[mutation]
+    with pytest.raises(ValueError, match=expected):
         _project(raw)
 
 
@@ -104,7 +109,13 @@ def test_projection_refuses_remote_errors_reasoning_and_fabricated_text(
         raw["result"]["task"]["artifacts"][0]["parts"][0]["file"] = SECRET
     else:
         raw["result"]["task"]["artifacts"][0]["parts"] = [{"text": SECRET}]
-    with pytest.raises(ValueError, match="A2A reply fixture"):
+    expected = {
+        "remote_error": "remote error envelope",
+        "thought": "unexpected artifact metadata",
+        "file": "unexpected part content",
+        "wrong_text": "unexpected part content",
+    }[mutation]
+    with pytest.raises(ValueError, match=expected):
         _project(raw)
 
 
@@ -117,6 +128,29 @@ def test_projection_refuses_reply_not_bound_to_the_outgoing_request(field: str) 
     else:
         raw["result"]["task"]["contextId"] = "unrelated-context"
     with pytest.raises(ValueError, match="mismatched final response"):
+        _project(raw)
+
+
+@pytest.mark.parametrize("state", ["TASK_STATE_WORKING", "TASK_STATE_FAILED", "TASK_STATE_CANCELED"])
+def test_status_refusal_is_independent_of_valid_pong(state: str) -> None:
+    raw = _reply()
+    raw["result"]["task"]["status"]["state"] = state
+    with pytest.raises(ValueError, match="nonterminal task"):
+        _project(raw)
+
+
+@pytest.mark.parametrize("extra", [{"data": SECRET}, {"file": SECRET}, {"text": "pong", "metadata": {"thought": SECRET}}])
+def test_extra_part_fields_are_rejected_without_changing_valid_text(extra: dict[str, Any]) -> None:
+    raw = _reply()
+    raw["result"]["task"]["artifacts"][0]["parts"] = [{"text": "pong"}, extra]
+    with pytest.raises(ValueError, match="unexpected part content"):
+        _project(raw)
+
+
+def test_remote_error_is_rejected_even_with_otherwise_valid_reply() -> None:
+    raw = _reply()
+    raw["error"] = {"code": -32603, "message": SECRET}
+    with pytest.raises(ValueError, match="remote error envelope"):
         _project(raw)
 
 
@@ -154,7 +188,7 @@ def test_card_projection_excludes_untrusted_descriptions() -> None:
     with pytest.raises(ValueError, match="unexpected endpoint"):
         project_card(raw, endpoint_url="https://unrelated.example/a2a")
     rogue = deepcopy(raw)
-    rogue["supportedInterfaces"].append(
+    cast(list[dict[str, Any]], rogue["supportedInterfaces"]).append(
         {
             "url": "https://unrelated.example/a2a",
             "protocolVersion": "1.0.0",
