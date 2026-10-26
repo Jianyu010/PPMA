@@ -274,8 +274,18 @@ def inspect(
                     )
                 ):
                     return block(f"{job_name}: complete scenario attempts not proven")
+                if job_name == "weekly" and (
+                    scenario.get("backend") not in ("openai-compat", "claude-code", "jiuwenswarm")
+                    or scenario.get("repeats_per_case") != 3
+                    or count % 3 != 0
+                    or type(scenario.get("observed_calls_used")) is not int
+                    or scenario["observed_calls_used"] <= 0
+                    or scenario.get("observed_calls_complete") is not True
+                ):
+                    return block("weekly: real three-repeat paid lane not proven")
                 if job_name == "weekly_fake" and (
                     scenario.get("backend") != "fake"
+                    or scenario.get("repeats_per_case") != 1
                     or scenario.get("observed_calls_used") != 0
                     or scenario.get("observed_calls_complete") is not True
                 ):
