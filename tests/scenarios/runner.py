@@ -129,9 +129,7 @@ def _case_result(
         finally:
             # Bound the measurement to process startup and the initial wait.
             # Exclude timeout cleanup, evidence parsing and temporary-file I/O.
-            result["wall_seconds"] = round(
-                max(0, monotonic_ns() - started_ns) / 1_000_000_000, 6
-            )
+            result["wall_seconds"] = round(max(0, monotonic_ns() - started_ns) / 1_000_000_000, 6)
         # Never signal a reaped successful worker: its PID may have been
         # recycled. On timeout, terminate the entire isolated process group.
         if timed_out or process.poll() is None:
