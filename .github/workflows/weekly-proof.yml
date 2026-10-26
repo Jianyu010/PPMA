@@ -101,6 +101,7 @@ jobs:
                   or not 0 < len(proof["reason"]) <= 256
                   or not proof["reason"].isascii()
                   or not proof["reason"].isprintable()
+                  or "\\" in proof["reason"]
                   or not isinstance(proof["job_results"], dict)
                   or set(proof["job_results"]) - {"audit", "weekly", "weekly_fake"}
                   or any(v != "success" for v in proof["job_results"].values())
