@@ -15,6 +15,7 @@ from scripts.ci.validate_gui_report import validate
 
 _SHA = "a" * 40
 _ROOT = Path(__file__).resolve().parents[2]
+_PREDICATE = {"kind": "event", "type": "user.request", "count": ">=1"}
 
 
 def _report(tmp_path: Path) -> tuple[Path, dict[str, Any]]:
@@ -33,7 +34,11 @@ def _report(tmp_path: Path) -> tuple[Path, dict[str, Any]]:
                 "denied_request_count": 1,
             }
             if mode == "broken-route":
-                evidence["error"] = "GuiCaseError: ledger event/user.request: expected >=1, found 0"
+                evidence["case_ledger"] = [_PREDICATE]
+                evidence["failure"] = {"kind": "ledger", "predicate": _PREDICATE, "found": 0}
+                evidence["error"] = (
+                    "GuiLedgerError: ledger event/user.request: expected >=1, found 0"
+                )
             result.write_text(json.dumps(evidence), encoding="utf-8")
             rows.append(
                 {
@@ -77,6 +82,10 @@ def test_complete_bilingual_report_is_valid(tmp_path: Path) -> None:
         "wrong_result_path",
         "route_not_intercepted",
         "broken_without_ledger_error",
+        "broken_unstructured_failure",
+        "broken_not_case_predicate",
+        "broken_predicate_satisfied",
+        "broken_error_names_other_predicate",
         "invalid_ledger_cursor",
     ],
 )
@@ -107,10 +116,31 @@ def test_invalid_gui_report_fails_closed(tmp_path: Path, defect: str) -> None:
         evidence = json.loads(broken.read_text(encoding="utf-8"))
         evidence["denied_request_count"] = 0
         broken.write_text(json.dumps(evidence), encoding="utf-8")
-    elif defect == "broken_without_ledger_error":
+    elif defect in {
+        "broken_without_ledger_error",
+        "broken_unstructured_failure",
+        "broken_not_case_predicate",
+        "broken_predicate_satisfied",
+        "broken_error_names_other_predicate",
+    }:
         broken = Path(checks[1]["result"])
         evidence = json.loads(broken.read_text(encoding="utf-8"))
-        evidence["error"] = "BrowserTypeError: target closed"
+        if defect == "broken_without_ledger_error":
+            # A crash after the route was intercepted is never the case's negative proof.
+            evidence["error"] = "BrowserTypeError: target closed"
+            evidence.pop("failure")
+        elif defect == "broken_unstructured_failure":
+            # Free text mentioning the ledger must not stand in for a structured predicate.
+            evidence["error"] = "GuiCaseError: ledger read failed during settle"
+            evidence.pop("failure")
+        elif defect == "broken_not_case_predicate":
+            other = {"kind": "event", "type": "user.message", "count": ">=1"}
+            evidence["failure"] = {"kind": "ledger", "predicate": other, "found": 0}
+            evidence["error"] = "GuiLedgerError: ledger event/user.message: expected >=1, found 0"
+        elif defect == "broken_predicate_satisfied":
+            evidence["failure"] = {"kind": "ledger", "predicate": _PREDICATE, "found": 1}
+        elif defect == "broken_error_names_other_predicate":
+            evidence["error"] = "GuiCaseError: ledger read failed"
         broken.write_text(json.dumps(evidence), encoding="utf-8")
     elif defect == "invalid_ledger_cursor":
         normal = Path(checks[0]["result"])

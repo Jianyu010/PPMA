@@ -114,8 +114,12 @@ def test_broken_backend_route_has_no_ledger_proof(monkeypatch: Any) -> None:
         "_read_json",
         lambda origin, path: {"head": 0, "first": 1, "entries": []},
     )
-    with pytest.raises(GuiCaseError, match="expected >=1, found 0"):
+    with pytest.raises(gui_browser.GuiLedgerError, match="expected >=1, found 0") as raised:
         _check_ledger("http://127.0.0.1:8765", predicate)
+    # The failure names the exact predicate and count shortfall, never a free-text guess
+    # (#1461 F5): the report and validator consume these structured fields.
+    assert raised.value.predicate == predicate
+    assert raised.value.found == 0
 
 
 class _Route:

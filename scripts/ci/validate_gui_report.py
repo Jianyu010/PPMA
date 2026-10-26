@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -75,13 +76,43 @@ def validate(path: Path, head_sha: str) -> None:
                 isinstance(hits, int) and not isinstance(hits, bool) and hits > 0,
                 "broken route was not intercepted",
             )
-            # An intercepted route is not a negative proof by itself: the failure must be
-            # the selected case's ledger predicate, not a crash or unrelated driver error
-            # that happened after the interception (#1461 F5).
+            # An intercepted route is not a negative proof by itself: the structured failure
+            # must be one of the selected case's declared ledger predicates, short of its
+            # bound, and the rendered error must name that exact predicate (#1461 F5).
+            failure = evidence.get("failure")
+            _require(
+                isinstance(failure, dict) and failure.get("kind") == "ledger",
+                "broken-route failure was not a ledger predicate",
+            )
+            predicate = failure.get("predicate")
+            _require(
+                isinstance(predicate, dict) and set(predicate) == {"kind", "type", "count"},
+                "broken-route failure lacks a structured ledger predicate",
+            )
+            _require(
+                all(isinstance(predicate[key], str) for key in ("kind", "type", "count")),
+                "broken-route ledger predicate fields must be strings",
+            )
+            declared = evidence.get("case_ledger")
+            _require(
+                isinstance(declared, list) and predicate in declared,
+                "broken-route predicate is not the selected case's ledger predicate",
+            )
+            minimum = re.fullmatch(r">=(\d+)", predicate["count"])
+            bound = int(minimum.group(1)) if minimum is not None else -1
+            found = failure.get("found")
+            _require(
+                isinstance(found, int) and not isinstance(found, bool) and 0 <= found < bound,
+                "broken-route ledger predicate was satisfied",
+            )
+            rendered = (
+                f"ledger {predicate['kind']}/{predicate['type']}: "
+                f"expected {predicate['count']}, found {found}"
+            )
             error = evidence.get("error")
             _require(
-                isinstance(error, str) and "ledger " in error,
-                "broken-route failure was not the case's ledger predicate",
+                isinstance(error, str) and rendered in error,
+                "broken-route error does not name the failed ledger predicate",
             )
         else:
             cursor = evidence.get("ledger_after")

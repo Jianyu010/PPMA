@@ -101,11 +101,15 @@ runs where Playwright aborts the exact `/_local/requests` GUI submission
 route. The request-box click still runs through its accessible name, and the
 ledger assertion must fail after that deliberate route fault. A fault-injected
 FAIL is **only** a successful negative proof if an intercepted request was
-counted, the driver recorded a failed ledger predicate from the
-strictly validated selected case (not a hard-coded event name), and the exit
-code was nonzero. A browser crash, missing language,
-missing Chromium, missing/stale `result.json`, wrong endpoint or arbitrary
-FAIL cannot satisfy the negative proof.
+counted, the result carries the structured `failure` predicate the driver read
+from the strictly validated selected case, that predicate is also listed in the
+run's recorded `case_ledger` set, its recorded `found` count is below the
+predicate's declared `>=N` bound, the rendered error names that exact predicate
+and count, and the exit code was nonzero. Free text that merely mentions the
+ledger, a crash or settle failure after the interception, a predicate borrowed
+from another case, and a satisfied predicate all leave the check unverified. A
+browser crash, missing language, missing Chromium, missing/stale `result.json`,
+wrong endpoint or arbitrary FAIL cannot satisfy the negative proof.
 
 Each run writes its own `result.json` (and a screenshot where a page exists);
 the bilingual launcher emits `report.json` summarizing four evidence checks.
