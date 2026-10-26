@@ -33,10 +33,13 @@ async def test_authorized_private_directory_and_file_read_windows() -> None:
         assert request.url.host == "api.github.com"
         assert request.headers["Authorization"] == "Bearer private-token"
         if request.url.path == "/repos/org/private/contents":
-            return httpx.Response(200, json=[
-                {"name": "docs", "path": "docs", "type": "dir", "sha": "d", "size": 0},
-                {"name": "src", "path": "src", "type": "dir", "sha": "s", "size": 0},
-            ])
+            return httpx.Response(
+                200,
+                json=[
+                    {"name": "docs", "path": "docs", "type": "dir", "sha": "d", "size": 0},
+                    {"name": "src", "path": "src", "type": "dir", "sha": "s", "size": 0},
+                ],
+            )
         assert request.url.path == "/repos/org/private/contents/docs/arch.md"
         assert request.url.params["ref"] == "feature/windows"
         return httpx.Response(200, json=fixture_file("one\ntwo\n三\n".encode()))
@@ -51,16 +54,20 @@ async def test_authorized_private_directory_and_file_read_windows() -> None:
         assert [item["name"] for item in directory["entries"]] == ["docs"]
         assert directory["next_offset"] == 1
         assert directory["incomplete"] is False
-        state, page = await tools.run(
-            "list_repository_files", {"repo": "org/private", "offset": 1}
-        )
+        state, page = await tools.run("list_repository_files", {"repo": "org/private", "offset": 1})
         assert state == "executed"
         assert [item["name"] for item in page["entries"]] == ["src"]
         assert page["next_offset"] is None
-        state, file = await tools.run("read_repository_file", {
-            "repo": "org/private", "path": "docs/arch.md", "ref": "feature/windows",
-            "start_line": 2, "max_lines": 1,
-        })
+        state, file = await tools.run(
+            "read_repository_file",
+            {
+                "repo": "org/private",
+                "path": "docs/arch.md",
+                "ref": "feature/windows",
+                "start_line": 2,
+                "max_lines": 1,
+            },
+        )
         assert (state, file["content"], file["total_lines"]) == ("executed", "two\n", 3)
         assert (file["next_line"], file["truncated"], file["sha"]) == (3, True, "blobsha")
         assert len(requests) == 3
@@ -69,20 +76,23 @@ async def test_authorized_private_directory_and_file_read_windows() -> None:
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("bad", [
-    {"repo": "o/r", "path": "../secrets"},
-    {"repo": "o/r", "path": "a//b"},
-    {"repo": "o/r", "path": "/etc/passwd"},
-    {"repo": "o/r", "path": "a/./b"},
-    {"repo": "o/r", "path": "a/%2e%2e/b"},
-    {"repo": "o/r", "path": "a\\b"},
-    {"repo": "o/r", "path": "a?ref=evil"},
-    {"repo": "../r", "path": "a.py"},
-    {"repo": "o/r", "path": ""},
-    {"repo": "o/r", "path": "a.py", "start_line": 0},
-    {"repo": "o/r", "path": "a.py", "max_lines": 201},
-    {"repo": "o/r", "path": "a.py", "ref": "bad\nref"},
-])
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"repo": "o/r", "path": "../secrets"},
+        {"repo": "o/r", "path": "a//b"},
+        {"repo": "o/r", "path": "/etc/passwd"},
+        {"repo": "o/r", "path": "a/./b"},
+        {"repo": "o/r", "path": "a/%2e%2e/b"},
+        {"repo": "o/r", "path": "a\\b"},
+        {"repo": "o/r", "path": "a?ref=evil"},
+        {"repo": "../r", "path": "a.py"},
+        {"repo": "o/r", "path": ""},
+        {"repo": "o/r", "path": "a.py", "start_line": 0},
+        {"repo": "o/r", "path": "a.py", "max_lines": 201},
+        {"repo": "o/r", "path": "a.py", "ref": "bad\nref"},
+    ],
+)
 async def test_invalid_file_request_never_reaches_github(bad: dict[str, object]) -> None:
     requests: list[httpx.Request] = []
 
@@ -118,19 +128,22 @@ async def test_invalid_directory_bounds_are_rejected_without_network() -> None:
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("body", [
-    {"type": "symlink", "size": 1, "encoding": "base64", "content": "YQ=="},
-    {**fixture_file(b"x"), "size": 1024 * 1024 + 1},
-    {**fixture_file(b"x"), "content": "%%%"},
-    fixture_file(b"zero\x00"),
-    fixture_file(b"\xff\xfe"),
-    fixture_file(b"a" * 16001),
-    {"type": "file", "size": 1, "encoding": "none", "content": None},
-])
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"type": "symlink", "size": 1, "encoding": "base64", "content": "YQ=="},
+        {**fixture_file(b"x"), "size": 1024 * 1024 + 1},
+        {**fixture_file(b"x"), "content": "%%%"},
+        fixture_file(b"zero\x00"),
+        fixture_file(b"\xff\xfe"),
+        fixture_file(b"a" * 16001),
+        {"type": "file", "size": 1, "encoding": "none", "content": None},
+    ],
+)
 async def test_non_text_or_unsupported_source_fails_closed(body: dict[str, object]) -> None:
-    gh = GitHub("token", transport=httpx.MockTransport(
-        lambda _request: httpx.Response(200, json=body)
-    ))
+    gh = GitHub(
+        "token", transport=httpx.MockTransport(lambda _request: httpx.Response(200, json=body))
+    )
     try:
         with pytest.raises(GitHubError):
             await Tools(gh).run("read_repository_file", {"repo": "o/r", "path": "x"})
@@ -141,11 +154,14 @@ async def test_non_text_or_unsupported_source_fails_closed(body: dict[str, objec
 @pytest.mark.anyio
 @pytest.mark.parametrize("status", [401, 403, 404, 500, 302])
 async def test_github_failures_are_not_empty_files(status: int) -> None:
-    gh = GitHub("token", transport=httpx.MockTransport(
-        lambda _request: httpx.Response(
-            status, json={"message": "private"}, headers={"Location": "https://example.com/"}
-        )
-    ))
+    gh = GitHub(
+        "token",
+        transport=httpx.MockTransport(
+            lambda _request: httpx.Response(
+                status, json={"message": "private"}, headers={"Location": "https://example.com/"}
+            )
+        ),
+    )
     try:
         with pytest.raises(GitHubError) as error:
             await Tools(gh).run("read_repository_file", {"repo": "o/r", "path": "secret.py"})
@@ -161,9 +177,9 @@ async def test_directory_at_github_cap_reports_incomplete() -> None:
         {"name": str(i), "path": str(i), "type": "file", "sha": str(i), "size": 0}
         for i in range(1000)
     ]
-    gh = GitHub("token", transport=httpx.MockTransport(
-        lambda _request: httpx.Response(200, json=raw)
-    ))
+    gh = GitHub(
+        "token", transport=httpx.MockTransport(lambda _request: httpx.Response(200, json=raw))
+    )
     try:
         state, data = await Tools(gh).run(
             "list_repository_files", {"repo": "o/r", "offset": 900, "limit": 100}
@@ -179,9 +195,9 @@ async def test_directory_at_github_cap_reports_incomplete() -> None:
 @pytest.mark.anyio
 async def test_large_text_file_is_paginated_without_losing_lines() -> None:
     body = fixture_file(("line\n" * 400).encode())
-    gh = GitHub("token", transport=httpx.MockTransport(
-        lambda _request: httpx.Response(200, json=body)
-    ))
+    gh = GitHub(
+        "token", transport=httpx.MockTransport(lambda _request: httpx.Response(200, json=body))
+    )
     try:
         tools = Tools(gh)
         state, first = await tools.run(

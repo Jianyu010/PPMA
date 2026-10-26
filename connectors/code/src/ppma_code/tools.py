@@ -1,4 +1,4 @@
-"""The connector's tools: drafts (PPMA#430), and claiming an issue (ADR-0039).
+"""The connector's tools: GitHub source reads (#1536), drafts (#430) and issue claims (ADR-0039).
 
 ``draft_review_comment`` writes into a pending review the connector created; if the user already
 has their own pending review on that PR, it refuses rather than touch the user's draft.
@@ -58,9 +58,7 @@ class OnIssue(OnPr):
 class RepositoryTarget(ContractModel):
     """One GitHub repository addressed with the linked account's token."""
 
-    repo: NonEmptyStr = Field(
-        pattern=r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", max_length=200
-    )
+    repo: NonEmptyStr = Field(pattern=r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", max_length=200)
     ref: str | None = Field(default=None, min_length=1, max_length=255)
 
     @field_validator("repo")
@@ -73,9 +71,7 @@ class RepositoryTarget(ContractModel):
     @field_validator("ref")
     @classmethod
     def _safe_ref(cls, value: str | None) -> str | None:
-        if value is not None and any(
-            ord(char) < 32 or ord(char) == 127 for char in value
-        ):
+        if value is not None and any(ord(char) < 32 or ord(char) == 127 for char in value):
             raise ValueError("ref must not contain control characters")
         return value
 

@@ -1,7 +1,8 @@
 """GitHub's REST API, just what the connector needs; the token never leaves this process.
 
 Reads: the user's login, issues and pull requests that involve them updated since a time
-(``/search/issues``), public repository search (``/search/repositories``), their assignees, a pull
+(``/search/issues``), public repository search (``/search/repositories``), authenticated
+repository directory and bounded UTF-8 source reads, their assignees, a pull
 request's details, reviews and checks, and the comments written on an item since a time (issue
 comments and a pull request's line comments).
 Writes: the user's *pending* review (create, add a comment, delete), which GitHub shows to no one
@@ -55,13 +56,10 @@ def _contents_url(repo: str, path: str, *, root_allowed: bool = False) -> str:
 def _contents_params(ref: str | None) -> dict[str, str]:
     if ref is None:
         return {}
-    if (
-        not ref
-        or len(ref) > 255
-        or any(ord(char) < 32 or ord(char) == 127 for char in ref)
-    ):
+    if not ref or len(ref) > 255 or any(ord(char) < 32 or ord(char) == 127 for char in ref):
         raise GitHubError("Invalid GitHub ref.")
     return {"ref": ref}
+
 
 MAX_PAGES = 5
 """Search pages per poll (100 items each)."""
@@ -168,11 +166,7 @@ class GitHub:
         limit: int = 100,
     ) -> dict[str, Any]:
         """List one directory using the linked user's authorization (private repos included)."""
-        if (
-            offset < 0
-            or offset >= MAX_REPOSITORY_DIRECTORY_ENTRIES
-            or not 1 <= limit <= 100
-        ):
+        if offset < 0 or offset >= MAX_REPOSITORY_DIRECTORY_ENTRIES or not 1 <= limit <= 100:
             raise GitHubError("Invalid directory page; offset 0..999, limit 1..100.")
         endpoint = _contents_url(repo, path, root_allowed=True)
         raw = await self._call("GET", endpoint, params=_contents_params(ref))

@@ -1,6 +1,7 @@
 """What the connector tells PPMA it can do (docs/contract.md §5).
 
 Senses: the user's local Git activity and the GitHub issues and pull requests that involve them.
+It also exposes authenticated read-only GitHub directory/source tools (#1536).
 Acts as drafts (PPMA#430): it adds to a pending review it created, which only the user sees
 until they submit it, and it can discard that review. Its only public writes claim an issue for
 PPMA and give it back (ADR-0039): a marked comment and the ``status/claimed`` label, or an

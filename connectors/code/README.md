@@ -179,7 +179,7 @@ Other flags: `--port` (default 8791), `--data-dir` (default `~/.local/share/ppma
     comment and the label (kept when someone is assigned, whose claim it may be), or its
     account's assignment. Which claims are PPMA's is saved state (`Tools.dump`/`load`), since
     GitHub shows them as the user's.
-- **Drafts** — the other three tools:
+- **Review tools** — PR status and private review drafts:
   - `draft_review_comment` (threshold 0.5) writes into a pending review the connector created
     (GitHub shows it to no one else until the user submits it). If the user already has their own
     pending review on that pull request, it refuses rather than touch it. A line comment is on the
