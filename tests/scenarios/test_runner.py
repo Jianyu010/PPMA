@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 import socket
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -52,7 +53,7 @@ def _invoke(
     assert report["stable_release"] == "NOT_AUTHORIZED"
     assert report["candidate_sha"] == "b" * 40
     assert "synthetic-model" not in json.dumps(report)
-    return report
+    return cast(dict[str, Any], report)
 
 
 def test_documented_cases_block_before_process_or_network(
@@ -61,7 +62,7 @@ def test_documented_cases_block_before_process_or_network(
     def forbidden(*args: Any, **kwargs: Any) -> None:
         raise AssertionError("documented-only suite must not execute or call a model")
 
-    monkeypatch.setattr(runner.subprocess, "run", forbidden)
+    monkeypatch.setattr(subprocess, "run", forbidden)
     monkeypatch.setattr(socket, "socket", forbidden)
     report = _invoke(tmp_path, monkeypatch, [_case()])
     assert report["cases"][0]["state"] == "BLOCKED"
@@ -72,7 +73,7 @@ def test_over_budget_blocks_before_execution(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
-        runner.subprocess,
+        subprocess,
         "run",
         lambda *args, **kwargs: pytest.fail("over-budget entrypoint executed"),
     )
