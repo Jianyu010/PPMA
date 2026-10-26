@@ -57,7 +57,8 @@ through its publisher, which commits them to a target repository; this copy neve
 that path is off. Instead, a local per-day store carries history (`gsb/daily_history.py`,
 `gsb/history_sync.py`, #1468): every collection reads the days since the stored frontier, freezes
 whole days only, and the calendar and trend cards fall back to those counts for days it did not
-re-read. The store lives in `dashboard/.cache/history.json` and can be rebuilt at any time:
+re-read. The store lives in `dashboard/.cache/<owner>_<name>/history.json` (one per repository)
+and can be rebuilt at any time:
 
 ```bash
 make dashboard-backfill   # once: every Actions run, PR and issue back to the first day

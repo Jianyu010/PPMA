@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import json
 import re
 import zipfile
@@ -236,7 +236,7 @@ def build_project(gh, repo, settings=None, *, history=None):
             if summary["runs_stop"] not in ("end", "done"):
                 # The stored days are still drawn; the note says where the history ends.
                 history_note = (f"历史采集停在 {summary['runs_stop']}"
-                                f"{'（' + summary['through'] + ' 之前）' if summary['through'] else ''}，"
+                                f"{'（已存到 ' + summary['through'] + '）' if summary['through'] else ''}，"
                                 "再采集一次会接着往回读。")
         except (OSError, ValueError) as error:
             history_store = None
@@ -271,17 +271,16 @@ def build_project(gh, repo, settings=None, *, history=None):
     # The CI section reads the same merged window instead of paging the newest runs again.
     context.lane_runs = list(raw_runs.values()) or None
     extend_project(doc, context)
-    # History read to yesterday means every day on the axis was read, by this collection
-    # or by an earlier one, so no lane needs its unread days hatched.
-    complete = bool(history_store) and (history_store.get("final_through") or "") >= (today - timedelta(days=1)).isoformat()
     ci = doc["sections"]["ci"].get("data")
     if ci is not None:
         runs = doc["quality"]["runs"]
         # Each lane knows how far its own trigger was read; a lane that reached the
         # window start flags nothing, one that stopped early hatches the days it lacks.
+        # The page cancels that hatch for the days the store already covers, so a refused
+        # lane still marks the days after the stored frontier that nobody read.
         ci["lanes"] = build_lanes(runs, default_branch=meta["default_branch"], now=now, rules=rules, days=window_days,
                                   prs=[pr for key in ("items", "recent_merged", "recent_closed_unmerged") for pr in (doc["prs"] or {}).get(key, [])],
-                                  collected_since=None if complete else coverage,
+                                  collected_since=coverage,
                                   history=history_store["runs"] if history_store else None)
         ci["gates"] = gate_summary(runs)
         if history_store is not None:

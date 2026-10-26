@@ -61,11 +61,16 @@ never read; a refused page marks the whole window unread.
 
 A collection reads only the window it pages back, so without stored history the calendar knows
 nothing before that window and no trend card has a series at all. `dashboard/gsb/daily_history.py`
-keeps it in `dashboard/.cache/history.json` (ignored by git, re-creatable at any time):
+keeps it in `dashboard/.cache/<owner>_<name>/history.json`, one file per repository (ignored by
+git, re-creatable at any time):
 
 - **runs** — per local day, per lane, per outcome counts. A day is written only from a read that
   saw every run newer than its start, and a later read replaces the day instead of adding to it, so
-  a rerun is never counted twice and a short window never shrinks a stored day;
+  a rerun is never counted twice and a short window never shrinks a stored day. The read is
+  newest-first, so its oldest page may stop inside a day: that day is not written, and the days
+  below it keep what an earlier read stored. The frontier (`final_through`) only moves over days
+  that are stored, so a read that stopped early leaves the gap for the next one instead of drawing
+  it as days nothing ran;
 - **items** — one row per pull request and issue with its created, closed and merged days, which
   the trend cards read as daily series.
 
@@ -74,7 +79,8 @@ and issue back to the repository's first day — one time, ~450 requests for a t
 repository. Each collection after that stops as soon as it reaches the stored frontier, so it pays
 for the days since the previous one (a page or two of runs) and nothing more. Days the collection
 did not re-read are drawn from the stored counts (a proportional block per lane, no run links) and
-are hatched only when neither a run nor a stored count exists.
+are hatched only when neither a run nor a stored count exists and the day is outside the stored
+range — a stored day with no runs really did not run.
 
 The template's own incremental history keeps `.sync/` state and publishes `site/data/history/` to a
 target repository; since this board is never published, that path stays off (#1299 follow-up) and

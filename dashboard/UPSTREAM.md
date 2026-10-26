@@ -22,7 +22,9 @@ describes the public Pages deployment this copy does not use).
 These are the only changes from the upstream commit. Re-apply them when updating. Each patched
 file also carries a one-line notice naming the change (Apache-2.0 section 4(b)).
 
-1. `publish.py`: `--repo` defaults to `Jianyu010/PPMA`; `board-config.json` is read as UTF-8.
+1. `publish.py`: `--repo` defaults to `Jianyu010/PPMA`; `board-config.json` is read as UTF-8;
+   the `--history` store defaults to one file per repository, so a store built for another
+   repository cannot claim its days.
 2. `gsb/config.py`: `Config.repo` defaults to `Jianyu010/PPMA`.
 3. `collection_context.py`, `gsb/history.py`, `gsb/run_changes.py`: JSON files are read as UTF-8
    so a Windows checkout with a non-UTF-8 locale can still run a local collection.
@@ -41,12 +43,17 @@ file also carries a one-line notice naming the change (Apache-2.0 section 4(b)).
 8. `gsb/daily_history.py` (new module): the per-day store — per lane and outcome run counts for
    whole days only, and one row per pull request and issue with its created / closed / merged days.
    It replaces the day-count part of upstream's incremental aggregate, which only exists while the
-   publisher keeps `.sync/` in a target repository; this copy never publishes.
+   publisher keeps `.sync/` in a target repository; this copy never publishes. Only the days a
+   read covered whole are frozen (the day a page stopped inside keeps what an earlier read stored),
+   and the stored frontier only moves over days that are stored.
 9. `gsb/history_sync.py` (new module) and `backfill.py` (new script): read the store back from
    GitHub. A collection reads the days since the stored frontier; the backfill reads everything to
    the repository's first day. `gsb/project.py`, `gsb/ci_lanes.py`, `static/app.js`,
    `static/style.css` and `publish.py` then draw the stored counts where a collection has no runs,
    and set the Issue / PR trend cards from the stored item rows.
+10. `gsb/github.py`: a response that is cut short while it is read (`http.client` errors, a dropped
+    connection) is a retryable `network` failure with the same shape as a refused request, instead
+    of escaping as a raw exception that aborts the caller mid-read.
 
 ## Added, not patched
 
@@ -58,6 +65,7 @@ file also carries a one-line notice naming the change (Apache-2.0 section 4(b)).
   refused and truncated slices, and the feeds each lane reads).
 - `gsb/daily_history.py`, `gsb/history_sync.py`, `backfill.py`: the local per-day store and the
   reads that fill it (patches 8 and 9 above).
+- `tests/test_github.py`: the client's classification of a truncated response (patch 10 above).
 - `README.md`: upstream's template README is replaced by PPMA's integration notes (how to run
   this copy, what stays private). `UPSTREAM.md` (this file) and `NOTICE` are new.
 

@@ -219,12 +219,16 @@
     const href = /^https:\/\//.test(r.url || '') ? r.url : '#';
     return `<a class="ci-run ${esc(r.outcome)}" href="${esc(href)}" target="_blank" rel="noopener" aria-label="${esc(text)}"${tip(text)}>${esc(laneTime(r.duration_s))}</a>`;
   };
-  const ciLanes = (L, { notes: withNotes = true } = {}) => {
+  const ciLanes = (L, { notes: withNotes = true, history: totals = null } = {}) => {
     if (!L) return empty('分层历史会在下一次采集后出现');
     const zone = L.zone || 'UTC+8';
+    // A day inside the stored range was read whole by some earlier collection, so an empty
+    // one means nothing ran there: only the days outside it can be unread.
+    const stored = (day) => !!(totals && totals.first_day && day >= totals.first_day
+      && (!totals.final_through || day <= totals.final_through));
     // Each lane pages its own trigger, so a lane hatches only the days it did not reach.
     // The boundary day is only partly read, so it hatches too.
-    const uncollected = (lane, day) => lane.collected_since && day <= lane.collected_since;
+    const uncollected = (lane, day) => !stored(day) && lane.collected_since && day <= lane.collected_since;
     const gaps = L.lanes.some((lane) => lane.collected_since);
     // Days the stored history holds instead of this collection's runs: same colours, no run links.
     const hasHistory = L.lanes.some((lane) => (lane.history || []).some(Boolean));
@@ -254,7 +258,7 @@
       return `<div class="ci-lane-row" role="row" data-lane="${esc(lane.key)}">${head}${days}</div>`;
     }).join('');
     const axis = L.days.map((day, i) => `<div class="ci-axis-day" role="columnheader">${i === 0 || day.endsWith('-01') ? laneDay(day) : Number(day.slice(8))}</div>`).join('');
-    const history = L.history;
+    const history = totals;
     const notes = [
       '成功率 = 成功 ÷（成功 + 失败/超时），取消、运行中与其他不计入；重跑按最后一次尝试着色，仍放在 run 创建的那天。',
       '耗时为最后一次尝试从开始到结束的时间；中位耗时只统计成功与失败的运行，运行中的没有耗时。',
@@ -481,7 +485,7 @@
     };
     html += sectionHead('流水线', L ? `最近一次运行的结论；成功率 = 成功 ÷（成功 + 失败）${(snap.lines || []).length > 1 ? `；此处为 ${esc(snap.lines[0].ref)} 分支线，其他分支线在 CI 页切换` : ''}` : '');
     html += tiles([laneTile('pr', 'PR 门禁', '#ci'), laneTile('main', '主干', '#ci'), laneTile('daily', '每日构建', '#ci'), laneTile('release', '版本构建', '#ci')]);
-    if (L) html += `<div class="grid one" style="margin-top:12px">${card('近 14 天', ciLanes(recentLanes(L, Math.min(14, L.days.length)), { notes: false }), { sub: `每格一次运行，颜色为结论；<a href="#ci">完整 ${L.window_days} 天与 job 明细</a>` })}</div>`;
+    if (L) html += `<div class="grid one" style="margin-top:12px">${card('近 14 天', ciLanes(recentLanes(L, Math.min(14, L.days.length)), { notes: false, history: ci?.history }), { sub: `每格一次运行，颜色为结论；<a href="#ci">完整 ${L.window_days} 天与 job 明细</a>` })}</div>`;
 
     // Delivery and quality at a glance.
     const layers = gate?.results ? Object.entries(gate.results).filter(([, r]) => r) : [];
@@ -567,6 +571,8 @@
     const trend = trendData(kind), view = STATE.trend[kind];
     if (!trend || !trend.open?.length) { body.innerHTML = empty('还没有可用的历史数据：需要看板仓的增量采集先记录 Issue／PR。'); return; }
     const [lo, hi] = trendWindow(trend, view), day = (index) => addDays(trend.start, index);
+    // The series buckets its days in this zone; the axis, the table and the tooltip say so.
+    const zone = trend.timezone || 'UTC';
     const all = TREND_SERIES[kind], shown = all.filter((item) => !view.hidden.has(item.key));
     const flow = shown.filter((item) => item.key !== 'open'), stock = shown.filter((item) => item.key === 'open');
     const controls = `<div class="trend-controls" data-trend-kind="${kind}"><div class="seg" role="group" aria-label="时间范围">${TREND_RANGES.map(([range, label]) => `<button type="button" class="${view.range === range ? 'on' : ''}" data-trend-range="${range}" aria-pressed="${view.range === range}">${label}</button>`).join('')}</div>
@@ -580,8 +586,8 @@
     const charts = (flow.length ? chart(flow, 180, '每日数量') : '') + (stock.length ? chart(stock, 140, '存量（当天结束时仍开放）') : '')
       || `<div class="muted trend-none">所有数据都已关闭显示，点上方的按钮重新打开。</div>`;
     const rows = Array.from({ length: hi - lo + 1 }, (_, offset) => hi - offset).map((index) => `<tr><td>${day(index)}</td>${all.map((item) => `<td class="num">${n(trend[item.key][index])}</td>`).join('')}</tr>`).join('');
-    const note = `按 ${esc(trend.timezone || 'UTC')} 日期统计。存量按每个 ${kind === 'prs' ? 'PR' : 'Issue'} 当前的创建和关闭时间回推，关闭后又重开的从创建起都算开放${kind === 'prs' ? '；合入的 PR 不计入“关闭未合入”' : ''}。${trend.complete ? '' : ' 历史仍在回填，较早日期的数量可能偏少。'}`;
-    body.innerHTML = `${controls}${charts}<p class="muted trend-note">${note}</p><details class="trend-table"><summary>按日数据（${n(hi - lo + 1)} 天）</summary><div class="table-wrap"><table><thead><tr><th>日期（UTC）</th>${all.map((item) => `<th class="num">${item.label}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div></details>`;
+    const note = `按 ${esc(zone)} 日期统计。存量按每个 ${kind === 'prs' ? 'PR' : 'Issue'} 当前的创建和关闭时间回推，关闭后又重开的从创建起都算开放${kind === 'prs' ? '；合入的 PR 不计入“关闭未合入”' : ''}。${trend.complete ? '' : ' 历史仍在回填，较早日期的数量可能偏少。'}`;
+    body.innerHTML = `${controls}${charts}<p class="muted trend-note">${note}</p><details class="trend-table"><summary>按日数据（${n(hi - lo + 1)} 天）</summary><div class="table-wrap"><table><thead><tr><th>日期（${esc(zone)}）</th>${all.map((item) => `<th class="num">${item.label}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div></details>`;
     // Hover or arrow keys pick a day; every chart shows the crosshair and the tooltip lists the shown series.
     const pick = (index, hit) => {
       index = Math.max(lo, Math.min(hi, index));
@@ -596,7 +602,7 @@
           mark.setAttribute('cx', point[0]); mark.setAttribute('cy', point[1]); mark.classList.add('on');
         });
       });
-      hit.dataset.tip = [`${day(index)}（UTC）`, ...shown.map((item) => `${n(trend[item.key][index])}  ${item.label}`)].join('\n');
+      hit.dataset.tip = [`${day(index)}（${zone}）`, ...shown.map((item) => `${n(trend[item.key][index])}  ${item.label}`)].join('\n');
     };
     // SVG ignores the hidden attribute, so visibility is a class.
     const clear = () => body.querySelectorAll('.trend-cross, [data-trend-mark]').forEach((el) => el.classList.remove('on'));
@@ -741,7 +747,7 @@
     const L = d.lanes;
     const range = L ? `近 ${L.window_days} 天（${laneDay(L.days[0])}–${laneDay(L.days[L.days.length - 1])}，${esc(L.zone)}）` : '';
     html += `<div class="grid one" style="margin-top:12px">
-      ${card('CI 分层历史', ciLanes(L), { sub: `${range} · 各层共用日期轴，每格一次 run，同一天自上而下按时间排列（上早下晚）· 点击打开 run` })}
+      ${card('CI 分层历史', ciLanes(L, { history: d.history }), { sub: `${range} · 各层共用日期轴，每格一次 run，同一天自上而下按时间排列（上早下晚）· 点击打开 run` })}
     </div>`;
     const gates = d.gates;
     if (gates) {

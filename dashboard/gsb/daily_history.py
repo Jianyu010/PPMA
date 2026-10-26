@@ -18,10 +18,12 @@ Modified by PPMA (#1468): see dashboard/NOTICE and UPSTREAM.md for the change.
 """
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 import json
 from pathlib import Path
+import re
 
-from .ci_lanes import DISPLAY_ZONE, lane_of, outcome, parse
+from .ci_lanes import DISPLAY_ZONE, lane_of, outcome, parse, workflow_name
 from .work_trend import daily_trend
 
 SCHEMA = 1
@@ -48,17 +50,22 @@ def load(path):
         if isinstance(data.get(key), str):
             store[key] = data[key]
     store["backfilled"] = bool(data.get("backfilled"))
-    for day, lanes in (data.get("runs") or {}).items():
+    # A store is re-creatable, so a container of the wrong type reads as empty instead of
+    # aborting the collection with an AttributeError.
+    runs = data.get("runs")
+    for day, lanes in (runs.items() if isinstance(runs, dict) else ()):
         if not isinstance(lanes, dict):
             continue
         store["runs"][str(day)] = {
             str(lane): {name: int(count) for name, count in counts.items() if isinstance(count, int)}
             for lane, counts in lanes.items() if isinstance(counts, dict)}
+    items = data.get("items") if isinstance(data.get("items"), dict) else {}
     for kind in KINDS:
-        rows = (data.get("items") or {}).get(kind) or {}
+        rows = items.get(kind) if isinstance(items.get(kind), dict) else {}
         store["items"][kind] = {str(number): row for number, row in rows.items()
                                 if isinstance(row, dict) and isinstance(row.get("created"), str)}
-    store["synced"] = {str(key): str(value) for key, value in (data.get("synced") or {}).items()}
+    synced = data.get("synced") if isinstance(data.get("synced"), dict) else {}
+    store["synced"] = {str(key): str(value) for key, value in synced.items()}
     return store
 
 
@@ -85,19 +92,34 @@ def _view(run):
     return {"id": run.get("id"), "name": run.get("name") or "", "event": run.get("event"),
             "status": run.get("status"), "conclusion": run.get("conclusion"),
             "created_at": run.get("created_at"), "branch": run.get("branch") or run.get("head_branch"),
-            "pull_requests": run.get("pull_requests") or [], "attempt": _attempt(run)}
+            "pull_requests": run.get("pull_requests") or [], "attempt": _attempt(run),
+            "workflow_id": run.get("workflow_id")}
 
 
-def freeze(store, runs, *, through, rules=None, default_branch="main", zone=DISPLAY_ZONE):
-    """Store the buckets of every day up to ``through``; later days are left alone.
+def freeze(store, runs, *, through, since=None, rules=None, default_branch="main", zone=DISPLAY_ZONE):
+    """Store the buckets of the days from ``since`` to ``through``; other days are left alone.
 
-    ``runs`` has to be the complete run list from ``through`` to now — the caller
-    paged past the start of ``through``. Replacing a stored day is what keeps a
-    rerun from counting the same run twice.
+    ``runs`` has to be the complete run list from ``since`` to now — the caller paged
+    past the start of ``since`` or read the list to its end. ``since`` is the first day
+    the read covered whole: the day a page stopped inside is not passed, so a day an
+    earlier read stored completely is never replaced by the tail of one page. Replacing
+    a frozen day is what keeps a rerun from counting the same run twice.
+
+    The frontier (``final_through``) only moves over days that are stored: a read that
+    stopped above it keeps the days it covered and leaves the gap for the next read,
+    instead of claiming days nobody read. Totals are read as "the days from
+    ``first_day`` to ``final_through`` were each read whole".
     """
+    if since is not None and since > through:
+        return {}
+    # GitHub names a run after its workflow file when the file fails to parse; resolve the
+    # workflow's real name first, exactly as the calendar does.
+    names = {run.get("workflow_id"): run["name"] for run in runs
+             if run.get("name") and not re.search(r"\.ya?ml$", run["name"])}
     latest = {}
     for run in runs:
         view = _view(run)
+        view["name"] = workflow_name(view, names)
         if view["id"] is None:
             continue
         previous = latest.get(view["id"])
@@ -106,7 +128,7 @@ def freeze(store, runs, *, through, rules=None, default_branch="main", zone=DISP
     buckets = {}
     for view in latest.values():
         day = local_day(view["created_at"], zone)
-        if day is None or day > through:
+        if day is None or day > through or (since is not None and day < since):
             continue
         key = lane_of(view, rules, default_branch)
         if key is None:
@@ -115,10 +137,14 @@ def freeze(store, runs, *, through, rules=None, default_branch="main", zone=DISP
         bucket[outcome(view)] += 1
     for day, lanes in buckets.items():
         store["runs"][day] = lanes
-    if buckets:
-        store["first_day"] = min(store["first_day"] or min(buckets), min(buckets))
+    start = since if since is not None else (datetime.fromisoformat(min(buckets)).date() if buckets else None)
+    if start is not None:
+        first = start.isoformat()
+        store["first_day"] = min(store["first_day"] or first, first)
     stored = through.isoformat()
-    store["final_through"] = max(store["final_through"] or stored, stored)
+    previous = parse(store.get("final_through"))
+    if since is None or previous is None or since <= previous.date() + timedelta(days=1):
+        store["final_through"] = max(store["final_through"] or stored, stored)
     return buckets
 
 

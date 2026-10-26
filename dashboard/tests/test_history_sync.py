@@ -100,8 +100,9 @@ class SyncTests(unittest.TestCase):
         summary, store = sync_with(gh, full=True)
         self.assertFalse(summary['complete'])
         self.assertFalse(store['backfilled'])
-        # No day is complete: the page ended inside 10-25, so only 10-24 and earlier may be frozen.
-        self.assertEqual(summary['through'], '2026-10-24')
+        # The page ended inside 10-25, so no day below it was read whole: nothing is frozen
+        # and there is no day to name.
+        self.assertIsNone(summary['through'])
         self.assertEqual(store['runs'], {})
         # Pull requests and issues are read on their own, so a refused run page does not cost them.
         self.assertEqual(sorted(store['items']['prs']), ['7'])
@@ -111,8 +112,33 @@ class SyncTests(unittest.TestCase):
         gh = FakeGH(runs=[[run(1, 0), run(2, 1)], [run(3, 2), run(4, 3)]])
         summary, store = sync_with(gh, full=True, run_pages=1)
         self.assertFalse(summary['complete'])
-        self.assertEqual(summary['through'], '2026-10-24')
+        self.assertIsNone(summary['through'])
         self.assertEqual(store['runs'], {})
+
+    def test_a_page_that_stops_inside_a_day_never_shrinks_a_stored_day(self):
+        # 10-24 was stored whole by an earlier read; this page holds only its tail. The day
+        # keeps its stored count, while the days this read covered whole are recounted.
+        store = daily_history.empty()
+        daily_history.freeze(store, [run(9, 1), run(8, 2), run(7, 2), run(6, 2)],
+                             through=date(2026, 10, 25), zone=history_sync.DISPLAY_ZONE)
+        gh = FakeGH(runs=[[run(1, 0), run(2, 1)], [run(3, 1), run(4, 2)]])
+        summary, store = sync_with(gh, store)
+        self.assertEqual(summary['runs_stop'], 'done')
+        self.assertTrue(summary['complete'])
+        self.assertEqual(store['runs']['2026-10-24']['main']['success'], 3)
+        self.assertEqual(store['runs']['2026-10-25']['main']['success'], 2)
+
+    def test_a_read_that_stopped_above_the_frontier_keeps_the_gap_open(self):
+        # The page budget ran out above the stored frontier: the days this read covered are
+        # kept, but the frontier stays where it was so the next read fills the gap.
+        store = daily_history.empty()
+        daily_history.freeze(store, [run(9, 6)], through=date(2026, 10, 20), zone=history_sync.DISPLAY_ZONE)
+        gh = FakeGH(runs=[[run(1, 1), run(2, 2)]])
+        summary, store = sync_with(gh, store, run_pages=1)
+        self.assertFalse(summary['complete'])
+        self.assertEqual(summary['through'], '2026-10-25')
+        self.assertEqual(store['final_through'], '2026-10-20')
+        self.assertEqual(sorted(store['runs']), ['2026-10-20', '2026-10-25'])
 
     def test_pull_requests_and_issues_are_stored_apart(self):
         gh = FakeGH(runs=[[run(1, 1)]], pulls=[[issue(7, 2), issue(8, 3)]],

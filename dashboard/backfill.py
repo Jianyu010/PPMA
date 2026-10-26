@@ -6,8 +6,9 @@ calendar and the Issue / PR trend cards start out empty. This walks every Action
 run and every pull request / issue back to the repository's first day and writes
 the per-day store ``publish.py`` keeps reading and extending afterwards.
 
-The store lives in ``dashboard/.cache/history.json`` (never committed) and can be
-built again at any time; only one full read is ever needed per repository.
+The store lives in ``dashboard/.cache/<owner>_<name>/history.json``, one per
+repository (never committed), and can be built again at any time; only one full read
+is ever needed per repository.
 
 Modified by PPMA (#1468): see dashboard/NOTICE and UPSTREAM.md for the change.
 """
@@ -17,6 +18,7 @@ import argparse
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import re
 
 from gsb import daily_history, history_sync
 from gsb.github import GitHub, GitHubError, discover_token
@@ -27,11 +29,16 @@ ROOT = Path(__file__).resolve().parent
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default="Jianyu010/PPMA")
-    parser.add_argument("--history", default=str(ROOT / ".cache" / "history.json"))
+    parser.add_argument("--history", default=None,
+                        help="per-day store, one per repository "
+                             "(default: dashboard/.cache/<owner>_<name>/history.json)")
     parser.add_argument("--settings", default=str(ROOT / "board-config.json"))
     parser.add_argument("--run-pages", type=int, default=600, help="Actions pages (100 runs each) the read may spend")
     parser.add_argument("--item-pages", type=int, default=200, help="pages for the pull request and issue lists")
     args = parser.parse_args()
+    if args.history is None:
+        # One store per repository: a store built for another one would claim its days.
+        args.history = str(ROOT / ".cache" / re.sub(r"[^A-Za-z0-9_.-]+", "_", args.repo) / "history.json")
 
     token, _ = discover_token()
     if not token:

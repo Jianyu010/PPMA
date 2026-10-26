@@ -54,7 +54,7 @@ dashboard-collect: ## Collect PPMA's board into dashboard/dist (needs GITHUB_TOK
 dashboard: dashboard-collect ## Collect the board and serve it on 127.0.0.1:8790
 	python3 dashboard/server.py
 
-dashboard-backfill: ## Read the repo's whole history into dashboard/.cache/history.json (once; later collections extend it)
+dashboard-backfill: ## Read the repo's whole history into dashboard/.cache/<owner>_<name>/history.json (once; later collections extend it)
 	python3 dashboard/backfill.py --repo Jianyu010/PPMA --settings dashboard/board-config.ppma.json
 
 dashboard-test: ## Unit tests of the vendored dashboard collector (stdlib only)

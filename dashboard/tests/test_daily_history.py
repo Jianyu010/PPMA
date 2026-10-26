@@ -53,6 +53,34 @@ class FreezeTests(unittest.TestCase):
         daily_history.freeze(store, [run(2, '2026-10-20T02:00:00Z')], through=date(2026, 10, 20), zone=ZONE)
         self.assertEqual(store['runs']['2026-10-20']['main']['success'], 1)
 
+    def test_days_below_the_covered_start_keep_what_was_stored(self):
+        # A read that started on 10-20 still carries 10-19's tail: that day was stored
+        # whole by an earlier read and must not shrink to the tail's count.
+        store = frozen([run(1, '2026-10-19T01:00:00Z'), run(2, '2026-10-19T02:00:00Z')], date(2026, 10, 19))
+        daily_history.freeze(store, [run(1, '2026-10-19T01:00:00Z'),
+                                     run(3, '2026-10-20T01:00:00Z', conclusion='failure')],
+                             since=date(2026, 10, 20), through=date(2026, 10, 21), zone=ZONE)
+        self.assertEqual(store['runs']['2026-10-19']['main']['success'], 2)
+        self.assertEqual(store['runs']['2026-10-20']['main']['failure'], 1)
+        self.assertEqual(store['final_through'], '2026-10-21')
+
+    def test_a_read_that_stopped_above_the_frontier_leaves_the_gap(self):
+        # 10-20 and 10-21 were never read: the frontier must not jump over them.
+        store = frozen([run(1, '2026-10-19T01:00:00Z')], date(2026, 10, 19))
+        daily_history.freeze(store, [run(2, '2026-10-22T01:00:00Z')],
+                             since=date(2026, 10, 22), through=date(2026, 10, 23), zone=ZONE)
+        self.assertEqual(store['final_through'], '2026-10-19')
+        self.assertEqual(store['first_day'], '2026-10-19')
+        self.assertIn('2026-10-22', store['runs'])
+
+    def test_a_path_named_run_is_classified_by_its_workflow_id(self):
+        # GitHub names a run after its workflow file when the file fails to parse; the
+        # store has to put it in the lane the calendar puts it in.
+        store = frozen([run(1, '2026-10-20T01:00:00Z'),
+                        {**run(2, '2026-10-20T02:00:00Z'), 'name': '.github/workflows/quality.yml', 'workflow_id': 42},
+                        {**run(3, '2026-10-20T03:00:00Z'), 'workflow_id': 42}], date(2026, 10, 20))
+        self.assertEqual(store['runs']['2026-10-20']['main']['success'], 3)
+
     def test_the_first_day_and_frontier_never_move_backwards(self):
         store = frozen([run(1, '2026-10-20T01:00:00Z')], date(2026, 10, 20))
         daily_history.freeze(store, [run(2, '2026-10-21T01:00:00Z')], through=date(2026, 10, 21), zone=ZONE)
@@ -146,6 +174,15 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(daily_history.load(path)['runs'], {})
             path.write_text('{not json', encoding='utf-8')
             self.assertEqual(daily_history.load(path)['runs'], {})
+
+    def test_a_store_with_wrong_container_types_loads_empty(self):
+        # Valid JSON of the wrong shape must not abort the collection with an AttributeError.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'history.json'
+            path.write_text(json.dumps({'schema': 1, 'runs': [], 'items': [], 'synced': 7}), encoding='utf-8')
+            store = daily_history.load(path)
+        self.assertEqual((store['runs'], store['items'], store['synced']),
+                         ({}, {'prs': {}, 'issues': {}}, {}))
 
     def test_totals_describe_what_the_store_holds(self):
         store = frozen([run(1, '2026-10-20T01:00:00Z'), run(2, '2026-10-21T01:00:00Z')], date(2026, 10, 21))

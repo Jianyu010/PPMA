@@ -99,10 +99,19 @@ def sync(gh, repo, store, *, rules=None, default_branch="main", zone=DISPLAY_ZON
     finished = runs_stop in ("end", "done")
     if runs:
         oldest = local_day((_stamps(runs, "created_at") or now).isoformat(), zone)
-        through = target if finished else min(target, oldest - timedelta(days=1))
-        freeze(store, runs, through=through, rules=rules, default_branch=default_branch, zone=zone)
-        summary["through"] = through.isoformat()
-        summary["complete"] = bool(finished and through >= target)
+        # The list is newest-first, so every day after the one the oldest run sits in was
+        # read whole; that day itself may be the page the walk stopped inside. Only a read
+        # that reached the list's end has its oldest day whole too. Days below the covered
+        # start keep what an earlier read stored: this page holds only their tail, and
+        # freezing it would shrink a day that is already complete.
+        covered_from = oldest if runs_stop == "end" else oldest + timedelta(days=1)
+        covered = covered_from <= target
+        if covered:
+            freeze(store, runs, since=covered_from, through=target, rules=rules,
+                   default_branch=default_branch, zone=zone)
+            summary["through"] = target.isoformat()
+        # "end" is the whole list, so its oldest day needs no day below it to be complete.
+        summary["complete"] = bool(finished and (covered or runs_stop == "end"))
         store["synced"]["runs"] = target.isoformat()
         if full and finished:
             store["backfilled"] = True
