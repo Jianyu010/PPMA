@@ -470,7 +470,7 @@ jobs:
     needs: [audit, weekly, weekly_fake, missions-weekly]
     # Artifact observation must not turn an otherwise green Weekly into a red run.
     continue-on-error: true
-    if: ${{ always() && needs.audit.result == 'success' && github.ref == 'refs/heads/main' }}
+    if: ${{ always() && github.ref == 'refs/heads/main' }}
     runs-on: [self-hosted, ppma-gate]
     timeout-minutes: 15
     permissions:
@@ -574,6 +574,7 @@ jobs:
           import json
           import os
           import re
+          import tempfile
           from pathlib import Path
           target = Path(os.environ['RUNNER_TEMP'], 'candidate-pins-receipt.json')
           sha = os.environ.get('CANDIDATE_SHA', '')
@@ -613,7 +614,7 @@ jobs:
                       and isinstance(data.get('manifest_sha256'), str)
                       and bool(re.fullmatch(r'[0-9a-f]{64}', data['manifest_sha256'])))
           if not good:
-              target.write_text(json.dumps({
+              blocked = {
                   'schema_version': 1,
                   'candidate_sha': sha if re.fullmatch(r'[0-9a-f]{40}', sha) else None,
                   'source_nightly_run_id': int(run_id) if run_id.isdigit() else None,
@@ -627,7 +628,17 @@ jobs:
                   'biweekly_candidate': 'NOT_AUTHORIZED',
                   'stable_release': 'NOT_AUTHORIZED',
                   'actions_provenance': 'NOT_VERIFIED',
-              }, sort_keys=True, indent=2) + '\n', encoding='utf-8')
+              }
+              with tempfile.NamedTemporaryFile(
+                  mode='w', dir=target.parent, prefix='.candidate-',
+                  encoding='utf-8', delete=False,
+              ) as stream:
+                  temporary = Path(stream.name)
+                  json.dump(blocked, stream, sort_keys=True, indent=2)
+                  stream.write('\\n')
+                  stream.flush()
+                  os.fsync(stream.fileno())
+              os.replace(temporary, target)
           PY
       - name: Publish candidate input observation (never a freeze or release)
         if: ${{ always() }}
