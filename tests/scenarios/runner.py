@@ -21,6 +21,8 @@ from typing import Any
 from tests.scenarios.schema import TIERS, Case, Scenario, load_reservoir
 
 SHA = re.compile(r"[0-9a-f]{40}\Z")
+# Owner #1283 D8: every Weekly/Biweekly case has three independent attempts.
+WEEKLY_REPEATS = 3
 
 
 def _case_result(
@@ -209,6 +211,7 @@ def run(
         "mode": "report-only; no promotion",
         "candidate_sha": sha if SHA.fullmatch(sha) else None,
         "tier": tier,
+        "repeats_per_case": WEEKLY_REPEATS if tier in ("weekly", "biweekly") else 1,
         "platform": platform,
         "backend": backend,
         "model_sha256": hashlib.sha256(model.encode()).hexdigest(),
@@ -250,8 +253,11 @@ def run(
             and platform in case.platforms
             and (backend in case.backends or "any" in case.backends)
         ]
-        budget = sum(case.budget.calls for _, case, _ in selected)
+        repeats = report["repeats_per_case"]
+        # Reserve every repeat before starting any child or spending model calls.
+        budget = sum(case.budget.calls * repeats for _, case, _ in selected)
         report["selected_cases"] = len(selected)
+        report["planned_attempts"] = len(selected) * repeats
         report["reserved_call_ceiling"] = budget
         if not selected or budget > max_calls:
             report["reason"] = "no applicable cases or cumulative budget exceeds cap"
@@ -274,23 +280,34 @@ def run(
             ]
             report["reason"] = "required scenario execution is not implemented"
             return 2
-        report["cases"] = [
-            _case_result(
-                root,
-                scenario,
-                case,
-                digest,
-                agent=agent,
-                model=model,
-                backend=backend,
-                platform=platform,
-            )
-            for scenario, case, digest in selected
-        ]
+        observations: list[dict[str, Any]] = []
+        for scenario, case, digest in selected:
+            for repeat in range(1, repeats + 1):
+                observation = _case_result(
+                    root,
+                    scenario,
+                    case,
+                    digest,
+                    agent=agent,
+                    model=model,
+                    backend=backend,
+                    platform=platform,
+                )
+                observation["repeat"] = repeat
+                observations.append(observation)
+                # A hard failure or missing evidence must stop further paid work.
+                # Do not vote away an unverified hard assertion.
+                if observation["state"] != "OBSERVED_PASS":
+                    break
+            if observations[-1]["state"] != "OBSERVED_PASS":
+                break
+        report["cases"] = observations
         report["observed_calls_used"] = sum(
             case_result.get("calls_used", 0) for case_result in report["cases"]
         )
-        if all(case_result["state"] == "OBSERVED_PASS" for case_result in report["cases"]):
+        if len(observations) == report["planned_attempts"] and all(
+            item["state"] == "OBSERVED_PASS" for item in observations
+        ):
             # Exit success means the scenario execution stage completed, not
             # that the report grants Weekly checkpoint or release authorization.
             report["reason"] = "local observations only; authenticated proof pending"
