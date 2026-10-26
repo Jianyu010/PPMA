@@ -117,7 +117,8 @@ class NightlyTests(unittest.TestCase):
             for bad in (None, 42, "not-a-list"):
                 with self.subTest(receipts=bad):
                     assert newest_nightly(cast(Any, bad), sha=A).state == "BLOCKED"
-            assert nightly(night(steps={"check": [], "soak": "success", "live": "success"}), sha=A).state == "BLOCKED"
+            bad_steps = night(steps={"check": [], "soak": "success", "live": "success"})
+            assert nightly(bad_steps, sha=A).state == "BLOCKED"
 
     def test_wrong_sha_is_stale(self) -> None:
         assert nightly(night(), sha=B).state == "STALE"
@@ -181,8 +182,14 @@ class WeeklyTests(unittest.TestCase):
 
     def test_malformed_weekly_decisions_block(self) -> None:
         with patch.object(socket.socket, "connect", side_effect=AssertionError("network")):
-            assert weekly(week(), sha=A, night=cast(Any, {}), checkpoint_date="2026-10-24").state == "BLOCKED"
-            assert weekly(cast(Any, []), sha=A, night=self.green, checkpoint_date="2026-10-24").state == "BLOCKED"
+            missing_night = weekly(
+                week(), sha=A, night=cast(Any, {}), checkpoint_date="2026-10-24"
+            )
+            assert missing_night.state == "BLOCKED"
+            bad_receipt = weekly(
+                cast(Any, []), sha=A, night=self.green, checkpoint_date="2026-10-24"
+            )
+            assert bad_receipt.state == "BLOCKED"
             assert immutable_ref(
                 name="weekly/2026-10-24",
                 desired_sha=A,
