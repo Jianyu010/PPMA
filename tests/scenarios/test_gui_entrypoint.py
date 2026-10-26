@@ -192,6 +192,8 @@ def test_fake_worker_strips_provider_credentials(
     monkeypatch.setenv("PPMA_LLM_BASE_URL", "https://provider.example/v1")
     monkeypatch.setenv("PPMA_LLM_API_KEY", "never-expose")
     monkeypatch.setenv("OPENAI_API_KEY", "never-expose")
+    browser_cache = str(tmp_path / "locked-chromium")
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", browser_cache)
     child_env: dict[str, str] = {}
 
     class Completed:
@@ -237,3 +239,6 @@ def test_fake_worker_strips_provider_credentials(
     assert not {"PPMA_LLM_BASE_URL", "PPMA_LLM_API_KEY", "OPENAI_API_KEY"} & set(child_env)
     assert child_env["PPMA_LLM_MODEL"] == "fake"
     assert child_env["PPMA_AGENT_MODEL"] == "fake"
+    # Worker HOME is intentionally private, but Chromium remains in the trusted cache.
+    assert child_env["PLAYWRIGHT_BROWSERS_PATH"] == browser_cache
+    assert child_env["HOME"] != str(tmp_path)
