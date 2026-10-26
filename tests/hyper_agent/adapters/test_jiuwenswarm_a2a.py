@@ -408,6 +408,20 @@ def test_a_reply_that_assembles_to_nothing_is_refused(parts: list[str]) -> None:
         parse_final_response(_completed(parts), "r1", "c1")
 
 
+@pytest.mark.parametrize("blank", ["", " ", "\n"])
+def test_a_blank_segment_does_not_turn_a_leading_tool_event_into_an_answer(blank: str) -> None:
+    """A blank part is not answer text, so a later trace stays leading working state (#1513 F1)."""
+    response = _completed([blank, "[tool_call] bash", "[tool_result:bash] output", "the answer"])
+    assert parse_final_response(response, "r1", "c1") == "the answer"
+
+
+@pytest.mark.parametrize("blank", ["", " ", "\n\n"])
+def test_a_blank_tail_does_not_hide_the_assembled_answer(blank: str) -> None:
+    """A reply ending in a blank chunk still reports the assembled answer once (#1513 F2)."""
+    response = _completed(["alpha", "beta", "alpha beta", blank])
+    assert parse_final_response(response, "r1", "c1") == "alpha beta"
+
+
 def test_the_recorded_wire_reply_is_read_as_one_answer() -> None:
     """The fixture is what the pinned gateway served, not a hand-written shape (#807)."""
     path = (
