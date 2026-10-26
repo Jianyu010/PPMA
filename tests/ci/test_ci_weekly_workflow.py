@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import json
+import os
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any, cast
 
+import pytest
 import yaml  # type: ignore[import-untyped]
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/cadence-evidence.yml"
@@ -93,3 +98,51 @@ def test_uv_bootstraps_on_self_hosted_runner() -> None:
         step for step in weekly["steps"] if step.get("uses", "").startswith("astral-sh/setup-uv@")
     )
     assert "if" not in setup
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_sha_selector_rejects_workspace_stdlib_shadowing_and_bad_proof(
+    tmp_path: Path, valid: bool
+) -> None:
+    """Execute the real selection shell offline from a poisoned reused workspace."""
+    if shutil.which("bash") is None:
+        pytest.skip("The production Actions lane uses bash on Linux")
+    audit = _jobs()["audit"]
+    select = next(step for step in audit["steps"] if step.get("id") == "select")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    # If cwd is importable, this raises before any real proof verification.
+    (workspace / "json.py").write_text('raise RuntimeError("workspace poisoned")\\n')
+    runner_temp = tmp_path / "runner"
+    (runner_temp / "cadence-audit").mkdir(parents=True)
+    source = {
+        "state": "PASS",
+        "sha": "a" * 40,
+        "run_id": 123,
+        "attempt": 1,
+        "artifact_sha256": {"soak": "b" * 64, "live": "c" * 64},
+    }
+    if not valid:
+        source["artifact_sha256"] = {"soak": "b" * 64}
+    (runner_temp / "cadence-audit" / "audit.json").write_text(
+        json.dumps({"latest_proven_nightly": source}), encoding="utf-8"
+    )
+    output = tmp_path / "github-output"
+    output.touch()
+    env = os.environ.copy()
+    env.update({"RUNNER_TEMP": str(runner_temp), "GITHUB_OUTPUT": str(output)})
+    result = subprocess.run(
+        ["bash", "-e", "-c", select["run"]],
+        cwd=workspace,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert (result.returncode == 0) is valid
+    if valid:
+        assert "sha=" + "a" * 40 in output.read_text(encoding="utf-8")
+    else:
+        assert output.read_text(encoding="utf-8") == ""
+    assert "workspace poisoned" not in result.stderr
