@@ -13,9 +13,11 @@ Trust is not hard-coded: a loopback gateway runs ``local``, and a remote one mus
 in ``PPMA_A2A_LIVE_TRUST`` (``approved-cloud`` or ``cloud``), because attesting a remote backend
 as local would let this check pass on a trust path no deployment would grant it.
 
-``PPMA_A2A_LIVE_TIMEOUT`` (seconds, default 30) bounds one request; the dispatch budget adds
+``PPMA_A2A_LIVE_TIMEOUT`` (seconds, default 120) bounds one request; the dispatch budget adds
 ``DISPATCH_HEADROOM`` to it, so the socket deadline can expire first and the harness reports the
-gateway's own timeout rather than a budget the request never had.
+gateway's own timeout rather than a budget the request never had. The 2026-10-26 re-run needed more
+than the previous 30 s default: the pinned gateway answered the same one-word ask in anything from
+seconds to over two minutes, and a 30 s deadline turned that into an ambiguous dispatch.
 
 ``PPMA_A2A_LIVE_RECORD=<dir>`` writes separately named ``*-synthetic.json``
 allowlisted projections of the validated card and completed reply, without overwriting
@@ -70,7 +72,7 @@ parsing happen outside the socket read, so the request must be able to expire fi
 
 def _timeout() -> float:
     """One request's wall limit, read when a test runs so a typo cannot fail collection."""
-    raw = os.environ.get("PPMA_A2A_LIVE_TIMEOUT", "30")
+    raw = os.environ.get("PPMA_A2A_LIVE_TIMEOUT", "120")
     try:
         value = float(raw)
     except ValueError:
