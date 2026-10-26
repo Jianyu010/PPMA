@@ -673,7 +673,9 @@ No model calls, no network (invariant 12):
      it (`nightly < weekly < biweekly`), so a nightly case meets a weekly floor. A `biweekly` floor
      is also met by a manual case, since manual sign-offs are collected at the biweekly.
    - `floor: manual` is met **only** by a manual case: an automated sibling never stands in for
-     human coverage, so the last manual case of such a scenario cannot be retired.
+     human coverage, so the last manual case of such a scenario cannot be retired. `case.md`
+     cases are not loaded yet (#1291), so offline the check fails a `manual`-floor scenario that
+     offers only automated cases, and names them (#1506 F4).
 
     A floor-meeting case must apply to a **platform/backend row run by that cadence** (§1, §15):
     - For `nightly` and `weekly` floors, match the pinned Linux + `openai-compat` row (or use
@@ -797,6 +799,12 @@ all cases being in probation:
 The soak's two phases move into `history-import-then-operate`; once that scenario has been green
 in the nightly for a week, `make soak` becomes `make scenarios TIER=nightly` and `tests/soak/`
 keeps only the shared driver, checks and metrics.
+
+`schema.FAMILIES` accepts five further families that have no seed scenario yet, because the
+catalogue (`docs/plans/2026-10-26-scenario-catalogue.md` §3) plans them: `desktop` (§3.2,
+manual on Windows first, D10), `contract` (§3.3), `runtime` (§3.5), `data` (§3.9) and `trace`
+(§3.10). A family is valid before its first seed so a new scenario can be added without a
+schema change; seeding one is §11.1's coverage check, not this table (#1506 F6).
 
 ## 13. Owner decisions (#1283)
 
