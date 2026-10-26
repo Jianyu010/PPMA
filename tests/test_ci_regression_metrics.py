@@ -6,7 +6,10 @@ import os
 import sys
 import tempfile
 import unittest
-from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from threading import Event
+from collections.abc import Callable, Iterator
 from copy import deepcopy
 from datetime import UTC, datetime, tzinfo
 from pathlib import Path
@@ -185,6 +188,45 @@ class TestRegressionMetrics(unittest.TestCase):
             else:
                 assert self._compare(run(7))["state"] == "NO_BASELINE"
         assert not (self.history / ".import-lock").exists()
+
+    @unittest.skipIf(os.name == "nt", "POSIX shared locks are required")
+    def test_stalled_portable_writer_does_not_block_read_only_baseline(self) -> None:
+        """F15: a stalled .import-lock must not hold a POSIX exclusive flock."""
+        from scripts import ci_regression_metrics as metrics
+
+        self.history.mkdir()
+        lock = self.history / ".import-lock"
+        lock.mkdir()  # Simulate a separate stalled/abandoned directory-lock holder.
+        writer_waiting = Event()
+        original = metrics._history_directory_lock
+
+        @contextmanager
+        def observe_wait(history: Path) -> Iterator[None]:
+            writer_waiting.set()
+            with original(history):
+                yield
+
+        def writer() -> None:
+            with metrics._history_lock(self.history):
+                pass
+
+        # Confirm the writer reached the portable-lock acquisition path
+        # before starting the baseline reader. Release the simulated holder
+        # regardless of the read outcome.
+        with (
+            patch.object(metrics, "_history_directory_lock", observe_wait),
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            waiting_writer = pool.submit(writer)
+            try:
+                assert writer_waiting.wait(2), "writer did not start acquiring locks"
+                reader = pool.submit(self._compare, run(7))
+                result = reader.result(timeout=2)
+                assert result["state"] == "NO_BASELINE"
+            finally:
+                lock.rmdir()
+                waiting_writer.result(timeout=3)
+        assert not lock.exists()
 
     def test_failed_multi_case_ingest_rolls_back_all_new_records(self) -> None:
         candidate = run(1)

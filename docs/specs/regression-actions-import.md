@@ -33,6 +33,12 @@ atomic directory lock (`.import-lock`, 60-second bounded wait). Readers take
 a consistent snapshot and cannot consume records from an importer that later
 rolls back. The lock spans the authenticated final run/attempt rechecks, so a
 busy timeout means **a writer may still be alive**, not an abandoned lock.
+Writers acquire `.import-lock` before the POSIX exclusive `flock`, so a
+stale or busy portable lock cannot by itself block read-only snapshots.
+A writer that has acquired both locks can still make authenticated Actions
+requests and temporarily block shared readers; a 60-second reader timeout is
+**BLOCKED**, never a fabricated green result. This is a bounded availability
+improvement, not proof of crash-safe distributed transactions.
 Non-cooperating external filesystem writers are outside this guarantee. Before writing, an `.import-incomplete` marker
 is created; it is removed only after a successful import or complete rollback.
 The baseline reader rejects any history retaining this marker. Rollback attempts
