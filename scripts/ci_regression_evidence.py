@@ -97,16 +97,12 @@ def discover_prior_run_ids(
         attempt = run.get("run_attempt")
         if type(attempt) is not int or attempt <= 0:
             raise MetricsError("invalid Nightly attempt during discovery")
-        artifacts = gh.pages(
-            f"/actions/runs/{run_id}/artifacts", key="artifacts", limit=2
-        )
+        artifacts = gh.pages(f"/actions/runs/{run_id}/artifacts", key="artifacts", limit=2)
         if not isinstance(artifacts, list):
             raise MetricsError("incomplete Nightly artifact discovery")
         name = f"regression-metrics-{run_id}-{attempt}"
         matches = [
-            item
-            for item in artifacts
-            if isinstance(item, Mapping) and item.get("name") == name
+            item for item in artifacts if isinstance(item, Mapping) and item.get("name") == name
         ]
         if not matches:
             missing += 1
