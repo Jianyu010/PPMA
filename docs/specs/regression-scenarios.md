@@ -2,8 +2,8 @@
 
 - Date: 2026-10-23
 - Status: **Accepted policy, being built.** The owner decided the policy points in §13 on
-  2026-10-26 (#1283, #1476). Each gate still switches on only after its evidence path has run
-  green (§16).
+  2026-10-26 (#1283, #1476); §13.1 is the promotion matrix and ADR-0021 Amendment 16 records the
+  decisions. Each gate still switches on only after its evidence path has run green (§16).
 - Catalogue: [`docs/plans/2026-10-26-scenario-catalogue.md`](../plans/2026-10-26-scenario-catalogue.md)
   lists the scenarios and cases PPMA should have and where each runs; the tree under
   `tests/scenarios/` stays the source of truth for what exists.
@@ -798,6 +798,38 @@ Decided by the owner on 2026-10-26 (#1476):
 | D9 | Default hard invariants | the twelve in §8.1 join `default`, report-only for the first week |
 | D10 | Desktop and installer platform | **Windows first.** Desktop, installer and upgrade checks are manual `case.md` checklists signed off by an assigned Windows tester; macOS rows, including macOS-only features such as EventKit, are optional and never block a release. Automation on a Windows runner comes after the Linux cases are green |
 | D11 | Cadence day | **Tuesday night** (§15): the weekly runs every Tuesday night; in a release week the biweekly on the candidate replaces it; Wednesday and Thursday are for fixes and sign-off; Friday releases `X.(Y+1).0` or skips |
+
+### 13.1 The promotion matrix
+
+One row is read per cadence, for the exact SHA the evidence names. Evidence naming another SHA,
+`case_hash`, platform, backend, agent or model is `STALE` and allows nothing. `BLOCKED` and
+`NOT_RUN` are never PASS. The version rules are ADR-0021 Amendments 14 and 15, and the release PR
+and its `merge-gate` are unchanged (Amendment 4); the cadence policy itself is Amendment 16.
+
+| Cadence | Evidence on the exact SHA | Allows | Refuses, and what happens instead |
+|---|---|---|---|
+| nightly | PASS: `check`, soak and live all green, and no hard-invariant failure | the nightly tag `X.Y.(Z+1)` (Amendment 14) | — |
+| nightly | FAIL, BLOCKED, NOT_RUN or STALE | nothing | no tag; fix forward or wait for a later night that proves the same SHA; a newer failure is never replaced by an older PASS |
+| nightly | an LLM narrative finding | an advisory issue only | never vetoes a tag, checkpoint or release (Amendment 10) |
+| weekly | PASS: ≥1 counted case passes, the rate is reported with a warning below 2/3 (D4) | the immutable checkpoint tag `weekly-YYYY-MM-DD`, and a promotion PR for cases that passed probation | does not authorize a stable release or a nightly tag |
+| weekly | FAIL (including 0 counted passes), BLOCKED, NOT_RUN or STALE | nothing | keep the previous checkpoint; triage the failed vote (D6); a rerun is a new run on the same SHA, never a relabelled PASS |
+| biweekly | PASS on every required automated row (§9, §15; ≥2/3 per row, D4) **and** every required manual sign-off current on the same SHA (D1, D10) | that week's `weekly-YYYY-MM-DD` checkpoint, and Friday's release PR cutting `X.(Y+1).0`; the PR merges behind `merge-gate` and `ppma-vX.(Y+1).0` follows its head (Amendment 4) | — |
+| biweekly | any required row FAIL, or a failing manual sign-off | nothing | skip the release, or fix on a new SHA that is proved again; never promote an unverified checkpoint |
+| biweekly | BLOCKED: a required runner, backend or judge is unavailable | nothing | no release that Friday; missing infrastructure is never a PASS |
+| biweekly | STALE: a row or sign-off for another SHA, `case_hash`, platform, backend, agent or model | nothing | the stale evidence counts as missing, not as `NOT_RUN (manual)` |
+| any cadence | a counted PASS plus any hard-invariant failure | nothing | the hard invariant fails the run whatever the vote or the judge says (§8.1); no probabilistic vote overrides it |
+| any cadence, optional macOS row | FAIL, BLOCKED or STALE | nothing | reported and triaged; never blocks a release, including a macOS-only feature case such as EventKit (D10) |
+
+`NOT_RUN (cap)` fails only the tier whose budget it exhausted (D5, D8); a provider
+`budget_exceeded` is BLOCKED (infrastructure), never PASS. Performance stays advisory and
+report-only until #1287 produces comparable measurements; no performance threshold is a release
+gate now. The offline negative cases live with the state machine: `tests/ci/test_ci_cadence.py`
+and `tests/ci/test_ci_cadence_actions.py` cover stale evidence, a green nightly after the cutoff,
+a failing or stale manual stamp, a missing required row and a failed row; the runner's budget
+refusal is in `tests/scenarios/test_runner.py`, and hard-invariant precedence over a vote and a
+stale pin is in `tests/scenarios/test_vote.py`. Judge-vote and performance negatives arrive with
+#1286 and #1287. None of this enables a tag: `scripts/ci_cadence.py` stays report-only until #1284
+wires it in (§16).
 
 ## 14. Data and privacy
 

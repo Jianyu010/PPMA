@@ -947,3 +947,78 @@ night.
   recorded the old count (for example, `0.1.1.dev180 < 0.1.1.dev1028`). ADR-0035's version-keyed
   backup rule and restore guard compare builds, so until the next tag a restore can refuse a
   backup made by an older-count build as "newer"; the first green nightly tag (`0.1.1`) ends it.
+
+## Amendment 16 (Proposed 2026-10-26, #1283): the three cadences are decided; no new gate runs yet
+
+Status: **Proposed**; the owner decided D1–D11 on 2026-10-26 (#1283). The policy text is
+`docs/specs/regression-scenarios.md` §13, and §13.1 states the promotion matrix this amendment
+refers to. This amendment records the decisions in the ADR and names the earlier points they
+change. It enables nothing by itself: no weekly or biweekly workflow, gate, checkpoint or tag
+exists yet, and the report-only `scripts/ci_cadence.py` slice authorizes nothing.
+
+**Why.** Amendment 4 built one release every other Friday from the newest `main` commit whose
+nightly passed, and Amendments 14–15 fixed what a green nightly tags. The middle cadence — a
+weekly rollback checkpoint — and the release-week freeze, manual acceptance and skip policy were
+left open in #1283. The owner has now settled them, so the ADR must say what the accepted policy
+changes before any linked implementation starts.
+
+1. **Tuesday anchor (D11).** The weekly runs every Tuesday night, after that night's nightly, on
+   the latest green nightly SHA, and tags the immutable checkpoint `weekly-YYYY-MM-DD`. In a
+   release week the automated biweekly runs that same Tuesday night on that day's green nightly —
+   the **frozen candidate** — and replaces the weekly. Wednesday and Thursday are for fixes and
+   the Windows sign-offs; Thursday stamps PASS or FAIL; Friday's release PR cuts `X.(Y+1).0`, or
+   the release is skipped. This **amends Amendment 4 point 2's candidate choice for a release
+   week**: the candidate is not "the newest `main` commit whose nightly passed" on the release
+   day, but the Tuesday candidate. `scripts/ci_release.py` keeps its current newest-green-nightly
+   search until #1284 implements the freeze; this paragraph is policy, not a code change.
+2. **Immutable checkpoints and the frozen candidate.** A weekly green tags
+   `weekly-YYYY-MM-DD`; a green biweekly replaces that week's weekly and also tags the checkpoint.
+   A release-week candidate has an immutable freeze record (SHA, case, fixture and model pins,
+   cutoff). After the Tuesday cutoff an ordinary merge to `main` does not enter the frozen
+   candidate and waits for the next release. A Wednesday or Thursday **candidate fix** is allowed
+   as a **new** SHA with its own freeze record and a fresh full proof; ordinary merges are never
+   substituted into the candidate, and no fix repoints an existing checkpoint, tag or freeze
+   record. Friday's release PR (the candidate plus its version commit) is exempt from the cutoff.
+3. **Pass bars, repeats and budgets (D3–D8).** The nightly floor is one case and at most one soft
+   retry. The weekly runs every active case with three repeats under a hard `WEEKLY_MAX_CALLS`
+   cap (starting near 1,500), and passes with ≥1 counted case while reporting the rate and warning
+   below 2/3. The biweekly needs ≥2/3 per required row. The nightly live budget is 300 calls and
+   45 minutes. Fake-profile cases run in their own parallel job under their own minute cap, outside
+   the live budget. A provider `budget_exceeded` is BLOCKED (infrastructure), never PASS. New or
+   changed cases start in probation and count after one green weekly, or one PASS sign-off for a
+   manual case; quarantine needs an owner, a reason and at most 14 days, after which the case
+   counts again. A hard-invariant failure overrides every vote, however the repeats or the judge
+   voted (spec §8.1).
+4. **Human acceptance, Windows first (D1, D10).** Biweekly manual rows are separate required
+   sign-offs on the exact candidate SHA, carrying the `case_hash`, platform, backend, agent,
+   model and tester; they are not votes. Desktop, installer and upgrade checks are `case.md`
+   checklists signed off by the assigned Windows tester, collected Wednesday and Thursday. A
+   missing, stale or failing required sign-off means no release that Friday. macOS rows,
+   including macOS-only features such as EventKit, are optional and never block a release (D10).
+   This **amends
+   Amendment 4 point 3's "nothing run by hand"**: the automatic proofs remain required, and the
+   manual acceptance is added on top for those rows.
+5. **Findings stay advisory (Amendment 10 unchanged).** An LLM narrative finding never vetoes a
+   nightly tag, a checkpoint or a release. Only a deterministic, evidence-backed hard invariant
+   fails a run. The twelve invariants D9 adds to `default` are report-only for their first week of
+   real runs, then hard.
+6. **Tags remain earned by an exact SHA.** Nightly tags stay Amendment 14's `X.Y.(Z+1)`, weekly
+   checkpoints are `weekly-YYYY-MM-DD`, and a written candidate freeze record is immutable. The
+   stable route is unchanged: the release PR merges behind `merge-gate` and the `ppma-vX.Y.0` tag
+   follows its head (Amendment 4). No report-only decision grants a tag.
+7. **Not enabled, and delegated.** #1285 (reservoir), #1286 (votes and judge), #1287 (baselines),
+   #1284 (cadence orchestration) and #1288 (platform matrix and sign-off) own the build. Until
+   each lands and proves green, the current nightly, release job and PR gates are unchanged.
+   D2 (the feature-gate escape hatch needs a maintainer's approving review) is #1292's to turn
+   from warning into a block. Performance thresholds remain undecided and report-only until
+   #1287 supplies comparable baselines; a later owner-approved threshold may block, but nothing
+   blocks now.
+
+**Consequences.**
+- A release week no longer picks up a green merge made after the Tuesday freeze; that merge waits
+  for the next release. A candidate that cannot be proved, or whose required Windows sign-off is
+  missing, skips the Friday rather than being promoted.
+- A second tag namespace exists to roll back to, and a checkpoint is never repointed.
+- Fixing a candidate after the freeze costs a full proof on the new SHA, not an incremental check.
+- Nothing changes in CI until #1284 wires the state machine in; this amendment only aligns the
+  ADR with the policy the owner accepted.
