@@ -139,9 +139,7 @@ def test_top_level_pass_cannot_publish_a_non_green_child(child: str) -> None:
         tmp = Path(root)
         report = example_run()
         if child == "scenario":
-            report["scenarios"].append(
-                {"id": "failed-sibling", "verdict": "FAIL", "cases": []}
-            )
+            report["scenarios"].append({"id": "failed-sibling", "verdict": "FAIL", "cases": []})
         else:
             report["scenarios"][0]["cases"].append(
                 {"id": "failed-active", "status": "active", "verdict": "FAIL"}
