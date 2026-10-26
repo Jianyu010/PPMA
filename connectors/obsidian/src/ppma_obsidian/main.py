@@ -48,6 +48,19 @@ def _scanners(args: argparse.Namespace) -> list[Scanner]:
     return scanners
 
 
+def _vault_status(connector: Connector) -> list[dict[str, Any]]:
+    """Expose only explicitly selected vault labels, never roots or note content."""
+    return [
+        {
+            "vault_id": vault_id,
+            "vault_label": scanner.root.name or "selected vault",
+            **connector.last_counts.get(vault_id, {}),
+            "error": connector.last_errors.get(vault_id),
+        }
+        for vault_id, scanner in sorted(connector.scanners.items())
+    ]
+
+
 def build(
     scanners: list[Scanner],
     data_dir: Path,
@@ -115,14 +128,7 @@ def build(
             "last_attempt_at": connector.last_attempt_at,
             "last_success_at": connector.last_success_at,
             "last_error": connector.last_error,
-            "vaults": [
-                {
-                    "vault_id": vault_id,
-                    **connector.last_counts.get(vault_id, {}),
-                    "error": connector.last_errors.get(vault_id),
-                }
-                for vault_id in sorted(set(connector.last_counts) | set(connector.last_errors))
-            ],
+            "vaults": _vault_status(connector),
         }
 
     app.include_router(status_router)
