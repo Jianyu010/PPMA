@@ -257,7 +257,7 @@ def release_evidence(
         or frozen.planned_ref != "biweekly/candidate"
         or not _valid_digest(frozen.manifest_digest)
     ):
-        return Decision("BLOCKED", "candidate is not frozen", frozen.sha)
+        return Decision("BLOCKED", "candidate is not frozen", getattr(frozen, "sha", None))
     if release_parent_sha != frozen.sha or manifest_digest != frozen.manifest_digest:
         return Decision(
             "STALE", "release parent or inputs do not match frozen candidate", frozen.sha
