@@ -50,6 +50,8 @@ jobs:
 
       - name: Provision the locked Playwright's matching Chromium
         timeout-minutes: 12
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ppma-gui-browsers
         shell: bash
         run: |
           set -euo pipefail
@@ -58,6 +60,8 @@ jobs:
 
       - name: Execute isolated EN/ZH request-box and Settings control cases
         timeout-minutes: 24
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ppma-gui-browsers
         shell: bash
         run: |
           set -euo pipefail
@@ -94,6 +98,7 @@ jobs:
         timeout-minutes: 15
         env:
           CANDIDATE_SHA: ${{ github.sha }}
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ppma-gui-browsers
         shell: bash
         run: |
           set -euo pipefail
