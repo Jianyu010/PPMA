@@ -70,11 +70,12 @@ cleanup; the isolated runner still needs real process-lifecycle E2E.
 
 ## Dependency and runner provisioning still required
 
-Pin Playwright in an **optional test-only uv dependency group** and regenerate
-`uv.lock` in the authenticated full checkout; pin/install matching Chromium on
-the Linux `ppma-gate` runner. Do not add browser downloads to default PR CI.
-The pure validator/unit tests are compatible with `make check` without the
-browser package because the runtime import is lazy. A missing browser causes a
+Playwright is pinned in the **optional test-only uv dependency group** `gui`
+(`pyproject.toml`, resolved in `uv.lock`); install it with
+`uv sync --locked --group gui` and provision matching Chromium on the Linux
+`ppma-gate` runner. Never add the group or a browser download to default PR CI:
+`make check` and the nightly install the default and `dev` groups only, and the
+driver's lazy runtime import keeps them browser-free. A missing browser causes a
 FAIL artifact in the GUI runner, not an implicit skip or green status.
 
 When provisioned, the report-only invocation is:
@@ -165,8 +166,8 @@ does not prove real browser E2E or permit closing #1293.
 
 `.github/workflows/gui-report.yml` provides a **manual-only** `workflow_dispatch`
 on `main`. It fetches the exact `GITHUB_SHA` tree via the GitHub API, uses
-the Linux `ppma-gate` runner, and installs pinned Playwright `1.57.0` and its
-matching Chromium **only for this invocation** using `uv run --with`.
+the Linux `ppma-gate` runner, installs the locked `gui` dependency group
+(Playwright `1.57.0`) and its matching Chromium **only for this workflow**.
 It runs the four isolated EN/ZH normal and broken-route request-box cases,
 checks that `report.json` binds to the run SHA and contains four verified
 results using an explicit fail-closed validator (also under `python -O`), and
@@ -194,10 +195,9 @@ this exact main-only allowlist on the Linux gate host before dispatch; otherwise
 the run must remain BLOCKED/FAIL, never count as browser evidence. Do not
 weaken the hook or allow PR-sourced workflows to run on `ppma-gate`.
 
-**Remaining:** This opt-in `--with` pin is transitional, not the requested
-optional test-only uv dependency group in `pyproject.toml`/`uv.lock`.
-Regenerate that lock in an authenticated checkout before replacing this
-bootstrap. Real Linux E2E must actually succeed before promoting
+**Remaining:** The `gui` group and this workflow are still report-only; a real
+Linux run on `ppma-gate` must actually succeed (and the host hook must admit the
+workflow) before promoting
 `web-request-box` from `documented/NOT_RUN`. The nightly live main path,
 weekly full control inventory and #1283 owner release policy remain separate
 acceptance work. Electron/native windows remain manual under #1288.

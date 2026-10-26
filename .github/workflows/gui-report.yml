@@ -40,28 +40,28 @@ jobs:
             --strip-components=1 --no-same-owner
           rm -f "$RUNNER_TEMP/gui-tree.tar.gz"
 
-      - name: Install locked PPMA workspace
+      - name: Install locked PPMA workspace with the opt-in browser test group
         shell: bash
         run: |
           set -euo pipefail
-          uv sync ${PPMA_UV_LOCK:---locked}
+          # `gui` is a test-only dependency group in pyproject.toml/uv.lock; PR make check and
+          # the existing nightly install neither it nor a browser (#1293).
+          uv sync ${PPMA_UV_LOCK:---locked} --group gui
 
-      - name: Provision test-only pinned Playwright and matching Chromium
+      - name: Provision the locked Playwright's matching Chromium
         timeout-minutes: 12
         shell: bash
         run: |
           set -euo pipefail
-          # Transitional opt-in overlay; #1293 still requires an optional locked uv group.
           # Browser download is never part of PR make check or the existing nightly.
-          uv run ${PPMA_UV_LOCK:---locked} --with playwright==1.57.0 \
-            python -m playwright install chromium
+          uv run ${PPMA_UV_LOCK:---locked} --group gui python -m playwright install chromium
 
       - name: Execute real isolated EN/ZH positive and broken-route cases
         timeout-minutes: 12
         shell: bash
         run: |
           set -euo pipefail
-          uv run ${PPMA_UV_LOCK:---locked} --with playwright==1.57.0 \
+          uv run ${PPMA_UV_LOCK:---locked} --group gui \
             python -m tests.scenarios.gui_report --out .ppma/gui-results/request-box
 
       - name: Validate exact-SHA report-only evidence contract
