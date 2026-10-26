@@ -57,7 +57,7 @@ install_one() {
   if grep -Eq '^login *= *"manual"' "$dir/pyproject.toml"; then login_mode=manual; else login_mode=auto; fi
   if [ "$PLATFORM" != darwin ] || [ "$login_mode" = manual ]; then
     if [ "$name" = obsidian ]; then
-      echo "    Run it with: ppma-obsidian --vault PATH (vault selection is always explicit)"
+      echo "    Run it with: ppma-obsidian --vault PATH (add --allow-writes only when wanted)"
     else
       echo "    Run it with: ppma-$name (starting at login is built for macOS only)"
     fi

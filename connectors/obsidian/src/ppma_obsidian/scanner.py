@@ -722,12 +722,12 @@ class Scanner:
             resolved = meta.path.resolve(strict=True)
             resolved.relative_to(self.root)
             before = meta.path.stat(follow_symlinks=False)
-            if _signature(before) != meta.signature:
+            if not _same_file_version(meta.signature, _signature(before)):
                 return None, None, False
             with meta.path.open("rb") as stream:
                 raw = stream.read(self.max_note_bytes + 1)
             after = meta.path.stat(follow_symlinks=False)
-            if _signature(after) != meta.signature or meta.path.is_symlink():
+            if not _same_file_version(meta.signature, _signature(after)) or meta.path.is_symlink():
                 return None, None, False
         except FileNotFoundError:
             return None, None, False
@@ -966,6 +966,23 @@ def _signature(info: os.stat_result) -> Signature:
         int(info.st_dev),
         int(getattr(info, "st_ino", 0)),
     )
+
+
+def _same_file_version(expected: Signature, observed: Signature) -> bool:
+    """Compare one version even when a Windows directory entry lacks identity fields.
+
+    Some Windows Python/filesystem combinations return zero ``st_dev`` and ``st_ino`` from
+    ``DirEntry.stat()`` while ``Path.stat()`` returns real values for the same file. Size and
+    modification time still provide the stable-poll guard; compare identity only when both
+    observations actually supplied one.
+    """
+    if expected[:2] != observed[:2]:
+        return False
+    expected_identity = expected[2:]
+    observed_identity = observed[2:]
+    if expected_identity[1] == 0 or observed_identity[1] == 0:
+        return True
+    return expected_identity == observed_identity
 
 
 def _as_time(value: str) -> datetime:

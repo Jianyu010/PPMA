@@ -1,4 +1,4 @@
-"""Run the read-only Obsidian connector after explicitly selecting one or more vaults."""
+"""Run Obsidian sensing, with writes only after explicit vault and write selection."""
 
 from __future__ import annotations
 
@@ -20,8 +20,9 @@ from ppma_bridge.sdk.pairing import NativePairing
 
 from ppma_obsidian import __version__
 from ppma_obsidian.connector import Connector
-from ppma_obsidian.manifest import APP, MANIFEST
+from ppma_obsidian.manifest import APP, manifest
 from ppma_obsidian.scanner import DEFAULT_MAX_FILES, DEFAULT_MAX_NOTE_BYTES, ScanError, Scanner
+from ppma_obsidian.tools import register as register_tools
 
 DEFAULT_PORT = 8793
 DEFAULT_POLL = 2.0
@@ -52,9 +53,11 @@ def build(
     address: str,
     *,
     poll_seconds: float = DEFAULT_POLL,
+    allow_writes: bool = False,
 ) -> FastAPI:
     """Build the loopback pairing app and its durable SDK runtime."""
     data_dir.mkdir(parents=True, exist_ok=True)
+    active_manifest = manifest(allow_writes=allow_writes)
     placeholder = ContractClient(
         "http://127.0.0.1:8765",
         "unpaired",
@@ -63,9 +66,13 @@ def build(
         app_version=__version__,
         trust_env=False,
     )
-    runtime = AppRuntime(MANIFEST, placeholder, data_dir / "app.db")
+    runtime = AppRuntime(active_manifest, placeholder, data_dir / "app.db")
     connector = Connector(runtime, scanners, poll_seconds=poll_seconds)
-    pairing = NativePairing(runtime, MANIFEST, data_dir / "app.db", address, kind="connector")
+    if allow_writes:
+        register_tools(runtime, connector)
+    pairing = NativePairing(
+        runtime, active_manifest, data_dir / "app.db", address, kind="connector"
+    )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -84,7 +91,8 @@ def build(
             runtime.close()
             await placeholder.aclose()
 
-    app = FastAPI(title="PPMA connector: Obsidian (read-only)", lifespan=lifespan)
+    mode = "writes enabled" if allow_writes else "read-only"
+    app = FastAPI(title=f"PPMA connector: Obsidian ({mode})", lifespan=lifespan)
     app.include_router(pairing.router())
     status_router = APIRouter(dependencies=[Depends(pairing.guard)])
 
@@ -94,6 +102,7 @@ def build(
         return {
             "app": APP,
             "version": __version__,
+            "writes_enabled": allow_writes,
             "linked": pairing.connection is not None,
             "connected": pairing.client is not None and pairing.client.stream_connected,
             "last_attempt_at": connector.last_attempt_at,
@@ -143,6 +152,11 @@ def main() -> None:
         help="explicitly allow redacted excerpts up to 800 characters in note events",
     )
     parser.add_argument(
+        "--allow-writes",
+        action="store_true",
+        help="explicitly expose bounded create/update tools; default is read-only",
+    )
+    parser.add_argument(
         "--check",
         action="store_true",
         help="count eligible Markdown files only; do not start, emit events, or contact a network",
@@ -169,7 +183,13 @@ def main() -> None:
             parser.error("--poll must be positive")
         address = f"http://127.0.0.1:{args.port}"
         uvicorn.run(
-            build(scanners, args.data_dir.expanduser(), address, poll_seconds=args.poll),
+            build(
+                scanners,
+                args.data_dir.expanduser(),
+                address,
+                poll_seconds=args.poll,
+                allow_writes=args.allow_writes,
+            ),
             host="127.0.0.1",
             port=args.port,
             log_level="warning",
