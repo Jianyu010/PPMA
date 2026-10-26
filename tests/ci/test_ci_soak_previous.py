@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import zipfile
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -25,32 +27,51 @@ def _zip(files: dict[str, str]) -> bytes:
     return buffer.getvalue()
 
 
+def _run(run_id: int, *, branch: str = "main") -> dict[str, Any]:
+    return {"id": run_id, "head_branch": branch, "status": "completed"}
+
+
 def _artifact(
-    artifact_id: int,
-    created: str,
-    *,
-    name: str | None = None,
-    branch: str = "main",
-    expired: bool = False,
-    run: int | None = None,
+    artifact_id: int, created: str, *, name: str | None = None, expired: bool = False
 ) -> dict[str, Any]:
     return {
         "id": artifact_id,
         "name": name or f"soak-{artifact_id}-1",
         "created_at": created,
         "expired": expired,
-        "workflow_run": {"head_branch": branch, "id": run or artifact_id},
     }
 
 
+def _unknown_method(archive: bytes) -> bytes:
+    """A stored member whose method says 99, which ``zipfile`` refuses to decompress."""
+    data = bytearray(archive)
+    assert data[0:4] == b"PK\x03\x04"
+    data[8:10] = (99).to_bytes(2, "little")  # the local header's compression method
+    central = data.find(b"PK\x01\x02")
+    assert central > 0
+    data[central + 10 : central + 12] = (99).to_bytes(2, "little")
+    return bytes(data)
+
+
 class Fake:
-    def __init__(self, artifacts: list[dict[str, Any]]) -> None:
-        self.artifacts = artifacts
+    """The Actions API: the nightly's runs on ``main``, each with its own artifacts."""
+
+    def __init__(
+        self, runs: list[dict[str, Any]], artifacts: dict[int, list[dict[str, Any]]]
+    ) -> None:
+        self.runs, self.artifacts = runs, artifacts
+        self.paths: list[str] = []
 
     def pages(self, path: str, key: str | None = None, limit: int = 30) -> list[dict[str, Any]]:
-        assert path == "/actions/artifacts?per_page=100"
+        self.paths.append(path)
+        if path.startswith("/actions/workflows/nightly.yml/runs"):
+            assert "branch=main" in path
+            assert key == "workflow_runs"
+            return self.runs
+        match = re.fullmatch(r"/actions/runs/(\d+)/artifacts", path)
+        assert match, path
         assert key == "artifacts"
-        return self.artifacts
+        return self.artifacts.get(int(match.group(1)), [])
 
 
 def test_the_newest_matching_report_is_copied_for_the_next_night(tmp_path: Path) -> None:
@@ -62,23 +83,24 @@ def test_the_newest_matching_report_is_copied_for_the_next_night(tmp_path: Path)
         read.append(artifact_id)
         return {1: older, 2: newer}[artifact_id]
 
-    copied, message = fetch_previous(
-        Fake(
-            [
-                _artifact(1, "2026-10-24T00:00:00Z"),
-                _artifact(2, "2026-10-25T00:00:00Z"),
-            ]
-        ),
-        download,
-        tmp_path,
-        agent="openai",
-        model="m",
+    api = Fake(
+        [_run(20), _run(10)],
+        {
+            20: [_artifact(2, "2026-10-25T00:00:00Z")],
+            10: [_artifact(1, "2026-10-24T00:00:00Z")],
+        },
     )
+    copied, message = fetch_previous(api, download, tmp_path, agent="openai", model="m")
     assert copied is True
-    assert read == [2]  # newest first, and the newest match ends the search
+    assert read == [2]  # newest run first, and the newest match ends the search
     assert message == f"soak previous: {tmp_path / 'soak-20261025T000000000000Z.json'} (artifact 2)"
     saved = json.loads((tmp_path / "soak-20261025T000000000000Z.json").read_text())
     assert saved == REPORT
+    # The search is scoped to the nightly's own runs, and stops at the first match (F6).
+    assert api.paths == [
+        "/actions/workflows/nightly.yml/runs?branch=main&status=completed",
+        "/actions/runs/20/artifacts",
+    ]
 
 
 def test_an_older_matching_report_is_used_when_the_newest_artifacts_do_not_match(
@@ -98,24 +120,46 @@ def test_an_older_matching_report_is_used_when_the_newest_artifacts_do_not_match
     def download(artifact_id: int) -> bytes:
         return blobs[artifact_id]
 
+    api = Fake(
+        [_run(30), _run(20, branch="feature"), _run(10)],
+        {
+            30: [
+                _artifact(2, "2026-10-25T00:00:00Z"),  # a report for another model
+                _artifact(3, "2026-10-25T01:00:00Z"),  # not a zip at all
+                _artifact(4, "2026-10-26T00:00:00Z", expired=True),
+            ],
+            10: [_artifact(1, "2026-10-22T00:00:00Z")],
+        },
+    )
+    copied, message = fetch_previous(api, download, tmp_path, agent="openai", model="m")
+    assert copied is True
+    assert message.endswith("(artifact 1)")
+    assert (tmp_path / "soak-20261022T000000000000Z.json").is_file()
+    # A run on another branch is never even asked for its artifacts.
+    assert "/actions/runs/20/artifacts" not in api.paths
+
+
+def test_a_damaged_member_is_a_skipped_candidate_not_a_crash(tmp_path: Path) -> None:
+    """F7: ``zlib.error``/``NotImplementedError`` from a member read is a miss, not an abort."""
+    good = _zip({"soak-20261022T000000000000Z.json": json.dumps(REPORT)})
+    damaged = _unknown_method(_zip({"soak-20261025T000000000000Z.json": json.dumps(REPORT)}))
+    blobs = {1: good, 2: damaged}
+    assert zlib.error in ci_soak_previous._READ_ERRORS
     copied, message = fetch_previous(
         Fake(
-            [
-                _artifact(1, "2026-10-22T00:00:00Z"),
-                _artifact(2, "2026-10-24T00:00:00Z"),
-                _artifact(3, "2026-10-25T00:00:00Z"),
-                _artifact(4, "2026-10-26T00:00:00Z", expired=True),
-                _artifact(5, "2026-10-26T01:00:00Z", branch="feature"),
-            ]
+            [_run(20), _run(10)],
+            {
+                20: [_artifact(2, "2026-10-25T00:00:00Z")],
+                10: [_artifact(1, "2026-10-22T00:00:00Z")],
+            },
         ),
-        download,
+        lambda artifact: blobs[artifact],
         tmp_path,
         agent="openai",
         model="m",
     )
     assert copied is True
     assert message.endswith("(artifact 1)")
-    assert (tmp_path / "soak-20261022T000000000000Z.json").is_file()
 
 
 def test_an_archive_without_a_matching_report_is_not_written(tmp_path: Path) -> None:
@@ -128,7 +172,7 @@ def test_an_archive_without_a_matching_report_is_not_written(tmp_path: Path) -> 
         }
     )
     copied, message = fetch_previous(
-        Fake([_artifact(1, "2026-10-25T00:00:00Z")]),
+        Fake([_run(20)], {20: [_artifact(1, "2026-10-25T00:00:00Z")]}),
         lambda _: archive,
         tmp_path,
         agent="openai",
@@ -149,7 +193,7 @@ def test_an_existing_report_is_kept_and_a_traversal_name_never_escapes(tmp_path:
         }
     )
     fetch_previous(
-        Fake([_artifact(1, "2026-10-25T00:00:00Z")]),
+        Fake([_run(20)], {20: [_artifact(1, "2026-10-25T00:00:00Z")]}),
         lambda _: archive,
         tmp_path,
         agent="openai",
@@ -196,19 +240,15 @@ def test_a_rerun_does_not_compare_with_its_own_earlier_attempt(tmp_path: Path) -
     previous = _zip({"soak-20261024T000000000000Z.json": json.dumps(REPORT)})
     own_attempt = _zip({"soak-20261025T000000000000Z.json": json.dumps(REPORT)})
     blobs = {1: previous, 2: own_attempt}
+    api = Fake(
+        [_run(77), _run(12)],
+        {77: [_artifact(2, "2026-10-25T00:00:00Z")], 12: [_artifact(1, "2026-10-24T00:00:00Z")]},
+    )
     copied, message = fetch_previous(
-        Fake(
-            [
-                _artifact(1, "2026-10-24T00:00:00Z"),
-                _artifact(2, "2026-10-25T00:00:00Z", run=77),
-            ]
-        ),
-        lambda artifact: blobs[artifact],
-        tmp_path,
-        agent="openai",
-        model="m",
-        run_id=77,
+        api, lambda artifact: blobs[artifact], tmp_path, agent="openai", model="m", run_id=77
     )
     assert copied is True
     assert message.endswith("(artifact 1)")
     assert (tmp_path / "soak-20261024T000000000000Z.json").is_file()
+    # Its own run is skipped without listing its artifacts at all.
+    assert "/actions/runs/77/artifacts" not in api.paths

@@ -2,9 +2,10 @@
 
 Each ``ppma-gate`` runner has its own ``$HOME``, so a report written on one runner is invisible to
 the next night on another. The nightly already publishes the synthetic report as the
-``soak-<run id>-<attempt>`` artifact; this script reads the newest unexpired one from ``main``
-that holds a report for the same agent and model, and copies that report into the local
-``SOAK_DIR`` where ``tests.soak.report.previous_report`` finds it.
+``soak-<run id>-<attempt>`` artifact; this script walks the nightly's own runs on ``main``,
+newest first, reads the newest unexpired artifact that holds a report for the same agent and
+model, and copies that report into the local ``SOAK_DIR`` where
+``tests.soak.report.previous_report`` finds it.
 
 Read-only. A missing token, artifact, or unreadable report is reported and never fails the night.
 """
@@ -19,6 +20,7 @@ import os
 import re
 import sys
 import zipfile
+import zlib
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -33,7 +35,8 @@ REPORT_NAME = re.compile(r"soak-\d{8}T\d{12}Z\.json\Z")
 MAX_REPORT = 8 * 1024 * 1024
 MAX_ENTRIES = 64
 MAX_UNCOMPRESSED = 64 * 1024 * 1024
-ARTIFACTS = 5  # pages of 100: more than a month of nightlies
+NIGHTLY_WORKFLOW = "nightly.yml"
+RUNS = 20  # nightly runs on main to inspect: more than a night of history by far
 
 _READ_ERRORS = (
     OSError,
@@ -41,8 +44,10 @@ _READ_ERRORS = (
     KeyError,
     RuntimeError,
     EOFError,
+    NotImplementedError,  # a member stored with a compression zipfile does not know
     http.client.HTTPException,
     zipfile.BadZipFile,
+    zlib.error,  # a damaged deflate stream, which is neither of the two above
 )
 
 
@@ -79,6 +84,26 @@ def _report(archive: bytes, agent: str, model: str) -> tuple[str, bytes] | None:
     return None
 
 
+def _candidates(items: Any) -> list[tuple[str, int]]:
+    """``(created_at, id)`` of each unexpired soak artifact in one run's artifact listing."""
+    found: list[tuple[str, int]] = []
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, Mapping):
+            continue
+        name, artifact_id, created = item.get("name"), item.get("id"), item.get("created_at")
+        if (
+            not isinstance(name, str)
+            or not name.startswith(PREFIX)
+            or item.get("expired") is not False
+            or type(artifact_id) is not int
+            or artifact_id <= 0
+            or not isinstance(created, str)
+        ):
+            continue
+        found.append((created, artifact_id))
+    return sorted(found, reverse=True)
+
+
 def fetch_previous(
     gh: Any,
     download: Callable[[int], bytes],
@@ -86,56 +111,49 @@ def fetch_previous(
     *,
     agent: str,
     model: str,
-    artifacts: int = 20,
+    runs: int = RUNS,
     run_id: int | None = None,
 ) -> tuple[bool, str]:
     """Copy the newest matching report artifact into ``out``; return ``(copied, message)``.
 
-    ``gh`` needs ``.pages`` (the artifact listing) and ``download`` takes an artifact ID. Only an
-    unexpired artifact from ``main`` counts. Ties sort by artifact ID, newest first.
-    ``run_id`` excludes this workflow run's own artifacts, so a re-run compares with the previous
-    night rather than with its own earlier attempt. ``False`` means nothing was written, so the
-    caller should warn rather than leave only a log line.
+    ``gh`` needs ``.pages`` and ``download`` takes an artifact ID. The search is scoped to the
+    nightly workflow's own runs on ``main``, newest run first, so no other workflow's artifacts
+    and no busy night can push last night's report out of the window: in the common case the
+    newest run's artifacts match and two calls are made (#563 review F6). Only an unexpired
+    artifact counts. ``run_id`` skips this workflow run's own artifacts, so a re-run compares with
+    the previous night rather than with its own earlier attempt. ``False`` means nothing was
+    written, so the caller should warn rather than leave only a log line.
     """
-    listing = gh.pages("/actions/artifacts?per_page=100", key="artifacts", limit=ARTIFACTS)
+    listing = gh.pages(
+        f"/actions/workflows/{NIGHTLY_WORKFLOW}/runs?branch=main&status=completed",
+        key="workflow_runs",
+        limit=1,
+    )
     if not isinstance(listing, list):
-        return False, "soak previous: artifact listing was not a list"
-    candidates: list[tuple[str, int, Mapping[str, Any]]] = []
-    for item in listing:
-        if not isinstance(item, Mapping):
+        return False, "soak previous: the nightly run listing was not a list"
+    for run in listing[:runs]:
+        source = run.get("id") if isinstance(run, Mapping) else None
+        branch = run.get("head_branch") if isinstance(run, Mapping) else None
+        # The query asks for ``main``; a run that says otherwise is still not this night's base.
+        if type(source) is not int or source == run_id or branch not in (None, "main"):
             continue
-        name, artifact_id = item.get("name"), item.get("id")
-        source = item.get("workflow_run")
-        created = item.get("created_at")
-        if (
-            not isinstance(name, str)
-            or not name.startswith(PREFIX)
-            or item.get("expired") is not False
-            or not isinstance(source, Mapping)
-            or source.get("head_branch") != "main"
-            or (run_id is not None and source.get("id") == run_id)
-            or type(artifact_id) is not int
-            or artifact_id <= 0
-            or not isinstance(created, str)
-        ):
-            continue
-        candidates.append((created, artifact_id, item))
-    for _, artifact_id, _ in sorted(candidates, reverse=True)[:artifacts]:
-        try:
-            archive = download(artifact_id)
-            found = _report(archive, agent, model)
-        except _READ_ERRORS:
-            continue
-        if found is None:
-            continue
-        name, data = found
-        out.mkdir(parents=True, exist_ok=True)
-        target = out / name
-        if not target.exists():
-            partial = target.with_name(target.name + ".partial")
-            partial.write_bytes(data)
-            partial.replace(target)
-        return True, f"soak previous: {target} (artifact {artifact_id})"
+        artifacts = gh.pages(f"/actions/runs/{source}/artifacts", key="artifacts", limit=1)
+        for artifact_id in (artifact for _, artifact in _candidates(artifacts)):
+            try:
+                archive = download(artifact_id)
+                found = _report(archive, agent, model)
+            except _READ_ERRORS:
+                continue
+            if found is None:
+                continue
+            name, data = found
+            out.mkdir(parents=True, exist_ok=True)
+            target = out / name
+            if not target.exists():
+                partial = target.with_name(target.name + ".partial")
+                partial.write_bytes(data)
+                partial.replace(target)
+            return True, f"soak previous: {target} (artifact {artifact_id})"
     return False, "soak previous: no unexpired matching report artifact on main"
 
 
