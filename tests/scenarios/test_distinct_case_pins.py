@@ -142,6 +142,20 @@ def test_report_requires_one_trusted_manifest_pin_per_selected_case() -> None:
 
 
 
+
+def test_distinct_ids_reusing_one_physical_case_hash_are_rejected() -> None:
+    """One physical case relabeled as several IDs never becomes a majority."""
+    samples = _cases()
+    votes = _votes(samples)
+    relabeled = replace(votes[1], expected_pin=votes[0].expected_pin)
+    with pytest.raises(ValueError, match="reuse or corrupt one case hash"):
+        vote_scenario(
+            (votes[0], relabeled, votes[2]),
+            tier="biweekly",
+            expected_case_ids=tuple(sample.id for sample, _ in samples),
+        )
+
+
 def test_case_local_judge_threshold_and_optional_judge_do_not_split_one_run() -> None:
     """A common SHA/model can contain independently judged and unjudged cases."""
     samples = _cases()
