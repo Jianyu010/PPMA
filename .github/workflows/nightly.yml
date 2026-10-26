@@ -278,14 +278,20 @@ jobs:
           SOAK_AGENT: ${{ vars.SOAK_AGENT || 'openai' }}
           SOAK_MODEL: ${{ steps.params.outputs.model }}
           SOAK_DIR_VAR: ${{ vars.SOAK_DIR }}
+          SOAK_MAX_CALLS: ${{ vars.SOAK_MAX_CALLS || '300' }}
+          SOAK_LLM_TIMEOUT: ${{ vars.SOAK_LLM_TIMEOUT }}
         run: |
           out="${SOAK_DIR_VAR:-$HOME/ppma-soak}"
           mkdir -p "$out"
+          # The night's own budget: a report from another cap or ask limit is a different
+          # configuration, so it must not take one of the three baseline nights (#1553 F2).
+          budget="--max-calls $SOAK_MAX_CALLS"
+          if [ -n "${SOAK_LLM_TIMEOUT:-}" ]; then budget="$budget --agent-timeout $SOAK_LLM_TIMEOUT"; fi
           # Each runner has its own $HOME, so fetch the newest matching report from Actions:
           # whichever runner wrote it, this night compares with it (#563). Read-only and soft:
           # a miss leaves only this runner's local reports as baselines.
           python3 -m scripts.ci_soak_previous --out "$out" --agent "$SOAK_AGENT" \
-            --model "$SOAK_MODEL" --history-count 3 || \
+            --model "$SOAK_MODEL" --history-count 3 $budget || \
             echo "::warning::could not fetch the previous soak report; comparing only local reports"
 
       - name: Soak night (make soak)
@@ -329,12 +335,14 @@ jobs:
           find "$out" -maxdepth 1 -type f -name 'soak-*' -mtime +30 -delete || true
           exit "$status"
 
-      # A real-model performance regression is a failed Nightly, never an invisible warning.
-      # The script emits a compact P95/token/rate receipt and deduplicates its GitHub issue.
+      # A real-model performance regression is an alert, never an invisible warning — and, until
+      # the owner approves thresholds (#1287), never a failed Nightly either: the step warns and
+      # files/updates its issue, and `continue-on-error` keeps a reporting failure off the night.
       - name: Cross-night real-model performance alert
         id: model_perf
         if: ${{ success() && env.SOAK_ON == 'true' }}
         timeout-minutes: 3
+        continue-on-error: true
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}

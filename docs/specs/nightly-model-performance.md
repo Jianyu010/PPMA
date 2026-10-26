@@ -2,9 +2,12 @@
 
 The real-model `make soak` in `.github/workflows/nightly.yml` now emits a
 privacy-minimized performance assessment and automatically opens or updates an
-alert issue scoped to the agent/model and test-call configuration. A confirmed regression
-fails the `soak` job and therefore blocks a green Nightly/release candidate;
-regular PR `make check` remains zero-model-call and unchanged.
+alert issue scoped to the agent/model and test-call configuration. The assessment is
+**advisory**: ADR-0021 Amendment 16 leaves performance thresholds undecided and
+report-only until #1287 supplies comparable baselines, so a regression warns, files or
+updates its issue, and blocks neither the Nightly nor a release candidate. Turning it
+into a block is a later owner-approved change. Regular PR `make check` remains
+zero-model-call and unchanged.
 
 The metrics are produced by the **actual model path**, not fake/replay calls:
 
@@ -12,7 +15,7 @@ The metrics are produced by the **actual model path**, not fake/replay calls:
 | --- | --- | --- |
 | `model_latency_p95_s` | 95th-percentile physical ask completion `wall_s` | Current > max(1.5× baseline, baseline + 5 s) |
 | `tokens_per_ask` | Input + output tokens divided by completed live asks | Current > max(1.35× baseline, baseline + 500 tokens) |
-| `failed_ask_rate` | Failed physical asks / attempted asks | Current > baseline + 2 percentage points |
+| `failed_ask_rate` | Asks that never answered after retries / attempted asks (a transient failure a retry recovered counts as `retries`, not here) | Current > baseline + 2 percentage points |
 
 The baseline is the **median of three prior passing Nightly recordings** with
 the same agent, model, `max_calls`, and request timeout, from distinct UTC
@@ -25,7 +28,7 @@ activate the latency gate. Before that, the summary says `INCOMPLETE`, not
 data is not independently attested; normalized tokens are a cost *proxy*.
 
 The result is a bounded `soak-perf.json` artifact plus the run's Job Summary.
-On regression, the workflow writes an issue with SHA/run evidence and threshold
+On regression, the workflow warns and writes an issue with SHA/run evidence and threshold
 values; another run comments once, and a fully comparable recovery of the **same
 model/configuration** closes it. Changing models never clears a previous alert.
 The independent missing-Nightly watchdog still detects entirely absent runs.

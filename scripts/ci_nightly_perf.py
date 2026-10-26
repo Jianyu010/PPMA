@@ -107,6 +107,9 @@ def _metric(metrics: dict[str, Any], name: str) -> float | None:
         if tokens_in is not None and tokens_out is not None:
             return (tokens_in + tokens_out) / asks
     if name == "failed_ask_rate":
+        # A format-1 report's ``failed_asks`` is its permanent failures, the same terminal
+        # quantity the night's own rate counts (``retries`` are recovered asks; #1553 review F3),
+        # so the fallback is the same ratio the later report writes itself.
         failures = _number(metrics.get("failed_asks"))
         if failures is not None and asks is not None and asks + failures > 0:
             return failures / (asks + failures)
@@ -323,9 +326,16 @@ def main(argv: list[str] | None = None) -> int:
         stream.write("## Real-model performance watchdog\n\n")
         stream.write(_body(result, run_url, sha, "") + "\n\n")
         stream.write(message + "\n")
+    # Advisory, never blocking: ADR-0021 Amendment 16 leaves the thresholds undecided and
+    # report-only until #1287 supplies comparable real baselines and an owner approves a
+    # threshold, so a regression warns and opens the issue but fails no night and withholds no
+    # tag (#1553 owner policy).
     if result["status"] == "INCOMPLETE":
         print("::warning::Performance baseline incomplete; no regression PASS can be claimed")
-    return 2 if result["status"] == "REGRESSION" else 0
+    elif result["status"] == "REGRESSION":
+        breaches = ", ".join(result["breaches"])
+        print(f"::warning::model performance regression (advisory): {breaches}")
+    return 0
 
 
 if __name__ == "__main__":

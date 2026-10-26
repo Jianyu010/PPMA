@@ -74,6 +74,10 @@ def measure(seen: Observation) -> dict[str, Any]:
     # engine refusal (``not_cleared``, also counted as permanent) never reached the engine.
     failed = int(failures.get("transient") or 0) + int(failures.get("permanent") or 0)
     failed = max(0, failed - int(failures.get("not_cleared") or 0))
+    # A *failed ask* is one that never answered at all. A transient failure that a retry then
+    # recovered is not one: it is already counted by ``retries``, and on the soak's small ask
+    # counts a single retry alone would read as a large failed-ask rate (#1553 review F1).
+    exhausted = max(0, int(failures.get("permanent") or 0) - int(failures.get("not_cleared") or 0))
     asks = int(live.get("asks") or 0)
     kinds = [entry.get("kind") for entry in seen.ledger]
     events = sum(
@@ -123,7 +127,7 @@ def measure(seen: Observation) -> dict[str, Any]:
             if asks
             else None
         ),
-        "failed_ask_rate": _ratio(failed, asks + failed),
+        "failed_ask_rate": _ratio(exhausted, asks + exhausted),
         "wall_seconds": round(sum(seen.phases.values()), 1),
         "tasks": dict(tally.get("tasks") or {}),
         "flow_holds": int(holds.get("total") or 0),

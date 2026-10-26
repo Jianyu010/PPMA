@@ -5,7 +5,10 @@ the next night on another. The nightly already publishes the synthetic report as
 ``soak-<run id>-<attempt>`` artifact; this script walks the nightly's own runs on ``main``,
 newest first, reads the newest unexpired artifact that holds a report for the same agent and
 model, and copies that report into the local ``SOAK_DIR`` where
-``tests.soak.report.previous_report`` finds it.
+``tests.soak.report.previous_report`` finds it. Only a report the baseline would accept — one that
+passed, came from a real recorded model, and shares this night's ``max_calls`` and
+``agent_timeout`` — is copied, one per UTC night, until the requested history is complete (#1553
+review F2): a failed night, a re-run or a changed budget must not spend a baseline slot.
 
 Read-only. A missing token, artifact, or unreadable report is reported and never fails the night.
 """
@@ -22,11 +25,13 @@ import sys
 import zipfile
 import zlib
 from collections.abc import Callable, Mapping
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from scripts.ci_cadence_audit import download_artifact
 from scripts.ci_gate import GitHub
+from scripts.ci_nightly_perf import _admitted, _identity, _when
 
 PREFIX = "soak-"
 # tests.soak writes ``soak-<YYYYMMDD>T<HHMMSS><ffffff>Z.json``; the tight shape also refuses the
@@ -51,8 +56,28 @@ _READ_ERRORS = (
 )
 
 
-def _report(archive: bytes, agent: str, model: str) -> tuple[str, bytes] | None:
-    """The newest matching ``soak-*.json`` in ``archive``, or ``None``."""
+def _accepting(
+    agent: str, model: str, max_calls: int | None, agent_timeout: float | None
+) -> Callable[[dict[str, Any]], bool]:
+    """Whether a report is one this night may compare with.
+
+    ``scripts.ci_nightly_perf.previous_reports`` keeps only reports that passed, were recorded
+    from a real model, and share the night's ``max_calls``/``agent_timeout``; fetching one that
+    fails any of those would spend a history slot and then be dropped (#1553 review F2). The
+    identity is what tonight's own report will carry, so a changed budget matches nothing.
+    """
+    expected = (agent, model, max_calls, agent_timeout)
+
+    def accept(report: dict[str, Any]) -> bool:
+        return _admitted(report) and _identity(report) == expected
+
+    return accept
+
+
+def _report(
+    archive: bytes, accept: Callable[[dict[str, Any]], bool]
+) -> tuple[str, bytes, datetime] | None:
+    """The newest admissible ``soak-*.json`` in ``archive`` and its start, or ``None``."""
     if not archive or len(archive) > MAX_UNCOMPRESSED:
         return None
     with zipfile.ZipFile(io.BytesIO(archive)) as zipped:
@@ -61,7 +86,7 @@ def _report(archive: bytes, agent: str, model: str) -> tuple[str, bytes] | None:
             return None
         # Only report members are ever read, and each is capped by MAX_REPORT below: the cassette
         # and log beside the report neither count against it nor get decompressed (#563 review F11).
-        best: tuple[str, bytes] | None = None
+        best: tuple[str, bytes, datetime] | None = None
         for info in infos:
             name = info.filename
             # The artifact is ours, but a member name is still untrusted: only a plain report
@@ -81,11 +106,15 @@ def _report(archive: bytes, agent: str, model: str) -> tuple[str, bytes] | None:
                 report = json.loads(data)
             except (UnicodeDecodeError, ValueError):
                 continue
-            run = report.get("run") if isinstance(report, dict) else None
-            if not isinstance(run, Mapping):
+            if not isinstance(report, dict) or not accept(report):
                 continue
-            if run.get("agent") == agent and run.get("agent_model") == model:
-                best = (name, data)
+            run = report.get("run")
+            # A report without a readable start cannot be dated against the other nights, so
+            # ``previous_reports`` drops it too; one date is one baseline (F2).
+            started = _when(run.get("started_at")) if isinstance(run, Mapping) else None
+            if started is None:
+                continue
+            best = (name, data, started)
         return best
 
 
@@ -116,11 +145,13 @@ def fetch_previous(
     *,
     agent: str,
     model: str,
+    max_calls: int | None = None,
+    agent_timeout: float | None = None,
     runs: int = RUNS,
     run_id: int | None = None,
     history_count: int = 1,
 ) -> tuple[bool, str]:
-    """Copy the newest matching report artifact into ``out``; return ``(copied, message)``.
+    """Copy the newest admissible report of each of ``history_count`` nights into ``out``.
 
     ``gh`` needs ``.pages`` and ``download`` takes an artifact ID. The search is scoped to the
     nightly workflow's own runs on ``main``, newest run first, so no other workflow's artifacts
@@ -130,6 +161,7 @@ def fetch_previous(
     the previous night rather than with its own earlier attempt. ``False`` means nothing was
     written, so the caller should warn rather than leave only a log line.
     """
+    wanted = _accepting(agent, model, max_calls, agent_timeout)
     listing = gh.pages(
         f"/actions/workflows/{NIGHTLY_WORKFLOW}/runs?branch=main&status=completed",
         key="workflow_runs",
@@ -137,7 +169,7 @@ def fetch_previous(
     )
     if not isinstance(listing, list):
         return False, "soak previous: the nightly run listing was not a list"
-    copied = 0
+    nights: dict[str, Path] = {}
     first_message = ""
     for run in listing[:runs]:
         source = run.get("id") if isinstance(run, Mapping) else None
@@ -152,27 +184,33 @@ def fetch_previous(
         for artifact_id in (artifact for _, artifact in _candidates(artifacts)):
             try:
                 archive = download(artifact_id)
-                found = _report(archive, agent, model)
+                found = _report(archive, wanted)
             except _READ_ERRORS:
                 continue
             if found is None:
                 continue
-            name, data = found
+            name, data, started = found
+            # Repeat attempts on one UTC night must not overweight the baseline, and a re-run's
+            # second artifact is the same night as its first (F2): the search is newest first, so
+            # the first report of a date is the one to keep.
+            date = started.date().isoformat()
+            if date in nights:
+                continue
             out.mkdir(parents=True, exist_ok=True)
             target = out / name
             if not target.exists():
                 partial = target.with_name(target.name + ".partial")
                 partial.write_bytes(data)
                 partial.replace(target)
-            copied += 1
+            nights[date] = target
             if not first_message:
                 first_message = f"soak previous: {target} (artifact {artifact_id})"
-            if copied >= history_count:
+            if len(nights) >= history_count:
                 if history_count == 1:
                     return True, first_message
-                return True, f"{first_message}; {copied} matching reports"
-    if copied:
-        return True, f"{first_message}; {copied}/{history_count} matching reports"
+                return True, f"{first_message}; {len(nights)} matching reports"
+    if nights:
+        return True, f"{first_message}; {len(nights)}/{history_count} matching reports"
     return False, "soak previous: no unexpired matching report artifact on main"
 
 
@@ -181,6 +219,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, required=True, help="the soak's SOAK_DIR")
     parser.add_argument("--agent", required=True)
     parser.add_argument("--model", required=True)
+    # The night's own budget, so a report from another configuration is not counted as history.
+    parser.add_argument("--max-calls", type=int, default=None, help="the night's model-call cap")
+    parser.add_argument("--agent-timeout", type=float, default=None, help="per-ask wall limit")
     parser.add_argument("--history-count", type=int, default=1, choices=range(1, 6))
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
     args = parser.parse_args(argv)
@@ -200,6 +241,8 @@ def main(argv: list[str] | None = None) -> int:
             args.out,
             agent=args.agent,
             model=args.model,
+            max_calls=args.max_calls,
+            agent_timeout=args.agent_timeout,
             run_id=run_id or None,
             history_count=args.history_count,
         )

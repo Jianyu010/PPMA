@@ -215,6 +215,41 @@ def test_the_night_carries_the_workers_block_and_its_summary_line() -> None:
     assert "mission_cache read=12000 write=3000" in line
 
 
+def test_a_retried_transient_failure_is_not_a_failed_ask() -> None:
+    """A lane that retried a transient error recovered the ask: it counts as ``retries`` (#1553).
+
+    The soak accepts two transient retries (``THRESHOLDS['retries']``); a night that stays inside
+    that tolerance must not read as a failed-ask rate and turn the Nightly red.
+    """
+    for transient in (1, 2):
+        tally = {
+            "live": {"asks": 6, "calls": 6},
+            "failures": {"transient": transient, "permanent": 0},
+        }
+        measured = measure(Observation(status={"inference": tally}))
+        assert measured["retries"] == transient
+        assert measured["failed_ask_rate"] == 0.0
+
+
+def test_a_permanent_failure_is_a_failed_ask() -> None:
+    tally = {"live": {"asks": 6, "calls": 6}, "failures": {"transient": 0, "permanent": 1}}
+    measured = measure(Observation(status={"inference": tally}))
+    assert measured["failed_asks"] == 1
+    assert measured["failed_ask_rate"] == round(1 / 7, 4)
+    # Two retries beside the one permanent failure stay out of the rate.
+    tally["failures"] = {"transient": 2, "permanent": 1}
+    assert measure(Observation(status={"inference": tally}))["failed_ask_rate"] == round(1 / 7, 4)
+
+
+def test_an_engine_refusal_never_reached_the_model_and_is_not_a_failed_ask() -> None:
+    tally = {
+        "live": {"asks": 6, "calls": 6},
+        "failures": {"transient": 0, "permanent": 1, "not_cleared": 1},
+    }
+    measured = measure(Observation(status={"inference": tally}))
+    assert measured["failed_ask_rate"] == 0.0
+
+
 def test_real_model_latency_p95_and_token_rate_are_timed_without_prompts() -> None:
     from tests.soak.driver import _Latency
 
