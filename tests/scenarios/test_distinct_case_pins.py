@@ -97,8 +97,8 @@ def test_mixed_model_sha_or_judge_pins_never_aggregate() -> None:
         replace(other, judge_min_score=0.5),
     )
     for wrong_pin in wrong_pins:
+        wrong = replace(votes[1], expected_pin=wrong_pin)
         with pytest.raises(ValueError, match="inconsistent run/model/judge"):
-            wrong = replace(votes[1], expected_pin=wrong_pin)
             vote_scenario(
                 (votes[0], wrong, votes[2]),
                 tier="weekly",
