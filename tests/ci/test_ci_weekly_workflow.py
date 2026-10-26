@@ -323,9 +323,7 @@ def test_weekly_fake_candidate_import_with_poisoned_runner_safe_path(tmp_path: P
     """A runner-level -P must not hide either authenticated Weekly scenario module."""
     for job in ("weekly", "weekly_fake"):
         scenario = next(
-            step["run"]
-            for step in _jobs()[job]["steps"]
-            if step.get("id") == "scenarios"
+            step["run"] for step in _jobs()[job]["steps"] if step.get("id") == "scenarios"
         )
         assert "env -u PYTHONPATH -u PYTHONSAFEPATH" in scenario
         assert "python -m tests.scenarios run" in scenario
@@ -386,6 +384,8 @@ def test_weekly_fake_uploads_observation_not_release_proof() -> None:
         step for step in fake["steps"] if "Write redacted SHA-bound fake" in step.get("name", "")
     )
     assert receipt["if"] == "${{ always() }}"
+    # A failed receipt write must fail the step, never silently report green.
+    assert receipt["run"].lstrip().startswith("set -euo pipefail")
     assert "python3 -I" in receipt["run"]
     assert "nightly_run_id" in receipt["run"]
     assert "nightly_attempt" in receipt["run"]
