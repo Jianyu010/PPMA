@@ -133,7 +133,7 @@ call, the network, an OAuth sign-in, a backend restart, or a file transfer.
 | **Why is PPMA asking?** | IPC `ppma-ask:why` | fast | "Loading…" | read | the explanation |
 | Tray **Update to the newest…** | detached installer | minutes | the item says "Updating PPMA…" | the app restarts | an error dialog |
 | Tray **Allow / Disable unisolated CLI** (Windows) | backend restart | slow | the item is disabled | the window reloads | an error dialog |
-| Tray **Open PPMA**, **Check that PPMA can notify you…**, **Open at login**, **Quit**; startup **Skip** | local | instant | — | — | — |
+| Tray **Open PPMA**, **Check that PPMA can notify you…**, **Open at login**, **Quit** (the startup screen has no controls) | local | instant | — | — | — |
 
 ## 3. Not done here (follow-ups)
 
