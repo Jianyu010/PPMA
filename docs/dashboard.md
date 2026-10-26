@@ -16,6 +16,33 @@ is private, what it reads, and how it fits the repository.
 The collector computes all of this from GitHub's API. It does not run tests, read the source tree
 or change anything.
 
+## Morning brief
+
+The overview opens with one card meant to be read once each morning (`dashboard/gsb/morning.py`,
+added for the Nightly/release watch). It contains:
+
+- **A verdict** — 红 / 黄 / 绿 with the headline reason. A Nightly that is missing, late or
+  cancelled is never green.
+- **The Nightly** — latest run, its age, its stage chips, and whether soak and live *actually ran*.
+  Proof is read from the `Soak night (make soak)` and `Live tests (make live)` **steps**, because
+  the soak/live jobs still succeed when the owner has turned the night off.
+- **Release readiness** — the every-other-Friday schedule (anchor `2026-10-23`, 14-day period),
+  the last `ppma-vX.Y.Z` tag, the next version, the candidate commit (newest Nightly with soak +
+  live proof), an open release PR, and what blocks the release.
+- **Triage** — one row per distinct problem, deduplicated by fingerprint (job, finding marker, run
+  id). Each row carries its kind (infra / flake / regression / model / config), how often it has
+  been seen and when it was last seen, the suggested action and a link.
+- **Trends** — Nightly success rate, green streak, MTTR, median/p95 duration, open findings, and
+  the main branch's red streak.
+
+The brief is a projection over the same snapshot: no extra API calls, no writes, and a failure is
+contained to `sections.morning` (`status: "error"`) so the rest of the board still renders. The
+collector spends its detailed-run budget on the Nightly first (`select_detailed_runs`), so the
+nightly's jobs are inspected even when the PR gate has dominated the newest runs.
+
+`release_anchor` and `release_period_days` can be set in `dashboard/board-config.ppma.json`; both
+default to the values above, so existing configurations need no change.
+
 ## Why it is local only
 
 `Jianyu010/PPMA` is a private repository on a personal Free account, so GitHub Pages cannot host
