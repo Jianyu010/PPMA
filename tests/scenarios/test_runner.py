@@ -225,8 +225,8 @@ def test_successful_child_never_kills_reaped_process_and_strips_ci_secrets(
     assert result["state"] == "OBSERVED_PASS"
     assert result["calls_used"] == 1
     assert child_env["PPMA_LLM_BASE_URL"] == "http://127.0.0.1:18081/v1"
-    assert child_env["PPMA_LLM_MODEL"] == "pinned-model"
-    assert child_env["PPMA_AGENT_MODEL"] == "pinned-agent-model"
+    assert child_env["PPMA_LLM_MODEL"] == "fake"
+    assert child_env["PPMA_AGENT_MODEL"] == "fake"
     assert child_env["PYTHONSAFEPATH"] == "1"
     assert not {"GITHUB_TOKEN", "GH_TOKEN", "AWS_SECRET_ACCESS_KEY"} & set(child_env)
     assert child_env["PYTHONPATH"] == str(tmp_path.resolve())
