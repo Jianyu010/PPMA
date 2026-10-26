@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import subprocess
 from pathlib import Path
@@ -139,8 +140,7 @@ def test_timed_out_case_kills_process_group(
             return None
 
     monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: Hung())
-    monkeypatch.setattr(runner.os, "killpg", lambda pid, sig: killed.append(pid))
-    monkeypatch.setattr(runner.os, "name", "posix")
+    monkeypatch.setattr(os, "killpg", lambda pid, sig: killed.append(pid))
     result = runner._case_result(
         tmp_path, SimpleNamespace(id="family"), case, "a" * 64,
         agent="openai", model="fake", backend="openai-compat", platform="linux",
