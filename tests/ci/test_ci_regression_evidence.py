@@ -350,7 +350,7 @@ def test_cli_second_output_failure_rolls_back_first(
     assert not (tmp_path / "report.md").exists()
 
 
-def test_cli_broken_stdout_rolls_back_both_outputs(
+def test_cli_broken_stdout_preserves_complete_reports(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from scripts.ci_regression_evidence import main
@@ -379,5 +379,36 @@ def test_cli_broken_stdout_rolls_back_both_outputs(
             ]
         )
     assert error.value.code == 2
-    assert not (tmp_path / "report.json").exists()
-    assert not (tmp_path / "report.md").exists()
+    saved = json.loads((tmp_path / "report.json").read_text())
+    markdown = (tmp_path / "report.md").read_text()
+    assert saved["evidence"]["state"] == "AUTHENTICATED_ACTIONS"
+    assert saved["baseline_count"] == 5
+    assert "Authenticated Actions provenance" in markdown
+    assert "PRIVATE_NEVER_PUBLISH" not in markdown
+
+
+def test_cli_broken_stdout_without_files_stays_bounded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stdout-only caller gets exit 2, not an uncaught traceback."""
+    monkeypatch.setenv("GITHUB_REPOSITORY", "test/repo")
+    monkeypatch.setenv("GITHUB_TOKEN", "test-token")
+    report = _compare(FakeActions(range(1, 7)), [1, 2, 3, 4, 5])
+    with (
+        patch("scripts.ci_gate.GitHub"),
+        patch("scripts.ci_regression_evidence.authenticated_report", return_value=report),
+        patch("builtins.print", side_effect=BrokenPipeError("closed stdout")),
+        pytest.raises(SystemExit) as error,
+    ):
+        main(
+            [
+                "--candidate-run-id",
+                "6",
+                "--candidate-sha",
+                SHA,
+                "--case",
+                CASE,
+            ]
+        )
+    assert error.value.code == 2
+    assert not list(tmp_path.iterdir())
