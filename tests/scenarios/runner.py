@@ -19,6 +19,7 @@ from pathlib import Path
 from time import monotonic_ns
 from typing import Any
 
+from tests.scenarios.child_usage import wait_with_child_usage
 from tests.scenarios.schema import BACKENDS, TIERS, Case, Scenario, backend_applies, load_reservoir
 
 SHA = re.compile(r"[0-9a-f]{40}\Z")
@@ -122,7 +123,12 @@ def _case_result(
             return result
         timed_out = False
         try:
-            returncode = process.wait(timeout=case.budget.minutes * 60)
+            returncode, resources = wait_with_child_usage(
+                process, timeout=case.budget.minutes * 60
+            )
+            if resources:
+                result.update(resources)
+                result["resource_measurement_source"] = "linux_wait4_direct_child"
         except subprocess.TimeoutExpired:
             timed_out = True
             returncode = None
