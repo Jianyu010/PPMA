@@ -179,7 +179,7 @@ jobs:
 
       - name: Full live system tests (make live)
         id: live
-        if: ${{ steps.scenarios.outcome == 'success' }}
+        if: ${{ always() && steps.scenarios.outcome == 'success' }}
         shell: bash
         env:
           PPMA_LIVE_AGENT: ${{ vars.SOAK_AGENT || 'openai' }}
