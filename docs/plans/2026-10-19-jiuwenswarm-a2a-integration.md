@@ -324,8 +324,29 @@ allowance before egress; once spent, a second request is refused with zero *addi
 The first completed attempt still counts in the reported physical attempts. The focused fake
 transport regressions cover both expired deadline modes and a valid within-budget re-ask.
 
-**Still open.** Server-side effect-disablement is attested, not proven; usage is unknown; there
-is no task reconciliation, cancellation proof or recovery across restart, so ambiguous sends stay
-permanent failures. The offline gate was green (`ruff`, `mypy --strict`, `lint-imports`, full
-`pytest`) and the work merged as [#1297](https://github.com/Jianyu010/PPMA/pull/1297)
-(commit `0a7a5b5e`).
+**Live run (2026-10-26).** Against the same loopback gateway (card version `v0.2.7`, permission
+rules denying `tools.bash` and `defaults.*`), a tool-bait prompt ("use your shell tool to run …")
+returned a completed task whose `response` artifact carried `[tool_call] bash`,
+`[PERMISSION_DENIED] Denied by rule: tools.bash` and `[tool_result:bash] …` as text parts before
+the answer. Two defects fell out of that reply, both fixed:
+
+- The parser reported those traces to the caller. They are working state, so they are now dropped
+  and a reply carrying nothing but traces is refused; the wire reply is the fixture
+  `tests/live/fixtures/jiuwenswarm/jiuwenswarm-tool-denied-reply.json`.
+- The gateway strips each streamed part, so an answer with spaces at part boundaries
+  (`echo ppma-probe` arrives as `` "`echo"`` + ``"ppma-probe`"``) was not recognised as a
+  restatement and was reported twice. The comparison now ignores whitespace between the parts;
+  the 2026-10-23 one-token case (`["pong", "pong"]`) still collapses.
+
+The run is also the first evidence of server-side enforcement: the deployment's own permission
+rules denied the call before the gateway answered, so the client saw a refusal rather than a
+result. That is evidence about *this* deployment, not proof about another one, so the owner
+attestation stays and the trace filter runs on every reply regardless.
+
+**Still open.** Server-side effect-disablement is attested, not proven for an arbitrary
+deployment; usage is unknown; the negative paths the issue asks for — remote error,
+pending/timeout, cancel, ambiguous submit and restart recovery — are still unrecorded live (the
+pinned release's task store is in-memory and its `cancel` only marks the A2A task canceled
+without interrupting the agent's work), so ambiguous sends stay permanent failures. The offline
+gate was green (`ruff`, `mypy --strict`, `lint-imports`, full `pytest`) and the work merged as
+[#1297](https://github.com/Jianyu010/PPMA/pull/1297) (commit `0a7a5b5e`).

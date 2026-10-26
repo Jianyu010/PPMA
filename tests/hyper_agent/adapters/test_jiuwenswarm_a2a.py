@@ -388,6 +388,112 @@ def test_the_recorded_wire_reply_is_read_as_one_answer() -> None:
     assert parse_final_response(response, response["id"], task["contextId"]) == "pong"
 
 
+def test_the_recorded_denied_tool_reply_reports_only_the_answer() -> None:
+    """The wire shows a refused tool call; PPMA reports the answer, never the trace (#807).
+
+    Recorded on 2026-10-26 against the pinned gateway whose permission rules deny ``tools.bash``
+    and ``defaults.*``: the response artifact opens with ``[tool_call]``, the
+    ``[PERMISSION_DENIED]`` text and ``[tool_result:…]``, then streams the answer one stripped
+    token per part.
+    """
+    path = (
+        Path(__file__).parents[2]
+        / "live"
+        / "fixtures"
+        / "jiuwenswarm"
+        / "jiuwenswarm-tool-denied-reply.json"
+    )
+    response = json.loads(path.read_text(encoding="utf-8"))
+    task = response["result"]["task"]
+    parts = [part["text"] for part in task["artifacts"][0]["parts"]]
+    report = parse_final_response(response, response["id"], task["contextId"])
+
+    assert parts[0].startswith("[tool_call] "), "the fixture must carry the tool event"
+    assert report == parts[-1]
+    assert "[tool_call]" not in report
+    assert "[tool_result" not in report
+    assert not report.startswith("[PERMISSION_DENIED]")
+    # The stripped stream is not the assembled part, so a naive restatement check would report
+    # the answer twice rather than once.
+    assert "".join(parts[:-1]) != parts[-1]
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        ["`echo", "ppma-probe`", "`echo ppma-probe`"],
+        ["alpha beta", "gamma", "alpha betagamma"],
+    ],
+)
+def test_a_stream_stripped_between_parts_is_reported_once(parts: list[str]) -> None:
+    """The gateway strips each part, so the stream can differ from the answer by whitespace only."""
+    response = {
+        "jsonrpc": "2.0",
+        "id": "r1",
+        "result": {
+            "task": {
+                "id": "t1",
+                "contextId": "c1",
+                "status": {"state": "TASK_STATE_COMPLETED"},
+                "artifacts": [{"name": "response", "parts": [{"text": p} for p in parts]}],
+            }
+        },
+    }
+    assert parse_final_response(response, "r1", "c1") == parts[-1]
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        ["[tool_call] bash"],
+        ["[tool_call] bash", "[PERMISSION_DENIED] Denied by rule: tools.bash"],
+        ["[tool_result:bash] output"],
+    ],
+)
+def test_a_reply_carrying_only_tool_traces_is_refused(parts: list[str]) -> None:
+    """With nothing but traces there is no answer, and the traces must not become one."""
+    response = {
+        "jsonrpc": "2.0",
+        "id": "r1",
+        "result": {
+            "task": {
+                "id": "t1",
+                "contextId": "c1",
+                "status": {"state": "TASK_STATE_COMPLETED"},
+                "artifacts": [{"name": "response", "parts": [{"text": p} for p in parts]}],
+            }
+        },
+    }
+    with pytest.raises(PermanentInferenceError, match="tool traces"):
+        parse_final_response(response, "r1", "c1")
+
+
+def test_a_tool_trace_before_the_answer_is_dropped(tmp_path: Path) -> None:
+    """A refused or completed tool call is working state: the report is the answer after it."""
+
+    def response(payload: dict[str, Any]) -> dict[str, Any]:
+        return _result(
+            payload,
+            artifacts=[
+                {
+                    "name": "response",
+                    "parts": [
+                        {"text": "[tool_call] bash"},
+                        {
+                            "text": "[tool_result:bash] [PERMISSION_DENIED] "
+                            "Denied by rule: tools.bash"
+                        },
+                        {"text": "the answer"},
+                    ],
+                }
+            ],
+        )
+
+    result = asyncio.run(_harness(FakeTransport(response)).run(_envelope(tmp_path)))
+    assert result.report == "the answer"
+    assert "tool_call" not in result.log
+
+
 def test_a_reply_that_echoes_a_large_prompt_is_still_read(tmp_path: Path) -> None:
     """The gateway echoes the submitted message under task.history, not the answer (#807 F1)."""
 

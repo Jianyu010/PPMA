@@ -544,6 +544,15 @@ unanswered send is reported as ambiguous rather than retried.
 part, while a picture, a binary file or a URI the remote would have to fetch is refused before
 the prompt is built, rather than answered without it.
 
+**Tool traces.** When the gateway's agent calls a tool, the pinned release appends the event to
+the same `response` artifact as plain text — `[tool_call] bash`, `[tool_result:bash] …`, and, for
+a call the deployment's permission rules refuse, `[PERMISSION_DENIED] Denied by rule: tools.bash`.
+Those parts are working state: the parser drops them before building the answer, and a reply that
+carries nothing but traces is refused rather than reported. A dispatch therefore shows the answer
+even when the deployment denied a tool call, and never shows what the deployment did with its
+tools. The streamed parts are stripped by the gateway, so the assembled last part is recognised
+as the answer even when whitespace was lost between the tokens.
+
 **Health and Test connection.** `GET /_local/engines/health` reads the gateway's Agent Card
 (same-origin, pinned protocol, token attached) instead of spending an inference call; its detail
 names the endpoint as reachable or the refusal reason. **Test connection** still performs one
