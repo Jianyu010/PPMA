@@ -1,0 +1,35 @@
+id: pause-then-resume
+title: Pause buffers inputs and resumes in a fresh attempt
+tier: nightly
+status: probation
+implementation: in-suite
+differs_by: state
+platforms:
+- linux
+backends:
+- fake
+budget:
+  calls: 1
+  minutes: 2
+setup:
+  profile: fake
+  environment:
+    PPMA_MISSIONS: 'on'
+  state_source: Core committed records and owner HTTP; entrypoint assertions are authoritative
+  pytest_entrypoint: tests/api/test_missions_integration_loop.py::test_owner_pause_buffers_routed_events_and_resume_uses_a_new_attempt
+steps:
+- request: pause/resume with a retained checkpoint and buffered event
+- wait: settled
+predicates:
+- missions:
+    path: lifecycle
+    value: running
+- missions:
+    path: new_attempt
+    value: true
+- missions:
+    path: buffered_input_delivered
+    value: true
+source_tests:
+- tests/api/test_missions_integration_loop.py
+entrypoint: tests/scenarios/missions_run.py::run

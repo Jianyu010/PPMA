@@ -338,8 +338,8 @@ once its blocking correctness findings are fixed; acceptance does not waive thos
 - Disabling Missions preserves existing managed task, attempt, lock and workspace records. It
   neither reconciles an unknown process as stopped nor replays it through the legacy runner.
   Managed recovery and owner controls require Missions to be enabled again.
-- Default-on rollout needs an owner decision after at least one green nightly including
-  `make live`. This repair supplies offline regressions, not that live acceptance evidence.
+- Default-on remains a separate owner decision. The measurable graduation and dated legacy
+  sunset plan below replaces the earlier one-night minimum; no flag flip is made by this PR.
 - Canonical resource locking is not complete: the current implementation uses the conservative
   space-wide `unknown-resource` lock, so tasks may serialize. Per-resource identities and aliases
   remain work in #1492, not a relaxation permitting conflicting execution.
@@ -354,3 +354,40 @@ once its blocking correctness findings are fixed; acceptance does not waive thos
 These are explicit implementation gaps against the accepted design, not silent changes to its
 security, provenance, confirmed-stop or Core-only commit requirements. The remaining protocol,
 routing, supervision, UX and code-health gaps are itemized in #1492.
+
+### Graduation and legacy sunset plan (A1, 2026-10-26)
+
+Delivery owner: Evelynn-V; rollout approval remains with the owner. The first target default-on
+review is **2026-11-17**. These are scheduled review/removal targets, not a claim of live proof.
+
+1. **Every nightly**, `nightly.yml` runs its `missions-fake` job with `backend=fake`,
+   `tier=nightly`, and `PPMA_MISSIONS=on`. Eight in-suite reservoir cases cover pause/resume,
+   revoke, killed-process SQLite recovery, route copy, uncleared-event capacity, forged App
+   controls, durable artifacts and coalesced decision races. Their failure fails the nightly
+   report and prevents its tag. The runner exports committed-state observations and evaluates
+   the YAML `missions` predicates; a skipped test or absent observation fails closed.
+2. **Every Tuesday at 15:00 UTC**, `cadence-evidence.yml` runs its independent `missions-weekly` job on the authenticated
+   green Nightly SHA for the weekly
+   `missions-dispatch-kinds/dispatch-with-review` case with the real OpenAI-compatible engine
+   and `PPMA_MISSIONS=on`. Its single real `mission.run` proposal traverses the managed peer and
+   deterministic Core review. A manual `claude-code` weekly row exercises the same entrypoint.
+   This bounded smoke does not claim Commander tooling, sandbox/workspace acceptance or the
+   complete issue-to-PR story. The broader generic cadence runner/evidence gates remain separate.
+3. **Default-on exit criteria:** at least 14 consecutive green fake nightlies and **three
+   consecutive green real-engine weeklies on the same case hash**, a green current nightly
+   including `make live`, real north-star acceptance evidence (#1492 I), and closed default-on
+   safety gaps: egress clearance, authorized Commander controls plus a live routed use case,
+   and supported owner reconciliation/status for UNKNOWN attempts. A3/A4 must have delivered
+   their invariant/state-machine checks (#1518, #1519). The owner reviews the evidence and
+   enables the new default in a separate PR. Missing evidence leaves the product default off.
+4. **Legacy retirement target: 2026-12-01**, after at least 14 green default-on days. Remove the
+   legacy DispatchRunner execution route and dual routing tests in a dedicated PR; retain only
+   reusable lower-level execution code still needed by Missions. Delivery owner: Evelynn-V.
+   If graduation is not achieved by the target, open a dated ADR rollout amendment before
+   **2026-11-30**, naming the blocking issues and a replacement removal date. Do not silently
+   extend the duplicate paths or remove the fallback before supported migration/reconciliation.
+
+Until one real routed user capability lands, freeze expansion of the current 13 record types.
+The next capability increment is Commander Mission tools plus “watch CI on my PR” end to end,
+not another protocol layer (#1492 L/A2). The ownership and single-state-machine follow-ups are
+filed and assigned to Evelynn-V in #1518 and #1519. No new public API is authorized here.

@@ -327,6 +327,7 @@ class MissionInput(_Record):
     def open(self) -> bool:
         """Whether the input still needs delivery or an accepted processing claim."""
         return self.phase is not InputPhase.PROCESSED and self.disposition not in {
+            InputDisposition.BLOCKED,
             InputDisposition.DISPOSED,
             InputDisposition.REJECTED,
         }

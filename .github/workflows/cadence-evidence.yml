@@ -263,3 +263,55 @@ jobs:
             ${{ runner.temp }}/weekly-scenarios/scenario-execution.json
           retention-days: 30
           if-no-files-found: error
+
+  # One bounded Mission real-engine smoke runs independently of documented-only reservoir seeds.
+  # Existing main-only gate hook admits this workflow; no new server-side allowlist deployment.
+  missions-weekly:
+    needs: audit
+    if: ${{ needs.audit.result == 'success' && github.ref == 'refs/heads/main' }}
+    runs-on: [self-hosted, ppma-gate]
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      PPMA_MISSIONS: 'on'
+      TIER: weekly
+      BACKEND: openai-compat
+      CANDIDATE_SHA: ${{ needs.audit.outputs.sha }}
+      PPMA_LIVE_AGENT: openai
+      PPMA_LLM_BASE_URL: ${{ vars.SOAK_LLM_BASE_URL || 'http://127.0.0.1:18081/v1' }}
+      MISSION_MODEL: ${{ vars.SOAK_MODEL }}
+    steps:
+      - name: Fetch the exact candidate (API archive, no git)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+            curl -fsSL --config - --connect-timeout 10 --max-time 120 --retry 3 --retry-all-errors \
+            -o "$RUNNER_TEMP/missions-tree.tar.gz" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$CANDIDATE_SHA"
+          tar -xzf "$RUNNER_TEMP/missions-tree.tar.gz" -C "$GITHUB_WORKSPACE" \
+            --strip-components=1 --no-same-owner
+      - name: Install locked dependencies
+        run: uv sync --locked
+      - name: Execute reservoir cases and committed-state predicates
+        run: |
+          set -euo pipefail
+          if [ -n "$MISSION_MODEL" ]; then export PPMA_LLM_MODEL="$MISSION_MODEL"; fi
+          uv run python -m tests.scenarios check
+          uv run python -m tests.scenarios.missions_run \
+            --tier "$TIER" --backend "$BACKEND" --output .ppma/missions-cadence
+      - name: Publish diagnostics (not release attestation)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: missions-${{ github.run_id }}-${{ github.run_attempt }}-openai-compat
+          path: |
+            .ppma/missions-cadence/run.json
+            .ppma/missions-cadence/*/missions.json
+            .ppma/missions-cadence/*/junit.xml
+            .ppma/missions-cadence/*/pytest.log
+          if-no-files-found: error
+          retention-days: 30

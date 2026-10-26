@@ -167,6 +167,13 @@ async def test_default_path_executes_and_reviews_the_real_missions_peer(tmp_path
         assert status == 200
         assert url in "".join(frame.data for frame in frames)
         assert len(harness.envelopes) == 1
+        from tests.scenarios.missions_observation import observe
+
+        observe(
+            workspace_reclaimed=not workspace.exists(),
+            artifact_download_status=download.status,
+            unauthorized_status=unauthorized.status,
+        )
 
         # Keep a real committed PPMA trace beside pytest's retained temp data for manual review.
         snapshot = {
@@ -272,6 +279,15 @@ async def test_owner_pause_buffers_routed_events_and_resume_uses_a_new_attempt(
         assert any("A new date" in item.content for item in harness.envelopes[-1].context)
         assert harness.envelopes[-1].workspace == workspace
         assert (workspace / "checkpoint.txt").read_text(encoding="utf-8") == "kept across pause"
+        from tests.scenarios.missions_observation import observe
+
+        observe(
+            lifecycle=task["lifecycle"],
+            new_attempt=task["binding"]["attempt_id"] != old_attempt,
+            buffered_input_delivered=any(
+                "A new date" in i.content for i in harness.envelopes[-1].context
+            ),
+        )
         harness.finish.set()
         await v0.wait_for(lambda: not workspace.exists())
 
@@ -293,6 +309,37 @@ async def test_owner_revoke_fences_epoch_and_stops_the_actual_execution(tmp_path
         await v0.wait_for(stopped)
         await v0.wait_for(lambda: _no_locks(app))
         assert len(harness.envelopes) == 1
+        from ppma.common import mission_protocol as wire
+        from ppma_contracts.ids import new_ulid
+        from tests.scenarios.missions_observation import observe
+
+        before = await v0.records(app, "mission_tasks/")
+        late = await app.state.runtime.missions.submit(
+            wire.MissionToCore(
+                message_id=new_ulid(),
+                space=v0.SPACE,
+                task_id=task["task_id"],
+                owner_epoch=old_epoch,
+                task_revision=task["task_revision"],
+                dispatch_id=task["binding"]["dispatch_id"],
+                attempt_id=task["binding"]["attempt_id"],
+                occurred_at=datetime.now(UTC),
+                type="input.progress",
+                payload=wire.InputProgressPayload(
+                    delivery_keys=("late-logical-input",), phase=wire.InputPhase.FAILED
+                ),
+            )
+        )
+        assert late.status is wire.SubmitStatus.REJECTED
+        assert late.error is not None
+        assert late.error.code is wire.MissionErrorCode.STALE_OWNER
+        assert await v0.records(app, "mission_tasks/") == before
+        observe(
+            lifecycle=task["lifecycle"],
+            epoch_advanced=task["owner_epoch"] == old_epoch + 1,
+            stop_confirmed=await stopped(),
+            stale_epoch_rejected=late.error.code is wire.MissionErrorCode.STALE_OWNER,
+        )
 
 
 async def _no_locks(app: Any) -> bool:

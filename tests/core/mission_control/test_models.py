@@ -568,11 +568,10 @@ def test_scope_and_route_and_attempt_predicates() -> None:
     assert not mission_attempt().model_copy(update={"condition": ExecutionCondition.STOPPED}).live
 
 
-def test_input_is_open_until_it_is_disposed_or_rejected() -> None:
+def test_input_is_open_until_it_is_blocked_disposed_or_rejected() -> None:
     assert mission_input().open
-    for closed in (InputDisposition.DISPOSED, InputDisposition.REJECTED):
+    for closed in (InputDisposition.BLOCKED, InputDisposition.DISPOSED, InputDisposition.REJECTED):
         assert not mission_input().model_copy(update={"disposition": closed}).open
-    assert mission_input().model_copy(update={"disposition": InputDisposition.BLOCKED}).open
 
 
 def test_control_is_fenced_to_the_epoch_it_targets() -> None:

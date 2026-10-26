@@ -669,3 +669,9 @@ in that space. Paths on the owner's filesystem are not accepted. Request-box ans
 these links; the GUI downloads them with the owner header and never puts credentials in a URL.
 Feed accepts both plain and Markdown-escaped artifact links and renders a download button.
 Use that button: opening the internal URL directly does not supply the owner header.
+
+Blocked Mission route observations are retained as reference/reason only, without unauthorized
+content. They do not consume the 1,000 pending-input capacity or eligible delivery batch (#1477).
+Before disabling Missions, reconcile any live/UNKNOWN attempt: off preserves records but does
+not hand those tasks to legacy execution, and legacy work does not consult managed locks.
+The remaining owner reconciliation interface is tracked in #1492 L/A5.

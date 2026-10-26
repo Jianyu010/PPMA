@@ -208,14 +208,19 @@ class MissionScanner:
                         )
                         changes[key] = item
                         pending.append(item)
-                        count += 1
+                        count += int(item.open)
                 cursor = entry.seq
             # One assignment per binding and logical key, shared by all overlapping routes.
             if task.binding is not None and task.lifecycle in (
                 wire.TaskLifecycle.RUNNING,
                 wire.TaskLifecycle.WAITING,
             ):
-                for item in sorted(pending, key=lambda x: x.ledger_seq)[:64]:
+                eligible = (
+                    item
+                    for item in sorted(pending, key=lambda x: x.ledger_seq)
+                    if item.open and item.content is not None and route.route_id in item.route_refs
+                )
+                for item in list(eligible)[:64]:
                     if (
                         not item.open
                         or item.content is None

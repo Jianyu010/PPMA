@@ -6,7 +6,12 @@ bootstrap, rather than requiring a hand-assembled fake peer.
 
 Since PR #1477 the managed stack is opt-in: set `PPMA_MISSIONS=on`. The default/off path keeps
 legacy dispatch and preserves managed attempts without replay. The integration suite explicitly
-opts in; `tests/bootstrap/test_missions_rollout.py` covers default, off, on and safe rollback.
+opts in; `tests/bootstrap/test_missions_rollout.py` covers default, off, on and state retention.
+**Reconcile before turning off.** A live/UNKNOWN managed attempt is retained with its dispatch
+and Worker, not handed to legacy execution. Legacy dispatches do not consult managed locks.
+If already off, re-enable Missions to inspect/recover the task, establish actual stop evidence,
+and finish its managed control before disabling. There is no general owner reconcile tool yet
+(#1492 L/A5): never edit SQLite or infer STOPPED from a missing process handle.
 
 ## Offline acceptance
 
@@ -77,3 +82,28 @@ engine/model overrides and changes to work identity are refused.
 
 The older restart/workspace tests explicitly exercise pre-managed legacy dispatch compatibility.
 They do not authorize replaying a managed attempt after loss of its process handle.
+
+## Executable reservoir cases (PR #1477 latest architecture review)
+
+`tests/scenarios/missions-lifecycle-control` contains eight distinct Linux/fake nightly cases.
+Each is `in-suite`: its pytest entrypoint performs the declared setup and steps against real
+Core commits/SQLite/owner HTTP (the scanner and wake races use focused Core fixtures), exports
+actual observations to the `missions` source, and the adapter checks every manifest predicate.
+The process-restart case really kills a separate service process and restarts on its SQLite data.
+No Missions protocol type is added for testing. Cases start in probation; one green weekly is
+still needed for promotion under the repository standard. This job does not manufacture release
+attestations or promote cases. Existing `test_mission_story_*.py` remain complementary coverage.
+
+```sh
+uv run python -m tests.scenarios check
+uv run python -m tests.scenarios.missions_run --tier nightly --backend fake --output .ppma/missions-local-UNIQUE
+# Paid, manual only; never part of make check:
+PPMA_LIVE_AGENT=openai uv run python -m tests.scenarios.missions_run --tier weekly --backend openai-compat --output .ppma/missions-weekly-UNIQUE
+```
+
+Output directories must be new, preventing stale PASS evidence from a previous attempt.
+The nightly runs the fake cadence job; Tuesday's existing cadence workflow executes one real
+mission ask with deterministic Core dispatch/review. It is a transport/real-engine smoke, not
+live north-star acceptance. Missing or skipped tests, missing state exports or false predicates
+fail the job. JUnit, observations, case hashes and SHA go to 30-day diagnostic artifacts.
+See ADR-0044's graduation section for the default-on criteria and 2026-12-01 legacy sunset target.

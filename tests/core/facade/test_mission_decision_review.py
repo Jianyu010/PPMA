@@ -124,6 +124,9 @@ async def test_mission_authority_race_reconsiders_and_preserves_user_action(
         assert found.value["resolution_ref"] is None
     assert await built.core._wake.run(h.SPACE, trigger="repeat") is None
     assert len(asks) == 2, "a stale wake cannot repeatedly fail or ask again"
+    from tests.scenarios.missions_observation import observe
+
+    observe(user_command_count=len(handled.decision.commands), reconsidered_asks=len(asks))
 
 
 @pytest.mark.anyio

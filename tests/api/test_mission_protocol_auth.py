@@ -83,5 +83,8 @@ async def test_app_token_cannot_submit_internal_control_result(
             )
             is None
         )
+        from tests.scenarios.missions_observation import observe
+
+        observe(mission_state_unchanged=after == before, internal_receipt_absent=True)
     finally:
         await built.runtime.stop()

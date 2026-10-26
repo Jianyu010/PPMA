@@ -654,6 +654,24 @@ intents receive non-retryable dispositions instead of an endless retry loop.
 - **Not here:** the Missions process itself, review verdicts and model questions (the Core's
   Commander), lanes and timers (the Runtime).
 
+#### Managed-work authority and rollout follow-up (#1477 A1–A4)
+
+| Record | Authoritative fact | Link to the other records |
+|---|---|---|
+| Dispatch record | One dispatch's scheduling, staged result and Core review outcome | `mission_task_id` identifies managed work; dispatch status alone cannot prove physical stop |
+| Worker | Work/partition checkpoint, transcript and next pending turn | `running`/`current` refer to the dispatch under review, not an independent physical-process claim |
+| MissionTask | Task lifecycle, owner epoch, revision, scopes and current binding | Binding names the current dispatch/attempt; task terminality alone cannot free a possibly live attempt |
+| MissionAttempt | One execution's physical condition, status sequence and stop evidence | Attempt/task/dispatch/epoch must agree; UNKNOWN remains possibly live and retains protection |
+
+This describes current responsibilities, not a claim that all cross-record invariants are
+mechanically checked. #1518 (Evelynn-V) owns precise consistency checks at recovery and the
+ADR question of consolidating dispatch/task status. #1519 (Evelynn-V) owns removing the duplicate
+owner/protocol lifecycle state machines. Both are explicit post-merge work, not completed here.
+Managed Missions stays default-off. Nightly fake and weekly real-engine reservoir cases opt in;
+ADR-0044 records default-on exit criteria and the 2026-12-01 legacy retirement target.
+Blocked route observations keep their reason and no unauthorized content, but consume neither
+pending input capacity nor the bounded eligible assignment batch.
+
 ### Storage — `src/ppma/storage/` (Built)
 
 A thin translation layer to storage backends, the counterpart of HyperAgent for bytes. It keeps and

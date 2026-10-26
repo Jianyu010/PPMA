@@ -1,0 +1,72 @@
+"""Weekly real mission.run smoke: managed transport, real engine, deterministic Core review.
+
+This is not the north-star issue-to-PR acceptance. No model is called by PR checks.
+"""
+
+import asyncio
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from ppma.hyper_agent.adapters.harnesses.ask import AskHarness
+from ppma.hyper_agent.ports.harness import DispatchEnvelope, DispatchOutcome, DispatchResult
+from tests.api import system_helpers as v0
+from tests.api.test_missions_integration_loop import ControlledHarness, _agent, _start
+from tests.live.test_live import Counting
+from tests.live.test_live import _agent as live_agent
+from tests.scenarios.missions_observation import observe
+
+pytestmark = [pytest.mark.live, pytest.mark.anyio]
+
+
+class LiveMissionHarness(ControlledHarness):
+    """The mission alone calls the selected real engine, with no fake result replacement."""
+
+    def __init__(self, agent: Counting) -> None:
+        super().__init__()
+        self.inner = AskHarness(agent, clock=v0.utcnow)
+        self.results: list[DispatchResult] = []
+
+    async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
+        self.envelopes.append(envelope)
+        self.started.set()
+        result = await asyncio.wait_for(self.inner.run(envelope), timeout=240)
+        self.results.append(result)
+        return result
+
+
+async def test_managed_dispatch_with_real_engine_and_core_review(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PPMA_MISSIONS", "on")
+    counter = Counting(live_agent())
+    harness = LiveMissionHarness(counter)
+    async with v0.v0_backend(tmp_path, _agent()) as app:
+        task = await _start(app, harness)
+
+        async def reviewed() -> dict[str, Any] | None:
+            return next(
+                (
+                    r
+                    for r in (await v0.records(app, "staged_mission_results/")).values()
+                    if r["reviewed"]
+                ),
+                None,
+            )
+
+        result = await v0.wait_for(reviewed, timeout=300)
+        assert counter.started == 1, "one real mission ask; no unbounded retry or live Core calls"
+        assert counter.requests[0].task == "mission.run"
+        assert harness.results[0].outcome is DispatchOutcome.COMPLETED
+        assert harness.results[0].report.strip()
+        tasks = await v0.records(app, "mission_tasks/")
+        final = tasks["mission_tasks/" + task["task_id"]]
+        assert final["lifecycle"] == "completed"
+        assert result["reviewed"]
+        observe(
+            lifecycle=final["lifecycle"],
+            reviewed=result["reviewed"],
+            real_mission_calls=counter.started,
+            engine=counter.name,
+        )

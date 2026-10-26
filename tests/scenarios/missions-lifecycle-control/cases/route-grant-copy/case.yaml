@@ -1,0 +1,32 @@
+id: route-grant-copy
+title: Granted route copies an event without diverting normal intake
+tier: nightly
+status: probation
+implementation: in-suite
+differs_by: route
+platforms:
+- linux
+backends:
+- fake
+budget:
+  calls: 1
+  minutes: 2
+setup:
+  profile: fake
+  environment:
+    PPMA_MISSIONS: 'on'
+  state_source: Core committed records and owner HTTP; entrypoint assertions are authoritative
+  pytest_entrypoint: tests/api/test_missions_cadence.py::test_granted_route_copies_without_diverting_intake
+steps:
+- request: grant and install a route then post a matching event
+- wait: settled
+predicates:
+- missions:
+    path: input_registered
+    value: true
+- missions:
+    path: normal_intake_seen
+    value: true
+source_tests:
+- tests/api/test_missions_cadence.py
+entrypoint: tests/scenarios/missions_run.py::run

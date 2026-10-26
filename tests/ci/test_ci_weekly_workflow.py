@@ -204,3 +204,18 @@ def test_weekly_model_lookup_strips_poisoned_runner_pythonpath(tmp_path: Path) -
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_missions_weekly_uses_the_authenticated_candidate_and_explicit_live_row() -> None:
+    job = _jobs()["missions-weekly"]
+    assert job["needs"] == "audit"
+    assert "github.ref == 'refs/heads/main'" in job["if"]
+    assert job["env"]["CANDIDATE_SHA"] == "${{ needs.audit.outputs.sha }}"
+    assert job["env"]["PPMA_MISSIONS"] == "on"
+    assert job["env"]["TIER"] == "weekly"
+    assert job["env"]["BACKEND"] == "openai-compat"
+    commands = "\n".join(step.get("run", "") for step in job["steps"])
+    assert "tarball/$CANDIDATE_SHA" in commands
+    assert "tarball/$GITHUB_SHA" not in commands
+    assert "tests.scenarios.missions_run" in commands
+    assert job["permissions"] == {"contents": "read"}

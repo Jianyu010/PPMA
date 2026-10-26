@@ -99,3 +99,20 @@ Each corrected bug has a failing regression before its implementation change. F4
 passes on the original implementation. Focused tests, Linux `make check` and the pushed head's
 CI results are recorded in the PR description; neither passing static gates nor fake-model
 tests establish live acceptance. No failing test is skipped, xfailed or removed to pass the gate.
+
+## Latest architecture review follow-up (A1–A7, PR #1477)
+
+| Item | Resolution |
+|---|---|
+| B4 residual | BLOCKED is closed for capacity; scanner increments only open inputs and filters eligible assignments before its batch limit. Regressions with 1/70/1001 blocked events failed before the fix and pass after. |
+| J / A1 before merge | Eight executable fake nightly reservoir cases, state-source predicates, actual killed-process SQLite restart, and one weekly real-engine entrypoint. Nightly job is included in report/tag needs. Exactly one Use cases declaration is added to the PR. |
+| A1 written rollout | ADR lists the nightly set, weekly real ask, measurable default-on criteria, 2026-11-17 review target and 2026-12-01 legacy retirement target with an amendment deadline if blocked. Default remains off. |
+| A2 | Freeze additional protocol surface; next increment is Commander tools and a live CI-watching route. Implementation remains #1492. |
+| A3 | Authority map added to ARCHITECTURE.md; recovery consistency/consolidation work filed as #1518, assigned Evelynn-V. Not claimed implemented. |
+| A4 | One lifecycle state-machine implementation filed as #1519, assigned Evelynn-V. Not folded into this safety/scenario repair. |
+| A5 / B7 warning | .env.example and runbook explicitly require reconciliation before off, explain stranded UNKNOWN work and missing general reconcile interface; implementation remains #1492. |
+| A6 | Dedicated owner Trigger remains #1492 L; no second reasoning path is introduced. |
+| A7 | Integration-branch review/flagged-slice policy remains owner process work in #1492 L. |
+
+The paid weekly case is configured but not run during PR repair. Offline passes do not establish
+live acceptance, probation promotion, default-on readiness or release attestation.

@@ -65,6 +65,7 @@ PREDICATE_KINDS = frozenset(
         "install",
         "status",
         "artifact",
+        "missions",
     }
 )
 NIGHTLY_CALL_BUDGET = 300
@@ -422,6 +423,11 @@ def load_reservoir(root: Path) -> list[tuple[Scenario, list[tuple[Case, str]]]]:
                     _within(root.parent.parent, root.parent.parent, name)
                 if case.entrypoint is not None:
                     _entrypoint_file(root.parent.parent, case.entrypoint)
+                if "pytest_entrypoint" in case.setup:
+                    suite_entrypoint = case.setup["pytest_entrypoint"]
+                    if not isinstance(suite_entrypoint, str):
+                        raise ValidationProblem("pytest_entrypoint must be a Python selector")
+                    _entrypoint_file(root.parent.parent, suite_entrypoint)
                 digest = case_hash(scenario, case, assets, root)
                 fingerprint = _semantic_hash(scenario, case, assets, root, without_identity=True)
                 if fingerprint in hashes:

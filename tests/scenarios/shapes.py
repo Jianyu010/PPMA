@@ -89,7 +89,7 @@ def validate_predicate(kind: str, value: Any) -> None:
     Predicates nested in ``absent`` or ``order`` are checked the same way, so a malformed
     ``status`` cannot hide inside a wrapper.
     """
-    if kind == "status":
+    if kind in {"status", "missions"}:
         predicate = _mapping("status", value, {"path", "value"}, set())
         if not isinstance(predicate["path"], str) or not DOTTED_PATH_RE.match(predicate["path"]):
             raise ShapeError("status path must be a dotted path into /_local/status")
