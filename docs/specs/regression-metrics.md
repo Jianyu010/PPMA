@@ -6,6 +6,32 @@ runner is #1285; cadence wiring and artifact collection are #1284/#1288. Objecti
 `docs/standards/release-and-regression-testing.md` §4 and the runner contract at
 `docs/specs/regression-scenarios.md` §5.4/§7.3.
 
+## Current real-run measurement boundary (2026-10-26)
+
+The Weekly scenario executor (`tests/scenarios/runner.py`) now writes
+`wall_seconds` on **each actually attempted case**, measured by the parent
+with `time.monotonic_ns()` immediately before process spawn through the
+initial child wait or timeout. It excludes temporary-directory/input-output
+file operations, evidence parsing, and timeout cleanup/reaping. No
+`wall_seconds` is invented if process spawn fails or the wait is interrupted
+before a valid duration can be returned. This elapsed duration is not accepted
+from an entrypoint's returned JSON; completed and timed-out child attempts
+retain the parent measurement when the parent can finish recording.
+The redacted `scenario-execution.json` names
+`wall_measurement_source: parent_monotonic_ns`. A hard-killed parent retains
+its earlier atomic BLOCKED/inflight receipt, **not** a fictitious duration.
+
+This is a **real wall-time observation only**, not the v1 baseline `run.json`:
+the Weekly receipt lacks authenticated provider input/output/cache tokens,
+provider first-token timing, calibrated accuracy, per-child CPU/RSS and
+cost settlement. `OBSERVED_PASS` is not a trusted green run, and neither the
+publisher nor the five-run comparator should import these receipts as PASS.
+A complete v1 producer must bind all required measurements to exact Actions
+run/attempt, candidate SHA, case/fixture hash, pinned backend/model and a
+verified three-repeat PASS before publication. Missing metrics or unavailable
+real execution remains BLOCKED/NO_BASELINE, never inferred from zero or fake
+test fixtures. All thresholds remain advisory; this change enables no gate.
+
 ## Evidence contract, version 1
 
 `scripts/ci_regression_metrics.py` consumes the scenario runner's `run.json`. The runner should

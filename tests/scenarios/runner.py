@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from time import monotonic_ns
 from typing import Any
 
 from tests.scenarios.schema import BACKENDS, TIERS, Case, Scenario, backend_applies, load_reservoir
@@ -100,6 +101,7 @@ def _case_result(
         # -m must resolve the reviewed repository-local worker even with
         # PYTHONSAFEPATH=1. Never inherit an arbitrary runner PYTHONPATH.
         env["PYTHONPATH"] = str(root.resolve())
+        started_ns = monotonic_ns()
         try:
             process = subprocess.Popen(
                 [
@@ -124,6 +126,10 @@ def _case_result(
         except subprocess.TimeoutExpired:
             timed_out = True
             returncode = None
+        finally:
+            # Bound the measurement to process startup and the initial wait.
+            # Exclude timeout cleanup, evidence parsing and temporary-file I/O.
+            result["wall_seconds"] = round(max(0, monotonic_ns() - started_ns) / 1_000_000_000, 6)
         # Never signal a reaped successful worker: its PID may have been
         # recycled. On timeout, terminate the entire isolated process group.
         if timed_out or process.poll() is None:
@@ -246,6 +252,9 @@ def run(
         "agent_sha256": hashlib.sha256(agent.encode()).hexdigest(),
         "cases": [],
         "observed_calls_used": 0,
+        # Parent-owned monotonic wall time covers only a spawned child's lifecycle.
+        # Pre-spawn errors have no measurement; this is not provider latency.
+        "wall_measurement_source": "parent_monotonic_ns",
         # The count is only a lower bound if a worker failed without a receipt.
         "observed_calls_complete": True,
         "attempts_skipped": 0,
@@ -359,6 +368,8 @@ def run(
                         "state": "BLOCKED",
                         "reason": "attempt interrupted; physical call count unknown",
                     }
+                # _case_result measures the child lifecycle in the parent.
+                # No child spawned / interrupted wait => no invented duration.
                 observation["repeat"] = repeat
                 report["cases"].append(observation)
                 used = observation.get("calls_used")
