@@ -177,23 +177,31 @@ GITHUB_REPOSITORY=Jianyu010/PPMA GITHUB_TOKEN=<read-only-token> \
 
 The optional `--discover-prior` mode avoids manually collecting run IDs.
 It scans **at most the latest 100** successful main Nightly Actions run
-metadata records, filters for earlier completed Nightlies with an unexpired
-`regression-metrics-<run-id>-<attempt>` artifact, and selects at most 64
-newest source run IDs. It then invokes the **same** strict `collect()`
+metadata records, queries the exact artifact name for each successful
+Nightly, and selects at most 64 newest source run IDs with unexpired
+`regression-metrics-<run-id>-<attempt>` artifacts. Source discovery does **not**
+exclude runs created after (or at the same time as) the candidate: Actions
+reruns retain their original creation time, so only authenticated case
+`finished_at` values in the comparator can determine baseline precedence. It then invokes the **same** strict `collect()`
 authenticator on each selected source; discovery metadata alone is never
 PASS evidence. Missing/expired artifacts are counted and excluded, while
 ambiguous, malformed or tampered selected evidence is BLOCKED. The report
-records scan/source caps and missing/expired counts so a bounded scan cannot
+records scan/source caps, missing/expired counts and how many potential sources
+were created at/after the candidate's original Actions creation time. Exact-name
+server-side artifact filtering prevents unrelated artifacts from hiding metric
+evidence beyond the first two unfiltered pages. A capped selection can still
+omit comparable older runs; it never certifies exhaustive historical coverage.
+The report's limits are explicit so a bounded scan cannot
 be misrepresented as an exhaustive archive. A capped or sparse window may
 correctly return NO_BASELINE; older than 30-day artifacts require a separate
 durable authenticated archive, not a local cache substitution.
 
 ```bash
-GITHUB_REPOSITORY=Jianyu010/PPMA GITHUB_TOKEN=<read-only-token> \\
-  uv run --locked python -m scripts.ci_regression_evidence \\
-  --candidate-run-id <candidate-actions-run-id> \\
-  --candidate-sha <candidate-full-40-character-main-sha> \\
-  --discover-prior --case core-confidence/respond-once \\
+GITHUB_REPOSITORY=Jianyu010/PPMA GITHUB_TOKEN=<read-only-token> \
+  uv run --locked python -m scripts.ci_regression_evidence \
+  --candidate-run-id <candidate-actions-run-id> \
+  --candidate-sha <candidate-full-40-character-main-sha> \
+  --discover-prior --case core-confidence/respond-once \
   --out discovered-report.json --markdown-out discovered-summary.md
 ```
 
