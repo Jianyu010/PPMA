@@ -219,6 +219,21 @@ def test_no_workflow_puts_an_illegal_key_on_a_reusable_call_job() -> None:
             assert not illegal, f"{path.name}:{job_id} carries {sorted(illegal)}"
 
 
+def _referenced_inputs(text: str) -> set[str]:
+    """Input names a workflow reads as `inputs.<name>`.
+
+    `github.event.inputs.<name>` is the dispatch-only context, not an input either trigger
+    declares, and a comment is prose, so neither counts (#1293 F5).
+    """
+    code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    return set(re.findall(r"(?<!event\.)\binputs\.([A-Za-z0-9_-]+)\b", code))
+
+
+def test_referenced_inputs_ignores_the_dispatch_context_and_comments() -> None:
+    text = "a: ${{ inputs.alpha }}\nb: ${{ github.event.inputs.beta }}\n# inputs.gamma\n"
+    assert _referenced_inputs(text) == {"alpha"}
+
+
 def test_every_input_the_workflows_read_is_declared_by_each_trigger() -> None:
     """Missing-input negative: an undeclared input over a job is rejected, with zero jobs."""
     for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
@@ -233,7 +248,7 @@ def test_every_input_the_workflows_read_is_declared_by_each_trigger() -> None:
             if trigger not in triggers:
                 continue
             declared = set((triggers[trigger] or {}).get("inputs") or {})
-            referenced = set(re.findall(r"\binputs\.([A-Za-z0-9_-]+)\b", text))
+            referenced = _referenced_inputs(text)
             assert referenced <= declared, f"{path.name}:{trigger} omits {referenced - declared}"
 
 
