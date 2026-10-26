@@ -44,9 +44,6 @@ def test_weekly_executes_full_gate_and_fails_closed_without_scenario_runner() ->
     assert "steps.scenarios.outcome == 'success'" in steps["live"]["if"]
     for name in ("check", "scenarios", "soak", "live"):
         assert steps[name].get("continue-on-error") is not True
-    # #1285 currently only supports check/index: a missing runner must fail,
-    # rather than converting documented cases into a false Weekly PASS.
-    assert "run" not in ("check", "index")
 
 
 def test_report_cannot_write_tags_or_authorize_release() -> None:
@@ -54,7 +51,9 @@ def test_report_cannot_write_tags_or_authorize_release() -> None:
     assert weekly["permissions"] == {"actions": "read", "contents": "read"}
     assert "contents: write" not in WORKFLOW.read_text(encoding="utf-8")
     report = next(
-        step for step in weekly["steps"] if step["name"] == "Write redacted SHA-bound execution receipt"
+        step
+        for step in weekly["steps"]
+        if step["name"] == "Write redacted SHA-bound execution receipt"
     )
     assert "always()" in report["if"]
     assert '"state": "BLOCKED"' in report["run"]
