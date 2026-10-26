@@ -160,7 +160,7 @@ entrypoint: null                # "tests/scenarios/<scenario>/cases/<case>/case.
 | `quarantine` | when quarantined | `owner`, `since` (the date it was set or renewed), `until` (at most 14 days after `since`), `reason` |
 | `differs_by` | yes | forces the author to say why this is a separate case, not a repeat |
 | `platforms` | yes | values: `linux`, `macos`, `windows` |
-| `backends` | yes | the backend labels the run is configured with; `any` matches every one |
+| `backends` | yes | the backend labels the run is configured with; `any` matches every live one, never `fake` (§7.1) |
 | `repeats` | no, default 3 | nightly uses 1 repeat whatever this says (§9) |
 | `budget.calls`, `budget.minutes` | yes | summed over `nightly` cases for the nightly budget (§11.1) |
 | `setup` | yes | §5.2 |
@@ -209,6 +209,9 @@ Steps run in order. Each is one key:
 | `wait: settled` | the soak's settle barrier, repeated until idle and the ledger stops growing | `POST /_local/settle` |
 | `wait: {seconds: n}` | wall wait, for `until` and plan-step cases; at most `budget.minutes` | — |
 | `parallel: [<step>, …]` | posts the listed steps at once | as above |
+| `restart: true` or `restart: {signal: term \| kill}` | stops the server and starts it again on the same data directory; `term` (the default, and `true`) is a graceful stop, `kill` a crash (`SIGKILL`) | the runner's own process control, never an HTTP route |
+| `engine: {set: <kind> \| dead_url \| restore}` | switches the main engine to `openai`, `claude-code`, `codex`, `opencode`, `jiuwenswarm` or `fake`; `dead_url` points it at an address nothing answers (an outage); `restore` puts back the engine saved before the case's first `engine` step | `PUT /_local/engines/main` |
+| `wait: {until: <predicate>, seconds?: n}` | polls one predicate (§8.2) until it holds; fails `FAIL` with reason `wait_timeout` after `seconds` (default: the case's remaining `budget.minutes`) | the predicate's own read |
 | `gui: {action, role, name, value?}` | one control in `/app/`, by ARIA role and **exact** accessible name; `action` is `click`, `fill` (a `textbox` plus `value`) or `expect` (waits for it to be visible). `role` is one of `button`, `menuitem`, `textbox`, `heading`, `dialog`, `checkbox`, `link`, `status`; `name` is one string or `{en, zh}` | the case's browser run (`tests/scenarios/gui_browser.py`), never an HTTP route |
 
 A case ends with an implicit `wait: settled`. A step the server rejects (non-2xx) makes the case
@@ -319,6 +322,9 @@ A case is selected when all hold:
    is omitted from its vote and listed in `run.json.not_applicable` with a `case` key when
    other cases from the same scenario do apply;
 4. `--backend` is in its `backends` or it says `any`; otherwise it is likewise **not applicable**.
+   `any` means any **live** backend and never matches `fake`; a `--backend fake` run selects only
+   cases that list `fake`, and `--agent fake` is valid only with `--backend fake` (the run then
+   starts `ppma serve --profile fake`, which makes no model calls).
    An applicable case with no available runner, reachable backend or judge is `BLOCKED`, not PASS;
 5. `status` is `active`, `probation` (runs, does not count) or `quarantined` (runs, does not
    count while today ≤ `quarantine.until`; after that the runner treats it exactly as `active`:
@@ -451,6 +457,8 @@ Predicates read state, never prose. Each is one key and a matcher:
 | `app_received` | commands a stand-in app received | `app`, `tool`, `args` (dotted path → value), `count` |
 | `surface` | the external surface (`about_me`) | `category`, `text` (`~regex`), `count` |
 | `order` | ledger order | `before: <predicate>`, `after: <predicate>` |
+| `status` | `/_local/status` | `path` (dotted path, e.g. `backup.last.state`), `value` (scalar, `null` or `~regex`); both required |
+| `artifact` | the run's artifact directory (ledger export, logs, report), as a regex grep | `pattern` (regex, required), `files` (glob inside the artifact directory; default every file), `count`. `artifact: {pattern: …, count: 0}` is the shape of `no_secrets`-style checks |
 | `absent` | any of the above | wraps one predicate; passes when it matches nothing |
 
 `count` is an integer or a comparison string (`">=1"`, `"0"`, `"<=2"`); default `">=1"`.
@@ -621,7 +629,10 @@ No model calls, no network (invariant 12):
 
     A floor-meeting case must apply to a **platform/backend row run by that cadence** (§1, §15):
     - For `nightly` and `weekly` floors, match the pinned Linux + `openai-compat` row (or use
-      `backends: [any]`). A Windows-only or other-backend case cannot meet those floors.
+      `backends: [any]`), **or** the deterministic Linux + `fake` row that the separate fake
+      nightly job runs (§13 D7, §15): a case whose only backend is `fake` and whose platforms
+      include `linux` meets a nightly or weekly floor. A Windows-only or other-backend case cannot
+      meet those floors.
     - For `biweekly` and `manual` floors, match **at least one supported biweekly matrix row**;
       the nightly Linux row is not required. Each applicable platform/backend row listed by a
       counted manual case still needs its own current sign-off (§6, §9).
@@ -638,7 +649,12 @@ No model calls, no network (invariant 12):
    attempt plus a reserve for its one retry, §7.2) is at most `NIGHTLY_CALL_BUDGET`, and twice the
    summed `budget.minutes` at most `NIGHTLY_MINUTE_BUDGET` (constants in `schema.py`; start at 300
    calls and 45 minutes, §13 D5). The nightly passes `--max-calls NIGHTLY_CALL_BUDGET`, so the
-   run's hard cap and the checked budget are the same number.
+   run's hard cap and the checked budget are the same number. **Fake-profile cases** (every
+   listed backend is `fake`, §13 D7) are left out of both sums: they run in a separate nightly
+   job, and twice the summed `budget.minutes` of the non-retired **nightly-tier** fake-only cases
+   (in non-retired scenarios) is at most `NIGHTLY_FAKE_MINUTE_BUDGET` (45, in `schema.py`).
+   Weekly- and biweekly-tier fake cases are not summed; their jobs are bounded by their own
+   timeouts (#1487).
 8. **Expected failures:** validate each `expect_failures[].predicate` as a zero-based index into
    `predicates` that positively asserts the named failure on its actual source; reject unrelated
    or non-positive predicates. For `setup.inbox_user: silent`, require an unfiltered
