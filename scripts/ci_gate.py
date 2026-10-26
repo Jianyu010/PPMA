@@ -50,7 +50,8 @@ success only when a fresh read shows the head and base it judged. The sweep does
 ``mergeable`` (an unknown one still gets every other check, and never success), rotates where it
 starts, and stops after ``SWEEP_BUDGET_S``, so it ends inside its job's timeout. When the head has
 no review because its review run ended without one (the reviewer could not run, #927), the sweep
-re-runs that run, at most until its ``REVIEW_RERUNS``-th attempt (``rerun_review``).
+re-runs that run, at most until its ``REVIEW_RERUNS``-th attempt (``rerun_review``), and only once
+the head's static ``check`` passed: the review's preflight refuses a red one (#1529).
 
 ``merge-gate`` is a commit status. Because a status belongs to one commit, a new push leaves the
 new head without a green ``merge-gate``, which is what makes it safe to require. For the same
@@ -109,6 +110,11 @@ RETRY_5XX = frozenset({500, 502, 503, 504})  # a transient server error, worth o
 RETRY_DELAYS_S = (1.0, 2.0, 4.0)  # 4 tries in all for a read GitHub keeps failing
 REVIEW_LOOKUPS = 2  # extra lookups of the review run when GitHub lists none for a reviewed head
 NOT_FROM_MAIN = "the OpenCode review of this commit did not come from main's review workflow"
+# The static-analysis job of ``ci.yml`` (`make lint`, `make types`, `make arch`, ...), the first
+# of the required tier-1 checks (`REQUIRED_CHECKS=check,hygiene`): the review preflight admits a
+# review only when it passed on the head, and the sweep spends a review re-run only then (#805,
+# #1529).
+STATIC_CHECK = "check"
 
 
 class BudgetSpent(Exception):
@@ -520,7 +526,9 @@ def rerun_review(gh: GitHub, sha: str, now: float | None = None) -> str:
 
     Called by the sweep only, for a head that has no OpenCode review. The run is re-run (same
     ``pull_request_target`` event, so its review counts) when it completed as success, failure or
-    timed out, has had fewer than ``REVIEW_RERUNS`` attempts and ended ``REVIEW_RERUN_AFTER_S`` ago.
+    timed out, has had fewer than ``REVIEW_RERUNS`` attempts, ended ``REVIEW_RERUN_AFTER_S`` ago,
+    and the head's static ``check`` already passed: the review's own preflight refuses a red or
+    still-running check, so before that a re-run spends an attempt to produce nothing (#1529).
     A run still going, a cancelled one (a newer push replaced it) and skipped runs (other labels)
     are left alone.
     """
@@ -532,6 +540,10 @@ def rerun_review(gh: GitHub, sha: str, now: float | None = None) -> str:
         and r.get("conclusion") != "skipped"
     ]
     if not runs:
+        return ""
+    if tier1_problems(gh.check_runs(sha), [STATIC_CHECK]):
+        # One model call per PR (#805): it waits until the check it is guarded by has passed.
+        print(f"auto: {sha[:7]} has no review; `{STATIC_CHECK}` has not passed; not re-running")
         return ""
     run = max(runs, key=lambda r: str(r.get("run_started_at") or r.get("created_at") or ""))
     attempt = int(run.get("run_attempt") or 1)
