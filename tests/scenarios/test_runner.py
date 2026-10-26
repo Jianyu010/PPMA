@@ -288,7 +288,9 @@ def test_isolated_worker_imports_and_executes_from_pinned_root(
     package.mkdir(parents=True)
     (package.parent / "__init__.py").write_text("")
     (package / "__init__.py").write_text("")
-    shutil.copyfile(Path(runner.__file__).parent / "case_worker.py", package / "case_worker.py")
+    shutil.copyfile(
+        Path(runner.__file__).parent / "case_worker.py", package / "case_worker.py"
+    )
     (package / "synthetic_case.py").write_text(
         "def run(case, context):\n"
         "    return {'steps': [True], 'predicates': [True], "
