@@ -136,9 +136,13 @@ def test_forged_high_score_and_digest_do_not_change_genuine_failure() -> None:
         assert result.reason == "partial_evidence"
 
     # Independently proven failures keep their precedence over corrupt judge data.
-    predicate = replace(original, attempts=(replace(original.attempts[0], predicates_passed=False),))
+    predicate = replace(
+        original, attempts=(replace(original.attempts[0], predicates_passed=False),)
+    )
     assert vote_case(predicate, pin, tier="weekly", today=TODAY).verdict == "FAIL"
-    provider = replace(original, attempts=(replace(original.attempts[0], failure_kind="provider_error"),))
+    provider = replace(
+        original, attempts=(replace(original.attempts[0], failure_kind="provider_error"),)
+    )
     assert vote_case(provider, pin, tier="weekly", today=TODAY).verdict == "FAIL"
     hard = replace(
         original,
