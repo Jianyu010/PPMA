@@ -132,6 +132,32 @@ def test_wrong_sha_and_non_green_verdict_refuse_output() -> None:
             stage_records(run_file, tmp / "two", expected_sha=SHA, actions_run_id=42, attempt=2)
 
 
+@pytest.mark.parametrize("child", ["scenario", "active_case"])
+def test_top_level_pass_cannot_publish_a_non_green_child(child: str) -> None:
+    """A PASS wrapper cannot hide a failing scenario or active case."""
+    with tempfile.TemporaryDirectory() as root:
+        tmp = Path(root)
+        report = example_run()
+        if child == "scenario":
+            report["scenarios"].append(
+                {"id": "failed-sibling", "verdict": "FAIL", "cases": []}
+            )
+        else:
+            report["scenarios"][0]["cases"].append(
+                {"id": "failed-active", "status": "active", "verdict": "FAIL"}
+            )
+        output = tmp / "publish"
+        with pytest.raises(MetricsError, match="non-green"):
+            stage_records(
+                _write(tmp, report),
+                output,
+                expected_sha=SHA,
+                actions_run_id=42,
+                attempt=2,
+            )
+        assert not output.exists()
+
+
 def test_two_repeats_and_nonfinite_metrics_never_publish() -> None:
     with tempfile.TemporaryDirectory() as root:
         tmp = Path(root)
