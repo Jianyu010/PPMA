@@ -71,7 +71,8 @@ def test_report_cannot_write_tags_or_authorize_release() -> None:
     assert "git/refs" not in WORKFLOW.read_text(encoding="utf-8")
     upload = weekly["steps"][-1]
     assert upload["uses"] == "actions/upload-artifact@v4"
-    assert upload["with"]["path"] == "${{ runner.temp }}/weekly-execution.json"
+    assert "${{ runner.temp }}/weekly-execution.json" in upload["with"]["path"]
+    assert "${{ runner.temp }}/weekly-scenarios/scenario-execution.json" in upload["with"]["path"]
 
 
 def test_python_receipts_never_import_from_reused_workspace() -> None:
