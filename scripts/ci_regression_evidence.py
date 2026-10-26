@@ -242,8 +242,10 @@ def main(argv: list[str] | None = None) -> int:
         # Never include tokens, API response bodies or private runner paths.
         parser.exit(2, "BLOCKED: authenticated comparison evidence unavailable\n")
     try:
-        print(rendered, end="")
-    except (OSError, UnicodeError):
+        # A redirected stdout is buffered. Force any broken-pipe error to
+        # surface before interpreter shutdown, inside the BLOCKED boundary.
+        print(rendered, end="", flush=True)
+    except (OSError, UnicodeError, ValueError):
         # A closed pipe is not a reason to erase authenticated, fsynced reports.
         # Preserve the nonzero CLI result for callers that require stdout.
         parser.exit(2, "BLOCKED: report stdout unavailable; committed files retained\n")
