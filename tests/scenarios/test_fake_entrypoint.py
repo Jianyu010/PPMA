@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import itertools
 import json
 import zipfile
 from pathlib import Path
@@ -10,7 +12,7 @@ from typing import Any, cast
 
 import pytest
 
-from tests.scenarios import runner
+from tests.scenarios import fake_entrypoint, runner
 from tests.scenarios.distill import distill
 from tests.scenarios.fake_entrypoint import run_case
 from tests.scenarios.schema import Case, Scenario
@@ -74,6 +76,39 @@ def test_a_predicate_the_recording_never_satisfies_fails_the_rehearsal(tmp_path:
     assert receipt["steps"] == [True, True]
     assert receipt["predicates"] == [False]
     assert receipt["hard_invariants"] is True
+
+
+def test_settlement_waits_for_the_ledger_to_stop_growing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Idle alone is not the spec's barrier: the ledger head must stand still too (#1291 F1)."""
+    heads = iter([3, 4, 4, 4, 4])
+    reads = 0
+
+    async def head(_app: object) -> dict[str, object]:
+        nonlocal reads
+        reads += 1
+        return {"head": next(heads)}
+
+    async def idle(_app: object) -> str:
+        return "idle"
+
+    monkeypatch.setattr(fake_entrypoint, "_head", head)
+    monkeypatch.setattr(fake_entrypoint, "_state", idle)
+    # The app is idle from the first poll, yet the step's own entry lands only on the second:
+    # a single idle read would have evaluated predicates against three entries instead of four.
+    assert asyncio.run(fake_entrypoint._settled(object())) is True
+    assert reads == 5
+
+
+def test_a_ledger_that_keeps_growing_never_settles(monkeypatch: pytest.MonkeyPatch) -> None:
+    counter = itertools.count()
+
+    async def head(_app: object) -> dict[str, object]:
+        return {"head": next(counter)}
+
+    monkeypatch.setattr(fake_entrypoint, "_head", head)
+    monkeypatch.setattr(fake_entrypoint, "SETTLE_SECONDS", 0.2)
+    monkeypatch.setattr(fake_entrypoint, "POLL_SECONDS", 0.01)
+    assert asyncio.run(fake_entrypoint._settled(object())) is False
 
 
 def test_a_live_backend_is_refused_rather_than_pretending_to_run(tmp_path: Path) -> None:

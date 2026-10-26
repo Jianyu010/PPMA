@@ -30,6 +30,8 @@ from tests.api import helpers
 SPACE = "me"
 SETTLE_SECONDS = 20.0
 POLL_SECONDS = 0.05
+# Consecutive polls whose ledger head must match before a settle counts (#1291 F1).
+STABLE_POLLS = 3
 COUNT = re.compile(r"^(>=|<=|==|>|<)?(\d+)$")
 COMPARE: dict[str | None, Callable[[int, int], bool]] = {
     ">=": lambda found, want: found >= want,
@@ -66,14 +68,33 @@ async def _head(app: Any, after: int = 0) -> dict[str, Any]:
     return _json(response)
 
 
+async def _state(app: Any) -> Any:
+    """The space's state as `/_local/status` reports it, verbatim."""
+    response = await helpers.request(
+        app, "GET", f"/_local/status?space={SPACE}", headers=helpers.AUTH
+    )
+    return _json(response).get("state")
+
+
 async def _settled(app: Any) -> bool:
-    """Wait until the app reports it is idle; never invent settlement that did not happen."""
+    """Wait until the app is idle *and* its ledger has stopped growing (spec §5.3, #1291 F1).
+
+    `wait: settled` is the soak's barrier, and idle alone is only half of it: the message route
+    answers 202 before the worker picks the message up, so the first `idle` read can precede the
+    step's own entries and a predicate would then see an empty ledger. The head therefore has to
+    stand still for `STABLE_POLLS` polls as well. A ledger that never stops growing exhausts the
+    deadline and reports `False` -- never a settlement that did not happen.
+    """
     deadline = time.monotonic() + SETTLE_SECONDS
+    previous: int | None = None
+    stable = 0
     while time.monotonic() < deadline:
-        response = await helpers.request(
-            app, "GET", f"/_local/status?space={SPACE}", headers=helpers.AUTH
-        )
-        if _json(response).get("state") == "idle":
+        head = (await _head(app)).get("head")
+        if type(head) is not int or head < 0:
+            return False
+        stable = stable + 1 if head == previous else 0
+        previous = head
+        if stable >= STABLE_POLLS and await _state(app) == "idle":
             return True
         await asyncio.sleep(POLL_SECONDS)
     return False
