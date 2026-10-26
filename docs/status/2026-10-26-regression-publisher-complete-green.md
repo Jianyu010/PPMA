@@ -1,0 +1,1 @@
+- 2026-10-26 — **Metric publisher refuses partial-green scenario runs (#1287)**: staging now rejects a top-level PASS that contains a failed scenario or active case, instead of silently publishing only its passing subset; two synthetic offline negatives cover both forged evidence shapes. This remains an advisory-only producer stage, not a real Nightly upload or release gate.
