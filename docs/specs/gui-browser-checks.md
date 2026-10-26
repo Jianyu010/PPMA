@@ -275,10 +275,11 @@ caller is refused. `continue-on-error` is not a legal keyword on a `uses:` job,
 which is why the tolerance lives in the callee rather than on the Nightly job
 that calls it.
 
-Both paths fetch the exact `GITHUB_SHA` tree via the GitHub API on the Linux
-`ppma-gate` runner and install the locked optional `gui` dependency group
-(Playwright `1.57.0`) and matching Chromium **only in this workflow**.
-The job has a **90-minute** outer cap, including headroom for evidence upload
+Both paths fetch the exact `GITHUB_SHA` tree via the GitHub API on the CN
+tier-1 self-hosted pool (see "Runner platform" below) and install the locked
+optional `gui` dependency group (Playwright `1.57.0`) and matching Chromium
+**only in this workflow**.
+The job has a **100-minute** outer cap, including headroom for evidence upload
 and the summary. It executes `web-request-box` and `settings-controls`
 separately, each with isolated English/简体中文 normal and deliberately broken
 route runs (eight disposable fake servers in total). It also invokes the
@@ -310,13 +311,15 @@ SHA, `status`, `verified`, denied-route counts and canonical zero-call
 receipts. The artifact name is attempt-unique but deliberately ends in
 `<run-id>` to avoid Nightly's findings pattern `*-<run-id>-*`.
 
-**Runner admission:** The `ppma-gate` runner's
-`ACTIONS_RUNNER_HOOK_JOB_STARTED` allowlist must admit exactly
-`gui-report.yml@refs/heads/main`. The repository's
-`tools/ci/gate-job-started` contains this entry and
-`tests/ci/test_gate_hook_allowlist.py` checks it, but merging the repository
-file does **not** deploy the installed hook on the runner host. Deploy the
-main-only allowlist before dispatch; never admit PR-sourced workflows.
+**Runner admission:** The workflow's own `admission` job is the guard that
+keeps this lane on `main`: it fails any ref other than `refs/heads/main` and
+any caller that is not one of the two files above, so a PR-sourced event never
+reaches a browser step. The `ppma-gate` host additionally carried an
+`ACTIONS_RUNNER_HOOK_JOB_STARTED` allowlist admitting exactly
+`gui-report.yml@refs/heads/main`; the repository's `tools/ci/gate-job-started`
+still contains the entry and `tests/ci/test_gate_hook_allowlist.py` still
+checks it, but since 2026-10-27 this lane no longer runs on that host (see
+"Runner platform"), so that hook no longer decides anything for it.
 
 **First trusted execution (2026-10-26):** the D7 Nightly run `40316116551` on
 `main` at `00964501` reached the browser step for the first time and was
@@ -329,7 +332,8 @@ main-only allowlist before dispatch; never admit PR-sourced workflows.
 outcome and is **not** evidence of a working GUI. Provisioning must choose one
 of: a Playwright release that supports the runner's distribution, a
 host-provisioned Chromium passed through `PPMA_GUI_CHROMIUM`, or a browser job
-on a supported image. The same night showed the shared uv cache making
+on a supported image. The third option was taken; see "Runner platform" below.
+The same night showed the shared uv cache making
 `uv sync --group gui` take ~55 minutes, so that step is now bounded.
 
 The first two manual dispatches of this workflow also failed at creation with
@@ -342,9 +346,37 @@ declaration (so the input always resolves) but moves the decision to the
 non-main ref: a dispatch now has jobs and fails at the main-only guard as
 intended.
 
+**Runner platform (2026-10-27):** the lane now runs on the CN tier-1 pool
+(`runs-on: [self-hosted, ppma-ci-cn-check]`) for both `admission` and
+`report`, because neither previous platform could run the pinned browser:
+
+- `ppma-gate` (hp-laptop, Ubuntu 26.04) publishes no Chromium for
+  `ubuntu26.04-x64`, and its `-1`/`-2` runners additionally fail at
+  `Set up runner` before any step (the 2026-10-26 validation dispatch
+  `40367573273` reached no script at all);
+- GitHub-hosted `ubuntu-24.04` minutes are billing-blocked (#342, #1545).
+
+The CN host is Huawei Cloud EulerOS 3.0. Playwright 1.57.0 does not refuse
+that distribution — it falls back to its generic `chromium-linux.zip` — but
+that image ships without the browser's shared libraries and has no `apt`, so
+`--with-deps` cannot run. The host therefore carries them, installed once as
+root:
+
+```bash
+dnf -y install alsa-lib atk at-spi2-atk at-spi2-core cairo cups-libs \
+  mesa-libgbm nspr nss nss-util pango \
+  libXcomposite libXdamage libXext libXfixes libXrandr
+```
+
+Verified on 2026-10-27: the downloaded Chromium starts headlessly both as
+root and as the `ppma-ci` runner user (`title: ppma-probe`), and the download
+itself is ~172 MB at ~1 MB/s, so the provisioning step is bounded at 20
+minutes. A host without these packages fails at browser launch inside the
+case run, not at provisioning.
+
 **Remaining acceptance:** The first actual SHA-bound Chromium EN/ZH normal
-and broken-route run on `ppma-gate` and its artifact have **not** been
-verified. The D7 scheduled fake Nightly wiring is code, not a successful
+and broken-route run from the CN pool, and its artifact, have **not** been
+verified yet. The D7 scheduled fake Nightly wiring is code, not a successful
 Nightly run. Do not promote the probation GUI cases on the strength of PR CI
 or synthetic `OBSERVED_PASS`. The live engine configure → Test → request →
 feed-answer nightly main path, weekly all-controls state/effect assertions

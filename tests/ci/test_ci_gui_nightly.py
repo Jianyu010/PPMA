@@ -89,19 +89,32 @@ def test_manual_report_is_reused_but_remains_strict() -> None:
     assert "advisory=true" not in strict_branch
     # Any other caller is refused rather than silently tolerated.
     assert "unexpected GUI report caller" in decide["run"]
-    # A hosted runner, not ppma-gate: the pinned Playwright Chromium has no ubuntu26.04-x64
-    # download, so the lane cannot install its browser on the self-hosted host (#1553).
-    assert job["runs-on"] == "ubuntu-24.04"
-    assert any(step.get("uses") == "astral-sh/setup-uv@v7" for step in job["steps"])
-    assert job["timeout-minutes"] == 90
+    # The CN tier-1 pool for both jobs (#1553): ppma-gate's host has no Chromium for
+    # ubuntu26.04-x64 (and its -1/-2 runners never leave `Set up runner`), while hosted
+    # minutes are billing-blocked (#342), and the CN host runs Playwright's generic
+    # chromium-linux.zip once its shared libraries are installed on the host.
+    assert job["runs-on"] == ["self-hosted", "ppma-ci-cn-check"]
+    assert admission["runs-on"] == ["self-hosted", "ppma-ci-cn-check"]
+    setup_uv = next(step for step in job["steps"] if step.get("uses") == "astral-sh/setup-uv@v7")
+    # The CN pool ships uv; only a hosted image needs it installed.
+    assert setup_uv["if"] == "${{ runner.environment == 'github-hosted' }}"
+    assert job["timeout-minutes"] == 100
     assert gui["permissions"] == {"contents": "read"}
     steps = job["steps"]
     assert "tarball/$GITHUB_SHA" in steps[0]["run"]  # trusted exact main tree.
     provision = next(
         step for step in steps if "Provision the locked Playwright" in step.get("name", "")
     )
-    # `--with-deps` installs the browser's system libraries on the clean hosted image.
-    assert "--with-deps chromium" in provision["run"]
+    # No `--with-deps`: the CN host is EulerOS with dnf and no apt, so its libraries are
+    # provisioned on the host (docs/specs/gui-browser-checks.md, "Runner platform").
+    commands = [
+        line
+        for line in provision["run"].splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    assert any("playwright install chromium" in line for line in commands)
+    assert not any("--with-deps" in line for line in commands)
+    assert provision["timeout-minutes"] == 20  # ~172 MB at the host's ~1 MB/s
     sync = next(step for step in steps if "Install locked PPMA workspace" in step.get("name", ""))
     assert sync["timeout-minutes"] == 12  # a shared cache lock cannot eat the whole lane
     execute = next(step for step in steps if step.get("id") == "execute")
@@ -184,7 +197,9 @@ def test_gui_spec_matches_reusable_nightly_contract() -> None:
     assert "GUI controls browser report (manual)" not in spec
     assert "**manual-only**" not in spec
     assert "60-minute outer timeout" not in spec
-    assert "90-minute" in spec
+    assert "100-minute" in spec
+    # Both jobs run on the pool that can actually install the pinned browser.
+    assert "ppma-ci-cn-check" in spec
     # F1/F2 (#1293): the spec must name the admission verdict as the only source of tolerance,
     # and must not claim the dispatch input or the event name decides it.
     assert "admission" in spec
