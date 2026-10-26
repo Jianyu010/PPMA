@@ -486,7 +486,13 @@ def test_report_cannot_downgrade_biweekly_vote_to_weekly_pass() -> None:
         case("b", (False, False, False)),
         case("c", (False, False, False)),
     )
-    votes = tuple(vote_case(item, PIN, tier="biweekly", today=TODAY) for item in originals)
+    votes = tuple(
+        replace(
+            vote_case(item, PIN, tier="biweekly", today=TODAY),
+            expected_pin=replace(PIN, case_hash=f"{i:x}" * 64),
+        )
+        for i, item in enumerate(originals, start=1)
+    )
     selected = tuple(item.id for item in originals)
     truthful = vote_scenario(votes, tier="biweekly", expected_case_ids=selected)
     forged = vote_scenario(votes, tier="weekly", expected_case_ids=selected)
