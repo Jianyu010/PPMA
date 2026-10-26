@@ -111,7 +111,10 @@ Each run writes its own `result.json` (and a screenshot where a page exists);
 the bilingual launcher emits `report.json` summarizing four evidence checks.
 Its stdout contains **only** one report JSON document (inner driver JSON is
 suppressed); invalid/duplicate-key scenario YAML fails before any backend
-launch. If the deny-route post-processing changes PASS to FAIL, it captures
+launch. The aggregate `report.json` is deleted before the new attempt and
+replaced atomically only after all four runs have finished. A SIGINT/timeout
+or unhandled exception leaves no stale prior PASS report to upload; offline
+negatives verify cancellation and atomic publication. If the deny-route post-processing changes PASS to FAIL, it captures
 `failure.png` while the browser page is still open, rather than after
 Chromium is closed. The result is always marked `report_only: true` and `release_evidence: false`,
 even if all four checks pass. The launcher removes earlier result artifacts
