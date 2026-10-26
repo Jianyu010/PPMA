@@ -183,13 +183,39 @@ def _check_ledger(origin: str, spec: Any, *, after: int = 0) -> None:
         )
 
 
-def _guard(route: Any, origin: str) -> None:
-    """Block even redirects and subresources outside the one isolated PPMA origin."""
+def _guard(
+    route: Any,
+    origin: str,
+    *,
+    deny_request_route: bool = False,
+    denied_hits: list[int] | None = None,
+) -> None:
+    """Block other origins; optionally fault-inject only the fake GUI request route."""
     target = route.request.url
+    if (
+        deny_request_route
+        and target.startswith(origin + "/")
+        and urlsplit(target).path == "/_local/requests"
+    ):
+        if denied_hits is not None:
+            denied_hits[0] += 1
+        route.abort("blockedbyclient")
+        return
     if target == origin or target.startswith(origin + "/"):
         route.continue_()
     else:
         route.abort("blockedbyclient")
+
+
+def _finalize_request_route_fault(outcome: dict[str, Any], denied_hits: int) -> None:
+    """A route fault is FAIL even if the GUI/ledger otherwise returned PASS."""
+    outcome["denied_request_count"] = denied_hits
+    if denied_hits == 0:
+        outcome["status"] = "FAIL"
+        outcome.setdefault("error", "request-route fault was never exercised")
+    elif outcome["status"] == "PASS":
+        outcome["status"] = "FAIL"
+        outcome["error"] = "denied request route unexpectedly passed ledger assertions"
 
 
 def run(
@@ -199,6 +225,7 @@ def run(
     *,
     language: str = "en",
     executable_path: str | None = None,
+    deny_request_route: bool = False,
 ) -> dict[str, Any]:
     """Execute GUI actions and strict ledger checks; always capture a failure screenshot.
 
@@ -212,6 +239,7 @@ def run(
     # A successful rerun must not inherit an earlier attempt's failure artifact.
     (output_dir / "failure.png").unlink(missing_ok=True)
     outcome: dict[str, Any] = {"status": "FAIL", "language": language}
+    denied_hits = [0]
     page: Any | None = None
     try:
         # The Playwright dependency belongs to the optional gui test group, not
@@ -226,7 +254,15 @@ def run(
                 context.add_init_script(
                     "window.localStorage.setItem('ppma.language', " + json.dumps(language) + ");"
                 )
-                context.route("**/*", lambda route: _guard(route, origin))
+                context.route(
+                    "**/*",
+                    lambda route: _guard(
+                        route,
+                        origin,
+                        deny_request_route=deny_request_route,
+                        denied_hits=denied_hits,
+                    ),
+                )
                 context.route_web_socket("**/*", lambda socket: socket.close())
                 page = context.new_page()
                 # Only the fake/dev profile is supported. The development fragment is
@@ -272,6 +308,10 @@ def run(
                 outcome["error"] = f"{type(original_error).__name__}: {original_error}"
                 raise
             finally:
+                # Make the *final* denial verdict before capturing screenshots or
+                # closing Chromium; post-close page.screenshot is unreliable.
+                if deny_request_route:
+                    _finalize_request_route_fault(outcome, denied_hits[0])
                 if page is not None and outcome["status"] != "PASS":
                     try:
                         page.screenshot(path=str(output_dir / "failure.png"), full_page=True)
@@ -295,6 +335,9 @@ def run(
                 page.screenshot(path=str(output_dir / "failure.png"), full_page=True)
             except Exception as screenshot_error:
                 outcome["screenshot_error"] = str(screenshot_error)
+    # Browser launch can fail before entering the inner try/finally.
+    if deny_request_route and "denied_request_count" not in outcome:
+        _finalize_request_route_fault(outcome, denied_hits[0])
     (output_dir / "result.json").write_text(
         json.dumps(outcome, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
@@ -538,11 +581,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--language", choices=("en", "zh"), default="en")
     parser.add_argument("--chromium", default=os.environ.get("PPMA_GUI_CHROMIUM"))
+    parser.add_argument(
+        "--deny-request-route",
+        action="store_true",
+        help="Negative browser test: abort /_local/requests (isolated --spawn-fake only)",
+    )
     args = parser.parse_args(argv)
 
     try:
         args.out.mkdir(parents=True, exist_ok=True)
         (args.out / "failure.png").unlink(missing_ok=True)
+        if args.deny_request_route and not args.spawn_fake:
+            raise GuiCaseError("--deny-request-route requires --spawn-fake")
         # Running this file directly sets sys.path[0] to tests/scenarios,
         # so add the checked-out repository root for canonical schema imports.
         if not __package__:
@@ -560,6 +610,7 @@ def main(argv: list[str] | None = None) -> int:
                     args.out,
                     language=args.language,
                     executable_path=args.chromium,
+                    deny_request_route=args.deny_request_route,
                 )
         else:
             result = run(

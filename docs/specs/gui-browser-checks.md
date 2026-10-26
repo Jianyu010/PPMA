@@ -92,6 +92,44 @@ using a direct no-proxy/no-redirect socket, and terminates the process on every 
 provisioned isolated fake instance, never a personal PPMA instance.
 Do not publish artifacts containing owner tokens, keys or personal data.
 
+## Report-only bilingual request-box E2E and broken-route negative
+
+The additive `python -m tests.scenarios.gui_report --out .ppma/gui-results/request-box`
+invocation runs the checked-in `web-request-box/case.yaml` against **four
+separate disposable fake PPMA servers**: normal EN and ZH runs, then EN and ZH
+runs where Playwright aborts the exact `/_local/requests` GUI submission
+route. The request-box click still runs through its accessible name, and the
+ledger assertion must fail after that deliberate route fault. A fault-injected
+FAIL is **only** a successful negative proof if an intercepted request was
+counted, the driver recorded a failed ledger predicate from the
+strictly validated selected case (not a hard-coded event name), and the exit
+code was nonzero. A browser crash, missing language,
+missing Chromium, missing/stale `result.json`, wrong endpoint or arbitrary
+FAIL cannot satisfy the negative proof.
+
+Each run writes its own `result.json` (and a screenshot where a page exists);
+the bilingual launcher emits `report.json` summarizing four evidence checks.
+Its stdout contains **only** one report JSON document (inner driver JSON is
+suppressed); invalid/duplicate-key scenario YAML fails before any backend
+launch. The aggregate `report.json` is deleted before the new attempt and
+replaced atomically only after all four runs have finished. A SIGINT/timeout
+or unhandled exception leaves no stale prior PASS report to upload; offline
+negatives verify cancellation and atomic publication. If the deny-route post-processing changes PASS to FAIL, it captures
+`failure.png` while the browser page is still open, rather than after
+Chromium is closed. The result is always marked `report_only: true` and `release_evidence: false`,
+even if all four checks pass. The launcher removes earlier result artifacts
+before running, and `--deny-request-route` is rejected for `--base-url`
+to avoid altering a user-provided instance. The browser route fault blocks
+only `/_local/requests` on the isolated origin; direct owner-only ledger reads
+remain bounded and cannot follow redirects.
+
+This entrypoint is **not** yet a green real browser run: provision Playwright
+and matching Chromium exclusively on the Linux GUI E2E execution machine.
+Do not add a browser download to default PR `make check` or treat synthetic
+unit-test stubs as actual GUI proof. The scenario remains `documented/NOT_RUN`
+until a real Linux `/app/` run proves both positive and broken-route cases,
+with a verified runner and exact SHA.
+
 ## Coverage and remaining work
 
 The single request-box seed remains `implementation: documented`, tier weekly,
