@@ -88,7 +88,11 @@ def _case_result(
         or not 0 <= receipt["calls_used"] <= case.budget.calls
     ):
         result["reason"] = "incomplete or over-budget executable evidence"
-    elif not all(receipt["steps"]) or not all(receipt["predicates"]) or not receipt["hard_invariants"]:
+    elif (
+        not all(receipt["steps"])
+        or not all(receipt["predicates"])
+        or not receipt["hard_invariants"]
+    ):
         result["state"], result["reason"] = "FAIL", "declared hard assertion failed"
     else:
         result["state"] = "OBSERVED_PASS"
@@ -154,7 +158,7 @@ def run(
         ]
         report["reason"] = "observations require authenticated Actions/Artifact and policy evidence"
         return 2  # Never return a successful Weekly promotion from self-reported results.
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError):
         report["reason"] = "reservoir validation or filesystem failed"
         return 2
     finally:
