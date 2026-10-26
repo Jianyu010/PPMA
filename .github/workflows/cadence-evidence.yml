@@ -126,6 +126,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          rm -f "$RUNNER_TEMP/candidate-inputs.json"
           [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 2
           [[ "$SOURCE_RUN_ID" =~ ^[1-9][0-9]*$ ]] || exit 2
           [[ "$SOURCE_ATTEMPT" =~ ^[1-9][0-9]*$ ]] || exit 2
@@ -505,6 +506,7 @@ jobs:
               -o "$RUNNER_TEMP/candidate-inputs/ci_cadence_candidate.py" \
               "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/ci_cadence_candidate.py?ref=$MAIN_SCRIPT_REF"
       - name: Record redacted candidate inputs without promoting
+        id: pin
         shell: bash
         run: |
           set -euo pipefail
@@ -518,24 +520,62 @@ jobs:
       - name: Preserve a redacted BLOCKED receipt if earlier steps fail
         if: ${{ always() }}
         shell: bash
+        env:
+          PIN_STEP: ${{ steps.pin.outcome }}
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
           python3 -I - <<'PY'
           import json
           import os
+          import re
           from pathlib import Path
-          destination = Path(os.environ['RUNNER_TEMP'], 'candidate-inputs.json')
-          if not destination.is_file():
-              destination.write_text(json.dumps({
+          target = Path(os.environ['RUNNER_TEMP'], 'candidate-inputs.json')
+          sha = os.environ.get('CANDIDATE_SHA', '')
+          run_id = os.environ.get('NIGHTLY_RUN_ID', '')
+          attempt = os.environ.get('NIGHTLY_ATTEMPT', '')
+          try:
+              data = json.loads(target.read_text(encoding='utf-8'))
+          except (OSError, ValueError, UnicodeError):
+              data = None
+          good = (
+              os.environ.get('PIN_STEP') == 'success'
+              and isinstance(data, dict)
+              and data.get('schema_version') == 1
+              and bool(re.fullmatch(r'[0-9a-f]{40}', sha))
+              and data.get('candidate_sha') == sha
+              and run_id.isdigit() and int(run_id) > 0
+              and attempt.isdigit() and int(attempt) > 0
+              and type(data.get('source_nightly_run_id')) is int
+              and data['source_nightly_run_id'] == int(run_id)
+              and type(data.get('source_nightly_attempt')) is int
+              and data['source_nightly_attempt'] == int(attempt)
+              and data.get('state') in ('OBSERVED_INPUTS', 'NOT_DUE', 'BLOCKED')
+              and data.get('selection') == 'NOT_FROZEN'
+              and data.get('actions_provenance') == 'NOT_VERIFIED'
+              and all(data.get(k) == 'NOT_AUTHORIZED' for k in (
+                  'weekly_checkpoint', 'latest_weekly_pass',
+                  'biweekly_candidate', 'stable_release'))
+          )
+          if good and data.get('state') == 'OBSERVED_INPUTS':
+              pins = data.get('pins')
+              good = (isinstance(pins, dict)
+                      and set(pins) == {'fixtures', 'scenarios', 'dependencies',
+                                        'backend', 'model', 'judge', 'test_spec_revision'}
+                      and all(isinstance(v, str) and
+                              bool(re.fullmatch(r'[0-9a-f]{64}', v))
+                              for v in pins.values())
+                      and isinstance(data.get('manifest_sha256'), str)
+                      and bool(re.fullmatch(r'[0-9a-f]{64}', data['manifest_sha256'])))
+          if not good:
+              target.write_text(json.dumps({
                   'schema_version': 1,
-                  'candidate_sha': os.environ.get('CANDIDATE_SHA'),
-                  'source_nightly_run_id': None,
-                  'source_nightly_attempt': None,
+                  'candidate_sha': sha if re.fullmatch(r'[0-9a-f]{40}', sha) else None,
+                  'source_nightly_run_id': int(run_id) if run_id.isdigit() else None,
+                  'source_nightly_attempt': int(attempt) if attempt.isdigit() else None,
                   'state': 'BLOCKED',
-                  'reason': 'candidate snapshot execution unavailable',
-                  'pins': {},
-                  'manifest_sha256': None,
+                  'reason': 'candidate snapshot unavailable or stale; no trusted freeze',
+                  'pins': {}, 'manifest_sha256': None,
                   'selection': 'NOT_FROZEN',
                   'weekly_checkpoint': 'NOT_AUTHORIZED',
                   'latest_weekly_pass': 'NOT_AUTHORIZED',
