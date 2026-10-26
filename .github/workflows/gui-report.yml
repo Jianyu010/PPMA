@@ -67,6 +67,9 @@ jobs:
           rm -f "$RUNNER_TEMP/gui-tree.tar.gz"
 
       - name: Install locked PPMA workspace with the opt-in browser test group
+        # Bounded: an unbounded sync waiting on the runner's shared uv cache lock once held the
+        # whole 90-minute budget and never reached a browser step (#1293).
+        timeout-minutes: 12
         shell: bash
         run: |
           set -euo pipefail
