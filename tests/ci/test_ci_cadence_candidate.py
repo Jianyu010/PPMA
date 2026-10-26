@@ -134,19 +134,15 @@ class CandidateSnapshotTests(unittest.TestCase):
 
     def test_workflow_preserves_blocked_audit_and_actual_weekly_model(self) -> None:
         # Static integration guard: no network, runner or paid calls.
-        import yaml
-
         workflow = Path(__file__).resolve().parents[2] / ".github/workflows/cadence-evidence.yml"
-        jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
-        weekly = jobs["weekly"]
-        candidate = jobs["candidate-inputs"]
-        assert "resolved_model" in weekly["outputs"]
-        assert candidate["env"]["SOAK_MODEL"] == "${{ needs.weekly.outputs.resolved_model }}"
-        assert candidate["if"] == "${{ always() && github.ref == 'refs/heads/main' }}"
-        steps = "\n".join(step.get("run", "") for step in candidate["steps"])
-        assert 'rm -f "$RUNNER_TEMP/candidate-pins-receipt.json"' in steps
-        assert "--run-created-at" in steps
-        assert "os.replace(temporary, target)" in steps
+        source = workflow.read_text(encoding="utf-8")
+        candidate = source.split("\n  candidate-inputs:\n", 1)[1]
+        assert "resolved_model: ${{ steps.scenarios.outputs.resolved_model }}" in source
+        assert "SOAK_MODEL: ${{ needs.weekly.outputs.resolved_model }}" in candidate
+        assert "if: ${{ always() && github.ref == 'refs/heads/main' }}" in candidate
+        assert 'rm -f "$RUNNER_TEMP/candidate-pins-receipt.json"' in candidate
+        assert "--run-created-at" in candidate
+        assert "os.replace(temporary, target)" in candidate
 
     def test_atomic_json_receipt_is_readable_and_never_exposes_model(self) -> None:
         dest = self.root / "out" / "receipt.json"
