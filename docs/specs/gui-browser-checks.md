@@ -37,10 +37,14 @@ readlink, child-exit races, missing /proc and non-Linux startup. This
 proves the listener identity at readiness, not absence of later process
 exit or all orphaned descendants. If process-group SIGTERM fails (for example ESRCH after the child moves to another group), teardown attempts `Popen.kill()` on the **owned child only** and waits for it; it must never escalate against an unverified PGID. Permission errors and bounded reap timeouts do not replace the original GUI error, but a failed child kill is not proof that the child exited. Offline regression tests cover both ESRCH and PermissionError. Cleanup errors must not overwrite the original browser failure.
 
-`gui:` supports only `action: click|fill|expect`, `role`, and a **complete accessible
-name**. `fill` additionally needs `value` and a `textbox` role. `name` may be a
-single string or `{en: ..., zh: ...}` for language-specific names. Arbitrary
-selectors and scripts are forbidden. The canonical #1285 reservoir validator rejects malformed
+`gui:` supports only `action: click|fill|select|check|expect`, `role`, and a **complete
+accessible name**. `fill` additionally needs `value` and a `textbox` role; `select`
+needs the option's visible label as `value` and a `combobox` role; `check` needs a
+`checkbox` or `radio` and takes no value. `name` — and a `select`'s `value` — may be a
+single string or `{en: ..., zh: ...}` for language-specific text. The allowed roles are
+`button`, `menuitem`, `textbox`, `heading`, `dialog`, `checkbox`, `radio`, `combobox`,
+`slider`, `spinbutton`, `link` and `status`. Arbitrary selectors and scripts are
+forbidden. The canonical #1285 reservoir validator rejects malformed
 steps before execution; its integration tests run without Playwright. Every actual browser case runs separately with English
 and Simplified Chinese. A missing translation is a failure, not a fallback PASS.
 
@@ -141,20 +145,26 @@ Two seeds declare the planned split from #1293: `web-request-box` currently at
 `tier: weekly` (the nightly main-path request box **target**, not yet counted)
 and `settings-controls` at `tier: weekly` (the
 Settings menu, General, Privacy, Backup and export, Apps and model pages, each
-asserted by its exact bilingual accessible name). Both stay `implementation:
-documented` until the scenario runner executes `gui` cases; the driver CLI has
-run both, in English and 简体中文, against real Chromium and an isolated fake
-server. The broken-route negative passed a **local WSL `gui_report` invocation**;
-no `gui-report.yml` workflow_dispatch on `ppma-gate` has succeeded or supplied a
-SHA-bound artifact, and the runner host hook still needs the exact main-only
-allowlist deployed. This is local Linux evidence, not a `ppma-gate` run.
+asserted by its exact bilingual accessible name). The settings walk also opens
+Import, Proactivity, Timezone, Language and About, and reads their value
+controls: the category `combobox` is changed by `select`, the language `radio` is
+set by `check`, and the proactivity `slider`, the interruption `spinbutton`, the
+quiet-hour `textbox` and the export/backup buttons are asserted by name. Both
+stay `implementation: documented` until the scenario runner executes `gui`
+cases; the driver CLI has run both, in English and 简体中文, against real
+Chromium and an isolated fake server. The broken-route negative passed a **local
+WSL `gui_report` invocation**; no `gui-report.yml` workflow_dispatch on
+`ppma-gate` has succeeded or supplied a SHA-bound artifact, and the runner host
+hook still needs the exact main-only allowlist deployed. This is local Linux
+evidence, not a `ppma-gate` run.
 
 Not yet expressible, so deliberately unseeded rather than faked: the model
-page's Test button needs an engine route and a `Backend` choice, and `Backend`,
-`Sessions`, `Trust`, the clearance grid and holding choices are `combobox`/
-`radio` elements outside the driver's allowed roles; answering a feed question
-needs an `ui.ask` command no fake-profile control or `/_local/*` route can
-create; and answer/dismiss outcomes are recorded as `outcome` rows whose
+page's **Test connection** control is only asserted to render, because a real
+test needs an engine route and a saved `Backend`; the engine-trust rows,
+`Sessions`, the clearance grid and holding choices need linked apps or a
+connected engine that the fake profile does not create; answering a feed
+question needs an `ui.ask` command no fake-profile control or `/_local/*` route
+can create; and answer/dismiss outcomes are recorded as `outcome` rows whose
 `command_type` the ledger predicate does not match. The live-engine main path
 (all four steps end to end) belongs to the nightly row once those exist.
 Do not treat either seed as full main-path coverage. The `gui-controls` scenario
