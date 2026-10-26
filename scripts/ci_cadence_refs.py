@@ -16,7 +16,7 @@ from typing import Any
 
 from scripts.ci_cadence import DIGEST, SHA, Decision, immutable_ref
 
-_WEEKLY = re.compile(r"weekly/(\d{4}-\d{2}-\d{2})\Z")
+_WEEKLY = re.compile(r"weekly-(\d{4}-\d{2}-\d{2})\Z")
 
 
 def _valid_checkpoint(name: str) -> bool:
@@ -102,4 +102,86 @@ def create_weekly_checkpoint(
             "BLOCKED",
             f"checkpoint API evidence unavailable ({type(exc).__name__})",
             desired_sha,
+        )
+
+
+_LATEST_WEEKLY = "latest-weekly-pass"
+
+
+def advance_latest_weekly_pass(
+    gh: Any,
+    *,
+    checkpoint_name: str,
+    desired_sha: str,
+    proof: Decision,
+    policy_approved: bool = False,
+) -> Decision:
+    """Move a lightweight pointer monotonically without changing historic tags.
+
+    Unconnected opt-in helper. A future trusted main-only caller must authenticate
+    complete Weekly evidence before constructing proof. The immutable dated
+    checkpoint must already name the proven SHA. GitHub's non-forced PATCH is
+    the final fast-forward check if another workflow wins the race.
+    There is at most one write, even if the response is lost.
+    """
+    if policy_approved is not True:
+        return Decision("BLOCKED", "Weekly pointer promotion not authorized", desired_sha)
+    if (
+        not isinstance(checkpoint_name, str)
+        or not _valid_checkpoint(checkpoint_name)
+        or not isinstance(desired_sha, str)
+        or SHA.fullmatch(desired_sha) is None
+        or not isinstance(proof, Decision)
+        or proof.state != "PASS"
+        or proof.sha != desired_sha
+        or proof.planned_ref != checkpoint_name
+        or not isinstance(proof.manifest_digest, str)
+        or DIGEST.fullmatch(proof.manifest_digest) is None
+    ):
+        return Decision("BLOCKED", "unproven checkpoint or invalid pointer inputs", desired_sha)
+    try:
+        if _exact_ref(gh, checkpoint_name) != desired_sha:
+            return Decision("BLOCKED", "immutable Weekly tag is absent or mismatched", desired_sha)
+        current = _exact_ref(gh, _LATEST_WEEKLY)
+        if current == desired_sha:
+            return Decision("PASS", "idempotent Weekly pointer", desired_sha, _LATEST_WEEKLY)
+        # A descendant of a previous pointer still must be on main's ancestry.
+        on_main = gh.call("GET", f"/compare/{desired_sha}...main?per_page=1")
+        if (
+            not isinstance(on_main, Mapping)
+            or on_main.get("status") not in ("ahead", "identical")
+        ):
+            return Decision("BLOCKED", "checkpoint no longer on main ancestry", desired_sha)
+        if current is not None:
+            forward = gh.call("GET", f"/compare/{current}...{desired_sha}?per_page=1")
+            if (
+                not isinstance(forward, Mapping)
+                or forward.get("status") != "ahead"
+                or type(forward.get("ahead_by")) is not int
+                or forward["ahead_by"] <= 0
+            ):
+                return Decision("BLOCKED", "out-of-order or divergent Weekly pointer", desired_sha)
+        try:
+            if current is None:
+                # Atomic create, not update; concurrent creator makes POST fail.
+                gh.call(
+                    "POST", "/git/refs",
+                    {"ref": f"refs/tags/{_LATEST_WEEKLY}", "sha": desired_sha},
+                )
+            else:
+                # NEVER force: concurrent newer tip makes this non-FF and rejects it.
+                gh.call(
+                    "PATCH", f"/git/refs/tags/{_LATEST_WEEKLY}",
+                    {"sha": desired_sha, "force": False},
+                )
+        except (OSError, ValueError, TypeError, urllib.error.HTTPError):
+            # Ambiguous response => authoritative read ONLY; never retry writes.
+            pass
+        final = _exact_ref(gh, _LATEST_WEEKLY)
+        if final == desired_sha:
+            return Decision("PASS", "confirmed forward Weekly pointer", desired_sha, _LATEST_WEEKLY)
+        return Decision("BLOCKED", "pointer race or update unconfirmed", desired_sha)
+    except (OSError, ValueError, TypeError, urllib.error.HTTPError) as exc:
+        return Decision(
+            "BLOCKED", f"pointer API evidence unavailable ({type(exc).__name__})", desired_sha
         )
