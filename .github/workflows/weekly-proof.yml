@@ -70,6 +70,7 @@ jobs:
           python3 -I - <<'PY'
           import json
           import os
+          import re
           import tempfile
           from pathlib import Path
 
@@ -97,8 +98,18 @@ jobs:
                   or proof["source_sha"] != sha
                   or proof["state"] not in ("OBSERVED_PASS", "BLOCKED", "FAIL")
                   or not isinstance(proof["reason"], str)
+                  or not 0 < len(proof["reason"]) <= 256
+                  or not proof["reason"].isascii()
+                  or not proof["reason"].isprintable()
                   or not isinstance(proof["job_results"], dict)
+                  or set(proof["job_results"]) - {"audit", "weekly", "weekly_fake"}
+                  or any(v != "success" for v in proof["job_results"].values())
                   or not isinstance(proof["artifact_sha256"], dict)
+                  or set(proof["artifact_sha256"]) - {"audit", "weekly", "weekly_fake"}
+                  or any(
+                      not isinstance(v, str) or re.fullmatch(r"[0-9a-f]{64}", v) is None
+                      for v in proof["artifact_sha256"].values()
+                  )
                   or any(
                       proof[field] != "NOT_AUTHORIZED"
                       for field in (
@@ -110,7 +121,7 @@ jobs:
                   return False
               if proof["proven_nightly_sha"] is not None and (
                   not isinstance(proof["proven_nightly_sha"], str)
-                  or len(proof["proven_nightly_sha"]) != 40
+                  or re.fullmatch(r"[0-9a-f]{40}", proof["proven_nightly_sha"]) is None
               ):
                   return False
               if proof["state"] == "OBSERVED_PASS":
@@ -119,10 +130,7 @@ jobs:
                       and set(proof["job_results"]) == {"audit", "weekly", "weekly_fake"}
                       and all(v == "success" for v in proof["job_results"].values())
                       and set(proof["artifact_sha256"]) == {"audit", "weekly", "weekly_fake"}
-                      and all(
-                          isinstance(v, str) and len(v) == 64
-                          for v in proof["artifact_sha256"].values()
-                      )
+
                   )
               return True
 
