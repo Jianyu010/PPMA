@@ -60,7 +60,10 @@ def discover_prior_run_ids(
         or candidate["run_attempt"] <= 0
     ):
         raise MetricsError("candidate is not a completed trusted main Nightly")
-    cutoff = _timestamp(candidate.get("created_at"))
+    # Validate the candidate timestamp but do not use it as the baseline cutoff:
+    # Actions reruns retain their original created_at, whereas comparable
+    # case samples are ordered by authenticated finished_at in compare().
+    candidate_created = _timestamp(candidate.get("created_at"))
     runs = gh.pages(
         "/actions/workflows/nightly.yml/runs?branch=main&status=success",
         key="workflow_runs",
@@ -71,6 +74,7 @@ def discover_prior_run_ids(
     seen: set[int] = set()
     eligible: list[tuple[Any, int]] = []
     missing, expired = 0, 0
+    newer_or_tied_creation = 0
     for run in runs:
         if (
             not isinstance(run, Mapping)
@@ -92,18 +96,25 @@ def discover_prior_run_ids(
         ):
             continue
         created = _timestamp(run.get("created_at"))
-        if created >= cutoff:
-            continue
+        # Do not discard runs created after (or in the same second as) the
+        # candidate. A rerun can finish after those samples; compare() alone
+        # determines historical eligibility from the case completion time.
+        if created >= candidate_created:
+            newer_or_tied_creation += 1
         attempt = run.get("run_attempt")
         if type(attempt) is not int or attempt <= 0:
             raise MetricsError("invalid Nightly attempt during discovery")
-        artifacts = gh.pages(f"/actions/runs/{run_id}/artifacts", key="artifacts", limit=2)
-        if not isinstance(artifacts, list):
-            raise MetricsError("incomplete Nightly artifact discovery")
         name = f"regression-metrics-{run_id}-{attempt}"
-        matches = [
-            item for item in artifacts if isinstance(item, Mapping) and item.get("name") == name
-        ]
+        # Server-side exact-name filtering avoids a false 'missing' when the
+        # run uploaded hundreds of unrelated artifacts before this one.
+        artifacts = gh.pages(
+            f"/actions/runs/{run_id}/artifacts?name={name}", key="artifacts", limit=2
+        )
+        if not isinstance(artifacts, list) or any(
+            not isinstance(item, Mapping) or item.get("name") != name for item in artifacts
+        ):
+            raise MetricsError("incomplete or unfiltered Nightly artifact discovery")
+        matches = artifacts
         if not matches:
             missing += 1
             continue
@@ -124,6 +135,7 @@ def discover_prior_run_ids(
         "selected_prior_runs": len(selected),
         "missing_artifact": missing,
         "expired_artifact": expired,
+        "newer_or_tied_creation": newer_or_tied_creation,
         "scan_window_limited": len(runs) == 100 * _DISCOVERY_SCAN_PAGES,
         "source_cap_limited": len(eligible) > _MAX_SOURCE_RUNS,
     }
