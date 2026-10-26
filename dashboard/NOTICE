@@ -28,13 +28,15 @@ upstream and unchanged:
                          release readiness, deduplicated triage, trends)
   gsb/collectors.py      the CI section reads the same merged window
   gsb/ci_lanes.py        each lane reports its own collected_since and the
-                         per-day counts the store holds
+                         per-day counts the store holds; weekly and bi-weekly
+                         layers and their cadence_days (#1468)
   gsb/incremental_project.py
                          the incremental views pass the board's rules to that aggregate
   static/app.js          morning card; only empty days a lane did not reach are hatched;
-                         stored days draw their counts instead of runs
-  static/style.css       morning card styles and the stored days' proportional
-                         blocks and legend
+                         stored days draw their counts instead of runs; the scheduled
+                         lanes say how many days should have run
+  static/style.css       morning card styles, the stored days' proportional blocks and
+                         legend, and the lane cadence label
 
 README.md replaces the template's own README with PPMA's integration notes.
 board-config.ppma.json, gsb/run_window.py, gsb/daily_history.py,

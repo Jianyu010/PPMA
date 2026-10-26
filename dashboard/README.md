@@ -5,7 +5,8 @@ PPMA's own read-only board, vendored from the
 (`single-repo/`, pinned in [`UPSTREAM.md`](UPSTREAM.md)). It shows:
 
 - open and closed issues and pull requests, with daily trends and age buckets;
-- Actions runs split into the PR, main, merge-queue, daily and release lanes;
+- Actions runs split into the PR, main, merge-queue, daily, weekly, bi-weekly and release lanes,
+  the scheduled ones carrying an expected-runs-per-window hint;
 - test reports, coverage and E2E records the source workflows upload as artifacts;
 - the repository's recent releases and the health of the default branch.
 
@@ -123,10 +124,19 @@ default so the vendored unit tests keep testing upstream behaviour; it is never 
 | --- | --- |
 | `gate` | `CI`, `Gate`, `Gate queue` |
 | `daily` | `Nightly` |
+| `weekly` | recognised by name from the collector's defaults (`weekly` / `每周` / `每週`) |
+| `biweekly` | likewise (`bi-weekly` / `biweekly` / `双周` / `雙週` / `每两周` / `每兩週`) |
 | `release` | `Release PPMA`, `Release contracts` |
 
+`biweekly` is matched before `weekly`, because "bi-weekly" contains "weekly". The two periodic
+lanes are not listed in `board-config.ppma.json` because PPMA has no such workflow yet, and
+`tests/ci/test_dashboard_workflow.py` requires every configured pattern to match a real workflow
+name. Give a periodic layer a name from the lists above (`Weekly soak`, `Bi-weekly regression`, …)
+and it appears in its lane on the next collection with no code change; pin the name in this config
+once the workflow exists.
+
 Other workflows (`PR hygiene`, `OpenCode Review`, `Perf xdist A/B`, …) still appear in the run
-records and PR checks; they are just not drawn on the five-lane calendar.
+records and PR checks; they are just not drawn on the lane calendar.
 
 `deployments` names this repository as its own source, which is what
 `collection_context.py` expects. The board is not published anywhere.

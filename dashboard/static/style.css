@@ -241,6 +241,7 @@ button.age-key:hover { filter: brightness(0.97); }
 .ci-lane-head b { font-size: 13px; color: var(--ink); overflow-wrap: anywhere; }
 .ci-lane-rate { color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .ci-lane-time { color: var(--ink-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ci-lane-cad { color: var(--ink-2); white-space: nowrap; font-variant-numeric: tabular-nums; cursor: help; }
 .ci-lane-sum span { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .ci-lane-day { position: relative; min-width: 0; min-height: 30px; padding: 4px 2px; border-top: 1px solid var(--grid); border-left: 1px solid var(--grid); }
 .ci-lane-day.dense { padding-bottom: 15px; }

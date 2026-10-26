@@ -8,9 +8,9 @@ is private, what it reads, and how it fits the repository.
 ## What it shows
 
 - Issues and pull requests, with daily trends, age buckets and a table/board switch;
-- Actions runs split into PR, main, merge-queue, daily and release lanes, each read back over the
-  30-day calendar from its own trigger, with a local per-day history so earlier days keep their
-  counts;
+- Actions runs split into PR, main, merge-queue, daily, weekly, bi-weekly and release lanes, each
+  read back over the 30-day calendar from its own trigger, with a local per-day history so earlier
+  days keep their counts;
 - test and coverage reports, and E2E records that source workflows publish as artifacts;
 - recent releases and the default branch's health.
 
@@ -77,12 +77,31 @@ A run collects the current issues, PRs and releases, and pages each lane's own t
 the newest page of runs (#1468). That difference is what fills the lanes: on a repository that
 fans out into several workflows per PR push, the newest 100 runs cover minutes, so only the PR
 lane ever had cells, and `Nightly` never appeared at all. Each lane now reports how far it got and
-hatches only the empty days it did not reach — the daily and release lanes cover the window, the
-main lane a few days, the PR lane the current day — so an empty cell is never mistaken for a night
-that did not run. A lane fed by two triggers (a push and a manual dispatch, say) is read only as
-deep as the shallower of them: if the push page stopped at three days, the days before that stay
-hatched even when the dispatch page reached the window start, because that day's push runs were
-never read; a refused page marks the whole window unread.
+hatches only the empty days it did not reach — the scheduled lanes (daily, weekly, bi-weekly) and
+the release lane cover the window, the main lane a few days, the PR lane the current day — so an
+empty cell is never mistaken for a night that did not run. A lane fed by two triggers (a push and a
+manual dispatch, say) is read only as deep as the shallower of them: if the push page stopped at
+three days, the days before that stay hatched even when the dispatch page reached the window
+start, because that day's push runs were never read; a refused page marks the whole window unread.
+
+### Periodic layers
+
+Nightly, weekly and bi-weekly are calendar promises rather than events, so each of those lanes
+carries its interval (1, 7 and 14 days) and the head prints `节奏 N 天 · 应 M 天 · 实 K 天` over the
+whole days that lane actually reached — "the window should have carried M days with a run, K did".
+It counts days, not runs, it never compares against the cron's exact date, and today is left out of
+the expectation because its slot may not have fired yet, so it is an estimate of a missing layer,
+not a slot audit; a lane with no run at all prints "窗口内没有 run（还没有匹配的定时工作流跑过）"
+instead of a shortfall. All three layers are read from the `schedule` list, so one read sets the
+same coverage for each; a workflow joins its lane by name — `weekly` / `每周` for the weekly lane,
+`bi-weekly` / `biweekly` / `双周` / `每两周` for the bi-weekly one, with the longer name matched
+first. The board therefore shows a layer the day its workflow starts running, and an increasing
+`估算缺 K` is what surfaces a layer that stopped firing.
+
+PPMA has no weekly or bi-weekly workflow yet, so both rows read "窗口内没有 run" until one exists;
+the names are recognised by the collector's defaults rather than by `board-config.ppma.json`,
+because `tests/ci/test_dashboard_workflow.py` requires every configured pattern to match a real
+workflow. Pin the name in the config once the workflow is there.
 
 ### History between collections
 
@@ -116,12 +135,14 @@ the local store above is what carries history instead.
 ## Configuration
 
 [`dashboard/board-config.ppma.json`](../dashboard/board-config.ppma.json) maps PPMA's workflow
-names to the five lanes:
+names to the lanes:
 
 | Lane | Workflows |
 | --- | --- |
 | `gate` | `CI`, `Gate`, `Gate queue` |
 | `daily` | `Nightly` |
+| `weekly` | by name from the collector's defaults: `weekly` / `每周` / `每週` |
+| `biweekly` | likewise: `bi-weekly` / `biweekly` / `双周` / `雙週` / `每两周` / `每兩週` |
 | `release` | `Release PPMA`, `Release contracts` |
 
 The merge-queue lane is filled by `merge_group` events. Other workflows still appear in run records
