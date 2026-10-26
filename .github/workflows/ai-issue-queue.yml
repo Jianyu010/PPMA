@@ -1,5 +1,5 @@
 # Read-only candidate report (#689). This does NOT launch a coding agent,
-# claim issues, or use a privileged self-hosted runner. The worker is not deployed.
+# claim issues, or use a privileged ppma-gate runner. The worker is not deployed.
 name: AI issue queue
 
 on:
@@ -14,13 +14,22 @@ permissions:
 jobs:
   candidates:
     if: ${{ github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, ppma-ci-cn-hygiene] # existing non-privileged CI pool; hosted billing blocked
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      - name: Fetch trusted main eligibility script without git
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/issue-queue"
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+            curl -fsSL --config - --connect-timeout 10 --max-time 120 --retry 3 --retry-all-errors \
+              -H "Accept: application/vnd.github.raw" \
+              -o "$RUNNER_TEMP/issue-queue/ci_issue_autonomy.py" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/ci_issue_autonomy.py?ref=$REF"
       - name: Eligible issues (no mutations)
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci_issue_autonomy.py --repo "$GITHUB_REPOSITORY" --format markdown >> "$GITHUB_STEP_SUMMARY"
+        run: python3 "$RUNNER_TEMP/issue-queue/ci_issue_autonomy.py" --repo "$GITHUB_REPOSITORY" --format markdown >> "$GITHUB_STEP_SUMMARY"
