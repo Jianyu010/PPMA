@@ -1,6 +1,6 @@
-# #1293: opt-in Linux browser evidence only. Never a PR or release gate until #1283 is approved.
+# #1293: opt-in Linux browser evidence only. Not a PR or release gate (owner D7).
 # The checkout is main's exact github.sha, not untrusted PR code; no model credentials are used.
-name: GUI request-box browser report (manual)
+name: GUI controls browser report (manual)
 on:
   workflow_dispatch:
 
@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: gui-request-box-report
+  group: gui-controls-report
   cancel-in-progress: false
 
 jobs:
@@ -56,28 +56,35 @@ jobs:
           # Browser download is never part of PR make check or the existing nightly.
           uv run ${PPMA_UV_LOCK:---locked} --group gui python -m playwright install chromium
 
-      - name: Execute real isolated EN/ZH positive and broken-route cases
-        timeout-minutes: 12
+      - name: Execute isolated EN/ZH request-box and Settings control cases
+        timeout-minutes: 24
         shell: bash
         run: |
           set -euo pipefail
-          uv run ${PPMA_UV_LOCK:---locked} --group gui \
-            python -m tests.scenarios.gui_report --out .ppma/gui-results/request-box
+          # Each case has its own report and four disposable fake servers.
+          for case in web-request-box settings-controls; do
+            uv run ${PPMA_UV_LOCK:---locked} --group gui \
+              python -m tests.scenarios.gui_report \
+              --case "tests/scenarios/gui-controls/cases/$case/case.yaml" \
+              --out ".ppma/gui-results/$case"
+          done
 
-      - name: Validate exact-SHA report-only evidence contract
+      - name: Validate both exact-SHA, exact-case report-only contracts
         shell: bash
         run: |
           set -euo pipefail
-          # Pinned interpreter: validation must not depend on the runner's system python3.
-          # Explicit checks stay active under python -O / PYTHONOPTIMIZE.
-          uv run ${PPMA_UV_LOCK:---locked} python scripts/ci/validate_gui_report.py \
-            .ppma/gui-results/request-box/report.json
+          # Pinned interpreter; explicit checks stay active under python -O.
+          for case in web-request-box settings-controls; do
+            uv run ${PPMA_UV_LOCK:---locked} python scripts/ci/validate_gui_report.py \
+              ".ppma/gui-results/$case/report.json" \
+              "tests/scenarios/gui-controls/cases/$case/case.yaml"
+          done
 
       - name: Upload synthetic browser evidence (not release evidence)
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: gui-report-${{ github.sha }}-${{ github.run_id }}
-          path: .ppma/gui-results/request-box/
+          path: .ppma/gui-results/
           if-no-files-found: error
           retention-days: 7
