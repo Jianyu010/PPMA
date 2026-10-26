@@ -156,7 +156,10 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: gui-report-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          # Attempt-unique, and deliberately ending at the run id: the Nightly findings job
+          # downloads `*-<run_id>-*`, so a trailing attempt segment would pull GUI JSON and
+          # screenshots into its soak/live input (F5).
+          name: gui-report-${{ github.sha }}-${{ github.run_attempt }}-${{ github.run_id }}
           path: .ppma/gui-results/
           if-no-files-found: error
           retention-days: 7
@@ -186,6 +189,6 @@ jobs:
               echo "::warning::synthetic GUI report incomplete or failed; do not claim PASS"
             fi
             echo
-            echo "Artifact: [gui-report-$GITHUB_SHA-$GITHUB_RUN_ID](https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) (7-day retention, if uploaded)."
+            echo "Artifact: [gui-report-$GITHUB_SHA-$GITHUB_RUN_ATTEMPT-$GITHUB_RUN_ID](https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) (7-day retention, if uploaded)."
             echo "No real-model configure/Test/request/feed-answer proof, no Electron proof, no release authorization."
           } >> "$GITHUB_STEP_SUMMARY"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 from pathlib import Path
 from typing import Any
 
@@ -90,6 +91,36 @@ def test_missing_or_failed_gui_evidence_is_reported_not_passed() -> None:
     assert '"$VERIFY_OUTCOME" == success' in summary["run"]
     assert '"$UPLOAD_OUTCOME" == success' in summary["run"]
     assert "No real-model" in summary["run"]
+
+
+def test_gui_artifact_stays_out_of_the_nightly_findings_download() -> None:
+    """F5: attempt-unique, yet it must not match the soak/live `*-<run-id>-*` pattern."""
+    gui_name = next(
+        step["with"]["name"]
+        for step in _workflow(GUI)["jobs"]["report"]["steps"]
+        if step.get("id") == "upload"
+    )
+    pattern = next(
+        step["with"]["pattern"]
+        for step in _workflow(NIGHTLY)["jobs"]["report"]["steps"]
+        if step.get("uses") == "actions/download-artifact@v4"
+    )
+    sha, attempt, run_id = "a" * 40, "2", "40306645134"
+    rendered = (
+        gui_name.replace("${{ github.sha }}", sha)
+        .replace("${{ github.run_attempt }}", attempt)
+        .replace("${{ github.run_id }}", run_id)
+    )
+    assert fnmatch.fnmatchcase(rendered, pattern.replace("${{ github.run_id }}", run_id)) is False
+    # Still attempt-unique, so a re-run can publish its own evidence.
+    assert attempt in rendered
+    # F6: the step summary advertises the name that was actually uploaded.
+    summary = next(
+        step
+        for step in _workflow(GUI)["jobs"]["report"]["steps"]
+        if "GITHUB_STEP_SUMMARY" in step.get("run", "")
+    )
+    assert "gui-report-$GITHUB_SHA-$GITHUB_RUN_ATTEMPT-$GITHUB_RUN_ID" in summary["run"]
 
 
 def test_gui_job_timeout_reserves_artifact_upload_headroom() -> None:

@@ -273,11 +273,14 @@ weekly, release promotion or `merge-gate`.
 
 From the Actions tab, select **GUI controls browser report (manual)**,
 choose `main`, and dispatch. The run page's
-`gui-report-<sha>-<run-id>-<run-attempt>` artifact contains a separate `<case>/report.json` for each seeded case, each language's
+`gui-report-<sha>-<run-attempt>-<run-id>` artifact contains a separate `<case>/report.json` for each seeded case, each language's
 `<case>/<language>/<mode>/result.json`, and screenshots for failed browser cases
 where a page existed.
 Inspect the exact SHA, `status`, `verified`, and denied-route count; a
 workflow success is still **report-only**, not a release acceptance decision.
+The name is attempt-unique but ends at the run id on purpose: the Nightly
+findings job downloads `*-<run-id>-*` artifacts, so a trailing attempt
+segment would feed GUI JSON and screenshots into its soak/live input (F5).
 
 **Runner admission:** The `ppma-gate` runner's `ACTIONS_RUNNER_HOOK_JOB_STARTED`
 allowlist must also admit exactly `gui-report.yml@refs/heads/main`. The
