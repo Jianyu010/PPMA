@@ -15,7 +15,7 @@ scenarios and cases to add, and where each one runs.
   and `index`. PR #1473 (#1284) is building `run --tier weekly`.
   - `cadence-evidence.yml` calls `run --tier weekly` every Monday and always gets BLOCKED.
   - There is no `make scenarios` target, no `weekly.yml` and no `biweekly.yml`.
-- **The 8 scenarios and 17 cases in the tree are not running.** Every one is
+- **The 8 scenarios and 14 cases in the tree are not running.** Every one is
   `implementation: documented` and `probation`, so every one is NOT_RUN.
 - **The nightly is still the soak plus `make live`.**
   - The soak judges *liveness*: no errors, everything answered, ends idle. It never judges
@@ -607,8 +607,8 @@ The tables above are the source; `synthetic-note` is counted once, under `histor
    - Quarantine is owner + ≤14 days.
 6. **Desktop: Windows first, manual for now, automated later.**
    - A Windows tester the owner assigns signs off the desktop and installer checklists.
-   - macOS rows are optional and do not block a release, except macOS-only features such as
-     EventKit, which keep an optional Mac checklist.
+   - macOS rows are optional and never block a release. That includes macOS-only features such
+     as EventKit, which keep an optional Mac checklist.
    - Automation (Playwright-Electron on a Windows runner) comes after the Linux cases are green.
 7. **The cadence week is anchored on Tuesday night.**
    - The **weekly** runs every Tuesday night (after the nightly, about 20:00 UTC) on the latest

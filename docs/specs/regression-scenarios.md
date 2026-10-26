@@ -425,8 +425,8 @@ separately as `no_owed_outcomes` and `no_open_asks`. Scenario-specific invariant
 
 **Added to `default` (owner, 2026-10-26).** These start **report-only for one week** of real
 runs (they are recorded and shown but do not fail the case), then become hard like the rest. All
-are read from the ledger, feed, status or run artifacts, never from prose. None is waivable
-except `ask_discipline`, which a case that tests re-asking may list in `expect_failures`.
+are read from the ledger, feed, status or run artifacts, never from prose. None of them is
+waivable, so §8.1.1's list of waivable invariants is unchanged.
 
 | Name | Fails when |
 |---|---|
@@ -618,7 +618,10 @@ No model calls, no network (invariant 12):
 
     A floor-meeting case must apply to a **platform/backend row run by that cadence** (§1, §15):
     - For `nightly` and `weekly` floors, match the pinned Linux + `openai-compat` row (or use
-      `backends: [any]`). A Windows-only or other-backend case cannot meet those floors.
+      `backends: [any]`), **or** the deterministic Linux + `fake` row that the separate fake
+      nightly job runs (§13 D7, §15): a case whose only backend is `fake` and whose platforms
+      include `linux` meets a nightly or weekly floor. A Windows-only or other-backend case cannot
+      meet those floors.
     - For `biweekly` and `manual` floors, match **at least one supported biweekly matrix row**;
       the nightly Linux row is not required. Each applicable platform/backend row listed by a
       counted manual case still needs its own current sign-off (§6, §9).
@@ -749,7 +752,7 @@ Decided by the owner on 2026-10-26 (#1476):
 | D7 | Fake-profile cases | their own parallel nightly job and minute cap, outside the live budget (§11.1) |
 | D8 | Weekly repeats and spend | 3 repeats per case, on the shared gateway key, with a hard `WEEKLY_MAX_CALLS` cap (start 1,500); a provider `budget_exceeded` is BLOCKED (infra), never PASS |
 | D9 | Default hard invariants | the twelve in §8.1 join `default`, report-only for the first week |
-| D10 | Desktop and installer platform | **Windows first.** Desktop, installer and upgrade checks are manual `case.md` checklists signed off by an assigned Windows tester; macOS rows are optional and never block a release, except macOS-only features (EventKit). Automation on a Windows runner comes after the Linux cases are green |
+| D10 | Desktop and installer platform | **Windows first.** Desktop, installer and upgrade checks are manual `case.md` checklists signed off by an assigned Windows tester; macOS rows, including macOS-only features such as EventKit, are optional and never block a release. Automation on a Windows runner comes after the Linux cases are green |
 | D11 | Cadence day | **Tuesday night** (§15): the weekly runs every Tuesday night; in a release week the biweekly on the candidate replaces it; Wednesday and Thursday are for fixes and sign-off; Friday releases `X.(Y+1).0` or skips |
 
 ## 14. Data and privacy
@@ -763,7 +766,14 @@ case's data is synthetic.
 ## 15. Workflows
 
 - `nightly.yml`: the `soak` job calls `make scenarios TIER=nightly` once §12's migration is done;
-  until then both run. Same runner, agent, model and cap variables (`SOAK_*`).
+  until then both run. Same runner, agent, model and cap variables (`SOAK_*`). It runs live
+  cases only: `--backend openai-compat`, call cap `NIGHTLY_CALL_BUDGET`.
+- `nightly.yml`, job `fake` (new, §13 D7): in parallel with `soak`, on the same SHA,
+  `python -m tests.scenarios run --tier nightly --platform linux --backend fake --agent fake`
+  against `ppma serve --profile fake`. No call cap is needed (the fake agent makes no model
+  calls); its wall time is bounded by `NIGHTLY_FAKE_MINUTE_BUDGET`. It is the only job that
+  runs `backends: [fake]` cases, and its verdict is part of the nightly's: a red fake job is a
+  red nightly, so no patch tag.
 - `weekly.yml` (new, #1284; today's `cadence-evidence.yml` moves here): **every Tuesday night**,
   after that night's nightly, on the latest green nightly SHA, `TIER=weekly`, call cap
   `WEEKLY_MAX_CALLS`; writes the reservoir index; opens the probation-promotion PR; on green, tags

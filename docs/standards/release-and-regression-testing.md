@@ -648,7 +648,10 @@ These run in every PR's checks, with no model calls and no network:
   - A `biweekly` floor is also met by a manual case.
   - A `manual` floor is met only by a manual case.
   - A floor-meeting case must **apply to a platform/backend row the cadence actually runs**:
-    nightly/weekly floors require the pinned row (section 3; `backends: [any]` matches it).
+    nightly/weekly floors require the pinned row (section 3; `backends: [any]` matches it), or,
+    where the repository runs deterministic cases in their own nightly job (below), that job's
+    row: a case whose only backend is the no-model backend, on the nightly platform, meets a
+    nightly or weekly floor. The repository names that backend label (12.2).
     Biweekly/manual floors require at least one supported biweekly matrix row, not necessarily
     the nightly row. Every applicable row of a counted manual case still needs a current
     sign-off (6.3, 10.4).
