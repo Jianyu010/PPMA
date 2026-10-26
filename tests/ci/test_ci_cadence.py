@@ -110,7 +110,8 @@ class NightlyTests(unittest.TestCase):
     def test_malformed_receipts_and_unhashable_steps_are_blocked(self) -> None:
         """Corrupt JSON shapes must not crash or suppress a newer failed Nightly."""
         with patch.object(socket.socket, "connect", side_effect=AssertionError("network")):
-            for bad in (None, [], "receipt", 42):
+            invalid_receipts: tuple[object, ...] = (None, [], "receipt", 42)
+            for bad in invalid_receipts:
                 with self.subTest(receipt=bad):
                     assert nightly(cast(Any, bad), sha=A).state == "BLOCKED"
                     assert newest_nightly(cast(Any, [bad, night()]), sha=A).state == "BLOCKED"
@@ -244,7 +245,8 @@ class WeeklyTests(unittest.TestCase):
 class CandidateTests(unittest.TestCase):
     def test_malformed_freeze_inputs_block_without_exception(self) -> None:
         with patch.object(socket.socket, "connect", side_effect=AssertionError("network")):
-            for bad in (None, [], "invalid", 123):
+            invalid_pins: tuple[object, ...] = (None, [], "invalid", 123)
+            for bad in invalid_pins:
                 with self.subTest(bad=bad):
                     assert frozen(manifest=cast(Any, bad)).state == "BLOCKED"
                     assert frozen(night=cast(Any, bad)).state == "BLOCKED"
@@ -335,7 +337,8 @@ class ReleaseTests(unittest.TestCase):
     def test_malformed_release_proofs_and_rows_block(self) -> None:
         proof = frozen()
         with patch.object(socket.socket, "connect", side_effect=AssertionError("network")):
-            for bad in (None, {}, "bad", 123):
+            invalid_release: tuple[object, ...] = (None, {}, "bad", 123)
+            for bad in invalid_release:
                 with self.subTest(bad=bad):
                     bad_freeze = release_evidence(
                         frozen=cast(Any, bad),
