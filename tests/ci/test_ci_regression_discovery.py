@@ -59,22 +59,26 @@ class FakeDiscovery:
         assert key == "artifacts"
         assert limit == 2
         number = int(path.split("/")[3])
-        assert path == f"/actions/runs/{number}/artifacts"
-        return deepcopy(self.artifacts[number])
+        name = f"regression-metrics-{number}-{self.runs[number]['run_attempt']}"
+        assert path == f"/actions/runs/{number}/artifacts?name={name}"
+        # Model GitHub's server-side exact-name filter, even if the metric
+        # artifact would occur after hundreds of unrelated artifacts.
+        return [deepcopy(item) for item in self.artifacts[number] if item.get("name") == name]
 
 
 def _discover(gh: FakeDiscovery) -> tuple[list[int], dict[str, Any]]:
     return discover_prior_run_ids(gh, candidate_run_id=gh.candidate, candidate_sha=SHA)
 
 
-def test_discovery_uses_only_older_unexpired_actions_metadata() -> None:
+def test_discovery_uses_unexpired_actions_metadata_without_creation_cutoff() -> None:
     gh = FakeDiscovery()
     gh.artifacts[3] = []
     gh.artifacts[4][0]["expired"] = True
     gh.runs[2]["path"] = ".github/workflows/other.yml"
     with patch.object(socket, "socket", side_effect=AssertionError("network forbidden")):
         ids, details = _discover(gh)
-    assert ids == [5, 1]
+    assert ids == [8, 7, 5, 1]
+    assert details["newer_or_tied_creation"] == 2
     assert details["missing_artifact"] == 1
     assert details["expired_artifact"] == 1
     assert details["selected_prior_runs"] == 2
@@ -134,7 +138,50 @@ def test_discovery_with_no_artifacts_is_not_a_green_baseline() -> None:
     ids, details = _discover(gh)
     assert ids == []
     assert details["selected_prior_runs"] == 0
-    assert details["missing_artifact"] == 5
+    assert details["missing_artifact"] == 7
+
+
+
+def test_discovery_finds_named_metric_after_many_unrelated_artifacts() -> None:
+    gh = FakeDiscovery()
+    metric = gh.artifacts[5][0]
+    gh.artifacts[5] = [
+        {"name": f"unrelated-{index}", "expired": False} for index in range(250)
+    ] + [metric]
+    with patch.object(socket, "socket", side_effect=AssertionError("network forbidden")):
+        ids, details = _discover(gh)
+    assert 5 in ids
+    assert details["missing_artifact"] == 0
+
+
+def test_discovery_refuses_unfiltered_artifact_response() -> None:
+    gh = FakeDiscovery()
+    original = gh.pages
+
+    def unfiltered(path: str, *, key: str, limit: int) -> list[dict[str, Any]]:
+        if key == "artifacts":
+            return [{"name": "unrelated", "expired": False}]
+        return original(path, key=key, limit=limit)
+
+    with (
+        patch.object(gh, "pages", side_effect=unfiltered),
+        pytest.raises(MetricsError, match="unfiltered"),
+    ):
+        _discover(gh)
+
+
+def test_candidate_rerun_keeps_later_created_potential_history() -> None:
+    gh = FakeDiscovery(candidate=3)
+    # The candidate's Actions created_at remains the original attempt's time,
+    # but a rerun may complete after runs 4-8. Only case finished_at in the
+    # authenticated comparator can determine which are actual predecessors.
+    gh.runs[3]["run_attempt"] = 2
+    gh.runs[4]["created_at"] = gh.runs[3]["created_at"]
+    with patch.object(socket, "socket", side_effect=AssertionError("network forbidden")):
+        ids, details = _discover(gh)
+    assert ids == [8, 7, 6, 5, 4, 2, 1]
+    assert details["newer_or_tied_creation"] == 5
+
 
 
 def test_cli_discovery_passes_selected_ids_to_authenticated_collector(
@@ -169,10 +216,10 @@ def test_cli_discovery_passes_selected_ids_to_authenticated_collector(
             )
             == 0
         )
-    assert collector.call_args.kwargs["prior_run_ids"] == [5, 4, 3, 2, 1]
+    assert collector.call_args.kwargs["prior_run_ids"] == [8, 7, 5, 4, 3, 2, 1]
     saved = json.loads(output.read_text())
     assert saved["state"] == "NO_BASELINE"
-    assert saved["evidence"]["discovery"]["selected_prior_runs"] == 5
+    assert saved["evidence"]["discovery"]["selected_prior_runs"] == 7
     assert "PRIVATE" not in capsys.readouterr().out
 
 
