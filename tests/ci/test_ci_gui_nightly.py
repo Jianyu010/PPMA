@@ -97,4 +97,5 @@ def test_gui_job_timeout_reserves_artifact_upload_headroom() -> None:
     job = _workflow(GUI)["jobs"]["report"]
     timed_steps = [step["timeout-minutes"] for step in job["steps"] if "timeout-minutes" in step]
     assert job["timeout-minutes"] >= sum(timed_steps) + 20
-    assert next(step for step in job["steps"] if step.get("id") == "verify")["run"].count("uv run") == 1
+    verifier = next(step for step in job["steps"] if step.get("id") == "verify")
+    assert verifier["run"].count("uv run") == 1
