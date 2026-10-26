@@ -43,6 +43,42 @@ def test_parent_wait4_reports_actual_direct_child_usage_not_child_claims() -> No
         assert metrics == {}
 
 
+
+@pytest.mark.skipif(
+    sys.platform != "linux" or not hasattr(os, "wait4"),
+    reason="Linux wait4 descendant accounting only",
+)
+def test_wait4_includes_grandchild_waited_for_by_child() -> None:
+    """wait4(child) can report the peak RSS of a grandchild the child reaped."""
+
+    def peak_rss(script: str) -> int:
+        process = subprocess.Popen(
+            [sys.executable, "-c", script],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            code, metrics = wait_with_child_usage(process, timeout=20)
+            assert code == 0
+            assert process.returncode == 0
+            return int(metrics["peak_rss_bytes"])
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)
+
+    direct_rss = peak_rss("pass")
+    waited_descendant_rss = peak_rss(
+        "import subprocess, sys\n"
+        "subprocess.run([sys.executable, '-c', "
+        "'buffer = bytearray(64 * 1024 * 1024); "
+        "assert len(buffer) == 64 * 1024 * 1024'], check=True)"
+    )
+    # Linux wait4 aggregates waited descendants; a direct-child-only label
+    # would incorrectly attribute this 64 MiB peak to the parent process.
+    assert waited_descendant_rss - direct_rss >= 24 * 1024 * 1024
+
+
 def test_timeout_does_not_fabricate_resource_measurements() -> None:
     process = subprocess.Popen(
         [sys.executable, "-c", "import time; time.sleep(3)"],
@@ -96,7 +132,7 @@ def test_runner_includes_resources_on_real_completed_child_without_claiming_a_re
     assert observed["calls_used"] == 0
     assert observed["wall_seconds"] >= 0
     if sys.platform == "linux" and hasattr(os, "wait4"):
-        assert observed["resource_measurement_source"] == "linux_wait4_direct_child"
+        assert observed["resource_measurement_source"] == "linux_wait4_child_waited_descendants"
         assert observed["peak_rss_bytes"] > 0
         assert observed["cpu_active_seconds"] >= 0
         assert "cpu_idle_seconds" not in observed
