@@ -89,5 +89,7 @@ def test_uv_bootstraps_on_self_hosted_runner() -> None:
     """Do not silently skip uv installation on the only supported runner."""
     weekly = _jobs()["weekly"]
     assert "self-hosted" in weekly["runs-on"]
-    setup = next(step for step in weekly["steps"] if step.get("uses", "").startswith("astral-sh/setup-uv@"))
+    setup = next(
+        step for step in weekly["steps"] if step.get("uses", "").startswith("astral-sh/setup-uv@")
+    )
     assert "if" not in setup
