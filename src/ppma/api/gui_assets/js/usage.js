@@ -6,6 +6,7 @@
 import { inference } from "./client.js";
 import { fill, h } from "./dom.js";
 import { locale, t } from "./i18n.js";
+import { watchLocalResources } from "./local-resources.js";
 
 const THRESHOLD_KEY = "ppma:usage-warning-tokens:v1";
 const SESSION_KEY = "ppma:usage-session:v1";
@@ -454,26 +455,25 @@ export function renderUsage({ display = null, warning = null } = {}) {
     if (display) {
       // A failed read keeps the last counts, marked as not current (#838 review F3). The box
       // takes no pointer events (it never blocks the page), so the mark is a visible line, not a
-      // tooltip (F5); with no counts the box is empty and hidden (F6).
+      // tooltip (F5). The independent resource gauge may exist without token counts.
       display.setAttribute("data-stale", stale ? "true" : "false");
-      fill(display, counters === null
-        ? null
-        : [
-            usageRow(t("Session"), counters.session),
-            usageRow(t("Total"), counters.total),
-            lastKnown?.savings && h("div", {
-              class: "usage-display-row usage-display-local", "data-local-savings": "",
-            },
-              h("span", { class: "usage-display-label" }, t("Local saved")),
-              h("span", { class: "usage-display-value" },
-                t(lastKnown.savings.unknown > 0
-                  ? "≈{tokens} API tokens · {count} unknown"
-                  : "≈{tokens} API tokens", {
-                    tokens: formatCompact(lastKnown.savings.tokens),
-                    count: formatCompact(lastKnown.savings.unknown),
-                  }))),
-            stale && h("div", { class: "usage-display-note" }, t("Not current")),
-          ]);
+      fill(display, [
+        counters && usageRow(t("Session"), counters.session),
+        counters && usageRow(t("Total"), counters.total),
+        lastKnown?.savings && h("div", {
+          class: "usage-display-row usage-display-local", "data-local-savings": "",
+        },
+          h("span", { class: "usage-display-label" }, t("Local saved")),
+          h("span", { class: "usage-display-value" },
+            t(lastKnown.savings.unknown > 0
+              ? "≈{tokens} API tokens · {count} unknown"
+              : "≈{tokens} API tokens", {
+                tokens: formatCompact(lastKnown.savings.tokens),
+                count: formatCompact(lastKnown.savings.unknown),
+              }))),
+        localResources.row(),
+        stale && h("div", { class: "usage-display-note" }, t("Not current")),
+      ]);
     }
     if (!warning) return;
     if (counters !== null && shouldWarn(limit, counters.session.billable, readAcknowledged())) {
@@ -548,9 +548,11 @@ export function renderUsage({ display = null, warning = null } = {}) {
 
   window.addEventListener?.("ppma:usage-threshold", onThresholdChange);
   window.addEventListener?.("ppma:usage-session", onSessionChange);
+  const localResources = watchLocalResources(paint);
   refresh();
   return () => {
     stopped = true;
+    localResources.stop();
     activeController?.abort();
     if (timer !== null) window.clearTimeout(timer);
     window.removeEventListener?.("ppma:usage-threshold", onThresholdChange);

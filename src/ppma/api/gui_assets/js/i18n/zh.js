@@ -461,6 +461,8 @@ export default {
   "Sent {what}. PPMA is reading {them}; progress shows below.": "已发送 {what}。PPMA 正在读取，进度见下方。",
   "Session": "本次会话",
   "Local saved": "本地节省",
+  "Local runtime": "本地运行",
+  "CPU {cpu} · RAM {memory}": "CPU {cpu} · 内存 {memory}",
   "Current local model": "当前本地模型",
   "Choose a local model": "选择本地模型",
   "Current": "当前使用",

@@ -1077,7 +1077,42 @@ These counters start at zero with PPMA and remain cumulative for that process, i
 browser's main-engine session baseline. They are diagnostic metadata only, not business memory,
 calibration, API billing or a quality score. Local/API tokenizers and cache prices differ; an
 avoided-call estimate is not proof of monetary savings. An older/malformed payload hides this row;
-a failed poll keeps the last value visibly stale. No new model call or polling endpoint is added.
+a failed poll keeps the last value visibly stale. Savings use the existing status poll.
+
+### Live local-runtime resources in the home dock (#773)
+
+The same bottom-right dock adds one compact **Local runtime** row: **CPU 12.5% · RAM 1.5 GB**.
+No local binding hides the row. A backend-owned sampler observes the configured loopback Ollama
+listener and all its descendant processes about every two seconds, on a worker thread. On macOS
+and Linux it uses `lsof` for the endpoint's listener and `ps` for process CPU time and RSS; missing
+tools, permissions, an ambiguous listener, or an unsupported provider/platform leave values unknown.
+The observer never starts, stops, loads, probes, generates with or removes a model.
+
+CPU is the summed **CPU-time delta divided by elapsed monotonic time**, with **100% = one logical
+core** (values above 100% are valid). RSS is the sum of measured resident process bytes, including
+the daemon's overhead and loaded runner(s). It is neither the on-disk model size nor a separate GPU
+allocation counter. Shared mappings may be counted in each process; on Apple unified memory, RSS
+is not a complete CPU+GPU memory accounting. A shared Ollama service includes other clients/models;
+these service-level readings cannot truthfully attribute their activity to PPMA's chosen model
+alone. When no runner is loaded, only the daemon's measured overhead remains. The label therefore
+says **Local runtime**, not a claim of isolated per-model resource use.
+
+`GET /_local/metrics/local-runtime` is read-only, loopback/owner-only and outside the north
+contract. It reads the sampler's cache, without running OS work, the heavy status report or any
+inference in the request. Its `local_runtime` object carries `model`, `status`, `cpu_percent`,
+`memory_bytes`, `sampled_at`, `scope: runtime_process_tree`, `cpu_basis: one_core` and
+`memory_basis: rss`. An absent binding/collector returns `null`. First CPU readings and a changed
+process set/identity require a new baseline; a failed observation clears both gauges, and cache
+older than six seconds is stale. Switching/detaching immediately invalidates an old sample, even
+while an OS read is in flight. Nothing persists or changes Core memory, routing policy or ports.
+
+The browser polls this cheap endpoint every two seconds, separately from the existing 30-second
+token/status poll. Missing/invalid/stale values display **—**, never a fabricated zero or a retained
+old reading. A real measured zero remains zero. Requests time out after 1.5 seconds; model changes
+invalidate the UI's old reading, and unmounting cancels requests/timers/listeners. The numeric row
+also works before any tokens are reported. Memory uses binary MB/GB (1024-based). The server starts
+and drains the single sampler with its lifespan. Unit/API/GUI tests use fake OS reads and no model
+calls; real macOS verification is recorded separately from untested platforms.
 
 ### Saved connection summary with Update (#780)
 

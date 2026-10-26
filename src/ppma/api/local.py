@@ -17,6 +17,8 @@ routes read only; the explicitly requested event re-read below commits recovery 
   the build ``version`` and ``commit``, the installer's record (channel, ref, commit; ``null``
   for a run from a checkout), the north contract's version, the OS, CPU arch and Python. Names
   and versions only: never a path, a key or a token.
+- ``GET /_local/metrics/local-runtime`` — the configured local service's cached CPU/RSS,
+  or null without a local binding. Observational only: no OS work or model call in the route.
 - ``POST /_local/settle`` — wait until the work accepted so far has settled (lanes empty, no
   running task, no command a listening app still owes an answer to); ``504`` if it has not within
   ``timeout`` seconds. No clock moves: a timer due later is not waited for.
@@ -122,6 +124,7 @@ class LocalState:
     refusals: Callable[[str], Awaitable[Sequence[Mapping[str, Any]]]] | None = None
     engines: Callable[[], list[dict[str, Any]]] | None = None
     workers: WorkersReport | None = None
+    local_resources: Callable[[], dict[str, Any] | None] | None = None
 
 
 def _normalize(text: Any) -> str:
@@ -238,6 +241,12 @@ class FilterLiftRequest(BaseModel):
 def local_router(dependencies: Sequence[Depends]) -> APIRouter:
     """The ``/_local`` observation routes behind ``dependencies`` (loopback, then owner auth)."""
     router = APIRouter(tags=["local"], dependencies=list(dependencies))
+
+    @router.get("/_local/metrics/local-runtime")
+    async def local_runtime_resources(request: Request) -> dict[str, Any]:
+        """Cached CPU/RSS only: no OS work, engine probe or model call on this route (#773)."""
+        read = _local(request).local_resources
+        return {"local_runtime": read() if read is not None else None}
 
     @router.get("/_local/metrics/attention")
     async def attention(

@@ -410,6 +410,7 @@ export const localInstall = {
 // The existing owner-only local status route reports completed live calls and tokens.
 // Reading it costs no model tokens and changes no Core state.
 export const inference = {
+  localResources: async (signal) => (await call("GET", "/_local/metrics/local-runtime", undefined, { signal }))?.local_runtime ?? null,
   tally: async (signal) => (await call("GET", "/_local/status?space=me", undefined, { signal }))?.inference ?? null,
 };
 
