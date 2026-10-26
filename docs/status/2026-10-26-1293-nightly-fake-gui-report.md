@@ -19,3 +19,10 @@ box → answer/feed completion, Settings all-controls weekly coverage and
 reliable control effects, Windows/Electron manual sign-off (#1288). Keep #1293
 open until those evidence-backed checks pass. This change does not close #1284:
 its Weekly full run and owner-authorized rollback checkpoint are separate.
+
+2026-10-26 follow-up: merged current main after #1527 was accepted, retaining
+its canonical GUI worker and both exact-SHA/zero-call receipts. The report-only
+job now has a 90-minute cap (artifact headroom) and uses the uv-managed Python
+for receipt verification. F1 High is addressed by integrating merged #1527;
+F2/F3 Medium have inline `待处理` replies. Real trusted Chromium artifacts
+and release-independent Nightly observation are still pending.

@@ -1,5 +1,4 @@
-# #1293: fake-profile Linux browser evidence. Manual or called by real Nightly (D7).
-# Nightly invocation is explicitly soft/report-only; no release or PR check gate.
+# #1293: opt-in Linux browser evidence only. Not a PR or release gate (owner D7).
 # The checkout is main's exact github.sha, not untrusted PR code; no model credentials are used.
 name: GUI controls browser report
 on:
@@ -15,10 +14,10 @@ concurrency:
 
 jobs:
   report:
-    # Soft/report-only if invoked by real Nightly; manual dispatch stays strict.
+    # Scheduled Nightly observation is advisory; manual dispatch remains strict.
     continue-on-error: ${{ github.workflow == 'Nightly' }}
     runs-on: [self-hosted, ppma-gate]
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: Reject dispatches outside main (fail, never skip)
         shell: bash
@@ -121,7 +120,7 @@ jobs:
           CANDIDATE_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          python3 - <<'PY'
+          uv run ${PPMA_UV_LOCK:---locked} python - <<'PY'
           import json
           import os
           from pathlib import Path

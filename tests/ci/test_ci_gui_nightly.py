@@ -52,7 +52,7 @@ def test_manual_report_is_reused_but_remains_strict() -> None:
     job = gui["jobs"]["report"]
     assert job["continue-on-error"] == "${{ github.workflow == 'Nightly' }}"
     assert job["runs-on"] == ["self-hosted", "ppma-gate"]
-    assert job["timeout-minutes"] == 60
+    assert job["timeout-minutes"] == 90
     assert gui["permissions"] == {"contents": "read"}
     steps = job["steps"]
     assert "exit 1" in steps[0]["run"]  # non-main manual dispatch is a hard error.
@@ -90,3 +90,11 @@ def test_missing_or_failed_gui_evidence_is_reported_not_passed() -> None:
     assert '"$VERIFY_OUTCOME" == success' in summary["run"]
     assert '"$UPLOAD_OUTCOME" == success' in summary["run"]
     assert "No real-model" in summary["run"]
+
+
+def test_gui_job_timeout_reserves_artifact_upload_headroom() -> None:
+    """A bounded GUI job must outlast step caps and leave room for receipts/artifacts."""
+    job = _workflow(GUI)["jobs"]["report"]
+    timed_steps = [step["timeout-minutes"] for step in job["steps"] if "timeout-minutes" in step]
+    assert job["timeout-minutes"] >= sum(timed_steps) + 20
+    assert next(step for step in job["steps"] if step.get("id") == "verify")["run"].count("uv run") == 1
