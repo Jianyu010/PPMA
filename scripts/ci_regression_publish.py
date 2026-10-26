@@ -62,8 +62,8 @@ def stage_records(
         if not isinstance(scenario, dict) or scenario.get("verdict") != "PASS":
             raise MetricsError("non-green scenario in completed run")
         cases = scenario.get("cases")
-        if not isinstance(cases, list):
-            raise MetricsError("missing scenario case evidence")
+        if not isinstance(cases, list) or not cases:
+            raise MetricsError("missing or empty scenario case evidence")
         for case in cases:
             if not isinstance(case, dict):
                 raise MetricsError("invalid scenario case evidence")
@@ -106,9 +106,10 @@ def stage_records(
     except BaseException as exc:
         try:
             shutil.rmtree(temporary)
-        except OSError:
+        except OSError as cleanup_error:
             exc.add_note(
-                "metric staging cleanup failed; inspect temporary directory before retrying"
+                f"metric staging cleanup failed at {temporary} "
+                f"({type(cleanup_error).__name__}); inspect before retrying"
             )
         if isinstance(exc, OSError):
             raise MetricsError("metric publication staging failed; do not upload") from exc
@@ -143,6 +144,14 @@ def main(argv: list[str] | None = None) -> int:
         )
     except (MetricsError, TypeError, KeyError, ValueError, OSError, AttributeError) as exc:
         print(f"BLOCKED: {exc}", file=sys.stderr)
+        # Exception notes are not included in str(exc). Preserve diagnostics
+        # from a failed cleanup even when the primary OSError is wrapped.
+        notes = list(getattr(exc, "__notes__", ()))
+        cause = exc.__cause__
+        if cause is not None:
+            notes.extend(getattr(cause, "__notes__", ()))
+        for note in notes:
+            print(f"BLOCKED cleanup: {note}", file=sys.stderr)
         return 2
     print(json.dumps(result, sort_keys=True, allow_nan=False))
     return 0
