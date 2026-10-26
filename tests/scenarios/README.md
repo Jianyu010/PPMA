@@ -62,5 +62,17 @@ calls `function(case_dict, context_dict)` and expects exactly
 one declared manifest step/predicate. The child cannot print raw prompts or
 transcripts into the redacted report. A successful local assertion is only
 `OBSERVED_PASS`: it is **not** trusted physical-request accounting, a
-verified Actions artifact, or a Weekly PASS. The suite remains BLOCKED until
-authenticated evidence, real scenarios, and #1283 policy are in place.
+verified Actions artifact, or a Weekly PASS. The command exits **0** only
+when every selected scenario returned a validated `OBSERVED_PASS`, so the
+separate `make soak` and `make live` steps can run; any failed or missing
+case still exits nonzero. The JSON report remains `BLOCKED` and both
+promotion fields remain `NOT_AUTHORIZED` regardless of exit status.
+
+The receipt includes hashed agent/model identity, per-case validated
+`calls_used` and aggregate `observed_calls_used` (observations, **not**
+authenticated provider usage). Scenario children receive only explicitly
+allowlisted runtime/model configuration; unrelated CI tokens and cloud
+credentials are not inherited. A timed-out child is terminated with bounded
+process-group cleanup, while a successfully reaped worker is never signaled.
+The suite remains promotion-BLOCKED until authenticated evidence, real
+scenarios, and #1283 policy are in place.
