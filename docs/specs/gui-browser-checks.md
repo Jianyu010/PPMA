@@ -24,6 +24,10 @@ The parent worker strips model API keys on the fake row and still bounds the
 subprocess by the case's minute cap. Its `OBSERVED_PASS` is a local
 **report-only execution observation**, not a weekly/release credential.
 Default PR `make check` runs offline negative tests only (no Chromium install).
+After this PR merges, the existing main-only manual `gui-report.yml` also invokes
+the canonical fake scenario worker and verifies both case/language result files,
+zero observed model calls and the exact Actions SHA. That workflow still requires
+owner-side hook deployment and a successful real Linux run before it is evidence.
 Promotion from probation, a D7 scheduled fake nightly job and live configure →
 Test → request → feed answer require real SHA-bound Linux `ppma-gate` evidence.
 A missing Chromium, unapproved runner hook, missing screenshot/ledger or

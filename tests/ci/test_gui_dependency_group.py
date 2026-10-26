@@ -73,3 +73,19 @@ def test_gui_report_workflow_covers_both_seeded_cases_without_promotion() -> Non
     assert '"tests/scenarios/gui-controls/cases/$case/case.yaml"' in workflow
     assert "path: .ppma/gui-results/" in workflow
     assert "if-no-files-found: error" in workflow
+
+
+def test_manual_gui_report_exercises_the_canonical_fake_scenario_runner() -> None:
+    """The trusted manual job must exercise executable cases as well as driver reports."""
+    workflow = (_ROOT / ".github" / "workflows" / "gui-report.yml").read_text(encoding="utf-8")
+    assert "Execute canonical fake GUI scenario cases (report-only)" in workflow
+    assert "CANDIDATE_SHA: ${{ github.sha }}" in workflow
+    assert "python -m tests.scenarios run" in workflow
+    assert "--tier weekly --backend fake --agent fake --agent-model fake" in workflow
+    assert "--platform linux --max-calls 0 --out .ppma/gui-results/scenario-runner" in workflow
+    assert 'report.get("observed_calls_used") != 0' in workflow
+    assert '("gui-controls", "web-request-box")' in workflow
+    assert '("gui-controls", "settings-controls")' in workflow
+    assert "GUI_SCENARIO_OBSERVED_ONLY" in workflow
+    assert "workflow_dispatch:" in workflow
+    assert "schedule:" not in workflow
