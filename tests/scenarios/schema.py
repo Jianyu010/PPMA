@@ -382,20 +382,24 @@ def on_floor_row(case: Case, floor: str) -> bool:
     )
 
 
-def _manual_case_counts(path: Path) -> bool:
-    """Whether a checklist can meet a floor: non-retired and naming a required row (§11.1).
+def _manual_case_role(path: Path) -> str:
+    """How one `case.md` counts: floor coverage (§11.1) and the 14-day three-case rule.
 
-    `tests.scenarios.manual` already models a checklist, so the floor asks it rather than
-    re-reading the front matter; the import is function-local because that module imports this
-    one. A malformed checklist is not counted here: `load_manual_cases` reports it.
+    `counted` is a non-retired checklist that names a required row (D10); `optional` is a
+    non-retired one whose rows are all optional, so it is a case but never stands in for floor
+    coverage; `retired` is lifecycle metadata and `malformed` an unreadable checklist. The model
+    lives in `tests.scenarios.manual`, so the import is function-local (that module imports this
+    one) and `load_manual_cases` reports the malformed file with its own message.
     """
     from tests.scenarios.manual import parse_manual_case, required_platform
 
     try:
         case, _ = parse_manual_case(path)
     except ValidationProblem:
-        return False
-    return case.status != "retired" and any(required_platform(row) for row in case.platforms)
+        return "malformed"
+    if case.status == "retired":
+        return "retired"
+    return "counted" if any(required_platform(row) for row in case.platforms) else "optional"
 
 
 def load_reservoir(root: Path) -> list[tuple[Scenario, list[tuple[Case, str]]]]:
@@ -444,7 +448,11 @@ def load_reservoir(root: Path) -> list[tuple[Scenario, list[tuple[Case, str]]]]:
                         nightly_calls += 2 * case.budget.calls
                         nightly_minutes += 2 * case.budget.minutes
             checklists = list(scenario_path.parent.glob("cases/*/case.md"))
-            manual = [path for path in checklists if _manual_case_counts(path)]
+            roles = {path: _manual_case_role(path) for path in checklists}
+            manual = [path for path in checklists if roles[path] == "counted"]
+            # A checklist that is not retired is a case of its own, even when it can only run
+            # optional rows, so the three-case rule counts it (#1291 review F15).
+            live_manual = sum(role in ("counted", "optional") for role in roles.values())
             if not entries and not checklists:
                 raise ValidationProblem(f"{scenario.id}: no cases")
             if scenario.status != "retired":
@@ -475,11 +483,12 @@ def load_reservoir(root: Path) -> list[tuple[Scenario, list[tuple[Case, str]]]]:
                     raise ValidationProblem(
                         f"{scenario.id}: no non-retired case meets {scenario.floor} floor"
                     )
+            distinct = sum(case.status != "retired" for case, _ in entries) + live_manual
             if (
                 scenario.activated_at
                 and (date.today() - scenario.activated_at).days >= 14
                 and scenario.status == "active"
-                and sum(case.status != "retired" for case, _ in entries) < 3
+                and distinct < 3
             ):
                 raise ValidationProblem(f"{scenario.id}: active 14 days without 3 distinct cases")
             result.append((scenario, entries))

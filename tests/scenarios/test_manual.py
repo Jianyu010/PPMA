@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -45,23 +45,28 @@ Install the candidate on a synthetic data directory.
 
 
 def _scenario(
-    tmp_path: Path, *, goal: str = "A synthetic long trace stays honest", floor: str = "manual"
+    tmp_path: Path,
+    *,
+    goal: str = "A synthetic long trace stays honest",
+    floor: str = "manual",
+    activated_at: date | None = None,
 ) -> Path:
     root = tmp_path / "reservoir"
     case_dir = root / "core-demo" / "cases" / "long-trace"
     case_dir.mkdir(parents=True, exist_ok=True)
+    meta: dict[str, object] = {
+        "id": "core-demo",
+        "title": "Demo",
+        "goal": goal,
+        "family": "core",
+        "owner": "@tester",
+        "floor": floor,
+        "floor_reason": "manual checklist only",
+    }
+    if activated_at is not None:
+        meta["activated_at"] = activated_at
     (root / "core-demo" / "scenario.yaml").write_text(
-        yaml.safe_dump(
-            {
-                "id": "core-demo",
-                "title": "Demo",
-                "goal": goal,
-                "family": "core",
-                "owner": "@tester",
-                "floor": floor,
-                "floor_reason": "manual checklist only",
-            }
-        ),
+        yaml.safe_dump(meta),
         encoding="utf-8",
     )
     return root
@@ -85,6 +90,31 @@ def _write_case(root: Path, text: str, *, directory: str = "long-trace") -> Path
     path = root / "core-demo" / "cases" / directory / "case.md"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _write_automated_case(root: Path, case_id: str) -> Path:
+    """One Linux `any`-backend case.yaml, enough for the sibling and three-case rules."""
+    path = root / "core-demo" / "cases" / case_id / "case.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "id": case_id,
+                "title": "A scripted sibling",
+                "tier": "biweekly",
+                "status": "active",
+                "differs_by": "route",
+                "platforms": ["linux"],
+                "backends": ["any"],
+                "budget": {"calls": 1, "minutes": 1},
+                "setup": {},
+                "steps": [{"request": "Synthetic request"}],
+                "predicates": [{"ledger": {"kind": "event", "type": "user.request", "count": 1}}],
+            }
+        ),
+        encoding="utf-8",
+    )
     return path
 
 
@@ -308,26 +338,18 @@ def test_a_manual_and_an_automated_case_can_share_a_manual_floor(tmp_path: Path)
     """The checklist meets the floor; an automated sibling just cannot stand in for it (F2)."""
     root = _scenario(tmp_path)
     _write_case(root, _case_md())
-    case_yaml = root / "core-demo" / "cases" / "scripted"
-    case_yaml.mkdir(parents=True)
-    (case_yaml / "case.yaml").write_text(
-        yaml.safe_dump(
-            {
-                "id": "scripted",
-                "title": "A scripted sibling",
-                "tier": "biweekly",
-                "status": "active",
-                "differs_by": "route",
-                "platforms": ["linux"],
-                "backends": ["any"],
-                "budget": {"calls": 1, "minutes": 1},
-                "setup": {},
-                "steps": [{"request": "Synthetic request"}],
-                "predicates": [{"ledger": {"kind": "event", "type": "user.request", "count": 1}}],
-            }
-        ),
-        encoding="utf-8",
-    )
+    _write_automated_case(root, "scripted")
+    assert [scenario.id for scenario, _ in load_reservoir(root)] == ["core-demo"]
+
+
+def test_checklists_count_toward_the_three_case_rule(tmp_path: Path) -> None:
+    """A checklist is a case, so the 14-day rule counts it (#1291 review F15)."""
+    root = _scenario(tmp_path, activated_at=date.today() - timedelta(days=15))
+    _write_case(root, _case_md())
+    _write_case(root, _case_md(id="mac-only", platforms=["macos"]), directory="mac-only")
+    with pytest.raises(ValidationProblem, match="14 days without 3 distinct cases"):
+        load_reservoir(root)
+    _write_automated_case(root, "scripted")
     assert [scenario.id for scenario, _ in load_reservoir(root)] == ["core-demo"]
 
 
