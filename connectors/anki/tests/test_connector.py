@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from pathlib import Path
 from typing import Any
 
 import pytest
+from ppma_bridge.sync import write_value
 
+from ppma_anki import connector as connector_module
 from ppma_anki.client import AnkiRefused, AnkiUnavailable
+from ppma_anki.connector import summary
 
 from .conftest import Harness, harness, outbox, revlog_id, sync
 from .fake_anki import FakeAnki
@@ -178,13 +182,13 @@ def test_a_paged_deck_keeps_its_own_place_when_another_deck_is_newer(tmp_path: P
     fake = FakeAnki(decks=("Spanish", "French"))
     _, spanish = fake.note("Spanish", tags=["verbs"])
     _, french = fake.note("French", tags=["nouns"])
-    # Spanish is paged: two rows today, one row older than that page stays unreported.
-    newest, middle, oldest = revlog_id(0.01), revlog_id(0.03), revlog_id(0.05)
+    # Spanish is paged: the first page takes its two oldest rows, the newest one stays unreported.
+    oldest, middle, newest = revlog_id(0.5), revlog_id(0.4), revlog_id(0.3)
     fake.review("Spanish", spanish, review_id=newest, ease=3)
     fake.review("Spanish", spanish, review_id=middle, ease=3)
     fake.review("Spanish", spanish, review_id=oldest, ease=3)
-    # French has a single, newer review: a shared mark would move past Spanish's oldest row.
-    french_id = revlog_id(0.5)
+    # French is reviewed after all of that, so a shared mark would sit above Spanish's leftover row.
+    french_id = revlog_id(0.1)
     fake.review("French", french, review_id=french_id, ease=3)
     with harness(tmp_path, ["Spanish", "French"], fake=fake, max_reviews=2) as h:
         assert sync(h.connector) == 3
@@ -242,6 +246,35 @@ def test_the_outbox_and_the_cursor_commit_together(
 
         monkeypatch.setattr(h.runtime, "queue_event", original)
         assert sync(h.connector) == 1
+        assert len(_reviews(h)) == 1
+
+
+def test_a_rolled_back_commit_does_not_claim_the_collection_is_connected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`connected` and the cursors move only after the commit: a rollback must skip no row."""
+    fake = FakeAnki(decks=("Spanish",))
+    _, card = fake.note("Spanish", tags=["verbs"])
+    review_id = revlog_id(0.1)
+    fake.review("Spanish", card, review_id=review_id, ease=2)
+    with harness(tmp_path, ["Spanish"], fake=fake) as h:
+
+        def fail_the_last_write(conn: sqlite3.Connection, key: str, value: str) -> None:
+            if key == connector_module.CONNECTED_KEY:
+                raise RuntimeError("forced commit failure")
+            write_value(conn, key, value)
+
+        monkeypatch.setattr(connector_module, "write_value", fail_the_last_write)
+        with pytest.raises(RuntimeError, match="forced commit failure"):
+            sync(h.connector)
+        assert h.connector.connected is None
+        assert summary(h.connector)["connected"] is None
+        assert h.connector.cursors == {}
+
+        monkeypatch.setattr(connector_module, "write_value", write_value)
+        assert sync(h.connector) == 1
+        assert h.connector.connected is True
+        assert h.connector.cursors == {"Spanish": review_id}
         assert len(_reviews(h)) == 1
 
 

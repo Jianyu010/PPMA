@@ -57,9 +57,11 @@ user message alone is not an approval. PPMA's confirmation gate runs in the app,
 - **Deck and card identity, scheduling numbers only.** `anki.review_recorded` carries the deck,
   card id, note id, topic, ease, review type, interval and previous interval, and the answer time.
   It never carries a field value: card text stays inside Anki.
-- **Card text is never requested.** The connector calls `cardReviews`, `cardsInfo`, `notesInfo`
-  (for the note's own tags) and, for the due summary, `findCards`. A note's fields are read only
-  when verifying a write this connector itself created.
+- **No field value is used or reported.** The connector calls `cardReviews`, `cardsInfo`,
+  `notesInfo` and, for the due summary, `findCards`. `notesInfo` also answers with every field of
+  the note, so the text does reach the connector; it reads only the `tags` key, and a field value
+  is read only to verify a write this connector itself created. No field value is ever put in an
+  event or in the status route.
 - **A topic is the note's first tag, or its deck.** `topic_source` says which, so a weakness can
   be explained either way. Tags are sorted for that choice, so it is stable.
 - **A lapse is an `Again` answer on a review or relearning step** (ease 1, type 1 or 2). A failed

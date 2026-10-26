@@ -267,6 +267,7 @@ class Connector:
         """Insert the page, its events and each deck's new high-water mark in one transaction."""
         fresh: list[Review] = []
         recovering = self.connected is False
+        announce_connected = self.connected is not True
         marks = {
             deck: max(review.review_id for review in reviews if review.deck == deck)
             for deck in decks
@@ -301,8 +302,7 @@ class Connector:
                 self.runtime.queue_event(conn, "anki.weak_topic", event, occurred_at=last_lapse)
             for deck, mark in marks.items():
                 write_value(conn, cursor_key(deck), str(mark))
-            if self.connected is not True:
-                self.connected = True
+            if announce_connected:
                 write_value(conn, CONNECTED_KEY, "1")
                 if recovering:
                     # Only an outage that ends is worth an event; a first read is not news.
@@ -313,6 +313,8 @@ class Connector:
                     )
         # Assigned only once the transaction committed: a rollback must not skip rows in memory.
         self.cursors.update(marks)
+        if announce_connected:
+            self.connected = True
         self.last_counts = {"reviews": len(fresh), "read": len(reviews)}
         return len(fresh)
 
@@ -386,7 +388,6 @@ class Connector:
         self.last_error = str(exc)
         self.last_error_reason = reason
         announce = self.connected is not False
-        self.connected = False
         with self.runtime.transaction() as conn:
             write_value(conn, CONNECTED_KEY, "0")
             if announce:
@@ -395,6 +396,8 @@ class Connector:
                     "anki.reviews_unavailable",
                     {"reason": reason, "detail": str(exc)[:300]},
                 )
+        # Assigned after the commit: a rolled-back outage must be announced by the next failure.
+        self.connected = False
 
     async def sync_once(self) -> int:
         """Read every selected deck once and return how many new reviews were reported."""
