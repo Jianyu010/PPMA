@@ -24,6 +24,8 @@ the driver does not.
 import asyncio
 import json
 import logging
+import math
+import re
 import time
 import uuid
 from collections.abc import Iterator
@@ -66,6 +68,8 @@ class Observation:
     """Driver-side failures: a rejected post or upload, a phase that never settled."""
     phases: dict[str, float] = field(default_factory=dict)
     """Wall seconds per phase."""
+    ask_wall_seconds: list[float] = field(default_factory=list)
+    """Completed physical model asks' wall seconds; no prompts or model text are retained."""
 
 
 def multipart(files: tuple[tuple[str, str, bytes], ...]) -> tuple[bytes, str]:
@@ -88,6 +92,40 @@ class _Errors(logging.Handler):
 
     def emit(self, record: logging.LogRecord) -> None:
         self.lines.append(f"{record.name} {record.levelname}: {record.getMessage()}")
+
+
+class _Latency(logging.Handler):
+    """Capture only timed real model calls from the core telemetry (no response content)."""
+
+    def __init__(self) -> None:
+        super().__init__(logging.INFO)
+        self.samples: list[float] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.name != "ppma.core.asking":
+            return
+        line = record.getMessage()
+        if "core ask completed" not in line:
+            return
+        match = re.search(r"\bwall_s=([0-9]+(?:\.[0-9]+)?)", line)
+        if match:
+            value = float(match.group(1))
+            if math.isfinite(value):
+                self.samples.append(value)
+
+
+@contextmanager
+def _capture_model_latency() -> Iterator[_Latency]:
+    logger = logging.getLogger("ppma.core.asking")
+    old_level = logger.level
+    handler = _Latency()
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    try:
+        yield handler
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(old_level)
 
 
 @contextmanager
@@ -346,7 +384,8 @@ async def play(
     night = Night(
         app, stall_seconds=stall_seconds, phase_timeout=phase_timeout, drain_timeout=drain_timeout
     )
-    with _capture_errors() as errors:
+    with _capture_errors() as errors, _capture_model_latency() as latencies:
         seen = await night.run()
     seen.errors = list(errors.lines)
+    seen.ask_wall_seconds = list(latencies.samples)
     return seen

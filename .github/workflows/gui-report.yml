@@ -22,7 +22,9 @@ jobs:
   report:
     # Scheduled Nightly observation is advisory; manual dispatch remains strict.
     continue-on-error: ${{ inputs.soft_fail }}
-    runs-on: [self-hosted, ppma-gate]
+    # Ubuntu 26.04 on ppma-gate cannot install the locked Playwright Chromium (2026-10-26).
+    # This lane is isolated fake-browser evidence, so it can use supported ephemeral Ubuntu 24.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
       - name: Reject dispatches outside main (fail, never skip)
@@ -49,6 +51,11 @@ jobs:
             --strip-components=1 --no-same-owner
           rm -f "$RUNNER_TEMP/gui-tree.tar.gz"
 
+      - name: Bootstrap uv on the clean hosted runner
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: false
+
       - name: Install locked PPMA workspace with the opt-in browser test group
         shell: bash
         run: |
@@ -65,7 +72,7 @@ jobs:
         run: |
           set -euo pipefail
           # Browser download is never part of PR make check or the existing nightly.
-          uv run ${PPMA_UV_LOCK:---locked} --group gui python -m playwright install chromium
+          uv run ${PPMA_UV_LOCK:---locked} --group gui python -m playwright install --with-deps chromium
 
       - name: Execute isolated EN/ZH request-box and Settings control cases
         id: execute

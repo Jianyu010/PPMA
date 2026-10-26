@@ -118,6 +118,7 @@ def fetch_previous(
     model: str,
     runs: int = RUNS,
     run_id: int | None = None,
+    history_count: int = 1,
 ) -> tuple[bool, str]:
     """Copy the newest matching report artifact into ``out``; return ``(copied, message)``.
 
@@ -136,6 +137,8 @@ def fetch_previous(
     )
     if not isinstance(listing, list):
         return False, "soak previous: the nightly run listing was not a list"
+    copied = 0
+    first_message = ""
     for run in listing[:runs]:
         source = run.get("id") if isinstance(run, Mapping) else None
         branch = run.get("head_branch") if isinstance(run, Mapping) else None
@@ -161,7 +164,13 @@ def fetch_previous(
                 partial = target.with_name(target.name + ".partial")
                 partial.write_bytes(data)
                 partial.replace(target)
-            return True, f"soak previous: {target} (artifact {artifact_id})"
+            copied += 1
+            if not first_message:
+                first_message = f"soak previous: {target} (artifact {artifact_id})"
+            if copied >= history_count:
+                return True, first_message if history_count == 1 else f"{first_message}; {copied} matching reports"
+    if copied:
+        return True, f"{first_message}; {copied}/{history_count} matching reports"
     return False, "soak previous: no unexpired matching report artifact on main"
 
 
@@ -170,6 +179,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, required=True, help="the soak's SOAK_DIR")
     parser.add_argument("--agent", required=True)
     parser.add_argument("--model", required=True)
+    parser.add_argument("--history-count", type=int, default=1, choices=range(1, 6))
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
     args = parser.parse_args(argv)
     try:
@@ -189,6 +199,7 @@ def main(argv: list[str] | None = None) -> int:
             agent=args.agent,
             model=args.model,
             run_id=run_id or None,
+            history_count=args.history_count,
         )
     except _READ_ERRORS as exc:  # a network hiccup must not cost the night its own report
         print(
