@@ -223,8 +223,8 @@ the event with each read resource re-pointed to its stored file, and deletes the
 ### 6.3 Jurisdiction
 
 - **In:** the extracted records, a relevant slice of both surfaces under
-  `JURISDICTION_SLICE_TOKENS` (#1114; prompts doc §3 — the entries closest to the records, plus the
-  entries PPMA has work open on, the entries that hold work and the durable `profile` tier; a
+  `JURISDICTION_SLICE_TOKENS` (#1114; prompts doc §3 — the entries closest to the records, plus
+  the entries PPMA has work open on, the entries that hold work and the durable `profile` tier; a
   surface within the budget is read whole, stable layout and all), and the descriptions of the
   registered verbs.
 - **Asks:** what does each record do to memory? Also: what in this deviates from what PPMA holds?
