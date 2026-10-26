@@ -103,9 +103,7 @@ class FakeGH:
         if path.startswith("/issues?"):
             if not self.opened:
                 return []
-            return [
-                {"number": 77, "title": self.title, "body": self.body}
-            ]
+            return [{"number": 77, "title": self.title, "body": self.body}]
         if path.endswith("/comments?per_page=100"):
             return []
         if method == "POST" and path == "/issues":
