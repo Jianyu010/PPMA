@@ -99,9 +99,10 @@ class CandidateSnapshotTests(unittest.TestCase):
                 assert self.report(**{name: ""})["state"] == "BLOCKED"
         baseline = self.report()
         assert baseline["state"] == "OBSERVED_INPUTS"
-        assert self.report(model_revision="new-model-revision")["manifest_sha256"] != baseline[
-            "manifest_sha256"
-        ]
+        assert (
+            self.report(model_revision="new-model-revision")["manifest_sha256"]
+            != baseline["manifest_sha256"]
+        )
         (self.root / "uv.lock").write_text("changed lock", encoding="utf-8")
         assert self.report()["manifest_sha256"] != baseline["manifest_sha256"]
         (self.root / "tests/scenarios/example/case.yaml").write_text(
