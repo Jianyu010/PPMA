@@ -456,3 +456,99 @@ jobs:
             .ppma/missions-cadence/*/pytest.log
           if-no-files-found: error
           retention-days: 30
+
+  # #1284 D11: read-only SHA/environment snapshot only, after all automated
+  # lanes finish. A fail/skip still yields BLOCKED evidence; no release write.
+  candidate-inputs:
+    needs: [audit, weekly, weekly_fake, missions-weekly]
+    if: ${{ always() && needs.audit.result == 'success' && github.ref == 'refs/heads/main' }}
+    runs-on: [self-hosted, ppma-gate]
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    env:
+      CANDIDATE_SHA: ${{ needs.audit.outputs.sha }}
+      NIGHTLY_RUN_ID: ${{ needs.audit.outputs.nightly_run_id }}
+      NIGHTLY_ATTEMPT: ${{ needs.audit.outputs.nightly_attempt }}
+      CADENCE_AUDIT_RESULT: ${{ needs.audit.result }}
+      CADENCE_WEEKLY_RESULT: ${{ needs.weekly.result }}
+      CADENCE_FAKE_RESULT: ${{ needs.weekly_fake.result }}
+      CADENCE_MISSIONS_RESULT: ${{ needs.missions-weekly.result }}
+      SOAK_AGENT: ${{ vars.SOAK_AGENT || 'openai' }}
+      SOAK_MODEL: ${{ vars.SOAK_MODEL }}
+      SOAK_BACKEND_REVISION: ${{ vars.SOAK_BACKEND_REVISION }}
+      SOAK_MODEL_REVISION: ${{ vars.SOAK_MODEL_REVISION }}
+      JUDGE_MODEL_REVISION: ${{ vars.JUDGE_MODEL_REVISION }}
+    steps:
+      - name: Download exact Nightly candidate tree and trusted main snapshot script
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAIN_SCRIPT_REF: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 2
+          [[ "$NIGHTLY_RUN_ID" =~ ^[1-9][0-9]*$ ]] || exit 2
+          [[ "$NIGHTLY_ATTEMPT" =~ ^[1-9][0-9]*$ ]] || exit 2
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          mkdir -p "$RUNNER_TEMP/candidate-inputs"
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+            curl -fsSL --config - --connect-timeout 10 --max-time 120 --retry 2 \
+              -o "$RUNNER_TEMP/candidate-inputs/tree.tar.gz" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$CANDIDATE_SHA"
+          tar -xzf "$RUNNER_TEMP/candidate-inputs/tree.tar.gz" -C "$GITHUB_WORKSPACE" \
+            --strip-components=1 --no-same-owner
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+            curl -fsSL --config - --connect-timeout 10 --max-time 30 --retry 2 \
+              -H "Accept: application/vnd.github.raw" \
+              -o "$RUNNER_TEMP/candidate-inputs/ci_cadence_candidate.py" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/ci_cadence_candidate.py?ref=$MAIN_SCRIPT_REF"
+      - name: Record redacted candidate inputs without promoting
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          env -u PYTHONPATH -u PYTHONSAFEPATH python3 -I \
+            "$RUNNER_TEMP/candidate-inputs/ci_cadence_candidate.py" \
+            --root "$GITHUB_WORKSPACE" --sha "$CANDIDATE_SHA" \
+            --nightly-run-id "$NIGHTLY_RUN_ID" \
+            --nightly-attempt "$NIGHTLY_ATTEMPT" \
+            --out "$RUNNER_TEMP/candidate-inputs.json"
+      - name: Preserve a redacted BLOCKED receipt if earlier steps fail
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          python3 -I - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          destination = Path(os.environ['RUNNER_TEMP'], 'candidate-inputs.json')
+          if not destination.is_file():
+              destination.write_text(json.dumps({
+                  'schema_version': 1,
+                  'candidate_sha': os.environ.get('CANDIDATE_SHA'),
+                  'source_nightly_run_id': None,
+                  'source_nightly_attempt': None,
+                  'state': 'BLOCKED',
+                  'reason': 'candidate snapshot execution unavailable',
+                  'pins': {},
+                  'manifest_sha256': None,
+                  'selection': 'NOT_FROZEN',
+                  'weekly_checkpoint': 'NOT_AUTHORIZED',
+                  'latest_weekly_pass': 'NOT_AUTHORIZED',
+                  'biweekly_candidate': 'NOT_AUTHORIZED',
+                  'stable_release': 'NOT_AUTHORIZED',
+                  'actions_provenance': 'NOT_VERIFIED',
+              }, sort_keys=True, indent=2) + '\n', encoding='utf-8')
+          PY
+      - name: Publish candidate input observation (never a freeze or release)
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: candidate-inputs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate-inputs.json
+          retention-days: 30
+          if-no-files-found: error
