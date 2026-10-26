@@ -387,7 +387,8 @@ one store for all callers and an unfiltered `ListTasks` returns their tasks too.
   cannot report a pending state; the deployment can, which is what the issue asked to validate.
 - *Cancellation.* `CancelTask` is answered for a working task, and the task keeps working: measured
   over a minute it stayed `TASK_STATE_WORKING` with `Processing...` and never became
-  `TASK_STATE_CANCELED`. A cancel is therefore not an effect stop, and PPMA's wall budget rightly
+  `TASK_STATE_CANCELED`. An hour after the send had answered, the same task was still listed as
+  `TASK_STATE_WORKING`. A cancel is therefore not an effect stop, and PPMA's wall budget rightly
   ends only the local wait and reports the send as ambiguous.
 - *Unknown id.* `GetTask` for a task the store does not hold is a remote JSON-RPC error, not an
   empty task, so a lost submission can only be reconciled by listing the context it was sent in.

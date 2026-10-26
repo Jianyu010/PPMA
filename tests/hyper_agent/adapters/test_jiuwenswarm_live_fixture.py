@@ -484,6 +484,26 @@ def test_an_empty_page_is_admitted_only_with_a_zero_total() -> None:
         (lambda raw: raw["result"].update(pageSize=2), "unexpected page size"),
         (lambda raw: raw["result"].update(totalSize=0), "unexpected total size"),
         (lambda raw: raw["result"].update(nextPageToken=None), "unexpected page token"),
+        (
+            lambda raw: raw["result"].update(nextPageToken="cursor-secret"),
+            "a page cursor is not copied",
+        ),
+        (
+            lambda raw: raw["result"]["tasks"][0]["status"].update(state=["TASK_STATE_WORKING"]),
+            "unknown task state",
+        ),
+        (
+            lambda raw: raw["result"]["tasks"][0]["history"].append(
+                {
+                    "messageId": "m",
+                    "contextId": "context-secret",
+                    "taskId": "task-secret",
+                    "role": ["ROLE_AGENT"],
+                    "parts": [{"text": "ok"}],
+                }
+            ),
+            "unexpected history author",
+        ),
         (lambda raw: raw["result"].update(extra=1), "unexpected result"),
         (lambda raw: raw.update(error={"code": -32009}), "remote error envelope"),
         (lambda raw: raw.update(id="someone-else"), "mismatched JSON-RPC identity"),

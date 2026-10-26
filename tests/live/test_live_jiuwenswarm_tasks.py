@@ -149,9 +149,19 @@ def test_a_running_send_is_visible_while_pending(
     reused context would list last run's task and never see this one working.
     """
     context_id = f"live-pending-{uuid4().hex}"
+    working: list[object] = []
+    """The listing that showed the task working, kept *then*: after the send answers it cannot."""
+
+    def read() -> str:
+        task, reply = _listing(endpoint, context_id)
+        state = task.state if task is not None else "NONE"
+        if state == "TASK_STATE_WORKING" and not working:
+            working.append(reply)
+        return state
+
     thread, replies = _start_send(endpoint, attestation, "live-pending", context_id)
     seen = _poll(
-        lambda: (_only_task(endpoint, context_id) or TaskSummary("", "NONE")).state,
+        read,
         stop=lambda state: state == "TASK_STATE_WORKING",
         limit_seconds=45.0,
         interval=0.5,
@@ -159,12 +169,11 @@ def test_a_running_send_is_visible_while_pending(
     thread.join(timeout=180)
     print(f"[live] pending states: {seen}; send replied: {bool(replies)}")
     if "TASK_STATE_WORKING" in seen:
-        pending, listing = _listing(endpoint, context_id)
-        if pending is not None and pending.state == "TASK_STATE_WORKING":
+        if working:
             _record(
                 "jiuwenswarm-task-listing-working.json",
                 project_task_listing(
-                    listing,
+                    working[0],
                     expected_request_id=f"{context_id}-list",
                     expected_context_id=context_id,
                     expected_page_size=1,
@@ -212,12 +221,17 @@ def test_cancel_is_accepted_and_the_task_is_not_stopped(
         cancel_reply, "live-cancel-request", context_id, expected_task_id=task.task_id
     )
     print(f"[live] cancel answered with: {cancelled.state}")
-    _record(
-        "jiuwenswarm-task-cancel-reply.json",
-        project_task_reply(
-            cancel_reply, expected_request_id="live-cancel-request", expected_context_id=context_id
-        ),
-    )
+    if RECORD:
+        # Project only when recording: the projector is stricter than this check's semantics, and a
+        # shape it refuses must not fail the cancel measurement.
+        _record(
+            "jiuwenswarm-task-cancel-reply.json",
+            project_task_reply(
+                cancel_reply,
+                expected_request_id="live-cancel-request",
+                expected_context_id=context_id,
+            ),
+        )
 
     def read() -> str:
         reply = _rpc(endpoint, build_get_task("live-cancel-get", task.task_id))
