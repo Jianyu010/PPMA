@@ -108,13 +108,22 @@ def test_only_main_is_tagged() -> None:
 
 
 class FakeGitHub(GitHub):
-    """Canned tags and run; records every write; ``taken`` makes the create a 422."""
+    """Canned tags and run; records every read and write; ``taken`` makes the create a 422."""
 
-    def __init__(self, tags: dict[str, str], *, status: str = "ahead", taken: str | None = None):
+    def __init__(
+        self,
+        tags: dict[str, str],
+        *,
+        status: str = "ahead",
+        taken: str | None = None,
+        jobs: list[dict[str, Any]] | None = None,
+    ):
         super().__init__("o/r", "t")
         self.tag_refs = tags
         self.compare_status = status
         self.taken = taken
+        self.jobs = FULL if jobs is None else jobs
+        self.reads: list[str] = []
         self.writes: list[tuple[str, str, Any]] = []
 
     def call(self, method: str, path: str, body: Any = None) -> Any:
@@ -124,6 +133,7 @@ class FakeGitHub(GitHub):
                 self.tag_refs[body["ref"].removeprefix("refs/tags/")] = self.taken
                 raise urllib.error.HTTPError(path, 422, "exists", Message(), io.BytesIO(b""))
             return {}
+        self.reads.append(path)
         if path.startswith("/git/matching-refs/tags/ppma-v"):
             return [
                 {"ref": f"refs/tags/{t}", "object": {"sha": s, "type": "commit"}}
@@ -132,7 +142,7 @@ class FakeGitHub(GitHub):
         if path.startswith("/compare/"):
             return {"status": self.compare_status}
         if path.startswith("/actions/runs/7/jobs"):
-            return {"jobs": FULL}
+            return {"jobs": self.jobs}
         raise AssertionError(f"unexpected {method} {path}")
 
 
@@ -144,10 +154,34 @@ def test_the_job_creates_the_tag_once_through_the_rest_api() -> None:
     gh = FakeGitHub({"ppma-v0.1.0": "s" * 40})
     assert _run(gh).startswith("nightly tag: tagged ppma-v0.1.1 on ccccccc")
     assert gh.writes == [("POST", "/git/refs", {"ref": "refs/tags/ppma-v0.1.1", "sha": SHA})]
+    # The proof is read from every attempt, not the latest one (#1316).
+    assert [p for p in gh.reads if "/jobs" in p] == [
+        "/actions/runs/7/jobs?filter=all&per_page=100&page=1"
+    ]
     # The same run again (a re-run): the commit is tagged now, so nothing is written.
     gh.tag_refs["ppma-v0.1.1"] = SHA
     assert "already tagged" in _run(gh)
     assert len(gh.writes) == 1
+
+
+def test_a_re_run_of_only_the_tag_job_still_tags() -> None:
+    """#1316: the tag job is ``continue-on-error``, so a transient failure there leaves it the
+    only failed job; "Re-run failed jobs" then runs it alone, and this job's proof steps live in
+    the first attempt, which the default ``latest`` listing would hide."""
+    first = [{**job, "run_attempt": 1} for job in FULL]
+    alone = [{"name": "tag", "run_attempt": 2, "conclusion": "success", "steps": []}]
+    gh = FakeGitHub({"ppma-v0.1.0": "s" * 40}, jobs=first + alone)
+    assert _run(gh).startswith("nightly tag: tagged ppma-v0.1.1 on ccccccc")
+    assert gh.writes == [("POST", "/git/refs", {"ref": "refs/tags/ppma-v0.1.1", "sha": SHA})]
+    # A re-run that failed the soak is not masked by the earlier green one.
+    failed = [
+        {
+            "name": "soak",
+            "run_attempt": 2,
+            "steps": [{"name": "Soak night (make soak)", "conclusion": "failure"}],
+        }
+    ]
+    assert "partial" in _run(FakeGitHub({"ppma-v0.1.0": "s" * 40}, jobs=first + failed))
 
 
 def test_a_tag_that_appeared_meanwhile_is_never_moved(capsys: pytest.CaptureFixture[str]) -> None:

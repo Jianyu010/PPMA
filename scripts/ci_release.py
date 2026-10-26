@@ -285,11 +285,36 @@ def set_lock_version(lock: str, version: str) -> str:
     return lock[: match.start(1)] + version + lock[match.end(1) :]
 
 
+def _attempt(job: dict[str, Any]) -> int:
+    """The attempt ``job`` ran in (1 when the API omits it, as the offline tests do)."""
+    attempt = job.get("run_attempt")
+    return attempt if isinstance(attempt, int) else 1
+
+
+def _newest_jobs(jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One job per name, from the newest attempt that ran it (#1316).
+
+    ``jobs`` read with ``?filter=all`` holds every attempt of the run; "Re-run failed jobs" then
+    appends the re-run jobs after the first attempt's, so a name's later entry is its newer one.
+    """
+    newest: dict[str, tuple[int, dict[str, Any]]] = {}
+    for job in jobs:
+        name = str(job.get("name"))
+        if name not in newest or _attempt(job) >= newest[name][0]:
+            newest[name] = (_attempt(job), job)
+    return [job for _, job in newest.values()]
+
+
 def proved(jobs: list[dict[str, Any]]) -> bool:
-    """Whether a Nightly run's jobs ran the soak and the live tests and both passed."""
+    """Whether a Nightly run's jobs ran the soak and the live tests and both passed.
+
+    ``jobs`` may span attempts (``?filter=all``): each job counts from the newest attempt that
+    ran it, so a "Re-run failed jobs" of the ``tag`` job alone keeps the proof the first attempt
+    produced, and a re-run that failed the soak is not masked by the earlier green one (#1316).
+    """
     steps = {
         str(step.get("name")): step.get("conclusion")
-        for job in jobs
+        for job in _newest_jobs(jobs)
         for step in job.get("steps") or []
     }
     return all(steps.get(name) == "success" for name in PROOF_STEPS)
@@ -336,13 +361,16 @@ class Release:
         """The newest ``main`` commit whose Nightly run succeeded with its proof steps run."""
         path = f"/actions/workflows/{NIGHTLY}/runs?branch={BASE}&status=success"
         for run in self.gh.pages(path, key="workflow_runs", limit=1):
-            jobs = self.gh.pages(f"/actions/runs/{run['id']}/jobs", key="jobs", limit=1)
+            # Every attempt: a re-run of only a failed job keeps the proof in an older one.
+            jobs = self.gh.pages(f"/actions/runs/{run['id']}/jobs?filter=all", key="jobs", limit=1)
             if proved(jobs):
                 return Candidate(
                     str(run["head_sha"]),
                     str(run.get("html_url") or ""),
                     str(run.get("created_at") or ""),
-                    tuple((str(j.get("name")), str(j.get("conclusion"))) for j in jobs),
+                    tuple(
+                        (str(j.get("name")), str(j.get("conclusion"))) for j in _newest_jobs(jobs)
+                    ),
                 )
         return None
 
