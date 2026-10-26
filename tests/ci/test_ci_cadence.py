@@ -182,20 +182,19 @@ class WeeklyTests(unittest.TestCase):
 
     def test_malformed_weekly_decisions_block(self) -> None:
         with patch.object(socket.socket, "connect", side_effect=AssertionError("network")):
-            missing_night = weekly(
-                week(), sha=A, night=cast(Any, {}), checkpoint_date="2026-10-24"
-            )
+            missing_night = weekly(week(), sha=A, night=cast(Any, {}), checkpoint_date="2026-10-24")
             assert missing_night.state == "BLOCKED"
             bad_receipt = weekly(
                 cast(Any, []), sha=A, night=self.green, checkpoint_date="2026-10-24"
             )
             assert bad_receipt.state == "BLOCKED"
-            assert immutable_ref(
+            bad_ref = immutable_ref(
                 name="weekly/2026-10-24",
                 desired_sha=A,
                 current_sha=None,
                 proof=cast(Any, {}),
-            ).state == "BLOCKED"
+            )
+            assert bad_ref.state == "BLOCKED"
 
     def test_weekly_proposes_immutable_reference(self) -> None:
         result = self.assess()
@@ -338,22 +337,24 @@ class ReleaseTests(unittest.TestCase):
         with patch.object(socket.socket, "connect", side_effect=AssertionError("network")):
             for bad in (None, {}, "bad", 123):
                 with self.subTest(bad=bad):
-                    assert release_evidence(
+                    bad_freeze = release_evidence(
                         frozen=cast(Any, bad),
                         release_parent_sha=A,
                         manifest_digest=proof.manifest_digest or "",
                         required_rows=[row()],
                         manual_signoff=signoff(),
                         policy_approved=True,
-                    ).state == "BLOCKED"
-                    assert release_evidence(
+                    )
+                    bad_rows = release_evidence(
                         frozen=proof,
                         release_parent_sha=A,
                         manifest_digest=proof.manifest_digest or "",
                         required_rows=cast(Any, bad),
                         manual_signoff=signoff(),
                         policy_approved=True,
-                    ).state == "BLOCKED"
+                    )
+                    assert bad_freeze.state == "BLOCKED"
+                    assert bad_rows.state == "BLOCKED"
 
     def test_full_synthetic_evidence(self) -> None:
         assert self.assess().state == "PASS"
