@@ -199,8 +199,30 @@
   };
   // CI history lanes: one row per trigger lane, one column per day on a shared axis.
   // The collector buckets days and orders runs, so a column simply stacks them top-down.
-  const LANE_SOURCE = { pr: 'CI · pull_request', main: 'CI · 默认分支 push / 手动', merge_queue: 'merge_group · 合并队列', daily: 'Nightly · 定时 / 手动', release: 'Release · 版本运行' };
+  const LANE_SOURCE = { pr: 'CI · pull_request', main: 'CI · 默认分支 push / 手动', merge_queue: 'merge_group · 合并队列', daily: 'Nightly · 定时 / 手动', weekly: 'Weekly · 定时（每周）', biweekly: 'Bi-weekly · 定时（每两周）', release: 'Release · 版本运行' };
   const laneSource = (L, key) => (key === 'main' && L.branch ? `CI · ${L.branch} push / 手动` : LANE_SOURCE[key] || '');
+  // A scheduled layer is a calendar promise, so the head can say how many days should have
+  // carried a run and how many did. It counts days, not runs — two runs on one day are one
+  // day — and it only looks at days this lane actually reached: a hatched day is unread,
+  // never missing. With no run at all the lane has nothing to measure, so it says so.
+  const laneCadence = (lane, axis) => {
+    const per = lane.cadence_days, runs = lane.days || [], history = lane.history || [];
+    if (!per || !runs.length) return '';
+    // A day counts once it has a run of its own or a stored count; null means unreached.
+    const ran = (i) => runs[i].length > 0 || Boolean(history[i] && Object.values(history[i]).some(Boolean));
+    if (!runs.some((_, i) => ran(i))) return '';
+    const after = lane.collected_since ? axis.findIndex((day) => day >= lane.collected_since) : 0;
+    if (after < 0) return ''; // every day here is unread; the hatched cells already say so
+    // The axis ends on today, which is not over yet, so its slot is not expected — but a run
+    // that already happened today still counts as one that happened.
+    const span = axis.length - after - 1;
+    if (span <= 0) return '';
+    const actual = runs.filter((_, i) => i >= after && ran(i)).length;
+    const expected = Math.ceil(span / per);
+    const short = Math.max(0, expected - actual);
+    const text = `按每 ${per} 天一次的节奏，这 ${span} 个完整的日子里应有 ${expected} 天有运行，实际 ${actual} 天${short ? `，估算缺 ${short} 天` : ''}。\n只数有运行的天数：同一天跑多次仍算一天；具体命中哪一天由 cron 决定，这里不核对日期；今天还没过完，不计入应跑。`;
+    return `<span class="ci-lane-cad"${tip(text)}>节奏 ${per} 天 · 应 ${expected} 天 · 实 ${actual} 天${short ? ` · 估算缺 ${short}` : ''}</span>`;
+  };
   const LANE_OUTCOMES = [['success', '成功'], ['failure', '失败/超时'], ['cancelled', '取消'], ['running', '运行中'], ['other', '其他（待批准等）']];
   const LANE_EVENT = { schedule: 'schedule · 定时', workflow_dispatch: 'workflow_dispatch · 手动' };
   const LANE_STACK = 10; // runs visible per day before that column scrolls
@@ -244,8 +266,9 @@
       const counts = [['成功', s.success], ['失败', s.failure], ['取消', s.cancelled], ['运行中', s.running], ...(s.other ? [['其他', s.other]] : [])];
       const head = `<div class="ci-lane-head" role="rowheader"><b>${esc(lane.label).replace(/\//g, '/<wbr>')}</b><span class="ci-lane-src">${esc(laneSource(L, lane.key))}</span>`
         + `<span class="ci-lane-rate">成功率 ${pct(s.success_rate)}</span>`
+        + laneCadence(lane, L.days)
         + (s.median_duration_s != null ? `<span class="ci-lane-time">中位耗时 ${dur(s.median_duration_s)}</span>` : '')
-        + `<span class="ci-lane-sum">${s.total ? counts.map(([name, count]) => `<span>${name} ${count}</span>`).join(' · ') : '窗口内没有 run'}</span></div>`;
+        + `<span class="ci-lane-sum">${s.total ? counts.map(([name, count]) => `<span>${name} ${count}</span>`).join(' · ') : lane.cadence_days ? '窗口内没有 run（还没有匹配的定时工作流跑过）' : '窗口内没有 run'}</span></div>`;
       const days = lane.days.map((runs, i) => {
         const day = L.days[i];
         const hist = (lane.history || [])[i];
@@ -262,7 +285,8 @@
     const notes = [
       '成功率 = 成功 ÷（成功 + 失败/超时），取消、运行中与其他不计入；重跑按最后一次尝试着色，仍放在 run 创建的那天。',
       '耗时为最后一次尝试从开始到结束的时间；中位耗时只统计成功与失败的运行，运行中的没有耗时。',
-      '按 run ID 展示 PR、分支门禁、合并队列、Daily、版本五层；merge_group 优先归入合并队列。',
+      '按 run ID 展示 PR、分支门禁、合并队列、Daily、Weekly、Bi-weekly、版本七层；merge_group 优先归入合并队列，工作流名里的 bi-weekly 先于 weekly 匹配。',
+      L.lanes.some((lane) => lane.cadence_days) ? 'Daily / Weekly / Bi-weekly 是日历承诺：标出「节奏 N 天 · 应 M 天 · 实 K 天」，只按有运行的天数估算，不核对 cron 落在具体哪一天；这三层都从 schedule 列表回读。' : '',
       gaps ? '斜纹空格表示该层那天还没有采集到（各层按自己的触发事件各自回读），不代表没有运行；有格子的日期不受影响。' : '',
       hasHistory ? '色块格是该日本地历史保存的逐层结论分布（一次运行一块，悬停可看数量），没有逐次链接；有 run 的日期仍显示逐次记录。' : '',
       history && history.first_day ? `本地历史从 ${history.first_day} 起记录${history.final_through ? `，已冻结到 ${history.final_through}` : ''}（${history.run_days} 天 · ${history.runs} 次运行；PR ${history.prs} 个 · Issue ${history.issues} 个）。` : '',
