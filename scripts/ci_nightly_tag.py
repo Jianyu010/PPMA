@@ -9,7 +9,10 @@ It tags the run's commit only when all of these hold, and otherwise says why and
 
 1. the run is on ``main`` and every job it needs succeeded (a red run tags nothing);
 2. the night was full: the soak and the live tests ran and passed, the same proof a release
-   candidate needs (``ci_release.proved``; a night with the soak off is partial);
+   candidate needs (``ci_release.proved``; a night with the soak off is partial). Every attempt
+   of the run counts, each job's newest one: this job is ``continue-on-error``, so a transient
+   failure here leaves it the only failed job, and "Re-run failed jobs" then runs it alone —
+   the proof stays in the first attempt (#1316);
 3. the commit has no ``ppma-v*`` tag yet (a re-run, or a release tag on it, leaves it alone);
 4. the newest ``ppma-v*`` tag (stable or nightly) is an ancestor of the commit: compare status
    ``ahead``. ``behind`` or ``diverged`` means the run is stale, older than that tag, and a tag on
@@ -112,8 +115,12 @@ class Tagger:
         return str(data.get("status"))
 
     def jobs(self, run_id: str) -> list[dict[str, Any]]:
-        """The jobs of this run's latest attempt, with their steps."""
-        return self.gh.pages(f"/actions/runs/{run_id}/jobs", key="jobs", limit=2)
+        """Every attempt's jobs of this run, with their steps and ``run_attempt`` (#1316).
+
+        The default, ``latest``, holds only the attempt whose jobs last ran, and a "Re-run
+        failed jobs" of the ``tag`` job alone makes that attempt hold nothing but itself.
+        """
+        return self.gh.pages(f"/actions/runs/{run_id}/jobs?filter=all", key="jobs", limit=2)
 
     def create(self, tag: str, sha: str) -> str:
         """Create ``tag`` on ``sha`` once; never move an existing one. Returns what happened."""
