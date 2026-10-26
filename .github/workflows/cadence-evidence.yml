@@ -58,7 +58,9 @@ jobs:
         id: select
         shell: bash
         run: |
-          python3 - <<'PY'
+          # Never import Python modules from a reused self-hosted workspace.
+          cd "$RUNNER_TEMP"
+          PYTHONSAFEPATH=1 python3 - <<'PY'
           import json
           import os
           import re
@@ -136,7 +138,6 @@ jobs:
           rm -f "$RUNNER_TEMP/weekly-tree.tar.gz"
 
       - uses: astral-sh/setup-uv@v7
-        if: ${{ runner.environment == 'github-hosted' }}
 
       - name: Install pinned dependencies
         id: install
@@ -179,7 +180,7 @@ jobs:
 
       - name: Full live system tests (make live)
         id: live
-        if: ${{ always() && steps.scenarios.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.scenarios.outcome == 'success' && steps.soak.outcome == 'success' }}
         shell: bash
         env:
           PPMA_LIVE_AGENT: ${{ vars.SOAK_AGENT || 'openai' }}
@@ -196,7 +197,9 @@ jobs:
           SOAK: ${{ steps.soak.outcome }}
           LIVE: ${{ steps.live.outcome }}
         run: |
-          python3 - <<'PY'
+          # A checked-out candidate must not shadow stdlib during receipt creation.
+          cd "$RUNNER_TEMP"
+          PYTHONSAFEPATH=1 python3 - <<'PY'
           import json
           import os
           import re
