@@ -84,7 +84,7 @@ def test_claimed_json_without_trusted_executor_cannot_forge_pass() -> None:
 
 
 @pytest.mark.parametrize(
-    "field,value",
+    ("field", "value"),
     [
         ("origin", "synthetic"),
         ("synthetic", True),
@@ -113,7 +113,7 @@ def test_matching_echo_cannot_substitute_for_real_app_readback() -> None:
 
 
 @pytest.mark.parametrize(
-    "field,value",
+    ("field", "value"),
     [
         ("tested_sha", "b" * 40),
         ("run_id", "42"),
