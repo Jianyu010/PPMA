@@ -70,6 +70,7 @@ class RuntimeAgent:
         self._main: Agent | None = None
         self._system1: Agent | None = None
         self._on_result: Callable[[str, bool, str | None], None] | None = None
+        self._on_fallback: Callable[[ServiceClass], None] | None = None
         self._wrap: Callable[[Agent], Agent] | None = None
         self._retry: Callable[[Agent], Agent] | None = None
         self._purpose_routes: dict[Purpose, tuple[str, Effort | None, bool | None]] = {}
@@ -83,6 +84,14 @@ class RuntimeAgent:
         """Record success/failure, and the engine's reason for a failure, without allowing the
         observer to affect an answer."""
         self._on_result = callback
+
+    def bind_fallback_observer(self, callback: Callable[[ServiceClass], None]) -> None:
+        """Record each ask this agent answered on its fallback engine (#161).
+
+        Only the runtime knows a System-1 ask was answered on the main engine; the tally above
+        it sees one ordinary answer. The observer never affects an answer, as ``bind_status``.
+        """
+        self._on_fallback = callback
 
     def wrap_calls(
         self, wrap: Callable[[Agent], Agent], *, retry: Callable[[Agent], Agent] | None = None
@@ -208,6 +217,9 @@ class RuntimeAgent:
             except InferenceError as fallback_error:
                 fallback_error.calls += spent
                 raise
+            # Counted only once the fallback answered: an ask that failed on both engines was
+            # not answered anywhere, and its class's failure counts say so (#161).
+            self._fallback(ServiceClass.SYSTEM1)
             return replace(answer, calls=answer.calls + spent)
 
     async def _invoke(self, slot: str, agent: Agent, request: AskRequest) -> AskAnswer:
@@ -237,6 +249,16 @@ class RuntimeAgent:
             except Exception as exc:
                 # Never expose callback error messages (they may contain credentials).
                 _log.warning("status observer failed (%s)", type(exc).__name__)
+
+    def _fallback(self, klass: ServiceClass) -> None:
+        """Tell the take's tally one ask was answered on its fallback engine (#161)."""
+        if self._on_fallback is None:
+            return
+        try:
+            self._on_fallback(klass)
+        except Exception as exc:
+            # The observer is a diagnostic, never a reason an ask fails or changes.
+            _log.warning("fallback observer failed (%s)", type(exc).__name__)
 
 
 def _request_fault(exc: Exception) -> bool:

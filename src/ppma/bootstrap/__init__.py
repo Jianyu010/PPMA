@@ -864,6 +864,11 @@ def build(
         # Outermost but the tally, so every other live agent goes through it.
         inner = per_call(inner)
     built_agent = TallyAgent(inner, mode=inference, cassette=store, cap=cap)
+    if manager is not None:
+        # Only the runtime knows a System-1 ask fell back to the main engine; the tally above it
+        # sees one answer. Bind it so ``/_local/status`` can report the rate per class (#161).
+        built_agent.observe_fallbacks()
+        manager.agent.bind_fallback_observer(built_agent.note_fallback)
     # The Core's asks share one class-aware pool (#154): a System-2 flood — an extraction or
     # dispatch burst — cannot take the slots a System-1 decision needs, so triage never waits
     # behind work that has no deadline to miss. Missions stay on the tally below, unpooled (the
