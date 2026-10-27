@@ -88,3 +88,22 @@ person, though the owner wants no human step on the automatic route. Changed:
   is never required. "Agents and CI must not self-approve" still holds for PR authors: the
   attestation comes from main's review workflow, proved the same way as the review verdict, never
   from the PR's own agent.
+
+## Amendment 2 (2026-10-27, #1671): a ticked box is not a changed requirement
+
+The decision reads GraphQL `lastEditedAt` because REST timelines carry no Issue body edits. That
+made every body edit material: a lane ticking a box on a tracker Issue invalidated the relevance
+judgement of **every** PR that links it, so the PRs of all other lanes went back through the
+review each time.
+
+`userContentEdits` keeps the whole body after each edit, so the gate can tell the two apart. The
+body the relevance judgement saw — the newest snapshot strictly before the checkpoint, so an edit
+in the checkpoint's own second counts as one to compare — is compared with the body REST returns
+now, after blanking each task-list box's state (`- [ ]`, `- [x]`, `- [X]`). GraphQL's newest
+snapshot must equal that body, or the history says nothing about it. Every edit after that
+snapshot is judged against the body it started from, not only the two endpoints: a requirement
+change that a later edit reverts still changed a requirement. Only such a history is exempt: a
+requirement that changed alongside a tick, a reordered list, or any unreadable evidence keeps the
+refusal. That includes an Issue whose every edit came after the checkpoint, because no
+snapshot then shows the body the judgement read. The process rule that follows from it is in
+AGENTS.md: tick a tracker box only after the PRs it credits have merged.

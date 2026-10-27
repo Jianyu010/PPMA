@@ -11,7 +11,6 @@ import argparse
 import asyncio
 import json
 import logging
-import platform
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -25,7 +24,7 @@ from keyring.errors import KeyringError
 from ppma_bridge.client import ContractClient
 from ppma_bridge.local import DEFAULT_SPACE
 from ppma_bridge.sdk import AppRuntime, SystemClock
-from ppma_bridge.sdk.dialogs import Asker, NullAsker, mac_asker
+from ppma_bridge.sdk.dialogs import Asker, default_asker
 from ppma_bridge.sdk.pairing import NativePairing
 from ppma_bridge.sdk.paths import app_data_dir
 
@@ -104,13 +103,6 @@ async def _acting_login(token: str, acting_token: str) -> str | None:
         await acting.aclose()
 
 
-def choose_asker(no_dialogs: bool) -> Asker:
-    """PPMA's desktop app, else macOS dialogs; silent off a Mac or with ``--no-dialogs``."""
-    if no_dialogs or platform.system() != "Darwin":
-        return NullAsker()
-    return mac_asker()
-
-
 def build(
     repos: list[Path],
     github: GitHub | None,
@@ -142,6 +134,7 @@ def build(
     )
     address = f"http://127.0.0.1:{port}"
     pairing = NativePairing(runtime, declared, data_dir / "app.db", address)
+    pairing.confirmer = codeapp.confirmer  # the Feed lists what the window asks (#1650)
     repos_list = RepoList(data_dir, codeapp)
 
     @asynccontextmanager
@@ -352,7 +345,7 @@ def main() -> None:
     app = build(
         repos,
         github,
-        choose_asker(args.no_dialogs),
+        default_asker(no_dialogs=args.no_dialogs),
         data_dir,
         args.port,
         args.poll,

@@ -4,9 +4,12 @@ The helpers run in node against stubbed ``window``/``navigator`` (skipped withou
 """
 
 import json
+import os
 import re
 import shutil
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -207,3 +210,24 @@ console.log(JSON.stringify([window.localStorage.value, ...log]));
     done = subprocess.run(command, capture_output=True, text=True, timeout=30, check=False)
     assert done.returncode == 0, done.stderr
     assert json.loads(done.stdout) == ["zh", "/app/#token=owner%20token", "reload"]
+
+
+@node
+def test_gui_tests_speak_english_on_a_chinese_host() -> None:
+    """#1277: the harness pins the locale, so a zh-CN host still finds the GUI's English text."""
+    target = "tests/api/test_privacy.py::test_a_kept_pin_is_shown_and_keep_pins_it_as_it_is"
+    env = {**os.environ, "LC_ALL": "zh_CN.UTF-8", "LANG": "zh_CN.UTF-8"}
+    root = Path(__file__).resolve().parents[2]
+    argv = [
+        sys.executable,
+        "-m",
+        "pytest",
+        target,
+        "-q",
+        "-p",
+        "no:xdist",
+        "-p",
+        "no:cacheprovider",
+    ]
+    done = subprocess.run(argv, cwd=root, env=env, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stdout[-2000:]

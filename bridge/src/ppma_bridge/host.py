@@ -5,7 +5,7 @@ import hmac
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Annotated
 
-from fastapi import FastAPI, Header, HTTPException, Request, Response
+from fastapi import FastAPI, Header, HTTPException, Path, Request, Response
 from fastapi.params import Depends
 from fastapi.responses import JSONResponse
 
@@ -15,11 +15,14 @@ from ppma_bridge.models import (
     AccountStatus,
     AppCandidate,
     AppLink,
+    ConfirmationAnswer,
+    ConfirmationResult,
     ConnectorOffer,
     DownloadState,
     FolderRequest,
     Folders,
     LinkRequest,
+    PendingConfirmation,
 )
 from ppma_bridge.service import BridgeService
 from ppma_contracts.base import AppId
@@ -96,6 +99,22 @@ def create_host(
     ) -> Response:
         await service.unlink(app_id, local_url(ppma_url), owner)
         return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+    # Linked apps' pending confirmations, for PPMA's Feed (#1650): the bridge holds the keys.
+    @app.get("/confirmations")
+    async def confirmations(response: Response) -> list[PendingConfirmation]:
+        response.headers["Cache-Control"] = "no-store"
+        return await service.confirmations()
+
+    @app.post("/apps/{app_id}/confirmations/{command_id}")
+    async def confirm(
+        app_id: AppId,
+        command_id: Annotated[str, Path(pattern=r"^[0-9A-Za-z_-]{1,64}$")],
+        body: ConfirmationAnswer,
+        response: Response,
+    ) -> ConfirmationResult:
+        response.headers["Cache-Control"] = "no-store"
+        return await service.confirm(app_id, command_id, body)
 
     # A linked app's watched folders (#663): the bridge holds its pairing key, PPMA does not.
     @app.get("/apps/{app_id}/folders")

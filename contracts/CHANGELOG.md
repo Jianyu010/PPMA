@@ -3,6 +3,14 @@
 Semver. While on 0.x, a breaking change bumps the minor version. Consumers must ignore unknown
 fields and message types (tolerant reader), so additive changes are non-breaking.
 
+## Unreleased
+Fix (PPMA#1497, ADR-0024): one rule for a well-formed unknown enum value.
+- `StatementOrigin` and `ToolEffect` share `ENUM_VALUE_PATTERN` (`^[a-z][a-z0-9_]*$`): an
+  unknown value with digits (`app_v2`) now falls back (`inferred`, `send`) instead of failing
+  validation. A wrong-case, empty or non-string value still fails.
+- Each distinct fallback value is logged at WARNING once per process, later reads at DEBUG, so
+  a view polled repeatedly no longer logs one warning per statement per read.
+
 ## 0.7.0 — 2026-10-26
 Minor bump (0.x): execution-policy defaults by effect (ADR-0045, PPMA#1102).
 - `ToolDecl.default_threshold` is optional: a tool that omits it gets its effect's default —

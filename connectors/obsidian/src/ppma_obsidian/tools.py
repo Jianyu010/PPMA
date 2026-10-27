@@ -22,6 +22,12 @@ from ppma_contracts.standard import CommandOutcomePayload, OutcomePath, OutcomeS
 from ppma_obsidian.connector import CAUSE_TABLE, Connector
 from ppma_obsidian.scanner import NoteRecord, Scanner
 
+UNSHOWN = ""
+"""Recorded for an asked update whose note could not be shown: an Allow then writes nothing."""
+
+REVIEWED_LIMIT = 256
+"""How many reviewed-but-unanswered updates the writer remembers (oldest forgotten first)."""
+
 # Windows reserves these device names in every directory and with any extension.
 _RESERVED_NAMES = frozenset(
     {"con", "prn", "aux", "nul", "conin$", "conout$"}
@@ -33,7 +39,8 @@ _RESERVED_NAMES = frozenset(
 class CreateNote(ContractModel):
     """Arguments for one exclusive note creation."""
 
-    vault_id: str
+    vault_id: str | None = None
+    """A selected vault's id or label; the only selected vault when omitted (#1691)."""
     path: str
     content: str
 
@@ -41,7 +48,7 @@ class CreateNote(ContractModel):
 class UpdateNote(ContractModel):
     """Arguments for replacing one note the connector already observed."""
 
-    vault_id: str
+    vault_id: str | None = None
     note_id: str
     content: str
 
@@ -64,7 +71,7 @@ def _executed(result: dict[str, Any]) -> CommandOutcomePayload:
     )
 
 
-def _read_bounded(target: Path, limit: int) -> bytes:
+def read_bounded(target: Path, limit: int) -> bytes:
     """Read a note only up to the vault's byte cap, never buffering a grown file (#1521 F6)."""
     with target.open("rb") as stream:
         raw = stream.read(limit + 1)
@@ -78,13 +85,36 @@ class VaultWriter:
 
     def __init__(self, connector: Connector) -> None:
         self.connector = connector
+        self._reviewed: dict[str, str] = {}
 
-    def scanner(self, vault_id: str) -> Scanner:
-        """Return an explicitly selected vault or refuse the command."""
-        scanner = self.connector.scanners.get(vault_id)
-        if scanner is None:
-            raise Refused("The requested Obsidian vault is not selected on this connector.")
-        return scanner
+    def reviewed(self, command_id: str, content_hash: str) -> None:
+        """Remember the on-disk text the owner was shown for an asked update (#1607)."""
+        self._reviewed.pop(command_id, None)
+        self._reviewed[command_id] = content_hash
+        while len(self._reviewed) > REVIEWED_LIMIT:
+            del self._reviewed[next(iter(self._reviewed))]  # the oldest; never grows unbounded
+
+    def scanner(self, vault: str | None) -> Scanner:
+        """Return the selected vault ``vault`` names, by id or label, or refuse the command.
+
+        The Commander knows a vault only by what the manifest and the events say (#1691): with
+        one vault selected it may name none, and a label is as good as the id when it is unique.
+        """
+        scanners = self.connector.scanners
+        if vault is None:
+            if len(scanners) == 1:
+                return next(iter(scanners.values()))
+            raise Refused("Several Obsidian vaults are selected; name one by vault_id.")
+        scanner = scanners.get(vault)
+        if scanner is not None:
+            return scanner
+        wanted = vault.strip().casefold()
+        by_label = [one for one in scanners.values() if one.root.name.casefold() == wanted]
+        if len(by_label) == 1:
+            return by_label[0]
+        if by_label:
+            raise Refused("That Obsidian vault label names several selected vaults; use vault_id.")
+        raise Refused("The requested Obsidian vault is not selected on this connector.")
 
     @staticmethod
     def relative_path(raw: str) -> PurePosixPath:
@@ -214,7 +244,7 @@ class VaultWriter:
         landed. Callers must inspect the selected vault before trying again.
         """
         try:
-            actual = _read_bounded(target, scanner.max_note_bytes)
+            actual = read_bounded(target, scanner.max_note_bytes)
         except (OSError, Refused) as exc:
             raise Refused(
                 "Obsidian could not verify the note after writing; inspect the selected "
@@ -268,16 +298,16 @@ class VaultWriter:
         except (OSError, ValueError) as exc:
             raise Refused(f"The Obsidian note could not be created: {exc}") from exc
         return {
-            "vault_id": args.vault_id,
+            "vault_id": scanner.vault_id,
             "path": path,
             "content_hash": hashlib.sha256(data).hexdigest(),
             **verified,
         }
 
-    def observed(self, vault_id: str, note_id: str) -> tuple[Scanner, NoteRecord]:
+    def observed(self, vault: str | None, note_id: str) -> tuple[Scanner, NoteRecord]:
         """Find one current note by its stable id inside the requested selected vault."""
-        scanner = self.scanner(vault_id)
-        state = self.connector.states[vault_id]
+        scanner = self.scanner(vault)
+        state = self.connector.states[scanner.vault_id]
         note = next((item for item in state.notes.values() if item.note_id == note_id), None)
         if note is None:
             raise Refused("The connector has not observed that Obsidian note.")
@@ -285,15 +315,28 @@ class VaultWriter:
 
     def _current_hash(self, target: Path, scanner: Scanner) -> str:
         """Hash what is on disk now, within the same byte cap sensing uses."""
-        return hashlib.sha256(_read_bounded(target, scanner.max_note_bytes)).hexdigest()
+        return hashlib.sha256(read_bounded(target, scanner.max_note_bytes)).hexdigest()
 
     def update(self, args: UpdateNote, command_id: str) -> dict[str, Any]:
         """Atomically replace a note only while its last observed content is still current."""
         try:
             scanner, note = self.observed(args.vault_id, args.note_id)
             target, _ = self.path(scanner, note.path, require_existing=True)
-            if self._current_hash(target, scanner) != note.content_hash:
+            current = self._current_hash(target, scanner)
+            if current != note.content_hash:
                 raise Refused("The note changed after PPMA observed it; wait for the next scan.")
+            reviewed = self._reviewed.pop(command_id, None)
+            if reviewed == UNSHOWN:
+                # The question could not show the note, so no Allow covers what is there now.
+                raise Refused(
+                    "The note could not be shown to you when you were asked; nothing was written."
+                )
+            if reviewed is not None and current != reviewed:
+                # The scan caught up with an edit made while the question was open: the owner
+                # allowed a change to text that is no longer there (#1607).
+                raise Refused(
+                    "The note changed after you reviewed the update; nothing was written."
+                )
             data = self.data(scanner, args.content)
             temp = self._temp(target, command_id)
             try:
@@ -315,7 +358,7 @@ class VaultWriter:
         except (OSError, ValueError) as exc:
             raise Refused(f"The Obsidian note could not be updated: {exc}") from exc
         return {
-            "vault_id": args.vault_id,
+            "vault_id": scanner.vault_id,
             "note_id": args.note_id,
             "path": note.path,
             "content_hash": hashlib.sha256(data).hexdigest(),
@@ -331,13 +374,13 @@ class VaultWriter:
         except (OSError, ValueError, Refused):
             return None
         try:
-            actual = _read_bounded(target, scanner.max_note_bytes)
+            actual = read_bounded(target, scanner.max_note_bytes)
         except (OSError, Refused):
             return None
         if actual != expected:
             return None
         return {
-            "vault_id": args.vault_id,
+            "vault_id": scanner.vault_id,
             "path": path,
             "content_hash": hashlib.sha256(actual).hexdigest(),
             "vault_label": scanner.root.name,
@@ -353,13 +396,13 @@ class VaultWriter:
         except (OSError, ValueError, Refused):
             return None
         try:
-            actual = _read_bounded(target, scanner.max_note_bytes)
+            actual = read_bounded(target, scanner.max_note_bytes)
         except (OSError, Refused):
             return None
         if actual != expected:
             return None
         return {
-            "vault_id": args.vault_id,
+            "vault_id": scanner.vault_id,
             "note_id": args.note_id,
             "path": note.path,
             "content_hash": hashlib.sha256(actual).hexdigest(),
@@ -368,8 +411,8 @@ class VaultWriter:
         }
 
 
-def register(runtime: AppRuntime, connector: Connector) -> None:
-    """Register opt-in write handlers and conservative crash reconciliation."""
+def register(runtime: AppRuntime, connector: Connector) -> VaultWriter:
+    """Register opt-in write handlers and conservative crash reconciliation; return the writer."""
     writer = VaultWriter(connector)
 
     def remember(result: dict[str, Any], command_id: str) -> None:
@@ -430,3 +473,5 @@ def register(runtime: AppRuntime, connector: Connector) -> None:
             )
             remember(result, call.command_id)
             return result
+
+    return writer

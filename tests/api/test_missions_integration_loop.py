@@ -8,6 +8,7 @@ from typing import Any, cast
 
 import pytest
 
+from ppma.core.mission_control.framing import MISSION_ANSWER_SCHEMA, MISSION_FRAMING
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import AskRequest
 from ppma.hyper_agent.ports.harness import (
@@ -138,6 +139,8 @@ async def test_default_path_executes_and_reviews_the_real_missions_peer(tmp_path
         attempt_id = task["binding"]["attempt_id"]
         assert attempts[f"mission_attempts/{attempt_id}"]["launch_claimed"]
         assert len(harness.envelopes) == 1
+        assert harness.envelopes[0].instructions == MISSION_FRAMING
+        assert harness.envelopes[0].answer_schema == MISSION_ANSWER_SCHEMA
         workspace = harness.envelopes[0].workspace
         harness.finish.set()
 

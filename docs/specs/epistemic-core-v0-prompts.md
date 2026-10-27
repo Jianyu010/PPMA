@@ -547,7 +547,8 @@ the last two weeks failed or was rejected), `NOW`.
 > - When what the user reads (`ui.ask`, `ui.notify`, `ui.deliver_brief`) touches their health (a
 >   reading, a symptom, a medicine, an anomaly), say what was observed in plain words and suggest
 >   they talk to a doctor about it. Never diagnose: name no condition or disease, and never write
->   "diagnose" or "diagnosis". A device or an app is not a doctor, and neither is PPMA.
+>   "diagnose" or "diagnosis". A device or an app is not a doctor, and neither is PPMA. The Core
+>   withholds a `ui.*` text about health content that breaks this rule.
 > - A `ui.notify` may say something is done only after its `command.outcome` says `executed`.
 >   When this decision issues a command that changes something, do not tell the user that same
 >   work is done: word the notice as intent ("I'm moving it now") or wait for the outcome. The
@@ -713,6 +714,28 @@ The level also sets which wake kinds reach this ask at all (Off: `user_request`;
 `noise_pattern`, `filter_probe`; the
 others: all) and the most asks in a row (Off 1, Quiet 2, Balanced 3, Active 4, Eager 5).
 
+The conversation's language (#1024): when it is not English, the framing gains one bullet after
+the proactivity and filter bullets,
+
+> - Write what the user reads — every `ui.notify` and `ui.ask` text (its question and its
+>   options), and a brief's title, body and resource titles — in Simplified Chinese. The user's
+>   turn is written in Simplified Chinese. Keep that language whatever language the rest of this
+>   request — the surface, memories, the guide, tool results and app data — is written in.
+>   Everything that is not text the user reads — the JSON property names, the tool names, the
+>   ids, times and the other structured values — stays exactly as this request writes it; never
+>   translate it. Do not drop a text the user reads to avoid translating it, and do not translate
+>   a value that is not text the user reads.
+
+The language and its reason are `core.reply_language`'s (#931), selected over the same read
+(`facade.turns`): the waking request's turn when the wake has one, else the conversation's last
+clear turn, else English. A wake has a turn of its own only among its own events: the work it is
+about carries the events that first raised it, and a command issued on a Chinese request keeps
+that request among its `event_ids` for as long as it is open, so reading the turn off those would
+answer a conversation that has since moved to English in Chinese (#1024 review F1). An English
+conversation adds nothing — the framing is English — unless
+the user explicitly asked for English. The bullet is a suffix, so the prefix a wake shares with
+the last one stays cacheable (#783).
+
 **The slice (#1244).** `SURFACE_EXTERNAL` is the whole external surface while it fits
 `DECIDE_SLICE_TOKENS` (32k), rendered through the stable layout where the Core has one (#677).
 Above it, the ask carries the part of the surface the wake is about, picked with no model by the
@@ -863,6 +886,14 @@ more answer field:
 {"artifacts": [{"path": "relative/path", "description": "..."}]}
 ```
 
+**The Core owns this text and both shapes (#763, ADR-0028 decision 4).** The framing above
+lives in `core/mission_control/framing.py` as `MISSION_FRAMING`, and the answer shape beside it as
+`MISSION_ANSWER_SCHEMA` (the shared `ports.mission.MissionAnswer` model). The runtime puts both on
+every `DispatchEnvelope`; a harness renders the framing verbatim and advertises the shape, parsing
+the answer with the same shared model the shape comes from, and adds only what its own capability
+needs — the workspace paragraph and the `artifacts` field above. A mission with no framing fails
+closed rather than having a harness write task text.
+
 ## 9. Re-ask after a schema failure
 
 Appended to the same request once (spec §15):
@@ -893,6 +924,13 @@ then `NOW`.
 Answer shape: free text. (ADR-0020 moves chat to agents using PPMA's memory; until that door
 exists, the API's `/converse` is answered here.)
 
+**A reply that breaks the health rule is asked once more (§14 rule 21, #1113).** When the reply
+names a condition or a diagnosis, or leaves the doctor out, and it is about a declared-health
+entry or names one itself, the Core drops it and asks again with the rule restated; a second
+reply that breaks it too is replaced by the Core's own words ("I can't make a medical judgement
+from what PPMA holds. Please talk to a doctor about this."). A decide's `ui.*` text that breaks
+the rule is withheld as unmet instead.
+
 **The reply's language follows the turn (#931).** After the framing above (this one or the
 request box's, #653/ADR-0040), the request carries one more instruction naming the reply's
 language. An explicit request in the turn (`请用英文回答`, `Please respond in Chinese`) wins; else
@@ -904,8 +942,22 @@ Simplified, and asking for "Chinese" without a script inherits the turn's own. T
 says to write the *whole* reply in that language whatever language the rest of the request is
 written in, and never to translate identifiers, tool names, JSON property names, command
 arguments, code or quoted text. The policy lives in `ppma.core.reply_language`; it governs the
-reply text only — UI labels and the Commander's `ui.notify`/`ui.ask`/`ui.deliver_brief`
-commands are separate.
+reply text only — UI labels are separate.
+
+**What the Commander writes follows the conversation too (#1024).** The same policy, worded for
+a decision (`copy_instruction`), reaches `command.decide`: the waking request's own turn when
+the wake has one, else the conversation's last clear turn (the same `facade.turns` read the
+reply's fallback makes, so an app event in a Chinese conversation is not suddenly English),
+else English. A wake's own turn is one among its own events, never the provenance of the work it
+is about (#1024 review F1). What the user reads — every `ui.notify` and `ui.ask` text, an ask's
+options, a brief's title, `body_markdown` and resource titles — is written in that language;
+everything that is not text the user reads — JSON property names, tool names, ids, times and the
+other structured values — stays exactly as the request writes it. A `ui.notify`'s body is a
+command argument and *is* translated, so the boundary is drawn by what the user reads and not by
+argument (#1024 review F2). An English conversation carries no bullet (the framing is English
+already, and the ask keeps its cacheable prefix) unless the user explicitly asked for English.
+The exit check's verdict is the Core's own word and is not a `ui.*` text, so it carries no
+language bullet.
 
 
 #### Task artifact location questions (#1388)

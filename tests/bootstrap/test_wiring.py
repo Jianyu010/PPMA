@@ -52,6 +52,9 @@ class _BridgeThatWillNotClose:
     async def endpoint(self) -> tuple[str, str]:
         raise AssertionError("no management call is made here")
 
+    async def running(self) -> tuple[str, str] | None:
+        return None  # never started
+
     async def close(self) -> None:
         raise RuntimeError("the Bridge child did not stop")
 
@@ -399,3 +402,17 @@ async def test_a_short_rotation_grace_reaches_the_core(
         issued = await core.issue_app_token("notes", revoke_previous=False)
         assert issued.previous_valid_until is not None
         assert issued.previous_valid_until - issued.issued_at == timedelta(seconds=2)
+
+
+def test_only_a_code_checkout_gets_bash(tmp_path: Path) -> None:
+    """#1466: Bash follows the staged clone, not the mission flag alone."""
+    from ppma.bootstrap.wiring import MISSION_TOOLS, mission_tools
+
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert mission_tools(plain) == MISSION_TOOLS
+    assert "Bash" not in MISSION_TOOLS
+
+    code = tmp_path / "code"
+    (code / "repo" / ".git").mkdir(parents=True)
+    assert mission_tools(code) == (*MISSION_TOOLS, "Bash")

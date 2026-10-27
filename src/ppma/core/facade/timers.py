@@ -31,9 +31,11 @@ from ppma.core.facade.commits import Commit, decision, label_delta
 from ppma.core.facade.reads import IntakeReads
 from ppma.core.facade.wake import Wake, WakeInput
 from ppma.core.flow import check as flow_check
+from ppma.core.flow import health as health_copy
 from ppma.core.flow import state as flow_state
 from ppma.core.flow.content import ContentIndex
 from ppma.core.flow.labels import Labeller, entry_sources, flow_of
+from ppma.core.flow.load import load_labeller
 from ppma.core.ingestor.ingestor import Ingestor
 from ppma.core.ingestor.proposal import WakeNote
 from ppma.core.ingestor.surfaces import Thresholds
@@ -325,6 +327,8 @@ class Timers:
                 holds = ()
         if problem is None and command is not None:
             problem, holds = await self._holder_hold(space, plan, command)
+        if problem is None and command is not None:
+            problem = await self._health_step(space, plan, command)
 
         async def not_issued(
             problem: str, pending: tuple[Delta, ...], holds: tuple[BasisRef, ...]
@@ -390,6 +394,10 @@ class Timers:
                 taken, refs = await self._holder_hold(space, plan, command)
                 if taken is not None:
                     raise _HeldAtCommit(taken, (), refs)
+                # Rule 21 again too: its answer turns on the owner's labels and the manifests.
+                broken = await self._health_step(space, plan, command)
+                if broken is not None:
+                    raise _HeldAtCommit(broken, (), ())
             return decision(
                 decision_id,
                 rationale=rationale,
@@ -526,6 +534,30 @@ class Timers:
             if flow_check.holds(command.target, pairs, policy):
                 drop.append(name)
         return tuple(drop)
+
+    async def _health_step(self, space: str, plan: Plan, command: StepCommand) -> str | None:
+        """Rule 21 for a firing effect step (#1113): the model wrote its text when it installed
+        the plan, so the Core checks it as it checks a decision's.
+
+        What is health copy is read as ``assemble._health_note`` reads it: the entries the plan
+        binds (``about``) and the install-time flow the decision that wrote it carried
+        (``flow_sources``, the same sources ``_flow_hold`` gives rule 13 — a plan installed on an
+        unbound health wake is health copy too, and so is one whose text copies a health entry,
+        which rule 13 counts as binding). Only a source that *declares* ``health`` makes it health
+        copy.
+        """
+        if command.type not in health_copy.TEXT_FIELDS:
+            return None
+        entries = await self._commit.entries(space)
+        labeller = await load_labeller(self._commit.state, space)
+        if not (
+            health_copy.entries_declare_health(labeller, entries, plan.about)
+            or health_copy.declares_health(labeller, plan.flow_sources)
+        ):
+            return None
+        text = " ".join(health_copy.outgoing_text(command.type, command.args))
+        problem = health_copy.problem(text)
+        return None if problem is None else f"{health_copy.WITHHELD} {problem}"
 
     async def plan_end(self, trigger: TimerTrigger) -> Handled:
         """The plan's ``ends`` passed: ended, pending timers discarded."""

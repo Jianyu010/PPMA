@@ -77,6 +77,10 @@ an unknown enum value, reading it as that enum's documented fallback (an enum wi
 if the field were absent). This is what makes additive changes, including a new enum value,
 non-breaking (ADR-0024). Removing or renaming a value stays breaking. Documented fallbacks:
 `StatementOrigin` → `inferred`; `ToolEffect` → `send` (§5); `ClearanceLevel` → `ask` (§6a).
+Only a well-formed unknown value
+falls back: a lowercase letter, then lowercase letters, digits or `_` (`^[a-z][a-z0-9_]*$`,
+`ppma_contracts.base.ENUM_VALUE_PATTERN`); a wrong-case, empty or non-string value still fails
+validation. A reader logs each distinct fallback value once (a WARNING), not on every read.
 
 PPMA-generated identifiers — `decision_id` (also on `converse.done`, `Explanation`), `dispatch_id` and
 `DispatchView.dispatch_id` — are ULIDs. `Statement.id` stays a plain string: apps may supply it.
@@ -157,8 +161,8 @@ AppManifest {
   `openWorldHint = (effect in (external, send))`; `idempotentHint` is not derived.
 - `effect: send` is a message delivered to other people in the user's name (mail, a chat
   message). `external` is any other effect outside the app's own store (an upstream write, a
-  private draft). Fallback (ADR-0024): an unknown, well-formed `effect` (lowercase letters and
-  `_`) is read as `send`, so it is always asked; a malformed one fails validation. A reader from
+  private draft). Fallback (ADR-0024): an unknown, well-formed `effect` (§3: lowercase letters,
+  digits and `_`) is read as `send`, so it is always asked; a malformed one fails validation. A reader from
   before `send` (contracts ≤ 0.6.0) rejects the tool rather than reading it as `external`.
 - `default_threshold` seeds the app's execution-policy table (§6). A manifest that sets it keeps
   it; a tool that omits it gets its effect's default (ADR-0045).
@@ -193,6 +197,12 @@ AppManifest {
   `truncated` (with zero-based metadata only for an empty file). Directory
   traversal, binary/oversize contents and missing or unauthorized repos fail as tool outcomes.
   This does not assert that a dispatched mission's worktree has been cloned.
+- **Issue reads (#862):** `code.issue_status` (the issue's work URI, or repo and number) is a tool
+  with `effect: none` returning an issue's title, description, state, labels, assignees and author
+  through the linked account's access. The sensor reports an item's title and comments but never
+  its description, so this is how a delegation learns what an issue asks for. The description is
+  cut at 8000 characters with `truncated` saying so; a pull request's number is refused
+  (`code.pr_status` reads those), and the tool writes nothing.
 - **One tool per effect.** `calendar.add_block` and `calendar.delete_block`, not one tool with a
   mode flag — execution thresholds key on the tool name.
 - Resource reads travel over the command channel (`resources.read`), so an app needs no
@@ -699,6 +709,26 @@ Managed execution and owner mutations require `PPMA_MISSIONS=on`; the default is
 live acceptance and a later owner rollout decision (#1477). Reads and persisted artifacts remain
 available with it off. Existing managed/unknown attempts are retained, never replayed through
 the legacy runner. Explicit injected peers opt in unless the owner explicitly sets `off`.
+
+`PPMA_MISSION_REPOS` (`{"owner/repo": "/absolute/worktree"}`, default none) approves local Git
+work trees a mission workspace may check out (#862). A dispatch whose work is
+`code://github/<owner>/<repo>/issues|pulls/<n>`, for an approved repository, starts with that
+repository's tracked revision staged at `repo/`. The checkout holds no `.git` directory and no
+credentials, so the mission reads and edits it but cannot commit, push or open a pull request,
+and its result remains a proposal. The export runs inside the dispatch, stops at its remaining
+wall clock (300 s at most) and is refused past 512 MiB; it is moved into `repo/` only when
+complete, so a resumed attempt keeps the checkout it was working on and never adopts a torn tree.
+A staging failure — no such work tree, an unsafe entry, the bounds — is reviewed as a failed run
+on both the managed and the legacy path; an unusable setting refuses to start.
+
+`PPMA_MISSION_CODE` (`on|off`, default `off`) lets a mission execute in an approved checkout
+(#1466, ADR-0047). With `on`, the checkout is a shallow clone with its own `.git`, its own Git
+identity and a `mission/<dispatch>` branch, and the harness tool scope gains `Bash` for a
+workspace that holds a `.git`. The clone has no remote and no credentials: the mission may run
+commands and commit locally, but cannot push or open a pull request. After the run PPMA collects
+`mission.patch` (the work tree against the clone's base, untracked files included) and
+`mission-commits.txt` as artifacts, so the result stays a proposal the Core reviews. An
+unreadable value refuses to start.
 
 The default server exposes owner-only loopback endpoints (these are not app contract commands):
 `GET /_local/missions?space=me`,

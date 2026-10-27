@@ -19,16 +19,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from ppma_bridge.client import ContractClient
-from ppma_bridge.sdk import AppRuntime, ImportItem, accept, reject
+from ppma_bridge.sdk import AppRuntime, ImportItem
+from ppma_bridge.sdk.confirmations import Confirmer
 from ppma_bridge.sdk.dialogs import (
-    ALLOW,
-    DONT_ALLOW,
-    LATER,
     Asker,
-    NoAnswer,
     NullAsker,
-    Snooze,
-    confirm_question,
 )
 from ppma_bridge.sdk.pairing import NativePairing
 
@@ -44,10 +39,6 @@ PAST = timedelta(days=30)
 """Sensing window into the past (and for completed tasks)."""
 FUTURE = timedelta(days=60)
 """Sensing window into the future."""
-CONFIRM_INTERVAL = 2.0
-"""Seconds between passes of the confirmation dialog loop."""
-MAX_DIALOG = 3600.0
-"""Longest a confirmation dialog waits: an hour, however far off the deadline."""
 
 
 class _Clock:
@@ -98,8 +89,8 @@ class Connector:
         self.runtime.on_new_install(self._reset_sensing)
         tools.register(self.runtime, store, self.state, self.asker)
         self.lock = asyncio.Lock()
-        self.seen: set[str] = set()
-        self.later = Snooze()
+        self.confirmer = Confirmer(self.runtime, self.asker, now=self.clock)
+        self.pairing.confirmer = self.confirmer  # the Feed lists what the window asks (#1650)
         self._generation = 0
         """Bumped by a move to another PPMA install; a poll that overlapped one is dropped and
         redone (#630)."""
@@ -237,68 +228,13 @@ class Connector:
 
     # ---------------------------------------------------------------- dialogs
 
-    async def confirm_pending(self) -> None:
-        """Show each asked command; Allow/Don't allow answers it, anything else asks again later.
-
-        *Ask me later* waits ten minutes before the command is shown again.
-        """
-        pending = self.runtime.pending_confirmations()
-        ids = {confirmation.command_id for confirmation in pending}
-        self.seen &= ids  # forget answered ones
-        self.later.keep(ids)
-        for confirmation in pending:
-            now = self.clock().timestamp()
-            if confirmation.command_id in self.seen or not self.later.due(
-                confirmation.command_id, now
-            ):
-                continue
-            self.seen.add(confirmation.command_id)
-            tool = MANIFEST.tool(confirmation.tool)
-            question = confirm_question(
-                tool.description if tool is not None else confirmation.tool,
-                confirmation.args,
-                rationale=confirmation.rationale,
-                decision_id=confirmation.decision_id,
-                space=confirmation.space,
-            )
-            timeout = tools.seconds_left(confirmation.expires_at, self.clock(), MAX_DIALOG)
-            try:
-                answer = await self.asker.choose(
-                    question.heading,
-                    question.prompt,
-                    question.choices,
-                    timeout,
-                    kind="decision",
-                    why=question.why,
-                    app=APP,
-                )
-            except NoAnswer:
-                # Timed out (dialogs wait at most an hour) or no dialogs here: nobody answered.
-                # Show it again on a later pass; the SDK expires it at its deadline.
-                self.seen.discard(confirmation.command_id)
-                continue
-            try:
-                if answer == ALLOW:
-                    await self.runtime.confirm(confirmation.command_id, accept)
-                elif answer == DONT_ALLOW:
-                    await self.runtime.confirm(confirmation.command_id, reject)
-                else:
-                    # Closed without a choice or put off: silence is not a refusal; ask again.
-                    if answer == LATER:
-                        self.later.later(confirmation.command_id, self.clock().timestamp())
-                    self.seen.discard(confirmation.command_id)
-            except KeyError:
-                # It expired (or was answered elsewhere) while the dialog was open.
-                logger.info("Confirmation %s was no longer pending.", confirmation.command_id)
+    async def confirm_pending(self) -> int:
+        """Show each asked command once; the SDK's loop decides what settles it (#1607)."""
+        return await self.confirmer.confirm_pending()
 
     async def confirm_loop(self) -> None:
         """Show pending confirmations until cancelled."""
-        while True:
-            try:
-                await self.confirm_pending()
-            except Exception:
-                logger.exception("Showing a confirmation failed; trying again shortly.")
-            await asyncio.sleep(CONFIRM_INTERVAL)
+        await self.confirmer.run()
 
     async def run(self) -> None:
         """Poll and ask until cancelled."""

@@ -349,6 +349,13 @@ export const feed = {
     emit();
     return clone(item);
   },
+  confirm: async (id, action) => {
+    const index = items.findIndex((i) => i.id === id);
+    const [item] = index >= 0 ? items.splice(index, 1) : [];
+    emit();
+    const status = { allow: "executed", dont_allow: "rejected", dismiss: "dismissed" }[action];
+    return item && { ...clone(item), status };
+  },
   ask: async (text) => ({ id: null, text, preview: true }),
   why: async (id) => ({
     decision_id: items.find((i) => i.id === id)?.decision_id ?? id,

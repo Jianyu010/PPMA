@@ -24,7 +24,7 @@ from ppma.core.records import INBOX_APP
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import AskAnswer, AskRequest
 from ppma.hyper_agent.ports.errors import PermanentInferenceError
-from ppma_contracts.standard import USER_REQUEST
+from ppma_contracts.standard import UI_ASK, USER_REQUEST
 from tests.api import helpers
 from tests.api import system_helpers as v0
 
@@ -735,3 +735,168 @@ async def test_an_ambiguous_turn_falls_back_to_the_last_clear_turn(tmp_path: Pat
         assert "The user's turn is written in" in first.instructions
         assert "earlier turns" in second.instructions
         assert "Simplified Chinese" in second.instructions
+
+
+# ------------------------------------------------ what the Commander writes (#1024)
+
+
+@pytest.mark.anyio
+async def test_a_chinese_request_asks_the_commander_for_chinese_texts(tmp_path: Path) -> None:
+    """#1024: what the user reads from a wake — every ``ui.notify`` and ``ui.ask`` text, a
+    brief's title, body and resource titles — follows the conversation's language, while what
+    is not text the user reads (the JSON, the tool names, the ids, times) is never translated.
+    A ``ui.notify``'s body is a command argument and is translated (#1024 review F2)."""
+    agent = _language_agent()
+    async with v0.v0_backend(tmp_path, agent) as app:
+        assert (await _ask(app, helpers.json_body({"text": "明天提醒我交作业。"}))).status == 202
+
+        async def decided() -> list[AskRequest]:
+            return v0.requests_for(agent, DECIDE)
+
+        (decide,) = await v0.wait_for(decided)
+        assert "Write what the user reads" in decide.instructions
+        assert "Simplified Chinese" in decide.instructions
+        assert "never translate it" in decide.instructions
+        assert "`ui.notify`" in decide.instructions
+
+
+@pytest.mark.anyio
+async def test_an_english_request_leaves_the_commander_framing_unchanged(
+    tmp_path: Path,
+) -> None:
+    """#1024: the framing is English already, so an English conversation carries no language
+    bullet — the ask keeps exactly the prompt it always did (and its cacheable prefix)."""
+    agent = _language_agent()
+    async with v0.v0_backend(tmp_path, agent) as app:
+        response = await _ask(app, helpers.json_body({"text": "Add a focus block tomorrow"}))
+        assert response.status == 202, response.body
+
+        async def decided() -> list[AskRequest]:
+            return v0.requests_for(agent, DECIDE)
+
+        (decide,) = await v0.wait_for(decided)
+        assert "never translate it" not in decide.instructions
+
+
+@pytest.mark.anyio
+async def test_an_app_event_follows_the_conversations_language(tmp_path: Path) -> None:
+    """#1024: a wake with no user text of its own is not suddenly English — it follows the
+    conversation's last clear turn, the same read the reply's fallback makes."""
+    agent = _language_agent()
+    async with v0.v0_backend(tmp_path, agent) as app:
+        assert (await _ask(app, helpers.json_body({"text": "我平时运动多吗？"}))).status == 202  # noqa: RUF001
+
+        async def decided() -> list[AskRequest]:
+            return v0.requests_for(agent, DECIDE)
+
+        await v0.wait_for(decided)
+        await v0.register(app, v0.manifest("notes"))
+        await v0.post(
+            app,
+            v0.event(
+                "notes.add_block",
+                app="notes",
+                payload={"title": "Focus", "start": "2026-10-28T09:00:00Z"},
+                space=LOCAL_SPACE,
+            ),
+            space=LOCAL_SPACE,
+        )
+
+        async def again() -> list[AskRequest]:
+            return v0.requests_for(agent, DECIDE)[1:]
+
+        (event_wake,) = await v0.wait_for(again)
+        assert "Simplified Chinese" in event_wake.instructions
+
+
+@pytest.mark.anyio
+async def test_a_switch_to_english_holds_for_a_wake_about_older_work(tmp_path: Path) -> None:
+    """#1024 review F1: the language is read off the wake's own events. A command issued on a
+    Chinese request keeps that request among its ``event_ids`` while it is open, so the wake its
+    answer raises carries it as provenance; reading the turn off that would keep answering in
+    Chinese after the conversation has moved to English."""
+
+    def ask(request: AskRequest) -> dict[str, Any]:
+        return v0.decide(
+            [
+                {
+                    "target": "notes",
+                    "type": UI_ASK,
+                    "args": {"question": "Keep this page?"},
+                    "about": v0.external_ids(request)[:1],
+                    "confidence": 0.8,
+                    "reason": "the decision is the user's",
+                    "expires_at": None,
+                }
+            ]
+        )
+
+    agent = FakeAgent(
+        {
+            "ingest.intake": v0.intake_title,
+            "converse.reply": "好的。",
+            DECIDE: [ask, v0.SILENT_DECIDE],
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        assert (await _ask(app, helpers.json_body({"text": "把明天的时间留出来。"}))).status == 202
+
+        (first,) = await v0.wait_for(lambda: v0.requests_for(agent, DECIDE))
+        assert "Simplified Chinese" in first.instructions
+        command = (
+            await v0.stream_until(
+                app,
+                lambda m: m.type == UI_ASK,
+                app_id=INBOX_APP,
+                space=LOCAL_SPACE,
+            )
+        )[-1]
+
+        # The conversation moves to English only after the ask has gone out.
+        assert (await _ask(app, helpers.json_body({"text": "What about tomorrow?"}))).status == 202
+        await v0.wait_for(lambda: len(v0.requests_for(agent, DECIDE)) >= 2)
+
+        await v0.post(
+            app,
+            v0.event(
+                "command.outcome",
+                app=INBOX_APP,
+                payload={"status": "executed", "path": "auto", "result": {"answer": "Yes"}},
+                causation_id=command.id,
+                space=LOCAL_SPACE,
+            ),
+            space=LOCAL_SPACE,
+        )
+        (answer_wake,) = await v0.wait_for(lambda: v0.requests_for(agent, DECIDE)[2:])
+        assert "Simplified Chinese" not in answer_wake.instructions
+
+
+@pytest.mark.anyio
+async def test_the_desktop_poll_lists_the_reply_to_a_request_unbudgeted(tmp_path: Path) -> None:
+    """#919: the reply to the owner's request reaches the desktop's poll, as ``ready``, without
+    taking an interruption allowance: PPMA did not choose to interrupt, the owner asked."""
+    async with v0.v0_backend(tmp_path, _silent()) as app:
+        response = await _ask(app, b'{"text": "What is on tomorrow?"}')
+        assert response.status == 202, response.body
+        request_id = response.json()["id"]
+
+        async def replies() -> list[dict[str, Any]]:
+            polled = await helpers.request(
+                app, "POST", "/_local/interruptions/poll", headers=helpers.AUTH
+            )
+            assert polled.status == 200, polled.body
+            return [i for i in polled.json() if i["kind"] == "answer"]
+
+        (reply,) = await v0.wait_for(replies)
+        assert reply["id"] == f"{request_id}.answer"
+        assert reply["interruption"] == "ready"
+        assert reply["status"] == "delivered"
+        # the request itself is no news, and the reply took no allowance
+        polled = await helpers.request(
+            app, "POST", "/_local/interruptions/poll", headers=helpers.AUTH
+        )
+        assert [i["kind"] for i in polled.json()].count("request") == 0
+        budget = await helpers.request(app, "GET", "/_local/interruptions", headers=helpers.AUTH)
+        assert budget.json()["used"] == 0

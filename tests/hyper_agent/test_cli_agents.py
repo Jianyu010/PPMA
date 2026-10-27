@@ -1166,3 +1166,64 @@ def test_reason_scans_a_huge_unbroken_run_quickly() -> None:
     reason = safe_reason("a" * 200_000 + "=x")
     assert time.monotonic() - started < 1.0
     assert reason == "[redacted]"
+
+
+def test_reason_redacts_every_parameter_of_an_authorization_header() -> None:
+    """#1362: a multi-parameter scheme loses every value, not just the first token."""
+    # Built at run time: no credential-shaped literal in the source (gitleaks).
+    consumer, signature = "a" + "1", "b+c" + "/d="
+    key_id, sig = "k" + "9", "s" + "8"
+    for text, secrets in (
+        (
+            f'Authorization: OAuth oauth_consumer_key="{consumer}", '
+            f'oauth_signature="{signature}" input_tokens=13750',
+            (consumer, signature),
+        ),
+        (f'Authorization: Signature keyId="{key_id}",signature="{sig}"', (key_id, sig)),
+        (f"Authorization: Digest username=u, response={sig}", ("username=u", sig)),
+    ):
+        reason = safe_reason(text)
+        assert reason is not None
+        for secret in secrets:
+            assert secret not in reason, (text, reason)
+    assert safe_reason(f'Authorization: Signature keyId="{key_id}",signature="{sig}"') == (
+        "Authorization: Signature [redacted]"
+    )
+
+
+def test_reason_authorization_redaction_stops_at_the_header_value_end() -> None:
+    """#1362: the line, an enclosing quote or the next header ends the redacted value."""
+    sig = "s" + "8"
+    assert (
+        safe_reason(f"Authorization: Digest response={sig}\ninput_tokens=13750")
+        == "Authorization: Digest [redacted] input_tokens=13750"
+    )
+    assert (
+        safe_reason(f"Authorization: Digest response={sig} Content-Type: text/plain")
+        == "Authorization: Digest [redacted] Content-Type: text/plain"
+    )
+    assert (
+        safe_reason(f'{{"msg": "Authorization: Digest response={sig}", "input_tokens": 13750}}')
+        == '{"msg": "Authorization: Digest [redacted]", "input_tokens": 13750}'
+    )
+
+
+def test_reason_redacts_a_schemeless_authorization_value_with_spaces() -> None:
+    """#1362: a value with spaces and no known scheme keeps no word of it."""
+    first, second = "abc" + "123", "def" + "456"
+    assert safe_reason(f"Authorization: {first} {second}") == "Authorization: [redacted]"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("\x1b]0;t\x9cError: x", "Error: x"),
+        ("\x1bcError: x", "Error: x"),
+        ("\x1b7Error:\x1b8 x", "Error: x"),
+        ("\x1b=\x1b>Error: x", "Error: x"),
+        ("\x1b(BError: x", "Error: x"),
+    ],
+)
+def test_reason_strips_c1_terminated_osc_and_two_byte_escapes(text: str, expected: str) -> None:
+    """#1363: an OSC ended by C1 ST and Fp/Fs/nF escapes leave nothing behind."""
+    assert safe_reason(text) == expected

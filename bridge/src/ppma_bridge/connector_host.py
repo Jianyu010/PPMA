@@ -21,6 +21,8 @@ from ppma_bridge.google.transport import ProxyConfigError
 from ppma_bridge.local import DEFAULT_SPACE
 from ppma_bridge.pairing_vault import VaultConnection
 from ppma_bridge.sdk import AppRuntime
+from ppma_bridge.sdk.confirmations import Confirmer
+from ppma_bridge.sdk.dialogs import Asker
 from ppma_bridge.sdk.pairing import NativePairing
 from ppma_bridge.sync import read_value, write_value
 from ppma_bridge.vault import Vault
@@ -45,6 +47,7 @@ class HostedConnector:
         vault: Vault,
         tokens: Tokens,
         *,
+        asker: Asker,
         webhook_key: str | None = None,
     ) -> None:
         self.spec = spec
@@ -61,6 +64,9 @@ class HostedConnector:
         )
         self.runtime = AppRuntime(manifest, self.placeholder, directory / "app.db")
         self.sensor = definition.build(self.runtime, http, spec.options)
+        # An asked command (confidence under its tool's threshold) waits for the owner: the
+        # host shows it, as every standalone connector does (#1607).
+        self.confirmer = Confirmer(self.runtime, asker)
         self.socket = socket.socket()
         self.socket.bind(("127.0.0.1", 0))
         self.address = f"http://127.0.0.1:{self.socket.getsockname()[1]}"
@@ -72,6 +78,7 @@ class HostedConnector:
             kind="connector",
             storage=VaultConnection(vault, manifest.app),
         )
+        self.pairing.confirmer = self.confirmer  # the Feed lists what the window asks (#1650)
         self.webhook_key = webhook_key or secrets.token_urlsafe(32)
         self.wake = asyncio.Event()
         self.app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
@@ -99,12 +106,22 @@ class HostedConnector:
         vault: Vault,
         tokens: Tokens,
         *,
+        asker: Asker,
         webhook_key: str | None = None,
     ) -> "HostedConnector":
         """Release partial construction, including async clients, before a catalog retry."""
         host = cls.__new__(cls)
         try:
-            cls.__init__(host, definition, spec, directory, vault, tokens, webhook_key=webhook_key)
+            cls.__init__(
+                host,
+                definition,
+                spec,
+                directory,
+                vault,
+                tokens,
+                asker=asker,
+                webhook_key=webhook_key,
+            )
         except BaseException:
             await host.stop()
             raise
@@ -126,6 +143,7 @@ class HostedConnector:
             await self.stop()
             raise
         self.tasks.append(asyncio.create_task(self._poll()))
+        self.tasks.append(asyncio.create_task(self.confirmer.run()))
 
     def _status(self, state: str, reason: str) -> None:
         signature = json.dumps([state, reason])

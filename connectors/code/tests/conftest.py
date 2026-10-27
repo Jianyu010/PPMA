@@ -107,10 +107,12 @@ class FakeGitHub:
         created: str = "2026-10-01T00:00:00Z",
         assignees: tuple[str, ...] = (),
         labels: tuple[str, ...] = (),
+        body_text: str = "",
     ) -> dict[str, Any]:
         body: dict[str, Any] = {
             "number": number,
             "title": title,
+            "body": body_text,
             "state": state,
             "comments": comments,
             "html_url": f"https://github.com/o/r/pull/{number}",

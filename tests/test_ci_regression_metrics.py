@@ -200,6 +200,44 @@ class TestRegressionMetrics(unittest.TestCase):
         assert self._compare(run(7))["state"] == "NO_BASELINE"
         assert not self.history.exists()
 
+    def test_symlinked_history_subdirectories_fail_closed_for_readers_and_writers(self) -> None:
+        """F1 on #1656: POSIX snapshots must not follow external records or resets."""
+        from scripts.ci_regression_metrics import _load_history
+
+        self.history.mkdir()
+        candidate = extract(run(7), SHA)[0]
+        for subdirectory in ("records", "resets"):
+            with self.subTest(subdirectory=subdirectory):
+                outside = self.path / f"external-{subdirectory}"
+                outside.mkdir()
+                sentinel = outside / "do-not-touch"
+                sentinel.write_text("external evidence must remain untouched")
+                linked = self.history / subdirectory
+                try:
+                    linked.symlink_to(outside, target_is_directory=True)
+                except (OSError, NotImplementedError) as exc:
+                    self.skipTest(f"directory symlinks unavailable: {exc}")
+                try:
+                    with pytest.raises(MetricsError, match="unsafe metric history path"):
+                        self._compare(run(7))
+                    with pytest.raises(MetricsError, match="unsafe metric history path"):
+                        _load_history(self.history)
+                    with pytest.raises(MetricsError, match="unsafe metric history path"):
+                        compare_scenario(self.history, [candidate])
+                    with pytest.raises(MetricsError, match="unsafe metric history path"):
+                        self._ingest(run(1))
+                    with pytest.raises(MetricsError, match="unsafe metric history path"):
+                        reset(
+                            self.history,
+                            candidate,
+                            "reinitialize after a verified model change",
+                            "test-maintainer",
+                        )
+                    assert sentinel.read_text() == "external evidence must remain untouched"
+                    assert not list(outside.glob("*.json"))
+                finally:
+                    linked.unlink()
+
     def test_read_only_history_uses_shared_lock_or_blocks_safely(self) -> None:
         self.history.mkdir()
         original_mkdir = Path.mkdir

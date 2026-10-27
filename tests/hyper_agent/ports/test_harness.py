@@ -55,6 +55,44 @@ def test_harness_protocol_runs(tmp_path: Path) -> None:
     assert result.outcome is DispatchOutcome.COMPLETED
 
 
+def test_the_cores_framing_and_answer_shape_ride_on_the_envelope(tmp_path: Path) -> None:
+    """ADR-0028 decision 4 (#763): both are Core data the harness renders, not adapter text.
+
+    The fields are optional so an envelope built before them still constructs; the Core's own
+    envelope builder always sets them.
+    """
+    schema = {"type": "object", "properties": {"outcome": {"type": "string"}}}
+    envelope = DispatchEnvelope(
+        dispatch_id="j1",
+        goal="goal",
+        completion_criteria=("c",),
+        context=(),
+        tool_scope=(),
+        budget=Budget(max_wall_seconds=60),
+        deadline=None,
+        stop_conditions=(),
+        workspace=tmp_path,
+        instructions="Core framing",
+        answer_schema=schema,
+    )
+    assert envelope.instructions == "Core framing"
+    assert envelope.answer_schema is schema
+
+    bare = DispatchEnvelope(
+        dispatch_id="j2",
+        goal="goal",
+        completion_criteria=(),
+        context=(),
+        tool_scope=(),
+        budget=Budget(max_wall_seconds=60),
+        deadline=None,
+        stop_conditions=(),
+        workspace=tmp_path,
+    )
+    assert bare.instructions == ""
+    assert bare.answer_schema is None
+
+
 def test_a_result_without_the_worker_fields_has_none() -> None:
     """ADR-0041 point 2 (#914): the handoff fields are optional, so older results still build."""
     result = DispatchResult(

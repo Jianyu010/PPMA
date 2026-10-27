@@ -24,6 +24,8 @@ from fastapi import APIRouter, Depends, FastAPI
 from ppma_bridge.client import ContractClient
 from ppma_bridge.local import DEFAULT_SPACE, BridgeError, local_url
 from ppma_bridge.sdk import AppRuntime, app_data_dir
+from ppma_bridge.sdk.confirmations import Confirmer
+from ppma_bridge.sdk.dialogs import Asker, default_asker
 from ppma_bridge.sdk.pairing import NativePairing
 
 from ppma_anki import __version__
@@ -129,8 +131,16 @@ def build(
     lapse_threshold: int = DEFAULT_LAPSE_THRESHOLD,
     max_reviews: int = DEFAULT_MAX_REVIEWS,
     allow_writes: bool = False,
+    asker: Asker | None = None,
 ) -> FastAPI:
-    """Build the loopback pairing app and its durable SDK runtime."""
+    """Build the loopback pairing app and its durable SDK runtime.
+
+    A card write always waits for the owner (``requires_confirmation``), so with
+    ``allow_writes`` the app also needs ``asker``: the SDK's confirmation loop shows each one
+    through it (#1607).
+    """
+    if allow_writes and asker is None:
+        raise ValueError("writes need an asker: an asked write would otherwise wait unseen")
     data_dir.mkdir(parents=True, exist_ok=True)
     active_manifest = manifest(allow_writes=allow_writes)
     placeholder = ContractClient(
@@ -153,22 +163,27 @@ def build(
         max_reviews=max_reviews,
     )
     register_tools(runtime, connector, allow_writes=allow_writes)
+    confirmer = Confirmer(runtime, asker) if allow_writes and asker is not None else None
     pairing = NativePairing(
         runtime, active_manifest, data_dir / "app.db", address, kind="connector"
     )
+    if confirmer is not None:
+        pairing.confirmer = confirmer  # the Feed lists what the window asks (#1650)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         advert = asyncio.create_task(pairing.run(), name="anki-pairing")
-        worker: asyncio.Task[None] | None = None
+        workers: list[asyncio.Task[None]] = []
         try:
             await asyncio.wait_for(pairing.ready.wait(), timeout=10)
-            worker = asyncio.create_task(connector.run(), name="anki-poll")
+            workers.append(asyncio.create_task(connector.run(), name="anki-poll"))
+            if confirmer is not None:
+                workers.append(asyncio.create_task(confirmer.run(), name="anki-confirm"))
             yield
         finally:
-            if worker is not None:
+            for worker in workers:
                 worker.cancel()
-                await asyncio.gather(worker, return_exceptions=True)
+            await asyncio.gather(*workers, return_exceptions=True)
             advert.cancel()
             await asyncio.gather(advert, return_exceptions=True)
             runtime.close()
@@ -195,6 +210,7 @@ def build(
     app.include_router(status_router)
     app.state.pairing = pairing
     app.state.connector = connector
+    app.state.confirmer = confirmer
     return app
 
 
@@ -223,6 +239,11 @@ def main() -> None:
         "--allow-writes",
         action="store_true",
         help="explicitly expose the confirmed card-write tool; default is read-only",
+    )
+    parser.add_argument(
+        "--no-dialogs",
+        action="store_true",
+        help="never show a question window; a card write then waits until it expires",
     )
     parser.add_argument(
         "--check",
@@ -264,6 +285,7 @@ def main() -> None:
             lapse_threshold=args.lapse_threshold,
             max_reviews=args.max_reviews,
             allow_writes=args.allow_writes,
+            asker=default_asker(no_dialogs=args.no_dialogs) if args.allow_writes else None,
         )
         uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
     except OSError as exc:

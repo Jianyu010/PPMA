@@ -636,6 +636,14 @@ export const feed = {
       () => call("POST", `/_local/feed/${encodeURIComponent(id)}/dismiss`),
       () => preview.feed.dismiss(id),
     ),
+  /** Answer an app's own confirmation (#1650): action allow|dont_allow|dismiss, with the
+   *  `digest` of the words shown, so the app refuses (409) an answer to words since changed. */
+  confirm: (id, action, digest) =>
+    live(
+      "feed",
+      () => call("POST", `/_local/feed/${encodeURIComponent(id)}/confirm`, { action, digest }),
+      () => preview.feed.confirm(id, action),
+    ),
   why: (id) =>
     live(
       "feed",

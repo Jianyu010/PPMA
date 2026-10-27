@@ -103,13 +103,6 @@ def test_login_runs_on_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
     assert stopped.value.code == 2
 
 
-def test_no_dialogs_uses_the_null_asker() -> None:
-    from ppma_bridge.sdk.dialogs import DesktopAsker, NullAsker
-
-    assert isinstance(main._asker(True), NullAsker)
-    assert isinstance(main._asker(False), DesktopAsker)  # the PPMA desktop app asks
-
-
 def test_check_without_a_sign_in_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
     class Unsigned(FakeStore):
         def __init__(self, tokens: object) -> None:

@@ -1,0 +1,89 @@
+# ADR-0047: A mission may run commands in an approved checkout, and PPMA collects what it changed
+
+- Status: Proposed
+- Date: 2026-10-27
+
+## Context
+
+ADR-0029 decision 3 keeps missions proposals, and decision 6 lets a harness write only inside its
+workspace. ADR-0044 and #862 then let a mission read the owner's repository: with
+`PPMA_MISSION_REPOS` approving a local work tree, a dispatch whose work is a
+`code://github/<owner>/<repo>/issues|pulls/<n>` key starts with that repository's tracked `HEAD`
+staged at `repo/` (`missions/checkout.py`). The staged tree has no `.git` directory and no
+credentials.
+
+That checkout is readable and editable but not runnable. `MISSION_TOOLS`
+(`bootstrap/wiring.py`) grants `Read`, `Write`, `Edit`, `Glob`, `Grep` and no `Bash`, so a mission
+that fixes a bug cannot run the test it just changed, and one that changes three files cannot
+commit them. What reaches the Core is a set of edits it must apply and verify itself. On a real
+defect the mission therefore reports what it would do rather than showing that it works — and
+since it cannot push, the owner does the mechanical part by hand anyway (#1466).
+
+The obvious fix — give the agent every tool and let it push — crosses three lines the tree keeps
+on purpose: the agent would hold a credential (invariant 4's boundary already assumes it does
+not), its writes would leave the machine without a review (ADR-0029 decisions 3 and 6), and the
+container isolation that decision 8 still reserves for real tools would be bypassed on Windows,
+where no sandbox exists and the desktop tray toggle can turn sandboxing off entirely.
+
+Two things can be given without crossing them: the ability to *run* what it changed, and a way
+to hand the result back as a diff. Neither needs a remote, a credential, or permission to write
+outside the workspace.
+
+## Decision
+
+1. **Code execution is a separate, owner-set opt-in.** `PPMA_MISSION_CODE` (`on|off`, default
+   `off`) is read once at build (`bootstrap/missions.py:mission_code`); an unreadable value
+   refuses to start, like `PPMA_MISSION_REPOS`. With it off, nothing below changes. The setting
+   is deliberately separate from `PPMA_MISSION_REPOS`: approving a read-only checkout is not
+   approving execution in it. Commands run on the host as the owner's user; the setting is the
+   owner saying they accept that for the repositories they approved.
+
+2. **An approved checkout in code mode is a self-contained clone, not an export.**
+   `stage_clone` makes a `--no-local --depth 1` clone into a private directory on the workspace's
+   filesystem, then, before moving it into place:
+
+   - removes `origin` and the `FETCH_HEAD`/`ORIG_HEAD` refs, so no path or URL back to the owner's
+     work tree and no push destination survives;
+   - sets a mission identity (`PPMA mission <mission@ppma.invalid>`), so commits work without the
+     owner's Git identity and are visibly not the owner's;
+   - switches to a fresh `mission/<dispatch>` branch (`mission_branch`), stable across a resume.
+
+   It keeps tracked files only (a clone has no untracked files), refuses a branch Git would
+   refuse, and refuses a clone larger than the existing 512 MiB bound. A `revision` other than
+   `HEAD` still takes the credential-free archive export. A resumed attempt keeps the checkout it
+   was working on, as before.
+
+3. **`Bash` is granted to a workspace that holds a real `.git`, nothing wider.**
+   `bootstrap/wiring.py:mission_tools` adds `Bash` only when `repo/.git` is a directory, so an
+   archive checkout — or any dispatch the owner did not approve a repository for — keeps the
+   file-only scope. The isolation is unchanged: the process still runs under
+   `_sandbox.confined` with the mission's wall clock and the deadline's process-group kill.
+
+4. **PPMA, not the agent, collects what changed.** After `CheckoutHarness` runs its inner
+   harness in code mode, `_collect_code_result` stages the work tree (`git add -A`, honouring
+   `.gitignore`), diffs it against the clone's base commit, and records the local commit log. It
+   adds `mission.patch` (`text/x-diff`) and `mission-commits.txt` as artifacts and names the HEAD
+   and base in evidence. The agent does not name these: a diff it did not mention is still
+   visible to the Core. Both are bounded at 8 MiB with a visible truncation marker, and a
+   collection failure becomes evidence on the result rather than losing the run's report.
+
+5. **The result is still a proposal.** Nothing here pushes, opens a pull request, or writes
+   outside the workspace, so invariant 4 and ADR-0029 decision 3 hold unchanged. The Core reviews
+   the artifacts like any other proposal; getting the commits onto GitHub is a separate,
+   deterministic step the owner approves (Phase 2), not something the agent can do.
+
+## Consequences
+
+- A mission can now verify its own change — run the test, the linter, the build — and hand the
+  Core a diff plus the commits that produced it, instead of a description of edits.
+- The agent still cannot push, so a reviewed change needs an explicit delivery step. Until Phase
+  2 lands, the owner applies `mission.patch` (or the mission's commits) to a branch themselves.
+- Code mode spends the owner's machine: commands run as their user, without a container. The
+  sandbox still hides PPMA's config and data dirs and confines writes to the workspace, but it is
+  not a security boundary against a malicious repository's build script. That is why it is an
+  explicit `on`, per install, and why `PPMA_MISSION_REPOS` stays a per-repository approval.
+- `docs/contract.md` and `ARCHITECTURE.md` (Missions) carry the setting; `.env.example` documents
+  it next to `PPMA_MISSION_REPOS`.
+- Phase 2 — a deterministic executor that pushes the branch and opens a draft PR after the
+  owner's confirmation, with a scoped token, and the connector tools it needs — is not decided
+  here.
