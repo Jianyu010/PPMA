@@ -486,7 +486,13 @@ def check_trust(agent_factory: ScriptedAgentFactory) -> None:
         sensitivity=labels,
         context=tuple(replace(block, sensitivity=labels) for block in probe.context),
     )
-    answer = _ask(agent_factory(EngineScript.ok_json(VALID_JSON)), stamped)
+    try:
+        answer = _ask(agent_factory(EngineScript.ok_json(VALID_JSON)), stamped)
+    except InferenceError as exc:
+        # A label is not a reason to refuse by itself (ADR-0033): only the trust boundary decides.
+        raise AssertionError(
+            f"trust: a stamped request was refused with {type(exc).__name__}: {exc}"
+        ) from exc
     assert answer.json == VALID_JSON, "trust: a stamped request answers like any other"
     cloud = ClearedAgent(
         agent_factory(EngineScript.ok_json(VALID_JSON)), EngineTrust.of(TrustLevel.CLOUD)
