@@ -14,6 +14,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from ppma.core.decisions import BasisRef, DecisionKind, Delta, DispatchRequest
+from ppma.core.mission_control.watch import WatchSpec
 from ppma.core.surface.entry import UNKNOWN_SOURCE, EventSource
 from ppma.core.workers.keys import is_work_key
 from ppma.hyper_agent.ports.harness import Budget, ContextItem
@@ -209,6 +210,7 @@ def dispatch_request_fields(request: DispatchRequest) -> dict[str, Any]:
         "sensitivity": (sorted(request.sensitivity) if request.sensitivity is not None else None),
         "difficulty": request.difficulty,
         "work": request.work,
+        "watch": request.watch.model_dump(mode="json") if request.watch else None,
         "preferred_engine": request.preferred_engine,
         "preferred_trust_generation": request.preferred_trust_generation,
     }
@@ -227,6 +229,7 @@ def dispatch_request(value: Mapping[str, Any]) -> DispatchRequest | None:
     preferred_generation = value.get("preferred_trust_generation")
     try:
         return DispatchRequest(
+            watch=WatchSpec.model_validate(value["watch"]) if value.get("watch") else None,
             title=str(value.get("title", "")),
             goal=goal,
             completion_criteria=tuple(str(c) for c in value.get("completion_criteria", ())),

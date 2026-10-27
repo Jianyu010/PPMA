@@ -9,6 +9,8 @@ import logging
 from dataclasses import dataclass
 from functools import partial
 
+from ppma.common.profiling import NO_PROFILING, Component, ProfilingWiring, TraceLink
+from ppma.missions.roots import detached_root
 from ppma.missions.task_manager import (
     InputDeliveryResult,
     TaskControl,
@@ -34,8 +36,9 @@ class InboxReceipt:
 class MissionProxy:
     """Accept Host-authorized controls, snapshots and event copies for Missions."""
 
-    def __init__(self, manager: TaskManager) -> None:
+    def __init__(self, manager: TaskManager, *, profiling: ProfilingWiring = NO_PROFILING) -> None:
         self._manager = manager
+        self._profiler = profiling.profiler
         self._controls: dict[tuple[str, str, str], asyncio.Task[TaskControlResult]] = {}
         self._control_bodies: dict[
             tuple[str, str, str], tuple[asyncio.Task[TaskControlResult], TaskControl]
@@ -52,21 +55,29 @@ class MissionProxy:
         process exits after the receipt, Host recovery may safely redeliver the same control ID.
         """
         key = (control.space, control.task_id, control.control_id)
-        pending = self._controls.get(key)
-        if pending is not None and not pending.done():
-            accepted = self._control_bodies.get(key)
-            if accepted is not None and accepted[1] != control:
-                return InboxReceipt(
-                    control.control_id,
-                    "rejected",
-                    reason="idempotency_conflict: control ID conflicts with an in-flight request",
-                )
-            return InboxReceipt(control.control_id, "received", duplicate=True)
-        task = asyncio.create_task(self._manager.handle(control))
-        self._controls[key] = task
-        self._control_bodies[key] = (task, control)
-        task.add_done_callback(partial(self._control_done, key))
-        return InboxReceipt(control.control_id, "received")
+        with self._profiler.span("missions.proxy.submit", component=Component.MISSIONS):
+            pending = self._controls.get(key)
+            if pending is not None and not pending.done():
+                accepted = self._control_bodies.get(key)
+                if accepted is not None and accepted[1] != control:
+                    return InboxReceipt(
+                        control.control_id,
+                        "rejected",
+                        reason=(
+                            "idempotency_conflict: control ID conflicts with an in-flight request"
+                        ),
+                    )
+                return InboxReceipt(control.control_id, "received", duplicate=True)
+            task = asyncio.create_task(self._handle(control, self._profiler.capture()))
+            self._controls[key] = task
+            self._control_bodies[key] = (task, control)
+            task.add_done_callback(partial(self._control_done, key))
+            return InboxReceipt(control.control_id, "received")
+
+    async def _handle(self, control: TaskControl, link: TraceLink | None) -> TaskControlResult:
+        """Handle one accepted control in its own root trace, linked to its submission."""
+        with detached_root(self._profiler, "missions.control", link):
+            return await self._manager.handle(control)
 
     async def deliver_input(self, space: str, message: TaskInput) -> InputDeliveryResult:
         """Accept an event input or report that it must remain pending for a later turn."""

@@ -52,6 +52,13 @@ def test_an_early_wake_follows_its_reason() -> None:
     assert proactivity.allowed(off, ("user_request", FAST_WAKE)) == ("user_request", FAST_WAKE)
 
 
+def test_a_watch_review_continues_work_already_authorized() -> None:
+    """Quiet finishes a watch the owner approved; Off answers only a user request (#170 F12)."""
+    off, quiet, *_ = proactivity.LEVELS
+    assert proactivity.allowed(quiet, ("mission_watch",)) == ("mission_watch",)
+    assert proactivity.allowed(off, ("mission_watch",)) == ()
+
+
 def test_the_cap_on_asks_grows_with_the_level() -> None:
     caps = [stop.asks_in_row for stop in proactivity.LEVELS]
     assert caps == sorted(caps)

@@ -76,6 +76,7 @@ class CommandAnswer(_Tolerant):
 class DispatchAnswer(_Tolerant):
     """The mission the model wants dispatched (§5 ``dispatch``)."""
 
+    watch: dict[str, Any] | None = None
     goal: str
     context: str = ""
     tools: list[str] = Field(default_factory=list)
@@ -163,6 +164,9 @@ class MissionOpAnswer(_Tolerant):
 
     op: str = ""
     task_id: str = ""
+    until: LenientTime = None
+    review_at: LenientTime = None
+    reason: str = ""
 
 
 class CommanderAnswer(_Tolerant):

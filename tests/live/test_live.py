@@ -21,6 +21,7 @@ import json
 import os
 import re
 import time
+import urllib.error
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -34,8 +35,10 @@ from ppma.api.local import LOCAL_SPACE
 from ppma.bootstrap import LLM_LANE_RETRY, build, build_llm_client
 from ppma.bootstrap.wiring import AGENT_HIDDEN_PATHS
 from ppma.core.flow.health import names_condition, suggests_doctor
+from ppma.hyper_agent.adapters.agents.call_policy import CallPolicy, CallPolicyAgent
 from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
 from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
+from ppma.hyper_agent.adapters.agents.tally import CallCap, CappedAgent
 from ppma.hyper_agent.ports.ask import DEFAULT_ASK_SECONDS, Agent, AskAnswer, AskRequest
 from ppma_contracts.envelope import Message
 from ppma_contracts.explain import Explanation
@@ -81,6 +84,35 @@ def _utcnow() -> datetime:
     return datetime.now(UTC)
 
 
+def is_rate_limited(exc: BaseException) -> bool:
+    """True when ``exc`` or its cause chain is an HTTP 429 from the model gateway."""
+    seen: BaseException | None = exc
+    while seen is not None:
+        if isinstance(seen, urllib.error.HTTPError) and seen.code == 429:
+            return True
+        seen = seen.__cause__
+    return False
+
+
+def _rate_limit_marker() -> Path | None:
+    destination = os.environ.get("PPMA_MISSIONS_OBSERVATION")
+    return Path(destination + ".rate_limited") if destination else None
+
+
+def mark_rate_limited() -> None:
+    """Leave a marker for the Missions cadence adapter: the gateway answered 429."""
+    marker = _rate_limit_marker()
+    if marker is not None:
+        marker.write_text("429\n", encoding="utf-8")
+
+
+def clear_rate_limited() -> None:
+    """A later answered ask means the rate limit did not stop the case."""
+    marker = _rate_limit_marker()
+    if marker is not None:
+        marker.unlink(missing_ok=True)
+
+
 class Counting:
     """An ``Agent`` wrapper that keeps every answered request and its answer for the report.
 
@@ -108,14 +140,19 @@ class Counting:
         self.last_activity = time.monotonic()
         try:
             answer = await self._inner.ask(request)
-        except BaseException:
+        except BaseException as exc:
             self.failed += 1
             self.last_failed = True
+            if is_rate_limited(exc):
+                mark_rate_limited()
+            else:
+                clear_rate_limited()  # the latest failure is not a rate limit (F1)
             raise
         finally:
             self.in_flight -= 1
             self.last_activity = time.monotonic()
         self.last_failed = False
+        clear_rate_limited()
         self.requests.append(request)
         self.answers.append(answer)
         return answer
@@ -143,6 +180,24 @@ def _agent() -> Agent:
     if LIVE_AGENT == "openai":
         return OpenAIAgent(build_llm_client(AGENT_TIMEOUT), clock=_utcnow)
     raise ValueError(f"PPMA_LIVE_AGENT must be claude-code or openai, got {LIVE_AGENT!r}")
+
+
+# One mission ask rides out a gateway 429: five attempts, waits 5+10+20+30 s (65 s) at most,
+# jitter inside those caps (#1284).
+MISSION_CALL_POLICY = CallPolicy(
+    max_attempts=5, base_delay=5.0, max_delay=30.0, jitter=0.25, max_retry_after=30.0
+)
+
+
+def mission_agent(counter: Counting) -> CallPolicyAgent:
+    """``counter`` behind the call policy, as a served agent is: ``counter.started`` counts
+    attempts, ``counter.requests`` the one answered ask."""
+    return CallPolicyAgent(
+        CappedAgent(counter, CallCap(MAX_CALLS)) if MAX_CALLS is not None else counter,
+        clock=_utcnow,
+        policy=MISSION_CALL_POLICY,
+        ask_seconds=AGENT_TIMEOUT or DEFAULT_ASK_SECONDS,
+    )
 
 
 @asynccontextmanager

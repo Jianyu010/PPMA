@@ -24,6 +24,7 @@ from ppma_contracts.flow import (
     LabelRequest,
     LabelSetting,
 )
+from ppma_contracts.held_missions import HeldMissionsResponse
 from ppma_contracts.holding import HoldingPolicy, TakeOpenRequest, TakeOpenSetting
 from ppma_contracts.ingest import IngestResult, MessageBatch
 from ppma_contracts.manifest import AppManifest, ManifestReceipt
@@ -182,6 +183,15 @@ ROUTES: tuple[Route, ...] = (
         operation_id="list_plans",
         summary="List the plans PPMA has installed; owner only.",
         response_model=PlansResponse,
+        status_code=200,
+        errors=(401, 403),
+    ),
+    Route(
+        method="GET",
+        path="/v0/spaces/{space}/held-missions",
+        operation_id="list_held_missions",
+        summary="List missions held for the owner's answers; owner only.",
+        response_model=HeldMissionsResponse,
         status_code=200,
         errors=(401, 403),
     ),

@@ -2,13 +2,14 @@
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from ppma.common import mission_protocol as wire
+from ppma.common.profiling import NO_PROFILING, Component, ProfilingWiring
 from ppma.core import records
 from ppma.core.core import Core, Handled
 from ppma.core.mission_control import keys
@@ -35,11 +36,23 @@ from ppma.missions.task_manager import (
     TaskManager,
     TaskSnapshot,
 )
-from ppma.storage.ports.read import StateReader
+from ppma.storage.ports.read import StateReader, StateRecord
+from ppma_contracts.dispatches import DispatchStatus
 from ppma_contracts.ids import new_ulid
 
 logger = logging.getLogger(__name__)
 Submit = Callable[[TimerTrigger], Awaitable[Handled]]
+
+TERMINAL_WATCH_LIFECYCLES = ("revoked", "completed", "failed")
+"""A task keeps its ``watch`` record after it ends; only a live one needs the drain (#170 F7)."""
+
+
+def watches_need_poll(rows: Sequence[StateRecord]) -> bool:
+    """Whether any watch is still live enough for ``watch_poll`` to act on."""
+    return any(
+        row.value.get("watch") and row.value.get("lifecycle") not in TERMINAL_WATCH_LIFECYCLES
+        for row in rows
+    )
 
 
 @dataclass
@@ -66,17 +79,27 @@ class MissionHost:
         clock: Callable[[], datetime],
         mission_repos: Mapping[str, Path] | None = None,
         mission_code: bool = False,
+        profiling: ProfilingWiring = NO_PROFILING,
     ) -> None:
         self.core, self.state, self.gateway = core, state, gateway
         self.sandbox, self.submit, self.clock = sandbox, submit, clock
+        self._profiler = profiling.profiler
+        self._profiling = profiling
         self.on_change: Callable[[], None] = lambda: None
         # The checkout is prepared inside the dispatch, so an export that cannot be made reaches
         # ``run_dispatch`` and becomes a FAILED proposal the Core reviews (#1661 F1).
         self.executor = MissionExecutor(
-            CheckoutHarness(harness, mission_repos or {}, clock=clock, code=mission_code),
+            CheckoutHarness(
+                harness,
+                mission_repos or {},
+                clock=clock,
+                code=mission_code,
+                profiling=self._profiling,
+            ),
             self._result,
             clock=clock,
             on_finished=lambda: self.on_change(),
+            profiling=self._profiling,
         )
         self.peers: dict[str, MissionPeer] = {}
         self.controls: dict[tuple[str, str, str], wire.CoreToMission] = {}
@@ -100,11 +123,34 @@ class MissionHost:
 
     async def start_dispatch(self, space: str, dispatch_id: str) -> None:
         """Commission the existing Core-approved dispatch, never a Host-created goal."""
-        await self.operation(space, "prepare", dispatch_id, dispatch_id=dispatch_id)
-        if await self.state.get(space, keys.task_key(dispatch_id)) is None:
-            self._waiting.add((space, dispatch_id))
+        identity = (space, dispatch_id)
+        try:
+            await self.operation(space, "prepare", dispatch_id, dispatch_id=dispatch_id)
+        except ValueError as exc:
+            # A permanent refusal (an expired watch, a retired owner) must not abort the poll and
+            # starve every other mission operation; the Core records its own refusal (#170 F10).
+            # A dispatch the Core still holds queued may become preparable, so it stays tracked
+            # instead of being orphaned; one it refused or dropped leaves the waiting set (#170
+            # review F20).
+            if await self._dispatch_queued(space, dispatch_id):
+                self._waiting.add(identity)
+                logger.warning("mission dispatch %s is not ready to prepare: %s", dispatch_id, exc)
+            else:
+                self._waiting.discard(identity)
+                logger.warning("mission dispatch %s cannot be prepared: %s", dispatch_id, exc)
+            return
+        # A blocked prepare leaves the dispatch queued for the next poll; a committed refusal
+        # fails it without creating the task, so that dispatch must never be prepared again.
+        if await self.state.get(space, keys.task_key(dispatch_id)) is None and (
+            await self._dispatch_queued(space, dispatch_id)
+        ):
+            self._waiting.add(identity)
         else:
-            self._waiting.discard((space, dispatch_id))
+            self._waiting.discard(identity)
+
+    async def _dispatch_queued(self, space: str, dispatch_id: str) -> bool:
+        record = await self.state.get(space, records.dispatch_key(dispatch_id))
+        return record is not None and record.value.get("status") == DispatchStatus.QUEUED.value
 
     def peer(self, space: str) -> MissionPeer:
         """Inject authorized Host projections and the gateway-backed result callback."""
@@ -113,8 +159,8 @@ class MissionHost:
             async def report(result: TaskControlResult) -> None:
                 await self._control_result(space, result)
 
-            manager = TaskManager(self.executor, report=report)
-            proxy = MissionProxy(manager)
+            manager = TaskManager(self.executor, report=report, profiling=self._profiling)
+            proxy = MissionProxy(manager, profiling=self._profiling)
             self.peers[space] = MissionPeer(
                 manager,
                 proxy,
@@ -124,6 +170,7 @@ class MissionHost:
                     envelope=self._envelope,
                     content=self._content,
                     route_result=self._route_result,
+                    profiling=self._profiling,
                 ),
             )
         return self.peers[space]
@@ -381,6 +428,12 @@ class MissionHost:
                 await self._submit(progress)
 
     async def _result(self, binding: ExecutionBinding, result: DispatchResult) -> None:
+        """The host's own wiring step: one finished run delivered back into Core (#1530 §7)."""
+        with self._profiler.span("mission_host.delivery", component=Component.HOST):
+            await self._deliver(binding, result)
+
+    async def _deliver(self, binding: ExecutionBinding, result: DispatchResult) -> None:
+        """The delivery itself, inside its ``mission_host.delivery`` span."""
         space, request, envelope = self.bindings[(binding.dispatch_id, binding.attempt_id)]
         artifacts = []
         for artifact in result.artifacts:
@@ -542,11 +595,14 @@ class MissionHost:
 
     async def poll(self, space: str) -> None:
         """Perform bounded Core work before draining sends; results remain durable on failure."""
-        if not self._waiting and not await self.state.list(space, prefix=keys.TASKS_PREFIX):
+        tasks = await self.state.list(space, prefix=keys.TASKS_PREFIX)
+        if not self._waiting and not tasks:
             return
         for pending_space, dispatch_id in sorted(self._waiting)[:64]:
             if pending_space == space:
                 await self.start_dispatch(space, dispatch_id)
+        if watches_need_poll(tasks):
+            await self.operation(space, "watch_poll", "all")
         await self.operation(space, "scan", "all")
         await self.operation(space, "decisions", "all")
         await self.operation(space, "transport", "all")

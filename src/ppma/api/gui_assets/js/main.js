@@ -19,6 +19,7 @@ import { renderNotifications, renderNotifyCard } from "./notifications.js";
 import { renderOrbit } from "./orbit.js";
 import { renderPrivacy } from "./privacy.js";
 import { renderProactivity } from "./proactivity.js";
+import { renderProfiling } from "./profiling.js";
 import { renderTimezone, reportZone } from "./timezone.js";
 import { renderUsage } from "./usage.js";
 import { renderActivity } from "./pending.js";
@@ -40,6 +41,7 @@ const PAGES = {
   timezone: { title: t("Timezone"), render: renderTimezone, parent: "general" },
   language: { title: t("Language"), render: renderLanguage, parent: "general" },
   privacy: { title: t("Privacy"), render: renderPrivacy, parent: "general" },
+  profiling: { title: t("Performance profiling"), render: renderProfiling, parent: "general" },
   notifications: { title: t("Notifications"), render: renderNotifications, shellOnly: true, parent: "general" },
   about: { title: t("About PPMA"), render: renderAbout, parent: "general" },
 };
@@ -262,16 +264,20 @@ async function boot() {
   setTimeout(() => {
     if (linked === null) {
       linked = 0;
-      feedView.redraw();
+      feedView.setLinked(0);
       settle();
     }
   }, FIRST_LIST_WAIT_MS);
   renderOrbit(orbitRoot, {
     openApps: () => openSheet("apps"),
     onCount: (count) => {
+      // The count arrives again for every app-list poll; only a real change is worth a redraw
+      // (#1528 §5.1). The Feed patches one card at a time, so this is cheap either way — but a
+      // repeat must not touch the page at all.
+      if (linked === count) return;
       linked = count;
       home.classList.toggle("linked", count > 0);
-      feedView.redraw();
+      feedView.setLinked(count);
       settle();
     },
   });

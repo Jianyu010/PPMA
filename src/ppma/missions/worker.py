@@ -9,12 +9,24 @@ invariant 4).
 """
 
 import asyncio
+import logging
 import math
+import threading
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Final
 
+from ppma.common.profiling import (
+    NO_PROFILING,
+    Component,
+    ProfilingWiring,
+    UsageObservation,
+    UsageSource,
+    UsageStatus,
+)
 from ppma.hyper_agent.ports.harness import (
     DispatchEnvelope,
     DispatchOutcome,
@@ -23,6 +35,46 @@ from ppma.hyper_agent.ports.harness import (
 )
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 from ppma.missions.staging import stage
+
+logger = logging.getLogger(__name__)
+
+ATOM_FAULT_SECONDS: Final = 60.0
+"""How often a failing usage-atom recorder may write a line: the profiler's own bound (§7)."""
+
+ATOM_FAULT_MESSAGE: Final = "profiling: the mission's usage atom could not be recorded"
+
+
+class _FaultLine:
+    """One ordinary-log line per interval, with the ones it skipped counted (#1758 F3).
+
+    The collector bounds its own fault lines the same way, but it is not reachable from here: the
+    ``Profiler`` port carries no fault channel, and Missions may not import Bootstrap. The bound is
+    therefore local, and it is the same 60 s: a recorder that fails on every dispatch must not turn
+    a bounded diagnostic into an unbounded log.
+    """
+
+    def __init__(self, seconds: float) -> None:
+        self._seconds = seconds
+        self._lock = threading.Lock()
+        self._last = -math.inf
+        self._suppressed = 0
+
+    def note(self) -> None:
+        now = time.monotonic()
+        with self._lock:
+            if now - self._last < self._seconds:
+                self._suppressed += 1
+                return
+            suppressed = self._suppressed
+            self._last = now
+            self._suppressed = 0
+        if suppressed:
+            logger.warning("%s (%d more since the last line)", ATOM_FAULT_MESSAGE, suppressed)
+        else:
+            logger.warning("%s", ATOM_FAULT_MESSAGE)
+
+
+_atom_faults = _FaultLine(ATOM_FAULT_SECONDS)
 
 
 def _utc_now() -> datetime:
@@ -111,12 +163,80 @@ def _failure(
     )
 
 
+def _aggregate_status(usage: Usage) -> UsageStatus:
+    """How much of a harness's whole-run aggregate is a measurement rather than a default.
+
+    The Epistemic Core reads an aggregate answer the same way (#1530 §8.3): a reported cost is a
+    measurement, bare counts without that provenance are partial, and untouched defaults are
+    unknown. An opaque harness reports no breakdown, so this is the honest reading of its total.
+    Missions must not import ``ppma.core`` (invariant 4), so the rule is restated here.
+    """
+    if usage.cost_known:
+        return UsageStatus.REPORTED
+    if usage.input_tokens or usage.output_tokens:
+        return UsageStatus.PARTIAL
+    return UsageStatus.UNKNOWN
+
+
+def _observe_usage(profiling: ProfilingWiring, usage: Usage) -> None:
+    """Record one aggregate atom, and never let recording it change the dispatch (#1758 F1).
+
+    The call sits inside ``missions.harness`` so the atom is attributed to the stage that spent
+    it, which also puts it inside the ``try`` that converts a failure into a FAILED proposal. A
+    collector fault, a custom profiler or an unexpected value must not turn a completed mission
+    into a failed one, so anything escaping is caught here: the profiler is a passenger (§10).
+    """
+    try:
+        _record_usage_atom(profiling, usage)
+    except Exception:  # diagnostics must never break the business path
+        _atom_faults.note()
+
+
+def _record_usage_atom(profiling: ProfilingWiring, usage: Usage) -> None:
+    """Record the one atom a whole-run harness aggregate can support (#1530 §8.2, §8.3).
+
+    A harness is opaque: it reports one total for the run and no per-call breakdown, so this is a
+    single ``EXTERNAL_AGGREGATE`` atom for the dispatch, never a running difference of totals. It
+    is recorded only once the harness has actually run: the pre-egress budget refusal never
+    reaches here and records nothing, while a run that timed out records one unknown atom
+    (#1667 F31).
+    """
+    if profiling.usage_source is UsageSource.PROVIDER:
+        # The transport observer owns the atoms: a second one here would double count.
+        return
+    profiler = profiling.profiler
+    if not profiler.enabled:
+        return
+    status = _aggregate_status(usage)
+    # An unknown total reports no measurement: a harness that returned the default ``Usage``
+    # spent something this run cannot see, and writing zeros would claim it spent nothing
+    # (#1530 §8.1, §8.3). The atom still counts its one call, which is what is known.
+    observed = None if status is UsageStatus.UNKNOWN else usage
+    profiler.observe_usage(
+        UsageObservation(
+            mode=profiling.usage_mode,
+            source=UsageSource.EXTERNAL_AGGREGATE,
+            status=status,
+            engine_kind=profiling.engine_kind,
+            role=profiling.role,
+            input_tokens=None if observed is None else observed.input_tokens,
+            output_tokens=None if observed is None else observed.output_tokens,
+            cache_read_tokens=None if observed is None else observed.cache_read_tokens,
+            cache_write_tokens=None if observed is None else observed.cache_write_tokens,
+            calls=1,
+            cost_usd=(observed.cost_usd if observed is not None and observed.cost_known else None),
+            engine_internal_breakdown=False,
+        )
+    )
+
+
 async def run_dispatch(
     harness: Harness,
     envelope: DispatchEnvelope,
     *,
     clock: Callable[[], datetime] = _utc_now,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    profiling: ProfilingWiring = NO_PROFILING,
 ) -> DispatchResult:
     """Run ``envelope`` on ``harness`` under its budget and return a staged ``DispatchResult``.
 
@@ -136,8 +256,23 @@ async def run_dispatch(
             "budget exhausted before the dispatch could start",
             clock(),
         )
+    profiler = profiling.profiler
+    # The failure is converted *outside* the span: a timeout or an exception escaping the harness
+    # must close ``missions.harness`` as an error with its class, not as an ok stage whose
+    # dispatch result happens to say FAILED (#1530 §7, §12). The usage atom, by contrast, is
+    # recorded *inside* the span: it belongs to the stage that spent it, and a root span has no
+    # span_end to carry it (#1667 F30).
     try:
-        result = await _run_with_timeout(harness, envelope, timeout, sleep)
+        with profiler.span("missions.harness", component=Component.MISSIONS):
+            try:
+                result = await _run_with_timeout(harness, envelope, timeout, sleep)
+            except TimeoutError:
+                # The run had its whole budget, so it may have spent tokens this process cannot
+                # see. One unknown atom keeps the trace partial instead of a complete zero
+                # (#1667 F31, §8.3).
+                _observe_usage(profiling, Usage())
+                raise
+            _observe_usage(profiling, result.usage)
     except TimeoutError:
         return _failure(
             harness.name,
@@ -165,7 +300,10 @@ async def run_dispatch(
             result=result,
         )
     try:
-        contained = await asyncio.to_thread(_artifacts_within_workspace, result, envelope.workspace)
+        with profiler.span("missions.artifact_check", component=Component.MISSIONS):
+            contained = await asyncio.to_thread(
+                _artifacts_within_workspace, result, envelope.workspace
+            )
     except (OSError, RuntimeError) as exc:
         return _failure(
             harness.name,
@@ -188,7 +326,8 @@ async def run_dispatch(
         violation = _budget_violation(envelope, result)
         if violation is not None:
             return _budget_exceeded(result, violation)
-    return await asyncio.to_thread(stage, result, envelope.workspace)
+    with profiler.span("missions.stage", component=Component.MISSIONS):
+        return await asyncio.to_thread(stage, result, envelope.workspace)
 
 
 async def _run_with_timeout(

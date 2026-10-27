@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from ppma.common.profiling import UsageStatus
 from ppma.hyper_agent.adapters.agents.llm_client import (
     MAX_RESPONSE_BYTES,
     LLMClient,
@@ -392,6 +393,32 @@ def test_cached_prompt_tokens_are_reported_as_cache_reads(extra: dict[str, Any])
     assert completion.usage.cache_write_tokens is None
 
 
+def test_a_cache_miss_count_is_not_mistaken_for_a_cache_write() -> None:
+    """``prompt_cache_miss_tokens`` is the *uncached* part of the prompt, not a write (#1530 §8).
+
+    DeepSeek reports one hit count and its complement; the profiler's atom may only carry the
+    hit as a cache read. Mapping the miss to ``cache_write_tokens`` would invent spend that
+    never happened.
+    """
+    seen: list[Any] = []
+    response = _response()
+    response["usage"] = {
+        **response["usage"],
+        "prompt_cache_hit_tokens": 8,
+        "prompt_cache_miss_tokens": 4,
+    }
+    client = LLMClient(
+        base_url="http://127.0.0.1:18081/v1",
+        model="test-model",
+        post=FakeTransport([response]),
+        on_usage=seen.append,
+    )
+    _complete(client)
+    assert len(seen) == 1
+    assert seen[0].cache_read_tokens == 8
+    assert seen[0].cache_write_tokens is None
+
+
 @pytest.mark.parametrize("bad", ["8", True, -1])
 def test_a_malformed_cached_count_is_unknown_not_zero(bad: object) -> None:
     response = _response()
@@ -536,3 +563,125 @@ def test_no_content_without_the_limit_is_still_an_error() -> None:
     }
     with pytest.raises(LLMError, match="no text content"):
         _budgeted(_client(FakeTransport([empty])))
+
+
+@pytest.mark.parametrize(
+    ("header", "expected"), [("12", 12.0), ("0", 0.0), ("soon", None), ("-3", None), (None, None)]
+)
+def test_a_429_carries_its_retry_after_seconds(header: str | None, expected: float | None) -> None:
+    headers = email.message.Message()
+    if header is not None:
+        headers["Retry-After"] = header
+    limited = urllib.error.HTTPError("http://x/v1/chat/completions", 429, "err", headers, None)
+    with pytest.raises(LLMTransientError) as info:
+        _complete(_client(FakeTransport([limited])))
+    assert info.value.retry_after == expected
+
+
+def test_a_call_that_fails_after_the_post_is_counted_as_unknown() -> None:
+    """A POST that left the process spent tokens nobody can see: count it as an unknown call.
+
+    The transport owns the usage atoms while collection is on (#1530 §8.2), so a failure
+    recorded nowhere would vanish from the profile: the totals would look complete while real
+    money was spent. Nothing is invented — one call, no numbers.
+    """
+    seen: list[Any] = []
+    client = LLMClient(
+        base_url="http://127.0.0.1:18081/v1",
+        model="test-model",
+        post=FakeTransport([_http_error(503)]),
+        on_usage=seen.append,
+    )
+    with pytest.raises(LLMTransientError):
+        _complete(client)
+    (atom,) = seen
+    assert atom.status is UsageStatus.UNKNOWN
+    assert (atom.input_tokens, atom.output_tokens) == (None, None)
+    assert atom.model_label == "test-model"
+
+
+def test_a_body_that_cannot_be_decoded_after_the_post_is_counted_as_unknown() -> None:
+    """A 200 that is not a JSON object still spent the provider's tokens (F27).
+
+    ``post_json`` raises ``LLMError`` only after the POST left the process — an invalid JSON
+    body, bad UTF-8, an oversized body or a non-object envelope. The transport owns the usage
+    atom while collection is on (#1530 §8.2), so the call has to be recorded as unknown: the
+    money is gone and no number may be invented for it.
+    """
+    seen: list[Any] = []
+    _response, (call, _opener) = _http_post(b"<html>proxy error</html>")
+    client = LLMClient(
+        base_url="https://example.invalid/v1",
+        model="test-model",
+        post=lambda _url, _headers, _body, _timeout: call(),
+        on_usage=seen.append,
+    )
+    with pytest.raises(LLMError) as info:
+        _complete(client)
+    assert not isinstance(info.value, LLMTransientError), "not retried, so one call, one atom"
+    (atom,) = seen
+    assert atom.status is UsageStatus.UNKNOWN
+    assert (atom.input_tokens, atom.output_tokens) == (None, None)
+    assert atom.model_label == "test-model"
+
+
+def test_a_connection_failure_is_counted_as_unknown() -> None:
+    seen: list[Any] = []
+    client = LLMClient(
+        base_url="http://127.0.0.1:18081/v1",
+        model="test-model",
+        post=FakeTransport([urllib.error.URLError("connection reset")]),
+        on_usage=seen.append,
+    )
+    with pytest.raises(LLMTransientError):
+        _complete(client)
+    assert [atom.status for atom in seen] == [UsageStatus.UNKNOWN]
+
+
+def test_a_response_without_usable_text_still_reports_what_it_spent() -> None:
+    """The answer is unusable, the tokens are not: the atom is recorded before validation.
+
+    A response that arrives with no choices (or no text) was a real call; refusing it must not
+    also erase its usage, or the profile would under-report every malformed answer (#1530 §8.2).
+    """
+    seen: list[Any] = []
+    unusable = {"id": "req-2", "model": "test-model", "choices": [], "usage": {"prompt_tokens": 9}}
+    client = LLMClient(
+        base_url="http://127.0.0.1:18081/v1",
+        model="test-model",
+        post=FakeTransport([unusable]),
+        on_usage=seen.append,
+    )
+    with pytest.raises(LLMError, match="no choices"):
+        _complete(client)
+    (atom,) = seen
+    assert atom.status is UsageStatus.PARTIAL
+    assert (atom.input_tokens, atom.output_tokens) == (9, None)
+
+
+def test_the_compatibility_resend_counts_both_posts() -> None:
+    """Two physical POSTs are two atoms, and the failed one is unknown, not invisible."""
+    seen: list[Any] = []
+    transport = FakeTransport([_http_error(400), _response("hello")])
+    client = LLMClient(
+        base_url="http://127.0.0.1:18081/v1",
+        model="test-model",
+        post=transport,
+        on_usage=seen.append,
+    )
+    completion = _budgeted(client)
+    assert completion.calls == 2
+    assert [atom.status for atom in seen] == [UsageStatus.UNKNOWN, UsageStatus.REPORTED]
+
+
+def test_a_broken_observer_never_fails_the_answer() -> None:
+    def explode(usage: Any) -> None:
+        raise RuntimeError("observer down")
+
+    client = LLMClient(
+        base_url="http://127.0.0.1:18081/v1",
+        model="test-model",
+        post=FakeTransport([_response("hello")]),
+        on_usage=explode,
+    )
+    assert _complete(client).text == "hello"

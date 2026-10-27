@@ -13,6 +13,7 @@
 //   holding  ->  Core         /v0/spaces/me/holding     (ADR-0039, #735: take_open per app)
 //   writeScope -> Core        /v0/spaces/me/write-scope (ADR-0037 A2, #1094: what PPMA may change)
 //   about    ->  API          /_local/about             (#1314, version and platform for About PPMA)
+//   profiling -> Profiler     /_local/profiling         (#1530, the internal profiler's switch)
 //
 // Each area is "live" when PPMA answers its collection route, and falls back to "preview" (in-memory
 // stand-in, labelled in the UI) when that route is missing (404/405) or PPMA is unreachable. Only
@@ -637,7 +638,12 @@ export async function refusals() {
 // Explanation  { decision_id, rationale, basis: [{ kind, ref, note }] }   (north contract)
 
 export const feed = {
-  list: () => live("feed", () => call("GET", "/_local/feed"), preview.feed.list, PROBE),
+  // Once the Feed has been live, a read failure is an error the caller shows, never a fallback to
+  // preview samples: real messages are never swapped for stand-ins (#1528 §8.3).
+  list: () =>
+    sources.feed.mode === "live"
+      ? call("GET", "/_local/feed")
+      : live("feed", () => call("GET", "/_local/feed"), preview.feed.list, PROBE),
   answer: (id, answer) =>
     live(
       "feed",
@@ -672,23 +678,31 @@ export const feed = {
    * Keep `onItems(items)` current: the full list, oldest first. Live over SSE
    * (`/_local/feed/events`, each `data:` frame the whole list), read with fetch so the setup token
    * header goes along (EventSource can't send headers, and the token never goes in a URL). Polls
-   * every 5 s while the stream is down. Returns a stop function.
+   * every 5 s while the stream is down. A read that fails calls `onError(error)` and changes
+   * nothing: the page keeps the last real messages instead of an empty list (#1528 §8.3).
+   * Returns a stop function.
    */
-  subscribe(onItems) {
+  subscribe(onItems, { onError = () => {} } = {}) {
     const abort = new AbortController();
     let timer = null;
     const stopped = () => abort.signal.aborted;
-    const poll = async () => {
+    // One read that either lands or reports; an early failure must not look like an empty Feed.
+    const deliver = async () => {
       try {
         onItems(await feed.list());
-      } catch {
-        /* try again next tick */
+      } catch (error) {
+        if (stopped()) return;
+        onError(error);
       }
+    };
+    const poll = async () => {
+      await deliver();
       if (!stopped()) timer = window.setTimeout(connect, 5000);
     };
     const connect = async () => {
       timer = null;
       try {
+        // A dropped or refused stream is not a Feed failure: polling takes over, quietly.
         await readEvents("/_local/feed/events", onItems, abort.signal);
       } catch {
         /* fall through to polling */
@@ -696,7 +710,7 @@ export const feed = {
       if (!stopped()) poll();
     };
     (async () => {
-      onItems(await feed.list().catch(() => []));
+      await deliver();
       if (stopped()) return;
       if (sources.feed.mode === "preview") preview.feed.watch(onItems);
       else connect();
@@ -786,6 +800,20 @@ export const memory = {
       return (await preview.memory.plans()).items ?? [];
     }
   },
+  /**
+   * Missions the Core decided but holds for the owner's answers (#839), or [] on a backend that
+   * doesn't serve the route yet. Like the plans, its own read beside the others.
+   */
+  heldMissions: async () => {
+    try {
+      const result = await call("GET", `/v0/spaces/${MEMORY_SPACE}/held-missions`);
+      return result?.items ?? [];
+    } catch (error) {
+      if (!(error instanceof Missing)) throw error;
+      if (error.status === 404 || error.status === 405) return [];
+      return (await preview.memory.heldMissions()).items ?? [];
+    }
+  },
 };
 
 
@@ -803,4 +831,18 @@ export async function downloadArtifact(path) {
 export const interruptions = {
   get: () => call("GET", "/_local/interruptions"),
   set: (setting) => call("PUT", "/_local/interruptions", setting),
+};
+
+// ------------------------------------------------------------------ internal profiler (#1530)
+//
+// ProfileStatus { enabled_requested, enabled_effective, state: "off"|"on"|"degraded"|"error",
+//                 settings_revision, dropped_records, last_error_code, log_path, active_traces }
+// The saved preference and what is really on. There is no preview stand-in: a server without the
+// route (404/405) is unsupported, not "off", and a write sends only the switch and the revision
+// the page read, so a 409 means someone else changed it and the page must read it again.
+
+export const profiling = {
+  status: ({ signal } = {}) => call("GET", "/_local/profiling", undefined, { signal }),
+  set: (enabled, expectedRevision, { signal } = {}) =>
+    call("PUT", "/_local/profiling", { enabled, expected_revision: expectedRevision }, { signal }),
 };

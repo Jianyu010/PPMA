@@ -18,8 +18,9 @@ from __future__ import annotations
 import json
 import math
 import re
+import time
 from collections.abc import Awaitable, Callable, Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from ppma.hyper_agent.adapters.agents._schema import validate
@@ -275,11 +276,17 @@ def _option_candidate(raw_text: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class Parsed:
-    """An answer read into its shape: exactly one of the three fields is set."""
+    """An answer read into its shape: exactly one of the three fields is set.
+
+    ``chosen`` is the option the engine named, for an ``OptionsShape``; the probabilities are
+    derived from it, so the choice itself has to survive the parse to say whether it was the
+    abstain option (#155).
+    """
 
     text: str | None = None
     json: Any | None = None
     options: dict[str, float] | None = None
+    chosen: str | None = None
 
 
 def parse_shape(request: AskRequest, raw_text: str, *, structured: Any | None = None) -> Parsed:
@@ -311,7 +318,10 @@ def parse_shape(request: AskRequest, raw_text: str, *, structured: Any | None = 
             f"$: the answer must be exactly one of {list(shape.options)!r}, "
             f"got {raw_text.strip()[:80]!r}"
         )
-    return Parsed(options={option: 1.0 if option == chosen else 0.0 for option in shape.options})
+    return Parsed(
+        options={option: 1.0 if option == chosen else 0.0 for option in shape.options},
+        chosen=chosen,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -360,7 +370,12 @@ def _known_sum(first: int | None, second: int | None) -> int | None:
 
 
 def to_answer(
-    parsed: Parsed, *, provenance: ModelProvenance, usage: Usage, calls: int
+    parsed: Parsed,
+    *,
+    provenance: ModelProvenance,
+    usage: Usage,
+    calls: int,
+    abstained: bool = False,
 ) -> AskAnswer:
     """Build the port's answer from a parsed shape; never calibrated (invariant 10)."""
     return AskAnswer(
@@ -371,6 +386,21 @@ def to_answer(
         provenance=provenance,
         usage=usage,
         calls=calls,
+        abstained=abstained,
+    )
+
+
+def _timed(provenance: ModelProvenance, started: float) -> ModelProvenance:
+    """Stamp the ask's wall-clock latency (milliseconds) on the answer's provenance (#155)."""
+    return replace(provenance, latency_ms=round((time.perf_counter() - started) * 1000, 1))
+
+
+def abstained_in(shape: AnswerShape, parsed: Parsed) -> bool:
+    """Whether the engine chose the shape's abstain option (#155); only ``OptionsShape`` has one."""
+    return (
+        isinstance(shape, OptionsShape)
+        and shape.abstain is not None
+        and parsed.chosen == shape.abstain
     )
 
 
@@ -384,6 +414,7 @@ async def answer_with_reask(request: AskRequest, call: Call) -> AskAnswer:
     to include the first reply's physical attempts, without inventing an egress for a rejected
     repair.
     """
+    started = time.perf_counter()
     first = await call(None)
     try:
         parsed = _parse(request, first)
@@ -417,11 +448,18 @@ async def answer_with_reask(request: AskRequest, call: Call) -> AskAnswer:
             raise failure from retry_exc
         return to_answer(
             parsed,
-            provenance=second.provenance,
+            provenance=_timed(second.provenance, started),
             usage=add_usage(first.usage, second.usage),
             calls=first.calls + second.calls,
+            abstained=abstained_in(request.shape, parsed),
         )
-    return to_answer(parsed, provenance=first.provenance, usage=first.usage, calls=first.calls)
+    return to_answer(
+        parsed,
+        provenance=_timed(first.provenance, started),
+        usage=first.usage,
+        calls=first.calls,
+        abstained=abstained_in(request.shape, parsed),
+    )
 
 
 def _parse(request: AskRequest, raw: RawAnswer) -> Parsed:

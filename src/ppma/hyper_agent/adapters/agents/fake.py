@@ -16,7 +16,13 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from ppma.hyper_agent.adapters.agents._render import Parsed, match_option, parse_shape, to_answer
+from ppma.hyper_agent.adapters.agents._render import (
+    Parsed,
+    abstained_in,
+    match_option,
+    parse_shape,
+    to_answer,
+)
 from ppma.hyper_agent.ports import (
     AnswerShapeError,
     AskAnswer,
@@ -280,7 +286,13 @@ class FakeAgent:
             return item
         parsed = self._parse(request, item)
         provenance = ModelProvenance(adapter="fake", model=None, at=self._clock())
-        return to_answer(parsed, provenance=provenance, usage=Usage(), calls=1)
+        return to_answer(
+            parsed,
+            provenance=provenance,
+            usage=Usage(),
+            calls=1,
+            abstained=abstained_in(request.shape, parsed),
+        )
 
     @staticmethod
     def _parse(request: AskRequest, item: Any) -> Parsed:
@@ -309,7 +321,10 @@ def _probabilities(shape: OptionsShape, raw: Mapping[Any, Any]) -> Parsed:
     total = sum(probabilities.values())
     if total <= 0:
         raise AnswerShapeError("scripted probabilities must have a positive total")
-    return Parsed(options={option: value / total for option, value in probabilities.items()})
+    shares = {option: value / total for option, value in probabilities.items()}
+    # The likeliest option is the choice, in the shape's order on a tie (#155).
+    chosen = max(shape.options, key=lambda option: shares[option])
+    return Parsed(options=shares, chosen=chosen)
 
 
 if TYPE_CHECKING:

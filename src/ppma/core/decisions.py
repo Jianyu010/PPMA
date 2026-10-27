@@ -13,6 +13,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
+from ppma.core.mission_control.watch import WatchSpec
 from ppma.core.surface.entry import EventSource
 from ppma.hyper_agent.ports.errors import NotClearedError
 from ppma.hyper_agent.ports.harness import Budget, ContextItem
@@ -158,6 +159,8 @@ class DispatchRequest:
     work: str | None = None
     """The exact Worker key the dispatch serves (ADR-0041 point 1): derived by the Core from its
     bound entries (``core.workers.bound``), never by a model. ``None``: no single work."""
+    watch: WatchSpec | None = None
+    """Core-owned continuing work; None preserves the one-shot dispatch behavior (#170)."""
     preferred_engine: str | None = None
     """The engine identity the Worker's last mission ran on (ADR-0041 point 7): opaque to the Core,
     copied from the Worker's partition when the dispatch is routed to it, so HyperAgent's roster

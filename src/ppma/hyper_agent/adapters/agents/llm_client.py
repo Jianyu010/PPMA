@@ -18,17 +18,22 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import math
 import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Any
 
+from ppma.common.profiling import UsageStatus
 from ppma.hyper_agent.adapters.agents._hard_money import refuse_unverified_hard_cost
 from ppma.hyper_agent.ports import (
     TransientInferenceError,
     Usage,
 )
+
+logger = logging.getLogger(__name__)
 
 PostJson = Callable[[str, dict[str, str], dict[str, Any], float], dict[str, Any]]
 """Injected transport: one POST returning the decoded JSON object (no vendor SDK)."""
@@ -50,6 +55,29 @@ class LLMTransientError(LLMError, TransientInferenceError):
     It is both an ``LLMError`` (the adapter's own failure type) and a ``TransientInferenceError``
     (the port vocabulary), so HyperAgent's call policy retries it (ADR-0028 §6, #157).
     """
+
+
+@dataclass(frozen=True, slots=True)
+class ProviderUsage:
+    """One real POST's usage exactly as the provider reported it (#1530 §8.2).
+
+    A field the provider did not report is ``None``. The ``Usage`` dataclass defaults to 0 so old
+    counters keep working, so an observer that read that default could not tell "reported zero"
+    from "reported nothing"; this object is built from the raw response block instead, before any
+    default is applied. It carries no prompt, answer, attachment or error text.
+    """
+
+    input_tokens: int | None
+    output_tokens: int | None
+    cache_read_tokens: int | None
+    cache_write_tokens: int | None
+    status: UsageStatus
+    model_label: str | None = None
+    engine_kind: str = "openai"
+
+
+UsageObserver = Callable[[ProviderUsage], None]
+"""Where a host records one real call's atom; the client only hands it bounded numbers."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,6 +167,22 @@ def post_json(
     return decoded
 
 
+def _retry_after(exc: urllib.error.HTTPError) -> float | None:
+    """The delay in seconds a ``Retry-After`` header names; ``None`` if absent or not a number.
+
+    The HTTP-date form is ignored: the call policy's own backoff applies then.
+    """
+    headers = exc.headers
+    raw = headers.get("Retry-After") if headers is not None else None
+    if raw is None:
+        return None
+    try:
+        seconds = float(raw)
+    except ValueError:
+        return None
+    return seconds if math.isfinite(seconds) and seconds >= 0 else None
+
+
 class LLMClient:
     """A minimal OpenAI-compatible ``/chat/completions`` client: one POST per call, no retry.
 
@@ -157,7 +201,9 @@ class LLMClient:
         api_key: str | None = None,
         timeout: float = 120.0,
         post: PostJson = post_json,
+        on_usage: UsageObserver | None = None,
     ) -> None:
+        self._on_usage = on_usage
         self._base_url = base_url.rstrip("/")
         self._model = model
         self._api_key = api_key
@@ -234,16 +280,69 @@ class LLMClient:
         try:
             payload = await asyncio.to_thread(self._post, url, headers, body, effective_timeout)
         except urllib.error.HTTPError as exc:
+            # The POST reached the endpoint: it is a call, even though it bought no answer.
+            self._observe_failure()
             transient = exc.code == 429 or 500 <= exc.code < 600
             error_type = LLMTransientError if transient else LLMError
-            raise error_type(f"chat-completions task={task} failed with HTTP {exc.code}") from exc
+            error = error_type(f"chat-completions task={task} failed with HTTP {exc.code}")
+            if isinstance(error, LLMTransientError):
+                error.retry_after = _retry_after(exc)
+            raise error from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            self._observe_failure()
             raise LLMTransientError(
                 f"chat-completions task={task} failed: {type(exc).__name__}"
             ) from exc
+        except asyncio.CancelledError:
+            # Cancelling the await does not cancel the worker thread: the request may well have
+            # left, so its call is counted as unknown instead of disappearing (#1530 §8.2).
+            self._observe_failure()
+            raise
+        except LLMError:
+            # The transport raises this only after the POST went out and the body came back
+            # unusable — invalid JSON/UTF-8, over the 8 MiB cap, or not an object. The call was
+            # made and cost what it cost, so it is one unknown atom, not a missing one (#1530 F27).
+            self._observe_failure()
+            raise
         return self._parse(payload)
 
+    def _observe(self, usage: ProviderUsage) -> None:
+        """Hand one atom to the host; a broken observer never fails the answer."""
+        if self._on_usage is None:
+            return
+        try:
+            self._on_usage(usage)
+        except Exception:
+            logger.exception("usage observer failed")
+
+    def _observe_failure(self) -> None:
+        """One unknown atom for a POST that left the process without a usable answer.
+
+        The transport owns the atoms while collection is on, so a failure recorded nowhere would
+        vanish from the profile: the call spent tokens nobody can see. Nothing is guessed here —
+        the atom counts the one call and reports no numbers, which is all that is known.
+        """
+        self._observe(
+            ProviderUsage(
+                input_tokens=None,
+                output_tokens=None,
+                cache_read_tokens=None,
+                cache_write_tokens=None,
+                status=UsageStatus.UNKNOWN,
+                model_label=self._model,
+            )
+        )
+
     def _parse(self, payload: dict[str, Any]) -> Completion:
+        raw_usage = payload.get("usage")
+        usage = raw_usage if isinstance(raw_usage, dict) else {}
+        model = payload.get("model")
+        request_id = payload.get("id")
+        model_label = model if isinstance(model, str) else None
+        # One real POST, one atom: this is the only place where the provider's own block is
+        # still intact (#1530 §8.2). Recorded before the answer is validated, because a response
+        # that arrives with unusable text still spent the tokens it reports.
+        self._observe(_provider_usage(usage, model_label))
         choices = payload.get("choices")
         if not isinstance(choices, list) or not choices:
             raise LLMError("chat-completions response has no choices")
@@ -255,14 +354,10 @@ class LLMClient:
             content = ""  # a reasoning model that spent the whole cap thinking: re-asked shorter
         if not isinstance(content, str):
             raise LLMError("chat-completions response has no text content")
-        raw_usage = payload.get("usage")
-        usage = raw_usage if isinstance(raw_usage, dict) else {}
-        model = payload.get("model")
-        request_id = payload.get("id")
         return Completion(
             truncated=truncated,
             text=content,
-            model=model if isinstance(model, str) else None,
+            model=model_label,
             request_id=request_id if isinstance(request_id, str) else None,
             usage=Usage(
                 input_tokens=_count(usage.get("prompt_tokens")),
@@ -270,6 +365,37 @@ class LLMClient:
                 cache_read_tokens=_cache_read(usage),
             ),
         )
+
+
+def _provider_usage(usage: dict[str, Any], model: str | None) -> ProviderUsage:
+    """The provider's own numbers, with ``None`` for a field it did not report."""
+    prompt = _optional_count(usage.get("prompt_tokens"))
+    completion = _optional_count(usage.get("completion_tokens"))
+    if prompt is not None and completion is not None:
+        status = UsageStatus.REPORTED
+    elif prompt is not None or completion is not None:
+        status = UsageStatus.PARTIAL
+    else:
+        status = UsageStatus.UNKNOWN
+    return ProviderUsage(
+        input_tokens=prompt,
+        output_tokens=completion,
+        cache_read_tokens=_cache_read(usage),
+        # No provider speaking this API reports a cache *write*: DeepSeek's
+        # ``prompt_cache_miss_tokens`` is the uncached remainder of ``prompt_tokens`` — the
+        # complement of a hit, not a write — so mapping it here would invent spend. A future
+        # write field is read when one exists, never guessed.
+        cache_write_tokens=None,
+        status=status,
+        model_label=model,
+    )
+
+
+def _optional_count(value: Any) -> int | None:
+    """A reported count, or ``None`` when the field is absent or malformed (never a zero)."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if value >= 0 else None
 
 
 def _cache_read(usage: dict[str, Any]) -> int | None:

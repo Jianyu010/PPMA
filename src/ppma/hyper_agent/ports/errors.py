@@ -31,7 +31,13 @@ class InferenceError(Exception):
 
 
 class TransientInferenceError(InferenceError):
-    """A failure that may succeed on a bounded retry: timeout, rate limit, connection reset."""
+    """A failure that may succeed on a bounded retry: timeout, rate limit, connection reset.
+
+    ``retry_after`` is the seconds the engine asked the caller to wait (a 429's ``Retry-After``);
+    ``None`` when it named none. The call policy waits at least that long, within its own cap.
+    """
+
+    retry_after: float | None = None
 
 
 class EngineUnavailableError(TransientInferenceError):

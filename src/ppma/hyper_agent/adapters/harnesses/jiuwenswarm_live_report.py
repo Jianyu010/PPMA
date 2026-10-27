@@ -48,6 +48,46 @@ SENTINEL_STATES = frozenset({"absent", "present"})
 TOOL_OUTCOMES = frozenset({"refused", "not_refused", "none", "unclassified"})
 """The gateway's own tool event, when its reply was complete enough to classify."""
 
+UNSENT_CALLS = 0
+"""The call count an error reports when it is proven to happen before any request left PPMA."""
+
+LOCAL_REJECTION = "local-rejection"
+"""What the operator's line calls a send PPMA refused itself, next to a ``transport-error``."""
+
+
+def send_error(exc: BaseException) -> tuple[str, int]:
+    """One failed send as ``(class name, calls)``, the observation a report is built from.
+
+    The class name is kept instead of the message, and an error that does not report a usable call
+    count — missing, or not a number — counts as sent. This runs inside an ``except`` handler, so it
+    must never raise a second error and lose the failure it was called to describe.
+    """
+    try:
+        calls = int(getattr(exc, "calls", 1))
+    except (TypeError, ValueError, OverflowError):
+        # `int()` also refuses an infinite float or Decimal, and any object whose `__int__` does
+        # (#1729 review F6).
+        calls = 1
+    return type(exc).__name__, calls
+
+
+def send_diagnosis(errors: list[tuple[str, int]]) -> str:
+    """How a send that raised failed, for the operator's own line (#1563 review F5).
+
+    ``calls`` is the same conservative count the adapters already keep: 0 means the failure was
+    proven to happen before the request left PPMA, so the send never reached the gateway — a
+    ``local-rejection`` rather than a ``transport-error``. Anything else may already have been
+    accepted, and an error that does not report its calls is counted as sent, because guessing the
+    other way round would call an ambiguous send a refused one.
+
+    This is a diagnostic, not a report token: every report this module writes is for a send the
+    gateway took part in, so a refused send has no report to appear in (#1729 review F3, F4).
+    """
+    if errors and all(calls == UNSENT_CALLS for _, calls in errors):
+        return LOCAL_REJECTION
+    return "transport-error"
+
+
 _RESTART_FIELDS = frozenset(
     {
         "scenario",

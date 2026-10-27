@@ -361,6 +361,25 @@ def test_round_trip_record_then_replay(tmp_path: Path) -> None:
 # ---------------------------------------------------------------- keys
 
 
+def test_the_abstain_option_is_part_of_the_key() -> None:
+    """#155: the same options with a different abstain label are a different question."""
+    plain = OptionsShape(("attend", "ignore", "unsure"))
+    abstaining = OptionsShape(("attend", "ignore", "unsure"), abstain="unsure")
+    assert ask_request_key(_request(shape=plain)) != ask_request_key(_request(shape=abstaining))
+
+
+def test_an_abstention_survives_record_and_replay(tmp_path: Path) -> None:
+    """#155: the replay says the engine declined, exactly as the live answer did."""
+    shape = OptionsShape(("attend", "unsure"), abstain="unsure")
+    request = _request(shape=shape)
+    path = tmp_path / "ask.json"
+    inner = FakeAgent({"ingest.gate": {"unsure": 1.0}}, clock=_fixed_clock)
+    recorded = asyncio.run(ReplayAgent(_store(path, "record"), inner).ask(request))
+    assert recorded.abstained is True
+    replayed = asyncio.run(ReplayAgent(_store(path, "replay")).ask(request))
+    assert replayed.abstained is True
+
+
 def test_key_covers_the_semantic_fields_only() -> None:
     base = ask_request_key(_request())
     assert ask_request_key(_request()) == base

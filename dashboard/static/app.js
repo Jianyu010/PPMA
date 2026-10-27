@@ -552,6 +552,52 @@
     </div>`;
   };
 
+
+  // Snapshot facts, not a green health score: unknown/partial is distinct from zero.
+  function collectionHealth(snap) {
+    const c = snap.collection;
+    if (!c) return card('数据可信度', badge('旧版快照 · 未知', 'warn') + '<p class="muted">该快照尚未提供采集覆盖与 GitHub 配额证据，请等待下一次发布。</p>');
+    const stamp = c.completed_at || c.generated_at;
+    const ageHours = stamp ? (Date.now() - new Date(stamp).getTime()) / 3600000 : NaN;
+    const freshness = !Number.isFinite(ageHours) || ageHours < -0.083 ? ['时间未知或时钟偏差', 'warn']
+      : ageHours > 36 ? ['过期（超过 36 小时）', 'bad'] : ['近期已采集', 'good'];
+    const h = c.history || {}, lanes = c.lane_coverage || {}, sections = c.sections || {};
+    const stateLabel = { complete: '已读至窗口起点', partial: '采集未覆盖全窗', unknown: '未知',
+      unconfigured: '未启用', ok: '可用', error: '失败' };
+    const stateBadge = (state) => badge(stateLabel[state] || '未知',
+      state === 'complete' || state === 'ok' ? 'good' : 'warn');
+    const sync = h.sync || {};
+    const syncText = (kind) => {
+      const reason = sync[kind];
+      return !reason ? '未知' : (reason === 'end' || reason === 'done') ? '本次同步到达预期边界' : '未读完（' + esc(reason) + '）';
+    };
+    const list = Object.entries(lanes).map(([key, v]) =>
+      '<li><code>' + esc(key) + '</code> ' + stateBadge(v?.state)
+      + (v?.state === 'partial' && v.since ? ' · 已读到 ' + esc(date(v.since)) : '') + '</li>').join('');
+    const rates = Object.entries(c.rate || {}).sort(([a], [b]) => a.localeCompare(b)).map(([name, q]) => {
+      const remaining = Number.isInteger(q?.remaining) ? q.remaining : null;
+      const limit = Number.isInteger(q?.limit) ? q.limit : null;
+      const reset = Number.isInteger(q?.reset) && q.reset > 0 ? date(new Date(q.reset * 1000).toISOString()) : '未知';
+      return '<li><code>' + esc(name) + '</code> ' + (remaining == null ? '未知' : n(remaining))
+        + ' / ' + (limit == null ? '未知' : n(limit)) + ' · 重置 ' + esc(reset) + '</li>';
+    }).join('');
+    const sectionRows = Object.entries(sections).filter(([, state]) => state !== 'ok').map(([name, state]) =>
+      '<li><code>' + esc(name) + '</code> ' + stateBadge(state) + '</li>').join('');
+    const backfill = h.backfilled === true ? '全历史回填已完成'
+      : h.backfilled === false ? '未证明全历史回填完成' : '全历史回填状态未知';
+    return '<div class="card" data-collection-health><h3>数据可信度 <span class="sub">只读采集证据；未知不等于 0</span></h3>'
+      + '<dl class="kv"><dt>采集完成</dt><dd>' + esc(stamp ? date(stamp) : '未知') + ' · ' + badge(freshness[0], freshness[1]) + '</dd>'
+      + '<dt>累计历史</dt><dd>' + stateBadge(h.state) + ' · ' + esc(backfill)
+      + ' · 已存日期 ' + esc(h.first_day || '未知') + ' — ' + esc(h.final_through || '未知')
+      + '<details><summary>查看同步边界</summary><ul class="checks"><li>Actions：' + syncText('runs') + '</li><li>PR：' + syncText('prs') + '</li><li>Issue：' + syncText('issues') + '</li></ul></details></dd>'
+      + '<dt>Actions 日历覆盖</dt><dd><details><summary>查看各车道采集边界（' + Object.keys(lanes).length + '）</summary>'
+      + (list ? '<ul class="checks">' + list + '</ul>' : '未知（旧版快照或未读到 Actions）') + '</details></dd>'
+      + '<dt>GitHub API</dt><dd>' + (c.api_calls == null ? '采集调用量未知' : n(c.api_calls) + ' 次采集调用')
+      + '<details><summary>查看 API 余量（最近一次响应）</summary>' + (rates ? '<ul class="checks">' + rates + '</ul>' : '未观测到配额响应；不代表配额充足') + '</details></dd>'
+      + '<dt>部分或失败区块</dt><dd>' + (sectionRows ? '<ul class="checks">' + sectionRows + '</ul>' : '本次导出未报告不完整区块')
+      + '</dd></dl><p class="muted small">配额数据是各资源最后一次响应快照，不是未来请求的保证；历史范围仅代表已存储的证据。</p></div>';
+  }
+
   function renderOverview(snap) {
     const S = snap.sections;
     const iss = S.issues?.data, prs = S.prs?.data, ci = S.ci?.data, tests = S.tests?.data, ops = S.ops?.data;
@@ -614,6 +660,8 @@
     html += morning
       ? (items.length || hints.length ? `<details class="morning-detail"><summary>完整关注列表（${items.length + hints.length}）</summary>${health}</details>` : '')
       : health;
+
+    html = collectionHealth(snap) + html;
 
     // Pipelines: the latest run of each lane and its recent completion rate.
     const laneTile = (key, label, href) => {
@@ -766,6 +814,15 @@
   }
   const drawTrends = () => ['issues', 'prs'].forEach(drawTrend);
 
+  /** Linked count with its GitHub search denominator; null means unknown, not zero. */
+  const personCount = (login, count, query, kind = 'issues', sample = null) => {
+    if (count == null) return sample == null ? '<span class="muted">未知</span>'
+      : `<span class="muted" title="数据已截断">≥${n(sample)}（不完整）</span>`;
+    const url = `${STATE.snap?.repo_url || ''}/${kind}?q=${encodeURIComponent(query)}`;
+    return link(url, n(count));
+  };
+  const personName = (person) => `${link(`https://github.com/${encodeURIComponent(person.login)}`, esc(person.login))}${person.bot ? ` ${badge('bot', 'none')}` : ''}`;
+  const personWarning = (rows, limited) => `<div class="muted" style="margin-top:8px">统计对象：当前开放 / 最近关闭数据中出现的活跃参与者${limited ? '（仅展示前 15 人）' : ''}。个人历史计数由 GitHub 搜索提供；“未知”不是 0。${rows.some((p) => p.bot) ? '机器人历史计数可能不可用。' : ''}</div>`;
   function renderIssues(sec) {
     const d = sec?.data;
     let html = sectionState(sec, 'Issue');
@@ -784,9 +841,18 @@
     html += trendSection('issues');
     html += `<div class="grid">
       ${card('标签分布', bars(d.labels.map((l) => ({ label: l.name, labelHtml: `<span class="label-chip"><span class="sw" style="background:#${esc(l.color || '999')}"></span>${esc(l.name)}</span>`, value: l.count })), { emptyText: '开放 Issue 都没有标签' }) + (d.unused_labels.length ? `<div class="muted" style="margin-top:8px">仓库另有 ${d.unused_labels.length} 个标签未用于任何开放 Issue：${esc(d.unused_labels.join('、'))}</div>` : ''), { sub: '按开放 Issue 计数' })}
-      ${card('认领负载', bars(d.assignee_load.map((a) => ({ label: a.login, value: a.count })), { emptyText: '所有开放 Issue 均无人认领' }), { sub: '按 assignee' })}
       ${card('里程碑', bars(d.milestones.map((m) => ({ label: m.name, value: m.count }))))}
     </div>`;
+    const issuePeople = d.people || [];
+    const issuePeopleTable = d.people ? table('issue-people', [
+      { key: 'login', label: '参与者', render: personName },
+      { key: 'open_claimed', label: '认领未关闭', num: true, render: (p) => personCount(p.login, p.open_claimed, `is:issue is:open assignee:${p.login}`, 'issues', p.open_claimed_sample) },
+      { key: 'closed_claimed', label: '认领已关闭（累计）', num: true, render: (p) => personCount(p.login, p.closed_claimed, `is:issue is:closed assignee:${p.login}`) },
+      { key: 'filed_total', label: '自行创建（累计）', num: true, render: (p) => personCount(p.login, p.filed_total, `is:issue author:${p.login}`) },
+    ], issuePeople, { defaultSort: { key: 'open_claimed', dir: 'desc' }, emptyText: '没有活跃参与者' })
+      + personWarning(issuePeople, d.people_limited) + '<div class="muted" style="margin-top:5px">同一 Issue 可被多个人认领；已关闭仅表示 GitHub 状态，当前 assignee 不等于历史实际完成人。开放列表截断时标注下限。</div>'
+      : empty('旧版快照没有分人生命周期指标，请刷新采集');
+    html += `<div class="grid one" style="margin-top:12px">${card('Issue 按人统计', issuePeopleTable, { sub: '认领与自提分别计算 · GitHub 当前状态 / 累计历史' })}</div>`;
     // Drill-down list with filters.
     const f = STATE.filters;
     const labels = [...new Set(d.items.flatMap((i) => i.labels.map((l) => l.name)))].sort();
@@ -844,10 +910,19 @@
     };
     html += `<div class="grid">
       ${card('评审负载', bars(d.reviewer_load.map((r) => ({ label: r.login, value: r.count })), { emptyText: '开放 PR 没有被指定或提交过评审' }), { sub: '被请求评审 + 已提交评审（开放 PR）' })}
-      ${card('PR 作者', bars(d.authors.map((a) => ({ label: a.login, value: a.count }))), { sub: '开放 + 最近关闭' })}
       ${card('评审决定', bars(Object.entries(d.review_decisions).map(([k, v]) => ({ label: (DECISION[k] || [k])[0], value: v }))))}
       ${card('CI 状态', bars(Object.entries(d.ci_states).map(([k, v]) => ({ label: CONCLUSION_NAME[k] || k, value: v }))))}
     </div>`;
+    const prPeople = d.people || [];
+    const prPeopleTable = d.people ? table('pr-people', [
+      { key: 'login', label: 'PR 作者', render: personName },
+      { key: 'open', label: '正在处理（开放）', num: true, render: (p) => personCount(p.login, p.open, `is:pr is:open author:${p.login}`, 'pulls', p.open_sample) },
+      { key: 'merged_30d', label: '30 天内已合并', num: true, render: (p) => personCount(p.login, p.merged_30d, `is:pr is:merged merged:>=${new Date(new Date(STATE.snap?.generated_at || Date.now()).getTime() - 30 * 86400000).toISOString().slice(0, 10)} author:${p.login}`, 'pulls') },
+      { key: ['closed', 'unmerged', '30d'].join('_'), label: '30 天内关闭未合并', num: true, render: (p) => personCount(p.login, p.closed_unmerged_30d, `is:pr is:closed is:unmerged closed:>=${new Date(new Date(STATE.snap?.generated_at || Date.now()).getTime() - 30 * 86400000).toISOString().slice(0, 10)} author:${p.login}`, 'pulls') },
+    ], prPeople, { defaultSort: { key: 'open', dir: 'desc' }, emptyText: '没有活跃 PR 作者' })
+      + personWarning(prPeople, d.people_limited) + '<div class="muted" style="margin-top:5px">“开放”含草稿；合并与未合并关闭互斥。30 天以采集时刻为准，不与开放 PR 混算。</div>'
+      : empty('旧版快照没有作者分状态指标，请刷新采集');
+    html += `<div class="grid one" style="margin-top:12px">${card('PR 作者 · 分状态', prPeopleTable, { sub: '当前开放（存量） / 最近 30 天结案（流量）' })}</div>`;
     let rows = d.items;
     if (STATE.ageFilter.prs != null) rows = rows.filter((p) => ageBucketOf(p.age_days) === STATE.ageFilter.prs);
     html += openListHeader('prs', d.items, 'PR', STATE.views.prs === 'board' ? '看板含最近关闭与合并的 PR' : `${rows.length} / ${d.items.length} 个`);

@@ -714,6 +714,25 @@ async def test_a_command_the_previous_install_ran_is_not_run_again(
         link.close()
 
 
+def test_a_store_error_while_recording_handled_commands_keeps_state_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review F1 on #1732: a failed write aborts the migration, so the next start redoes it."""
+    import sqlite3
+
+    from ppma_bridge.sdk import AppRuntime
+
+    def broken(self: AppRuntime, conn: sqlite3.Connection, outcome: Message) -> bool:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(AppRuntime, "record_handled", broken)
+    (tmp_path / "state.json").write_text(json.dumps(_legacy_state()), encoding="utf-8")
+    with pytest.raises(sqlite3.OperationalError):
+        Connector(FakeStore(), tmp_path, "http://127.0.0.1:8790", clock=lambda: NOW)
+    assert (tmp_path / "state.json").exists()
+    assert not (tmp_path / "state.json.migrated").exists()
+
+
 def test_state_json_is_renamed_only_after_its_rows_are_saved(tmp_path: Path) -> None:
     import sqlite3
 
@@ -1007,3 +1026,184 @@ async def test_a_poll_that_ran_before_the_first_read_is_corrected_by_it(
         assert await link.sync() == 1
     finally:
         link.close()
+
+
+# ---------------------------------------------------------------- reconcile (#630)
+
+
+class _Interrupted(FakeStore):
+    """A store whose next write of ``method`` is cut off, before or after it lands."""
+
+    method: str | None = None
+    landed = True
+    error: BaseException = RuntimeError("EventKit stopped answering")
+
+    def _cut[T](self, name: str, write: Callable[[], T]) -> T:
+        if self.method != name:
+            return write()
+        self.method = None
+        if self.landed:
+            write()
+        raise self.error
+
+    def move_event(self, item_id: str, start: datetime, end: datetime) -> Event:
+        return self._cut(
+            "move_event", lambda: super(_Interrupted, self).move_event(item_id, start, end)
+        )
+
+    def remove_event(self, item_id: str) -> None:
+        self._cut("remove_event", lambda: super(_Interrupted, self).remove_event(item_id))
+
+    def complete_reminder(self, item_id: str) -> Reminder:
+        return self._cut(
+            "complete_reminder", lambda: super(_Interrupted, self).complete_reminder(item_id)
+        )
+
+    def remove_reminder(self, item_id: str) -> None:
+        self._cut("remove_reminder", lambda: super(_Interrupted, self).remove_reminder(item_id))
+
+
+_WRITES: dict[str, tuple[str, dict[str, Any]]] = {
+    "move_block": (
+        "move_event",
+        {"id": "p1", "start": (NOW + 3 * H).isoformat(), "end": (NOW + 4 * H).isoformat()},
+    ),
+    "remove_block": ("remove_event", {"id": "p1"}),
+    "complete_reminder": ("complete_reminder", {"id": "r1"}),
+    "remove_reminder": ("remove_reminder", {"id": "r1"}),
+}
+
+
+def _ppma_items() -> _Interrupted:
+    return _Interrupted(
+        events=[dentist(id="p1", title="Focus", calendar="PPMA", ppma=True)],
+        reminders=[Reminder("r1", "Stretch", "PPMA", ppma=True)],
+        clock=lambda: NOW,
+    )
+
+
+def _landed(store: FakeStore, tool: str) -> bool:
+    """Whether ``tool``'s effect is in the store."""
+    if tool == "move_block":
+        return store.event_items["p1"].start == NOW + 3 * H
+    if tool == "remove_block":
+        return "p1" not in store.event_items
+    if tool == "complete_reminder":
+        return store.reminder_items["r1"].completed
+    return "r1" not in store.reminder_items
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("tool", sorted(_WRITES))
+async def test_a_write_that_raised_after_landing_is_executed_and_adopted(
+    ppma: FakePpma, tmp_path: Path, command: Callable[..., Message], tool: str
+) -> None:
+    store = _ppma_items()
+    link = _link(store, tmp_path, ppma)
+    try:
+        await link.sync()
+        ppma.posted.clear()
+        method, payload = _WRITES[tool]
+        store.method = method
+        outcome = await _outcome(link, ppma, command(tool, payload))
+        assert outcome["status"] == "executed"  # the hook read the item back
+        assert _landed(store, tool)
+        ppma.posted.clear()
+        assert await link.sync() == 0  # adopted: PPMA's own change is not news
+    finally:
+        link.close()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("tool", sorted(_WRITES))
+async def test_a_write_that_never_landed_is_failed_and_not_repeated(
+    ppma: FakePpma, tmp_path: Path, command: Callable[..., Message], tool: str
+) -> None:
+    store = _ppma_items()
+    link = _link(store, tmp_path, ppma)
+    try:
+        await link.sync()
+        method, payload = _WRITES[tool]
+        store.method, store.landed = method, False
+        outcome = await _outcome(link, ppma, command(tool, payload))
+        assert outcome["status"] == "failed"
+        assert "was not repeated" in str(outcome["detail"])
+        assert "EventKit stopped answering" in str(outcome["detail"])
+        assert not _landed(store, tool)
+    finally:
+        link.close()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("tool", sorted(_WRITES))
+@pytest.mark.parametrize("landed", [True, False])
+async def test_a_command_left_started_by_a_crash_is_reconciled_on_restart(
+    ppma: FakePpma, tmp_path: Path, command: Callable[..., Message], tool: str, landed: bool
+) -> None:
+    store = _ppma_items()
+    link = _link(store, tmp_path, ppma)
+    method, payload = _WRITES[tool]
+    request = command(tool, payload)
+    try:
+        await link.sync()
+        store.method, store.landed = method, landed
+        store.error = asyncio.CancelledError()  # the process died: no outcome was recorded
+        with pytest.raises(asyncio.CancelledError):
+            await link.runtime._handle_command(request)
+        assert link.runtime.recorded_outcome(request.id) is None
+    finally:
+        link.close()
+    restarted = _link(store, tmp_path, ppma)
+    try:
+        await restarted.runtime._recover()
+        outcome = restarted.runtime.recorded_outcome(request.id)
+        assert outcome is not None
+        assert outcome.payload["status"] == ("executed" if landed else "failed")
+        assert _landed(store, tool) is landed  # never run a second time
+        ppma.posted.clear()
+        assert await restarted.sync() == 0
+    finally:
+        restarted.close()
+
+
+@pytest.mark.anyio
+async def test_a_move_whose_span_differs_from_what_landed_is_not_executed(
+    ppma: FakePpma, tmp_path: Path, command: Callable[..., Message]
+) -> None:
+    store = _ppma_items()
+    link = _link(store, tmp_path, ppma)
+    try:
+        await link.sync()
+        store.method, store.landed = "move_event", False
+        store.event_items["p1"] = replace(store.event_items["p1"], end=NOW + 4 * H)
+        outcome = await _outcome(link, ppma, command("move_block", _WRITES["move_block"][1]))
+        assert outcome["status"] == "failed"  # same end, other start: not this move
+    finally:
+        link.close()
+
+
+@pytest.mark.anyio
+async def test_a_landed_move_in_a_switched_on_calendar_reconciles_before_the_scope_is_read(
+    ppma: FakePpma, tmp_path: Path, command: Callable[..., Message]
+) -> None:
+    store = _Interrupted(events=[dentist(calendar_id="cal-1")], clock=lambda: NOW)
+    store.set_allowed({"cal-1"})  # the owner switched the user's calendar on
+    link = _link(store, tmp_path, ppma)
+    request = _move(command, "u1")
+    try:
+        await link.sync()
+        store.method, store.error = "move_event", asyncio.CancelledError()
+        with pytest.raises(asyncio.CancelledError):
+            await link.runtime._handle_command(request)
+    finally:
+        link.close()
+    store.set_allowed(())  # restarted: no switch read from PPMA yet
+    restarted = _link(store, tmp_path, ppma)
+    try:
+        await restarted.runtime._recover()
+        outcome = restarted.runtime.recorded_outcome(request.id)
+        assert outcome is not None
+        assert outcome.payload["status"] == "executed"
+        assert restarted.state.snapshot.events["u1"].start == NOW + 3 * H
+    finally:
+        restarted.close()

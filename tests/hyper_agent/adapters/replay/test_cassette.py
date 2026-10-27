@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -322,3 +323,17 @@ def test_a_cassette_without_the_header_is_real(tmp_path: Path) -> None:
     path = tmp_path / "old.json"
     path.write_text('{"version": 1, "records": []}', encoding="utf-8")
     assert not CassetteStore.open(path, mode="replay").synthetic
+
+
+def test_provenance_keeps_model_version_and_latency(tmp_path: Path) -> None:
+    """#155: a replay reports the same measured latency and model version the live call did."""
+    at = datetime(2026, 10, 20, tzinfo=UTC)
+    provenance = ModelProvenance(
+        "openai", "alias", at, "req", None, model_version="gpt-4o-2024-08-06", latency_ms=321.5
+    )
+    assert provenance_from_payload(provenance_payload(provenance)) == replace(
+        provenance, adapter="replay:openai"
+    )
+    legacy = ProvenancePayload.model_validate({"adapter": "a", "at": at.isoformat()})
+    assert provenance_from_payload(legacy).model_version is None
+    assert provenance_from_payload(legacy).latency_ms is None
