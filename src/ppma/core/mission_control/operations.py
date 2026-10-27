@@ -287,12 +287,19 @@ class MissionOperations:
                         plans.append(revoked)
                     continue
                 sequence = await ingested_sequence(self.state, space, watched)
-                if (
+                due = (
                     watched.watch.review_at <= now
                     and watched.watch_notified_revision != watched.task_revision
-                ) or sequence > watched.watch_notified_sequence:
+                )
+                if due or sequence > watched.watch_notified_sequence:
                     plans.append(
-                        review_wake(watched, now=now, wake_id=self.ids(), sequence=sequence)
+                        review_wake(
+                            watched,
+                            now=now,
+                            wake_id=self.ids(),
+                            sequence=sequence,
+                            due=due,
+                        )
                     )
             return merge_watch_plans(plans)
         if op.kind == "mission.transport":
@@ -680,7 +687,13 @@ class MissionOperations:
         wakes: tuple[MissionWrite, ...] = ()
         if operation is wire.ControlOperation.REVOKE:
             for record in await self.state.list(space, prefix=keys.ROUTES_PREFIX):
-                route = parse_mission_record(record.key, record.value)
+                try:
+                    route = parse_mission_record(record.key, record.value)
+                except ValueError:
+                    # Mission state deliberately retains unreadable records; one must not stop
+                    # this revocation or every other watch in the poll (#170 review F19).
+                    logger.warning("unreadable mission route %s skipped by revoke", record.key)
+                    continue
                 if route is not None and getattr(route, "task_id", None) == task.task_id:
                     withdrawn.append(
                         route.model_copy(
@@ -692,7 +705,11 @@ class MissionOperations:
                         )
                     )
             for record in await self.state.list(space, prefix=keys.SCOPES_PREFIX):
-                grant = MissionScope.model_validate(record.value)
+                try:
+                    grant = MissionScope.model_validate(record.value)
+                except ValidationError:
+                    logger.warning("unreadable mission scope %s skipped by revoke", record.key)
+                    continue
                 if grant.task_id == task.task_id:
                     withdrawn.append(grant.model_copy(update={"revoked_at": now}))
             pending, wakes = await return_backlog(

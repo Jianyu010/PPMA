@@ -36,6 +36,7 @@ from ppma.missions.task_manager import (
     TaskSnapshot,
 )
 from ppma.storage.ports.read import StateReader, StateRecord
+from ppma_contracts.dispatches import DispatchStatus
 from ppma_contracts.ids import new_ulid
 
 logger = logging.getLogger(__name__)
@@ -111,18 +112,34 @@ class MissionHost:
 
     async def start_dispatch(self, space: str, dispatch_id: str) -> None:
         """Commission the existing Core-approved dispatch, never a Host-created goal."""
+        identity = (space, dispatch_id)
         try:
             await self.operation(space, "prepare", dispatch_id, dispatch_id=dispatch_id)
         except ValueError as exc:
             # A permanent refusal (an expired watch, a retired owner) must not abort the poll and
             # starve every other mission operation; the Core records its own refusal (#170 F10).
-            self._waiting.discard((space, dispatch_id))
-            logger.warning("mission dispatch %s cannot be prepared: %s", dispatch_id, exc)
+            # A dispatch the Core still holds queued may become preparable, so it stays tracked
+            # instead of being orphaned; one it refused or dropped leaves the waiting set (#170
+            # review F20).
+            if await self._dispatch_queued(space, dispatch_id):
+                self._waiting.add(identity)
+                logger.warning("mission dispatch %s is not ready to prepare: %s", dispatch_id, exc)
+            else:
+                self._waiting.discard(identity)
+                logger.warning("mission dispatch %s cannot be prepared: %s", dispatch_id, exc)
             return
-        if await self.state.get(space, keys.task_key(dispatch_id)) is None:
-            self._waiting.add((space, dispatch_id))
+        # A blocked prepare leaves the dispatch queued for the next poll; a committed refusal
+        # fails it without creating the task, so that dispatch must never be prepared again.
+        if await self.state.get(space, keys.task_key(dispatch_id)) is None and (
+            await self._dispatch_queued(space, dispatch_id)
+        ):
+            self._waiting.add(identity)
         else:
-            self._waiting.discard((space, dispatch_id))
+            self._waiting.discard(identity)
+
+    async def _dispatch_queued(self, space: str, dispatch_id: str) -> bool:
+        record = await self.state.get(space, records.dispatch_key(dispatch_id))
+        return record is not None and record.value.get("status") == DispatchStatus.QUEUED.value
 
     def peer(self, space: str) -> MissionPeer:
         """Inject authorized Host projections and the gateway-backed result callback."""

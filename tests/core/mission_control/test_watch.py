@@ -993,3 +993,182 @@ async def test_unreadable_records_do_not_stop_the_watch_work() -> None:
     assert await ingested_sequence(harness.state, SPACE, task) == 2
     wakes = await harness.state.list(SPACE, prefix="surface/wake/")
     assert len(wakes) == 1
+
+
+@pytest.mark.anyio
+async def test_an_input_wake_keeps_the_due_review_owed() -> None:
+    """An input wake must not consume a review date still in the future (#170 F18)."""
+    from ppma.common.mission_protocol import ExecutionCondition, TaskLifecycle
+    from ppma.core.ingestor.progress import progress_key
+    from ppma.core.mission_control.models import MissionInput
+    from ppma.core.mission_control.operations import MissionOperation, MissionOperations
+    from ppma.core.mission_control.plan import MissionCommit, MissionWrite
+    from tests.core.commander import helpers
+    from tests.core.facade.test_mission_messages import AT, SPACE, TASK_ID, Harness
+
+    watch = _spec()
+    assert watch.review_at > NOW
+    harness = Harness()
+    task = await harness.task(
+        watch=watch, lifecycle=TaskLifecycle.WAITING, execution=ExecutionCondition.STOPPED
+    )
+    incoming = MissionInput(
+        task_id=TASK_ID, event_id="event", ledger_seq=1, registered_at=AT, updated_at=AT
+    )
+    await harness.committer.commit_mission(
+        SPACE, MissionCommit(records=(task, incoming)), trigger="test.seed"
+    )
+    await harness.committer.commit_mission(
+        SPACE,
+        MissionCommit(
+            extra=(
+                MissionWrite(
+                    progress_key("event"),
+                    {
+                        "event_id": "event",
+                        "at": AT.isoformat(),
+                        "ingestion": {"status": "committed"},
+                    },
+                ),
+                MissionWrite(
+                    "surface/entries/situation",
+                    helpers.entry("situation").model_dump(mode="json"),
+                ),
+            )
+        ),
+        trigger="test.progress",
+    )
+    instant = NOW
+    operations = MissionOperations(
+        harness.committer,
+        harness.state,
+        harness.ledger,
+        ids=lambda: next(harness.ids),
+        clock=lambda: instant,
+    )
+    poll = MissionOperation(kind="mission.watch_poll", task_id="all")
+
+    await operations.handle(SPACE, poll)
+    woken = await harness.stored("mission_tasks/" + TASK_ID)
+    assert woken["watch_notified_sequence"] == 1
+    assert woken["watch_notified_revision"] is None
+
+    instant = watch.review_at
+    await operations.handle(SPACE, poll)
+    reviewed = await harness.stored("mission_tasks/" + TASK_ID)
+    assert reviewed["watch_notified_revision"] == task.task_revision
+    assert len(await harness.state.list(SPACE, prefix="surface/wake/")) == 2
+
+
+@pytest.mark.anyio
+async def test_unreadable_routes_and_grants_do_not_stop_expiry_or_extend() -> None:
+    """A retained unreadable row must not wedge revocation or extension (#170 F19)."""
+    from ppma.common import mission_protocol as wire
+    from ppma.core.mission_control import keys
+    from ppma.core.mission_control.operations import MissionOperation, MissionOperations
+    from ppma.core.mission_control.plan import MissionCommit, MissionWrite
+    from ppma.core.mission_control.watch_plans import reschedule
+    from tests.core.commander import helpers
+    from tests.core.facade.test_mission_messages import SPACE, TASK_ID, Harness
+
+    harness = Harness()
+    watch = _spec()
+    task = await harness.task(
+        watch=watch, lifecycle=wire.TaskLifecycle.WAITING, execution=wire.ExecutionCondition.STOPPED
+    )
+    await harness.committer.commit_mission(
+        SPACE,
+        MissionCommit(
+            records=(task,),
+            extra=(
+                MissionWrite(keys.ROUTES_PREFIX + "broken", {"route_id": "broken"}),
+                MissionWrite(keys.SCOPES_PREFIX + "broken", {"scope_id": "broken"}),
+            ),
+        ),
+        trigger="test.seed",
+    )
+    await harness.committer.commit_mission(
+        SPACE,
+        MissionCommit(
+            extra=(
+                MissionWrite(
+                    "surface/entries/situation",
+                    helpers.entry("situation").model_dump(mode="json"),
+                ),
+            )
+        ),
+        trigger="test.owner",
+    )
+
+    extended = watch.model_copy(
+        update={"until": NOW + timedelta(days=12), "review_at": NOW + timedelta(days=9)}
+    )
+    assert await reschedule(harness.state, SPACE, task, extended, now=NOW) is not None
+
+    operations = MissionOperations(
+        harness.committer,
+        harness.state,
+        harness.ledger,
+        ids=lambda: next(harness.ids),
+        clock=lambda: watch.until,
+    )
+    await operations.handle(SPACE, MissionOperation(kind="mission.watch_poll", task_id="all"))
+
+    ended = await harness.stored("mission_tasks/" + TASK_ID)
+    assert ended["lifecycle"] == "revoked"
+
+
+@pytest.mark.anyio
+async def test_an_input_sort_key_survives_a_malformed_ledger_sequence() -> None:
+    """A retained input with a non-integer ledger_seq must not break the sort (#170 F21)."""
+    from ppma.core.ingestor.progress import progress_key
+    from ppma.core.mission_control import keys
+    from ppma.core.mission_control.models import MissionInput
+    from ppma.core.mission_control.operations import MissionOperation, MissionOperations
+    from ppma.core.mission_control.plan import MissionCommit, MissionWrite
+    from ppma.core.mission_control.watch_plans import ingested_sequence
+    from tests.core.commander import helpers
+    from tests.core.facade.test_mission_messages import AT, SPACE, TASK_ID, Harness
+
+    harness = Harness()
+    task = await harness.task(watch=_spec(), watch_notified_sequence=0)
+    incoming = MissionInput(
+        task_id=TASK_ID, event_id="event", ledger_seq=2, registered_at=AT, updated_at=AT
+    )
+    broken = MissionWrite(
+        keys.inputs_prefix(TASK_ID) + "broken", {"task_id": TASK_ID, "ledger_seq": "two"}
+    )
+    await harness.committer.commit_mission(
+        SPACE, MissionCommit(records=(task, incoming), extra=(broken,)), trigger="test.seed"
+    )
+    await harness.committer.commit_mission(
+        SPACE,
+        MissionCommit(
+            extra=(
+                MissionWrite(
+                    progress_key("event"),
+                    {
+                        "event_id": "event",
+                        "at": AT.isoformat(),
+                        "ingestion": {"status": "committed"},
+                    },
+                ),
+                MissionWrite(
+                    "surface/entries/situation",
+                    helpers.entry("situation").model_dump(mode="json"),
+                ),
+            )
+        ),
+        trigger="test.progress",
+    )
+
+    assert await ingested_sequence(harness.state, SPACE, task) == 2
+    operations = MissionOperations(
+        harness.committer,
+        harness.state,
+        harness.ledger,
+        ids=lambda: next(harness.ids),
+        clock=lambda: NOW,
+    )
+    await operations.handle(SPACE, MissionOperation(kind="mission.watch_poll", task_id="all"))
+    assert len(await harness.state.list(SPACE, prefix="surface/wake/")) == 1

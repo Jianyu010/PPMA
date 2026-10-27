@@ -21,7 +21,7 @@ from ppma.core.mission_control.models import (
 from ppma.core.mission_control.plan import MissionCommit, MissionWrite
 from ppma.core.mission_control.watch import WatchSpec
 from ppma.core.surface.entry import Entry
-from ppma.storage.ports.read import StateReader
+from ppma.storage.ports.read import StateReader, StateRecord
 
 logger = logging.getLogger(__name__)
 
@@ -135,20 +135,38 @@ async def reschedule(
     # with its own shorter expiry) keeps the bound the owner approved: extending the watch must
     # never widen or truncate an authorization it did not create (#170 review F2).
     for row in await state.list(space, prefix=keys.SCOPES_PREFIX):
-        grant = MissionScope.model_validate(row.value)
+        try:
+            grant = MissionScope.model_validate(row.value)
+        except ValidationError:
+            # An unrelated unreadable grant must not block every watch extension (#170 F19).
+            logger.warning("unreadable mission scope %s skipped by watch extend", row.key)
+            continue
         if grant.live and grant.scope_id == task.watch_scope_id:
             grants.append(grant.model_copy(update={"expires_at": watch.until}))
     for row in await state.list(space, prefix=keys.ROUTES_PREFIX):
-        route = MissionRoute.model_validate(row.value)
+        try:
+            route = MissionRoute.model_validate(row.value)
+        except ValidationError:
+            logger.warning("unreadable mission route %s skipped by watch extend", row.key)
+            continue
         if route.delivering and route.route_id == task.watch_route_id:
             routes.append(route.model_copy(update={"expires_at": watch.until}))
     return MissionCommit(records=(*changed, *grants, *routes))
 
 
 def review_wake(
-    task: MissionTask, *, now: datetime, wake_id: str, sequence: int = 0
+    task: MissionTask,
+    *,
+    now: datetime,
+    wake_id: str,
+    sequence: int = 0,
+    due: bool = False,
 ) -> MissionCommit:
-    """A due date means ask the Commander, never invent an all-clear from silence."""
+    """A due date means ask the Commander, never invent an all-clear from silence.
+
+    Only a wake that covers the due review consumes it: an input-driven wake leaves
+    ``watch_notified_revision`` alone so the review date still asks for a decision (#170 F18).
+    """
     assert task.watch is not None
     note = WakeNote(
         kinds=("mission_watch",), refs=(task.task_id, task.watch.owner_entry), at=now
@@ -161,13 +179,21 @@ def review_wake(
         records=(
             task.model_copy(
                 update={
-                    "watch_notified_revision": task.task_revision,
+                    "watch_notified_revision": (
+                        task.task_revision if due else task.watch_notified_revision
+                    ),
                     "watch_notified_sequence": sequence,
                 }
             ),
         ),
         extra=(MissionWrite("surface/wake/" + wake_id, note),),
     )
+
+
+def _ledger_order(row: StateRecord) -> int:
+    """Sort unreadable input rows last instead of raising before validation (#170 F21)."""
+    value = row.value.get("ledger_seq")
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
 async def ingested_sequence(state: StateReader, space: str, task: MissionTask) -> int:
@@ -181,7 +207,7 @@ async def ingested_sequence(state: StateReader, space: str, task: MissionTask) -
     probed = 0
     rows = sorted(
         await state.list(space, prefix=keys.inputs_prefix(task.task_id)),
-        key=lambda row: int(row.value.get("ledger_seq", 0)),
+        key=_ledger_order,
     )
     for row in rows:
         try:
