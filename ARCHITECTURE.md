@@ -105,6 +105,14 @@ loopback: it labels its events `personal`, reports scheduling numbers and tags b
 and exposes `anki.add_note` only with `--allow-writes`, where every write is confirmed first and
 verified in the collection before its outcome claims success.
 
+`connectors/feishu` (#995, #1524) is a standalone Feishu/Lark connector that runs wherever the
+owner starts it. It reads the text messages of the chats its own self-built app was added to,
+labels them `personal`, and exposes exactly one write: `feishu.send_text`, `effect: send`, so every
+message is asked before it leaves and posts as the app's own bot identity (`acts_as:
+own_account`), never as the person. A send carries the command id as the provider's idempotency
+`uuid`, records its attempt before the message can leave, and settles an interrupted or ambiguous
+send from the chat's history — never by sending again.
+
 ### 2.3 Interfaces between components
 
 In-process calls today. The arrows are allowed directions; under #152 each becomes a Protocol in
