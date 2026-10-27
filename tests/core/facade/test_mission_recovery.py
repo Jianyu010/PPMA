@@ -50,6 +50,7 @@ from ppma.core.mission_control.models import (
     MissionControl,
     MissionOutbox,
     MissionRecord,
+    MissionResourceLock,
     MissionRoute,
     MissionScan,
     MissionScope,
@@ -111,6 +112,7 @@ def _task(
     checkpoint_ref: str | None = None,
     scope_ids: tuple[str, ...] = (),
     resource_locks: tuple[str, ...] = (),
+    deadline_at: datetime | None = None,
     at: datetime = NOW,
 ) -> MissionTask:
     """One committed task record; ``READY`` with a checkpoint and no locks is resumable."""
@@ -129,6 +131,7 @@ def _task(
         scope_ids=scope_ids,
         resource_locks=resource_locks,
         checkpoint_ref=checkpoint_ref,
+        deadline_at=deadline_at,
         created_at=at,
         updated_at=at,
     )
@@ -211,6 +214,30 @@ def _outbox(
     )
 
 
+def _control(
+    control_id: str,
+    message_id: str,
+    *,
+    task_id: str = "task-1",
+    operation: ControlOperation = ControlOperation.START,
+    at: datetime = NOW,
+) -> MissionControl:
+    """One committed control, already handed its own send intent by the same commit."""
+    return MissionControl(
+        control_id=control_id,
+        message_id=message_id,
+        task_id=task_id,
+        operation=operation,
+        request_revision=1,
+        current_epoch=1,
+        target_epoch=1,
+        commit_ref=f"commit:{control_id}",
+        state=ControlState.COMMITTED,
+        created_at=at,
+        updated_at=at,
+    )
+
+
 def _route(
     route_id: str,
     task_id: str,
@@ -245,6 +272,16 @@ def _scan(route_id: str, task_id: str, *, boundary: int = 80, cursor: int = 85) 
         cursor=cursor,
         live_joined=True,
         updated_at=NOW,
+    )
+
+
+def _lock(canonical_key: str, task_id: str) -> MissionResourceLock:
+    """One Core-owned business mutex held by ``task_id`` (§13.3)."""
+    return MissionResourceLock(
+        canonical_key=canonical_key,
+        task_id=task_id,
+        owner_epoch=1,
+        acquired_at=NOW,
     )
 
 
@@ -1151,3 +1188,370 @@ async def test_held_names_every_block_that_stops_a_resume() -> None:
         "task-revoked: scope or grant no longer authorizes a start",
         "task-unconfirmed: execution not confirmed unable to continue",
     )
+
+
+# ------------------------------------------- E: a lifetime that ran out (§17, PPMA#171)
+
+
+@pytest.mark.anyio
+async def test_a_restart_ends_a_task_whose_lifetime_ran_out() -> None:
+    """A mission past its committed deadline is ended by the restart, with its reason recorded.
+
+    Ending it is one commit with everything the dead mission still owned: the task's own terminal
+    record, the routes it may no longer deliver on, the business mutex it held, and the send intent
+    a restart would otherwise re-deliver — so no start of an expired mission is ever duplicated.
+    """
+    gone = _uid("task-lifetime-out")
+    live = _uid("task-lifetime-live")
+    recovery, state, seam = await _harness(
+        _task(gone, checkpoint_ref="cp-gone", deadline_at=NOW - timedelta(seconds=1)),
+        _task(live, checkpoint_ref="cp-live"),
+        _lock("code:repo/A:pr/1", gone),
+        _route("route-gone", gone),
+        _outbox("message-gone", task_id=gone, state=OutboxState.SENT),
+        _outbox("message-live", task_id=live, state=OutboxState.SENT),
+    )
+
+    survey = await recovery.survey(SPACE)
+    assert survey.ended == (gone,)
+    assert survey.resume == (live,)
+    # What the commit will block is not what the survey hands over: the intent of the mission
+    # this survey reports as ended is not owed, while the live task's own still is (#1761 F5).
+    assert survey.owed == ("message-live",)
+    assert not any(item.startswith(f"{gone}: ") for item in survey.held)
+    assert "route-gone" not in survey.scans
+
+    await recovery.resume(SPACE)
+
+    # One commit, and the expired task is not started by it: only the live task gets a control.
+    assert seam.commits == 1
+    plan = seam.plans[0]
+    written = sorted(
+        item.task_id
+        for item in plan.intents
+        if item.kind is OutboxKind.CONTROL and item.control_id is not None
+    )
+    assert written == [live]
+
+    stored = await _stored(state, keys.task_key(gone))
+    assert stored is not None
+    ended = MissionTask.model_validate(stored)
+    assert ended.lifecycle is TaskLifecycle.FAILED
+    assert ended.execution is ExecutionCondition.FAILED
+    assert ended.blocked_reason == mission_recovery.DEADLINE_REASON
+    assert mission_recovery.DEADLINE_REASON in ended.reasons
+
+    route = await _stored(state, keys.route_key("route-gone"))
+    assert route is not None
+    assert route["state"] == RouteState.RETIRED.value
+    assert route["retired_cause"] == mission_recovery.DEADLINE_REASON
+
+    assert await _stored(state, keys.lock_key("code:repo/A:pr/1")) is None
+    intent = await _stored(state, keys.outbox_key("message-gone"))
+    assert intent is not None
+    assert intent["state"] == OutboxState.BLOCKED.value
+    assert intent["blocked_cause"] == mission_recovery.DEADLINE_REASON
+
+
+@pytest.mark.anyio
+async def test_a_restart_holds_an_expired_task_whose_execution_is_unproven() -> None:
+    """A lifetime that ran out does not end a run whose end nothing has proven (§18, L03).
+
+    Ending it would release the mutex another live execution may still hold, so the restart says
+    why it cannot end the task and leaves every record where it is.
+    """
+    task_id = _uid("task-lifetime-unproven")
+    recovery, state, seam = await _harness(
+        _task(
+            task_id,
+            lifecycle=TaskLifecycle.RUNNING,
+            execution=ExecutionCondition.UNKNOWN,
+            binding=_binding("attempt-lifetime-unproven", status=ExecutionCondition.UNKNOWN),
+            checkpoint_ref="cp-unproven",
+            deadline_at=NOW - timedelta(seconds=1),
+        ),
+        _attempt("attempt-lifetime-unproven", task_id, ExecutionCondition.UNKNOWN),
+        _lock("code:repo/A:pr/2", task_id),
+    )
+
+    survey = await recovery.survey(SPACE)
+    assert survey.ended == ()
+    # Both reasons are kept: the deadline says why the task is no longer resumable, the
+    # unconfirmed execution says why it is still where it is (#1761 F4).
+    assert survey.held == (
+        f"{task_id}: execution not confirmed unable to continue",
+        f"{task_id}: mission deadline expired while its execution is unproven",
+    )
+    assert survey.resume == ()
+
+    await recovery.resume(SPACE)
+    assert seam.commits == 0
+    stored = await _stored(state, keys.task_key(task_id))
+    assert stored is not None
+    assert MissionTask.model_validate(stored).lifecycle is TaskLifecycle.RUNNING
+    assert await _stored(state, keys.lock_key("code:repo/A:pr/2")) is not None
+
+
+@pytest.mark.anyio
+async def test_a_held_expired_task_is_never_started_by_a_re_delivery() -> None:
+    """#1761 review F6: a lifetime that ran out withholds its start even when it cannot end it.
+
+    The expired task's execution is unproven, so this restart holds it instead of ending it. The
+    start that task still owed would then be re-armed and re-sent, beginning a mission the deadline
+    already forbade, so it is blocked with the deadline as its cause and is not handed over as
+    owed. The stop it also owed is re-armed: that execution may still be live (§18).
+    """
+    task_id = _uid("task-lifetime-held")
+    recovery, state, seam = await _harness(
+        _task(
+            task_id,
+            lifecycle=TaskLifecycle.RUNNING,
+            execution=ExecutionCondition.UNKNOWN,
+            binding=_binding("attempt-lifetime-held", status=ExecutionCondition.UNKNOWN),
+            checkpoint_ref="cp-held",
+            deadline_at=NOW - timedelta(seconds=1),
+        ),
+        _attempt("attempt-lifetime-held", task_id, ExecutionCondition.UNKNOWN),
+        _control(
+            "control-start", "message-start", task_id=task_id, operation=ControlOperation.START
+        ),
+        _control(
+            "control-revoke", "message-revoke", task_id=task_id, operation=ControlOperation.REVOKE
+        ),
+        _outbox(
+            "message-start",
+            task_id=task_id,
+            control_id="control-start",
+            state=OutboxState.SENT,
+            sent_at=NOW - timedelta(seconds=5),
+        ),
+        _outbox(
+            "message-revoke",
+            task_id=task_id,
+            control_id="control-revoke",
+            state=OutboxState.SENT,
+            sent_at=NOW - timedelta(seconds=4),
+        ),
+    )
+
+    survey = await recovery.survey(SPACE)
+    assert survey.ended == ()
+    assert survey.owed == ("message-revoke",)
+    assert f"{task_id}: mission deadline expired while its execution is unproven" in survey.held
+
+    await recovery.resume(SPACE)
+    assert seam.commits == 1
+    written = {
+        record.message_id: record.state
+        for record in seam.plans[0].intents
+        if record.kind is OutboxKind.CONTROL
+    }
+    assert written == {
+        "message-start": OutboxState.BLOCKED,
+        "message-revoke": OutboxState.PENDING,
+    }
+
+    start = await _stored(state, keys.outbox_key("message-start"))
+    assert start is not None
+    assert start["state"] == OutboxState.BLOCKED.value
+    assert start["blocked_cause"] == mission_recovery.DEADLINE_REASON
+
+    revoke = await _stored(state, keys.outbox_key("message-revoke"))
+    assert revoke is not None
+    assert revoke["state"] == OutboxState.PENDING.value
+    assert datetime.fromisoformat(revoke["next_due_at"]) == NOW
+
+
+@pytest.mark.anyio
+async def test_an_unreadable_control_does_not_re_arm_its_owed_start() -> None:
+    """#1761 review F7: the operation is read from the intent's message when its record is blind.
+
+    A control record that does not parse must not read as "no operation": the intent still owes a
+    start, and the restart withholds it as it withholds a readable one. A pause it also owed is
+    still re-armed, because that execution may be live and only the intent says so.
+    """
+    task_id = _uid("task-lifetime-blind")
+    paused = _outbox(
+        "message-pause",
+        task_id=task_id,
+        control_id="control-blind-pause",
+        state=OutboxState.SENT,
+        sent_at=NOW - timedelta(seconds=4),
+    ).model_copy(update={"body": {"type": "task.control", "payload": {"operation": "pause"}}})
+    recovery, state, seam = await _harness(
+        _task(
+            task_id,
+            lifecycle=TaskLifecycle.RUNNING,
+            execution=ExecutionCondition.UNKNOWN,
+            binding=_binding("attempt-lifetime-blind", status=ExecutionCondition.UNKNOWN),
+            checkpoint_ref="cp-blind",
+            deadline_at=NOW - timedelta(seconds=1),
+        ),
+        _attempt("attempt-lifetime-blind", task_id, ExecutionCondition.UNKNOWN),
+        _outbox(
+            "message-start",
+            task_id=task_id,
+            control_id="control-blind-start",
+            state=OutboxState.SENT,
+            sent_at=NOW - timedelta(seconds=5),
+        ).model_copy(update={"body": {"type": "task.control", "payload": {"operation": "start"}}}),
+        paused,
+    )
+    for control_id in ("control-blind-start", "control-blind-pause"):
+        await state.commit(
+            SPACE,
+            [
+                StateChange(
+                    key=keys.control_key(control_id),
+                    value={"schema_version": 99, "control_id": control_id, "task_id": task_id},
+                )
+            ],
+            _provenance(),
+        )
+
+    survey = await recovery.survey(SPACE)
+    assert survey.ended == ()
+    assert survey.owed == ("message-pause",)
+    assert f"{task_id}: mission deadline expired but a mission record is unreadable" in survey.held
+
+    await recovery.resume(SPACE)
+    assert seam.commits == 1
+    written = {
+        record.message_id: record.state
+        for record in seam.plans[0].intents
+        if record.kind is OutboxKind.CONTROL
+    }
+    assert written == {
+        "message-start": OutboxState.BLOCKED,
+        "message-pause": OutboxState.PENDING,
+    }
+
+
+@pytest.mark.anyio
+async def test_an_unreadable_record_holds_the_expired_task_it_names() -> None:
+    """#1761 review F1: an expiry it cannot prove is no expiry, whatever the deadline says.
+
+    The readable records say the mission is over and its execution stopped, but one record for
+    that same task does not parse. Ending it would release the mutex and retire the routes on the
+    strength of a record recovery only half understood (§18).
+    """
+    task_id = _uid("task-lifetime-unreadable")
+    recovery, state, seam = await _harness(
+        _task(task_id, checkpoint_ref="cp-unreadable", deadline_at=NOW - timedelta(seconds=1)),
+        _lock("code:repo/A:pr/9", task_id),
+        _route("route-unreadable", task_id),
+    )
+    bad: dict[str, Any] = {"schema_version": 99, "task_id": task_id, "attempt_id": "attempt-bad"}
+    await state.commit(
+        SPACE, [StateChange(key=keys.attempt_key(_uid("attempt-bad")), value=bad)], _provenance()
+    )
+
+    survey = await recovery.survey(SPACE)
+    assert survey.ended == ()
+    assert survey.held == (
+        f"{task_id}: a mission record is unreadable",
+        f"{task_id}: mission deadline expired but a mission record is unreadable",
+    )
+    assert survey.resume == ()
+
+    await recovery.resume(SPACE)
+    assert seam.commits == 0
+    assert await _stored(state, keys.lock_key("code:repo/A:pr/9")) is not None
+    route = await _stored(state, keys.route_key("route-unreadable"))
+    assert route is not None
+    assert route["state"] == RouteState.ACTIVE.value
+
+
+@pytest.mark.anyio
+async def test_an_unreadable_record_naming_no_task_holds_every_expiry() -> None:
+    """#1761 review F1: a record whose task id could not be read may belong to any task."""
+    gone = _uid("task-lifetime-anonymous")
+    recovery, state, seam = await _harness(
+        _task(gone, checkpoint_ref="cp-anonymous", deadline_at=NOW - timedelta(seconds=1)),
+        _lock("code:repo/A:pr/10", gone),
+    )
+    await state.commit(
+        SPACE,
+        [
+            StateChange(
+                key=keys.attempt_key(_uid("attempt-anonymous")), value={"schema_version": 99}
+            )
+        ],
+        _provenance(),
+    )
+
+    survey = await recovery.survey(SPACE)
+    assert survey.ended == ()
+    assert f"{gone}: mission deadline expired but a mission record is unreadable" in survey.held
+
+    await recovery.resume(SPACE)
+    assert seam.commits == 0
+    assert await _stored(state, keys.lock_key("code:repo/A:pr/10")) is not None
+
+
+@pytest.mark.anyio
+async def test_an_expired_task_the_lifecycle_will_not_fail_is_held_with_its_reason() -> None:
+    """#1761 review F2: a refused failure step leaves the task visible, never silently unparked.
+
+    An already revoked task's failure is no transition — it is terminal — so nothing is written
+    for it. It must still say why the survey leaves it alone instead of dropping out of every
+    list the restart reports.
+    """
+    task_id = _uid("task-lifetime-refused")
+    recovery, state, seam = await _harness(
+        _task(
+            task_id,
+            lifecycle=TaskLifecycle.REVOKED,
+            execution=ExecutionCondition.STOPPED,
+            checkpoint_ref="cp-refused",
+            deadline_at=NOW - timedelta(seconds=1),
+        ),
+        _lock("code:repo/A:pr/11", task_id),
+    )
+
+    survey = await recovery.survey(SPACE)
+    assert survey.ended == ()
+    assert survey.held == (
+        f"{task_id}: mission deadline expired but its lifecycle refused the failure step",
+    )
+    assert survey.resume == ()
+
+    await recovery.resume(SPACE)
+    assert seam.commits == 0
+    assert await _stored(state, keys.lock_key("code:repo/A:pr/11")) is not None
+
+
+@pytest.mark.anyio
+async def test_a_task_is_not_held_by_a_lock_the_same_restart_releases() -> None:
+    """#1761 review F3: the mutex expiry releases must not park the task waiting for it.
+
+    The waiting task's own start is safe: the commit that deletes the expired holder's lock is the
+    same commit that starts it, so leaving it parked would wait for a later, unrelated restart.
+    """
+    gone = _uid("task-lifetime-holder")
+    waiting = _uid("task-lifetime-waiter")
+    recovery, state, seam = await _harness(
+        _task(
+            gone,
+            checkpoint_ref="cp-holder",
+            resource_locks=("code:repo/A:pr/12",),
+            deadline_at=NOW - timedelta(seconds=1),
+        ),
+        _task(waiting, checkpoint_ref="cp-waiter", resource_locks=("code:repo/A:pr/12",)),
+        _lock("code:repo/A:pr/12", gone),
+    )
+
+    survey = await recovery.survey(SPACE)
+    assert survey.ended == (gone,)
+    assert survey.resume == (waiting,)
+    assert not any(item.startswith(f"{waiting}: ") for item in survey.held)
+
+    await recovery.resume(SPACE)
+    plan = seam.plans[0]
+    written = sorted(
+        item.task_id
+        for item in plan.intents
+        if item.kind is OutboxKind.CONTROL and item.control_id is not None
+    )
+    assert written == [waiting]
+    assert await _stored(state, keys.lock_key("code:repo/A:pr/12")) is None
