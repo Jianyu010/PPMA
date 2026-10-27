@@ -16,6 +16,7 @@ from ppma.hyper_agent.ports import (
     AskAnswer,
     AskRequest,
     ModelProvenance,
+    NotClearedError,
     Usage,
 )
 from tests.hyper_agent.conformance.factories import fake_agent_factory
@@ -34,6 +35,7 @@ from tests.hyper_agent.conformance.kit import (
     check_one_reask,
     check_options_shape,
     check_text_shape,
+    check_trust,
 )
 
 FIXED_TIME = datetime(2026, 10, 16, 8, 0, 0, tzinfo=UTC)
@@ -115,6 +117,38 @@ def test_honesty_rejects_a_wrapper_mark_the_answer_does_not_carry() -> None:
     """
     with pytest.raises(AssertionError, match=r"provenance\.adapter="):
         check_honesty(fake_agent_factory, expected_marks=("record:fake", "replay:fake"))
+
+
+class StampRefusingAgent:
+    """A factory that refuses any labelled request, even one the owner has cleared.
+
+    R8 says labelling alone never changes an answer (ADR-0033): only the trust boundary may
+    refuse. An adapter that refuses on the label is a broken adapter for that rule.
+    """
+
+    def __init__(self, script: EngineScript) -> None:
+        self._script = script
+
+    @property
+    def name(self) -> str:
+        return "stamp-refusing"
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        if request.sensitivity:
+            raise NotClearedError(
+                "refused because the request carries a label",
+                engine=self.name,
+                level="cloud",
+                missing=request.sensitivity,
+                task=request.task,
+            )
+        return await fake_agent_factory(self._script).ask(request)
+
+
+def test_trust_check_rejects_an_adapter_that_refuses_every_labelled_request() -> None:
+    """R8 must bite on over-refusal, not only on a leaked or mislabelled answer."""
+    with pytest.raises(AssertionError, match="trust: a stamped request was refused"):
+        check_trust(StampRefusingAgent)
 
 
 def test_agent_conformance_base_is_not_collected() -> None:
