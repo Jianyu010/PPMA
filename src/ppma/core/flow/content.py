@@ -8,11 +8,14 @@ No matched value is returned or written into audit notes.
 
 import re
 import unicodedata
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from ppma.core.surface.entry import Entry
+
+# A work URI's own separators: ``code://github/<owner>/<repo>/issues/<n>``.
+_URI_PARTS = re.compile(r"[/#?=&]+")
 
 # Domain-free: numbers (including ratios/ranges) followed by a unit, or currency amounts.
 _MEASUREMENT = re.compile(
@@ -68,6 +71,21 @@ def _contains(text: str, token: str) -> bool:
     return False
 
 
+def work_parts(entries: Iterable[Entry], app: str) -> frozenset[str]:
+    """What ``app`` already knows of its own work: each URI it reported and every part of it.
+
+    An account handle or a repository owner sits inside every work URI and on many entries of
+    other apps; sent back to the app that reported the URI, it copies nothing (#1764)."""
+    parts: set[str] = set()
+    for entry in entries:
+        if not entry.active or entry.hold is None or entry.source_app != app:
+            continue
+        parts.add(normalize(entry.hold.work))
+        parts.update(normalize(part) for part in _URI_PARTS.split(entry.hold.work))
+    parts.discard("")
+    return frozenset(parts)
+
+
 @dataclass(frozen=True, slots=True)
 class ContentIndex:
     """Fingerprints of the external entries actually shown to this Commander."""
@@ -100,15 +118,23 @@ class ContentIndex:
                 indexed.append((entry.entry_id, frozenset(tokens)))
         return cls(tuple(indexed))
 
-    def copied_from(self, args: Mapping[str, Any], rationale: str = "") -> tuple[str, ...]:
-        """Entry ids with exact copied content; never conflate separate outgoing fields."""
+    def copied_from(
+        self, args: Mapping[str, Any], rationale: str = "", *, known: frozenset[str] = frozenset()
+    ) -> tuple[str, ...]:
+        """Entry ids with exact copied content; never conflate separate outgoing fields.
+
+        ``known`` are tokens the receiving app already has (``work_parts``): never copied."""
         outgoing = tuple(normalize(text) for text in (*texts(args), rationale))
         return tuple(
             entry_id
             for entry_id, tokens in self.entries
-            if any(_contains(text, token) for text in outgoing for token in tokens)
+            if any(_contains(text, token) for text in outgoing for token in tokens - known)
         )
 
-    def copied_args(self, args: Mapping[str, Any]) -> tuple[str, ...]:
+    def copied_args(
+        self, args: Mapping[str, Any], *, known: frozenset[str] = frozenset()
+    ) -> tuple[str, ...]:
         """The argument names whose own text copies a visible entry, in argument order."""
-        return tuple(name for name, value in args.items() if self.copied_from({name: value}))
+        return tuple(
+            name for name, value in args.items() if self.copied_from({name: value}, known=known)
+        )

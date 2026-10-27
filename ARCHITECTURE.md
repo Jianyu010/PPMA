@@ -226,7 +226,11 @@ recorded. The `/_local` observation routes (`api/local.py`: ledger, status, sett
 serve loopback clients and the owner only.
 
 It also serves **PPMA's own GUI** (`api/gui.py`, static files in `api/gui_assets/`) at `/app/`: the
-feed, model setup, linked apps and import. **Import is live** (`api/imports.py`, #354): PPMA keeps
+feed, model setup, linked apps and import. Model setup saves named API connections — a name, base
+URL, model and its own keychain entry per endpoint, listed above each slot and claimed by
+`POST /_local/engines/{slot}/activate-profile`, never by saving (#1464); what a slot runs is read
+back from the server, so the selector is always a draft. **Import is live** (`api/imports.py`,
+#354): PPMA keeps
 uploaded files content-addressed in the data directory (`storage/adapters/files.py`, through
 `Core.store_file`, the Committer's only non-state write) and posts them as one import session of
 the app `files` on the doorbell (`import.item` per file, `files://sha256/<hex>` as its resource).
@@ -472,7 +476,9 @@ modules and their record shapes; its §12 lists where the code deviates from the
   sources, and effect plans retain them for execution-time checks. Matched entries participate
   in optimistic validation. Normalization folds Unicode/case, surrounding punctuation and
   digit/letter spacing; apostrophes inside words are not quote delimiters. This deterministic
-  safeguard does not detect paraphrases, inferred facts or short generic values.
+  safeguard does not detect paraphrases, inferred facts or short generic values. The URIs of
+  work the target app reported, and their parts (`work_parts`), are not fingerprints for that
+  app: they are its own information (#1764).
 - **Flow policy** (`core/flow/`, ADR-0033) ─ every entry records the `(app, type)` of the events
   that shaped it; labels come from the manifests' `sensitivity` and the owner's labels (unknown
   counts as every sensitive label); the Commander withholds a command whose flow (its bound

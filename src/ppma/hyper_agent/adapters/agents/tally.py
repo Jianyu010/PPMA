@@ -12,6 +12,16 @@ the latest ``RECENT_REFUSALS`` are kept with their task, engine, level and missi
 (``refused``), so the home screen can say what was set aside while it still applies (#530).
 ``snapshot`` renders the tally for ``/_local/status``. The wrapper changes no request and no answer.
 
+``classes`` splits the same take by service class (#154, #161): System-1 and System-2 asks each
+get their ask and call counts, their re-asks, the mean wall latency of their completed answers,
+the provider-reported cost (``None`` when any answer's cost was unknown) and their failures and
+engine refusals. A fallback — the runtime answering a System-1 ask on the main engine because its
+System-1 slot refused or failed — is invisible above the runtime, so the runtime reports each one
+to ``note_fallback``; until a runtime agent is known to be behind the tally (``observe_fallbacks``)
+the ``fallbacks`` and ``fallback_rate`` fields are ``None``, a measurement not made, never zero.
+These are the numbers the Core surfaces and the nightly tier compares; they carry no prompt or
+context text.
+
 ``CallCap`` caps a take's engine calls (the nightly soak, #442). ``CappedAgent`` sits at the engine
 edge, under the call policy, so every attempt counts when it is sent: a failed attempt and each of
 the policy's retries included (a cassette hit too, which only ``replay`` has). Once ``max_calls``
@@ -27,6 +37,7 @@ may be conservatively refused even if final usage proves smaller. A cancelled/un
 in-flight ask retains its reservation because actual egress cannot be confirmed.
 """
 
+import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -43,7 +54,9 @@ from ppma.hyper_agent.ports import (
     BudgetExhaustedError,
     InferenceError,
     NotClearedError,
+    ServiceClass,
     TransientInferenceError,
+    service_class,
 )
 
 RECENT_REFUSALS = 50
@@ -209,6 +222,60 @@ class _Side:
         }
 
 
+@dataclass(slots=True)
+class _ClassCounts:
+    """What one service class cost and how it answered, at the take's edge (#161).
+
+    ``seconds`` is the wall time of the answers only: a failed ask has no completed round trip
+    to time, and is counted in ``failures`` instead. ``cost_known`` follows ``Usage``: one answer
+    whose engine did not report a cost makes the class's cost unknown, never a smaller sum.
+    ``fallbacks`` is counted by the runtime agent that holds the System-1 slot (``note_fallback``),
+    so ``render`` reports it as ``None`` when no such agent is behind the tally.
+    """
+
+    asks: int = 0
+    calls: int = 0
+    seconds: float = 0.0
+    cost_usd: float = 0.0
+    cost_known: bool = True
+    fallbacks: int = 0
+    refusals: int = 0
+    transient: int = 0
+    permanent: int = 0
+
+    def answered(self, answer: AskAnswer, seconds: float) -> None:
+        self.asks += 1
+        self.calls += answer.calls
+        self.seconds += max(0.0, seconds)
+        if answer.usage.cost_known:
+            self.cost_usd += answer.usage.cost_usd
+        else:
+            self.cost_known = False
+
+    def failed(self, exc: Exception) -> None:
+        if isinstance(exc, TransientInferenceError):
+            self.transient += 1
+            return
+        self.permanent += 1
+        if isinstance(exc, NotClearedError):
+            self.refusals += 1
+
+    def render(self, *, observed_fallbacks: bool) -> dict[str, Any]:
+        return {
+            "asks": self.asks,
+            "calls": self.calls,
+            "reasks": max(0, self.calls - self.asks),
+            "mean_latency_ms": round(self.seconds * 1000 / self.asks, 1) if self.asks else None,
+            "cost_usd": round(self.cost_usd, 6) if self.asks and self.cost_known else None,
+            "fallbacks": self.fallbacks if observed_fallbacks else None,
+            "fallback_rate": (
+                round(self.fallbacks / self.asks, 4) if observed_fallbacks and self.asks else None
+            ),
+            "refusals": self.refusals,
+            "failures": {"transient": self.transient, "permanent": self.permanent},
+        }
+
+
 class TallyAgent:
     """Counts each answer as live or a cassette hit; see the module docstring.
 
@@ -237,6 +304,8 @@ class TallyAgent:
         self._misses = 0
         self._failures = {"transient": 0, "permanent": 0, "not_cleared": 0}
         self._tasks: dict[str, dict[str, int]] = {}
+        self._classes = {klass: _ClassCounts() for klass in ServiceClass}
+        self._observes_fallbacks = False
 
     @property
     def name(self) -> str:
@@ -251,9 +320,21 @@ class TallyAgent:
         """``other`` with its asks counted in this tally (a mission's own agent, #164)."""
         return _Counted(self, CappedAgent(other, self._cap) if self._cap else other)
 
+    def observe_fallbacks(self, available: bool = True) -> None:
+        """Note whether a runtime agent that can fall back is behind this tally now (#161).
+
+        Without it a class's ``fallbacks``/``fallback_rate`` report ``None``: the take may have
+        had no fallback route at all, so a zero would claim a measurement it never made. The
+        runtime reports changes (``bind_fallback_route``): a System-1 engine connected or
+        cleared later turns the measurement on or off with it.
+        """
+        self._observes_fallbacks = available
+
     async def counted(self, agent: Agent, request: AskRequest) -> AskAnswer:
         """Ask ``agent`` and count the answer in this tally."""
         task = self._tasks.setdefault(request.task, dict.fromkeys(_TASK_COUNTS, 0))
+        klass = self._classes[service_class(request)]
+        started = time.perf_counter()
         try:
             answer = await agent.ask(request)
         except ReplayMiss:
@@ -262,6 +343,7 @@ class TallyAgent:
         except Exception as exc:
             kind = "transient" if isinstance(exc, TransientInferenceError) else "permanent"
             self._failures[kind] += 1
+            klass.failed(exc)
             task[kind] += 1
             if isinstance(exc, NotClearedError):
                 self._failures["not_cleared"] += 1
@@ -277,6 +359,7 @@ class TallyAgent:
                 )
             raise
         hit = answer.provenance.adapter.startswith(REPLAY_MARK)
+        klass.answered(answer, time.perf_counter() - started)
         (self._hits if hit else self._live).add(answer)
         task["hits" if hit else "live"] += 1
         task["calls"] += answer.calls
@@ -288,9 +371,20 @@ class TallyAgent:
                 task[f"cache_{side}_tokens"] += tokens
         return answer
 
+    def note_fallback(self, klass: ServiceClass) -> None:
+        """Count one ask the runtime answered on its fallback engine (#161).
+
+        ``RuntimeAgent`` calls this when its System-1 slot refuses or fails over to the main
+        engine, which no wrapper above it can see: the fallback returns one ordinary answer.
+        Until it is bound, the class rows report ``fallbacks``/``fallback_rate`` as ``None``
+        (not measured), never zero.
+        """
+        self._classes[klass].fallbacks += 1
+
     def snapshot(self) -> dict[str, Any]:
-        """The tally, JSON-ready: mode, cassette, live, hits, misses, failures, per-task counts,
-        the cap (``None`` without one) and the latest refusals."""
+        """The tally, JSON-ready: mode, cassette, live, hits, misses, failures, per-task and
+        per-service-class counts (#161), the cap (``None`` without one) and the latest refusals.
+        """
         cassette = (
             {"path": str(self._cassette.path), "records": len(self._cassette)}
             if self._cassette is not None
@@ -304,6 +398,10 @@ class TallyAgent:
             "misses": self._misses,
             "failures": dict(self._failures),
             "tasks": {task: dict(counts) for task, counts in sorted(self._tasks.items())},
+            "classes": {
+                klass.value: counts.render(observed_fallbacks=self._observes_fallbacks)
+                for klass, counts in self._classes.items()
+            },
             "cap": self._cap.render() if self._cap is not None else None,
             "refused": list(self._refused),
         }
