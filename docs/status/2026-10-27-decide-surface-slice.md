@@ -8,8 +8,11 @@
   they link to, one hop, then the entries PPMA has work open on (commands, dispatches, plans) and
   the entries that hold work (ADR-0039), packed first and uncapped; the durable `profile` tier
   next, within half the part at most; then the entries closest to the wake — its ids, its text,
-  the apps its events came in, and the situations expiring within a day. A surface within the
-  budget is still read whole, through the stable layout where the Core has one (#677), so a small
-  space, a replay cassette and every existing test ask exactly what they asked before. A sliced
-  ask renders plain (a view that differs per wake has no base to cache), says it sees a part, and
-  is retried once from the permitted entries under the same budget (#447).
+  the apps its events came in, and the situations expiring within a day (an entry already past its
+  `until` is the exit check's and the shrink pass's). A surface within the budget is still read
+  whole, through the stable layout where the Core has one (#677), so a small space carries the
+  surface it always did. A sliced ask renders plain (a view that differs per wake has no base to
+  cache), says it sees a part, and is stamped by the entries it carries rather than by every
+  external entry, so a space holding one entry the engine lacks clearance for does not refuse
+  every wake over material the part never held. A refused ask is retried once from the permitted
+  entries under the same budget (#447).
