@@ -172,7 +172,11 @@ def test_slow_http_response_observes_ask_budget() -> None:
 def test_rejected_http_requests_return_status_not_socket_reset(
     route: str, body: bytes, status: int
 ) -> None:
-    """Invalid/oversized local requests yield HTTP errors after consuming their bodies."""
+    """Invalid/oversized local requests yield HTTP errors after consuming their bodies.
+
+    The POST is still counted, so a probe sees that it went out, but no scripted reply is
+    consumed and no body is logged: none of these is a JSON object.
+    """
     with fake_http_engine([EngineReply()]) as engine:
         request = urllib.request.Request(
             f"{engine.base_url}{route}",
@@ -186,7 +190,8 @@ def test_rejected_http_requests_return_status_not_socket_reset(
             assert error.value.code == status
         finally:
             error.value.close()
-        assert engine.calls == 0
+        assert engine.calls == 1
+        assert engine.requests == []
 
 
 def test_extremely_long_content_length_returns_413() -> None:
@@ -202,7 +207,8 @@ def test_extremely_long_content_length_returns_413() -> None:
                 + b"\r\nConnection: close\r\n\r\n"
             )
             assert b" 413 " in stream.recv(512)
-        assert engine.calls == 0
+        assert engine.calls == 1
+        assert engine.requests == []
 
 
 def test_denied_trust_never_reaches_loopback_engine() -> None:
