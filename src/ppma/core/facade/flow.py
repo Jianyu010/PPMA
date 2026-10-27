@@ -80,8 +80,9 @@ class Flows:
     ) -> Clearance:
         """Pin ``(label, target)`` to ``level`` (``ask`` unpins); the pair is no longer pending.
 
-        ``full`` or ``limited`` on a pair that held commands (pending, or denied before) wakes
-        the Commander.
+        ``full`` or ``limited`` on a pair that held commands (pending, denied before, or limited
+        before) wakes the Commander. A pair already at the level that is being set again does
+        not: the owner answered the same thing, and nothing new may issue.
         """
         at = self._commit.clock()
         deltas = flow_state.clearance_deltas(label.value, target, level.value, at=at)
@@ -93,7 +94,11 @@ class Flows:
             pair = (label.value, target)
             before = current.level(*pair)
             held = current.pending.get(pair)
-            if before == flow_state.FULL or (held is None and before != flow_state.DENY):
+            if before in (flow_state.FULL, level.value) or (
+                held is None and before not in (flow_state.DENY, flow_state.LIMITED)
+            ):
+                # Nothing waited on this pair — no pending record, no denial and no limited
+                # form that might have held a command whole (ADR-0033 decision 9, #446 F2).
                 return ()
             return (
                 _wake_delta(
@@ -181,7 +186,10 @@ def _wake_delta(
 ) -> Delta:
     """The ``flow_cleared`` wake record: the pair, what the owner answered before, and what was
     held (the pending record's count and example command type, when there was one)."""
-    was = "denied" if before == flow_state.DENY else "undecided"
+    was = {
+        flow_state.DENY: "denied",
+        flow_state.LIMITED: "times and titles only",
+    }.get(before, "undecided")
     if level == flow_state.LIMITED:
         answer = f"limited {label} for {target} to times and generic titles (was {was})"
         closing = (

@@ -142,6 +142,7 @@ from ppma.core.decisions import BasisRef, CommandDraft, DispatchRequest
 from ppma.core.flow import check as flow_check
 from ppma.core.flow.content import ContentIndex
 from ppma.core.flow.labels import Pair, entry_sources, flow_of
+from ppma.core.flow.state import FlowState
 from ppma.core.records import INBOX_APP
 from ppma.core.surface.entry import Entry, EventSource, Handle, Unplaced
 from ppma.core.surface.handles import can_change, handle_for, handles_of
@@ -371,11 +372,14 @@ class Settings:
 class FlowVerdict:
     """Rule 13's answer for one command: why it is held, or the reduced form it goes out in.
 
-    Neither is set when the flow is clear and the command goes out as written.
+    Neither is set when the flow is clear and the command goes out as written. ``refs`` is the
+    ``flow_reduced`` record of a reduction; the caller stores it only when the command really
+    goes out, so a later check that withholds it leaves no ref claiming values were removed.
     """
 
     reason: str | None = None
     limited: flow_check.Limited | None = None
+    refs: tuple[BasisRef, ...] = ()
 
 
 class _Assembly:
@@ -468,6 +472,8 @@ class _Assembly:
         args: Mapping[str, Any],
         *,
         apply: bool = True,
+        drop: Iterable[str] = (),
+        also: Iterable[Pair] = (),
     ) -> FlowVerdict:
         """Rule 13: why ``target`` may not receive this flow, or how it may.
 
@@ -475,16 +481,21 @@ class _Assembly:
         in the reduced form ``flow_check.reduce`` builds — its value-carrying arguments removed.
         ``apply`` says whether the reduced form is what this call issues (a command now) or only
         what a later call will issue (a plan step, checked again when it fires), in which case
-        nothing is recorded here.
+        no ``flow_reduced`` ref is recorded here. ``drop`` names arguments the reduction must not
+        keep even when their schema hint would (a retained title that copies content); ``also``
+        adds flow pairs no entry of ``bound`` carries — a plan's install-time sources, so its
+        check reads what the fire will check.
         """
-        found = flow_check.holds(target, self.flow(bound), self._view.flow)
+        flow = self.flow(bound) | frozenset(also)
+        found = flow_check.holds(target, flow, self._view.flow)
         if not found:
             return FlowVerdict()
-        limited = flow_check.reduce(found, target, type_, args, self._view.manifests)
+        limited = flow_check.reduce(found, target, type_, args, self._view.manifests, drop=drop)
         if limited is not None:
-            if apply:
-                self.unmet_refs.extend(flow_check.reduced_refs(found, limited.removed))
-            return FlowVerdict(limited=limited)
+            return FlowVerdict(
+                limited=limited,
+                refs=flow_check.reduced_refs(found, limited.removed) if apply else (),
+            )
         self.flow_pending.extend(flow_check.pending(found, type_))
         self.unmet_refs.extend(flow_check.hold_refs(found))
         return FlowVerdict(reason=flow_check.reason(found))
@@ -522,6 +533,19 @@ class _Assembly:
             )
         )
         return flow_check.reason(found)
+
+    def _sensitive_copied_args(self, target: str, args: Mapping[str, Any]) -> tuple[str, ...]:
+        """The arguments whose text copies an entry behind a label the target may need a
+        clearance for, whatever the owner's current answer: the ones a ``limited`` clearance
+        must not send even when the schema hint keeps them (#446). Recorded on a plan step at
+        install, because the source entry may have left the surface when the step fires."""
+        found: list[str] = []
+        for name in self.content.copied_args(args):
+            copied = self.content.copied_from({name: args[name]})
+            pairs = self._view.labeller.pairs(entry_sources(self._view.entries, copied))
+            if flow_check.holds(target, pairs, FlowState()):
+                found.append(name)
+        return tuple(found)
 
     def bind(self, ids: Iterable[str]) -> tuple[str, ...]:
         """The ``about`` ids that name an entry of the space, recorded for the basis."""
@@ -713,7 +737,9 @@ class _Assembly:
                 answered.args,
             )
             reason = flow.reason
-        if reason is None and not fixed_text and answered.target != INBOX_APP:
+        if reason is None and not fixed_text and answered.target != INBOX_APP and flow is None:
+            # ``_flow_note`` already read the mission labels (they are part of the command's
+            # flow): this check is only for a command that skipped rule 13 entirely.
             mission_flow = frozenset(("ppma", label) for label in self._view.missions.labels)
             mission_holds = flow_check.holds(answered.target, mission_flow, self._view.flow)
             if mission_holds:
@@ -744,6 +770,10 @@ class _Assembly:
         if reason is not None:
             self.miss(ref, reason)
             return False
+        if flow is not None:
+            # The reduction is real only now that every check passed: a withheld command must
+            # not claim in the basis that values left PPMA.
+            self.unmet_refs.extend(flow.refs)
         if to_user:
             named = (*answered.about, *answered.premises)
             self.told.update(entry_id for entry_id in named if entry_id in self.unplaced)
@@ -1235,18 +1265,25 @@ class _Assembly:
                 )
             )
             # Copied content is a dependency of the decision whether or not the plan is held:
-            # the entries still shaped it, and later revocation reads its relied_on.
+            # the entries still shaped it, and later revocation reads its relied_on. The
+            # argument names travel with each step: at fire, a ``limited`` clearance drops them
+            # even when the schema would keep them (the source entry may be gone by then).
             copied = tuple(
                 entry_id
                 for step in op.steps
                 if step.kind == "effect" and step.command is not None
                 for entry_id in self._content_copied(step.command.args)
             )
+            copied_args = {
+                step.step_id: self._sensitive_copied_args(step.command.target, step.command.args)
+                for step in op.steps
+                if step.kind == "effect" and step.command is not None
+            }
             if any(step.kind == "effect" for step in op.steps):
                 held = (
                     self._plan_read_only_note(op)
                     or self._effect_note(op.about)
-                    or self._plan_flow_note(op)
+                    or self._plan_flow_note(op, copied, copied_args)
                     or self._plan_hold_note(op)
                 )
                 if held is not None:
@@ -1257,9 +1294,18 @@ class _Assembly:
             # is checked against them too, not only against its entries as they are then.
             woke = entry_sources(self._view.entries, self.woke_entries) if self.woke_entries else ()
             copied_sources = entry_sources(self._view.entries, copied)
+            steps = tuple(
+                step.model_copy(update={"copied_args": copied_args.get(step.step_id, ())})
+                if step.kind == "effect"
+                else step
+                for step in bound.steps
+            )
             ops.append(
                 bound.model_copy(
-                    update={"flow_sources": sorted_sources((*woke, *self.answers, *copied_sources))}
+                    update={
+                        "steps": steps,
+                        "flow_sources": sorted_sources((*woke, *self.answers, *copied_sources)),
+                    }
                 )
             )
         return tuple(ops)
@@ -1281,20 +1327,42 @@ class _Assembly:
                 return note
         return None
 
-    def _plan_flow_note(self, op: PlanOp) -> str | None:
-        """Rule 13 for each effect step's command of a plan being installed or amended."""
+    def _plan_flow_note(
+        self,
+        op: PlanOp,
+        copied: Iterable[str],
+        copied_args: Mapping[str, tuple[str, ...]],
+    ) -> str | None:
+        """Rule 13 for each effect step's command of a plan being installed or amended.
+
+        A ``limited`` clearance already reduces the step, and the check reads the form the step
+        will actually fire with — the reduced arguments, minus the ones that copied content —
+        not the approved originals: a value argument the fire drops must not withhold the plan.
+        ``copied`` is what the steps' arguments copied when nothing is dropped: the plan carries
+        those sources to its fires (``flow_sources``), so they are part of the flow checked here
+        as well (#446 F8).
+        """
+        also = self._view.labeller.pairs(entry_sources(self._view.entries, copied))
         for step in op.steps:
             if step.kind == "effect" and step.command is not None:
                 if flow_check.to_owner(step.command.target, step.command.type, self._view.space):
                     continue
-                note = self._flow_note(
-                    step.command.target, step.command.type, op.about, step.command.args, apply=False
-                ).reason
+                verdict = self._flow_note(
+                    step.command.target,
+                    step.command.type,
+                    op.about,
+                    step.command.args,
+                    apply=False,
+                    drop=copied_args.get(step.step_id, ()),
+                    also=also,
+                )
+                note = verdict.reason
                 if note is None:
+                    issued = step.command.args if verdict.limited is None else verdict.limited.args
                     note = self._content_note(
                         step.command.target,
                         step.command.type,
-                        self._content_copied(step.command.args),
+                        self._content_copied(issued),
                     )
                 if note is not None:
                     return f"step {step.step_id}: {note}"

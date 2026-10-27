@@ -450,11 +450,13 @@ modules and their record shapes; its §12 lists where the code deviates from the
   follows (Amendment 2, #609). A pair the owner pinned `limited` reduces the command instead
   (`core/flow/check.py`: keep the args whose schema property declares `x-ppma-carries: time` or
   `title`, drop the rest — no declaration means a value — and hold the whole command when a
-  required arg would go or any pair is not `limited`), recorded as a `flow_reduced` basis ref;
-  plan steps are reduced when they fire and again in that fire's commit (#446). The
-  owner reads and pins clearances on `/v0/spaces/{space}/flow` (`core/facade/flow.py`); pinning
-  a held pair to `full` commits a `flow_cleared` wake, which the Runtime queues
-  (`Runtime.wake_due`), so held work is decided again (#437).
+  required arg would go, nothing would be left, or any pair is not `limited`), recorded as a
+  `flow_reduced` basis ref only when the command is issued; an arg whose text copies surface
+  content behind an uncleared label is dropped too (`core/flow/content.py`), and plan steps are
+  reduced when they fire and again in that fire's commit, dropping what was recorded as copied at
+  install (#446). The owner reads and pins clearances on `/v0/spaces/{space}/flow`
+  (`core/facade/flow.py`); pinning a held or limited pair to `full` commits a `flow_cleared` wake,
+  which the Runtime queues (`Runtime.wake_due`), so held work is decided again (#437).
 - **Who holds the work** (ADR-0039, rule 15) ─ an `app.holder` report sets the holder record of
   the app's `commitment` for that `work` URI with no model call (`core/ingestor/holding.py`, pure
   transitions in `core/surface/holding.py`; only the Core or the entry's own app sets it). The

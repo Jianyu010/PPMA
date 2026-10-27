@@ -118,6 +118,8 @@ def reduce(
     type_: str,
     args: Mapping[str, Any],
     manifests: Mapping[str, AppManifest],
+    *,
+    drop: Iterable[str] = (),
 ) -> Limited | None:
     """The reduced form ``found`` allows, or ``None`` when no safe reduction exists.
 
@@ -127,6 +129,11 @@ def reduce(
     every other argument — a value, or one the manifest does not describe — is removed. A
     *required* argument cannot be removed without making the command invalid, so that command is
     held instead of issued half-written.
+
+    ``drop`` names arguments that must not reach the app even when their hint would keep them:
+    a retained title or time that copies surface content carries a value like any other. A
+    command with arguments but none left is held whole, never issued empty: an empty tool call
+    loses the user's action or applies a default.
     """
     if not found or any(hold.level != LIMITED for hold in found):
         return None
@@ -140,17 +147,20 @@ def reduce(
     properties = properties if isinstance(properties, Mapping) else {}
     required = schema.get("required")
     needed = set(required) if isinstance(required, (list, tuple)) else set()
+    forced = set(drop)
     kept: dict[str, Any] = {}
     removed: list[str] = []
     for arg, value in args.items():
         field = properties.get(arg)
         carries = field.get(CARRIES) if isinstance(field, Mapping) else None
-        if carries in KEPT:
+        if carries in KEPT and arg not in forced:
             kept[arg] = value
         elif arg in needed:
             return None
         else:
             removed.append(arg)
+    if args and not kept:
+        return None
     return Limited(args=kept, removed=tuple(removed))
 
 

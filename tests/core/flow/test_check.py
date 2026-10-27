@@ -160,3 +160,49 @@ def test_a_command_with_no_schema_to_read_is_held() -> None:
     args = {"title": "Heart", "body": "weight up 2 kg"}
 
     assert check.reduce(_limited(), "calendar", "ui.notify", args, {}) is None
+
+
+def test_a_reduction_that_keeps_nothing_holds_the_command() -> None:
+    """#446 F4: an empty tool call is not a reduction — it loses the user's action or applies a
+    default (``add_block {}`` creates an empty block), so the command is held whole."""
+    empty_schema = _calendar().model_copy(
+        update={
+            "tools": (
+                ToolDecl(
+                    name=ADD_BLOCK,
+                    description="Add a block.",
+                    input_schema={"type": "object"},
+                    effect="create",
+                    reversible=True,
+                ),
+            )
+        }
+    )
+    args = {"title": "Run", "start": "18:00"}
+    calendar = {"calendar": _calendar()}
+
+    assert check.reduce(_limited(), "calendar", ADD_BLOCK, args, {"calendar": empty_schema}) is None
+    # A schema that hints no kept argument is the same: nothing would be left.
+    assert check.reduce(_limited(), "calendar", ADD_BLOCK, {"notes": "2 kg"}, calendar) is None
+    # Only a command with no argument at all reduces to an empty one.
+    reduced = check.reduce(_limited(), "calendar", ADD_BLOCK, {}, calendar)
+    assert reduced is not None
+    assert reduced.args == {}
+
+
+def test_an_argument_that_must_be_dropped_cannot_be_kept_by_its_hint() -> None:
+    """#446 F1: a retained title or time that copies surface content carries a value like any
+    other, so the caller can force it out; a required one then holds the command."""
+    args = {"title": "weight up 2 kg", "start": "18:00", "notes": "2 kg"}
+    calendar = {"calendar": _calendar()}
+
+    reduced = check.reduce(_limited(), "calendar", ADD_BLOCK, args, calendar, drop=("title",))
+    assert reduced is not None
+    assert reduced.args == {"start": "18:00"}
+    assert reduced.removed == ("title", "notes")
+
+    required = {"calendar": _calendar(required=("title",))}
+    assert check.reduce(_limited(), "calendar", ADD_BLOCK, args, required, drop=("title",)) is None
+    # Dropping every kept argument leaves nothing: hold, as above.
+    one = {"title": "weight up 2 kg"}
+    assert check.reduce(_limited(), "calendar", ADD_BLOCK, one, calendar, drop=("title",)) is None

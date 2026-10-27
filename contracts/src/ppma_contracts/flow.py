@@ -9,11 +9,16 @@ a label its target is not cleared for, and lists the undecided ones as pending f
 here is the owner's (ADR-0030); an app can never widen its own clearance.
 """
 
+import logging
+import re
 from enum import StrEnum
 
 from pydantic import Field
 
 from ppma_contracts.base import AppId, ContractModel, MessageType, UtcDatetime
+
+logger = logging.getLogger(__name__)
+_LEVEL_VALUE = re.compile(r"[a-z][a-z_]*")
 
 
 class Sensitivity(StrEnum):
@@ -41,6 +46,19 @@ class ClearanceLevel(StrEnum):
     FULL = "full"
     DENY = "deny"
     LIMITED = "limited"
+
+    @classmethod
+    def _missing_(cls, value: object) -> "ClearanceLevel | None":
+        """ADR-0024 fallback: a level this reader does not know is read as ``ask``, so the pair
+        counts as undecided and PPMA holds its commands rather than guessing a permission.
+
+        Only a well-formed value (lowercase letters and ``_``) falls back, and it is logged; a
+        wrong-case, empty or non-string value still fails validation, as for ``ToolEffect``.
+        """
+        if not isinstance(value, str) or _LEVEL_VALUE.fullmatch(value) is None:
+            return None
+        logger.warning("unknown clearance level %r read as 'ask'", value)
+        return cls.ASK
 
 
 class ClearanceRequest(ContractModel):

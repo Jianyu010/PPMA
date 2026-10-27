@@ -268,6 +268,65 @@ async def test_a_limited_clearance_lets_the_command_go_with_its_values_removed(
         assert status["flow"]["holds"]["limited"] == 0
 
 
+def _book_value_only(request: AskRequest) -> dict[str, Any]:
+    """Book a run carrying only the meal's numbers: nothing a ``limited`` clearance can keep."""
+    meals = [e["id"] for e in v0.surface_entries(request) if "kcal" in str(e["text"])]
+    if not meals:
+        return v0.SILENT_DECIDE
+    book = {
+        "target": "calendar",
+        "type": BOOK,
+        "args": {"notes": "dinner was 1400 kcal"},
+        "about": meals[-1:],
+        "confidence": 0.9,
+        "reason": "burn it off",
+        "expires_at": None,
+    }
+    return v0.decide([book])
+
+
+@pytest.mark.anyio
+async def test_raising_a_limited_pair_to_full_wakes_the_work_it_held(tmp_path: Path) -> None:
+    """#446 F2, F4: a command ``limited`` cannot reduce (nothing kept, so no empty tool call) is
+    held whole without a pending record; ``full`` wakes the Commander as `deny` → `full` does,
+    and answering the same level again wakes nothing."""
+    agent = FakeAgent(
+        {
+            "ingest.extract": v0.extract(v0.record("Dinner 1400 kcal, over target")),
+            "ingest.jurisdiction": v0.jurisdiction(v0.observe(0, confidence=0.9)),
+            "command.decide": _book_value_only,
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await _setup(app, calendar=_hinted_calendar())
+        await _owner(app, "PUT", "/clearances/health/calendar", {"level": "limited"})
+        await _meal(app)
+        await _settle(app)
+        assert not await v0.ledger_of_type(app, BOOK)
+        assert (await _status(app))["flow"]["holds"]["limited"] == 1
+        before = len(_decides(agent))
+
+        # The same answer again: nothing new may issue, so nothing wakes.
+        await _owner(app, "PUT", "/clearances/health/calendar", {"level": "limited"})
+        await _settle(app)
+        assert len(_decides(agent)) == before
+        assert await v0.records(app, "surface/wake/") == {}
+
+        await _owner(app, "PUT", "/clearances/health/calendar", {"level": "full"})
+
+        async def booked() -> list[Message] | None:
+            return await v0.ledger_of_type(app, BOOK) or None
+
+        (book,) = await v0.wait_for(booked)
+        assert book.payload == {"notes": "dinner was 1400 kcal"}, "cleared whole, nothing removed"
+        woke = v0.block(_decides(agent)[before], "WOKE_BY")
+        assert woke["kinds"] == ["flow_cleared"]
+        assert woke["text"].startswith(
+            "the owner cleared health for calendar (was times and titles only)"
+        )
+
+
 def _decides(agent: FakeAgent) -> list[AskRequest]:
     return v0.requests_for(agent, "command.decide")
 
@@ -680,6 +739,82 @@ async def test_a_plan_step_goes_out_reduced_under_a_limited_clearance(
 
 
 @pytest.mark.anyio
+async def test_a_plan_step_drops_a_title_that_copies_health(
+    tmp_path: Path,
+) -> None:
+    """#446 F1: rule 12 read the title when the plan was installed (cleared then), and the entry
+    may be gone when the step fires; the argument names travel with the step, so ``limited``
+    drops the title even though its schema hint would keep it."""
+    due = datetime.now(UTC) + timedelta(minutes=10)
+    args = {"title": "Dinner 1400 kcal", "start": "18:00"}
+    async with _installed(
+        tmp_path, due, planner=_planner(due, args), calendar=_hinted_calendar()
+    ) as app:
+        plan = (await v0.records(app, "surface/plans/"))["surface/plans/p1"]
+        assert plan["steps"][0]["copied_args"] == ["title"]
+
+        await _owner(app, "PUT", "/clearances/health/calendar", {"level": "limited"})
+        handled = await _fire(app, due)
+        (command,) = [c for c in handled.decision.commands if c.type == BOOK]
+        assert command.args == {"start": "18:00"}
+        assert ("flow_reduced", "health/calendar", "removed title") in [
+            (b.kind, b.ref, b.note) for b in handled.decision.basis
+        ]
+
+
+@pytest.mark.anyio
+async def test_a_plan_step_whose_only_kept_argument_copies_health_is_held(
+    tmp_path: Path,
+) -> None:
+    """Dropping the copied title would leave an empty tool call (#446 F4): the step is held."""
+    due = datetime.now(UTC) + timedelta(minutes=10)
+    args = {"title": "Dinner 1400 kcal"}
+    async with _installed(
+        tmp_path, due, planner=_planner(due, args), calendar=_hinted_calendar()
+    ) as app:
+        await _owner(app, "PUT", "/clearances/health/calendar", {"level": "limited"})
+        handled = await _fire(app, due)
+        assert not handled.decision.commands
+        assert ("flow_hold", "health/calendar", "limited") in [
+            (b.kind, b.ref, b.note) for b in handled.decision.basis
+        ]
+        assert not [b for b in handled.decision.basis if b.kind == "flow_reduced"]
+
+
+@pytest.mark.anyio
+async def test_a_plan_step_narrowed_inside_its_commit_records_the_limited_hold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#446 F5: the pair becomes ``limited`` between the check and the commit attempt, so the
+    step cannot be rewritten to its reduced form and is held; the basis says it was held, not
+    that arguments were removed from a command that never went out."""
+    due = datetime.now(UTC) + timedelta(minutes=10)
+    args = {"title": "Run", "start": "18:00", "notes": "dinner was 1400 kcal"}
+    async with _installed(
+        tmp_path, due, planner=_planner(due, args), calendar=_hinted_calendar()
+    ) as app:
+        timers = app.state.core._timers
+        original = timers._flow_hold
+        calls = 0
+
+        async def limit_after_first(*passed: Any, **kwargs: Any) -> Any:
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                await _owner(app, "PUT", "/clearances/health/calendar", {"level": "limited"})
+            return await original(*passed, **kwargs)
+
+        monkeypatch.setattr(timers, "_flow_hold", limit_after_first)
+        handled = await _fire(app, due)
+        assert calls >= 2
+        assert not handled.decision.commands
+        assert ("flow_hold", "health/calendar", "limited") in [
+            (b.kind, b.ref, b.note) for b in handled.decision.basis
+        ]
+        assert not [b for b in handled.decision.basis if b.kind == "flow_reduced"]
+
+
+@pytest.mark.anyio
 async def test_a_plan_step_is_rechecked_inside_its_commit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -691,12 +826,12 @@ async def test_a_plan_step_is_rechecked_inside_its_commit(
         original = timers._flow_hold
         calls = 0
 
-        async def deny_after_first(*args: Any) -> Any:
+        async def deny_after_first(*args: Any, **kwargs: Any) -> Any:
             nonlocal calls
             calls += 1
             if calls == 2:
                 await _owner(app, "PUT", "/clearances/health/calendar", {"level": "deny"})
-            return await original(*args)
+            return await original(*args, **kwargs)
 
         monkeypatch.setattr(timers, "_flow_hold", deny_after_first)
         handled = await _fire(app, due)

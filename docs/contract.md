@@ -76,7 +76,7 @@ referenced, and PPMA reads them on demand (§5).
 an unknown enum value, reading it as that enum's documented fallback (an enum without one reads as
 if the field were absent). This is what makes additive changes, including a new enum value,
 non-breaking (ADR-0024). Removing or renaming a value stays breaking. Documented fallbacks:
-`StatementOrigin` → `inferred`; `ToolEffect` → `send` (§5).
+`StatementOrigin` → `inferred`; `ToolEffect` → `send` (§5); `ClearanceLevel` → `ask` (§6a).
 
 PPMA-generated identifiers — `decision_id` (also on `converse.done`, `Explanation`), `dispatch_id` and
 `DispatchView.dispatch_id` — are ULIDs. `Statement.id` stays a plain string: apps may supply it.
@@ -172,8 +172,8 @@ AppManifest {
 - `x-ppma-carries` (in `input_schema`, optional, `time | title | value`) says what a tool's
   property carries, for the `limited` clearance (§6a, ADR-0033 decision 9): a property declaring
   `time` or `title` is kept in a reduced command, and anything else — `value` or no declaration at
-  all — is dropped. It fails closed: an app that declares nothing keeps no property, and the
-  command is held whole if a required property would go.
+  all — is dropped. It fails closed: an app that declares nothing keeps no property, and a
+  command left with none is held whole, as one is when a required property would go.
 - `holding` (optional) marks a tool that claims a piece of work for PPMA or releases it
   (ADR-0039). Its args name the work's URI; the app settles a race and answers `rejected` when
   the claim lost. A holding tool's `effect` is never `none`.
@@ -286,9 +286,12 @@ Sensing is open: every app feeds one memory. Egress is cleared:
   decided, the default). `limited` (ADR-0033 decision 9, #446) keeps the values behind the label
   from the app and lets the rest of the command go: the Core drops every argument whose
   JSON-Schema property declares no `x-ppma-carries` of `time` or `title` — a property with no
-  declaration carries a value, so it is dropped. A required argument that would be dropped holds
-  the command whole, and so does a command with any pair that is not `limited`; what was removed
-  is recorded in the decision basis as a `flow_reduced` ref. Set only by the owner
+  declaration carries a value, so it is dropped. A property that would be kept is still dropped
+  when its text copies surface content behind a label the target is not cleared for, and a plan
+  step also drops the arguments recorded as copied when the plan was installed. A required
+  argument that would be dropped holds the command whole, and so do a command with any pair that
+  is not `limited` and one left with no argument at all; what was removed is recorded in the
+  decision basis as a `flow_reduced` ref. Set only by the owner
   (`PUT /v0/spaces/{space}/flow/clearances/{label}/{target}`);
   PPMA never changes them. Information from an app back to that same app needs none.
 - **The check.** PPMA traces each command through its provenance to the apps and event types
