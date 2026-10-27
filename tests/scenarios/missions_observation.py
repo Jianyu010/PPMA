@@ -43,12 +43,19 @@ class AskResult(Protocol):
     def report(self) -> str: ...
 
 
-def assert_one_completed_real_ask(counter: AskCounter, results: Sequence[AskResult]) -> None:
-    """One asked, completed mission; a failed ask reports the engine's own error.
+def assert_one_completed_real_ask(
+    counter: AskCounter,
+    results: Sequence[AskResult],
+    errors: Sequence[str] = (),
+    *,
+    max_attempts: int | None = None,
+) -> None:
+    """One asked, completed mission within the call policy; a failure names the engine's error.
 
     The Weekly lane's artifact is the only evidence a failed mission case leaves behind, so the
     assertion text is the diagnostic: a refused gateway, an unset key or a spend cap reaches it
-    as ``engine_error=<the harness's log>`` instead of a bare count (#1284).
+    as ``engine_error=<the harness's log>`` (or ``harness_error=<the raised exception>`` when the
+    ask never produced a result) instead of a bare count (#1284).
     """
     failure = (
         f"attempts={counter.started} answered={len(counter.requests)} "
@@ -58,6 +65,13 @@ def assert_one_completed_real_ask(counter: AskCounter, results: Sequence[AskResu
         failure += (
             f" outcome={results[-1].outcome.value}"
             f" engine_error={results[-1].log.strip() or '<no diagnostic>'}"
+        )
+    if errors:
+        # A raised ask records no DispatchResult; without this the engine's own text is lost.
+        failure += f" harness_error={errors[-1].strip() or '<no diagnostic>'}"
+    if max_attempts is not None:
+        assert 1 <= counter.started <= max_attempts, (
+            f"one real mission ask within the call policy's bound: {failure}"
         )
     assert len(counter.requests) == 1, (
         f"one answered mission ask; only the call policy retries it: {failure}"
@@ -70,5 +84,7 @@ def assert_one_completed_real_ask(counter: AskCounter, results: Sequence[AskResu
         f"the real mission ask did not complete: {failure}"
     )
     tasks = [request.task for request in counter.requests]
-    assert tasks == [Task.MISSION_RUN], f"the real engine answered a different ask: {tasks}"
-    assert result.report.strip(), "a completed mission reported nothing"
+    assert tasks == [Task.MISSION_RUN], (
+        f"the real engine answered a different ask: {tasks}; {failure}"
+    )
+    assert result.report.strip(), f"a completed mission reported nothing: {failure}"

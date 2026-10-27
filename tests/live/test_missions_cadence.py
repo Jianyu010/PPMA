@@ -31,11 +31,18 @@ class LiveMissionHarness(ControlledHarness):
         super().__init__()
         self.inner = AskHarness(agent, clock=v0.utcnow)
         self.results: list[DispatchResult] = []
+        # A raised ask (a refused gateway, a timeout) leaves no DispatchResult behind, so the
+        # worker still handles the failure while its own text is kept for the evidence.
+        self.errors: list[str] = []
 
     async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
         self.envelopes.append(envelope)
         self.started.set()
-        result = await asyncio.wait_for(self.inner.run(envelope), timeout=240)
+        try:
+            result = await asyncio.wait_for(self.inner.run(envelope), timeout=240)
+        except BaseException as exc:
+            self.errors.append(f"{type(exc).__name__}: {exc}")
+            raise
         self.results.append(result)
         return result
 
@@ -64,8 +71,12 @@ async def test_managed_dispatch_with_real_engine_and_core_review(
             )
 
         result = await v0.wait_for(reviewed, timeout=300)
-        assert 1 <= counter.started <= MISSION_CALL_POLICY.max_attempts
-        assert_one_completed_real_ask(counter, harness.results)
+        assert_one_completed_real_ask(
+            counter,
+            harness.results,
+            harness.errors,
+            max_attempts=MISSION_CALL_POLICY.max_attempts,
+        )
         tasks = await v0.records(app, "mission_tasks/")
         # A fast engine can complete before a startup observer samples RUNNING. Correlate the
         # durable final task with the envelope instead of requiring that transient state.

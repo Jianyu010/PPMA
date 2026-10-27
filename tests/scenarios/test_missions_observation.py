@@ -74,6 +74,46 @@ def test_a_missing_harness_result_is_not_a_pass() -> None:
         assert_one_completed_real_ask(_Counter(), [])
 
 
+def test_a_raised_ask_still_names_the_error_the_harness_saw() -> None:
+    # A refused gateway or the adapter's 240s timeout raises out of the ask, so no DispatchResult
+    # exists; the recorded exception is the only place the engine's own text survives (#1284).
+    counter = _Counter(started=1, failed=1, answered=0)
+    with pytest.raises(AssertionError) as raised:
+        assert_one_completed_real_ask(
+            counter,
+            [],
+            ["TimeoutError: the adapter's 240s ask expired"],
+            max_attempts=2,
+        )
+    message = str(raised.value)
+    assert "harness_results=0" in message
+    assert "harness_error=TimeoutError: the adapter's 240s ask expired" in message
+    assert "answered=0" in message
+
+
+def test_a_raised_ask_carries_the_exception_type_and_text() -> None:
+    counter = _Counter(started=1, failed=1, answered=0)
+    with pytest.raises(AssertionError, match="harness_error=InferenceError: 503") as raised:
+        assert_one_completed_real_ask(
+            counter,
+            [],
+            ["InferenceError: 503 upstream"],
+            max_attempts=2,
+        )
+    assert "attempts=1 answered=0 failed_asks=1 harness_results=0" in str(raised.value)
+
+
+def test_an_ask_that_never_started_is_outside_the_call_policy() -> None:
+    # The bound lives in the helper so its message carries the same diagnostic as the rest (#1284).
+    with pytest.raises(AssertionError, match="within the call policy's bound") as raised:
+        assert_one_completed_real_ask(
+            _Counter(started=0, failed=0, answered=0),
+            [],
+            max_attempts=2,
+        )
+    assert "attempts=0 answered=0" in str(raised.value)
+
+
 def test_a_retried_ask_is_judged_by_how_the_mission_ended() -> None:
     retried = [_Result(outcome=DispatchOutcome.FAILED, log="InferenceError: 429"), _Result()]
     assert_one_completed_real_ask(_Counter(started=2, failed=1), retried)

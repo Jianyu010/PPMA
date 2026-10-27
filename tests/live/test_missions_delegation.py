@@ -52,8 +52,12 @@ async def test_real_engine_delegates_request_and_core_review_is_visible(
             return next((r for r in staged.values() if r["reviewed"]), None)
 
         staged = await v0.wait_for(reviewed, timeout=300)
-        assert 1 <= counter.started <= MISSION_CALL_POLICY.max_attempts
-        assert_one_completed_real_ask(counter, harness.results)
+        assert_one_completed_real_ask(
+            counter,
+            harness.results,
+            harness.errors,
+            max_attempts=MISSION_CALL_POLICY.max_attempts,
+        )
         tasks = await v0.records(app, "mission_tasks/", space=OWNER_SPACE)
         final = next(
             task
