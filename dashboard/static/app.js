@@ -481,7 +481,9 @@
     const proofChip = (label, value) => `<span class="proof ${value === true ? 'good' : value === false ? 'bad' : 'unknown'}"${tip(value === true ? `${label} 已运行并通过` : value === false ? `${label} 没有运行` : `${label} 证据未采集`)}>${esc(label)} ${value === true ? '✓' : value === false ? '未运行' : '未知'}</span>`;
     // The nightly performance watchdog (#1553) is advisory; its chip links to the perf panel.
     const perf = snap?.sections?.perf?.data;
-    const PERF_CHIP = { STABLE: ['✓', 'good', '全部指标有可比基线且没有越界'], REGRESSION: ['回归', 'bad', '至少一项指标超过基线上限'], INCOMPLETE: ['不全', 'unknown', '部分指标还没有可比基线；缺的夜晚不算通过'] };
+    // The chip mirrors `state`, which is the *newest* Nightly attempt's verdict: a missing newest
+    // night says nothing about the assessed ones behind it (#1738 review F1).
+    const PERF_CHIP = { STABLE: ['✓', 'good', '全部指标有可比基线且没有越界'], REGRESSION: ['回归', 'bad', '最新一次评估至少一项指标超过基线上限'], INCOMPLETE: ['不全', 'unknown', '部分指标还没有可比基线；缺的夜晚不算通过'], MISSING: ['无评估', 'unknown', '最新一次 Nightly 没有可读的性能评估；更早的观测只是历史'] };
     const perfChip = () => {
       const [text, tone, hint] = PERF_CHIP[perf?.state] || ['未知', 'unknown', '本次快照没有可读的性能评估；无法判定'];
       return `<a class="proof ${tone}" href="#perf"${tip(`夜间真实模型性能：${hint}（建议性，不阻塞发版）`)}>性能 ${esc(text)}</a>`;
@@ -582,11 +584,28 @@
     else if (lanes.daily && hoursSince(daily?.created_at) > 36) items.push(['warn', daily ? `每日构建已 ${Math.floor(hoursSince(daily.created_at))} 小时没有运行` : '近 30 天没有每日构建运行', '#ci']);
     // The nightly performance verdict is advisory, so it is a warning even on a regression.
     const perf = S.perf?.data;
+    // `state` is the newest Nightly attempt's verdict, not "no night was assessed": a missing
+    // newest night must not be reported as the whole window being empty, and a breach on the last
+    // assessed night must not vanish from the attention list (#1738 review F1).
+    const perfWindow = perf?.window || {};
+    const perfNights = Math.max(0, perfWindow.nights || 0), perfAssessed = Math.min(perfNights, Math.max(0, perfWindow.assessed || 0));
+    const perfGaps = perfNights - perfAssessed;
+    const perfBreaches = perf?.latest?.breaches || [];
+    const perfRecord = `${esc(perf?.latest?.scope?.model || '模型未标注')}，${shortDate(perf?.latest?.started_at || perf?.latest?.created_at)}`;
+    const perfTileSub = () => {
+      if (!perf?.latest) return '没有可读的性能评估产物';
+      const record = `${esc(perf.latest.scope?.model || '模型未标注')} · ${shortDate(perf.latest.started_at || perf.latest.created_at)}`;
+      if (perf.latest_is_current) return `${record} · 越界 ${n(perfBreaches.length)} 项`;
+      // An older night's zeros are history, not this night's passing result.
+      return `历史观测 · ${record} · ${perfBreaches.length ? `越界 ${n(perfBreaches.length)} 项` : '不是最新一次'}`;
+    };
     if (perf?.state === 'REGRESSION') {
-      const names = (perf.latest?.breaches || []).map((key) => PERF_METRIC[key]?.label || key).join('、');
-      items.push(['warn', `夜间模型性能回归：${esc(names)} 超过基线上限（${esc(perf.latest?.scope?.model || '模型未标注')}，${shortDate(perf.latest?.started_at || perf.latest?.created_at)}）`, '#perf']);
-    } else if (perf?.state === 'MISSING' && perf.window?.nights) {
-      items.push(['warn', `近 ${n(perf.window.nights)} 次 Nightly 没有性能评估产物，夜间模型性能未知`, '#perf']);
+      const names = perfBreaches.map((key) => PERF_METRIC[key]?.label || key).join('、');
+      items.push(['warn', `夜间模型性能回归：${esc(names)} 超过基线上限（${perfRecord}）`, '#perf']);
+    } else if (perf?.latest && !perf.latest_is_current && perfBreaches.length) {
+      items.push(['warn', `最新一次 Nightly 没有可读的性能评估；最近一次可读的评估（${perfRecord}）越界 ${n(perfBreaches.length)} 项，属于历史观测`, '#perf']);
+    } else if (perf?.state === 'MISSING' && perfGaps) {
+      items.push(['warn', `近 ${n(perfNights)} 次 Nightly 中 ${n(perfGaps)} 次没有性能评估产物（最新一次也没有），夜间模型性能未知`, '#perf']);
     }
     const releaseURL = `${snap.repo_url}/releases`, latestRelease = releases[0], releaseRun = latestRelease && validation(latestRelease);
     if (latestRelease && !releaseRun) items.push(['warn', `版本 ${esc(latestRelease.tag)} 没有找到提交一致的版本验证运行`, latestRelease.url || releaseURL]);
@@ -637,7 +656,7 @@
       { label: '主干门禁用例', value: layers.length ? `${n(passed)}<small>/ ${n(planned)}</small>` : '—', href: '#tests', tone: layers.length ? (passed === planned ? 'good' : 'bad') : '', sub: layers.length ? layers.map(([s, r]) => `${s.toUpperCase()} ${n(r.passed)}/${n(r.planned)}`).join(' · ') : '尚未读取到门禁计划' },
       { label: '整仓行覆盖率', value: lines != null ? pct(lines) : '—', href: '#coverage', sub: cov?.current?.kind === 'authoritative' ? '主干完整结果' : cov?.current?.kind === 'incremental' ? '基线 + 主干增量' : cov?.source ? '部分结果' : '暂无覆盖率' },
       { label: '夜间模型性能', value: perf ? perfState(perf.state).text : '—', href: '#perf', tone: perf ? perfState(perf.state).tone : '',
-        sub: perf?.latest ? `${esc(perf.latest.scope?.model || '模型未标注')} · ${shortDate(perf.latest.started_at || perf.latest.created_at)} · 越界 ${n((perf.latest.breaches || []).length)} 项` : '没有可读的性能评估产物' },
+        sub: perfTileSub() },
       { label: '最新版本', value: rel ? esc(rel.tag) : '—', href: latestRelease?.url || releaseURL, sub: rel ? `${days(rel.age_days)}前${ops?.releases?.unreleased ? ` · 之后 ${n(ops.releases.unreleased.commits)} 个提交未发布` : ''}` : '尚无 release' },
     ]);
 

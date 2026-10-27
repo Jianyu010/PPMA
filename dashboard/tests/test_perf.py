@@ -274,6 +274,19 @@ class FrontendWiringTests(unittest.TestCase):
         self.assertIn("perfReason(night)", script)
         self.assertIn("Token 是调用量代理", script)
 
+    def test_overview_counts_the_unassessed_nights_and_keeps_history_visible(self):
+        """`state` is the newest attempt's status, so the overview must say which nights are missing.
+
+        #1738 review F1: the alert used the whole window as "no artifact", and the last assessed
+        night's breach disappeared from the attention list.
+        """
+        script = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("perfGaps", script)
+        self.assertIn("次没有性能评估产物（最新一次也没有）", script)
+        self.assertIn("属于历史观测", script)
+        self.assertIn("历史观测 · ", script)
+        self.assertIn("MISSING: ['无评估'", script)
+
 
 if __name__ == "__main__":
     unittest.main()
