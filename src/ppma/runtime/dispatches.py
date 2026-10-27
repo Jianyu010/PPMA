@@ -156,7 +156,15 @@ class DispatchRunner:
             profiling=self._profiling,
         )
         await self._core.dispatch_status(space, dispatch_id, DispatchStatus.REVIEWING)
-        with self._profiler.span("dispatch.review", component=Component.DISPATCH):
+        # The suppression sits outside the span: a review that failed was logged and recorded by
+        # the lane, but the span must still close as an error rather than as an ok stage whose
+        # only trace of the failure is a log line (F25).
+        # One statement, so the span closes before the suppression: the ordering of ``__exit__``
+        # calls is what makes the stage an error rather than an ok one (F25).
+        with (
+            contextlib.suppress(Exception),
+            self._profiler.span("dispatch.review", component=Component.DISPATCH),
+        ):
             review = self._dispatches.submit(
                 LaneItem(
                     trigger=DispatchResultTrigger(
@@ -167,9 +175,7 @@ class DispatchRunner:
                     )
                 )
             )
-            # A failed review was logged and recorded by the lane; the record says what is left.
-            with contextlib.suppress(Exception):
-                await review
+            await review
         if await self._final(space, dispatch_id):
             await asyncio.to_thread(self._sandbox.remove, dispatch_id)
 
