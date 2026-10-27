@@ -21,11 +21,36 @@ The redacted `scenario-execution.json` names
 `wall_measurement_source: parent_monotonic_ns`. A hard-killed parent retains
 its earlier atomic BLOCKED/inflight receipt, **not** a fictitious duration.
 
-This is a **real wall-time observation only**, not the v1 baseline `run.json`:
-the Weekly receipt lacks authenticated provider input/output/cache tokens,
-provider first-token timing, calibrated accuracy, per-child CPU/RSS and
-cost settlement. `OBSERVED_PASS` is not a trusted green run, and neither the
+On a **completed direct Linux child**, the parent uses the kernel's
+`wait4(pid, WNOHANG)` result to report `cpu_active_seconds` (user + system
+CPU seconds) and `peak_rss_bytes` (Linux peak KiB converted to bytes).
+These counters can **include descendants that the direct child waited for**:
+`ru_maxrss` is a peak, not the sum of all descendants' resident memory.
+Unwaited descendants are not reliably included. Each measured case labels
+this `resource_measurement_source: linux_wait4_child_waited_descendants`;
+failed child exits may still have numeric observations. The child cannot
+set these values via its assertion JSON. Timeouts, unsupported OSes and
+unavailable accounting leave them **absent**, not zero. These counters do
+not measure session-wide memory growth and are not calibrated resource gates. In particular, `rss_growth_bytes` and
+`cpu_idle_seconds` remain unavailable. The new offline tests exercise
+physical child execution, status reaping and timeout refusal without paid
+model calls. On supported Linux kernels, pidfd readiness avoids 10 ms polling
+quantization; fallback kernels retain bounded polling. The wait4 call and
+Popen return-code update share Popen's waitpid lock, and a final nonblocking
+reap avoids falsely timing out a child exiting at the deadline.
+
+
+These are **parent-measured wall time and Linux wait4 child/waited-descendant CPU/RSS observations only**,
+not the v1 baseline `run.json`: the Weekly receipt still lacks authenticated
+provider input/output/cache tokens, provider first-token timing, calibrated
+accuracy, long-session RSS growth, CPU idle and cost settlement. The optional
+wait4 counters may include descendants reaped by the child and are not calibrated release gates. `OBSERVED_PASS` is not a trusted green run, and neither the
 publisher nor the five-run comparator should import these receipts as PASS.
+The earlier `linux_wait4_direct_child` source label is inaccurate. Any future
+resource baseline producer must pin the measurement-source revision in its
+comparability key and reject mixed old/new labels as `NO_BASELINE` (or
+`BLOCKED` if provenance is missing), never silently compare their CPU/RSS.
+The current Weekly observation is **not** eligible for a v1 green baseline.
 A complete v1 producer must bind all required measurements to exact Actions
 run/attempt, candidate SHA, case/fixture hash, pinned backend/model and a
 verified three-repeat PASS before publication. Missing metrics or unavailable
@@ -113,6 +138,44 @@ Resource counters are `UNCALIBRATED` until measured limits exist. All statuses a
 none may set the release or PR merge gate without #1283's explicit decision. LLM-generated soft
 findings from #594 are not deterministic metric breaches.
 
+Each JSON report therefore declares `basis: deterministic_measurement`, and the Markdown summary
+prints the same sentence: every number comes from the exported run's numeric allowlist, while a
+#594 finding is an issue written from log prose with no field to enter a record or a report. The
+distinction is structural, not editorial — an offline test feeds findings at run, scenario, case
+and attempt level and requires the extracted records to stay byte-identical.
+
+## Per-scenario trend (advisory)
+
+`compare --scenario` reports every case of one scenario from one candidate run together, so a
+release review reads the scenario instead of one case at a time:
+
+```bash
+python scripts/ci_regression_metrics.py compare --history exported-metrics \
+  --run candidate/run.json --expected-sha FULL_40_CHARACTER_SHA \
+  --scenario core-confidence \
+  --out candidate/scenario-trend.json --markdown-out candidate/scenario-trend.md
+```
+
+Each case is still compared only to its **own** five earlier runs: cases of one scenario use
+different fixtures, so pooling their medians would compare unlike measurements. The report carries
+the candidate SHA and run once, each case's identity (`case_id`, fixture `case_hash`,
+`cost_model_revision`), its own `baseline_count`/five, and only its flagged deltas. The Markdown is
+a case table followed by a WARN/CRITICAL/NOISY delta table; metrics that are `UNCALIBRATED`
+(resources) or lack a baseline are listed once under `Not judged:` rather than shown as if judged.
+
+The scenario state summarises its cases with this precedence: `NO_BASELINE` when no case has five
+earlier runs, `INCOMPLETE` when at least one does and another does not, otherwise the worst metric
+state in `CRITICAL` > `WARN` > `NOISY`, and `OK` when none reached one. `UNCALIBRATED` cannot
+decide the state: resource counters are uncalibrated for every case, so letting them decide would
+leave every scenario permanently unjudged. `OK` therefore means only "no case crossed an advisory
+bar"; the report repeats `ADVISORY: #1283 has not authorized a release-blocking metric gate` and no
+scenario state changes an exit code. `--case` and `--scenario` are mutually exclusive, and a run
+that contains no case of the named scenario is an evidence error (exit 2), not an empty `OK`.
+
+`reset` stays one case at a time and refuses `--scenario`: a reinitialization names the exact case
+whose baseline starts anew, with actor and specific reason, so the audit shows which comparisons
+were re-based and why. Re-basing a whole scenario means one audited reset per case.
+
 ## Portable history, provenance and retention
 
 An ingest writes only numeric, allowlisted `records/<identity-digest>.json` under the explicit
@@ -178,7 +241,9 @@ minimum, three-repeat outliers, thresholds, noise, both token directions, missin
 usage, model/backend/spec/env mismatches, stale SHA, tampering, run deduplication and no private
 prompt leak, reset-marker integrity/time skew and known-record snapshots, non-finite JSON exponents,
 common credential
-shapes and legitimate `task-model-v2`-style identifiers.
+shapes and legitimate `task-model-v2`-style identifiers. It also covers the per-scenario trend:
+each case keeps its own baseline, an `INCOMPLETE`/`NO_BASELINE` scenario, refusal of mixed
+scenarios/runs/duplicate cases, and the CLI's JSON+Markdown output and selector refusals.
 
 ## Authenticated cross-run one-command report (advisory)
 

@@ -10,6 +10,7 @@ resolution-markers = [
 members = [
     "ppma",
     "ppma-conformance",
+    "ppma-connector-anki",
     "ppma-connector-code",
     "ppma-connector-eventkit",
     "ppma-connector-feishu",
@@ -951,6 +952,7 @@ dev = [
     { name = "import-linter" },
     { name = "mypy" },
     { name = "ppma-conformance" },
+    { name = "ppma-connector-anki" },
     { name = "ppma-connector-code" },
     { name = "ppma-connector-eventkit" },
     { name = "ppma-connector-feishu" },
@@ -982,6 +984,7 @@ dev = [
     { name = "import-linter", specifier = ">=2.1" },
     { name = "mypy", specifier = ">=1.13" },
     { name = "ppma-conformance", editable = "conformance" },
+    { name = "ppma-connector-anki", editable = "connectors/anki" },
     { name = "ppma-connector-code", editable = "connectors/code" },
     { name = "ppma-connector-eventkit", editable = "connectors/eventkit" },
     { name = "ppma-connector-feishu", editable = "connectors/feishu" },
@@ -1050,6 +1053,27 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.27" },
     { name = "ppma-contracts", editable = "contracts" },
     { name = "pytest", specifier = ">=8" },
+]
+
+[[package]]
+name = "ppma-connector-anki"
+version = "0.1.0"
+source = { editable = "connectors/anki" }
+dependencies = [
+    { name = "fastapi" },
+    { name = "httpx" },
+    { name = "ppma-bridge" },
+    { name = "ppma-contracts" },
+    { name = "uvicorn" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "fastapi", specifier = ">=0.115" },
+    { name = "httpx", specifier = ">=0.27" },
+    { name = "ppma-bridge", editable = "bridge" },
+    { name = "ppma-contracts", editable = "contracts" },
+    { name = "uvicorn", specifier = ">=0.32" },
 ]
 
 [[package]]

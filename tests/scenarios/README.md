@@ -99,7 +99,13 @@ promotion fields remain `NOT_AUTHORIZED` regardless of exit status.
 
 The receipt includes hashed agent/model identity, per-case validated
 `calls_used` and aggregate `observed_calls_used` (observations, **not**
-authenticated provider usage). Scenario children receive only explicitly
+authenticated provider usage). Attempt artifacts live under
+`--out cases/v2/<run-id>/attempt-NNNN/`; the receipt records `evidence_root`
+and each attempt's `evidence_path`, and no uploader should glob `cases/**`.
+A fresh run id per invocation keeps a failed attempt's evidence for audit
+without blocking a retry, while an exact run-root collision and the older
+unversioned `cases/<scenario>/<case>` layout fail closed before any child
+starts. Scenario children receive only explicitly
 allowlisted runtime/model configuration; unrelated CI tokens and cloud
 credentials are not inherited. To keep the reviewed worker importable with
 `PYTHONSAFEPATH=1`, the child receives an explicit `PYTHONPATH` pinned to

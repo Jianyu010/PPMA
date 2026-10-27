@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any, cast
 
@@ -36,12 +37,34 @@ def test_tier_one_stages_have_their_own_pools() -> None:
 
 def test_no_other_job_joins_a_cn_pool() -> None:
     moved = {"ci.yml": {"check"}, "hygiene.yml": {"hygiene"}}
+    # Amendment 17 (#1553): the GUI browser lane is the one exception, and
+    # `test_the_gui_lane_on_a_cn_pool_stays_main_only_and_read_only` pins its boundary.
+    moved["gui-report.yml"] = {"admission", "report"}
     for path in sorted(WORKFLOWS.glob("*.yml")):
         for name, job in jobs(path.name).items():
             if name in moved.get(path.name, set()):
                 continue
             joined = [label for label in labels(job) if label.startswith("ppma-ci-cn")]
             assert not joined, f"{path.name}: {name} moved to the CN pools ({joined})"
+
+
+def test_the_gui_lane_on_a_cn_pool_stays_main_only_and_read_only() -> None:
+    """Amendment 17: a pool that runs PR code may carry this lane only on main's own tree."""
+    source = (WORKFLOWS / "gui-report.yml").read_text(encoding="utf-8")
+    parsed = yaml.safe_load(source)
+    assert all(value == "read" for value in parsed["permissions"].values())
+    assert "pull_request" not in parsed[True]
+    assert "actions/checkout" not in source
+    assert "PPMA_LLM_API_KEY" not in source
+    gui = jobs("gui-report.yml")
+    for name in ("admission", "report"):
+        assert labels(gui[name]) == CHECK_POOL
+    # Only `main` reaches the browser: the admission job refuses every other ref, and the
+    # evidence job cannot run without it.
+    assert "refs/heads/main" in gui["admission"]["steps"][0]["run"]
+    assert gui["report"]["needs"] == ["admission"]
+    # The exact tree comes from the API by SHA, never from an event ref.
+    assert "tarball/$GITHUB_SHA" in json.dumps(gui["report"])
 
 
 def test_trusted_gate_reports_stay_bounded_read_only_and_main_only() -> None:

@@ -30,6 +30,18 @@ them verbatim to `docs/status-log.md` and deletes the files. The ten newest summ
 changes since the last night are in `docs/status/`. Each entry describes what was true on its
 date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-10-26 — **Since the last nightly** (40 changes, in `docs/status-log.md`): Missions now uses
+  the real #1030 Core/Host peer and default execution reaches Core review, with fenced-epoch revoke
+  reconciliation (#1152) and executable cadence cases (#1477); PPMA_MISSIONS stays off. Weekly
+  advances: #1291 adds `tests/scenarios distill|check|index` and manual `case.md`; #1508 makes D9
+  invariants fail closed; #1284 adds `weekly-proof.yml` and independent fake observations. Scenario
+  docs and schema are aligned and reject malformed predicates/keys (#1487, #1506, #1543). Obsidian
+  writes require restarting `ppma-obsidian --vault PATH --allow-writes` and return
+  `verified_on_disk` receipts (#1541). GitHub source browsing (#1536), the OpenCode review preflight
+  (#805/#1529), nightly watchdog single-write/duplicate alarms (#1312), tag-only re-runs (#1316),
+  execution-policy effect thresholds (#1102), and Windows `install.ps1` build version (#1315) also
+  landed. Read-only workflow runners are restored (#689/#1299/#988).
+
 - 2026-10-26 — **Since the last nightly** (70 changes, in `docs/status-log.md`): #1286 now rejects
   forged `JudgeEvidence.passed`, malformed ambiguity, invalid scores/digests and contradictory PASS
   claims as `BLOCKED`, with strict offline negatives; real cadence proofs still need
@@ -165,18 +177,6 @@ date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   import. First connector: `connectors/eventkit`. CI runs on hp-laptop's `ppma-ci` and `ppma-gate`
   runners without git fetches; the merger merges green PRs whether or not they are up to date
   (ADR-0021 Amendments 3 and 5); contracts release from `main`; the nightly soak is on.
-
-- 2026-10-16 — **Since the last nightly** (18 changes, in `docs/status-log.md`): One Epistemic Core
-  (#278; ADR-0025 and ADR-0026 accepted, superseding ADR-0016–0019 and 0022): entries and surfaces,
-  the Ingestor, the Commander, plans and missions, every model question through `ask` or the
-  `Harness`. The legacy pipeline, memory kernel, six model ports and fixture adapters are gone;
-  `--inference` is `live|record|replay`, and answers read `record:<agent>` or `replay:<agent>`.
-  Names: `EpistemicCore` in `core/facade/`, `bootstrap/wiring.py`, system tests in
-  `tests/api/test_system*.py`; every task comes from `hyper_agent/ports/tasks.py`. A dispatch waits
-  for its decision's queries (#252). ADR-0028 (HyperAgent), 0029 (Missions) and 0030 (auth v0)
-  accepted; contracts 0.3.0 released. The scenario gate is gone; `make soak` is the live-model soak
-  (#330). PPMA serves its GUI at `/app/`, with the Electron shell in `desktop/` and
-  `scripts/install.sh` (ADR-0027).
 
 ## 3. Read before working
 

@@ -136,6 +136,7 @@ def test_fake_runner_selects_only_explicit_fake_cases(
         implementation="automated",
         entrypoint="tests/scenarios/gui_entrypoint.py::run_case",
         budget=SimpleNamespace(calls=2, minutes=4),
+        setup={"profile": "fake", "ui": "web"},
     )
     live = SimpleNamespace(**{**vars(case), "id": "live-case", "backends": ["any"]})
     scenario = SimpleNamespace(id="gui-controls", status="active")
@@ -151,7 +152,10 @@ def test_fake_runner_selects_only_explicit_fake_cases(
     ) -> dict[str, Any]:
         observed.append(case.id)
         assert kwargs["backend"] == "fake"
-        assert kwargs["evidence_dir"] == tmp_path / "receipt" / "cases"
+        evidence_dir = kwargs["evidence_dir"]
+        run_root = tmp_path / "receipt" / "cases" / "v2"
+        assert evidence_dir.name == "attempt-0001"
+        assert evidence_dir.parent.parent == run_root
         return {"state": "OBSERVED_PASS", "calls_used": 0}
 
     monkeypatch.setattr(runner, "_case_result", case_result)
@@ -166,6 +170,7 @@ def test_fake_runner_selects_only_explicit_fake_cases(
             max_calls=0,
             out=tmp_path / "receipt",
             sha="c" * 40,
+            gui=True,
         )
         == 0
     )

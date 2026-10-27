@@ -124,7 +124,9 @@ jobs:
           cd "$SOURCE"
           python_version=$(tr -d '\r\n ' < .python-version)
           uv python install "$python_version"
-          UV_PROJECT_ENVIRONMENT="$RUN_ROOT/.venv" uv sync --locked
+          # Unset on a clean executor, so this still defaults to --locked; the package-mirror
+          # runners set --frozen, where a hardcoded --locked cannot match the lock (#342).
+          UV_PROJECT_ENVIRONMENT="$RUN_ROOT/.venv" uv sync ${PPMA_UV_LOCK:---locked}
 
       - name: Route the bounded evidence run
         id: evidence
@@ -140,7 +142,7 @@ jobs:
           set -o pipefail
           mkdir -p "$ARTIFACT"
           cd "$SOURCE"
-          uv run --locked python -m scripts.ci_e2e_evidence \
+          uv run ${PPMA_UV_LOCK:---locked} python -m scripts.ci_e2e_evidence \
             --root "$SOURCE" --artifact "$ARTIFACT" --receipt "$ARTIFACT/receipt.json" \
             --issue "$ISSUE_INPUT" --route "$ROUTE_INPUT" --sha "$TESTED_SHA" \
             --acceptance-fingerprint "$FINGERPRINT_INPUT" \

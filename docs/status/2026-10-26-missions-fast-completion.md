@@ -1,1 +1,0 @@
-- 2026-10-26 — **Missions weekly observes durable completion (#1477)**: The weekly smoke correlates the reviewed result with its dispatch envelope instead of requiring a transient RUNNING snapshot. An offline regression forces completion before the observer returns, reproducing the old CI timeout; both execution orders pass without live calls or longer timeouts.
