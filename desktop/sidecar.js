@@ -214,11 +214,23 @@ function runQuiet(program, args) {
   });
 }
 
-/** The pid listening on `port` in `netstat -ano -p TCP` output, or null. */
+/**
+ * The pid listening on `port` in `netstat -ano -p TCP` output, or null. The state column is in the
+ * system's language (LISTENING, ABHÖREN, ÉCOUTE, …), so a listener is told by its wildcard foreign
+ * address instead, and the pid is the last column whatever the state says.
+ */
 function netstatListener(output, port) {
   for (const line of (output || "").split(/\r?\n/)) {
-    const [proto, local, , state, pid] = line.trim().split(/\s+/);
-    if (proto === "TCP" && state === "LISTENING" && local && local.endsWith(`:${port}`) && /^\d+$/.test(pid || "")) {
+    const columns = line.trim().split(/\s+/);
+    const [proto, local, foreign] = columns;
+    const pid = columns[columns.length - 1];
+    if (
+      proto === "TCP"
+      && local && local.endsWith(`:${port}`)
+      && ["0.0.0.0:0", "[::]:0"].includes(foreign)
+      && columns.length >= 5
+      && /^\d+$/.test(pid)
+    ) {
       return Number(pid);
     }
   }

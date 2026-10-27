@@ -144,3 +144,14 @@ def test_a_long_command_line_is_cut() -> None:
     assert isinstance(holder, dict)
     assert len(holder["command"]) == 160
     assert holder["command"].endswith("...")
+
+
+def test_a_windows_listener_is_found_whatever_the_language() -> None:
+    """F1 on #1610: netstat's state column is localized; the wildcard foreign address is not."""
+    netstat = (
+        "  Proto  Lokale Adresse         Remoteadresse          Status           PID\n"
+        "  TCP    127.0.0.1:8765         127.0.0.1:50123        HERGESTELLT      99\n"
+        "  TCP    127.0.0.1:8765         0.0.0.0:0              ABHÖREN          4242\n"
+    )
+    holder = _holder("win32", {"netstat": netstat, "tasklist": '"node.exe","4242"\r\n'})
+    assert holder == {"pid": 4242, "command": "node.exe"}
