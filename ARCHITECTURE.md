@@ -1005,6 +1005,8 @@ when idle, when the log outgrows the base, when departed lines pass `FLUSH_SHARE
 re-sending the log and those lines has cost one rebase at `PPMA_CACHE_PRICE_RATIO` (rent or
 buy), so a provider's token-prefix cache holds across asks. The gate's slice, the jurisdiction
 slice (#1114) and a sliced trim are partial views and always render plain.
+How asks, surfaces and engine sessions keep the prompt cache today, task by task, is recorded in
+[`docs/specs/prompt-cache.md`](docs/specs/prompt-cache.md) (#1403).
 
 **The only memory rules** are nine primitives in pure code (`core/surface/primitives.py`):
 `create_entry`, `set_claim`, `set_confidence`, `set_tier`, `set_until`, `add_evidence`,
