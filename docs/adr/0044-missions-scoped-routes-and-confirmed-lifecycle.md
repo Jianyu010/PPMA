@@ -346,7 +346,8 @@ once its blocking correctness findings are fixed; acceptance does not waive thos
 - Egress does not yet implement the full rule-13 clearance recheck immediately before every
   send. Existing claim-time and engine-selection checks remain; the missing recheck is tracked
   in #1492 and must be completed before claiming full §6.3 compliance.
-- Commander Mission tools, out-of-scope escalation and the complete decision-response channel
+- Commander pause/resume/revoke and a labelled task view are implemented in #1560. Scope-grant
+  tools, out-of-scope escalation and the complete decision-response channel
   remain incomplete (§1/§5, #1492). Owner-only controls do not fulfill those requirements.
 - The observer export and real-engine north-star acceptance remain outstanding (#1492). No
   fake-model integration test, accepted ADR or successful static gate proves live completion.

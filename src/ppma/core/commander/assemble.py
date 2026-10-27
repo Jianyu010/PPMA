@@ -100,7 +100,7 @@ from datetime import datetime, timedelta
 
 from ppma.core import filters as intake
 from ppma.core.asking import Cost, Withheld
-from ppma.core.commander import allowlist, asked, failures
+from ppma.core.commander import allowlist, asked, failures, mission_ops
 from ppma.core.commander.answers import (
     CommandAnswer,
     CommanderAnswer,
@@ -192,6 +192,16 @@ WAITING_FOR_EFFECT = (
 
 NOTICE_TYPES = frozenset({UI_NOTIFY, UI_DELIVER_BRIEF})
 """Commands that tell the user something, never change an app's data."""
+CONTROL_CLAIMS = {
+    "pause": re.compile(r"\bpaus(?:e|es|ed|ing)\b", re.IGNORECASE),
+    "resume": re.compile(r"\bresum(?:e|es|ed|ing)\b", re.IGNORECASE),
+    "revoke": re.compile(
+        r"\b(?:revok(?:e|es|ed|ing)|cancel(?:s|led|ed|ing)?|stop(?:s|ped|ping)?"
+        r"|terminat(?:e|es|ed|ing))\b",
+        re.IGNORECASE,
+    ),
+}
+"""Words a model notice uses when it claims one of these controls already happened."""
 
 READ_ONLY_SELF = ("yourself", "myself", "on your own", "your self", "you do it")
 """Words that leave the change to the user: asking that is the allowed fallback (#1092)."""
@@ -420,7 +430,7 @@ class _Assembly:
 
     def flow(self, bound: Iterable[str]) -> frozenset[Pair]:
         """The flow of something bound to ``bound`` (entries or work), decided on this wake."""
-        return flow_of(
+        return frozenset(("ppma", label) for label in self._view.missions.labels) | flow_of(
             self._view.labeller,
             self._view.entries,
             bound=self._entry_ids(bound),
@@ -604,7 +614,12 @@ class _Assembly:
         return READ_ONLY_REASON.format(entry_id=entry_id, fact=fact)
 
     def command(
-        self, answered: CommandAnswer, *, rationale: str | None = None, fixed_text: bool = False
+        self,
+        answered: CommandAnswer,
+        *,
+        rationale: str | None = None,
+        fixed_text: bool = False,
+        core_notice: bool = False,
     ) -> bool:
         """Validate one command; ``True`` when it became a draft.
 
@@ -652,6 +667,13 @@ class _Assembly:
             reason = self._flow_note(
                 answered.target, answered.type, (*answered.about, *answered.premises)
             )
+        if reason is None and not fixed_text and answered.target != INBOX_APP:
+            mission_flow = frozenset(("ppma", label) for label in self._view.missions.labels)
+            mission_holds = flow_check.holds(answered.target, mission_flow, self._view.flow)
+            if mission_holds:
+                reason = flow_check.reason(mission_holds)
+                self.flow_pending.extend(flow_check.pending(mission_holds, answered.type))
+                self.unmet_refs.extend(flow_check.hold_refs(mission_holds))
         copied = (
             ()
             if fixed_text
@@ -694,6 +716,7 @@ class _Assembly:
                 about=bound_about,
                 asks_in_row=asks_in_row,
                 answers_to=self._answered_asks(bound_about, answered.premises),
+                core_notice=core_notice,
             )
         )
         index = len(self.commands) - 1
@@ -1104,7 +1127,7 @@ class _Assembly:
             deadline=deadline,
             sources=about,
             flow_sources=sorted_sources(sources),
-            sensitivity=self._view.labeller.sensitivity(sources),
+            sensitivity=self._view.labeller.sensitivity(sources) | self._view.missions.labels,
             difficulty=answered.difficulty,
             work=dispatch_work(self._view.entries, self._entry_ids((*answered.about, *holds))),
         )
@@ -1469,6 +1492,52 @@ REQUEST_WAKE_KINDS = frozenset({USER_REQUEST_KIND, "surface_change"})
 something else the user should be told."""
 
 
+def _claims_control(
+    item: CommandAnswer, command: mission_ops.MissionCommand, view: SpaceView
+) -> bool:
+    """Whether ``item`` is a model notice announcing the accepted Mission control (#1569 F2/F6)."""
+    if item.type != UI_NOTIFY:
+        return False
+    if user_target(item.target, item.type, view.manifests, view.space) != INBOX_APP:
+        return False
+    text = " ".join(str(item.args.get(name, "")) for name in ("title", "body"))
+    if command.task_id in text:
+        return True
+    if CONTROL_CLAIMS[command.op].search(text) is None:
+        return False
+    # A bare verb can describe other work ("the download stopped"): keep the notice unless it
+    # names nothing else. A notice bound to surface entries, or naming another listed task, is
+    # the user's answer about that work, and the Core's own feedback does not replace it.
+    if item.about or item.premises:
+        return False
+    others = {
+        shown.task.task_id for shown in view.missions.tasks if shown.task.task_id != command.task_id
+    }
+    return not any(other in text for other in others)
+
+
+def _without_control_claims(
+    commands: Sequence[CommandAnswer],
+    missions: Sequence[mission_ops.MissionCommand],
+    view: SpaceView,
+) -> tuple[list[CommandAnswer], list[CommandAnswer]]:
+    """Drop only what would announce an *accepted* Mission control (#1569 F2/F6).
+
+    The Core issues its own "requested, not confirmed" wording, so a model ``ui.notify`` that
+    names the controlled task, or claims the operation without naming other work, is removed.
+    Everything else stays: ``ui.deliver_brief`` is a deliverable, unrelated notices are the
+    user's answer, and a decided-but-refused proposal drops nothing at all.
+    """
+    if not missions:
+        return list(commands), []
+    kept: list[CommandAnswer] = []
+    dropped: list[CommandAnswer] = []
+    for item in commands:
+        claimed = any(_claims_control(item, command, view) for command in missions)
+        (dropped if claimed else kept).append(item)
+    return kept, dropped
+
+
 def _repeats_feed_answer(
     commands: Sequence[CommandDraft],
     issued_by_model: int,
@@ -1509,16 +1578,33 @@ def assemble(
     ``withheld`` is what a retried ask left out to fit the engine's clearance (#447): named in
     the basis, never its content."""
     work = _Assembly(space_view, woke_by, settings)
-    work.issue_commands(answer.commands)
+    missions, mission_notes = mission_ops.validate(
+        answer.missions, space_view.missions, fast=settings.fast
+    )
+    for note in mission_notes:
+        work.miss("mission control", note)
+    # Remove optimistic model notices before issuing anything: later Core commands carry
+    # position-based holder links, so deleting issued drafts would corrupt their indices.
+    # Only an accepted control narrows the answer; a refused one leaves unrelated notices.
+    commands, claimed = _without_control_claims(answer.commands, missions, space_view)
+    for dropped in claimed:
+        work.miss(
+            f"{dropped.target}.{dropped.type}",
+            "mission control: not sent; it announces the requested control before Core "
+            "confirmation, and the Core sends its own result",
+        )
+    work.issue_commands(commands)
     issued_by_model = len(work.commands)
     dispatch = work.dispatch(answer.dispatch)
     plans = work.plans(answer)
     filter_ops = work.filters(answer)
     work.holding()
     work.tell_failed()
-    work.fallback(acted=bool(dispatch is not None or plans or filter_ops))
+    work.fallback(acted=bool(dispatch is not None or plans or filter_ops or missions))
     work.tell_unplaced()
-    if _repeats_feed_answer(work.commands, issued_by_model, woke_by, dispatch, plans):
+    if not missions and _repeats_feed_answer(
+        work.commands, issued_by_model, woke_by, dispatch, plans
+    ):
         # Recorded as unmet, so the decision's explanation shows what was not sent and why.
         for draft in work.commands:
             work.miss(
@@ -1526,12 +1612,29 @@ def assemble(
                 "rule 2: the PPMA inbox already answered this request in the feed; not told twice",
             )
         work.commands.clear()
+    if answer.missions and not settings.fast:
+        # A model cannot announce a stop before Core validation and execution confirmation.
+        work.command(
+            CommandAnswer(
+                target=INBOX_APP,
+                type=UI_NOTIFY,
+                args={
+                    "title": "Mission control",
+                    "body": "PPMA is checking the requested control; execution is not confirmed.",
+                    "severity": "info",
+                },
+                confidence=1.0,
+            ),
+            rationale=mission_ops.NOTICE_REASON,
+            fixed_text=True,
+            core_notice=True,
+        )
     # After the repeat check: the Core's exact words on the filter replace a model's "Noted".
     work.tell_filters(filter_ops)
     for wanted in answer.unmet:
         if wanted.strip():
             work.miss("wanted", wanted.strip())
-    acts = bool(work.commands or dispatch is not None or plans or filter_ops)
+    acts = bool(work.commands or dispatch is not None or plans or filter_ops or missions)
     silence = answer.silence.strip() if answer.silence and answer.silence.strip() else None
     if silence is not None and acts:
         work.notes.append(f"silence ignored, something is issued: {silence}")
@@ -1543,6 +1646,14 @@ def assemble(
     basis.extend(item.basis() for item in withheld)
     basis.extend(BasisRef("plugin", ref) for ref in space_view.plugin_refs)
     basis.extend(work.unmet_refs)
+    basis.extend(
+        BasisRef(
+            "mission",
+            item.task_id,
+            f"{item.op} at revision {item.task_revision}, epoch {item.owner_epoch}",
+        )
+        for item in missions
+    )
     basis.extend(work.rule15.refs)
     basis.extend(cost.refs())
     return CommandProposal(
@@ -1552,6 +1663,8 @@ def assemble(
         dispatch=dispatch,
         plans=plans,
         filters=filter_ops,
+        missions=missions,
+        mission_notes=mission_notes,
         silence=silence,
         basis=tuple(basis),
         cost=cost,

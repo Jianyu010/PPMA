@@ -23,13 +23,14 @@ def _case(
     *,
     implementation: str = "documented",
     calls: int = 2,
+    status: str = "active",
     setup: dict[str, Any] | None = None,
     tier: str = "weekly",
 ) -> Any:
     return SimpleNamespace(
         id="synthetic",
         tier=tier,
-        status="active",
+        status=status,
         platforms=["linux"],
         backends=["openai-compat"],
         implementation=implementation,
@@ -92,6 +93,28 @@ def test_documented_cases_block_before_process_or_network(
     assert report["attempts_skipped"] == 3
     assert report["cases"][0]["repeat"] is None
     assert report["cases"][0]["attempted"] is False
+
+
+def test_probation_cases_run_but_are_never_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1283 D4: a probation case executes but cannot satisfy the counted-case bar."""
+    monkeypatch.setattr(
+        runner,
+        "_case_result",
+        lambda *args, **kwargs: {"state": "OBSERVED_PASS", "calls_used": 1},
+    )
+    report = _invoke(
+        tmp_path,
+        monkeypatch,
+        [_case(implementation="in-suite", status="probation")],
+        expected_exit=0,
+    )
+    assert [row["counts"] for row in report["cases"]] == [False, False, False]
+    assert all(row["state"] == "OBSERVED_PASS" for row in report["cases"])
+
+    documented = _invoke(tmp_path, monkeypatch, [_case()])
+    assert documented["cases"][0]["counts"] is True
 
 
 def test_over_budget_blocks_before_execution(
@@ -344,6 +367,28 @@ def test_nightly_predicate_failure_is_retried_once_and_the_second_decides(
     assert report["observed_calls_used"] == 2
     assert report["planned_attempts"] == 1
     assert report["attempts_skipped"] == 0
+
+
+def test_a_retry_cannot_make_an_unrun_case_look_verified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A retry row covers its own slot only; a later planned case must stay visibly unrun."""
+    failed = {
+        "state": "FAIL",
+        "reason": "declared predicate failed",
+        "calls_used": 1,
+        "d9_invariants": {"state": "VERIFIED"},
+    }
+    monkeypatch.setattr(runner, "_case_result", lambda *args, **kwargs: dict(failed))
+    first = _case(implementation="in-suite", calls=1, tier="nightly")
+    second = _case(implementation="in-suite", calls=1, tier="nightly")
+    second.id = "synthetic-second"
+    report = _invoke(tmp_path, monkeypatch, [first, second], tier="nightly")
+    assert [item["retry"] for item in report["cases"]] == [0, 1]
+    assert report["planned_attempts"] == 2
+    assert report["retried_attempts"] == 1
+    assert report["attempts_skipped"] == 1
+    assert report["d9_invariants"] == "NOT_VERIFIED"
 
 
 def test_a_hard_invariant_failure_is_never_retried(

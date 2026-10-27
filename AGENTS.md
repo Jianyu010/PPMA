@@ -442,9 +442,12 @@ failure locally with the same target.
    Tuesday night on the latest green nightly tags the immutable checkpoint
    `weekly-YYYY-MM-DD`; in a release week the biweekly on that Tuesday's frozen candidate
    replaces it, Windows sign-offs land Wednesday and Thursday, and Friday's release PR cuts
-   `X.(Y+1).0` or the release is skipped. No weekly or biweekly workflow, gate, checkpoint or tag
-   exists yet: #1284 builds them, and the report-only `scripts/ci_cadence.py` slice authorizes
-   nothing.
+   `X.(Y+1).0` or the release is skipped. The only writer today is
+   `.github/workflows/weekly-checkpoint.yml` (#1284): a `workflow_run` observer that re-authenticates
+   a finished `cadence-evidence.yml` run and its three ZIPs, then creates `weekly-YYYY-MM-DD` once.
+   It holds `contents: write`, never checks out candidate or PR code, and cannot freeze a candidate,
+   publish a release or write a gate status; no biweekly workflow, freeze or release binding exists
+   yet, and the report-only `scripts/ci_cadence.py` slice authorizes nothing.
 
 | Step | Fails when | Fix |
 |---|---|---|

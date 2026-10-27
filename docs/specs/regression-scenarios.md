@@ -876,7 +876,7 @@ and its `merge-gate` are unchanged (Amendment 4); the cadence policy itself is A
 | nightly | PASS: `check`, soak, live and the parallel fake-profile job (§15; the advisory GUI lane never decides a tag) all green, and no hard-invariant failure | the nightly tag `X.Y.(Z+1)` (Amendment 14) | — |
 | nightly | FAIL, BLOCKED, NOT_RUN or STALE | nothing | no tag; fix forward or wait for a later night that proves the same SHA; a newer failure is never replaced by an older PASS |
 | nightly | an LLM narrative finding | an advisory issue only | never vetoes a tag, checkpoint or release (Amendment 10) |
-| weekly | PASS: the live and fake-profile jobs green and ≥1 counted case passes, the rate is reported with a warning below 2/3 (D4) | the immutable checkpoint tag `weekly-YYYY-MM-DD` | does not authorize a stable release or a nightly tag |
+| weekly | PASS: the live and fake-profile jobs green and ≥1 counted case passes, the rate is reported with a warning below 2/3 (D4) | the immutable checkpoint tag `weekly-YYYY-MM-DD`, created only by the post-run observer (§15) | does not authorize a stable release or a nightly tag |
 | weekly | a probation case whose own attempt passed on this run's exact SHA and current `case_hash`, whatever the checkpoint's verdict (PASS, FAIL, BLOCKED or NOT_RUN; never STALE) | its promotion PR (one per run, listing every promoted case; §10) | a promotion PR is not a checkpoint: the run's own rows still decide the tag |
 | weekly | FAIL (including 0 counted passes), BLOCKED or NOT_RUN | no checkpoint (a current run's promotion PR is still allowed, above) | keep the previous checkpoint; triage the failed vote (D6); a new dispatch is a new run on the same SHA — a green one may create the checkpoint the red run never created — and nothing is ever a relabelled PASS (§15.1) |
 | weekly | STALE | nothing — not even a promotion PR | stale evidence names another SHA, `case_hash`, platform, backend, agent or model, so it proves neither the checkpoint nor the case |
@@ -933,6 +933,20 @@ case's data is synthetic.
   after that night's nightly, on the latest green nightly SHA, `TIER=weekly`, call cap
   `WEEKLY_MAX_CALLS`; writes the reservoir index; opens the probation-promotion PR; on green, tags
   the SHA as the weekly rollback point (§13 D11).
+- **The Weekly checkpoint is written by a post-run observer, not by the lane**
+  (`.github/workflows/weekly-checkpoint.yml`, #1284): a `workflow_run` job on `main` that
+  re-authenticates the finished run's required jobs, steps and three artifact ZIPs, re-verifies
+  the proven Nightly through the API (exact SHA, `main` ancestry, `check`/soak/live), and only
+  then creates `weekly-YYYY-MM-DD` once (`scripts/ci_cadence_checkpoint.py`,
+  `scripts/ci_cadence_refs.py`). A step inside the lane cannot authenticate its own
+  not-yet-uploaded artifacts, and the lane executes the candidate tree, so neither may hold the
+  write. The tag date is the run's own UTC creation day, never a caller's choice; an existing tag
+  naming another SHA is reported and left alone, and a rerun at the proof boundary is `BLOCKED`
+  (§15.1). Its step map is the proof's own evidence, and D4's bar is enforced there: every
+  scenario row must carry its counted flag, and at least one counted (active, non-probation) case
+  must have observed a pass; a probation-only lane runs but can never create a checkpoint. The
+  Nightly is re-authenticated by run **and** attempt, and both are bound into the proof-manifest
+  digest. It freezes no candidate, publishes no release and writes no gate status.
 - `biweekly.yml` (new, #1284, #1288): on the cutoff Tuesday night, on that day's green nightly SHA
   (the frozen candidate), `TIER=biweekly` on each automated platform/backend row. It replaces that
   week's weekly and, when green, also tags the rollback point; because it stands in for the
@@ -1003,5 +1017,7 @@ tag, and a lower pointer value after a higher one. None of these rules enables a
 4. The hygiene rule in report-only mode, the PR template line (#1292), the reservoir index (#1285).
    Manual cases and `distill` (#1291); the `gui:` step and GUI seeds (#1293).
 5. `weekly.yml`, promotion PRs, rollback tags (#1284).
-6. Biweekly rows and sign-offs (#1288).
+6. Biweekly rows and sign-offs (#1288): the report-only `release-matrix-v1` manifest and its
+   offline validator exist (`docs/specs/release-matrix.md`); wiring a lane to it, tag or release
+   permissions is still pending.
 7. Soak migration (§12).

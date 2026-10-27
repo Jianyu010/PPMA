@@ -123,6 +123,13 @@ class ActionsTests(unittest.TestCase):
 
     def test_exact_green_nightly(self) -> None:
         assert nightly_from_actions(self.gh, run_id=RUN, sha=A).state == "PASS"
+        assert nightly_from_actions(self.gh, run_id=RUN, sha=A, attempt=2).state == "PASS"
+
+    def test_expected_attempt_must_be_the_latest_one(self) -> None:
+        for attempt in (1, 3, True, 0, -1):
+            with self.subTest(attempt=attempt):
+                decision = nightly_from_actions(self.gh, run_id=RUN, sha=A, attempt=attempt)
+                assert decision.state == "BLOCKED"
 
     def test_wrong_sha_and_workflow_refuse(self) -> None:
         assert nightly_from_actions(self.gh, run_id=RUN, sha=B).state == "STALE"

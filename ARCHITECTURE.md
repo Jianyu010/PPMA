@@ -105,6 +105,14 @@ loopback: it labels its events `personal`, reports scheduling numbers and tags b
 and exposes `anki.add_note` only with `--allow-writes`, where every write is confirmed first and
 verified in the collection before its outcome claims success.
 
+`connectors/feishu` (#995, #1524) is a standalone Feishu/Lark connector that runs wherever the
+owner starts it. It reads the text messages of the chats its own self-built app was added to,
+labels them `personal`, and exposes exactly one write: `feishu.send_text`, `effect: send`, so every
+message is asked before it leaves and posts as the app's own bot identity (`acts_as:
+own_account`), never as the person. A send carries the command id as the provider's idempotency
+`uuid`, records its attempt before the message can leave, and settles an interrupted or ambiguous
+send from the chat's history — never by sending again.
+
 ### 2.3 Interfaces between components
 
 In-process calls today. The arrows are allowed directions; under #152 each becomes a Protocol in
@@ -545,6 +553,17 @@ modules and their record shapes; its §12 lists where the code deviates from the
   dispatch's difficulty (`RosterHarness`, #855).
 
 ### Missions — `src/ppma/missions/` (scope: ADR-0029; tracker #172)
+
+Commander lifecycle controls (#1560, part of #1492) reuse `core.mission_control.operations`.
+`core.commander.mission_ops` loads a bounded, sensitivity-labelled task view and accepts only
+pause/resume/revoke of tasks in that view. The facade revalidates their Core-derived revision
+and epoch, and `core.commit` renders the lifecycle plan into the same CAS commit as the decision,
+including its durable control/outbox. Route approvals still require `commit_mission`'s ledger
+boundary transaction and cannot use this lifecycle-only seam. This introduces neither a second
+state authority nor new protocol records. Bootstrap exposes the capability only when managed
+Missions is enabled; early wakes do not read or control Missions.
+The existing owner conversation path reads the same bounded view for immediate status answers;
+it remains read-only and never applies lifecycle controls.
 
 Delegated work that can live for days. A mission has a goal and a lifetime, its own sandbox, a budget
 and a supervisor; what it proposes goes back to the Epistemic Core for review. A one-shot dispatch is

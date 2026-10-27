@@ -332,7 +332,12 @@ def _record_attempt(
         "retry": retry,
     }
     report["observed_calls_complete"] = False
-    report["attempts_skipped"] = max(0, report["planned_attempts"] - len(report["cases"]) - 1)
+    # Skipped counts planned (case, repeat) slots, never attempt rows: a retry adds a row
+    # without covering a slot, so raw ``len(cases)`` would hide a case that never ran.
+    started = sum(1 for item in report["cases"] if item.get("retry") == 0)
+    report["attempts_skipped"] = max(
+        0, report["planned_attempts"] - started - (1 if retry == 0 else 0)
+    )
     report["reason"] = "attempt in progress; physical call usage unverified"
     _write_report(out, report)
     # An attempt is an independent observation, not a retry of another
@@ -375,6 +380,9 @@ def _record_attempt(
                 "reason": "attempt interrupted; physical call count unknown",
             }
     observation["evidence_path"] = artifact_root.relative_to(out).as_posix()
+    # ``probation`` cases execute but never count toward the cadence bar;
+    # this flag is what the Weekly proof uses for D4's counted-case rule.
+    observation["counts"] = case.status == "active"
     # _case_result measures the child lifecycle in the parent.
     # No child spawned / interrupted wait => no invented duration.
     observation["repeat"] = repeat
@@ -387,7 +395,8 @@ def _record_attempt(
         type(item.get("calls_used")) is int and item["calls_used"] >= 0 for item in report["cases"]
     )
     report.pop("inflight_attempt", None)
-    report["attempts_skipped"] = max(0, report["planned_attempts"] - len(report["cases"]))
+    started_now = sum(1 for item in report["cases"] if item.get("retry") == 0)
+    report["attempts_skipped"] = max(0, report["planned_attempts"] - started_now)
     report["reason"] = "attempt observed; promotion evidence still unverified"
     _write_report(out, report)
     return observation
@@ -527,6 +536,7 @@ def run(
                     "implementation": case.implementation,
                     "repeat": None,
                     "attempted": False,
+                    "counts": case.status == "active",
                     "state": "BLOCKED",
                     "reason": "suite contains documented-only cases",
                 }
@@ -598,14 +608,14 @@ def run(
                 break
         observations = report["cases"]
         report["retried_attempts"] = sum(1 for item in observations if item.get("retry"))
-        # VERIFIED only when every planned slot ran at least one attempt, every recorded
-        # attempt carried the spec §7.3 evidence and had every invariant really checked; a
-        # skipped or missing observation is never read as passed (#1508 F2). A retry adds
-        # attempts, so the bound is ">= planned" rather than equality.
+        # VERIFIED only when every planned (case, repeat) slot was decided -- a retry row
+        # does not cover a slot -- and every recorded attempt carried the spec §7.3 evidence
+        # with every invariant really checked; a skipped or missing observation is never read
+        # as passed (#1508 F2, this PR F1/F2).
         report["d9_invariants"] = (
             "VERIFIED"
-            if observations
-            and len(observations) >= report["planned_attempts"]
+            if decisions
+            and len(decisions) == report["planned_attempts"]
             and all(
                 isinstance(item.get("d9_invariants"), dict)
                 and item["d9_invariants"].get("state") == "VERIFIED"
