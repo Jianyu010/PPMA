@@ -14,7 +14,8 @@ The entrypoint hands the copied tree to its installer through the installer's ow
 (``PPMA_HANDOVER_SRC``/``CHANNEL``/``REF``, #659), exactly as an installer that fetched the source
 itself does, so the install records ``channel: stable`` and the tag. Then it starts the installed
 ``ppma`` that ``desktop.json`` names, on a fresh data directory with the fake agent (no model
-calls), through ``scripts/ci_upgrade.py``'s ``Server``, and writes the four evidence files.
+calls), through ``scripts/ci_upgrade.py``'s ``Server``, and writes the four evidence files; an
+attempt whose server never answered writes only ``log.txt``.
 
 A missing or incomplete pre-fetch is BLOCKED (a receipt without ``calls_used``), never a PASS.
 """
@@ -221,15 +222,18 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         install_log.write_text(f"installing {ref} ({sha}) from the pre-fetched tree\n")
         ran = _install(src, ref, env, install_log)
         ppma, problems = _installed(home, ref) if ran else (None, ["install.sh failed"])
-        files: dict[str, Any] = {"status.json": {}, "ledger.json": [], "feed.json": []}
+        # Only reads the installed server answered become evidence: an attempt that never
+        # observed PPMA writes no status/ledger/feed, so its D9 stays NOT_VERIFIED (#1508).
+        files: dict[str, Any] = {}
         started = False
         server: Server | None = None
         if ppma is not None:
             server = _Installed(ppma, work, env)
             try:
                 server.start()
-                files = _evidence(server)
-                started = isinstance(files["status.json"], dict) and bool(files["status.json"])
+                read = _evidence(server)
+                started = isinstance(read["status.json"], dict) and bool(read["status.json"])
+                files = read if started else {}
             except (UpgradeError, OSError, ValueError) as exc:
                 problems.append(f"the installed ppma did not start: {exc}")
             finally:

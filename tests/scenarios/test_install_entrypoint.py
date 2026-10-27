@@ -160,6 +160,9 @@ def test_installed_ppma_that_does_not_start_fails_the_predicate(
     assert receipt["calls_used"] == 0
     log = (tmp_path / "evidence" / "log.txt").read_text()
     assert "did not start" in log
+    # No placeholder observation: nothing the server never answered is written (#1797 F1).
+    for name in ("status.json", "ledger.json", "feed.json"):
+        assert not (tmp_path / "evidence" / name).exists(), name
 
 
 @pytest.mark.usefixtures("loopback_only")
@@ -168,6 +171,8 @@ def test_failed_installer_fails_the_step(tmp_path: Path, monkeypatch: pytest.Mon
     assert receipt["steps"] == [False]
     assert receipt["predicates"] == [False]
     assert "calls_used" in receipt  # a real failure, not a missing release
+    assert (tmp_path / "evidence" / "log.txt").is_file()
+    assert not (tmp_path / "evidence" / "status.json").exists()
 
 
 @pytest.mark.usefixtures("loopback_only")
