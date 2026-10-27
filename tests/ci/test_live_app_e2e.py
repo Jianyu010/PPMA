@@ -197,3 +197,15 @@ def test_real_app_lane_not_in_release_needs_and_not_on_pr_ci() -> None:
     assert "(github.event_name == 'schedule' || inputs.night)" in workflow
     assert "needs: [check, soak, live, missions-fake]" in workflow
     assert "needs: [check, soak, live, missions-fake, live-app-e2e]" not in workflow
+
+
+def test_the_classifier_is_installed_only_after_a_complete_download() -> None:
+    """A transfer cut off mid-body must reach the BLOCKED fallback (#1708 review F1)."""
+    workflow = (
+        Path(__file__).resolve().parents[2] / ".github" / "workflows" / "nightly.yml"
+    ).read_text(encoding="utf-8")
+    assert 'partial="$target.part"' in workflow
+    assert '-o "$partial"' in workflow
+    assert 'python3 -m py_compile "$partial"' in workflow
+    assert 'mv "$partial" "$target"' in workflow
+    assert '-o "$RUNNER_TEMP/live-app-e2e/ci_live_app_e2e.py"' not in workflow

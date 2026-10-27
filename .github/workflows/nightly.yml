@@ -368,11 +368,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p "$RUNNER_TEMP/live-app-e2e"
+          # Download beside the target and move only a complete, compilable file into place: a
+          # transfer cut off mid-body leaves a non-empty but truncated script, and running that
+          # would die with a SyntaxError instead of reaching the step's BLOCKED fallback (F1).
+          set -euo pipefail
+          target="$RUNNER_TEMP/live-app-e2e/ci_live_app_e2e.py"
+          partial="$target.part"
+          mkdir -p "$(dirname "$target")"
+          rm -f "$target" "$partial"
           curl -sSfL --connect-timeout 10 --max-time 45 --retry 3 --retry-all-errors \
             -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw+json" \
-            -o "$RUNNER_TEMP/live-app-e2e/ci_live_app_e2e.py" \
+            -o "$partial" \
             "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/ci_live_app_e2e.py?ref=$GITHUB_SHA"
+          python3 -m py_compile "$partial"
+          mv "$partial" "$target"
 
       - name: Publish independent real-app E2E status and pass rate
         if: always()
