@@ -2636,6 +2636,99 @@ def test_model_gui_codex_session_mode_is_codex_only_and_saved_with_it() -> None:
     assert observed["puts"][1]["kind"] == "claude-code"
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+@pytest.mark.parametrize(
+    ("lang", "idle", "busy"),
+    [
+        ("en", "Save the main agent", "Saving the main agent…"),
+        ("zh", "保存主智能体", "正在保存主智能体…"),
+    ],
+)
+def test_a_busy_scoped_button_announces_that_it_is_busy(lang: str, idle: str, busy: str) -> None:
+    """#1507: while Save runs, its scoped aria-label says so instead of the idle name."""
+    model = (ASSETS / "js" / "model.js").as_uri()
+    script = """
+      class TestNode {
+        constructor(tag, text = null) {
+          this.tag = tag; this.text = text; this.children = [];
+          this.events = {}; this.attrs = {}; this.isConnected = true;
+        }
+        setAttribute(k, v) { this.attrs[k] = v; }
+        removeAttribute(k) { delete this.attrs[k]; }
+        addEventListener(name, cb) { this.events[name] = cb; }
+        append(child) { this.children.push(child); }
+        replaceChildren() { this.children = []; }
+        closest() { return null; }
+        querySelector() { return null; }
+        flatten() { return [this, ...this.children.flatMap(n =>
+          typeof n.flatten === "function" ? n.flatten() : [])]; }
+        set textContent(value) { this.text = value; this.children = []; }
+        get textContent() { return this.text ?? this.children.map(c => c.textContent).join(""); }
+      }
+      globalThis.Node = TestNode;
+      globalThis.document = {
+        createElement: tag => new TestNode(tag),
+        createTextNode: text => new TestNode("text", text),
+      };
+      globalThis.window = {
+        location: {search: ""},
+        localStorage: {getItem: () => __LANG__, setItem() {}, removeItem() {}},
+        setInterval: () => 1,
+        clearInterval: () => {},
+      };
+      const empty = [{slot: "main", kind: null, status: "not_configured"},
+        {slot: "system1", kind: null, status: "not_configured"}];
+      let release;
+      globalThis.fetch = async (url, options) => {
+        if (url === "/_local/engines")
+          return new Response(JSON.stringify(empty), {status: 200});
+        if (url === "/_local/engines/main" && options.method === "PUT") {
+          await new Promise(resolve => { release = resolve; });
+          return new Response(JSON.stringify({detail: "no"}), {status: 422});
+        }
+        throw new Error("Unexpected path " + url);
+      };
+      const {renderModel} = await import(__MODEL__);
+      const root = new TestNode("root");
+      const stop = renderModel(root);
+      await new Promise(resolve => setImmediate(resolve));
+      const save = () => root.flatten().find(n => n.tag === "button"
+        && String(n.attrs["aria-label"]).includes(__IDLE_PART__));
+      const before = {...save().attrs};
+      const pending = save().events.click();
+      await new Promise(resolve => setImmediate(resolve));
+      const during = {...save().attrs};
+      release();
+      await pending;
+      const after = {...save().attrs};
+      stop();
+      console.log(JSON.stringify({
+        before: [before["aria-label"], before["aria-busy"] ?? null],
+        during: [during["aria-label"], during["aria-busy"] ?? null],
+        after: [after["aria-label"], after["aria-busy"] ?? null],
+      }));
+    """
+    script = (
+        script.replace("__MODEL__", json.dumps(model))
+        .replace("__LANG__", json.dumps(lang))
+        .replace("__IDLE_PART__", json.dumps("主智能体" if lang == "zh" else "main agent"))
+    )
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "before": [idle, None],
+        "during": [busy, "true"],
+        "after": [idle, None],
+    }
+
+
 def test_gui_files_are_revalidated_so_an_update_never_shows_the_old_gui() -> None:
     # #1079: a cached /app/ asset must be revalidated, not run as is after an update.
     client = _client()

@@ -5,7 +5,7 @@
 import { imports, PpmaError, sources } from "./client.js";
 import { ago, fill, h, icon } from "./dom.js";
 import { t, tn, tx } from "./i18n.js";
-import { busyLabel } from "./pending.js";
+import { busyLabel, busyName } from "./pending.js";
 
 const STATUS = {
   queued: { label: t("Queued"), tone: "orange" },
@@ -147,7 +147,7 @@ export function renderImport(root) {
         job.can_read_again &&
           h(
             "button",
-            { class: "link-btn", type: "button", "aria-label": t("Read again: {name}", { name: job.file_name }), disabled: Boolean(state.busy), onclick: () => readAgain(job) },
+            { class: "link-btn", type: "button", ...busyName(state.busy === job.import_id, t("Read again: {name}", { name: job.file_name }), t("Reading again: {name}…", { name: job.file_name })), disabled: Boolean(state.busy), onclick: () => readAgain(job) },
             busyLabel(state.busy === job.import_id, t("Read again"), t("Reading again…")),
           ),
       ),
