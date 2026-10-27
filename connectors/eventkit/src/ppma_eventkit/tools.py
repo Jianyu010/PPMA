@@ -2,14 +2,22 @@
 
 The App SDK applies the execution policy (a command below its tool's threshold is asked through
 the dialog loop, `dialogs.py`) and reports the one outcome, so this module only validates the
-arguments, calls the store and adopts the change. EventKit calls are synchronous, so the write
-tools are ``runtime.local_tool`` handlers: the change and the command's outcome commit together.
-A domain refusal (an item outside PPMA's own calendar or list, a missing item) raises the SDK's
-``Refused``, which the runtime reports as ``rejected`` — the assertion that nothing was applied.
+arguments, calls the store and adopts the change. A domain refusal (an item outside PPMA's own
+calendar or list, a missing item) raises the SDK's ``Refused``, which the runtime reports as
+``rejected`` — the assertion that nothing was applied.
+
+A move, a delete and a completion are ``runtime.tool`` handlers with a ``reconcile`` hook
+registered before them (#630): the EventKit call runs off the event loop and its effect cannot
+commit with the outcome, so a command interrupted mid-effect — a crash, or a handler that raised
+after writing — is resolved by reading the item back, never by running the handler again. The two
+creates stay ``runtime.local_tool`` handlers, where the change and the outcome commit together:
+EventKit gives an item no invisible field to carry its command's id, so a hook could not tell
+whether an interrupted create landed (#1727).
 """
 
 import asyncio
 import sqlite3
+from contextlib import AbstractAsyncContextManager, nullcontext
 from datetime import datetime, timedelta
 from typing import Any, Self
 
@@ -18,6 +26,8 @@ from ppma_bridge.sdk.dialogs import Asker, severity_kind
 from pydantic import Field, model_validator
 
 from ppma_contracts.base import ContractModel, NonEmptyStr, UtcDatetime
+from ppma_contracts.envelope import Message
+from ppma_contracts.standard import CommandOutcomePayload, OutcomePath, OutcomeStatus
 from ppma_eventkit import local_state
 from ppma_eventkit.manifest import APP
 from ppma_eventkit.store import Event, NotFound, NotPpmaItem, Reminder, Store
@@ -99,14 +109,41 @@ def adopt(
         local_state.delete_item(conn, removed)
 
 
+def _executed(result: dict[str, Any]) -> CommandOutcomePayload:
+    return CommandOutcomePayload(
+        status=OutcomeStatus.EXECUTED, path=OutcomePath.AUTO, result=result
+    )
+
+
+def _not_repeated(what: str) -> CommandOutcomePayload:
+    """The outcome for an interrupted write that did not land: failed, never re-run."""
+    return CommandOutcomePayload(
+        status=OutcomeStatus.FAILED,
+        path=OutcomePath.AUTO,
+        detail=f"Interrupted {what} was not repeated.",
+    )
+
+
+def _same_instant(a: datetime, b: datetime) -> bool:
+    """EventKit keeps times as a float of seconds, so a round trip may shift a microsecond."""
+    return abs((a - b).total_seconds()) < 0.001
+
+
 def register(
     runtime: AppRuntime,
     store: Store,
     state: local_state.State,
     asker: Asker,
+    lock: AbstractAsyncContextManager[Any] | None = None,
 ) -> None:
-    """Register this connector's tools and its ``ui.notify`` command on ``runtime``."""
+    """Register this connector's tools, their reconcile hooks, and ``ui.notify``.
 
+    ``lock`` is the connector's poll lock: an EventKit write and its adoption hold it, so a poll
+    never reads the store between the two and reports PPMA's own change as news.
+    """
+    serial: AbstractAsyncContextManager[Any] = lock if lock is not None else nullcontext()
+
+    # Creates stay local_tool: no marker on an EventKit item to reconcile them by (#1727).
     @runtime.local_tool("eventkit.add_block")
     def add_block(call: ToolCall, conn: sqlite3.Connection) -> dict[str, Any]:
         args = AddBlock.model_validate(call.args)
@@ -119,24 +156,59 @@ def register(
         adopt(conn, state, call.command_id, item=event)
         return event_payload(event)
 
-    @runtime.local_tool("eventkit.move_block")
-    def move_block(call: ToolCall, conn: sqlite3.Connection) -> dict[str, Any]:
+    @runtime.reconcile("eventkit.move_block")
+    async def reconcile_move_block(command: Message) -> CommandOutcomePayload:
+        """A move that died mid-effect: executed only if the new span is what landed.
+
+        Today's write scope is not asked: the handler checked it before writing, and a scope not
+        read yet after a restart (or switched off since) would turn a landed move into a failure.
+        """
+        args = MoveBlock.model_validate(command.payload)
+        async with serial:
+            found = await asyncio.to_thread(store.event, args.id)
+            if (
+                found is None
+                or not _same_instant(found.start, args.start)
+                or not _same_instant(found.end, args.end)
+            ):
+                return _not_repeated("Calendar move")
+            with runtime.transaction() as conn:
+                adopt(conn, state, command.id, item=found)
+        return _executed(event_payload(found))
+
+    @runtime.tool("eventkit.move_block")
+    async def move_block(call: ToolCall) -> dict[str, Any]:
         args = MoveBlock.model_validate(call.args)
-        try:
-            event = store.move_event(args.id, args.start, args.end)
-        except (NotPpmaItem, NotFound) as exc:
-            raise Refused(str(exc)) from exc
-        adopt(conn, state, call.command_id, item=event)
+        async with serial:
+            try:
+                event = await asyncio.to_thread(store.move_event, args.id, args.start, args.end)
+            except (NotPpmaItem, NotFound) as exc:
+                raise Refused(str(exc)) from exc
+            with runtime.transaction() as conn:
+                adopt(conn, state, call.command_id, item=event)
         return event_payload(event)
 
-    @runtime.local_tool("eventkit.remove_block")
-    def remove_block(call: ToolCall, conn: sqlite3.Connection) -> dict[str, Any]:
+    @runtime.reconcile("eventkit.remove_block")
+    async def reconcile_remove_block(command: Message) -> CommandOutcomePayload:
+        """A delete is done when the item is gone; still there means it never landed."""
+        item_id = ById.model_validate(command.payload).id
+        async with serial:
+            if await asyncio.to_thread(store.event, item_id) is not None:
+                return _not_repeated("Calendar delete")
+            with runtime.transaction() as conn:
+                adopt(conn, state, command.id, removed=item_id)
+        return _executed({"id": item_id})
+
+    @runtime.tool("eventkit.remove_block")
+    async def remove_block(call: ToolCall) -> dict[str, Any]:
         item_id = ById.model_validate(call.args).id
-        try:
-            store.remove_event(item_id)
-        except (NotPpmaItem, NotFound) as exc:
-            raise Refused(str(exc)) from exc
-        adopt(conn, state, call.command_id, removed=item_id)
+        async with serial:
+            try:
+                await asyncio.to_thread(store.remove_event, item_id)
+            except (NotPpmaItem, NotFound) as exc:
+                raise Refused(str(exc)) from exc
+            with runtime.transaction() as conn:
+                adopt(conn, state, call.command_id, removed=item_id)
         return {"id": item_id}
 
     @runtime.local_tool("eventkit.add_reminder")
@@ -146,23 +218,51 @@ def register(
         adopt(conn, state, call.command_id, item=reminder)
         return reminder_payload(reminder)
 
-    @runtime.local_tool("eventkit.complete_reminder")
-    def complete_reminder(call: ToolCall, conn: sqlite3.Connection) -> dict[str, Any]:
-        try:
-            reminder = store.complete_reminder(ById.model_validate(call.args).id)
-        except (NotPpmaItem, NotFound) as exc:
-            raise Refused(str(exc)) from exc
-        adopt(conn, state, call.command_id, item=reminder)
+    @runtime.reconcile("eventkit.complete_reminder")
+    async def reconcile_complete_reminder(command: Message) -> CommandOutcomePayload:
+        """A completion that died mid-effect: executed only if the reminder is done."""
+        item_id = ById.model_validate(command.payload).id
+        async with serial:
+            found = await asyncio.to_thread(store.reminder, item_id)
+            if found is None or not found.completed:
+                return _not_repeated("Reminders completion")
+            with runtime.transaction() as conn:
+                adopt(conn, state, command.id, item=found)
+        return _executed(reminder_payload(found))
+
+    @runtime.tool("eventkit.complete_reminder")
+    async def complete_reminder(call: ToolCall) -> dict[str, Any]:
+        item_id = ById.model_validate(call.args).id
+        async with serial:
+            try:
+                reminder = await asyncio.to_thread(store.complete_reminder, item_id)
+            except (NotPpmaItem, NotFound) as exc:
+                raise Refused(str(exc)) from exc
+            with runtime.transaction() as conn:
+                adopt(conn, state, call.command_id, item=reminder)
         return reminder_payload(reminder)
 
-    @runtime.local_tool("eventkit.remove_reminder")
-    def remove_reminder(call: ToolCall, conn: sqlite3.Connection) -> dict[str, Any]:
+    @runtime.reconcile("eventkit.remove_reminder")
+    async def reconcile_remove_reminder(command: Message) -> CommandOutcomePayload:
+        """A delete is done when the reminder is gone; still there means it never landed."""
+        item_id = ById.model_validate(command.payload).id
+        async with serial:
+            if await asyncio.to_thread(store.reminder, item_id) is not None:
+                return _not_repeated("Reminders delete")
+            with runtime.transaction() as conn:
+                adopt(conn, state, command.id, removed=item_id)
+        return _executed({"id": item_id})
+
+    @runtime.tool("eventkit.remove_reminder")
+    async def remove_reminder(call: ToolCall) -> dict[str, Any]:
         item_id = ById.model_validate(call.args).id
-        try:
-            store.remove_reminder(item_id)
-        except (NotPpmaItem, NotFound) as exc:
-            raise Refused(str(exc)) from exc
-        adopt(conn, state, call.command_id, removed=item_id)
+        async with serial:
+            try:
+                await asyncio.to_thread(store.remove_reminder, item_id)
+            except (NotPpmaItem, NotFound) as exc:
+                raise Refused(str(exc)) from exc
+            with runtime.transaction() as conn:
+                adopt(conn, state, call.command_id, removed=item_id)
         return {"id": item_id}
 
     @runtime.tool("eventkit.find_free_time")
