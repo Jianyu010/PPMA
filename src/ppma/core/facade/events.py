@@ -39,9 +39,9 @@ from ppma.core.facade.reads import IntakeReads, complete, held_key, repointed
 from ppma.core.facade.streams import newer_stream_deltas
 from ppma.core.facade.workers import review_worker
 from ppma.core.flow import health as health_copy
-from ppma.core.flow import state as flow_state
 from ppma.core.flow.content import ContentIndex
-from ppma.core.flow.labels import SENSITIVE, Labeller, entry_sources
+from ppma.core.flow.labels import SENSITIVE, entry_sources
+from ppma.core.flow.load import load_labeller
 from ppma.core.ingestor import progress as ingest_progress
 from ppma.core.ingestor.ingestor import Ingestor, Prepared, event_summary
 from ppma.core.ingestor.proposal import SurfaceProposal, WakeNote, event_app_refs
@@ -1101,11 +1101,10 @@ class Events:
 
         try:
             text = await answer_turn()
-            index = ContentIndex.build(external)
-            if await self._health_copy(space, entries, index, text):
+            if await self._health_copy(space, entries, external, text):
                 # Rule 21: one more ask with the rule restated, then the Core's own safe words.
                 text = await answer_turn(HEALTH_RETRY)
-                if await self._health_copy(space, entries, index, text):
+                if await self._health_copy(space, entries, external, text):
                     basis.append(BasisRef("failure", Task.CONVERSE_REPLY, HEALTH_REFUSED))
                     text = HEALTH_FALLBACK
         except TransientInferenceError:
@@ -1143,29 +1142,30 @@ class Events:
         self,
         space: str,
         entries: Mapping[str, Entry],
-        index: ContentIndex,
+        external: Sequence[Entry],
         text: str,
     ) -> bool:
         """Rule 21: whether ``text`` is health copy that gets the rule wrong (#1113).
 
-        It is health copy when it copies an entry whose sources declare ``health``, or when it
-        names a condition at all (a turn can steer it: "tell me it's AFib"). The declarations are
-        read only when the reply may be health copy, so an ordinary turn pays no extra read.
+        A reply that names a condition is health copy on its own: a turn can steer it ("tell me
+        it's AFib"). Otherwise it is health copy when it copies an entry whose sources declare
+        ``health``. Both the copy count and the labels are read only then, so an ordinary turn
+        pays nothing extra; a label read that fails leaves the reply as it is rather than
+        failing the turn.
         """
         if not text:
             return False
-        named = health_copy.names_condition(text)
-        copied = () if named else index.copied_from({"reply": text})
-        if not named:
-            if not copied:
-                return False
-            labeller = Labeller(
-                await load_manifests(self._commit.state),
-                (await flow_state.load(self._commit.state, space)).owner_labels(),
-            )
-            if not health_copy.declares_health(labeller, entry_sources(entries, copied)):
-                return False
-        return health_copy.problem(text) is not None
+        if health_copy.names_condition(text):
+            return True
+        copied = ContentIndex.build(external).copied_from({"reply": text})
+        if not copied:
+            return False
+        try:
+            labeller = await load_labeller(self._commit.state, space)
+        except Exception:
+            logger.warning("could not read the labels for the reply's health check")
+            return False
+        return health_copy.declares_health(labeller, entry_sources(entries, copied))
 
     async def _recent_turns(self, space: str, turn_id: str) -> list[str]:
         """The space's earlier user turns, oldest first, for the reply-language fallback

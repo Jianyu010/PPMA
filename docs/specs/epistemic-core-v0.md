@@ -949,17 +949,24 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     `about` or `premises` bind an entry that *declares* the `health` label — the owner's label
     for its type, or its manifest's `sensitivity`; a source nothing declares fails closed for
     rule 13 but is not known health copy, so an ordinary notice about it is left alone. The check
-    reads the text the user would read: a notify's title and body, a brief's title and
-    `body_markdown`, an ask's question and options. Text that contains `diagnos`, `arrhythmia`,
-    `fibrillation`, `atrial` or `afib`, or that never says "doctor", is withheld as unmet
+    reads the text the user would read: a notify's title and body, a brief's title,
+    `body_markdown` and the titles of its `resources`, an ask's question and options. Text that
+    names a condition (`arrhythmia`, `fibrillation`, `atrial`, `afib`, and their Chinese names) or
+    a diagnosis (`diagnose`, `diagnosed`, `diagnosis`, `diagnosing`, `诊断` — whole words, so an
+    ordinary "diagnostics" is not one), or that suggests no care (no doctor, physician, clinician
+    or emergency care, in English or Chinese), is withheld as unmet
     ("withheld by core rule 21: health copy names a condition or diagnosis" / "… does not suggest
-    a doctor").
+    a doctor"). A plan's effect step is checked when it fires (`facade/timers.py`): its text is
+    the model's too, written when the plan was installed, and a `ui.*` step about entries that
+    declare `health` is withheld the same way — the plan stays, and the step issues nothing.
     It reads the model's own words: the past answers the Commander offers as ask options are the
     user's, and the Core's own notices are never checked. A converse reply cannot be withheld:
     when it copies a declared-health entry or names a condition, the Core asks once more with the
     rule restated (§15's shape re-ask), and when that reply fails too it answers in its own words
     ("I can't make a medical judgement from what PPMA holds. Please talk to a doctor about
-    this.") with a `failure` basis ref; the dropped text is never recorded.
+    this.") with a `failure` basis ref; the dropped text is never recorded. The copy index and
+    the labels are read only for a reply that may be health copy, so an ordinary turn pays
+    nothing extra.
 
 ## 15. Concurrency, ordering, failures
 

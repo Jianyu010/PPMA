@@ -609,7 +609,8 @@ async def test_a_plan_step_is_rechecked_inside_its_commit(
 @pytest.mark.anyio
 async def test_a_plans_notice_to_the_inbox_needs_no_clearance(tmp_path: Path) -> None:
     """#609: a plan's ``ui.*`` step to the inbox is installed and fires although the plan's flow
-    carries health that no app is cleared for."""
+    carries health that no app is cleared for. Its text is health copy, so it is compliant copy
+    (rule 21, #1113)."""
     due = datetime.now(UTC) + timedelta(minutes=10)
 
     def decide(request: AskRequest) -> dict[str, Any]:
@@ -624,7 +625,7 @@ async def test_a_plans_notice_to_the_inbox_needs_no_clearance(tmp_path: Path) ->
             "command": {
                 "target": INBOX_APP,
                 "type": UI_NOTIFY,
-                "args": {"title": "Evening check", "body": "Dinner was 1400 kcal."},
+                "args": {"title": "Evening check", "body": f"Dinner was 1400 kcal. {HEALTH_COPY}"},
             },
         }
         plan = {"op": "install", "plan_id": "p1", "about": meals, "ends": None, "steps": [step]}

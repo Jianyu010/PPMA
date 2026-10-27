@@ -87,6 +87,25 @@ def test_leaving_the_doctor_out_fails() -> None:
     assert health.problem("Your heart rate was high overnight.") == "does not suggest a doctor"
 
 
+def test_an_ordinary_technical_word_is_not_a_diagnosis() -> None:
+    """A reply about "diagnostics" is not health copy (review F2)."""
+    assert not health.names_condition("The nightly diagnostics came back clean.")
+    assert not health.names_condition("Run the diagnostic and send the log.")
+
+
+def test_a_chinese_reply_is_checked_in_its_own_language() -> None:
+    """The reply follows the turn's language (#931), so the check does too."""
+    assert health.names_condition("你的心电图显示心律失常。")
+    assert health.problem("你的心电图显示心律失常。请去看医生。") == (
+        "names a condition or diagnosis"
+    )
+    assert health.problem("请把心电图给医生看一看。") is None
+
+
+def test_emergency_care_counts_as_a_doctor() -> None:
+    assert health.problem("Call an ambulance now.") is None
+
+
 def test_case_and_runs_of_whitespace_do_not_hide_a_condition() -> None:
     assert health.names_condition("Atrial\n  FIBRILLATION")
     assert (
@@ -106,6 +125,17 @@ def test_the_user_reads_the_fields_of_its_own_command() -> None:
         UI_ASK,
         {"question": "Feeling OK?", "options": ["Fine", "Not really"], "allow_free_text": True},
     ) == ("Feeling OK?", "Fine", "Not really")
+
+
+def test_a_briefs_resource_titles_are_read_too() -> None:
+    assert health.outgoing_text(
+        UI_DELIVER_BRIEF,
+        {
+            "title": "Brief",
+            "body_markdown": "M",
+            "resources": [{"uri": "notes://1", "title": "AFib"}, {"uri": "notes://2"}],
+        },
+    ) == ("Brief", "M", "AFib")
 
 
 def test_a_command_the_user_does_not_read_has_no_text() -> None:

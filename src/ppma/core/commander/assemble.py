@@ -506,7 +506,7 @@ class _Assembly:
         problem = health_copy.problem(
             " ".join(health_copy.outgoing_text(answered.type, answered.args))
         )
-        return None if problem is None else f"withheld by core rule 21: health copy {problem}"
+        return None if problem is None else f"{health_copy.WITHHELD} {problem}"
 
     def bind(self, ids: Iterable[str]) -> tuple[str, ...]:
         """The ``about`` ids that name an entry of the space, recorded for the basis."""

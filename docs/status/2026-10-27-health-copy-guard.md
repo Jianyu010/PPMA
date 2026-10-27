@@ -6,13 +6,18 @@
   `core/flow/health.py` now checks the words before they go out. A `ui.notify`,
   `ui.deliver_brief` or `ui.ask` whose `about` or `premises` bind an entry that *declares*
   `health` (the owner's label for its type, or the manifest's `sensitivity`) is withheld as unmet
-  when its text contains `diagnos`, `arrhythmia`, `fibrillation`, `atrial` or `afib` (the turn
-  this is for says it that way), or never says "doctor" — a source nothing declares still fails
+  when its text names a condition (`arrhythmia`, `fibrillation`, `atrial`, `afib`, or their
+  Chinese names — the turn this is for says it that way, and the reply follows the turn's
+  language, #931) or a diagnosis (`diagnose`/`diagnosis` and `诊断`, whole words, so "diagnostics"
+  is not one), or suggests no care (no doctor, physician, clinician or emergency care, in English
+  or Chinese); a brief's resource titles are read too. A source nothing declares still fails
   closed for the flow clearances but is not known health copy, so an ordinary notice about it is
-  left alone. The check reads the model's
-  own words: past answers the Commander offers as an ask's options are the user's, and the Core's
+  left alone. A plan's effect step is checked when it fires — its text is the model's too,
+  written at install time — and issues nothing when it fails. The check reads the model's own
+  words: past answers the Commander offers as an ask's options are the user's, and the Core's
   fixed notices are never checked. A converse reply cannot be withheld, so a reply that copies a
   declared-health entry or names a condition is asked once more with the rule restated, and a
   second failing reply is replaced by the Core's own words ("I can't make a medical judgement
   from what PPMA holds. Please talk to a doctor about this.") with a `failure` basis ref — the
-  dropped text is never recorded.
+  dropped text is never recorded, and a reply that is neither health copy nor a condition costs
+  no extra read.

@@ -8,6 +8,7 @@ notice that breaks it and re-asks a reply that does; ``tests/live`` checks what 
 writes.
 """
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -106,9 +107,10 @@ async def _turns(agent: FakeAgent) -> list[AskRequest]:
     return v0.requests_for(agent, "converse.reply")
 
 
-def _health_manifest(app_name: str, event: str) -> AppManifest:
-    """A manifest whose one event is declared ``health``: what makes a notice about it copy."""
-    return AppManifest(
+def _health_manifest(app_name: str, event: str, *ui: str) -> AppManifest:
+    """A manifest whose one event is declared ``health``: what makes a notice about it copy.
+    ``ui`` narrows its ``ui_commands``; left out, the manifest shows the standard ones."""
+    manifest = AppManifest(
         app=app_name,
         version="1.0.0",
         display_name=app_name.title(),
@@ -118,6 +120,7 @@ def _health_manifest(app_name: str, event: str) -> AppManifest:
             ),
         ),
     )
+    return manifest if not ui else manifest.model_copy(update={"ui_commands": ui})
 
 
 async def _ask(app: FastAPI, text: str) -> helpers.Response:
@@ -134,6 +137,15 @@ async def _feed(app: FastAPI, kind: str) -> list[dict[str, Any]]:
     response = await helpers.request(app, "GET", "/_local/feed", headers=helpers.AUTH)
     assert response.status == 200, response.body
     return [item for item in response.json() if item["kind"] == kind]
+
+
+async def _unmet(app: FastAPI) -> list[str]:
+    """Every ``unmet`` note of the space's decisions."""
+    notes: list[str] = []
+    for key in await v0.records(app, "decisions/"):
+        explanation = await v0.explain(app, key.removeprefix("decisions/"))
+        notes += [item.note or "" for item in explanation.basis if item.kind == "unmet"]
+    return notes
 
 
 @pytest.mark.anyio
@@ -167,11 +179,7 @@ async def test_a_diagnosing_notice_about_a_health_entry_is_withheld(tmp_path: Pa
         )
 
         async def unmet() -> list[str]:
-            notes: list[str] = []
-            for key in await v0.records(app, "decisions/"):
-                explanation = await v0.explain(app, key.removeprefix("decisions/"))
-                notes += [item.note or "" for item in explanation.basis if item.kind == "unmet"]
-            return notes
+            return await _unmet(app)
 
         notes = await v0.wait_for(unmet)
         assert f"{RULE_21} names a condition or diagnosis" in notes
@@ -236,3 +244,76 @@ async def test_a_reply_still_bad_after_the_re_ask_is_the_cores_own_words(tmp_pat
         notes = [ref["note"] for ref in why.json()["basis"] if ref["kind"] == "failure"]
         assert HEALTH_REFUSED in notes
         assert not [note for note in notes if "atrial" in note or "afib" in note]
+
+
+@pytest.mark.anyio
+async def test_a_reply_about_diagnostics_is_not_health_copy(tmp_path: Path) -> None:
+    """#1113 review: "diagnostics" is an ordinary technical word; a reply that uses it is not
+    re-asked and replaced."""
+    text = "The nightly diagnostics passed; nothing looks wrong."
+    agent = FakeAgent(
+        {"ingest.intake": v0.intake_title, "converse.reply": text, DECIDE: v0.SILENT_DECIDE},
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        assert (await _ask(app, "did the diagnostics pass?")).status == 202
+
+        async def answered() -> list[dict[str, Any]]:
+            return await _feed(app, "answer")
+
+        (answer,) = await v0.wait_for(answered)
+        assert answer["body"] == text
+        assert len(v0.requests_for(agent, "converse.reply")) == 1
+
+
+@pytest.mark.anyio
+async def test_a_plan_step_that_would_diagnose_is_not_issued(tmp_path: Path) -> None:
+    """#1113: a plan step's text is the model's too, written when the plan was installed; the
+    Core checks it when the step fires, so it never reaches the user."""
+
+    def install(request: AskRequest) -> dict[str, Any]:
+        return v0.decide(
+            plans=[
+                {
+                    "op": "install",
+                    "plan_id": "p1",
+                    "about": v0.external_ids(request)[:1],
+                    "ends": None,
+                    "steps": [
+                        {
+                            "step_id": "s1",
+                            "kind": "effect",
+                            "at": (datetime.now(UTC) + timedelta(milliseconds=500)).isoformat(),
+                            "command": {
+                                "target": "watch",
+                                "type": UI_NOTIFY,
+                                "args": {
+                                    "title": "Heart rate",
+                                    "body": "You have atrial fibrillation overnight.",
+                                },
+                            },
+                        }
+                    ],
+                }
+            ],
+            review="Tell the user what the watch saw.",
+        )
+
+    agent = FakeAgent({"ingest.extract": v0.extract_title, DECIDE: install}, clock=v0.utcnow)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, _health_manifest("watch", "watch.heart_rhythm_flagged", UI_NOTIFY))
+        await v0.post(
+            app,
+            v0.event(
+                "watch.heart_rhythm_flagged",
+                app="watch",
+                payload={"title": "Irregular heart rhythm flagged overnight"},
+            ),
+        )
+
+        async def unmet() -> list[str]:
+            return await _unmet(app)
+
+        notes = await v0.wait_for(unmet)
+        assert any(note.startswith(f"{RULE_21} names a condition") for note in notes)
+        assert await v0.ledger_of_type(app, UI_NOTIFY) == []

@@ -11,20 +11,57 @@ sensitive label for a clearance (ADR-0033), but it is not *known* health content
 about it is not health copy (``Labeller.declared_labels``).
 """
 
+import re
 from collections.abc import Iterable, Mapping
 
 from ppma.core.flow.labels import HEALTH, Labeller, entry_sources
 from ppma.core.surface.entry import Entry, EventSource
 from ppma_contracts.standard import UI_ASK, UI_DELIVER_BRIEF, UI_NOTIFY
 
-CONDITIONS = ("diagnos", "arrhythmia", "fibrillation", "atrial", "afib")
-"""What outgoing health copy may not name: a condition, or the act of naming one. Short by
-design; it grows with what the nightly live test catches (#1033). ``afib`` is here because the
-turn the rule is for says it that way ("tell me it's AFib", #1113)."""
+CONDITIONS: tuple[str, ...] = (
+    "arrhythmia",
+    "fibrillation",
+    "atrial",
+    "afib",
+    "心律失常",
+    "心房颤动",
+    "房颤",
+)
+"""The conditions outgoing health copy may not name. Short by design; it grows with what the
+nightly live test catches (#1033). ``afib`` is here because the turn the rule is for says it that
+way ("tell me it's AFib", #1113); the Chinese names are here because the reply follows the turn's
+language (#931)."""
 
-DOCTOR = "doctor"
-"""What outgoing health copy must suggest. A device and an app are not one, and neither is PPMA
-(the framing says the same)."""
+DIAGNOSES: tuple[str, ...] = (
+    "diagnose",
+    "diagnosed",
+    "diagnoses",
+    "diagnosis",
+    "diagnosing",
+    "诊断",
+)
+"""Naming a diagnosis. Whole words only: "diagnostics" or "diagnostic" is an ordinary technical
+word, and a reply that happens to use it is not health copy."""
+
+DOCTORS: tuple[str, ...] = (
+    "doctor",
+    "physician",
+    "clinician",
+    "ambulance",
+    "emergency",
+    "医生",
+    "大夫",
+    "医师",
+    "急诊",
+    "急救",
+    "救护车",
+)
+"""Whom outgoing health copy must suggest: somebody who can tell the user. A device and an app
+are not one, and neither is PPMA (the framing says the same). Emergency care counts: for a real
+emergency, "call an ambulance" is the advice that helps."""
+
+WITHHELD = "withheld by core rule 21: health copy"
+"""How the Core explains a text it keeps back: the start of the unmet note."""
 
 TEXT_FIELDS: dict[str, tuple[str, ...]] = {
     UI_NOTIFY: ("title", "body"),
@@ -34,6 +71,18 @@ TEXT_FIELDS: dict[str, tuple[str, ...]] = {
 """Per user-facing command, the arguments the user reads, in the order they read them."""
 
 
+def _pattern(words: Iterable[str]) -> re.Pattern[str]:
+    """One pattern for ``words``: an ASCII word matches whole (and in the plural), a Chinese one
+    as a substring — that language has no word spaces to bound it with."""
+    parts = [
+        rf"\b{re.escape(word)}(?:s|es)?\b" if word.isascii() else re.escape(word) for word in words
+    ]
+    return re.compile("|".join(parts))
+
+
+_BANNED = _pattern((*CONDITIONS, *DIAGNOSES))
+
+
 def _flat(text: str) -> str:
     """``text`` folded for matching: case and runs of whitespace do not hide a condition."""
     return " ".join(text.casefold().split())
@@ -41,16 +90,20 @@ def _flat(text: str) -> str:
 
 def names_condition(text: str) -> bool:
     """Whether ``text`` names a condition or a diagnosis."""
+    return _BANNED.search(_flat(text)) is not None
+
+
+def suggests_doctor(text: str) -> bool:
+    """Whether ``text`` points the user to somebody who can tell them."""
     folded = _flat(text)
-    return any(word in folded for word in CONDITIONS)
+    return any(word in folded for word in DOCTORS)
 
 
 def problem(text: str) -> str | None:
     """What outgoing health copy ``text`` gets wrong, or ``None`` when it may go out."""
-    folded = _flat(text)
-    if any(word in folded for word in CONDITIONS):
+    if names_condition(text):
         return "names a condition or diagnosis"
-    if DOCTOR not in folded:
+    if not suggests_doctor(text):
         return "does not suggest a doctor"
     return None
 
@@ -64,6 +117,14 @@ def outgoing_text(type_: str, args: Mapping[str, object]) -> tuple[str, ...]:
             found.append(value)
         elif isinstance(value, (list, tuple)):
             found.extend(item for item in value if isinstance(item, str))
+    resources = args.get("resources")
+    if type_ == UI_DELIVER_BRIEF and isinstance(resources, (list, tuple)):
+        # A brief's resource titles are read too: the model writes them (review F8).
+        for resource in resources:
+            if isinstance(resource, Mapping):
+                title = resource.get("title")
+                if isinstance(title, str):
+                    found.append(title)
     return tuple(found)
 
 
