@@ -846,8 +846,10 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     reduction it did not get.
     A claim or release (a tool tagged `holding`, rule 15) whose args are only the URI of work
     its target app reported is not checked: it carries the app's own information back to it, as
-    the Core's own claims do (#791); one with any other arg is checked as usual, and the
-    copied-content check applies to both. Each held label is also a `flow_hold` basis ref (`<label>/<target>`, the owner's answer
+    the Core's own claims do (#791); one with any other arg is checked as usual. The
+    copied-content check reads only the rationale of such a claim or release, and every arg of
+    any other; for any command it ignores the URIs of work its target app reported and their
+    parts (an account handle, a repository), which that app already has (#1764). Each held label is also a `flow_hold` basis ref (`<label>/<target>`, the owner's answer
     `ask` or `deny`), so how often the policy blocks is counted (`/_local/status.flow`, the
     soak), a `limited` hold among them. When the owner pins a pair to `full` that PPMA held
     commands for (pending, `deny` before, or `limited` before — work that had to be withheld
@@ -983,7 +985,9 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     `premises` naming work rather than an entry is read as that record's own `about`, as rule 13
     reads it, and a text that copies a surface entry is about it too, as rule 13's flow reads a
     copied fact: a notice that leaves `about` empty and repeats a health entry's words is still
-    checked. The check
+    checked. Naming a piece of work by its URI, or a part of it (an account handle), copies
+    nothing when the target or an entry the notice is about reported that work (#1764). The
+    check
     reads the text the user would read: a notify's title and body, a brief's title,
     `body_markdown` and the titles of its `resources`, an ask's question and options. Text that
     names a condition (`arrhythmia`, `fibrillation`, `atrial`, `afib` — spelled apart or

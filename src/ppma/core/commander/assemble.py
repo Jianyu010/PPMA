@@ -156,7 +156,7 @@ from ppma.core.commander.work import WorkRecord, answer_sources
 from ppma.core.decisions import BasisRef, CommandDraft, DispatchRequest
 from ppma.core.flow import check as flow_check
 from ppma.core.flow import health as health_copy
-from ppma.core.flow.content import ContentIndex
+from ppma.core.flow.content import ContentIndex, work_parts
 from ppma.core.flow.labels import Pair, entry_sources, flow_of
 from ppma.core.flow.state import FlowState
 from ppma.core.mission_control.watch import WatchSpec
@@ -545,15 +545,30 @@ class _Assembly:
         self.unmet_refs.extend(flow_check.hold_refs(found))
         return FlowVerdict(reason=flow_check.reason(found))
 
-    def _content_copied(self, args: dict[str, object], rationale: str = "") -> tuple[str, ...]:
+    def _content_copied(
+        self, target: str, args: dict[str, object], rationale: str = ""
+    ) -> tuple[str, ...]:
         """The visible entries this outgoing text copies, kept as a dependency of the decision.
 
         Recorded whether or not the declared binding already holds the command: the entries
-        still shaped it, and later revocation reads the decision's ``relied_on``.
+        still shaped it, and later revocation reads the decision's ``relied_on``. The parts of
+        work URIs ``target`` reported itself are its own information, not copied (#1764).
         """
-        copied = self.content.copied_from(args, rationale)
+        copied = self.content.copied_from(args, rationale, known=self._known_to(target))
         self.content_dependencies.update(copied)
         return copied
+
+    def _known_to(self, target: str, about: Iterable[str] = ()) -> frozenset[str]:
+        """The work URI parts ``target`` reported, and those of the work ``about`` names: an
+        identifier of work, never a copied fact (#1764)."""
+        apps = {target} | {
+            entry.source_app
+            for entry_id in about
+            if (entry := self._view.entries.get(entry_id)) is not None
+            and entry.hold is not None
+            and entry.source_app is not None
+        }
+        return frozenset().union(*(work_parts(self._view.entries.values(), app) for app in apps))
 
     def _content_note(self, target: str, type_: str, copied: Iterable[str]) -> str | None:
         """A copied surface fact contributes provenance even when the model binds elsewhere."""
@@ -585,8 +600,9 @@ class _Assembly:
         must not send even when the schema hint keeps them (#446). Recorded on a plan step at
         install, because the source entry may have left the surface when the step fires."""
         found: list[str] = []
-        for name in self.content.copied_args(args):
-            copied = self.content.copied_from({name: args[name]})
+        known = self._known_to(target)
+        for name in self.content.copied_args(args, known=known):
+            copied = self.content.copied_from({name: args[name]}, known=known)
             pairs = self._view.labeller.pairs(entry_sources(self._view.entries, copied))
             if flow_check.holds(target, pairs, FlowState()):
                 found.append(name)
@@ -606,7 +622,10 @@ class _Assembly:
         # copies a surface entry is about it even when the model binds nothing or binds
         # elsewhere (#1113 review F6): the same supplement rule 13's flow makes.
         named = self._entry_ids((*answered.about, *answered.premises))
-        copied = self.content.copied_from(answered.args)
+        # The work a notice is about is named by its URI: the handle in it is no health fact.
+        copied = self.content.copied_from(
+            answered.args, known=self._known_to(answered.target, named)
+        )
         if not health_copy.entries_declare_health(
             self._view.labeller, self._view.entries, (*named, *copied)
         ):
@@ -826,11 +845,15 @@ class _Assembly:
         issued_args = (
             dict(answered.args) if flow is None or flow.limited is None else dict(flow.limited.args)
         )
+        # A claim or release of the target's own work sends back only what the app reported
+        # (#791): its args copy nothing, while its rationale is still read (#1764).
         copied = (
             ()
             if fixed_text
             else self._content_copied(
-                issued_args, rationale if rationale is not None else answered.reason
+                answered.target,
+                {} if self._own_work_only(answered) else issued_args,
+                rationale if rationale is not None else answered.reason,
             )
         )
         # Only the owner's inbox exempts the content check: the app the waking event came in
@@ -1467,7 +1490,7 @@ class _Assembly:
                 entry_id
                 for step in op.steps
                 if step.kind == "effect" and step.command is not None
-                for entry_id in self._content_copied(step.command.args)
+                for entry_id in self._content_copied(step.command.target, step.command.args)
             )
             copied_args = {
                 step.step_id: self._sensitive_copied_args(step.command.target, step.command.args)
@@ -1557,7 +1580,7 @@ class _Assembly:
                     note = self._content_note(
                         step.command.target,
                         step.command.type,
-                        self._content_copied(issued),
+                        self._content_copied(step.command.target, issued),
                     )
                 if note is not None:
                     return f"step {step.step_id}: {note}"

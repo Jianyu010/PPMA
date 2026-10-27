@@ -472,7 +472,9 @@ modules and their record shapes; its §12 lists where the code deviates from the
   sources, and effect plans retain them for execution-time checks. Matched entries participate
   in optimistic validation. Normalization folds Unicode/case, surrounding punctuation and
   digit/letter spacing; apostrophes inside words are not quote delimiters. This deterministic
-  safeguard does not detect paraphrases, inferred facts or short generic values.
+  safeguard does not detect paraphrases, inferred facts or short generic values. The URIs of
+  work the target app reported, and their parts (`work_parts`), are not fingerprints for that
+  app: they are its own information (#1764).
 - **Flow policy** (`core/flow/`, ADR-0033) ─ every entry records the `(app, type)` of the events
   that shaped it; labels come from the manifests' `sensitivity` and the owner's labels (unknown
   counts as every sensitive label); the Commander withholds a command whose flow (its bound
