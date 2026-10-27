@@ -587,6 +587,31 @@ def test_a_call_that_fails_after_the_post_is_counted_as_unknown() -> None:
     assert atom.model_label == "test-model"
 
 
+def test_a_body_that_cannot_be_decoded_after_the_post_is_counted_as_unknown() -> None:
+    """A 200 that is not a JSON object still spent the provider's tokens (F27).
+
+    ``post_json`` raises ``LLMError`` only after the POST left the process — an invalid JSON
+    body, bad UTF-8, an oversized body or a non-object envelope. The transport owns the usage
+    atom while collection is on (#1530 §8.2), so the call has to be recorded as unknown: the
+    money is gone and no number may be invented for it.
+    """
+    seen: list[Any] = []
+    _response, (call, _opener) = _http_post(b"<html>proxy error</html>")
+    client = LLMClient(
+        base_url="https://example.invalid/v1",
+        model="test-model",
+        post=lambda _url, _headers, _body, _timeout: call(),
+        on_usage=seen.append,
+    )
+    with pytest.raises(LLMError) as info:
+        _complete(client)
+    assert not isinstance(info.value, LLMTransientError), "not retried, so one call, one atom"
+    (atom,) = seen
+    assert atom.status is UsageStatus.UNKNOWN
+    assert (atom.input_tokens, atom.output_tokens) == (None, None)
+    assert atom.model_label == "test-model"
+
+
 def test_a_connection_failure_is_counted_as_unknown() -> None:
     seen: list[Any] = []
     client = LLMClient(

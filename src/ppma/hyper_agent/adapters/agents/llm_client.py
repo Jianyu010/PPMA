@@ -278,6 +278,12 @@ class LLMClient:
             # left, so its call is counted as unknown instead of disappearing (#1530 §8.2).
             self._observe_failure()
             raise
+        except LLMError:
+            # The transport raises this only after the POST went out and the body came back
+            # unusable — invalid JSON/UTF-8, over the 8 MiB cap, or not an object. The call was
+            # made and cost what it cost, so it is one unknown atom, not a missing one (#1530 F27).
+            self._observe_failure()
+            raise
         return self._parse(payload)
 
     def _observe(self, usage: ProviderUsage) -> None:
