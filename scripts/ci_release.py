@@ -285,11 +285,36 @@ def set_lock_version(lock: str, version: str) -> str:
     return lock[: match.start(1)] + version + lock[match.end(1) :]
 
 
+def _attempt(job: dict[str, Any]) -> int:
+    """The attempt ``job`` ran in (1 when the API omits it, as the offline tests do)."""
+    attempt = job.get("run_attempt")
+    return attempt if isinstance(attempt, int) else 1
+
+
+def _newest_jobs(jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One job per name, from the newest attempt that ran it (#1316).
+
+    ``jobs`` read with ``?filter=all`` holds every attempt of the run; "Re-run failed jobs" then
+    appends the re-run jobs after the first attempt's, so a name's later entry is its newer one.
+    """
+    newest: dict[str, tuple[int, dict[str, Any]]] = {}
+    for job in jobs:
+        name = str(job.get("name"))
+        if name not in newest or _attempt(job) >= newest[name][0]:
+            newest[name] = (_attempt(job), job)
+    return [job for _, job in newest.values()]
+
+
 def proved(jobs: list[dict[str, Any]]) -> bool:
-    """Whether a Nightly run's jobs ran the soak and the live tests and both passed."""
+    """Whether a Nightly run's jobs ran the soak and the live tests and both passed.
+
+    ``jobs`` may span attempts (``?filter=all``): each job counts from the newest attempt that
+    ran it, so a "Re-run failed jobs" of the ``tag`` job alone keeps the proof the first attempt
+    produced, and a re-run that failed the soak is not masked by the earlier green one (#1316).
+    """
     steps = {
         str(step.get("name")): step.get("conclusion")
-        for job in jobs
+        for job in _newest_jobs(jobs)
         for step in job.get("steps") or []
     }
     return all(steps.get(name) == "success" for name in PROOF_STEPS)
@@ -303,6 +328,10 @@ class Candidate:
     run_url: str
     run_at: str
     jobs: tuple[tuple[str, str], ...]
+
+
+class IncompleteComparison(Exception):
+    """The compare API listed fewer commits than it reported ahead (#1269 F2)."""
 
 
 class Release:
@@ -332,13 +361,16 @@ class Release:
         """The newest ``main`` commit whose Nightly run succeeded with its proof steps run."""
         path = f"/actions/workflows/{NIGHTLY}/runs?branch={BASE}&status=success"
         for run in self.gh.pages(path, key="workflow_runs", limit=1):
-            jobs = self.gh.pages(f"/actions/runs/{run['id']}/jobs", key="jobs", limit=1)
+            # Every attempt: a re-run of only a failed job keeps the proof in an older one.
+            jobs = self.gh.pages(f"/actions/runs/{run['id']}/jobs?filter=all", key="jobs", limit=1)
             if proved(jobs):
                 return Candidate(
                     str(run["head_sha"]),
                     str(run.get("html_url") or ""),
                     str(run.get("created_at") or ""),
-                    tuple((str(j.get("name")), str(j.get("conclusion"))) for j in jobs),
+                    tuple(
+                        (str(j.get("name")), str(j.get("conclusion"))) for j in _newest_jobs(jobs)
+                    ),
                 )
         return None
 
@@ -346,6 +378,8 @@ class Release:
         """The commits ``sha`` adds to ``tag_sha`` (``None`` when it adds nothing).
 
         Paged: an unpaged comparison lists at most 250 commits, fewer than two weeks of ``main``.
+        The pages are checked against the compare's ``ahead_by``; a truncated list raises instead
+        of yielding a short ``devN`` (#1269 F2).
         """
         if tag_sha is None:
             return []
@@ -353,7 +387,13 @@ class Release:
         data = self.gh.call("GET", f"{path}?per_page=1") or {}
         if data.get("status") not in ("ahead", "diverged"):
             return None
-        return self.gh.pages(path, key="commits", limit=100)
+        ahead_by = data.get("ahead_by")
+        commits = self.gh.pages(path, key="commits", limit=100)
+        if not isinstance(ahead_by, int) or len(commits) != ahead_by:
+            raise IncompleteComparison(
+                f"the compare listed {len(commits)} commits but reported {ahead_by} ahead"
+            )
+        return commits
 
     def open_release_pull(self) -> dict[str, Any] | None:
         """The open release PR: a ``release-pr/`` branch of this repository, never a fork's."""
@@ -453,9 +493,23 @@ def prepare(rel: Release, today: date, *, force: bool, dry_run: bool, upgrade: U
     tags = rel.tags()
     newest = max(stable(list(tags)), default=None)
     newest_sha = tags.get(TAG_PREFIX + _text(newest)) if newest else None
-    commits = rel.commits_since(newest_sha, found.sha)
+    latest = f"{TAG_PREFIX}{_text(newest or (0, 0, 0))}"
+    try:
+        commits = rel.commits_since(newest_sha, found.sha)
+    except IncompleteComparison as exc:
+        if not dry_run:
+            rel.owed_issue(
+                f"A stable release is owed since {day.isoformat()}, but the comparison from "
+                f"`{latest}` to the newest proved `main` commit `{found.sha[:12]}` "
+                f"(Nightly {found.run_url}) was incomplete: {exc}. The release notes' build "
+                "range cannot be trusted, so the release job tries again every day.",
+                title="the compare was truncated",
+            )
+        return (
+            f"prepare: {found.sha[:7]}: comparison from {latest} incomplete; "
+            f"{'would open' if dry_run else 'opened'} the issue"
+        )
     if commits is None:
-        latest = f"{TAG_PREFIX}{_text(newest or (0, 0, 0))}"
         if not dry_run:
             rel.owed_issue(
                 f"A stable release is owed since {day.isoformat()}, but the newest proved `main` "

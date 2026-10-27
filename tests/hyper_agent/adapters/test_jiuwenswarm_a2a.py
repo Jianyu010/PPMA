@@ -82,6 +82,22 @@ def _result(
     }
 
 
+def _completed(parts: list[str]) -> dict[str, Any]:
+    """A completed task whose one `response` artifact carries `parts` in order."""
+    return {
+        "jsonrpc": "2.0",
+        "id": "r1",
+        "result": {
+            "task": {
+                "id": "t1",
+                "contextId": "c1",
+                "status": {"state": "TASK_STATE_COMPLETED"},
+                "artifacts": [{"name": "response", "parts": [{"text": part} for part in parts]}],
+            }
+        },
+    }
+
+
 class FakeTransport:
     """Record egress count and return a handler-produced response without network access."""
 
@@ -358,20 +374,52 @@ def test_a_streamed_answer_is_reported_once(tmp_path: Path) -> None:
     assert result.report == "alpha beta gamma"
 
 
-def test_parts_that_are_not_a_restatement_are_kept_in_order(tmp_path: Path) -> None:
-    def response(payload: dict[str, Any]) -> dict[str, Any]:
-        return _result(
-            payload,
-            artifacts=[
-                {
-                    "name": "response",
-                    "parts": [{"text": "First paragraph."}, {"text": "Second paragraph."}],
-                }
-            ],
-        )
+def test_a_streamed_reply_is_not_split_into_one_line_per_part() -> None:
+    """A part boundary is not a line break, even inside a word (2026-10-26 report, #1512)."""
+    response = _completed(
+        ["PPMA", "你好", "从当前", "记忆面板", "看", "Jian", "yu010/PPMA", "上推进这几条线"]
+    )
+    report = parse_final_response(response, "r1", "c1")
+    assert report == "PPMA你好从当前记忆面板看Jianyu010/PPMA上推进这几条线"
+    assert "\n" not in report
 
-    result = asyncio.run(_harness(FakeTransport(response)).run(_envelope(tmp_path)))
-    assert result.report == "First paragraph.\nSecond paragraph."
+
+def test_parts_of_one_artifact_are_segments_of_its_text() -> None:
+    """The pinned gateway streams fragments; blocks of an answer need an assembled part."""
+    response = _completed(["First paragraph.", "Second paragraph."])
+    assert parse_final_response(response, "r1", "c1") == "First paragraph.Second paragraph."
+
+
+@pytest.mark.parametrize(
+    ("parts", "expected"),
+    [
+        (["第一段", "\n\n", "第二段"], "第一段\n\n第二段"),
+        (["", "答", ""], "答"),
+    ],
+)
+def test_a_blank_streamed_part_is_text_not_a_refusal(parts: list[str], expected: str) -> None:
+    """A chunk the gateway streamed as whitespace only must not fail the reply it belongs to."""
+    assert parse_final_response(_completed(parts), "r1", "c1") == expected
+
+
+@pytest.mark.parametrize("parts", [[""], [" ", "\n\t"], ["", ""]])
+def test_a_reply_that_assembles_to_nothing_is_refused(parts: list[str]) -> None:
+    with pytest.raises(PermanentInferenceError, match="carries no text"):
+        parse_final_response(_completed(parts), "r1", "c1")
+
+
+@pytest.mark.parametrize("blank", ["", " ", "\n"])
+def test_a_blank_segment_does_not_turn_a_leading_tool_event_into_an_answer(blank: str) -> None:
+    """A blank part is not answer text, so a later trace stays leading working state (#1513 F1)."""
+    response = _completed([blank, "[tool_call] bash", "[tool_result:bash] output", "the answer"])
+    assert parse_final_response(response, "r1", "c1") == "the answer"
+
+
+@pytest.mark.parametrize("blank", ["", " ", "\n\n"])
+def test_a_blank_tail_does_not_hide_the_assembled_answer(blank: str) -> None:
+    """A reply ending in a blank chunk still reports the assembled answer once (#1513 F2)."""
+    response = _completed(["alpha", "beta", "alpha beta", blank])
+    assert parse_final_response(response, "r1", "c1") == "alpha beta"
 
 
 def test_the_recorded_wire_reply_is_read_as_one_answer() -> None:
@@ -425,19 +473,7 @@ def test_the_synthetic_denied_tool_reply_reports_only_the_answer() -> None:
 )
 def test_a_stream_stripped_between_parts_is_reported_once(parts: list[str]) -> None:
     """The gateway strips each part, so the stream can differ from the answer by whitespace only."""
-    response = {
-        "jsonrpc": "2.0",
-        "id": "r1",
-        "result": {
-            "task": {
-                "id": "t1",
-                "contextId": "c1",
-                "status": {"state": "TASK_STATE_COMPLETED"},
-                "artifacts": [{"name": "response", "parts": [{"text": p} for p in parts]}],
-            }
-        },
-    }
-    assert parse_final_response(response, "r1", "c1") == parts[-1]
+    assert parse_final_response(_completed(parts), "r1", "c1") == parts[-1]
 
 
 @pytest.mark.parametrize(
@@ -450,20 +486,8 @@ def test_a_stream_stripped_between_parts_is_reported_once(parts: list[str]) -> N
 )
 def test_a_reply_carrying_only_tool_traces_is_refused(parts: list[str]) -> None:
     """With nothing but traces there is no answer, and the traces must not become one."""
-    response = {
-        "jsonrpc": "2.0",
-        "id": "r1",
-        "result": {
-            "task": {
-                "id": "t1",
-                "contextId": "c1",
-                "status": {"state": "TASK_STATE_COMPLETED"},
-                "artifacts": [{"name": "response", "parts": [{"text": p} for p in parts]}],
-            }
-        },
-    }
     with pytest.raises(PermanentInferenceError, match="tool traces"):
-        parse_final_response(response, "r1", "c1")
+        parse_final_response(_completed(parts), "r1", "c1")
 
 
 @pytest.mark.parametrize(
@@ -478,20 +502,8 @@ def test_tool_marker_after_answer_text_refuses_instead_of_leaking_stream(
     parts: list[str],
 ) -> None:
     """A marker after answer text starts is ambiguous, even in a final assembled part (F1)."""
-    response = {
-        "jsonrpc": "2.0",
-        "id": "r1",
-        "result": {
-            "task": {
-                "id": "t1",
-                "contextId": "c1",
-                "status": {"state": "TASK_STATE_COMPLETED"},
-                "artifacts": [{"name": "response", "parts": [{"text": p} for p in parts]}],
-            }
-        },
-    }
     with pytest.raises(PermanentInferenceError, match="mixes tool traces"):
-        parse_final_response(response, "r1", "c1")
+        parse_final_response(_completed(parts), "r1", "c1")
 
 
 def test_a_tool_trace_before_the_answer_is_dropped(tmp_path: Path) -> None:

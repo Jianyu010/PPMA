@@ -317,12 +317,19 @@ class Store:
     # ---------------------------------------------------------------- policy
 
     def seed_policy(self, entries: Iterable[PolicyEntry]) -> None:
-        """Insert manifest-default policy entries, never overwriting an existing row."""
+        """Seed policy rows, refreshing rows still at ``origin: default``.
+
+        A manifest default that changed on an upgrade must reach a row the user has never moved;
+        a ``learned`` or ``user`` row keeps its threshold (ADR-0045 point 2). A pinned row is left
+        alone whatever its origin: AGENTS.md invariant 11 is absolute.
+        """
         with self._conn:
             for entry in entries:
                 self._conn.execute(
-                    "INSERT OR IGNORE INTO policy (tool, threshold, always_ask, pinned, origin) "
-                    "VALUES (?, ?, ?, ?, ?)",
+                    "INSERT INTO policy (tool, threshold, always_ask, pinned, origin) "
+                    "VALUES (?, ?, ?, ?, ?) "
+                    "ON CONFLICT(tool) DO UPDATE SET threshold = excluded.threshold "
+                    "WHERE policy.origin = 'default' AND policy.pinned = 0",
                     (
                         entry.tool,
                         entry.threshold,

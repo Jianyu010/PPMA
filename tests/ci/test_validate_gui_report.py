@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -12,15 +13,30 @@ from typing import Any
 import pytest
 
 from scripts.ci.validate_gui_report import validate
+from tests.scenarios.schema import Case, _read_yaml
 
 _SHA = "a" * 40
 _ROOT = Path(__file__).resolve().parents[2]
 _PREDICATE = {"kind": "event", "type": "user.request", "count": ">=1"}
 
 
-def _report(tmp_path: Path) -> tuple[Path, dict[str, Any]]:
+def _report(tmp_path: Path, case: Path | None = None) -> tuple[Path, dict[str, Any]]:
     root = tmp_path / "gui"
     root.mkdir()
+    case_data = (
+        Case.model_validate(_read_yaml(case)).model_dump(mode="json", exclude_none=True)
+        if case is not None
+        else None
+    )
+    digest = (
+        hashlib.sha256(
+            json.dumps(case_data, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode(
+                "utf-8"
+            )
+        ).hexdigest()
+        if case_data is not None
+        else None
+    )
     rows: list[dict[str, Any]] = []
     for language in ("en", "zh"):
         for mode in ("normal", "broken-route"):
@@ -33,6 +49,11 @@ def _report(tmp_path: Path) -> tuple[Path, dict[str, Any]]:
                 "ledger_after": 0,
                 "denied_request_count": 1,
             }
+            if case_data is not None:
+                evidence["case_sha256"] = digest
+                evidence["case_ledger"] = [
+                    item["ledger"] for item in case_data["predicates"] if "ledger" in item
+                ]
             if mode == "broken-route":
                 evidence["case_ledger"] = [_PREDICATE]
                 evidence["failure"] = {"kind": "ledger", "predicate": _PREDICATE, "found": 0}
@@ -181,4 +202,96 @@ def test_python_optimized_mode_does_not_disable_report_validation(tmp_path: Path
     )
     assert completed.returncode == 1
     assert "stale or unbound report" in completed.stderr
+    assert "GUI_REPORT_ONLY_PASS" not in completed.stdout
+
+
+def test_report_binds_to_requested_case_not_another_seed(tmp_path: Path) -> None:
+    """Relabeling a copied result cannot replace the case that actually ran."""
+    selected = _ROOT / "tests/scenarios/gui-controls/cases/web-request-box/case.yaml"
+    other = _ROOT / "tests/scenarios/gui-controls/cases/settings-controls/case.yaml"
+    path, report = _report(tmp_path, selected)
+    report["case"] = str(selected)
+    path.write_text(json.dumps(report), encoding="utf-8")
+    validate(path, _SHA, selected)
+    with pytest.raises(ValueError, match="GUI report case mismatch"):
+        validate(path, _SHA, other)
+    # F2: a forged wrapper path is not enough: each browser result hashes its executed case.
+    report["case"] = str(other)
+    path.write_text(json.dumps(report), encoding="utf-8")
+    with pytest.raises(ValueError, match="GUI result case digest mismatch"):
+        validate(path, _SHA, other)
+    with pytest.raises(ValueError, match="GUI report case mismatch"):
+        validate(path, _SHA, selected)
+    with pytest.raises(ValueError, match="expected GUI case is missing"):
+        validate(path, _SHA, tmp_path / "missing.yaml")
+
+
+@pytest.mark.parametrize("defect", ["digest", "ledger"])
+def test_case_binding_rejects_tampered_browser_evidence(tmp_path: Path, defect: str) -> None:
+    """All four per-run records must agree with the strictly parsed case."""
+    selected = _ROOT / "tests/scenarios/gui-controls/cases/web-request-box/case.yaml"
+    path, report = _report(tmp_path, selected)
+    report["case"] = str(selected)
+    path.write_text(json.dumps(report), encoding="utf-8")
+    result = Path(report["checks"][0]["result"])
+    evidence = json.loads(result.read_text(encoding="utf-8"))
+    if defect == "digest":
+        evidence["case_sha256"] = "0" * 64
+    else:
+        evidence["case_ledger"] = [{"kind": "event", "type": "other", "count": ">=1"}]
+    result.write_text(json.dumps(evidence), encoding="utf-8")
+    with pytest.raises(ValueError, match=r"GUI result case (digest|ledger) mismatch"):
+        validate(path, _SHA, selected)
+
+
+def test_expected_case_must_be_strict_valid_manifest(tmp_path: Path) -> None:
+    """A path to arbitrary YAML cannot certify a GUI case."""
+    path, report = _report(tmp_path)
+    invalid = tmp_path / "invalid.yaml"
+    invalid.write_text("synthetic fixture", encoding="utf-8")
+    report["case"] = str(invalid)
+    path.write_text(json.dumps(report), encoding="utf-8")
+    with pytest.raises(ValueError, match="expected YAML mapping"):
+        validate(path, _SHA, invalid)
+
+
+def test_both_gui_seeds_submit_the_route_used_by_the_negative() -> None:
+    """F1: deleting the final request would invalidate the shared route-fault protocol."""
+    for name in ("web-request-box", "settings-controls"):
+        case = _ROOT / f"tests/scenarios/gui-controls/cases/{name}/case.yaml"
+        data = Case.model_validate(_read_yaml(case)).model_dump(mode="json", exclude_none=True)
+        steps = data["steps"]
+        assert steps[-3]["gui"]["action"] == "fill"
+        assert steps[-3]["gui"]["role"] == "textbox"
+        assert steps[-2]["gui"]["action"] == "click"
+        assert steps[-2]["gui"]["role"] == "button"
+        assert steps[-2]["gui"]["name"] == {"en": "Ask", "zh": "提交"}
+        assert steps[-1] == {"wait": "settled"}
+        assert {"ledger": _PREDICATE} in data["predicates"]
+
+
+def test_case_binding_survives_python_optimized_mode(tmp_path: Path) -> None:
+    """Case swap remains a hard failure with -O and PYTHONOPTIMIZE."""
+    selected = _ROOT / "tests/scenarios/gui-controls/cases/web-request-box/case.yaml"
+    path, report = _report(tmp_path, selected)
+    report["case"] = str(_ROOT / "tests/scenarios/gui-controls/cases/settings-controls/case.yaml")
+    path.write_text(json.dumps(report), encoding="utf-8")
+    env = {**os.environ, "GITHUB_SHA": _SHA, "PYTHONOPTIMIZE": "1"}
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-O",
+            "scripts/ci/validate_gui_report.py",
+            str(path),
+            str(selected),
+        ],
+        cwd=_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert completed.returncode == 1
+    assert "GUI report case mismatch" in completed.stderr
     assert "GUI_REPORT_ONLY_PASS" not in completed.stdout

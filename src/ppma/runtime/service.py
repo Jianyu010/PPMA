@@ -12,8 +12,10 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
+from enum import StrEnum
 from typing import Any
 
+from ppma.common.mission_protocol import MissionInbox
 from ppma.common.trace import TRACE_TOKEN
 from ppma.core import records
 from ppma.core.commander.wakes import WAKE_PREFIX
@@ -24,6 +26,7 @@ from ppma.core.triggers import (
     BACKGROUND,
     DISPATCHES,
     INTERACTIVE,
+    MISSIONS,
     RESPONSES,
     SURFACE_TRIGGER_PREFIXES,
     EventTrigger,
@@ -32,6 +35,7 @@ from ppma.core.triggers import (
     TimerTrigger,
     Trigger,
     UserMessageTrigger,
+    is_model_free,
 )
 from ppma.hyper_agent.ports.errors import EngineUnavailableError
 from ppma.hyper_agent.ports.harness import Harness
@@ -39,7 +43,7 @@ from ppma.missions.sandbox import Sandbox
 from ppma.runtime.delivery import Delivery
 from ppma.runtime.dispatches import DispatchRunner
 from ppma.runtime.filter import IntakeFilters
-from ppma.runtime.ingress.doorbell import Doorbell
+from ppma.runtime.ingress.doorbell import Doorbell, MissionFanout
 from ppma.runtime.ingress.router import Routing
 from ppma.runtime.lanes import (
     DEFAULT_RETRY,
@@ -50,6 +54,13 @@ from ppma.runtime.lanes import (
     RetryPolicy,
     _trigger_token,
 )
+from ppma.runtime.mission_bridge import LaneTriggerSink, build_mission_bridge
+from ppma.runtime.mission_delivery import (
+    MissionCommitter,
+    MissionDelivery,
+    build_mission_delivery,
+)
+from ppma.runtime.mission_host import MissionHost
 from ppma.runtime.observe.activity import ActivityBoard
 from ppma.runtime.observe.liveness import Liveness
 from ppma.runtime.observe.owed import OwedAnswers
@@ -105,6 +116,78 @@ SETTLE_QUIET_CHECKS = 3
 
 SETTLE_POLL_S = 0.005
 """Wall seconds between ``settle``'s checks."""
+
+MISSION_DRAIN_RETRY_S = 1.0
+"""Wall seconds the *first* failed mission drain pass waits before trying again (§15).
+
+A failed pass leaves the records it never attempted still due, and ``next_due_at`` skips a due
+time that has already passed, so those records contribute no timer at all. The retry is bounded
+and short: most failures (a locked database, a restarting peer) clear on the next pass.
+"""
+
+MISSION_DRAIN_BACKOFF_MAX_S = 30.0
+"""Ceiling of the mission drain's retry ladder, in wall seconds (§15).
+
+A failure that survives every pass is not transient, so retrying it at a fixed rate would rebuild
+the whole due set and log a traceback once a second for the rest of the process's life. The wait
+therefore doubles per consecutive failure up to this ceiling, which still returns owed work within
+half a minute of the cause clearing.
+"""
+
+
+MISSION_DRAIN_MAX_STEPS = 6
+"""Doublings the mission drain ladder takes before it is pinned at its ceiling (§15).
+
+``2.0 ** 1024`` raises :exc:`OverflowError`, so a streak long enough to overflow would kill the
+drain from inside the very handler that keeps it alive, and :meth:`Runtime.stop` gathers the
+fire-and-forget task with ``return_exceptions=True``, so the failure would be invisible. Six
+doublings already exceed :data:`MISSION_DRAIN_BACKOFF_MAX_S`, so capping the exponent changes no
+delay the ladder can reach.
+"""
+
+
+def _mission_drain_delay(failures: int) -> float:
+    """Wall seconds to wait before the next drain pass after ``failures`` failures in a row (§15).
+
+    The first rung is :data:`MISSION_DRAIN_RETRY_S`; each further consecutive failure doubles it,
+    and :data:`MISSION_DRAIN_BACKOFF_MAX_S` caps the ladder. The exponent is capped as well, not
+    just the product: an outage long enough to overflow the power would otherwise raise
+    :exc:`OverflowError` out of this helper and stop the drain for good.
+    """
+    steps = min(max(0, failures - 1), MISSION_DRAIN_MAX_STEPS)
+    return min(MISSION_DRAIN_RETRY_S * 2.0**steps, MISSION_DRAIN_BACKOFF_MAX_S)
+
+
+def _log_drain_failure(what: str, error: BaseException, failures: int, delay: float) -> None:
+    """Report a failed drain pass, keeping the traceback for the streak's first failure (§15).
+
+    A persistent cause fails every pass, so a traceback each time repeats the same hundred lines
+    once a second until it buries the rest of the log. The first failure of a streak names the bug;
+    the ones after it only say it is still happening and how long the drain now waits.
+    """
+    if failures == 1:
+        logger.warning("%s (%s); retrying in %gs", what, error, delay, exc_info=error)
+    else:
+        logger.warning("%s again (%d in a row: %s); retrying in %gs", what, failures, error, delay)
+
+
+class _DrainPass(StrEnum):
+    """What one space's drain pass left behind (§15)."""
+
+    CLEAN = "clean"
+    """Nothing is due now: the pass wrote everything the space owed."""
+
+    PARKED = "parked"
+    """Records are still due, but the pass wrote nothing for them.
+
+    A clock that stepped backwards between ``due`` and the attempt is the one way this happens:
+    the attempt finds its record not due yet and commits nothing. Nothing is broken, but the
+    records are still owed, and a due moment already in the past contributes no deadline at all,
+    so the drain has to come back on its own rather than wait for a doorbell that may never ring.
+    """
+
+    FAILED = "failed"
+    """The pass raised: the streak was logged and the drain returns on the retry ladder."""
 
 
 def _utcnow() -> datetime:
@@ -162,8 +245,11 @@ class Runtime:
         backups: BackupTimer | None = None,
         engine_ready: Callable[[], bool] | None = None,
         engine_sleep: Sleeper = default_sleep,
+        mission_committer: MissionCommitter | None = None,
+        mission_inbox: MissionInbox | None = None,
     ) -> None:
         self._core = core
+        self.mission_host: MissionHost | None = None
         self._engine_ready = engine_ready
         self._engine_sleep = engine_sleep
         self._ledger = ledger
@@ -226,17 +312,66 @@ class Runtime:
                 on_retry=self._retry_notice(DISPATCHES.name),
                 on_retry_end=self._retry_clear if activity is not None else None,
             ),
+            MISSIONS.name: Lane(
+                MISSIONS.name,
+                MISSIONS,
+                1,
+                self._handle,
+                on_failure=self._record_failure,
+                retry=retry,
+                retry_sleep=retry_sleep,
+            ),
         }
         self._lanes: Lanes = lanes
         self._dispatches = DispatchRunner(
             core, harness, sandbox, lanes, clock=clock, sleep=sleep, state=state
         )
-        self.doorbell = Doorbell(core, router, lanes, filters=IntakeFilters(core))
+        # The Host gateway Missions reaches: it validates an envelope, queues it as a typed trigger
+        # on the missions lane and reads the Core's committed receipt back. It never commits, so the
+        # Core stays the sole commit authority. App events never become protocol envelopes.
+        self.missions = build_mission_bridge(core, LaneTriggerSink(lanes), clock=clock)
+        # The outbox sender is composed only when a transport exists: with no Missions inbox
+        # there is nothing to deliver to, and the committed intents stay durable until one is
+        # wired by the composition root (handoff 2026-10-22 §15, §20 slice 6).
+        self.mission_delivery: MissionDelivery | None = (
+            build_mission_delivery(state, mission_committer, mission_inbox, clock=clock)
+            if state is not None and mission_committer is not None and mission_inbox is not None
+            else None
+        )
+        self._mission_spaces: tuple[str, ...] = ()
+        self._mission_drain: asyncio.Task[None] | None = None
+        # The sender is a mission consumer too: an intent committed after start must wake its
+        # drain, or the outbox would wait on a signal nothing raises. It is composed above, so a
+        # Runtime without a transport registers no mission consumer. Ordinary app messages may
+        # wake route scanning; only the trusted in-process gateway accepts protocol messages.
+        consumers: list[MissionFanout] = []
+        if self.mission_delivery is not None:
+            consumers.append(self.mission_delivery)
+        self.doorbell = Doorbell(
+            core, router, lanes, filters=IntakeFilters(core), missions=tuple(consumers)
+        )
         self.delivery = Delivery(ledger)
         self.liveness = Liveness(ledger, self.delivery, self.doorbell, clock)
         self._owed = owed
         if owed is not None:
             self.doorbell.on_outcome = owed.answered
+
+    def install_missions(self, host: MissionHost, committer: MissionCommitter) -> None:
+        """Composition-root hook, called before startup with the concrete in-process peer."""
+        if self._state is None:
+            raise ValueError("Missions requires durable state")
+        self.mission_host = host
+        self.mission_delivery = build_mission_delivery(
+            self._state, committer, host, clock=self._clock
+        )
+        host.on_change = self.mission_delivery.wake
+        self.doorbell.missions = (*self.doorbell.missions, self.mission_delivery)
+
+    async def submit_mission_operation(self, trigger: TimerTrigger) -> Handled:
+        """Mechanical mission operations share the Core's single typed trigger entry point."""
+        if self.mission_delivery is None:
+            raise ValueError("Missions is disabled; set PPMA_MISSIONS=on to control managed tasks")
+        return await self._lanes[MISSIONS.name].submit(LaneItem(trigger=trigger))
 
     def _retry_notice(self, lane_name: str) -> RetryCallback | None:
         """A lane's retry callback into the activity board, or ``None`` when no board is wired.
@@ -298,6 +433,15 @@ class Runtime:
             marked = await self._state.list(records.SYSTEM_SPACE, prefix=records.SPACES_PREFIX)
             for record in marked:
                 space = record.key.removeprefix(records.SPACES_PREFIX)
+                # §17: the committed survey and its one resume commit run before this space is
+                # re-armed or routed, and they ask no model, so a stop is still confirmed with
+                # every engine offline. A failure here blocks nothing else: the records stay
+                # committed and the next restart surveys them again.
+                if self.mission_delivery is not None:
+                    try:
+                        await self._core.resume_missions(space)
+                    except Exception:
+                        logger.warning("mission recovery failed in %s", space, exc_info=True)
                 await self._scheduler.refresh(space)
                 # An event accepted (202) but not handled when PPMA stopped is routed again.
                 owed = await self._core.unhandled(space)
@@ -343,9 +487,20 @@ class Runtime:
                 queued = list(await self._core.queued_refusals(space))
                 if queued:
                     self._start_reread(space, queued)
+        self._mission_spaces = tuple(known_spaces)
+        if self.mission_delivery is not None:
+            # Recovery has re-armed whatever a crash left owed, so the sender's first pass
+            # delivers it before it starts waiting for a doorbell wake (§17 step 5). The drain is
+            # raised even with no space marked yet: a space can be created while the runtime is
+            # serving, and the drain picks it up on its next pass (§15, F4).
+            self._mission_drain = asyncio.create_task(self._drain_missions())
         # A dispatch a restart cut off runs again from the envelope its record kept (#171).
         for resumed in resumed_dispatches:
-            task = asyncio.create_task(self._dispatches.resume_dispatch(resumed))
+            task = asyncio.create_task(
+                self.mission_host.start_dispatch(resumed.space, resumed.dispatch_id)
+                if self.mission_host
+                else self._dispatches.resume_dispatch(resumed)
+            )
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
         if self.backups is not None:
@@ -512,6 +667,8 @@ class Runtime:
 
         A timer or dispatch task asleep until a deadline is parked, so it does not count.
         """
+        if self.mission_host is not None and self.mission_host.busy():
+            return True
         tasks = (*self._tasks, *(self._scheduler.tasks() if self._scheduler else ()))
         if self._owed is not None and self._owed.count() > 0:
             return True
@@ -560,6 +717,12 @@ class Runtime:
     async def stop(self) -> None:
         """Stop every lane's worker pool, then cancel and await any outstanding dispatch tasks."""
         await self.liveness.stop()
+        if self.mission_host is not None:
+            await self.mission_host.close()
+        if self._mission_drain is not None:
+            self._mission_drain.cancel()
+            await asyncio.gather(self._mission_drain, return_exceptions=True)
+            self._mission_drain = None
         self.delivery.close()
         if self.backups is not None:
             await self.backups.stop()  # a run in progress finishes before the stores close
@@ -574,6 +737,161 @@ class Runtime:
             await asyncio.gather(*tasks, return_exceptions=True)
         for close in self._close:
             await close()
+
+    async def _drain_missions(self) -> None:
+        """Send what the outbox owes in every marked space, then wait for the next wake (§15).
+
+        The send is attempt-then-wait, not wait-then-send, so a restart delivers what it owed
+        before it settles; the doorbell wake is only a hint that more may now be owed. One
+        space's failure never stops another's, and nothing here is retried beyond what the
+        durable outbox already schedules.
+
+        This task is fire-and-forget: nothing inspects it and nothing restarts it, so an exception
+        escaping a pass would end mission delivery for the rest of the process's life. The whole
+        pass is guarded, because the space read and the timer computation are as fallible as the
+        sends themselves, and it is retried after a bounded pause rather than abandoned.
+
+        ``failures`` counts consecutive failed passes. It paces the retry (the ladder in
+        :func:`_mission_drain_delay`), and it decides how loud the log is: the first failure of a
+        streak carries its traceback, later ones a single line, because a persistent cause would
+        otherwise print the same traceback once a second forever. ``parked`` counts consecutive
+        passes that left records due without raising (:class:`_DrainPass`): that is owed work too,
+        so it is paced by the same ladder, but it is not an error and does not log like one.
+        """
+        delivery = self.mission_delivery
+        if delivery is None:
+            return
+        failures = 0
+        parked = 0
+        while True:
+            # The streak this pass began with: the clean pass below clears `failures` before the
+            # wait runs, so a wait that fails must grow from here, not from the cleared value.
+            prior = failures
+            failed = False
+            left_owed = False
+            try:
+                for space in await self._mission_spaces_now():
+                    outcome = await self._drain_space(delivery, space, failures=failures)
+                    failed = failed or outcome is _DrainPass.FAILED
+                    left_owed = left_owed or outcome is _DrainPass.PARKED
+                failures = failures + 1 if failed else 0
+                parked = parked + 1 if left_owed else 0
+                # Both a failed pass and a parked one leave work this pass could not do, so both
+                # are paced by the ladder; the longer streak sets the wait.
+                streak = max(failures, parked)
+                await self._wait_for_mission_work(
+                    delivery, cap=None if streak == 0 else _mission_drain_delay(streak)
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                # One failed pass counts once, however many layers reported it: a space that
+                # failed already advanced the streak by one, and a wait that failed after a clean
+                # pass has to grow the streak the pass began with — reading the cleared value
+                # would restart the ladder at one second and reprint the traceback every pass.
+                failures = prior + 1
+                delay = _mission_drain_delay(max(failures, parked))
+                _log_drain_failure("a mission drain pass failed", error, failures, delay)
+                await asyncio.sleep(delay)
+
+    async def _mission_spaces_now(self) -> tuple[str, ...]:
+        """Every space the mission drain must cover, refreshed from the committed marks (§15).
+
+        ``start`` only takes a snapshot, but a space can appear while the runtime is serving: the
+        Core marks a space when it commits a mission message there (``commit_mission`` marks it
+        first, like ``record_inbound``), and that mark is the durable signal a snapshot misses. The
+        set only grows — a space is never unmarked — so a drain never forgets one, and a space
+        registered by hand (tests, an embedding caller) is kept too.
+        """
+        marked = set(self._mission_spaces)
+        if self._state is not None:
+            marked.update(
+                record.key.removeprefix(records.SPACES_PREFIX)
+                for record in await self._state.list(
+                    records.SYSTEM_SPACE, prefix=records.SPACES_PREFIX
+                )
+            )
+        self._mission_spaces = tuple(sorted(marked))
+        return self._mission_spaces
+
+    async def _wait_for_mission_work(
+        self, delivery: MissionDelivery, *, cap: float | None = None
+    ) -> None:
+        """Wait for a doorbell recording, but never past the next scheduled retry (§15).
+
+        ``wait_for_wake`` alone is not enough: a send parked on ``next_due_at`` has nothing coming
+        to wake it, so in a quiet space its retry would wait for a signal that is never sent. The
+        sleep is capped at the soonest of those moments and then the drain runs again. When nothing
+        is parked, a wired sender still polls every five seconds to discover yielding commits.
+
+        ``cap`` bounds the wait when the pass before this one failed. The records it never attempted
+        are still due, and a due moment already in the past contributes no deadline at all, so
+        without a bounded wait those records would sit owed until an unrelated doorbell rang. The
+        caller passes the ladder's rung for the current streak, or ``None`` once a pass succeeded.
+        """
+        soonest: datetime | None = None
+        for space in self._mission_spaces:
+            moment = await delivery.next_due_at(space)
+            if moment is not None and (soonest is None or moment < soonest):
+                soonest = moment
+        # Reconciliation must also advance quiet ledger backlogs.
+        timeout = 5.0 if self.mission_delivery is not None else None
+        if soonest is not None:
+            due_timeout = max(0.0, (soonest - delivery.now()).total_seconds())
+            timeout = min(timeout, due_timeout) if timeout is not None else due_timeout
+        if cap is not None:
+            timeout = cap if timeout is None else min(timeout, cap)
+        try:
+            await asyncio.wait_for(delivery.wait_for_wake(), timeout)
+        except TimeoutError:
+            # The deadline is what woke us: the next pass retries what the ladder parked.
+            return
+
+    async def _drain_space(
+        self, delivery: MissionDelivery, space: str, *, failures: int = 0
+    ) -> _DrainPass:
+        """Drain one space until nothing more is due now, so a backlog past ``batch`` continues.
+
+        ``MissionDelivery.drain`` stops at its ``batch`` (32), while a restart can owe one control
+        plus one intent per resumed task; a single batch per wake would leave the rest waiting for
+        a signal that may never come, so each wake keeps draining until ``due`` is empty.
+
+        Each pass normally shrinks the due set: an attempt settles its record either into a
+        terminal transport state (acked, blocked, done) or onto a later ``next_due_at`` — the retry
+        ladder starts at one second and the clock is read afresh on each pass — so the same record
+        is not due twice in a row. The one way a whole pass can leave every due record due is a
+        clock that stepped backwards between ``due`` and the attempt (an attempt that finds its
+        record not due commits nothing), so that case stops after this one pass instead of
+        spinning; the records stay owed and the next wake retries them. A failed pass ends this
+        space's turn too, and the other spaces still get theirs.
+
+        Returns what the pass left behind, which tells the drain whether to come back on its own.
+        Both a failed pass and a pass that committed nothing while records were still due leave
+        work that no ``next_due_at`` deadline covers; only a clean pass may wait for a doorbell.
+        ``failures`` is the streak the drain has already recorded, so this pass knows how loudly to
+        report its own failure.
+        """
+        try:
+            if self.mission_host is not None:
+                await self.mission_host.poll(space)
+            while True:
+                before = {record.message_id for record in await delivery.due(space)}
+                if not before:
+                    return _DrainPass.CLEAN
+                await delivery.drain(space)
+                if {record.message_id for record in await delivery.due(space)} == before:
+                    return _DrainPass.PARKED
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            streak = failures + 1
+            _log_drain_failure(
+                f"a mission delivery pass failed in {space}",
+                error,
+                streak,
+                _mission_drain_delay(streak),
+            )
+            return _DrainPass.FAILED
 
     async def _handle(
         self,
@@ -591,6 +909,10 @@ class Runtime:
         while True:
             while (
                 not isinstance(trigger, TimerTrigger)
+                # A mechanical mission commit must not queue behind an offline engine: the work
+                # the Core owes here needs no model, so holding it would strand a stop confirmation
+                # or a receipt while the engine is down (handoff §21.7 I06, I10).
+                and not is_model_free(trigger)
                 and self._engine_ready is not None
                 and not self._engine_ready()
             ):
@@ -638,11 +960,22 @@ class Runtime:
         for queued in handled.dispatches():
             assert queued.dispatch_id is not None  # ``dispatches`` keeps only those with one
             task = asyncio.create_task(
-                self._dispatches.start_dispatch(trigger.space, queued.decision, queued.dispatch_id)
+                self.mission_host.start_dispatch(trigger.space, queued.dispatch_id)
+                if self.mission_host
+                else self._dispatches.start_dispatch(
+                    trigger.space, queued.decision, queued.dispatch_id
+                )
             )
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
         fast_wake = False
+        if self.mission_delivery is not None and not (
+            isinstance(trigger, TimerTrigger)
+            and str(trigger.payload.get("kind", "")).startswith("mission.")
+            and not handled.mission_work
+            and trigger.payload.get("kind") != "mission.grant"
+        ):
+            self.mission_delivery.wake()
         if self._scheduler is not None:
             await self._scheduler.refresh(trigger.space)
             if not isinstance(trigger, SurfaceChangedTrigger):

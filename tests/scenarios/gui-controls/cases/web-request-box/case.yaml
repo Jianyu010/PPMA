@@ -1,21 +1,25 @@
 id: web-request-box
 title: Request box submits a synthetic user request
-# Planned nightly main-path core of #1293: the owner's words reach the ledger through /app/.
-# Keep this seed weekly until the scenario runner can actually execute gui steps;
-# a probation/documented case cannot establish nightly coverage.
-tier: weekly
+# The nightly main-path core of #1293 (D12, #1283): the owner's words reach the ledger through
+# /app/. `nightly.yml`'s gui-fake job runs gui-report.yml's `tests.scenarios run --tier weekly
+# --gui`, so a nightly-tier case is still selected there while probation lasts; a run without
+# `--gui` never selects a `ui: web` case, so a job without Chromium cannot report it BLOCKED.
+# Live-model configure/Test/feed-answer coverage is a separate main-path case and is not claimed.
+tier: nightly
 status: probation
-# Still NOT_RUN in the scenario runner; local WSL Chromium proof is not a ppma-gate workflow run.
-implementation: documented
+# Executed by the D7 report-only fake lane in both languages with zero model calls; probation is
+# not a promoted PASS.
+implementation: automated
 differs_by: route
 platforms: [linux]
-backends: [any]
+backends: [fake]
 budget: {calls: 2, minutes: 2}
 setup: {profile: fake, ui: web, languages: [en, zh]}
 steps:
   - gui: {action: fill, role: textbox, name: {en: Ask PPMA, zh: 交给 PPMA}, value: "Summarize fictional project Atlas."}
-  - gui: {action: click, role: button, name: {en: Ask, zh: 发送}}
+  - gui: {action: click, role: button, name: {en: Ask, zh: 提交}}
   - wait: settled
 predicates:
   - ledger: {kind: event, type: user.request, count: ">=1"}
-source_tests: [tests/api/test_gui.py, tests/api/test_inbox_request.py]
+source_tests: [tests/api/test_gui.py, tests/api/test_inbox_request.py, tests/scenarios/test_gui_entrypoint.py]
+entrypoint: tests/scenarios/gui_entrypoint.py::run_case

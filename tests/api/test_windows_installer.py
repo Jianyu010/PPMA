@@ -193,3 +193,125 @@ def test_windows_stable_means_x_y_0_and_nightly_takes_any_version_tag() -> None:
     assert [t for t in tags if stable.match(t)] == ["ppma-v0.1.0", "ppma-v0.2.0"]
     assert [t for t in tags if nightly.match(t)] == ["ppma-v0.1.0", "ppma-v0.1.3", "ppma-v0.2.0"]
     assert "(stable, nightly or main)" in script
+
+
+def test_windows_installer_records_the_build_version_not_the_floor() -> None:
+    """#1315: the recorded version is the build version (ADR-0021 Amendments 14 and 15), asked of
+    the same module ``install.sh`` asks, so a nightly install never reads as the last stable."""
+    script = INSTALLER.read_text(encoding="utf-8")
+    assert "'python','-I',$versionScript,'--source',$SourceDir" in script
+    assert "'--repo',$Repo" in script
+    assert "'--commit',$Commit" in script
+    assert "'--ref',$Ref" in script
+    # History out of reach reads ``<floor>+unknown``, as in install.sh, never the bare floor.
+    assert '"$floor+unknown"' in script
+    assert "'0.0.0+unknown'" in script
+    assert "couldn't read $Repo's history" in script
+    # A tag is its own version: through version.py's ``resolve`` first, and as the fallback when
+    # that module cannot run — a tag older than it (the current stable) has none (#1559 F1).
+    body = script.split("function Get-BuildVersion", 1)[1].split("\n}\n", 1)[0]
+    assert "TAG_PREFIX" not in body  # the module holds the format, not a second list here
+    assert (
+        "if ($Ref -match '^ppma-v([0-9]+\\.[0-9]+\\.[0-9]+)$') { $version = $Matches[1] }" in body
+    )
+    assert body.index("'--ref',$Ref") < body.index("$Ref -match") < body.index("$floor+unknown")
+    # The floor the fallback names is [project]'s alone (#1269 F4).
+    assert "versionLine = Select-String" not in script
+
+
+def test_windows_installer_writes_the_record_build_version_reads() -> None:
+    """#1315: ``build_version()``, the tray, ``/_local/status``, provenance, the manifests and the
+    bridge (#543) all read ``<tool env>/share/ppma/install.json``; Windows wrote only
+    ``desktop.json``, so every one of them fell through to ``<floor>+unknown``."""
+    script = INSTALLER.read_text(encoding="utf-8")
+    assert "$shareDir = Join-Path $toolDir 'ppma\\share\\ppma'" in script
+    assert "(Join-Path $shareDir 'install.json')" in script
+    assert (
+        "channel=$install.Channel; ref=$recordedRef; version=$version; commit=$recordedCommit"
+        in script
+    )
+    # desktop.json names the same commit and version, so the tray and build_version() agree.
+    assert "commit=$recordedCommit; version=$version; source=$sourceRecord" in script
+
+
+def test_windows_installer_reads_the_floor_only_from_the_project_table(tmp_path: Path) -> None:
+    """#1269 F4, for the Windows fallback: another table's ``version`` is not the project's."""
+    powershell = shutil.which("pwsh") or shutil.which("powershell")
+    if powershell is None:
+        return
+    script = INSTALLER.read_text(encoding="utf-8")
+    function = re.search(r"function Get-ProjectFloor[\s\S]*?\n}\n", script)
+    assert function is not None
+    pyproject = tmp_path / "pyproject.toml"
+    tool_table = '[tool.x]\nversion = "9.9.9"\n'
+    project_table = '[project]\nname = "ppma"\nversion = "0.1.0"\n'
+
+    def floor(body: str) -> str:
+        pyproject.write_text(body, encoding="utf-8")
+        result = subprocess.run(
+            [
+                powershell,
+                "-NoProfile",
+                "-Command",
+                function.group(0) + f"Get-ProjectFloor '{pyproject!s}'",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+        assert result.returncode == 0, result.stderr
+        return result.stdout.strip()
+
+    assert floor(tool_table + "\n" + project_table) == "0.1.0"
+    assert floor(project_table + "\n" + tool_table) == "0.1.0"
+    assert floor(tool_table + '\n[project]\nname = "ppma"\n') == ""
+    assert floor('[project]\nname = "ppma"\ndynamic = ["version"]\n') == ""
+
+
+def test_windows_installer_reads_a_tag_version_when_the_module_cannot_run(
+    tmp_path: Path,
+) -> None:
+    """#1559 F1: a ``ppma-vX.Y.Z`` tag is that version without asking anyone (ADR-0021 Amendment
+    13 point 5), and a tag older than ``version.py`` — the current stable — has no module to run.
+    Without the fallback the default Windows stable install records ``<floor>+unknown``."""
+    powershell = shutil.which("pwsh") or shutil.which("powershell")
+    if powershell is None:
+        return
+    script = INSTALLER.read_text(encoding="utf-8")
+    floor = re.search(r"function Get-ProjectFloor[\s\S]*?\n}\n", script)
+    build = re.search(r"function Get-BuildVersion[\s\S]*?\n}\n", script)
+    assert floor is not None
+    assert build is not None
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "ppma"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    # No version.py in the source, and uv unusable: exactly a tag from before the module.
+    stub = "function Invoke-UvCapture { throw 'no uv' }\nfunction Write-WarningLine { }"
+
+    def recorded(ref: str) -> str:
+        command = "\n".join(
+            (
+                stub,
+                floor.group(0),
+                build.group(0),
+                f"Get-BuildVersion -UvExecutable 'uv' -Python '3.12' "
+                f"-SourceDir '{tmp_path!s}' -Repo 'o/r' -Commit '' -Ref '{ref}'",
+            )
+        )
+        result = subprocess.run(
+            [powershell, "-NoProfile", "-Command", command],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+        assert result.returncode == 0, result.stderr
+        return result.stdout.strip()
+
+    assert recorded("ppma-v0.1.0") == "0.1.0"
+    assert recorded("ppma-v0.2.10") == "0.2.10"
+    assert recorded("main") == "0.1.0+unknown"
+    assert recorded("ppma-v0.2.0-rc1") == "0.1.0+unknown"
+    (tmp_path / "pyproject.toml").unlink()
+    assert recorded("main") == "0.0.0+unknown"

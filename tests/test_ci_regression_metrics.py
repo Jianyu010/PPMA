@@ -1,5 +1,6 @@
 """Strict offline negative coverage for release metric baselines (#1287)."""
 
+import hashlib
 import io
 import json
 import os
@@ -23,10 +24,12 @@ from scripts.ci_regression_metrics import (
     _digest,
     _history_lock,
     compare,
+    compare_scenario,
     extract,
     ingest,
     markdown_summary,
     reset,
+    scenario_markdown,
 )
 from scripts.ci_regression_metrics import main as metrics_main
 
@@ -98,6 +101,30 @@ def run(
             }
         ],
     }
+
+
+def scenario_run(
+    index: int,
+    values: dict[str, float],
+    *,
+    scenario: str = "core-confidence",
+    repeats: int = 3,
+) -> dict[str, Any]:
+    """A synthetic green run whose one scenario holds one case per entry of ``values``."""
+    report = run(index, repeats=repeats)
+    template = report["scenarios"][0]["cases"][0]
+    cases = []
+    for name, value in values.items():
+        case = deepcopy(template)
+        case["id"] = name
+        case["case_hash"] = hashlib.sha256(f"{scenario}/{name}".encode()).hexdigest()
+        for attempt in case["attempts"]:
+            attempt["metrics"]["input_tokens"] = value
+            attempt["metrics"]["wall_seconds"] = value
+        cases.append(case)
+    report["scenarios"][0]["id"] = scenario
+    report["scenarios"][0]["cases"] = cases
+    return report
 
 
 class TestRegressionMetrics(unittest.TestCase):
@@ -757,6 +784,271 @@ class TestRegressionMetrics(unittest.TestCase):
         assert (self.history / "resets" / audit).is_file()
         assert len(list((self.history / "records").glob("*.json"))) == 5
         assert compare(self.history, candidate)["state"] == "NO_BASELINE"
+
+
+class TestScenarioComparison(unittest.TestCase):
+    """Per-scenario trends keep each case's own baseline (#1287).
+
+    Every fixture here is synthetic: no runner, model, network or Actions access is involved.
+    """
+
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name)
+        self.history = self.path / "shared-artifacts"
+
+    def _ingest(self, report: dict[str, Any]) -> dict[str, int]:
+        file = self.path / "run.json"
+        file.write_text(json.dumps(report))
+        return ingest(self.history, file, SHA)
+
+    def _five(self, values: dict[str, float] | None = None) -> None:
+        case_values = values or {"respond-once": 100, "recall-once": 300}
+        for index in range(1, 6):
+            candidate = scenario_run(index, case_values)
+            assert self._ingest(candidate)["inserted"] == len(case_values)
+
+    def _scenario(self, candidate: dict[str, Any]) -> dict[str, Any]:
+        return compare_scenario(self.history, extract(candidate, SHA))
+
+    def test_each_case_keeps_its_own_five_run_baseline(self) -> None:
+        self._five()
+        result = self._scenario(scenario_run(7, {"respond-once": 100, "recall-once": 300}))
+        assert result["state"] == "OK"
+        assert result["summary"] == {"cases": 2, "with_baseline": 2, "without_baseline": 0}
+        medians = {
+            case["case_id"]: case["metrics"]["input_tokens"]["baseline"]["median"]
+            for case in result["cases"]
+        }
+        assert medians == {
+            "core-confidence/recall-once": 300,
+            "core-confidence/respond-once": 100,
+        }
+        assert result["policy"].startswith("ADVISORY")
+
+    def test_a_critical_case_decides_the_scenario_state(self) -> None:
+        self._five()
+        result = self._scenario(scenario_run(7, {"respond-once": 130, "recall-once": 300}))
+        assert result["state"] == "CRITICAL"
+        assert result["cases"][1]["case_id"] == "core-confidence/respond-once"
+        assert result["cases"][1]["metrics"]["input_tokens"]["state"] == "CRITICAL"
+        assert result["cases"][0]["metrics"]["input_tokens"]["state"] == "OK"
+
+    def test_a_warn_alone_leaves_the_scenario_at_warn(self) -> None:
+        self._five()
+        result = self._scenario(scenario_run(7, {"respond-once": 110, "recall-once": 300}))
+        assert result["state"] == "WARN"
+
+    def test_a_new_case_makes_the_scenario_incomplete(self) -> None:
+        self._five()
+        result = self._scenario(scenario_run(7, {"brand-new-case": 50, "respond-once": 100}))
+        assert result["state"] == "INCOMPLETE"
+        assert result["summary"]["without_baseline"] == 1
+        states = {case["case_id"]: case["state"] for case in result["cases"]}
+        assert states == {
+            "core-confidence/brand-new-case": "NO_BASELINE",
+            "core-confidence/respond-once": "ADVISORY",
+        }
+
+    def test_an_incomplete_scenario_still_shows_a_baselined_case_regression(self) -> None:
+        self._five()
+        report = self._scenario(scenario_run(7, {"brand-new-case": 50, "respond-once": 130}))
+        assert report["state"] == "INCOMPLETE"
+        text = scenario_markdown(report)
+        assert "NO_BASELINE for 1/2 cases" in text
+        assert "| `core-confidence/respond-once` | `input_tokens` |" in text
+        assert "| CRITICAL |" in text
+
+    def test_no_history_is_no_baseline_not_a_pass(self) -> None:
+        result = self._scenario(scenario_run(7, {"respond-once": 100}))
+        assert result["state"] == "NO_BASELINE"
+        assert result["summary"]["with_baseline"] == 0
+        text = scenario_markdown(result)
+        assert "NO_BASELINE for 1/1 cases" in text
+        assert "No metric breached" not in text
+
+    def test_cases_of_two_scenarios_are_refused(self) -> None:
+        first = extract(scenario_run(7, {"respond-once": 100}), SHA)
+        second = extract(scenario_run(7, {"respond-once": 100}, scenario="other-scenario"), SHA)
+        with pytest.raises(MetricsError, match="exactly one scenario"):
+            compare_scenario(self.history, first + second)
+
+    def test_cases_of_two_runs_are_refused(self) -> None:
+        first = extract(scenario_run(7, {"respond-once": 100}), SHA)
+        second = extract(scenario_run(8, {"recall-once": 300}), SHA)
+        with pytest.raises(MetricsError, match="one candidate run"):
+            compare_scenario(self.history, first + second)
+
+    def test_a_duplicated_case_is_refused(self) -> None:
+        records = extract(scenario_run(7, {"respond-once": 100}), SHA)
+        with pytest.raises(MetricsError, match="distinct cases"):
+            compare_scenario(self.history, records + records)
+
+    def test_an_empty_selection_is_refused(self) -> None:
+        with pytest.raises(MetricsError, match="at least one"):
+            compare_scenario(self.history, [])
+
+    def test_markdown_links_sha_fixture_and_cost_model(self) -> None:
+        self._five()
+        report = self._scenario(scenario_run(7, {"respond-once": 130, "recall-once": 300}))
+        text = scenario_markdown(report)
+        assert text.startswith("## core-confidence — CRITICAL")
+        assert f"Candidate SHA: `{SHA}`" in text
+        for case in report["cases"]:
+            assert f"`{case['key']['case_hash']}`" in text
+        assert "`unreported`" in text  # the synthetic run carries no cost model
+        assert "| `core-confidence/respond-once` | `input_tokens` |" in text
+        assert "Policy: advisory, never a release gate" in text
+        assert "TOP_SECRET_REAL_PROMPT" not in text
+        assert len(text.splitlines()) >= 8
+
+    def test_markdown_lists_uncalibrated_metrics_as_not_judged(self) -> None:
+        self._five()
+        text = scenario_markdown(self._scenario(scenario_run(7, {"respond-once": 100})))
+        assert "No metric breached the advisory bar." in text
+        assert "Not judged:" in text
+        assert "`peak_rss_bytes`" in text
+        assert "Baseline runs (newest first, per case):" in text
+
+    def test_cli_scenario_report_writes_json_and_markdown(self) -> None:
+        self._five()
+        run_file = self.path / "candidate.json"
+        run_file.write_text(json.dumps(scenario_run(7, {"respond-once": 100, "recall-once": 300})))
+        report = self.path / "report.json"
+        markdown = self.path / "report.md"
+        code = metrics_main(
+            [
+                "compare",
+                "--history",
+                str(self.history),
+                "--run",
+                str(run_file),
+                "--expected-sha",
+                SHA,
+                "--scenario",
+                "core-confidence",
+                "--out",
+                str(report),
+                "--markdown-out",
+                str(markdown),
+            ]
+        )
+        assert code == 0
+        assert json.loads(report.read_text(encoding="utf-8"))["scenario_id"] == "core-confidence"
+        assert markdown.read_text(encoding="utf-8").startswith("## core-confidence")
+
+    def test_cli_refuses_both_selectors_and_a_scenario_reset(self) -> None:
+        run_file = self.path / "candidate.json"
+        run_file.write_text(json.dumps(scenario_run(7, {"respond-once": 100})))
+        common = [
+            "--history",
+            str(self.history),
+            "--run",
+            str(run_file),
+            "--expected-sha",
+            SHA,
+        ]
+        both = metrics_main(
+            [
+                "compare",
+                *common,
+                "--case",
+                "core-confidence/respond-once",
+                "--scenario",
+                "core-confidence",
+            ]
+        )
+        assert both == 2
+        scenario_reset = metrics_main(
+            [
+                "reset",
+                *common,
+                "--scenario",
+                "core-confidence",
+                "--reason",
+                "runner image replaced",
+                "--actor",
+                "maintainer",
+            ]
+        )
+        assert scenario_reset == 2
+
+    def test_cli_refuses_a_scenario_the_run_does_not_contain(self) -> None:
+        run_file = self.path / "candidate.json"
+        run_file.write_text(json.dumps(scenario_run(7, {"respond-once": 100})))
+        stderr = io.StringIO()
+        with patch.object(sys, "stderr", stderr):
+            code = metrics_main(
+                [
+                    "compare",
+                    "--history",
+                    str(self.history),
+                    "--run",
+                    str(run_file),
+                    "--expected-sha",
+                    SHA,
+                    "--scenario",
+                    "no-such-scenario",
+                ]
+            )
+        assert code == 2
+        assert "at least one passing active case" in stderr.getvalue()
+
+
+class TestMeasuredBasis(unittest.TestCase):
+    """A #594 soft finding has no path into measured evidence (#1287)."""
+
+    SOFT = "TOP_SECRET_SOFT_FINDING_PROSE"
+
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name)
+        self.history = self.path / "shared-artifacts"
+
+    def _ingest(self, report: dict[str, Any]) -> dict[str, int]:
+        file = self.path / "run.json"
+        file.write_text(json.dumps(report))
+        return ingest(self.history, file, SHA)
+
+    def _with_findings(self, report: dict[str, Any]) -> dict[str, Any]:
+        """Attach a #594-shaped finding at every level a reader might look for one."""
+        findings = [{"severity": "critical", "symptom": self.SOFT, "file": "src/example.py"}]
+        report["findings"] = findings
+        scenario = report["scenarios"][0]
+        scenario["findings"] = findings
+        case = scenario["cases"][0]
+        case["findings"] = findings
+        for attempt in case["attempts"]:
+            attempt["findings"] = findings
+            attempt["metrics"]["finding_severity"] = "critical"  # not a metric name
+        return report
+
+    def test_a_finding_changes_no_record_and_no_reported_value(self) -> None:
+        plain = extract(run(1), SHA)
+        with_findings = extract(self._with_findings(run(1)), SHA)
+        assert with_findings == plain
+        assert self.SOFT not in json.dumps(with_findings)
+
+    def test_each_report_declares_its_basis_and_keeps_findings_out(self) -> None:
+        for index in range(1, 6):
+            assert self._ingest(run(index))["inserted"] == 1
+        candidate = extract(self._with_findings(run(7)), SHA)
+        report = compare(self.history, candidate[0])
+        assert report["basis"] == "deterministic_measurement"
+        assert report["policy"].startswith("ADVISORY")
+        text = markdown_summary(report)
+        assert "Basis: deterministic measurements of the exported run" in text
+        assert "#594 nightly soft finding is a" in text
+        assert self.SOFT not in text
+        assert "TOP_SECRET_REAL_PROMPT" not in text
+
+        scenario_report = compare_scenario(self.history, candidate)
+        assert scenario_report["basis"] == "deterministic_measurement"
+        scenario_text = scenario_markdown(scenario_report)
+        assert "Basis: deterministic measurements of the exported run" in scenario_text
+        assert self.SOFT not in scenario_text
 
 
 if __name__ == "__main__":

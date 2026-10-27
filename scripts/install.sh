@@ -29,9 +29,9 @@
 #   PPMA_NO_OPEN=1       don't open PPMA at the end
 #   PPMA_CONNECTORS="eventkit code obsidian"
 #                        also install these standalone connectors, each as its own tool (#627,
-#                        ADR-0037). Login-start connectors are configured on macOS; Obsidian is
-#                        manual-start because its vault must be explicitly selected. Installed
-#                        connectors upgrade on every re-run.
+#                        ADR-0037). Login-start connectors are configured on macOS; Obsidian and
+#                        Anki are manual-start because their vault and decks must be explicitly
+#                        selected. Installed connectors upgrade on every re-run.
 # Flags:
 #   --uninstall          remove the app, the `ppma` command and standalone connectors; keeps
 #                        ~/.config/ppma and your data (also each connector's data and link)
@@ -89,9 +89,15 @@ if [ "${1:-}" = "--uninstall" ]; then
     for dist in $(uv tool list 2>/dev/null | sed -n 's/^\(ppma-connector-[a-z0-9-]*\) v.*/\1/p'); do
       name="${dist#ppma-connector-}"
       say "Removing the $name connector (its data and link are kept)"
-      if [ "$PLATFORM" = darwin ] && [ "$name" != obsidian ] && [ -x "$(uv tool dir --bin)/ppma-$name" ]; then
-        "$(uv tool dir --bin)/ppma-$name" --login off || warn "could not stop the $name connector"
-      fi
+      case "$name" in
+        # Manual-start connectors have no login agent, so --login would be a usage error.
+        obsidian | anki) ;;
+        *)
+          if [ "$PLATFORM" = darwin ] && [ -x "$(uv tool dir --bin)/ppma-$name" ]; then
+            "$(uv tool dir --bin)/ppma-$name" --login off || warn "could not stop the $name connector"
+          fi
+          ;;
+      esac
       uv tool uninstall "$dist" >/dev/null 2>&1 || warn "could not remove $dist"
     done
     say "Removing the ppma command"
@@ -256,13 +262,36 @@ command -v uv >/dev/null 2>&1 || die "uv could not be installed"
 # (Amendment 14): from git for a checkout with history (PPMA_SOURCE), else from the compare API
 # for this shallow clone's commit, else the pyproject.toml floor marked +unknown.
 COMMIT="$(git -C "$SRC" rev-parse HEAD 2>/dev/null || true)"
-FLOOR="$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' "$SRC/pyproject.toml" | head -n 1)"
+FLOOR="$(awk '
+  /^[[:space:]]*\[project\][[:space:]]*(#.*)?$/ { in_project = 1; next }
+  /^[[:space:]]*\[/ { in_project = 0 }
+  in_project && /^[[:space:]]*version[[:space:]]*=/ {
+    line = $0
+    sub(/^[^"]*"/, "", line)
+    sub(/".*$/, "", line)
+    print line
+    exit
+  }
+' "$SRC/pyproject.toml")"
 VERSION=""
 if [ -f "$SRC/src/ppma/common/version.py" ]; then
   VERSION="$(uv run --no-project --quiet --python 3.12 python -I "$SRC/src/ppma/common/version.py" \
     --source "$SRC" --repo "$REPO" ${COMMIT:+--commit "$COMMIT"} ${REF:+--ref "$REF"} 2>/dev/null || true)"
 fi
-[ -n "$VERSION" ] || VERSION="${FLOOR:-0.0.0}+unknown"
+case "$VERSION" in
+  "" | *+unknown)
+    # A ppma-vX.Y.Z install is that version without asking anyone (Amendment 13 point 5), and a
+    # tag older than version.py has no module to run: the current stable is one (#1559 F1).
+    TAG_VERSION="$(printf '%s' "${REF:-}" |
+      sed -n 's/^ppma-v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p')"
+    if [ -n "$TAG_VERSION" ]; then
+      VERSION="$TAG_VERSION"
+    else
+      [ -n "$VERSION" ] || VERSION="${FLOOR:-0.0.0}+unknown"
+      warn "couldn't read $REPO's history for this source: recording $VERSION, the pyproject.toml floor. Run 'gh auth login' or set GH_TOKEN to get the exact build version."
+    fi
+    ;;
+esac
 
 # Quit the running app first: it stops its sidecar, which must not keep serving from the tool
 # environment `uv tool install --force` is about to replace (also when the tray started this).

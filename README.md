@@ -19,6 +19,40 @@ the south. Details: [`ARCHITECTURE.md`](ARCHITECTURE.md) §2.
 - Development board: [`docs/dashboard.md`](docs/dashboard.md)
 - Vision: [`docs/vision/`](docs/vision/)
 
+## Apps
+
+PPMA learns from the apps you already use instead of asking you to move into new ones
+([#137](https://github.com/Jianyu010/PPMA/issues/137)). Six are connected today; more are tracked as
+issues, not promised.
+
+Already connected — each connector's own README or directory says exactly what it reads and what it
+may change:
+
+| App (`app_id`) | PPMA receives | PPMA may change | Runs as |
+|---|---|---|---|
+| Gmail (`gmail`) | mail and threads — read-only | — | a connector inside `ppma-bridge` |
+| Google Calendar (`gcal`) | events and their changes | calendar blocks, then verifies the write | a connector inside `ppma-bridge` |
+| Outlook Calendar & To Do (`outlook`) | events and open or completed to-dos | blocks and reminders | `ppma-outlook`, its own tool |
+| Calendar & Reminders, macOS (`eventkit`) | events, reminders, free time | blocks and reminders | `ppma-eventkit`, its own tool (macOS only) |
+| Git & GitHub (`code`) | local repository history and GitHub activity | draft review comments — only the author sees them | `ppma-code`, its own tool |
+| Obsidian (`obsidian`) | note changes in the vaults you name | read-only by default; opt-in note creation and updates | `ppma-obsidian`, its own tool |
+
+Planned, each with the issue that carries its scope:
+
+| App | Scope | Issue |
+|---|---|---|
+| Feishu / Lark | workspace messages and activity; then approved outbound messages | [#995](https://github.com/Jianyu010/PPMA/issues/995), [#1524](https://github.com/Jianyu010/PPMA/issues/1524) |
+| Slack | channels, threads and mentions — read-only | [#997](https://github.com/Jianyu010/PPMA/issues/997) |
+| WeChat | personal chats — read-only, feasibility first | [#996](https://github.com/Jianyu010/PPMA/issues/996) |
+| QQ Mail | the inbox — read-only | [#994](https://github.com/Jianyu010/PPMA/issues/994) |
+| NetEase 163 Mail | the inbox — read-only | [#993](https://github.com/Jianyu010/PPMA/issues/993) |
+| Anki | review outcomes in, confirmed card writes out | [#1002](https://github.com/Jianyu010/PPMA/issues/1002) |
+| Zotero | references and reading state — read-only in v1 | [#1004](https://github.com/Jianyu010/PPMA/issues/1004) |
+
+The epic names other examples — Strava, Apple Health, Notion — with no scoped issue yet. Every app
+reports through the north contract ([`docs/contract.md`](docs/contract.md)), so connecting one is a
+connector, never a change to PPMA's core.
+
 ## Install the PPMA app
 
 One step installs **PPMA itself** (the `ppma` package: API, Runtime, Epistemic Core, HyperAgent,

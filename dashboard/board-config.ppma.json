@@ -1,6 +1,9 @@
 {
   "review_sla_days": 3,
-  "stale_days": 30,
+  "stale_days": 7,
+  "history_run_pages": 40,
+  "release_anchor": "2026-10-23",
+  "release_period_days": 14,
   "workflows": {
     "gate": [
       "^CI$",

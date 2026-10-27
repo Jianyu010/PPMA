@@ -259,7 +259,8 @@ class Reducible(Protocol):
     ``labels`` the labels they add to the ask's stamp. ``less`` renders the blocks again from
     material whose labels are all in ``allowed``; it is a fresh rendering from provenance, never
     a deletion from the text or a narrower stamp on the same content, and it returns what it
-    left out so the retry can be recorded.
+    left out so the retry can be recorded. ``sliced`` says the blocks are one part of a larger
+    surface (#1114): the stage tells the model what it is not shown.
     """
 
     @property
@@ -270,6 +271,11 @@ class Reducible(Protocol):
     @property
     def labels(self) -> frozenset[str]:
         """The labels ``blocks`` add to the ask's stamp."""
+        ...
+
+    @property
+    def sliced(self) -> bool:
+        """Whether ``blocks`` are one part of a larger surface (#1114)."""
         ...
 
     def less(

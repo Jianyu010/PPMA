@@ -15,7 +15,8 @@ lost event visible is not a resend path but the failure recorded through the Cor
 `ppma.trigger_failed` ledger event and an explainable NOOP decision.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from typing import Protocol
 
 from ppma.core.core import Core
 from ppma.core.triggers import EventTrigger
@@ -26,6 +27,21 @@ from ppma_contracts.envelope import Message
 from ppma_contracts.errors import COMMANDS_NOT_ACCEPTED, FORBIDDEN, SPACE_MISMATCH, VALIDATION
 from ppma_contracts.ingest import IngestResult, MessageBatch
 from ppma_contracts.standard import COMMAND_OUTCOME, check_inbound
+
+
+class MissionFanout(Protocol):
+    """Told after the doorbell records a message, so no mission obligation is lost (§14.2).
+
+    Recording is a fact with two independent consumer obligations: the normal Core consumer
+    (router, intake filters, lane) and the mission consumer (matching committed routes, then
+    registering durable input). A normal filter's hold must therefore never short-circuit the
+    mission side, and the mission side must never block the doorbell: an implementation may only
+    wake a durable scan or schedule model-free work, never await a model or a slow Missions peer.
+    """
+
+    def ingest_recorded(self, space: str, message: Message, seq: int) -> None:
+        """Note one recorded message; returns immediately and never awaits."""
+        ...
 
 
 class IngestRejected(Exception):
@@ -49,12 +65,15 @@ class Doorbell:
         lanes: Lanes,
         *,
         filters: IntakeFilters | None = None,
+        missions: Sequence[MissionFanout] = (),
     ) -> None:
         self._core = core
         self._router = router
         self._lanes = lanes
         self.filters = filters
         """Holds back app events an intake filter matches, before the gate (ADR-0042)."""
+        self.missions = tuple(missions)
+        """Mission consumers told after every recorded message (handoff 2026-10-22 §14.2)."""
         self.on_outcome: Callable[[str | None], None] | None = None
         """Told the causation id of every accepted ``command.outcome`` (the owed answers)."""
 
@@ -112,10 +131,17 @@ class Doorbell:
         return IngestResult(accepted=accepted, duplicates=duplicates)
 
     async def record(self, space: str, message: Message) -> bool:
-        """Record one accepted message and route it to a lane; ``False`` if it is a duplicate."""
+        """Record one accepted message and route it to a lane; ``False`` if it is a duplicate.
+
+        The mission fan-out runs right after the ledger accepts the message and before the intake
+        filters screen it, so a normal hold can never suppress the mission consumer's obligation
+        (handoff §14.2). The ledger's idempotent append means it runs exactly once per message id.
+        """
         result = await self._core.ingest(message)
         if result.duplicate:
             return False
+        for consumer in self.missions:
+            consumer.ingest_recorded(space, message, result.entry.seq)
         lane_name = await self._router.route(message)
         if self.filters is not None and await self.filters.screen(
             space, result.entry.seq, message, lane_name

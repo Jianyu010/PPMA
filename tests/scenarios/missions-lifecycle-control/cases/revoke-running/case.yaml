@@ -1,0 +1,38 @@
+id: revoke-running
+title: Revoke fences the owner and confirms physical stop
+tier: nightly
+status: probation
+implementation: in-suite
+differs_by: state
+platforms:
+- linux
+backends:
+- fake
+budget:
+  calls: 1
+  minutes: 2
+setup:
+  profile: fake
+  environment:
+    PPMA_MISSIONS: 'on'
+  state_source: Core committed records and owner HTTP; entrypoint assertions are authoritative
+  pytest_entrypoint: tests/api/test_missions_integration_loop.py::test_owner_revoke_fences_epoch_and_stops_the_actual_execution
+steps:
+- request: revoke a running managed attempt
+- wait: settled
+predicates:
+- missions:
+    path: lifecycle
+    value: revoked
+- missions:
+    path: epoch_advanced
+    value: true
+- missions:
+    path: stop_confirmed
+    value: true
+- missions:
+    path: stale_epoch_rejected
+    value: true
+source_tests:
+- tests/api/test_missions_integration_loop.py
+entrypoint: tests/scenarios/missions_run.py::run

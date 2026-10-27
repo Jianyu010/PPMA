@@ -1,0 +1,32 @@
+id: stale-decision-with-user-wake
+title: Mission authority races preserve the unrelated user decision
+tier: nightly
+status: probation
+implementation: in-suite
+differs_by: state
+platforms:
+- linux
+backends:
+- fake
+budget:
+  calls: 1
+  minutes: 2
+setup:
+  profile: fake
+  environment:
+    PPMA_MISSIONS: 'on'
+  state_source: Core committed records and owner HTTP; entrypoint assertions are authoritative
+  pytest_entrypoint: tests/core/facade/test_mission_decision_review.py::test_mission_authority_race_reconsiders_and_preserves_user_action
+steps:
+- request: coalesce user wake with a Mission question while authority changes
+- wait: settled
+predicates:
+- missions:
+    path: user_command_count
+    value: 1
+- missions:
+    path: reconsidered_asks
+    value: 2
+source_tests:
+- tests/core/facade/test_mission_decision_review.py
+entrypoint: tests/scenarios/missions_run.py::run

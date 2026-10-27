@@ -443,6 +443,9 @@ class _Part:
     def labels(self) -> frozenset[str]:
         return self._labels
 
+    sliced = False
+    """The part is the whole surface, so a stage tells the model nothing (#1114)."""
+
     def less(
         self, allowed: frozenset[str]
     ) -> tuple[tuple[ContextBlock, ...], frozenset[str], Withheld]:

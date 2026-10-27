@@ -30,6 +30,33 @@ them verbatim to `docs/status-log.md` and deletes the files. The ten newest summ
 changes since the last night are in `docs/status/`. Each entry describes what was true on its
 date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-10-26 — **Since the last nightly** (40 changes, in `docs/status-log.md`): Missions now uses
+  the real #1030 Core/Host peer and default execution reaches Core review, with fenced-epoch revoke
+  reconciliation (#1152) and executable cadence cases (#1477); PPMA_MISSIONS stays off. Weekly
+  advances: #1291 adds `tests/scenarios distill|check|index` and manual `case.md`; #1508 makes D9
+  invariants fail closed; #1284 adds `weekly-proof.yml` and independent fake observations. Scenario
+  docs and schema are aligned and reject malformed predicates/keys (#1487, #1506, #1543). Obsidian
+  writes require restarting `ppma-obsidian --vault PATH --allow-writes` and return
+  `verified_on_disk` receipts (#1541). GitHub source browsing (#1536), the OpenCode review preflight
+  (#805/#1529), nightly watchdog single-write/duplicate alarms (#1312), tag-only re-runs (#1316),
+  execution-policy effect thresholds (#1102), and Windows `install.ps1` build version (#1315) also
+  landed. Read-only workflow runners are restored (#689/#1299/#988).
+
+- 2026-10-26 — **Since the last nightly** (70 changes, in `docs/status-log.md`): #1286 now rejects
+  forged `JudgeEvidence.passed`, malformed ambiguity, invalid scores/digests and contradictory PASS
+  claims as `BLOCKED`, with strict offline negatives; real cadence proofs still need
+  #1283/#1284/#988. #1293 adds report-only GUI evidence via `.github/workflows/gui-report.yml`,
+  reusable by `nightly.yml` once per authenticated real night, with bilingual EN/ZH
+  Playwright/fake-server cases, `OBSERVED_PASS` only on complete synthetic runs, no release gate.
+  #1284 stages SHA-pinned report-only Weekly three-repeat execution and fail-closed
+  cadence/freeze/identity predicates; promotions remain `NOT_AUTHORIZED`. #1287 makes authenticated
+  cross-run metric comparison runnable via `scripts/ci_regression_evidence.py --discover-prior`,
+  advisory only. #1468 adds `dashboard/gsb/daily_history.py` and `make dashboard-backfill`, plus a
+  seven-row lane calendar and morning brief. #1481/#1482 give `ErrorResponse.error` status-specific
+  codes and reject non-integer `Last-Event-ID` on `/v0/spaces/{space}/stream` as 422
+  `validation_error`. #807 hardens JiuwenSwarm streamed replies/tool-denial evidence; #1521 makes
+  Obsidian writes opt-in.
+
 - 2026-10-26 — **Since the last nightly** (16 changes, in `docs/status-log.md`): Read-only cadence
   evidence now exists in scripts/ci_cadence_actions.py, scripts/ci_cadence_refs.py and a scheduled
   report-only workflow (#1284): they validate Actions provenance, exact SHA/attempt, ZIP
@@ -150,21 +177,6 @@ date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   import. First connector: `connectors/eventkit`. CI runs on hp-laptop's `ppma-ci` and `ppma-gate`
   runners without git fetches; the merger merges green PRs whether or not they are up to date
   (ADR-0021 Amendments 3 and 5); contracts release from `main`; the nightly soak is on.
-
-- 2026-10-16 — **Since the last nightly** (18 changes, in `docs/status-log.md`): One Epistemic Core
-  (#278; ADR-0025 and ADR-0026 accepted, superseding ADR-0016–0019 and 0022): entries and surfaces,
-  the Ingestor, the Commander, plans and missions, every model question through `ask` or the
-  `Harness`. The legacy pipeline, memory kernel, six model ports and fixture adapters are gone;
-  `--inference` is `live|record|replay`, and answers read `record:<agent>` or `replay:<agent>`.
-  Names: `EpistemicCore` in `core/facade/`, `bootstrap/wiring.py`, system tests in
-  `tests/api/test_system*.py`; every task comes from `hyper_agent/ports/tasks.py`. A dispatch waits
-  for its decision's queries (#252). ADR-0028 (HyperAgent), 0029 (Missions) and 0030 (auth v0)
-  accepted; contracts 0.3.0 released. The scenario gate is gone; `make soak` is the live-model soak
-  (#330). PPMA serves its GUI at `/app/`, with the Electron shell in `desktop/` and
-  `scripts/install.sh` (ADR-0027).
-
-- 2026-10-15 — **Since the last nightly** (1 change, in `docs/status-log.md`): A failed dispatch
-  keeps bounded diagnostics on its record: harness report, evidence, worker log and verdict.
 
 ## 3. Read before working
 
@@ -423,6 +435,16 @@ failure locally with the same target.
    `nightly-watchdog.timer` opens one `Nightly missing (date)` issue when no night completed on
    `main` in 26 hours and none is running. Install both with `sh tools/ci/install-nightly-timers`
    (from a checkout of `main`).
+6. **Weekly and biweekly cadences (policy accepted, not built).** The owner decided the three
+   cadences on 2026-10-26 (#1283): `docs/specs/regression-scenarios.md` §13 records D1–D11,
+   §13.1 is the promotion matrix, and ADR-0021 Amendment 16 aligns the ADR with them. A weekly
+   run every
+   Tuesday night on the latest green nightly tags the immutable checkpoint
+   `weekly-YYYY-MM-DD`; in a release week the biweekly on that Tuesday's frozen candidate
+   replaces it, Windows sign-offs land Wednesday and Thursday, and Friday's release PR cuts
+   `X.(Y+1).0` or the release is skipped. No weekly or biweekly workflow, gate, checkpoint or tag
+   exists yet: #1284 builds them, and the report-only `scripts/ci_cadence.py` slice authorizes
+   nothing.
 
 | Step | Fails when | Fix |
 |---|---|---|

@@ -59,6 +59,37 @@ class ToolEffect(StrEnum):
         return cls.SEND
 
 
+_EFFECT_DEFAULT_THRESHOLD: dict[ToolEffect, float] = {
+    ToolEffect.NONE: 0.0,
+    ToolEffect.CREATE: 0.6,
+    ToolEffect.UPDATE: 0.7,
+    ToolEffect.DELETE: 0.85,
+    ToolEffect.EXTERNAL: 0.85,
+    ToolEffect.SEND: 0.85,
+}
+"""The threshold a tool gets when its manifest gives none (ADR-0045 point 1).
+
+The numbers only seed the app's policy row; routing does not read them for ``none`` (always runs)
+or ``send`` (always asked), so those two are listed for completeness, not as a decision.
+"""
+
+
+def effect_default_threshold(effect: ToolEffect, reversible: bool) -> float:
+    """The execution-policy default for a tool of ``effect`` (ADR-0045 point 1)."""
+    # `==` rather than `is`: a caller holding the wire-form string ("update" from a hand-built
+    # manifest) must still get the irreversible default. An effect added to the enum later and
+    # not to the table seeds the strictest number instead of raising (default-deny, like
+    # `_THRESHOLD_ROUTED`); such an effect is always asked, so the number decides nothing.
+    if effect == ToolEffect.UPDATE and not reversible:
+        return 0.85
+    return _EFFECT_DEFAULT_THRESHOLD.get(effect, 0.85)
+
+
+def _seed_default_threshold(data: dict[str, Any]) -> float:
+    """Compute a tool's threshold from its validated effect when the manifest gives none."""
+    return effect_default_threshold(data["effect"], data["reversible"])
+
+
 class EventTypeDecl(ContractModel):
     """An event type the app may emit."""
 
@@ -141,10 +172,12 @@ class ToolDecl(ContractModel):
         ),
     )
     default_threshold: Probability = Field(
-        default=0.8,
+        default_factory=_seed_default_threshold,
         description=(
             "PPMA extension: seeds the app's execution-policy table for this tool; auto-execute "
-            "iff confidence >= threshold (docs/contract.md §6)."
+            "iff confidence >= threshold (docs/contract.md §6). Omitted: the effect's default "
+            "(create 0.6; reversible update 0.7; irreversible update, delete and external 0.85; "
+            "none 0.0; send 0.85, though a send is always asked)."
         ),
     )
 

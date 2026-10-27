@@ -1,0 +1,35 @@
+id: artifact-after-cleanup
+title: Owner downloads durable artifact after workspace cleanup and restart
+tier: nightly
+status: probation
+implementation: in-suite
+differs_by: state
+platforms:
+- linux
+backends:
+- fake
+budget:
+  calls: 1
+  minutes: 2
+setup:
+  profile: fake
+  environment:
+    PPMA_MISSIONS: 'on'
+  state_source: Core committed records and owner HTTP; entrypoint assertions are authoritative
+  pytest_entrypoint: tests/api/test_missions_integration_loop.py::test_default_path_executes_and_reviews_the_real_missions_peer
+steps:
+- request: complete and review a brief then reclaim workspace and restart
+- wait: settled
+predicates:
+- missions:
+    path: workspace_reclaimed
+    value: true
+- missions:
+    path: artifact_download_status
+    value: 200
+- missions:
+    path: unauthorized_status
+    value: 401
+source_tests:
+- tests/api/test_missions_integration_loop.py
+entrypoint: tests/scenarios/missions_run.py::run

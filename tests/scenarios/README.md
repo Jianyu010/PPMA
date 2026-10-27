@@ -21,6 +21,26 @@ Two sibling cases that differ only by ID, title, tier, budget, a claimed `differ
 renamed identical fixture bytes are rejected as duplicates. The public `case_hash` still includes
 stable identity and fixture paths for run evidence.
 
+**Backends and the fake row (spec §7.1, §11.1, owner decision D7).** `backends` takes `any`,
+`openai-compat`, `claude-code`, `jiuwenswarm` and `fake`. `any` means any *live* backend and never
+matches `fake`. A case whose only backend is `fake` runs in the separate deterministic nightly
+job: it leaves the live call/minute sums. Nightly-tier fake-only cases are checked instead
+against `NIGHTLY_FAKE_MINUTE_BUDGET` (twice their summed minutes); weekly and biweekly fake cases
+are not summed, since their jobs have their own timeouts. A nightly or weekly floor is met only by
+a case that lists `linux` and either a live-row backend (`any`, `openai-compat`) or only `fake`.
+
+**Shaped steps and predicates** (`tests/scenarios/shapes.py`; the runner, #1284, executes them):
+
+| Kind | Shape | Meaning |
+|---|---|---|
+| step `restart` | `true` or `{signal: term\|kill}` | stop and start the server on the same data directory; `kill` is a crash |
+| step `engine` | `{set: <kind>\|dead_url\|restore}` | switch the main engine (`openai`, `claude-code`, `codex`, `opencode`, `jiuwenswarm`, `fake`), break it, or put the saved one back |
+| step `wait` | `settled`, `{seconds: n}` or `{until: <predicate>, seconds?: n}` | settle barrier, wall wait, or poll one predicate until it holds |
+| predicate `status` | `{path: a.b.c, value: <scalar\|null\|~regex>}` | a dotted path into `/_local/status` |
+| predicate `artifact` | `{pattern: <regex>, files?: <glob>, count?: n}` | grep of the run's artifacts; `count: 0` is a `no_secrets`-style check |
+
+Nested `absent` and `order` predicates get the same shape checks.
+
 Each initial seed is deliberately marked `implementation: documented`, despite linking the existing
 test assets it was inspired by with `source_tests`. The links establish a reproducible starting
 point, **not** that an end-to-end scenario has run. A reviewer must provide a real `entrypoint`,
@@ -33,8 +53,10 @@ model, backend, platform and fixture revisions and fail closed on missing eviden
 To add a case, create a stable slug directory rather than a numbered file; give it `probation`
 status, different `differs_by`, and semantic predicates. Keep the original case with `retired_reason`
 if it is superseded. Use `check` and review the index diff. The weekly promotion and quarantined
-vote behavior belong to #1286/#1284. Manual `case.md`/sign-off and distillation belong to #1291;
-headless GUI execution belongs to #1293; the feature-PR gate belongs to #1292, in report-only mode
+vote behavior belong to #1286/#1284. Manual `case.md`/sign-off and distillation belong to #1291 —
+a distilled draft arrives `automated` with the `fake_entrypoint` rehearsal as its entrypoint, which
+is executable and inert (never live evidence); headless GUI execution belongs to #1293; the
+feature-PR gate belongs to #1292, in report-only mode
 until #1283 approves the policy. Existing `make soak`, `make live`, and their strict proofs stay on.
 
 The pinned, never-closing scenario index is **Issue #1370**; generate its contents from
@@ -42,3 +64,85 @@ The pinned, never-closing scenario index is **Issue #1370**; generate its conten
 #1285 is the completed implementation issue, **not** the permanent index. PR hygiene
 hard-fails closing #1370 from day one and reports feature-case declarations as warnings
 until the owner decides #1283 D2.
+
+`invariants.py` holds the twelve hard invariants the owner added to `default` (spec §8.1, §13 D9;
+#1490) as pure functions of one case run's `Observation` (ledger, feed, status, log, and optionally
+the end-of-run state, the manifests and the artifact directory). Each cites the Core rule it
+guards. They are report-only until the date in `REPORT_ONLY`: a failure is recorded and shown but
+does not fail the case. Renewing or removing an entry is a PR. `events_decided` shares its ledger
+reads with the soak (`tests/soak/ledger.py`). The current #1284 runner does **not yet** call `invariants.check`; its `hard_invariants` receipt is entrypoint-declared and **not D9 verification**. The redacted report explicitly says `d9_invariants: NOT_VERIFIED` and never authorizes a rollback checkpoint or stable release. This gap must be closed before Weekly PASS.
+
+## Weekly execution adapter (#1284; report-only)
+
+The `run` CLI now accepts the pinned Nightly SHA in `CANDIDATE_SHA` and the
+`--tier weekly --agent … --agent-model … --backend … --platform …
+--max-calls N --out DIR` arguments from `cadence-evidence.yml`. It loads
+the checked-in scenario manifest and writes a redacted `scenario-execution.json`
+with exact case hashes and a cumulative call ceiling. The current documented
+seeds **block before executing any entrypoint or spending model calls**.
+The command exits nonzero and reports `BLOCKED`; it never grants release
+authorization.
+
+A future case marked `automated` or `in-suite` must have a reviewed
+`entrypoint` of the form `path/to/file.py::function`. The bounded child
+calls `function(case_dict, context_dict)` and expects exactly
+`{"steps": [bool, …], "predicates": [bool, …],
+"hard_invariants": bool, "calls_used": int}`. Each boolean corresponds to
+one declared manifest step/predicate. The child cannot print raw prompts or
+transcripts into the redacted report. A successful local assertion is only
+`OBSERVED_PASS`: it is **not** trusted physical-request accounting, a
+verified Actions artifact, or a Weekly PASS. The command exits **0** only
+when every selected scenario returned a validated `OBSERVED_PASS`, so the
+separate `make soak` and `make live` steps can run; any failed or missing
+case still exits nonzero. The JSON report remains `BLOCKED` and both
+promotion fields remain `NOT_AUTHORIZED` regardless of exit status.
+
+The receipt includes hashed agent/model identity, per-case validated
+`calls_used` and aggregate `observed_calls_used` (observations, **not**
+authenticated provider usage). Attempt artifacts live under
+`--out cases/v2/<run-id>/attempt-NNNN/`; the receipt records `evidence_root`
+and each attempt's `evidence_path`, and no uploader should glob `cases/**`.
+A fresh run id per invocation keeps a failed attempt's evidence for audit
+without blocking a retry, while an exact run-root collision and the older
+unversioned `cases/<scenario>/<case>` layout fail closed before any child
+starts. Scenario children receive only explicitly
+allowlisted runtime/model configuration; unrelated CI tokens and cloud
+credentials are not inherited. To keep the reviewed worker importable with
+`PYTHONSAFEPATH=1`, the child receives an explicit `PYTHONPATH` pinned to
+the candidate source root; the self-hosted runner's ambient `PYTHONPATH`
+is never inherited. A real subprocess regression checks this isolation on
+the test machine. A timed-out child is terminated with bounded
+process-group cleanup, while a successfully reaped worker is never signaled.
+The suite remains promotion-BLOCKED until authenticated evidence, real
+scenarios, and #1283 policy are in place.
+
+The `run --root` option selects the requested scenario directory within the SHA-pinned
+repository; an external directory is refused instead of silently loading the default.
+The sanitized worker forwards `PPMA_AGENT_MODEL` along with `PPMA_LLM_MODEL`.
+If process-group termination fails, direct worker termination and bounded reap are
+attempted, but the observation remains FAIL because descendants may survive.
+
+### Missions cadence bridge (#1477, #1492 J/L)
+
+The generic `run` command now exists; newer main also supplies a zero-call fake row.
+Missions retains an explicit in-suite cadence bridge while full-reservoir coverage is incomplete:
+`python -m tests.scenarios.missions_run --tier nightly --backend fake --output <new-directory>`.
+It selects the checked-in entrypoints, runs real test setup/steps, then checks every `missions:
+{path: ..., value: ...}` predicate against `missions.json` exported from actual committed-state
+reads in the entrypoint. This source is separate from `/_local/status`; a missing key never
+matches null. No observation, zero collected tests, skips, errors, timeouts or false predicates
+can count as PASS. The generic adapter can adopt this same source later. The manifests also expose `missions_run.py::run(case, context)` receipts compatible with the
+generic worker, with the actual pytest selector in `setup.pytest_entrypoint`. The output is diagnostic
+case-hash/SHA evidence, not an imported release attestation or a probation-promotion vote.
+
+`nightly.yml` calls the fake row with `PPMA_MISSIONS=on`, and a failed row fails the night.
+`cadence-evidence.yml` separately schedules the real weekly dispatch-with-review entrypoint
+on the authenticated green Nightly candidate SHA.
+The latter calls the real engine only for `mission.run`; Core dispatch/review is deterministic.
+It is not north-star acceptance. PR `make check` never selects that `live` test.
+
+Fake Missions entrypoints accept the generic runner's `max_calls: 0` and return `calls_used: 0`.
+The manifest's positive call budget is a live reservation, not a minimum charge for an offline
+fake run. Real-engine entrypoints still reject a ceiling below their declared budget. Regression
+coverage exercises both contracts so an older branch runner passing `1` cannot hide an incompatibility
+with main's zero-call merge candidate (#1477).

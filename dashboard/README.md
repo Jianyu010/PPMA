@@ -5,7 +5,8 @@ PPMA's own read-only board, vendored from the
 (`single-repo/`, pinned in [`UPSTREAM.md`](UPSTREAM.md)). It shows:
 
 - open and closed issues and pull requests, with daily trends and age buckets;
-- Actions runs split into the PR, main, merge-queue, daily and release lanes;
+- Actions runs split into the PR, main, merge-queue, daily, weekly, bi-weekly and release lanes,
+  the scheduled ones carrying an expected-runs-per-window hint;
 - test reports, coverage and E2E records the source workflows upload as artifacts;
 - the repository's recent releases and the health of the default branch.
 
@@ -45,11 +46,50 @@ GSB_ALLOW_PRIVATE=1 python3 dashboard/publish.py \
 python3 dashboard/server.py
 ```
 
-Every run uses the template's compatibility mode: one page of Actions runs, plus the current
-issues, PRs and releases. Upstream's incremental mode (`--incremental`) keeps `.sync/` and
-`site/data/history/` between runs through its publisher, which commits them to a target
-repository; this copy never publishes, so that path is off and there is no checkpoint to resume
-from. The server binds loopback only.
+A run collects the current issues, PRs and releases, then pages each lane's own trigger back over
+the 30-day calendar (`gsb/run_window.py`, #1468): `schedule`, `workflow_dispatch`, `push` and
+`merge_group` are separate run lists, so `Nightly` and `Release` show a cell per night while the
+PR lane follows the busy newest page. Each lane reports how far it reached and hatches only the
+empty days it did not. Reading the newest page alone covers minutes on a repository that fans out
+per PR push — that is the defect #1468 fixes.
+
+## Morning brief
+
+The overview opens with one card meant to replace the morning Nightly review (`gsb/morning.py`):
+
+- **Verdict** — 红 / 黄 / 绿 plus the headline reason; a missing, late or cancelled Nightly is never
+  green.
+- **Nightly** — latest run, age, stage chips, and whether soak and live actually ran. Proof is the
+  `Soak night (make soak)` / `Live tests (make live)` step conclusion, not the job conclusion: the
+  soak and live jobs still succeed when the night is switched off.
+- **Release readiness** — every-other-Friday schedule (anchor `2026-10-23`, 14 days), last tag,
+  next version, candidate commit (newest Nightly with soak + live proof), open release PR, and the
+  blockers.
+- **Triage** — one row per distinct problem, deduplicated by fingerprint, with kind (infra / flake
+  / regression / model / config), seen count, last-seen age, suggested action and link.
+- **Trends** — Nightly success rate, green streak, MTTR, median/p95 duration, open findings, and
+  the main branch's red streak.
+
+It is a read-only projection over the snapshot: no extra API calls and no writes. The section is
+enveloped like the others, so a failure shows as `sections.morning.status = "error"` and the rest
+of the board still renders. Detailed runs are chosen Nightly-first (`select_detailed_runs`), so a
+busy PR day no longer spends the whole detail budget on gate runs. `release_anchor` and
+`release_period_days` are optional settings in `board-config.ppma.json`; the defaults above apply
+when they are absent.
+
+Upstream's incremental mode (`--incremental`) keeps `.sync/` and `site/data/history/` between runs
+through its publisher, which commits them to a target repository; this copy never publishes, so
+that path is off. Instead, a local per-day store carries history (`gsb/daily_history.py`,
+`gsb/history_sync.py`, #1468): every collection reads the days since the stored frontier, freezes
+whole days only, and the calendar and trend cards fall back to those counts for days it did not
+re-read. The store lives in `dashboard/.cache/<owner>_<name>/history.json` (one per repository)
+and can be rebuilt at any time:
+
+```bash
+make dashboard-backfill   # once: every Actions run, PR and issue back to the first day
+```
+
+The server binds loopback only.
 
 Separate commands, if you prefer:
 
@@ -84,10 +124,19 @@ default so the vendored unit tests keep testing upstream behaviour; it is never 
 | --- | --- |
 | `gate` | `CI`, `Gate`, `Gate queue` |
 | `daily` | `Nightly` |
+| `weekly` | recognised by name from the collector's defaults (`weekly` / `每周` / `每週`) |
+| `biweekly` | likewise (`bi-weekly` / `biweekly` / `双周` / `雙週` / `每两周` / `每兩週`) |
 | `release` | `Release PPMA`, `Release contracts` |
 
+`biweekly` is matched before `weekly`, because "bi-weekly" contains "weekly". The two periodic
+lanes are not listed in `board-config.ppma.json` because PPMA has no such workflow yet, and
+`tests/ci/test_dashboard_workflow.py` requires every configured pattern to match a real workflow
+name. Give a periodic layer a name from the lists above (`Weekly soak`, `Bi-weekly regression`, …)
+and it appears in its lane on the next collection with no code change; pin the name in this config
+once the workflow exists.
+
 Other workflows (`PR hygiene`, `OpenCode Review`, `Perf xdist A/B`, …) still appear in the run
-records and PR checks; they are just not drawn on the five-lane calendar.
+records and PR checks; they are just not drawn on the lane calendar.
 
 `deployments` names this repository as its own source, which is what
 `collection_context.py` expects. The board is not published anywhere.

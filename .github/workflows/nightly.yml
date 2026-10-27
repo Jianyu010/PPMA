@@ -180,6 +180,74 @@ jobs:
     permissions:
       contents: read
 
+  missions-fake:
+    needs: [night]
+    if: ${{ !cancelled() && needs.night.outputs.run != 'false' && github.ref == 'refs/heads/main' }}
+    runs-on: [self-hosted, ppma-gate]
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      PPMA_MISSIONS: 'on'
+      TIER: nightly
+      BACKEND: fake
+      PPMA_LIVE_AGENT: openai
+      PPMA_LLM_BASE_URL: ${{ vars.SOAK_LLM_BASE_URL || 'http://127.0.0.1:18081/v1' }}
+      MISSION_MODEL: ${{ vars.SOAK_MODEL }}
+    steps:
+      - name: Fetch the exact candidate (API archive, no git)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+            curl -fsSL --config - --connect-timeout 10 --max-time 120 --retry 3 --retry-all-errors \
+            -o "$RUNNER_TEMP/missions-tree.tar.gz" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA"
+          tar -xzf "$RUNNER_TEMP/missions-tree.tar.gz" -C "$GITHUB_WORKSPACE" \
+            --strip-components=1 --no-same-owner
+      - name: Install locked dependencies
+        # A package-mirror runner cannot match the lock's pypi.org URLs, so the hp-laptop
+        # runners set PPMA_UV_LOCK=--frozen (Makefile, #342); a hardcoded --locked fails there
+        # and turns the whole night red before any case runs (#1284).
+        run: uv sync ${PPMA_UV_LOCK:---locked}
+      - name: Execute reservoir cases and committed-state predicates
+        run: |
+          set -euo pipefail
+          if [ -n "$MISSION_MODEL" ]; then export PPMA_LLM_MODEL="$MISSION_MODEL"; fi
+          uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios check
+          uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios.missions_run \
+            --tier "$TIER" --backend "$BACKEND" --output .ppma/missions-cadence
+      - name: Publish diagnostics (not release attestation)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: missions-${{ github.run_id }}-${{ github.run_attempt }}-fake
+          path: |
+            .ppma/missions-cadence/run.json
+            .ppma/missions-cadence/*/missions.json
+            .ppma/missions-cadence/*/junit.xml
+            .ppma/missions-cadence/*/pytest.log
+          if-no-files-found: error
+          retention-days: 30
+
+  #1293 D7: execute the existing bilingual Chromium tests on the trusted main
+  # runner once per *real* night. This is synthetic GUI evidence only: it is
+  # deliberately absent from check/report/tag.needs and cannot authorize a release.
+  gui-fake:
+    name: GUI controls (fake, report-only)
+    needs: [night]
+    if: ${{ !cancelled() && needs.night.outputs.run != 'false' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.night) }}
+    # This job is the only caller allowed to borrow the advisory tolerance: gui-report.yml's
+    # admission job recognises the caller by this file's path in `github.workflow_ref` (#1293).
+    # `continue-on-error` is not a legal keyword on a `uses:` job, so tolerance stays callee-side.
+    uses: ./.github/workflows/gui-report.yml
+    with:
+      soft_fail: true
+    permissions:
+      contents: read
+
   soak:
     needs: [night, caps]
     if: ${{ !cancelled() && needs.night.outputs.run != 'false' && github.ref == 'refs/heads/main' }}
@@ -191,7 +259,9 @@ jobs:
     # expressions have no arithmetic, #1325): 300 min at today's 120 s; 720 at 600 (#564 F11, F15).
     timeout-minutes: ${{ fromJSON(needs.caps.outputs.soak || '300') }}
     permissions:
+      actions: read # list and download the previous soak report (#563)
       contents: read
+      issues: write # performance regression issue, only from trusted main (#nightly)
     outputs:
       summary: ${{ steps.soak.outputs.summary }}
     env:
@@ -228,20 +298,14 @@ jobs:
         if: ${{ env.SOAK_ON == 'true' }}
         run: uv sync ${PPMA_UV_LOCK:---locked}
 
-      - name: Soak night (make soak)
-        id: soak
+      - name: Soak parameters
+        id: params
         if: ${{ env.SOAK_ON == 'true' }}
         shell: bash
         env:
           SOAK_AGENT: ${{ vars.SOAK_AGENT || 'openai' }}
           SOAK_MODEL: ${{ vars.SOAK_MODEL }}
-          SOAK_MAX_CALLS: ${{ vars.SOAK_MAX_CALLS || '300' }}
-          SOAK_LLM_TIMEOUT: ${{ vars.SOAK_LLM_TIMEOUT }}
-          SOAK_DIR_VAR: ${{ vars.SOAK_DIR }}
-          PPMA_LLM_BASE_URL: ${{ vars.SOAK_LLM_BASE_URL || 'http://127.0.0.1:18081/v1' }}
         run: |
-          out="${SOAK_DIR_VAR:-$HOME/ppma-soak}"
-          mkdir -p "$out"
           # No SOAK_MODEL: PPMA's own default, named so the report compares like with like. That
           # default is a gateway model, so it only pairs with the openai agent, and nothing says it
           # can see pictures: the night's meal photo is then not a check of the picture path.
@@ -254,6 +318,51 @@ jobs:
               'from ppma.bootstrap import DEFAULT_LLM_MODEL; print(DEFAULT_LLM_MODEL)')
             echo "::warning::SOAK_MODEL unset: PPMA's default $SOAK_MODEL; set SOAK_MODEL to a model that can see pictures to check the meal photo"
           fi
+          echo "model=$SOAK_MODEL" >> "$GITHUB_OUTPUT"
+
+      - name: Previous soak report (Actions)
+        id: previous_soak
+        if: ${{ env.SOAK_ON == 'true' }}
+        shell: bash
+        # Its own step, token scope and timeout: the read never sits in the model run's
+        # environment or its budget (#563 F5), and a miss only warns.
+        timeout-minutes: 5
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOAK_AGENT: ${{ vars.SOAK_AGENT || 'openai' }}
+          SOAK_MODEL: ${{ steps.params.outputs.model }}
+          SOAK_DIR_VAR: ${{ vars.SOAK_DIR }}
+          SOAK_MAX_CALLS: ${{ vars.SOAK_MAX_CALLS || '300' }}
+          SOAK_LLM_TIMEOUT: ${{ vars.SOAK_LLM_TIMEOUT }}
+        run: |
+          out="${SOAK_DIR_VAR:-$HOME/ppma-soak}"
+          mkdir -p "$out"
+          # The night's own budget: a report from another cap or ask limit is a different
+          # configuration, so it must not take one of the three baseline nights (#1553 F2).
+          budget="--max-calls $SOAK_MAX_CALLS"
+          if [ -n "${SOAK_LLM_TIMEOUT:-}" ]; then budget="$budget --agent-timeout $SOAK_LLM_TIMEOUT"; fi
+          # Each runner has its own $HOME, so fetch the newest matching report from Actions:
+          # whichever runner wrote it, this night compares with it (#563). Read-only and soft:
+          # a miss leaves only this runner's local reports as baselines.
+          python3 -m scripts.ci_soak_previous --out "$out" --agent "$SOAK_AGENT" \
+            --model "$SOAK_MODEL" --history-count 3 $budget || \
+            echo "::warning::could not fetch the previous soak report; comparing only local reports"
+
+      - name: Soak night (make soak)
+        id: soak
+        if: ${{ env.SOAK_ON == 'true' }}
+        shell: bash
+        env:
+          SOAK_AGENT: ${{ vars.SOAK_AGENT || 'openai' }}
+          SOAK_MODEL: ${{ steps.params.outputs.model }}
+          SOAK_MAX_CALLS: ${{ vars.SOAK_MAX_CALLS || '300' }}
+          SOAK_LLM_TIMEOUT: ${{ vars.SOAK_LLM_TIMEOUT }}
+          SOAK_DIR_VAR: ${{ vars.SOAK_DIR }}
+          PPMA_LLM_BASE_URL: ${{ vars.SOAK_LLM_BASE_URL || 'http://127.0.0.1:18081/v1' }}
+        run: |
+          out="${SOAK_DIR_VAR:-$HOME/ppma-soak}"
+          mkdir -p "$out"
           export PPMA_LLM_MODEL="$SOAK_MODEL"
           # A per-ask limit longer than 120 s, only when the owner set SOAK_LLM_TIMEOUT (#564).
           TIMEOUT_ARGS=""
@@ -280,6 +389,33 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           find "$out" -maxdepth 1 -type f -name 'soak-*' -mtime +30 -delete || true
           exit "$status"
+
+      # A real-model performance regression is an alert, never an invisible warning — and, until
+      # the owner approves thresholds (#1287), never a failed Nightly either: the step warns and
+      # files/updates its issue, and `continue-on-error` keeps a reporting failure off the night.
+      - name: Cross-night real-model performance alert
+        id: model_perf
+        if: ${{ success() && env.SOAK_ON == 'true' }}
+        timeout-minutes: 3
+        continue-on-error: true
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SOAK_DIR_VAR: ${{ vars.SOAK_DIR }}
+        run: |
+          set -euo pipefail
+          report=$(sed -n 's/^report: //p' "$RUNNER_TEMP/soak.log" | tail -n 1)
+          # A model answer in the log is untrusted; only a generated soak report basename
+          # inside the designated directory is accepted.
+          [[ "$(basename "$report")" =~ ^soak-[0-9]{8}T[0-9]{12}Z\.json$ ]] || {
+            echo "::error::soak completed without a valid report path"; exit 2;
+          }
+          out="${SOAK_DIR_VAR:-$HOME/ppma-soak}"
+          [[ "$(realpath -m "$report")" == "$(realpath -m "$out/$(basename "$report")")" ]] || {
+            echo "::error::soak report outside the expected output directory"; exit 2;
+          }
+          python3 scripts/ci_nightly_perf.py --report "$report" \
+            --output "$RUNNER_TEMP/soak-perf.json"
 
       # Publish the night's report, log and (only if synthetic) cassette (#900, ADR-0035 Amendment
       # 1). `continue-on-error` on every step here: an upload or collection failure never turns a
@@ -324,6 +460,9 @@ jobs:
             fi
           fi
           cp "$log" "$artifact/"
+          if [ -f "$RUNNER_TEMP/soak-perf.json" ]; then
+            cp "$RUNNER_TEMP/soak-perf.json" "$artifact/"
+          fi
 
       - name: Upload the soak artifact
         id: soak_upload
@@ -538,7 +677,7 @@ jobs:
           python3 -m scripts.ci_status_summary pr
 
   report:
-    needs: [check, soak, live]
+    needs: [check, soak, live, missions-fake]
     if: ${{ always() && github.ref == 'refs/heads/main' && needs.check.result != 'skipped' }}
     runs-on: [self-hosted, ppma-gate] # hp-laptop bridge (#342): runners that never run PR code
     timeout-minutes: 21
@@ -673,7 +812,7 @@ jobs:
   # tag. `continue-on-error`: a failed tag call must not turn the night red, or the release job
   # (which needs a successful run) would lose a proved candidate; the job's error still shows.
   tag:
-    needs: [check, soak, live]
+    needs: [check, soak, live, missions-fake]
     if: ${{ always() && github.ref == 'refs/heads/main' }}
     runs-on: [self-hosted, ppma-gate] # main's code only (#342)
     timeout-minutes: 6

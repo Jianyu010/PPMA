@@ -33,9 +33,16 @@ def test_strict_gui_actions_and_loopback_origin() -> None:
         {"action": "click", "role": "button", "name": ""},
         {"action": "fill", "role": "button", "name": "Save", "value": "x"},
         {"action": "expect", "role": "heading", "name": "X", "value": "x"},
+        {"action": "select", "role": "button", "name": "Save", "value": "x"},
+        {"action": "select", "role": "combobox", "name": "Backend"},
+        {"action": "select", "role": "combobox", "name": "Backend", "value": "  "},
+        {"action": "select", "role": "combobox", "name": "Backend", "value": {"en": "API"}},
+        {"action": "check", "role": "textbox", "name": "Ask PPMA"},
+        {"action": "check", "role": "checkbox", "name": "System-1", "value": "on"},
+        {"action": "click", "role": "radio", "name": "English", "value": "on"},
         {"action": "click", "role": ["button"], "name": "Ask"},
         {"action": "click", "role": "button", "name": {"en": "Ask"}},
-        {"action": "click", "role": "button", "name": {"en": "", "zh": "发送"}},
+        {"action": "click", "role": "button", "name": {"en": "", "zh": "提交"}},
     ):
         with pytest.raises(GuiCaseError):
             validate_gui_step(invalid)
@@ -62,25 +69,40 @@ def test_accessible_control_interactions_do_not_require_chromium() -> None:
         def fill(self, value: str, *, timeout: int) -> None:
             assert (self.name, value, timeout) == ("Ask PPMA", "Atlas", 10_000)
 
+        def select_option(self, *, label: str, timeout: int) -> None:
+            assert (self.name, label, timeout) == ("Backend", "Claude Code", 10_000)
+
+        def check(self, *, timeout: int) -> None:
+            assert (self.name, timeout) == ("English", 10_000)
+
         def wait_for(self, *, state: str, timeout: int) -> None:
             assert (self.name, state, timeout) == ("Settings", "visible", 10_000)
 
     class Page:
         def get_by_role(self, role: str, *, name: str, exact: bool) -> Locator:
             assert exact is True
-            assert (role, name) in {("button", "Settings"), ("textbox", "Ask PPMA")}
+            assert (role, name) in {
+                ("button", "Settings"),
+                ("textbox", "Ask PPMA"),
+                ("combobox", "Backend"),
+                ("radio", "English"),
+            }
             return Locator(name)
 
     page = Page()
     _perform(page, {"action": "click", "role": "button", "name": "Settings"})
     _perform(page, {"action": "fill", "role": "textbox", "name": "Ask PPMA", "value": "Atlas"})
+    _perform(
+        page, {"action": "select", "role": "combobox", "name": "Backend", "value": "Claude Code"}
+    )
+    _perform(page, {"action": "check", "role": "radio", "name": "English"})
     _perform(page, {"action": "expect", "role": "button", "name": "Settings"})
 
 
 def test_localized_accessible_names_are_exact() -> None:
     class Page:
         def get_by_role(self, role: str, *, name: str, exact: bool) -> Any:
-            assert (role, name, exact) == ("button", "发送", True)
+            assert (role, name, exact) == ("button", "提交", True)
 
             class Locator:
                 def click(self, *, timeout: int) -> None:
@@ -90,7 +112,32 @@ def test_localized_accessible_names_are_exact() -> None:
 
     _perform(
         Page(),
-        {"action": "click", "role": "button", "name": {"en": "Ask", "zh": "发送"}},
+        {"action": "click", "role": "button", "name": {"en": "Ask", "zh": "提交"}},
+        language="zh",
+    )
+
+
+def test_localized_option_labels_select_the_matching_text() -> None:
+    """A translated option label picks the visible text, never a positional index."""
+
+    class Page:
+        def get_by_role(self, role: str, *, name: str, exact: bool) -> Any:
+            assert (role, name, exact) == ("combobox", "导入类别", True)
+
+            class Locator:
+                def select_option(self, *, label: str, timeout: int) -> None:
+                    assert (label, timeout) == ("健康", 10_000)
+
+            return Locator()
+
+    _perform(
+        Page(),
+        {
+            "action": "select",
+            "role": "combobox",
+            "name": {"en": "Import category", "zh": "导入类别"},
+            "value": {"en": "Health", "zh": "健康"},
+        },
         language="zh",
     )
 

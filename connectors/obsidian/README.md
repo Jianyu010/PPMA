@@ -1,8 +1,9 @@
-# Obsidian — local notes, read-only
+# Obsidian — local notes, read-only by default
 
 The standalone obsidian connector reports bounded, traceable knowledge-change events from
-explicitly selected Markdown vaults. PPMA's Core decides what to remember or suggest. The connector
-has no Obsidian write tools and never edits, renames, or deletes notes.
+explicitly selected Markdown vaults. PPMA's Core decides what to remember or suggest. The default
+manifest has no write tools. The owner may opt in at each start to bounded note creation and
+updates; rename and deletion remain unavailable (#1521).
 
 ## Run on Windows
 
@@ -11,6 +12,47 @@ From a PPMA checkout in PowerShell:
 ~~~powershell
 uv run --project connectors/obsidian ppma-obsidian --vault 'D:\Notes\My Vault'
 ~~~
+
+To let PPMA create new notes and replace already observed notes, restart the connector with the
+explicit write flag:
+
+~~~powershell
+uv run --project connectors/obsidian ppma-obsidian --vault 'D:\Notes\My Vault' --allow-writes
+~~~
+
+There is **no Obsidian GUI "Allow writing" switch** for this connector. The opt-in is
+`--allow-writes` on the **PPMA connector process** each time it starts. After restarting, the
+linked app's display name should be `Obsidian (writes enabled)`; otherwise PPMA is still
+seeing the read-only mode. A prompt, notification, or user request alone is not a write
+confirmation.
+
+When `obsidian.create_note` or `obsidian.update_note` actually finishes, its command outcome
+returns the selected vault label and vault-relative `.md` path, SHA-256 content hash and
+`verified_on_disk: true` **only after a bounded read-back of the landed file**. The receipt
+proves bytes at that path at that instant, not that Obsidian has refreshed its file explorer.
+A failed or missing command outcome must never be presented as "written". The paired
+`/_obsidian/status` route also reports `writes_enabled`, vault labels and scan freshness,
+without dumping content or full local filesystem paths.
+
+To check a note you believe PPMA created, use the actual approved vault and the returned
+relative path in PowerShell (replace these examples; do not copy them as your real vault):
+
+~~~powershell
+$vault = 'D:\Notes\My Vault'
+$relative = 'PPMA\created.md'
+Test-Path -LiteralPath (Join-Path $vault $relative)
+Get-Content -LiteralPath (Join-Path $vault $relative) -Encoding utf8
+~~~
+
+If the file exists but is not in Obsidian's explorer, confirm Obsidian is showing that
+same vault and reopen/switch the vault. If it does not exist, inspect the PPMA
+`command.outcome` and connector mode first: never retry an uncertain create blindly,
+because an interrupted write may already have landed.
+
+The flag is never remembered or implied by an earlier link. `create_note` refuses an existing
+path. `update_note` refuses a note that changed since the last scan, so a user's concurrent edit is
+not overwritten. Both tools stay within selected vaults, existing ordinary directories and the
+configured byte cap; traversal, hidden/private paths, symlinks and junctions are refused.
 
 Repeat --vault PATH to opt in to another vault. The connector binds only to loopback and appears in
 PPMA's Link your apps flow. It does not discover vaults automatically. Use --check to count eligible
@@ -35,7 +77,8 @@ cursor, rather than producing mass false deletions.
 ## Privacy and data flow
 
 - Vault selection is explicit. No parent/sibling traversal, vault discovery, Obsidian configuration
-  reads, network calls, credentials, or writes to the vault.
+  reads, network calls or credentials. Vault writes happen only after `--allow-writes`, through the
+  two declared tools and the same app-side execution policy as other PPMA commands.
 - Only Markdown notes are considered. Frontmatter marked private: true, ppma_private: true,
   exclude_from_ppma: true, YAML-tagged private, or tagged #private is excluded. Obvious Private,
   Secrets, and Confidential path segments/names are also excluded. Files hidden by ignore rules or symlink
@@ -55,6 +98,9 @@ cursor, rather than producing mass false deletions.
   concept is claimed.
 - All event types are labelled personal under PPMA's flow policy. PPMA's existing app/engine
   clearance rules still decide where that data may flow. There is no implicit whole-vault prompt.
+- A successful create/update is sensed through the normal event path and carries the causing
+  command id. Full note content enters the connector only as that explicitly issued command; the
+  later event remains bounded metadata unless excerpts were separately enabled.
 - Initial files are reported as note_observed at their original modification times. File changes
   require two stable polls, unchanged content is not re-reported, missing paths require two scans,
   and the snapshot plus queued events commit atomically to the SDK outbox. A stable note identity

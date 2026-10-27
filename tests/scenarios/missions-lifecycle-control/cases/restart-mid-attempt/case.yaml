@@ -1,0 +1,37 @@
+id: restart-mid-attempt
+title: A killed service retains unknown execution and resource locks
+tier: nightly
+status: probation
+implementation: in-suite
+differs_by: state
+platforms:
+- linux
+backends:
+- fake
+budget:
+  calls: 1
+  minutes: 2
+setup:
+  profile: fake
+  environment:
+    PPMA_MISSIONS: 'on'
+  state_source: Core committed records and owner HTTP; entrypoint assertions are authoritative
+  pytest_entrypoint: tests/api/test_missions_cadence.py::test_kill_restart_retains_unknown_attempt
+steps:
+- request: crash while a managed attempt is running
+- restart:
+    signal: kill
+- wait: settled
+predicates:
+- missions:
+    path: execution
+    value: unknown
+- missions:
+    path: locks_retained
+    value: true
+- missions:
+    path: launch_count
+    value: 0
+source_tests:
+- tests/api/test_missions_cadence.py
+entrypoint: tests/scenarios/missions_run.py::run

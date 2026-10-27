@@ -28,6 +28,7 @@ nothing acts on them yet. No dollar cost is measured, only counts.
 """
 
 from dataclasses import dataclass
+from math import ceil
 from typing import Any
 
 from ppma.core.facade import SCHEDULING_NOOPS
@@ -73,6 +74,10 @@ def measure(seen: Observation) -> dict[str, Any]:
     # engine refusal (``not_cleared``, also counted as permanent) never reached the engine.
     failed = int(failures.get("transient") or 0) + int(failures.get("permanent") or 0)
     failed = max(0, failed - int(failures.get("not_cleared") or 0))
+    # A *failed ask* is one that never answered at all. A transient failure that a retry then
+    # recovered is not one: it is already counted by ``retries``, and on the soak's small ask
+    # counts a single retry alone would read as a large failed-ask rate (#1553 review F1).
+    exhausted = max(0, int(failures.get("permanent") or 0) - int(failures.get("not_cleared") or 0))
     asks = int(live.get("asks") or 0)
     kinds = [entry.get("kind") for entry in seen.ledger]
     events = sum(
@@ -85,6 +90,10 @@ def measure(seen: Observation) -> dict[str, Any]:
     flow = seen.status.get("flow") or {}
     holds = flow.get("holds") or {}
     refused = flow.get("refused") or {}
+    sample = sorted(seen.ask_wall_seconds)
+    # Nearest-rank P95 of completed physical asks, not end-to-end phase time. None means that
+    # no trusted timing sample was observed; the Nightly watchdog must not invent a zero.
+    p95 = round(sample[ceil(0.95 * len(sample)) - 1], 3) if sample else None
     return {
         "model_calls": calls + failed,
         "asks": asks,
@@ -106,6 +115,19 @@ def measure(seen: Observation) -> dict[str, Any]:
         "asks_per_event": _ratio(asks, events),
         "input_tokens": int(live.get("input_tokens") or 0),
         "output_tokens": int(live.get("output_tokens") or 0),
+        "model_latency_p95_s": p95,
+        "model_latency_samples": len(sample),
+        # Token cost proxy: normalize across small variations in the number of events. USD is
+        # intentionally not inferred from an untrusted or stale model price table.
+        "tokens_per_ask": (
+            round(
+                (int(live.get("input_tokens") or 0) + int(live.get("output_tokens") or 0)) / asks,
+                3,
+            )
+            if asks
+            else None
+        ),
+        "failed_ask_rate": _ratio(exhausted, asks + exhausted),
         "wall_seconds": round(sum(seen.phases.values()), 1),
         "tasks": dict(tally.get("tasks") or {}),
         "flow_holds": int(holds.get("total") or 0),
