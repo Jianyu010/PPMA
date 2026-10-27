@@ -204,13 +204,19 @@ class MissionRecovery:
         self._clock = clock
 
     async def survey(self, space: str) -> MissionSurvey:
-        """Read what a restart must act on; no write, no clock read that changes anything."""
+        """Read what a restart must act on; no write, no clock read that changes anything.
+
+        ``owed`` is what the survey hands over, so an intent of a task the same survey reports as
+        ended is not owed: the commit blocks it, and delivering a start for a mission just declared
+        over is the re-delivery §17.5 exists to prevent (#1761 review F5).
+        """
         plan = _plan(await self._read(space), now=self._clock())
+        ended = {task.task_id for task in plan.ends}
         return MissionSurvey(
             space=space,
             inspect=tuple(item.attempt.attempt_id for item in plan.inspect),
             resume=tuple(item.task.task_id for item in plan.resume),
-            owed=tuple(record.message_id for record in plan.owed),
+            owed=tuple(record.message_id for record in plan.owed if record.task_id not in ended),
             scans=plan.scans,
             held=tuple(f"{task_id}{HELD_SEPARATOR}{reason}" for task_id, reason in plan.held),
             ended=tuple(task.task_id for task in plan.ends),
@@ -372,12 +378,17 @@ def _plan(records: _Records, *, now: datetime) -> _Plan:
     could still deliver and releases the locks it held.
     """
     tasks = {task.task_id: task for task in records.tasks}
-    held = _held(records, tasks, now=now)
+    # The expiry is decided first so the holds it clears are not read as holds: a task this commit
+    # ends no longer keeps a lock or a plan another task is waiting for (#1761 review F3).
     ends, blocked = _expired(records, tasks, now=now)
     ended = {task.task_id for task in ends}
+    held = _held(records, tasks, now=now, ended=ended)
     for task_id in ended:
         held.pop(task_id, None)
-    held.update(blocked)
+    # Every reason survives: a task both unproven and parked for another reason keeps both
+    # recorded, so the survey says why it is really still held (#1761 review F4).
+    for task_id, reasons in blocked.items():
+        held.setdefault(task_id, set()).update(reasons)
     return _Plan(
         inspect=_inspections(records, tasks, now=now),
         resume=_resumes(records, tasks, held, ended),
@@ -499,15 +510,29 @@ def _expired(
     A task ends only when nothing about its execution is left unproven: an attempt whose end is
     unconfirmed, or a stop pursuit that gave up, keeps the task (and its locks) where it is, and
     the restart records why instead of ending a mission that may still be running (§18, L03).
-    The step itself comes from the lifecycle module, never from this module's own guess (§13.2).
+    A record recovery could not read holds the task it names the same way — and one whose task id
+    could not be read holds every task, because nothing says which execution it belonged to. No
+    mutex, route or budget is released on the strength of a record recovery only half understood.
+
+    The step itself comes from the lifecycle module, never from this module's own guess (§13.2),
+    and a step the lifecycle refuses leaves the task held with its reason rather than dropped: an
+    expired task that is neither ended nor held would otherwise still be eligible for a resume.
     """
     ends: list[MissionTask] = []
     blocked: dict[str, set[str]] = {}
+    unreadable = _unreadable_tasks(records)
+    unknown = None in unreadable
+    named = {task_id for task_id in unreadable if task_id is not None}
     by_task: dict[str, list[MissionAttempt]] = {task_id: [] for task_id in tasks}
     for attempt in records.attempts:
         by_task.setdefault(attempt.task_id, []).append(attempt)
     for task in sorted(tasks.values(), key=lambda item: (item.created_at, item.task_id)):
         if not task.alive or task.deadline_at is None or task.deadline_at > now:
+            continue
+        if task.task_id in named or unknown:
+            blocked.setdefault(task.task_id, set()).add(
+                "mission deadline expired but a mission record is unreadable"
+            )
             continue
         unproven = (
             task.execution not in _SETTLED
@@ -518,10 +543,15 @@ def _expired(
             or any(_stop_exhausted(attempt, now=now) for attempt in by_task[task.task_id])
         )
         if unproven:
-            blocked[task.task_id] = {"mission deadline expired while its execution is unproven"}
+            blocked.setdefault(task.task_id, set()).add(
+                "mission deadline expired while its execution is unproven"
+            )
             continue
         step = lifecycle.next_step(task.lifecycle, task.execution, LifecycleAction.FAILURE_ACCEPTED)
         if not step.accepted or not step.changed:
+            blocked.setdefault(task.task_id, set()).add(
+                "mission deadline expired but its lifecycle refused the failure step"
+            )
             continue
         ends.append(_ended(task, step, now=now))
     return tuple(ends), blocked
@@ -568,14 +598,19 @@ def _held_locks(records: _Records, ended: Collection[str]) -> tuple[str, ...]:
 
 
 def _held(
-    records: _Records, tasks: Mapping[str, MissionTask], *, now: datetime
+    records: _Records,
+    tasks: Mapping[str, MissionTask],
+    *,
+    now: datetime,
+    ended: Collection[str] = (),
 ) -> dict[str, set[str]]:
     """Every reason a task must NOT be resumed, keyed by task id (§17 step 7, §18).
 
     The reasons are the document's own blocks: an execution whose end is unproven, a backend that
     cannot inspect one, an exhausted stop window, a continuing task with no checkpoint to resume
     from, a grant that no longer authorizes, a resource lock another live task holds, and a record
-    recovery could not read.
+    recovery could not read. ``ended`` names the tasks this same commit ends: what they still hold
+    is released by it, so it must not be read as a lock another task is waiting for.
     """
     blocked: dict[str, set[str]] = {}
     for task_id in _task_ids(records):
@@ -596,7 +631,7 @@ def _held(
                 reasons.add("no checkpoint to resume a continuing task from")
             if not _scopes_valid(task, records.scopes, now=now):
                 reasons.add("scope or grant no longer authorizes a start")
-            if _lock_conflict(task, tasks, records):
+            if _lock_conflict(task, tasks, records, ended=ended):
                 reasons.add("a resource lock is held by another live task")
         if any(key_task == task_id for key_task in _unreadable_tasks(records)):
             reasons.add("a mission record is unreadable")
@@ -634,26 +669,37 @@ def _scopes_valid(task: MissionTask, scopes: Sequence[MissionScope], *, now: dat
     return True
 
 
-def _lock_conflict(task: MissionTask, tasks: Mapping[str, MissionTask], records: _Records) -> bool:
+def _lock_conflict(
+    task: MissionTask,
+    tasks: Mapping[str, MissionTask],
+    records: _Records,
+    *,
+    ended: Collection[str] = (),
+) -> bool:
     """Respect committed locks and unconfirmed executions, never a revoked task's old plan.
 
     Revocation ends authorization, not necessarily execution. A confirmed, released revoke no
     longer conflicts through its historical resource plan, but unknown retained attempts and
     unreleased lock records still block replacement even if the current binding says stopped.
+    Locks of a task this same commit ends are not held anymore: the commit releases them, so a
+    waiter must not be left parked by what that commit takes away.
     """
     if any(
         held.task_id != task.task_id
+        and held.task_id not in ended
         and any(keys.locks_conflict(wanted, held.canonical_key) for wanted in task.resource_locks)
         for held in records.locks
     ):
         return True
     for other in tasks.values():
+        if other.task_id == task.task_id or other.task_id in ended:
+            continue
         unconfirmed_revoke = other.lifecycle is TaskLifecycle.REVOKED and (
             other.execution not in _SETTLED
             or any(item.task_id == other.task_id and item.live for item in records.attempts)
         )
         holds_plan = unconfirmed_revoke if other.lifecycle is TaskLifecycle.REVOKED else other.alive
-        if other.task_id == task.task_id or not holds_plan:
+        if not holds_plan:
             continue
         if any(
             keys.locks_conflict(one, two)
