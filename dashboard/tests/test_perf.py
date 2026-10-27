@@ -193,6 +193,20 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(out["nights"][1]["status"], "STABLE")
         self.assertIsNone(out["nights"][1]["reason"])
 
+    def test_run_order_not_soak_start_time_decides_the_current_assessment(self):
+        # A queued older night can start its soak after a newer run finished; the newer
+        # run must still be the current assessment (review #1738 F2).
+        late = archive({"soak-perf.json": json.dumps(perf_doc()),
+                        REPORT: json.dumps({**soak_report(), "run": {
+                            "started_at": "2026-10-28T01:00:00Z",
+                            "finished_at": "2026-10-28T01:40:00Z"}})})
+        out = self.collect([run(2, "2026-10-27T17:00:00Z"), run(1, "2026-10-26T17:00:00Z")],
+                           {1: [artifact(10, "soak-1-1")], 2: [artifact(20, "soak-2-1")]},
+                           blobs={10: late, 20: self.blob})
+        self.assertEqual(out["latest"]["run_id"], 2)
+        self.assertTrue(out["latest_is_current"])
+        self.assertEqual([record["run_id"] for record in out["records"]], [2, 1])
+
     def test_a_corrupt_member_only_costs_its_own_night(self):
         corrupt = self.blob.replace(b'"STABLE"', b'"STABLX"')  # CRC mismatch inside the member
         out = self.collect([run(1, "2026-10-26T17:00:00Z"), run(2, "2026-10-25T17:00:00Z")],
@@ -286,6 +300,16 @@ class FrontendWiringTests(unittest.TestCase):
         self.assertIn("属于历史观测", script)
         self.assertIn("历史观测 · ", script)
         self.assertIn("MISSING: ['无评估'", script)
+
+    def test_baseline_progress_needs_a_comparable_metric_not_only_three_nights(self):
+        """Three nights with an INCOMPLETE row must not read as a satisfied baseline.
+
+        #1738 review F3: `ready` came from `samples` alone, so '已满足夜数' could sit next to
+        the '基线不全' badge for the same metric.
+        """
+        script = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("satisfied = nightsMet && row.status === 'OK'", script)
+        self.assertIn("夜数已够，但本指标仍不可比", script)
 
 
 if __name__ == "__main__":

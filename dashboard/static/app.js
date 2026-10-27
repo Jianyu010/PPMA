@@ -1500,13 +1500,16 @@
     const sample = name === 'model_latency_p95_s' ? records[0]?.observed?.model_latency_samples
       : records[0]?.observed?.asks;
     const ready = Math.min(3, row.samples || 0);
+    // Three nights is not the same as a comparable metric: the watchdog can still label
+    // the row INCOMPLETE, and that must not read as a satisfied baseline (#1738 F3).
+    const nightsMet = ready >= 3, satisfied = nightsMet && row.status === 'OK';
     return card(label, `<div class="perf-headline"><span class="perf-value ${tone}">${value != null ? format(value) : '—'}</span>${!isCurrent ? badge('历史观测', 'warn') : row.breached ? badge('越界', 'bad') : row.status === 'OK' ? badge('单项正常', 'good') : badge('基线不全', 'warn')}</div>
       ${kv([['基线中位数', row.baseline_median != null ? format(row.baseline_median) : '<span class="muted">还没有可比基线</span>'],
             ['上限', row.limit != null ? format(row.limit) : '—'],
             ['较基线', delta == null ? '—' : `${delta >= 0 ? '+' : ''}${delta.toFixed(1)}%`],
             ['本夜请求样本', sample == null ? '未采集' : n(sample)]])}
-      <div class="perf-baseline" aria-label="${esc(label)}基线进度 ${ready}/3"><span>可比基线 ${ready}/3 夜</span><progress max="3" value="${ready}"></progress>${ready < 3 ? `<span>还需 ${3 - ready} 个同配置通过夜</span>` : '<span>已满足夜数</span>'}</div>
-      ${perfSpark(records, name)}`, { sub: `${n(records.length)} 个同配置观测夜 · ${row.status === 'OK' ? '指标可比较' : '指标仍在积累基线'}` });
+      <div class="perf-baseline" aria-label="${esc(label)}基线进度 ${ready}/3"><span>可比基线 ${ready}/3 夜</span><progress max="3" value="${ready}"></progress>${ready < 3 ? `<span>还需 ${3 - ready} 个同配置通过夜</span>` : satisfied ? '<span>已满足夜数</span>' : '<span>夜数已够，但本指标仍不可比</span>'}</div>
+      ${perfSpark(records, name)}`, { sub: `${n(records.length)} 个同配置观测夜 · ${satisfied ? '指标可比较' : nightsMet ? '夜数已够，但指标仍不可比' : '指标仍在积累基线'}` });
   };
 
   const perfNights = (nights) => `<div class="perf-nights">${nights.slice().reverse().map((night) => {

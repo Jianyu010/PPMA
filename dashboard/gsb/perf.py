@@ -301,7 +301,10 @@ def collect(gh, cfg, runs, rules, default_branch: str, now: datetime, issues=Non
             "artifact": str(artifact.get("name") or "")[:120],
         })
         records.append(record)
-    records.sort(key=lambda row: (row.get("started_at") or row.get("created_at") or "", row.get("run_id") or 0),
+    # Order by the run that produced the assessment, not by the soak report's own
+    # start time: a queued older night can start its soak after a newer run, and the
+    # newest run must decide what is current (review #1738 F2).
+    records.sort(key=lambda row: (row.get("created_at") or row.get("started_at") or "", row.get("run_id") or 0),
                  reverse=True)
     by_run = {record["run_id"]: record for record in records}
     latest = records[0] if records else None
