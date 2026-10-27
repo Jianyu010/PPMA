@@ -1,10 +1,13 @@
-"""``AgentConformance`` for the ``ask`` wrappers: routing, replay, tally and the cap (#161).
+"""``AgentConformance`` for the ``ask`` wrappers: routing, chain, replay, tally and the cap (#161).
 
 The kit's rules are about the answer, so a wrapper must not change a rule the engine behind it
 passes. ``RoutingAgent`` answers with the routed agent's provenance — the wrapper is not an
 engine of its own — and ``ReplayAgent`` marks each answer ``record:`` (a live call inside a
 record-mode take) or ``replay:`` (a cassette hit), so each suite states the marks its two probing
 asks must carry.
+
+``ChainAgent`` with one engine answers exactly what that engine answers: an available first
+engine is the whole chain, and falling through is exercised where the chain is tested (#156).
 
 ``TallyAgent`` and ``CappedAgent`` change no answer either: the tally counts it and the cap
 admits the attempt, so the same suite runs over both. ``CappedAgent`` also answers R6 for real —
@@ -29,6 +32,7 @@ from uuid import uuid4
 import pytest
 
 from ppma.hyper_agent.adapters.agents.call_policy import CallPolicy, CallPolicyAgent
+from ppma.hyper_agent.adapters.agents.chain import ChainAgent
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
 from ppma.hyper_agent.adapters.agents.routing import RoutingAgent
@@ -73,6 +77,24 @@ class TestRoutingConformance(AgentConformance):
     @pytest.fixture
     def provenance_marks(self) -> Sequence[str]:
         """The routed engine answers and names itself."""
+        return ("fake", "fake")
+
+
+def _chain_factory(script: EngineScript) -> ChainAgent:
+    """The scripted engine alone in a chain: a chain adds no rule the engine does not pass."""
+    return ChainAgent([fake_agent_factory(script)])
+
+
+class TestChainConformance(AgentConformance):
+    """The kit against ``ChainAgent`` over ``FakeAgent``."""
+
+    @pytest.fixture
+    def agent_factory(self) -> ScriptedAgentFactory:
+        return _chain_factory
+
+    @pytest.fixture
+    def provenance_marks(self) -> Sequence[str]:
+        """The chained engine answers and names itself; the chain is not an engine."""
         return ("fake", "fake")
 
 
