@@ -19,7 +19,6 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest, Effort, OptionsShape
-from ppma.hyper_agent.ports.settings import PURPOSES, Purpose
 from ppma.hyper_agent.ports.errors import (
     AnswerShapeError,
     AttachmentError,
@@ -31,6 +30,7 @@ from ppma.hyper_agent.ports.errors import (
     TransientInferenceError,
     UnverifiableBudgetError,
 )
+from ppma.hyper_agent.ports.settings import PURPOSES, Purpose
 
 _log = logging.getLogger(__name__)
 
