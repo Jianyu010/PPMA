@@ -82,7 +82,7 @@ jobs:
           fields = {
               "schema_version", "source_run_id", "source_attempt", "source_sha",
               "proven_nightly_sha", "proven_nightly_run_id", "proven_nightly_attempt",
-              "state", "reason", "job_results", "artifact_sha256",
+              "state", "reason", "job_results", "artifact_sha256", "weekly_verdict",
               "weekly_checkpoint", "latest_weekly_pass",
               "biweekly_candidate", "stable_release",
           }
@@ -135,6 +135,19 @@ jobs:
                   proof["proven_nightly_attempt"] is None
               ):
                   return False
+              verdict = proof["weekly_verdict"]
+              if verdict is not None and (
+                  not isinstance(verdict, dict)
+                  or set(verdict) != {"steps", "attempts", "counted_attempts"}
+                  or not isinstance(verdict["steps"], dict)
+                  or set(verdict["steps"]) != {"scenarios", "soak", "live"}
+                  or any(v != "success" for v in verdict["steps"].values())
+                  or type(verdict["attempts"]) is not int
+                  or verdict["attempts"] <= 0
+                  or type(verdict["counted_attempts"]) is not int
+                  or not 1 <= verdict["counted_attempts"] <= verdict["attempts"]
+              ):
+                  return False
               if proof["state"] == "OBSERVED_PASS":
                   return (
                       proof["proven_nightly_sha"] is not None
@@ -142,9 +155,9 @@ jobs:
                       and set(proof["job_results"]) == {"audit", "weekly", "weekly_fake"}
                       and all(v == "success" for v in proof["job_results"].values())
                       and set(proof["artifact_sha256"]) == {"audit", "weekly", "weekly_fake"}
-
+                      and verdict is not None
                   )
-              return True
+              return verdict is None
 
           valid = False
           try:
@@ -171,6 +184,7 @@ jobs:
                   "reason": "verifier incomplete or invalid; no trusted evidence",
                   "job_results": {},
                   "artifact_sha256": {},
+                  "weekly_verdict": None,
                   "weekly_checkpoint": "NOT_AUTHORIZED",
                   "latest_weekly_pass": "NOT_AUTHORIZED",
                   "biweekly_candidate": "NOT_AUTHORIZED",

@@ -928,7 +928,11 @@ case's data is synthetic.
   not-yet-uploaded artifacts, and the lane executes the candidate tree, so neither may hold the
   write. The tag date is the run's own UTC creation day, never a caller's choice; an existing tag
   naming another SHA is reported and left alone, and a rerun at the proof boundary is `BLOCKED`
-  (§15.1). It freezes no candidate, publishes no release and writes no gate status.
+  (§15.1). Its step map is the proof's own evidence, and D4's bar is enforced there: every
+  scenario row must carry its counted flag, and at least one counted (active, non-probation) case
+  must have observed a pass; a probation-only lane runs but can never create a checkpoint. The
+  Nightly is re-authenticated by run **and** attempt, and both are bound into the proof-manifest
+  digest. It freezes no candidate, publishes no release and writes no gate status.
 - `biweekly.yml` (new, #1284, #1288): on the cutoff Tuesday night, on that day's green nightly SHA
   (the frozen candidate), `TIER=biweekly` on each automated platform/backend row. It replaces that
   week's weekly and, when green, also tags the rollback point; because it stands in for the

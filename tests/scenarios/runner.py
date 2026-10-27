@@ -352,6 +352,7 @@ def run(
                     "implementation": case.implementation,
                     "repeat": None,
                     "attempted": False,
+                    "counts": case.status == "active",
                     "state": "BLOCKED",
                     "reason": "suite contains documented-only cases",
                 }
@@ -432,6 +433,9 @@ def run(
                             "reason": "attempt interrupted; physical call count unknown",
                         }
                 observation["evidence_path"] = artifact_root.relative_to(out).as_posix()
+                # ``probation`` cases execute but never count toward the cadence bar;
+                # this flag is what the Weekly proof uses for D4's counted-case rule.
+                observation["counts"] = case.status == "active"
                 # _case_result measures the child lifecycle in the parent.
                 # No child spawned / interrupted wait => no invented duration.
                 observation["repeat"] = repeat

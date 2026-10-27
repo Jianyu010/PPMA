@@ -5,17 +5,23 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import socket
+import subprocess
+import sys
+import tempfile
+import textwrap
 import unittest
 import urllib.error
 import zipfile
+from collections.abc import Callable
 from copy import deepcopy
 from email.message import Message
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
-from scripts.ci_cadence_checkpoint import advance, summary
+from scripts.ci_cadence_checkpoint import _manifest, advance, summary
 from scripts.ci_weekly_proof import ARTIFACTS
 
 A = "a" * 40  # the main commit the Cadence evidence run executed
@@ -142,7 +148,7 @@ class FakeGH:
             "backend": "fake",
             "repeats_per_case": 1,
             "planned_attempts": 1,
-            "cases": [{"state": "OBSERVED_PASS"}],
+            "cases": [{"state": "OBSERVED_PASS", "counts": True}],
             "observed_calls_used": 0,
             "observed_calls_complete": True,
         }
@@ -151,7 +157,7 @@ class FakeGH:
             "backend": "openai-compat",
             "repeats_per_case": 3,
             "planned_attempts": 3,
-            "cases": [{"state": "OBSERVED_PASS"} for _ in range(3)],
+            "cases": [{"state": "OBSERVED_PASS", "counts": True} for _ in range(3)],
             "observed_calls_used": 3,
         }
         payloads: dict[str, dict[str, object]] = {
@@ -238,6 +244,16 @@ class FakeGH:
     def download(self, artifact_id: int) -> bytes:
         self.downloads.append(artifact_id)
         return self.archives[artifact_id]
+
+    def replace(self, kind: str, mutate: Callable[[dict[str, Any]], None]) -> None:
+        """Re-zip one artifact after an in-place edit, keeping its digest consistent."""
+        index = list(ARTIFACTS).index(kind) + 1
+        with zipfile.ZipFile(io.BytesIO(self.archives[index])) as source:
+            payload = {name: json.loads(source.read(name)) for name in source.namelist()}
+        mutate(payload)
+        self.archives[index] = zipped(payload)
+        digest = hashlib.sha256(self.archives[index]).hexdigest()
+        self.artifacts[index - 1]["digest"] = f"sha256:{digest}"
 
 
 class WeeklyCheckpointTests(unittest.TestCase):
@@ -326,6 +342,54 @@ class WeeklyCheckpointTests(unittest.TestCase):
         self.gh.cadence[2]["conclusion"] = "skipped"
         assert self.assess()["checkpoint"]["state"] == "BLOCKED"
         assert self.gh.posts == []
+
+    def test_probation_only_weekly_lane_never_creates_a_checkpoint(self) -> None:
+        """#1283 D4/F1: a lane without a counted (active) case cannot authorize a tag."""
+
+        def probation(payload: dict[str, Any]) -> None:
+            for row in payload["weekly-scenarios/scenario-execution.json"]["cases"]:
+                row["counts"] = False
+
+        self.gh.replace("weekly", probation)
+        result = self.assess()
+        assert result["checkpoint"]["state"] == "BLOCKED"
+        assert "counted" in result["checkpoint"]["reason"]
+        assert self.gh.posts == []
+        assert self.gh.tags == {}
+
+    def test_nightly_attempt_must_match_the_authenticated_run(self) -> None:
+        """F2: the proof's Nightly attempt, not only its run ID, is re-authenticated."""
+        stale = NIGHTLY_ATTEMPT - 1
+
+        def audit(payload: dict[str, Any]) -> None:
+            payload["audit.json"]["latest_proven_nightly"]["attempt"] = stale
+
+        def receipts(payload: dict[str, Any]) -> None:
+            for value in payload.values():
+                if isinstance(value, dict) and "nightly_attempt" in value:
+                    value["nightly_attempt"] = stale
+
+        self.gh.replace("audit", audit)
+        self.gh.replace("weekly", receipts)
+        self.gh.replace("weekly_fake", receipts)
+        result = self.assess()
+        assert result["checkpoint"]["state"] == "BLOCKED"
+        assert "attempt" in result["checkpoint"]["reason"]
+        assert self.gh.posts == []
+
+    def test_manifest_digest_binds_the_nightly_attempt(self) -> None:
+        def digest(attempt: int) -> str:
+            return _manifest(
+                source_run_id=RUN_ID,
+                source_attempt=ATTEMPT,
+                source_sha=A,
+                candidate=B,
+                nightly_run_id=NIGHTLY_RUN_ID,
+                nightly_attempt=attempt,
+                artifacts={"weekly": "0" * 64},
+            )
+
+        assert digest(1) != digest(2)
 
     def test_nightly_must_still_be_green_for_the_candidate(self) -> None:
         for field, value in (("conclusion", "failure"), ("head_sha", A), ("head_branch", "dev")):
@@ -428,8 +492,93 @@ class WeeklyCheckpointTests(unittest.TestCase):
         # The write permission belongs to the one job that creates the ref.
         assert text.index("jobs:") < text.index("contents: write")
         assert "permissions:\n  actions: read\n  contents: read\n" in text
+        # Trusted observer code comes from the default branch tip, never the source run.
+        assert "REF: ${{ github.sha }}" in text
+        assert "github.event.workflow_run.head_sha }}" not in text.split("env:")[1]
         for guard in ("conclusion == 'success'", "head_branch == 'main'"):
             assert guard in text
+
+
+class CheckpointFallbackTests(unittest.TestCase):
+    """F3: even a failed trusted-script fetch must upload a redacted BLOCKED receipt."""
+
+    @staticmethod
+    def fallback(initial: dict[str, Any] | None, *, outcome: str) -> dict[str, Any]:
+        text = WORKFLOW.read_text(encoding="utf-8")
+        assert "VERIFY_OUTCOME: ${{ steps.checkpoint.outcome }}" in text
+        assert "steps.fallback.outcome == 'success'" in text
+        code = textwrap.dedent(
+            text.split("python3 -I - <<'PY'\n", 1)[1].split("\n          PY", 1)[0]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "weekly-checkpoint-result" / "checkpoint.json"
+            dest.parent.mkdir(parents=True)
+            if initial is not None:
+                dest.write_text(json.dumps(initial), encoding="utf-8")
+            env = {
+                **os.environ,
+                "RUNNER_TEMP": tmp,
+                "SOURCE_RUN_ID": str(RUN_ID),
+                "SOURCE_ATTEMPT": str(ATTEMPT),
+                "SOURCE_SHA": A,
+                "VERIFY_OUTCOME": outcome,
+            }
+            subprocess.run([sys.executable, "-I", "-c", code], check=True, env=env)
+            assert not list(dest.parent.glob(".checkpoint.json.*"))
+            result = json.loads(dest.read_text(encoding="utf-8"))
+            assert isinstance(result, dict)
+            return result
+
+    @staticmethod
+    def passing() -> dict[str, Any]:
+        return {
+            "schema_version": 1,
+            "mode": "create-only Weekly rollback checkpoint; no release authorization",
+            "source_run_id": RUN_ID,
+            "source_attempt": ATTEMPT,
+            "source_sha": A,
+            "proven_nightly_sha": B,
+            "proven_nightly_attempt": NIGHTLY_ATTEMPT,
+            "checkpoint": {"state": "PASS", "reason": "created once", "ref": NAME},
+            "proof_manifest_sha256": "0" * 64,
+            "created": True,
+            "biweekly_candidate": "NOT_AUTHORIZED",
+            "stable_release": "NOT_AUTHORIZED",
+        }
+
+    def test_failed_fetch_or_script_still_uploads_a_blocked_receipt(self) -> None:
+        result = self.fallback(None, outcome="failure")
+        assert result["checkpoint"]["state"] == "BLOCKED"
+        assert result["checkpoint"]["reason"] == (
+            "checkpoint script or fetch failed; no trusted evidence"
+        )
+        assert result["checkpoint"]["ref"] is None
+        assert result["created"] is False
+        assert result["proven_nightly_sha"] is None
+        assert result["source_run_id"] == RUN_ID
+
+    def test_only_a_well_shaped_pass_survives_a_successful_script(self) -> None:
+        passing = self.passing()
+        assert self.fallback(passing, outcome="success") == passing
+        assert self.fallback(passing, outcome="failure")["checkpoint"]["state"] == "BLOCKED"
+
+    def test_malformed_or_unauthorized_receipts_are_replaced(self) -> None:
+        passing = self.passing()
+        cases = (
+            {**passing, "proven_nightly_attempt": None},
+            {**passing, "stable_release": "AUTHORIZED"},
+            {**passing, "created": "yes"},
+            {**passing, "proof_manifest_sha256": "z" * 64},
+            {**passing, "checkpoint": {**passing["checkpoint"], "ref": "weekly-2026-13-45"}},
+            {**passing, "checkpoint": {**passing["checkpoint"], "reason": "x" * 257}},
+            {key: value for key, value in passing.items() if key != "mode"},
+        )
+        for candidate in cases:
+            with self.subTest(candidate=candidate):
+                result = self.fallback(candidate, outcome="success")
+                assert result["checkpoint"]["state"] == "BLOCKED"
+                assert result["created"] is False
+                assert set(result) == set(passing)
 
 
 if __name__ == "__main__":

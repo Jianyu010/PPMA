@@ -32,7 +32,6 @@ from scripts.ci_weekly_proof import _good_identity, inspect, write_proof_atomic
 
 _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 _JOBS = {"audit", "weekly", "weekly_fake"}
-_STEPS = {"scenarios": "success", "soak": "success", "live": "success"}
 _MAX_TEXT = 200
 _API_ERRORS: tuple[type[BaseException], ...] = (
     OSError,
@@ -69,12 +68,17 @@ def _manifest(
     source_sha: str,
     candidate: str,
     nightly_run_id: int,
+    nightly_attempt: int,
     artifacts: Mapping[str, Any],
 ) -> str:
     """One canonical digest binding the tag to the exact evidence that was verified."""
     payload = {
         "artifacts": {name: artifacts[name] for name in sorted(artifacts)},
-        "candidate": {"nightly_run_id": nightly_run_id, "sha": candidate},
+        "candidate": {
+            "nightly_attempt": nightly_attempt,
+            "nightly_run_id": nightly_run_id,
+            "sha": candidate,
+        },
         "source": {"attempt": source_attempt, "run_id": source_run_id, "sha": source_sha},
     }
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
@@ -112,6 +116,7 @@ def advance(
         "source_attempt": attempt,
         "source_sha": sha,
         "proven_nightly_sha": None,
+        "proven_nightly_attempt": None,
         "checkpoint": {"state": "BLOCKED", "reason": "evidence unavailable", "ref": None},
         "proof_manifest_sha256": None,
         "created": False,
@@ -120,7 +125,8 @@ def advance(
     }
 
     def block(reason: str, *, state: str = "BLOCKED") -> dict[str, Any]:
-        result["checkpoint"] = {"state": state, "reason": reason, "ref": None}
+        # Every reason is bounded here so the receipt always fits its upload shape.
+        result["checkpoint"] = {"state": state, "reason": _flat(reason), "ref": None}
         return result
 
     if (
@@ -154,14 +160,35 @@ def advance(
 
     report = inspect(gh, download, repo=repo, run_id=run_id, attempt=attempt, sha=sha)
     if report.get("state") != "OBSERVED_PASS":
-        return block(f"Weekly proof not authenticated ({_flat(report.get('state'))})")
+        return block(
+            f"Weekly proof not authenticated ({_flat(report.get('state'))}: "
+            f"{_flat(report.get('reason'))})"
+        )
     candidate = report.get("proven_nightly_sha")
     nightly_run_id = report.get("proven_nightly_run_id")
+    nightly_attempt = report.get("proven_nightly_attempt")
     artifacts = report.get("artifact_sha256")
+    verdict = report.get("weekly_verdict")
     if not isinstance(candidate, str) or not SHA.fullmatch(candidate):
         return block("proven Nightly SHA missing")
     if type(nightly_run_id) is not int or nightly_run_id <= 0:
         return block("proven Nightly run identity missing")
+    if type(nightly_attempt) is not int or nightly_attempt <= 0:
+        return block("proven Nightly attempt missing")
+    # The receipt's step map is the proof's own evidence, never a constant: the
+    # counted-case Weekly verdict (D4) plus the authenticated scenario/soak/live
+    # states is the only input that can authorize a rollback point.
+    if (
+        not isinstance(verdict, Mapping)
+        or set(verdict) != {"steps", "attempts", "counted_attempts"}
+        or not isinstance(verdict["steps"], Mapping)
+        or set(verdict["steps"]) != {"scenarios", "soak", "live"}
+        or not all(isinstance(state, str) for state in verdict["steps"].values())
+        or type(verdict["attempts"]) is not int
+        or type(verdict["counted_attempts"]) is not int
+        or not 1 <= verdict["counted_attempts"] <= verdict["attempts"]
+    ):
+        return block("Weekly counted-case verdict missing")
     if (
         not isinstance(artifacts, Mapping)
         or set(artifacts) != _JOBS
@@ -170,15 +197,16 @@ def advance(
         return block("authenticated artifact digests incomplete")
     # The Weekly lane's claim about which Nightly it verified is authenticated twice:
     # once as the audit artifact's digest-checked content, once by this fresh API read.
-    night = nightly_from_actions(gh, run_id=nightly_run_id, sha=candidate)
+    night = nightly_from_actions(gh, run_id=nightly_run_id, sha=candidate, attempt=nightly_attempt)
     if night.state != "PASS" or night.sha != candidate:
-        return block(f"proven Nightly is not verifiable ({night.state})")
+        return block(f"proven Nightly is not verifiable ({night.state}: {_flat(night.reason)})")
     manifest = _manifest(
         source_run_id=run_id,
         source_attempt=attempt,
         source_sha=sha,
         candidate=candidate,
         nightly_run_id=nightly_run_id,
+        nightly_attempt=nightly_attempt,
         artifacts=artifacts,
     )
     proof = weekly(
@@ -192,7 +220,7 @@ def advance(
             "verified_nightly_run_id": nightly_run_id,
             "artifact_sha256": artifacts["weekly"],
             "manifest_sha256": manifest,
-            "steps": dict(_STEPS),
+            "steps": dict(verdict["steps"]),
         },
         sha=candidate,
         night=night,
@@ -218,6 +246,7 @@ def advance(
         policy_approved=True,
     )
     result["proven_nightly_sha"] = candidate
+    result["proven_nightly_attempt"] = nightly_attempt
     result["proof_manifest_sha256"] = manifest
     result["created"] = writes.posts == 1 and checkpoint.state == "PASS"
     result["checkpoint"] = {
