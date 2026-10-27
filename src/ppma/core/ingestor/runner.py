@@ -328,6 +328,7 @@ class Runner:
             used=registered.versions,
             relied_on=applications.relied_on,
             extra_deltas=stream_deltas,
+            applied=applications.applied,
         )
 
 
