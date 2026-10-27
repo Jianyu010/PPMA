@@ -66,6 +66,7 @@ from ppma.bootstrap.wiring import (
     load_plugin_dir,
     mission_agent_for,
     mission_harness,
+    rotation_grace,
     wire_core,
     worker_settings,
     workers_enabled,
@@ -349,6 +350,7 @@ def _wire(
         fast_events=fast_events_enabled(os.environ),
         default_zone=default_zone,
         cache_price_ratio=cache_price_ratio(os.environ),
+        rotation_grace=rotation_grace(os.environ),
         missions_enabled=managed_missions,
         files=file_store,
     )

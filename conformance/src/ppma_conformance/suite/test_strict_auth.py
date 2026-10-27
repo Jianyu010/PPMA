@@ -4,6 +4,7 @@ The runner hands the suite the owner token; the suite registers apps and mints t
 itself, then checks the binding rules a strict backend must enforce.
 """
 
+import time
 from collections.abc import Iterator
 from datetime import timedelta
 
@@ -149,21 +150,53 @@ def _rotate(owner: ConformanceClient, app: str, *, revoke_previous: bool) -> App
     return AppToken.model_validate_json(rotated.content)
 
 
+def _expected_grace(rotation_grace: timedelta | None) -> tuple[timedelta, timedelta]:
+    """The bounds a rotation's grace must lie in: the runner's shortened one, or five minutes."""
+    if rotation_grace is None:
+        return timedelta(minutes=4), timedelta(minutes=5, seconds=5)
+    return rotation_grace - timedelta(seconds=1), rotation_grace + timedelta(seconds=1)
+
+
 def test_a_rotated_token_stays_valid_for_the_grace_period(
-    owner: ConformanceClient, base_url: str, timeout: float
+    owner: ConformanceClient, base_url: str, timeout: float, rotation_grace: timedelta | None
 ) -> None:
-    # Only the immediate half: the old token works right after a rotation and the grace ends
-    # five minutes on. Waiting the five minutes out would make the suite slow (#1483).
+    # The immediate half: the old token works right after a rotation, and the grace ends five
+    # minutes on (or when the runner's shortened grace ends, #1503).
     app = "confrotate"
     with ConformanceClient(base_url, token=_mint(owner, app), timeout=timeout) as old:
         new = _rotate(owner, app, revoke_previous=False)
         assert new.previous_valid_until is not None
         grace = new.previous_valid_until - new.issued_at
-        assert timedelta(minutes=4) < grace <= timedelta(minutes=5, seconds=5), grace
+        low, high = _expected_grace(rotation_grace)
+        assert low < grace <= high, grace
 
         space = new_space()
         during = old.post_messages(space, MessageBatch(messages=[_event(space, app)]))
         assert during.status_code == 202, during.text
+        with ConformanceClient(base_url, token=new.token, timeout=timeout) as fresh:
+            posted = fresh.post_messages(space, MessageBatch(messages=[_event(space, app)]))
+            assert posted.status_code == 202, posted.text
+
+
+def test_a_rotated_token_turns_401_when_its_grace_ends(
+    owner: ConformanceClient, base_url: str, timeout: float, rotation_grace: timedelta | None
+) -> None:
+    # A backend that kept previous tokens valid forever passes the test above (#1503). Waiting
+    # out five minutes is too slow, so this half needs the runner's shortened grace.
+    if rotation_grace is None:
+        pytest.skip("PPMA_CONFORMANCE_ROTATION_GRACE not set; the grace is too long to wait out")
+    app = "confexpire"
+    with ConformanceClient(base_url, token=_mint(owner, app), timeout=timeout) as old:
+        started = time.monotonic()
+        new = _rotate(owner, app, revoke_previous=False)
+        assert new.previous_valid_until is not None
+        low, high = _expected_grace(rotation_grace)
+        assert low < new.previous_valid_until - new.issued_at <= high
+        # Wait the runner's grace out from before the rotation, plus the bound's slack.
+        time.sleep(max(0.0, started + high.total_seconds() - time.monotonic()))
+        space = new_space()
+        after = old.post_messages(space, MessageBatch(messages=[_event(space, app)]))
+        _error("token past its grace", after, 401, UNAUTHORIZED)
         with ConformanceClient(base_url, token=new.token, timeout=timeout) as fresh:
             posted = fresh.post_messages(space, MessageBatch(messages=[_event(space, app)]))
             assert posted.status_code == 202, posted.text

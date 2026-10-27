@@ -26,6 +26,7 @@ from ppma.bootstrap.trust import engine_trust
 from ppma.core.calibration import Calibrator
 from ppma.core.commander.commander import Commander
 from ppma.core.commit import Committer
+from ppma.core.credentials import ROTATION_GRACE
 from ppma.core.expiry import ExpiryPolicy
 from ppma.core.facade import EpistemicCore, PluginSeed
 from ppma.core.ingestor.ingestor import Ingestor
@@ -445,6 +446,23 @@ def cache_price_ratio(environ: Mapping[str, str]) -> float:
     return value if math.isfinite(value) and value >= 1.0 else PRICE_RATIO
 
 
+ROTATION_GRACE_ENV = "PPMA_ROTATION_GRACE_SECONDS"
+"""How long a rotated app token stays valid, in seconds (default five minutes, ADR-0030).
+
+A test setting: ``scripts/conformance_serve.py`` shortens it so the conformance suite can watch
+a rotated token turn 401 when its grace ends (#1503). It is no part of the contract."""
+
+
+def rotation_grace(environ: Mapping[str, str]) -> timedelta:
+    """The rotation grace from the environment; the default for an unset or unusable value."""
+    raw = environ.get(ROTATION_GRACE_ENV, "").strip()
+    try:
+        seconds = float(raw)
+    except ValueError:
+        return ROTATION_GRACE
+    return timedelta(seconds=seconds) if math.isfinite(seconds) and seconds > 0 else ROTATION_GRACE
+
+
 WORKERS_ENV = "PPMA_WORKERS"
 """Mission Workers (ADR-0041, #910): on by default since #918; ``off`` turns them off, and a
 mission then runs fresh, with no transcript, as before #915."""
@@ -549,6 +567,7 @@ def wire_core(
     cache_price_ratio: float = PRICE_RATIO,
     missions_enabled: bool = False,
     files: FileReader | None = None,
+    rotation_grace: timedelta = ROTATION_GRACE,
 ) -> WiredCore:
     """Build the object graph over the shared stores (plan §9.2).
 
@@ -560,7 +579,8 @@ def wire_core(
     ``harness`` runs missions (default: ``AskHarness`` over ``agent``); ``default_zone`` is the
     user's timezone until the PPMA app reports one (#668). One ``SurfaceLayouts`` registry is
     shared by the Ingestor and the Commander, so every full-surface ask of a Core extends the
-    same stable base (#677); ``cache_price_ratio`` decides when it rebases.
+    same stable base (#677); ``cache_price_ratio`` decides when it rebases. ``rotation_grace``
+    is how long a rotated app token stays valid (:func:`rotation_grace`, #1503).
     """
     registry = PluginRegistry(state)
     policy = expiry or ExpiryPolicy()
@@ -603,6 +623,7 @@ def wire_core(
         default_zone=default_zone,
         files=files,
         missions_enabled=missions_enabled,
+        rotation_grace=rotation_grace,
     )
     return WiredCore(
         core=core,

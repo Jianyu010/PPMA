@@ -14,6 +14,7 @@ from .ci_lanes import DISPLAY_ZONE, WINDOW_DAYS, build_lanes, lane_of, parse
 from .ci_gates import parse_artifact as parse_gate_artifact, summary as gate_summary
 from .morning import PROOF_STEPS, build_morning, nightly_runs
 from .perf import collect as collect_perf
+from .review_rounds import collect as collect_review_rounds
 from .tagged import TaggedStore
 from .collectors import Context, collect_issues, collect_prs
 from .config import Config
@@ -387,6 +388,14 @@ def build_project(gh, repo, settings=None, *, history=None):
     except Exception as error:  # noqa: BLE001 - the perf panel must never break the export
         doc["sections"]["perf"] = {"status": "error", "data": None, "notes": [],
                                    "error": {"kind": "internal", "message": f"nightly perf: {type(error).__name__}"}}
+    try:
+        # How many OpenCode rounds a merged PR costs: one GraphQL search, so the panel
+        # cannot starve the run window it sits next to.
+        rounds = collect_review_rounds(gh, cfg, now)
+        doc["sections"]["review_rounds"] = {"status": "ok", "data": rounds, "notes": [], "error": None}
+    except Exception as error:  # noqa: BLE001 - the round panel must never break the export
+        doc["sections"]["review_rounds"] = {"status": "error", "data": None, "notes": [],
+                                            "error": {"kind": "internal", "message": f"review rounds: {type(error).__name__}"}}
     try:
         # The vocabulary only fills defaults; an unreadable copy must not hide Actions data.
         tagged.refresh_schema(gh.get_text_file, repo)

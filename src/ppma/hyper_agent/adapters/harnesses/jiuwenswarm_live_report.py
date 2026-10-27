@@ -195,7 +195,7 @@ def _restart_summary(report: Mapping[str, object]) -> str:
     lookup = cast(str, report["after_get_task"])
     expected = report["expected"]
     matches = (
-        listing != "task-listed" and lookup == "remote-error"
+        listing == "empty" and lookup == "remote-error"
         if expected == "lost"
         else listing == "task-listed" and lookup in TASK_STATES
     )

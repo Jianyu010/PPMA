@@ -111,12 +111,12 @@ def test_manifest_rejects_a_holding_tool_without_an_effect(client: ConformanceCl
 def test_an_unknown_effect_falls_back_and_a_malformed_one_fails(
     client: ConformanceClient,
 ) -> None:
-    unknown = _manifest(tools=[_tool("conformance.broadcast", effect="broadcast_to_all")])
-    response = client.put_manifest("conformance", unknown)
+    # Its own app id, so the shared ``conformance`` manifest stays as other tests expect (#1504).
+    app = "confeffect"
+    unknown = _manifest(app, tools=[_tool(f"{app}.broadcast", effect="broadcast_to_all")])
+    response = client.put_manifest(app, unknown)
     assert response.status_code == 200, response.text
-    assert ManifestReceipt.model_validate_json(response.text).app == "conformance"
+    assert ManifestReceipt.model_validate_json(response.text).app == app
 
-    malformed = _manifest(tools=[_tool("conformance.broadcast", effect="Broadcast")])
-    _assert_validation("malformed effect", client, "conformance", malformed)
-    # Leave the shared app on its plain manifest for the tests that follow.
-    assert client.put_manifest("conformance", conformance_manifest()).status_code == 200
+    malformed = _manifest(app, tools=[_tool(f"{app}.broadcast", effect="Broadcast")])
+    _assert_validation("malformed effect", client, app, malformed)
