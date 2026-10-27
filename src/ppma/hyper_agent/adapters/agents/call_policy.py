@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import random
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -39,6 +40,7 @@ from ppma.hyper_agent.ports import (
     AskRequest,
     BudgetExhaustedError,
     InferenceError,
+    TransientInferenceError,
     is_transient,
 )
 from ppma.hyper_agent.ports.errors import EngineUnavailableError
@@ -56,21 +58,36 @@ class CallPolicy:
     ``max_attempts`` counts the first try; the wait before attempt ``n + 1`` is
     ``min(max_delay, base_delay * 2**(n - 1))``. The default waits 2, 4, 8 and 16 s (30 s in
     all), long enough for the ssh tunnel to a model to reconnect (5-30 s, PPMA#200).
+
+    ``jitter`` spreads a wait by up to that fraction (``0.25``: +0-25 %) so callers sharing one
+    gateway do not retry in step. An engine's ``retry_after`` (a 429's ``Retry-After``) raises the
+    wait to at least that long, never above ``max_retry_after``; with that cap and the ask's wall
+    budget the sequence stays bounded.
     """
 
     max_attempts: int = 5
     base_delay: float = 2.0
     max_delay: float = 16.0
+    jitter: float = 0.0
+    max_retry_after: float = 30.0
 
     def __post_init__(self) -> None:
         if self.max_attempts < 1:
             raise ValueError("CallPolicy.max_attempts must be at least 1")
         if self.base_delay < 0 or self.max_delay < 0:
             raise ValueError("CallPolicy delays must not be negative")
+        if self.jitter < 0 or self.max_retry_after < 0:
+            raise ValueError("CallPolicy jitter and max_retry_after must not be negative")
 
-    def delay(self, attempt: int) -> float:
-        """Seconds to wait after failed attempt ``attempt`` before the next one."""
-        return float(min(self.max_delay, self.base_delay * (2.0 ** (attempt - 1))))
+    def delay(self, attempt: int, retry_after: float | None = None, roll: float = 0.0) -> float:
+        """Seconds to wait after failed attempt ``attempt`` before the next one.
+
+        ``roll`` in [0, 1) scales the jitter; ``retry_after`` is the engine's own request.
+        """
+        wait = min(self.max_delay, self.base_delay * (2.0 ** (attempt - 1)))
+        if retry_after is not None:
+            wait = max(wait, min(retry_after, self.max_retry_after))
+        return float(wait * (1.0 + self.jitter * roll))
 
 
 DEFAULT_CALL_POLICY = CallPolicy()
@@ -87,6 +104,7 @@ class CallPolicyAgent:
         policy: CallPolicy = DEFAULT_CALL_POLICY,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         ask_seconds: float = DEFAULT_ASK_SECONDS,
+        roll: Callable[[], float] = random.random,
     ) -> None:
         if not math.isfinite(ask_seconds) or ask_seconds <= 0:
             raise ValueError("CallPolicyAgent.ask_seconds must be a positive, finite number")
@@ -94,6 +112,7 @@ class CallPolicyAgent:
         self._clock = clock
         self._policy = policy
         self._sleep = sleep
+        self._roll = roll
         self._ask_seconds = ask_seconds
 
     @property
@@ -168,7 +187,11 @@ class CallPolicyAgent:
                                 exc.calls += failed_calls
                             raise
                         failed_calls += exc.calls if isinstance(exc, InferenceError) else 1
-                        delay = self._policy.delay(attempt)
+                        delay = self._policy.delay(
+                            attempt,
+                            exc.retry_after if isinstance(exc, TransientInferenceError) else None,
+                            self._roll() if self._policy.jitter else 0.0,
+                        )
                         if delay >= expires - loop.time() or not self._fits(request, delay):
                             if isinstance(exc, InferenceError):
                                 exc.calls += failed_calls - exc.calls

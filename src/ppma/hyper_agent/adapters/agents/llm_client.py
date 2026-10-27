@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -139,6 +140,22 @@ def post_json(
     return decoded
 
 
+def _retry_after(exc: urllib.error.HTTPError) -> float | None:
+    """The delay in seconds a ``Retry-After`` header names; ``None`` if absent or not a number.
+
+    The HTTP-date form is ignored: the call policy's own backoff applies then.
+    """
+    headers = exc.headers
+    raw = headers.get("Retry-After") if headers is not None else None
+    if raw is None:
+        return None
+    try:
+        seconds = float(raw)
+    except ValueError:
+        return None
+    return seconds if math.isfinite(seconds) and seconds >= 0 else None
+
+
 class LLMClient:
     """A minimal OpenAI-compatible ``/chat/completions`` client: one POST per call, no retry.
 
@@ -236,7 +253,10 @@ class LLMClient:
         except urllib.error.HTTPError as exc:
             transient = exc.code == 429 or 500 <= exc.code < 600
             error_type = LLMTransientError if transient else LLMError
-            raise error_type(f"chat-completions task={task} failed with HTTP {exc.code}") from exc
+            error = error_type(f"chat-completions task={task} failed with HTTP {exc.code}")
+            if isinstance(error, LLMTransientError):
+                error.retry_after = _retry_after(exc)
+            raise error from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise LLMTransientError(
                 f"chat-completions task={task} failed: {type(exc).__name__}"

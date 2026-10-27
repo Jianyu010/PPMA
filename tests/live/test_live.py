@@ -34,6 +34,7 @@ from ppma.api.local import LOCAL_SPACE
 from ppma.bootstrap import LLM_LANE_RETRY, build, build_llm_client
 from ppma.bootstrap.wiring import AGENT_HIDDEN_PATHS
 from ppma.core.flow.health import names_condition, suggests_doctor
+from ppma.hyper_agent.adapters.agents.call_policy import CallPolicy, CallPolicyAgent
 from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
 from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
 from ppma.hyper_agent.ports.ask import DEFAULT_ASK_SECONDS, Agent, AskAnswer, AskRequest
@@ -143,6 +144,21 @@ def _agent() -> Agent:
     if LIVE_AGENT == "openai":
         return OpenAIAgent(build_llm_client(AGENT_TIMEOUT), clock=_utcnow)
     raise ValueError(f"PPMA_LIVE_AGENT must be claude-code or openai, got {LIVE_AGENT!r}")
+
+
+# One mission ask rides out a gateway 429: five attempts, waits 5+10+20+30 s (65 s) at most (#1284).
+MISSION_CALL_POLICY = CallPolicy(max_attempts=5, base_delay=5.0, max_delay=30.0, jitter=0.25)
+
+
+def mission_agent(counter: Counting) -> CallPolicyAgent:
+    """``counter`` behind the call policy, as a served agent is: ``counter.started`` counts
+    attempts, ``counter.requests`` the one answered ask."""
+    return CallPolicyAgent(
+        counter,
+        clock=_utcnow,
+        policy=MISSION_CALL_POLICY,
+        ask_seconds=AGENT_TIMEOUT or DEFAULT_ASK_SECONDS,
+    )
 
 
 @asynccontextmanager

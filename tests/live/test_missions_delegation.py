@@ -14,7 +14,7 @@ from ppma.hyper_agent.ports.harness import DispatchOutcome
 from tests.api import helpers
 from tests.api import system_helpers as v0
 from tests.api.test_missions_delegation import REQUEST, _agent
-from tests.live.test_live import Counting
+from tests.live.test_live import MISSION_CALL_POLICY, Counting, mission_agent
 from tests.live.test_live import _agent as live_agent
 from tests.live.test_missions_cadence import LiveMissionHarness
 from tests.scenarios.missions_observation import observe
@@ -29,7 +29,7 @@ async def test_real_engine_delegates_request_and_core_review_is_visible(
 ) -> None:
     monkeypatch.setenv("PPMA_MISSIONS", "on")
     counter = Counting(live_agent())
-    harness = LiveMissionHarness(counter)
+    harness = LiveMissionHarness(mission_agent(counter))
     async with v0.v0_backend(tmp_path, _agent()) as app:
         host = app.state.runtime.mission_host
         assert host is not None
@@ -50,7 +50,10 @@ async def test_real_engine_delegates_request_and_core_review_is_visible(
             return next((r for r in staged.values() if r["reviewed"]), None)
 
         staged = await v0.wait_for(reviewed, timeout=300)
-        assert counter.started == 1, "one real mission ask; no unbounded retry or live Core calls"
+        assert len(counter.requests) == 1, (
+            "one answered mission ask; only the call policy retries it"
+        )
+        assert 1 <= counter.started <= MISSION_CALL_POLICY.max_attempts
         assert counter.requests[0].task == "mission.run"
         assert harness.results[0].outcome is DispatchOutcome.COMPLETED
         assert harness.results[0].report.strip()
@@ -68,6 +71,6 @@ async def test_real_engine_delegates_request_and_core_review_is_visible(
             commander_dispatched=True,
             core_reviewed=staged["reviewed"] is True,
             lifecycle=final["lifecycle"],
-            real_mission_calls=counter.started,
+            real_mission_calls=len(counter.requests),
             engine=counter.name,
         )
