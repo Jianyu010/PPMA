@@ -179,6 +179,10 @@ class _Plan:
     """What ending them writes besides the task: the routes it may no longer deliver on."""
     end_deletes: tuple[str, ...] = ()
     """The lock keys an ended task releases, so a dead mission holds no business mutex."""
+    late_starts: frozenset[str] = frozenset()
+    """Owed START/RESUME intents of tasks whose lifetime ran out, ended or held: the commit
+    blocks each of them, and the survey does not hand one over, so a mission past its deadline
+    is never started by a re-delivery (PPMA#171, #1761 review F6)."""
 
 
 class MissionRecovery:
@@ -206,9 +210,9 @@ class MissionRecovery:
     async def survey(self, space: str) -> MissionSurvey:
         """Read what a restart must act on; no write, no clock read that changes anything.
 
-        ``owed`` is what the survey hands over, so an intent of a task the same survey reports as
-        ended is not owed: the commit blocks it, and delivering a start for a mission just declared
-        over is the re-delivery §17.5 exists to prevent (#1761 review F5).
+        ``owed`` is what the survey hands over, so an intent the same survey's commit blocks is
+        not owed: the start of a task whose lifetime ran out — whether that start is ended or
+        held — is the re-delivery §17.5 exists to prevent (#1761 review F5, F6).
         """
         plan = _plan(await self._read(space), now=self._clock())
         ended = {task.task_id for task in plan.ends}
@@ -216,7 +220,11 @@ class MissionRecovery:
             space=space,
             inspect=tuple(item.attempt.attempt_id for item in plan.inspect),
             resume=tuple(item.task.task_id for item in plan.resume),
-            owed=tuple(record.message_id for record in plan.owed if record.task_id not in ended),
+            owed=tuple(
+                record.message_id
+                for record in plan.owed
+                if record.task_id not in ended and record.message_id not in plan.late_starts
+            ),
             scans=plan.scans,
             held=tuple(f"{task_id}{HELD_SEPARATOR}{reason}" for task_id, reason in plan.held),
             ended=tuple(task.task_id for task in plan.ends),
@@ -238,7 +246,7 @@ class MissionRecovery:
         attempts = _rearmed(plan, now=now)
         ended = {task.task_id for task in plan.ends}
         intents = (
-            *_rearmed_owed(plan.owed, now=now, ended=ended),
+            *_rearmed_owed(plan.owed, now=now, ended=ended, late=plan.late_starts),
             *(item.intent for item in started),
         )
         if not (attempts or intents or plan.ends):
@@ -400,6 +408,8 @@ def _plan(records: _Records, *, now: datetime) -> _Plan:
         ends=ends,
         end_records=_retired_routes(records, ended, now=now),
         end_deletes=_held_locks(records, ended),
+        # Every task whose lifetime ran out, ended or held: a start owed for either is never sent.
+        late_starts=_late_starts(records, ended | set(blocked)),
     )
 
 
@@ -844,22 +854,47 @@ def _rearmed(plan: _Plan, *, now: datetime) -> tuple[MissionAttempt, ...]:
     return tuple(rearmed)
 
 
+def _late_starts(records: _Records, expired: Collection[str]) -> frozenset[str]:
+    """The owed start/resume intents of a task whose lifetime ran out (§17.5, PPMA#171).
+
+    Only a start or resume is withheld: a stop or pause still reaches a task whose execution may
+    be live, because the restart must still be able to stop it (§18). An intent that names no
+    control at all — a watch wake, say — is left alone for the same reason: it starts nothing.
+    """
+    starts = {ControlOperation.START, ControlOperation.RESUME}
+    operations = {control.control_id: control.operation for control in records.controls}
+    late: list[str] = []
+    for record in records.outbox:
+        if record.task_id not in expired or record.state is OutboxState.DONE:
+            continue
+        if record.control_id is None:
+            continue
+        if operations.get(record.control_id) in starts:
+            late.append(record.message_id)
+    return frozenset(late)
+
+
 def _rearmed_owed(
-    owed: Sequence[MissionOutbox], *, now: datetime, ended: Collection[str] = ()
+    owed: Sequence[MissionOutbox],
+    *,
+    now: datetime,
+    ended: Collection[str] = (),
+    late: Collection[str] = (),
 ) -> tuple[MissionOutbox, ...]:
     """The owed intents a restart re-arms NOW, under their own message id (§17 step 5, R02).
 
     A ``sent`` or ``acked`` intent becomes ``pending`` again so the same id is re-sent and the
     receiver deduplicates it; ``sent_at``/``acked_at`` are history and stay. A ``blocked`` intent
     is deliberately not re-armed: its refusal was not retryable. An intent owed by a task this
-    same restart ends is blocked instead of re-armed, so a mission past its lifetime is never
-    started by a re-delivery (PPMA#171).
+    same restart ends is blocked instead of re-armed, and so is a start or resume owed by a task
+    whose lifetime ran out but that the restart must hold — a mission past its lifetime is never
+    started by a re-delivery, whether the restart ended it or only could not (§18, PPMA#171).
     """
     rearmed: list[MissionOutbox] = []
     for record in owed:
         if record.state is OutboxState.BLOCKED:
             continue
-        if record.task_id in ended:
+        if record.task_id in ended or record.message_id in late:
             rearmed.append(
                 record.model_copy(
                     update={

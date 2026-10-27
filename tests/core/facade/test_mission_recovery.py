@@ -214,6 +214,30 @@ def _outbox(
     )
 
 
+def _control(
+    control_id: str,
+    message_id: str,
+    *,
+    task_id: str = "task-1",
+    operation: ControlOperation = ControlOperation.START,
+    at: datetime = NOW,
+) -> MissionControl:
+    """One committed control, already handed its own send intent by the same commit."""
+    return MissionControl(
+        control_id=control_id,
+        message_id=message_id,
+        task_id=task_id,
+        operation=operation,
+        request_revision=1,
+        current_epoch=1,
+        target_epoch=1,
+        commit_ref=f"commit:{control_id}",
+        state=ControlState.COMMITTED,
+        created_at=at,
+        updated_at=at,
+    )
+
+
 def _route(
     route_id: str,
     task_id: str,
@@ -1266,6 +1290,76 @@ async def test_a_restart_holds_an_expired_task_whose_execution_is_unproven() -> 
     assert stored is not None
     assert MissionTask.model_validate(stored).lifecycle is TaskLifecycle.RUNNING
     assert await _stored(state, keys.lock_key("code:repo/A:pr/2")) is not None
+
+
+@pytest.mark.anyio
+async def test_a_held_expired_task_is_never_started_by_a_re_delivery() -> None:
+    """#1761 review F6: a lifetime that ran out withholds its start even when it cannot end it.
+
+    The expired task's execution is unproven, so this restart holds it instead of ending it. The
+    start that task still owed would then be re-armed and re-sent, beginning a mission the deadline
+    already forbade, so it is blocked with the deadline as its cause and is not handed over as
+    owed. The stop it also owed is re-armed: that execution may still be live (§18).
+    """
+    task_id = _uid("task-lifetime-held")
+    recovery, state, seam = await _harness(
+        _task(
+            task_id,
+            lifecycle=TaskLifecycle.RUNNING,
+            execution=ExecutionCondition.UNKNOWN,
+            binding=_binding("attempt-lifetime-held", status=ExecutionCondition.UNKNOWN),
+            checkpoint_ref="cp-held",
+            deadline_at=NOW - timedelta(seconds=1),
+        ),
+        _attempt("attempt-lifetime-held", task_id, ExecutionCondition.UNKNOWN),
+        _control(
+            "control-start", "message-start", task_id=task_id, operation=ControlOperation.START
+        ),
+        _control(
+            "control-revoke", "message-revoke", task_id=task_id, operation=ControlOperation.REVOKE
+        ),
+        _outbox(
+            "message-start",
+            task_id=task_id,
+            control_id="control-start",
+            state=OutboxState.SENT,
+            sent_at=NOW - timedelta(seconds=5),
+        ),
+        _outbox(
+            "message-revoke",
+            task_id=task_id,
+            control_id="control-revoke",
+            state=OutboxState.SENT,
+            sent_at=NOW - timedelta(seconds=4),
+        ),
+    )
+
+    survey = await recovery.survey(SPACE)
+    assert survey.ended == ()
+    assert survey.owed == ("message-revoke",)
+    assert f"{task_id}: mission deadline expired while its execution is unproven" in survey.held
+
+    await recovery.resume(SPACE)
+    assert seam.commits == 1
+    written = {
+        record.message_id: record.state
+        for record in seam.plans[0].intents
+        if record.kind is OutboxKind.CONTROL
+    }
+    assert written == {
+        "message-start": OutboxState.BLOCKED,
+        "message-revoke": OutboxState.PENDING,
+    }
+
+    start = await _stored(state, keys.outbox_key("message-start"))
+    assert start is not None
+    assert start["state"] == OutboxState.BLOCKED.value
+    assert start["blocked_cause"] == mission_recovery.DEADLINE_REASON
+
+    revoke = await _stored(state, keys.outbox_key("message-revoke"))
+    assert revoke is not None
+    assert revoke["state"] == OutboxState.PENDING.value
+    assert datetime.fromisoformat(revoke["next_due_at"]) == NOW
 
 
 @pytest.mark.anyio
