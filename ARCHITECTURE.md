@@ -45,15 +45,17 @@ The second panel follows one trigger into a running mission (#1030, ADR-0044). T
 component map cannot show are drawn there:
 
 - **The subscription rule source is the commit.** Core commits a mission's routes the way it
-  commits filters, and both reach the ingress on one committed channel, so the router never acts
-  on a rule the Core does not have.
+  commits filters, and both arrive on one committed channel, so nothing acts on a rule the Core
+  does not have. They are not applied at the ingress: routes are scanned at the doorbell and
+  filters in the IntakeFilter (§14.2), so the panel's "Runtime ingress" only records and routes.
 - **A subscribed event is copied, not diverted.** It enters the Missions mailbox and still
   continues to the IntakeFilter and the Core: memory stays complete and the Commander does not
   react to the same event twice.
-- **The Worker stays the task state of record.** Missions' `task_manager` only caches committed
-  state and keeps run-local progress, so there is no second source of truth. The boxes that used
-  to collide are named for their jobs: Missions mailbox and Core facade (both read "proxy"), and
-  Missions lifecycle (read "runtime", next to the Runtime component).
+- **The task record stays in Core.** The committed `MissionTask` owns lifecycle, epoch, revision,
+  scopes and binding; Missions' `task_manager` executes it and only caches committed state, and
+  the Worker holds the work checkpoint and transcript, so there is no second source of truth.
+  The two boxes the plan called "proxy" are named for their jobs: Missions mailbox and Core
+  facade, with the missions lifecycle running in `task_manager`.
 
 ### 2.1 The four directions
 
