@@ -1587,9 +1587,9 @@ def assemble(
     # position-based holder links, so deleting issued drafts would corrupt their indices.
     # Only an accepted control narrows the answer; a refused one leaves unrelated notices.
     commands, claimed = _without_control_claims(answer.commands, missions, space_view)
-    for draft in claimed:
+    for dropped in claimed:
         work.miss(
-            f"{draft.target}.{draft.type}",
+            f"{dropped.target}.{dropped.type}",
             "mission control: not sent; it announces the requested control before Core "
             "confirmation, and the Core sends its own result",
         )
