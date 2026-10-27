@@ -85,7 +85,7 @@ def test_manual_gui_report_exercises_the_canonical_fake_scenario_runner() -> Non
     assert "CANDIDATE_SHA: ${{ github.sha }}" in workflow
     assert "python -m tests.scenarios run" in workflow
     assert "--tier weekly --backend fake --agent fake --agent-model fake" in workflow
-    assert "--platform linux --max-calls 0 --out .ppma/gui-results/scenario-runner" in workflow
+    assert "--platform linux --max-calls 0 --gui --out .ppma/gui-results/scenario-runner" in workflow
     assert 'report.get("observed_calls_used") != 0' in workflow
     assert '("gui-controls", "web-request-box")' in workflow
     assert '("gui-controls", "settings-controls")' in workflow
