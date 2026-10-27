@@ -97,6 +97,14 @@ def test_options_shape_requires_two_unique_options() -> None:
         OptionsShape(("a", "a"))
 
 
+def test_options_shape_abstain_is_one_of_the_options() -> None:
+    """#155: the abstain label is in the closed set, so a model cannot invent another one."""
+    assert OptionsShape(("attend", "ignore", "unsure"), abstain="unsure").abstain == "unsure"
+    assert OptionsShape(("a", "b")).abstain is None
+    with pytest.raises(ValueError, match="abstain must be one of options"):
+        OptionsShape(("a", "b"), abstain="unsure")
+
+
 def test_json_shape_holds_the_schema() -> None:
     shape = JsonShape({"type": "object"})
     assert shape.schema == {"type": "object"}

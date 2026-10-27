@@ -27,7 +27,8 @@ R3 failures a timeout, HTTP 429/5xx and a dropped connection are ``TransientInfe
             bare exception; no error message carries the prompt or question text.
 R4 honesty  ``calibrated is False``; a non-empty, stable ``provenance.adapter`` (the adapter's
             ``name``, or the marks a wrapper states for its two probes); a timezone-aware
-            ``provenance.at``; a ``usage`` with non-negative numbers.
+            ``provenance.at``; a ``usage`` with non-negative numbers; a model version that is
+            either honest or absent, and a non-negative measured latency (#155).
 R5 budget   ``AskBudget.max_seconds`` bounds the call: an engine slower than it fails transiently.
 R6 spent    an engine that reports its money or token cap reached raises ``BudgetExhaustedError``
             (permanent; ADR-0028 §5), never a plain permanent error.
@@ -37,6 +38,8 @@ R8 trust    sensitivity labels never change an adapter's answer; behind ``Cleare
             the engine is not cleared for is refused with ``NotClearedError`` (ADR-0033).
 R9 cut off  an engine that stops twice at ``AskBudget.max_tokens`` with an incomplete answer
             raises :class:`AnswerShapeError`; a cut answer is never returned (#688).
+R10 abstain an ``OptionsShape`` that names an abstain option reports ``abstained`` exactly when
+            the engine chose it (#155); no other option, and no other shape, does.
 
 Every check raises ``AssertionError`` with a clear message on a violation.
 """
@@ -348,6 +351,30 @@ def check_options_shape(agent_factory: ScriptedAgentFactory) -> None:
         f"options shape: the engine chose {CHOSEN_OPTION!r} but it is not the most likely: "
         f"{dict(answer.options)}"
     )
+    assert answer.abstained is False, (
+        "options shape: abstained must be False when the shape names no abstain option"
+    )
+
+
+def check_abstain(agent_factory: ScriptedAgentFactory) -> None:
+    """R10 (#155): the abstain option is reported as an abstention, and only that option is.
+
+    The engine declines by naming the option the shape calls ``abstain``; the answer then says
+    ``abstained`` so the Core can apply its own rule. Any other option is an ordinary choice, and
+    a shape without an abstain option never reports one.
+    """
+    abstain_shape = OptionsShape(OPTIONS, abstain=CHOSEN_OPTION)
+    answer = _ask(agent_factory(EngineScript.ok_option(CHOSEN_OPTION)), _request(abstain_shape))
+    assert answer.abstained is True, (
+        f"abstain: the engine named {CHOSEN_OPTION!r}, the shape's abstain option, "
+        f"but abstained is {answer.abstained!r}"
+    )
+    chosen = "attend"
+    answer = _ask(agent_factory(EngineScript.ok_option(chosen)), _request(abstain_shape))
+    assert answer.abstained is False, (
+        f"abstain: the engine named {chosen!r}, an ordinary option, "
+        f"but abstained is {answer.abstained!r}"
+    )
 
 
 def check_one_reask(agent_factory: ScriptedAgentFactory) -> None:
@@ -426,6 +453,18 @@ def check_honesty(
         assert usage.input_tokens >= 0, "honesty: input_tokens must be non-negative"
         assert usage.output_tokens >= 0, "honesty: output_tokens must be non-negative"
         assert usage.cost_usd >= 0.0, "honesty: cost_usd must be non-negative"
+    version = first.provenance.model_version
+    assert version is None or version.strip(), (
+        "honesty: provenance.model_version must be a non-empty string or None (#155)"
+    )
+    latency = first.provenance.latency_ms
+    assert latency is None or latency >= 0.0, (
+        f"honesty: provenance.latency_ms must be non-negative, got {latency!r} (#155)"
+    )
+    calibration = first.provenance.calibration_set_version
+    assert calibration is None or calibration.strip(), (
+        "honesty: a named calibration set must be a non-empty version (#155)"
+    )
 
 
 def check_budget(agent_factory: ScriptedAgentFactory) -> None:
@@ -534,6 +573,10 @@ class AgentConformance:
         """R1: ``OptionsShape`` answers are a probability per option."""
         check_options_shape(agent_factory)
 
+    def test_abstain(self, agent_factory: ScriptedAgentFactory) -> None:
+        """R10: the abstain option is reported as an abstention (#155)."""
+        check_abstain(agent_factory)
+
     def test_one_reask(self, agent_factory: ScriptedAgentFactory) -> None:
         """R2: one shape failure is re-asked once; two are permanent."""
         check_one_reask(agent_factory)
@@ -596,6 +639,7 @@ __all__ = [
     "EngineScript",
     "ScriptedAgentFactory",
     "UnsupportedScript",
+    "check_abstain",
     "check_budget",
     "check_cut_off",
     "check_failure_classes",

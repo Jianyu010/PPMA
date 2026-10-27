@@ -102,6 +102,9 @@ class ProvenancePayload(_Payload):
     at: datetime
     request_id: str | None = None
     opened: tuple[str, ...] | None = None
+    model_version: str | None = None
+    latency_ms: float | None = None
+    calibration_set_version: str | None = None
 
     @field_validator("at")
     @classmethod
@@ -153,6 +156,9 @@ def provenance_payload(provenance: ModelProvenance) -> ProvenancePayload:
         at=provenance.at,
         request_id=provenance.request_id,
         opened=provenance.opened,
+        model_version=provenance.model_version,
+        latency_ms=provenance.latency_ms,
+        calibration_set_version=provenance.calibration_set_version,
     )
 
 
@@ -164,6 +170,9 @@ def provenance_from_payload(payload: ProvenancePayload) -> ModelProvenance:
         at=payload.at,
         request_id=payload.request_id,
         opened=payload.opened,
+        model_version=payload.model_version,
+        latency_ms=payload.latency_ms,
+        calibration_set_version=payload.calibration_set_version,
     )
 
 
@@ -197,6 +206,8 @@ class AskPayload(_Payload):
     usage: UsagePayload
     provenance: ProvenancePayload
     calls: int = 1
+    abstained: bool = False
+    """The engine chose the shape's abstain option (#155); absent in older cassettes."""
 
     @field_validator("options")
     @classmethod

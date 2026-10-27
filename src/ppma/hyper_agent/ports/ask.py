@@ -93,15 +93,24 @@ class JsonShape:
 
 @dataclass(frozen=True, slots=True)
 class OptionsShape:
-    """The answer names exactly one of ``options`` (the System-1 shape): >= 2, unique."""
+    """The answer names exactly one of ``options`` (the System-1 shape): >= 2, unique.
+
+    ``abstain`` names the option that means "no choice" (#155): the engine declines instead of
+    guessing, and the answer says so (``AskAnswer.abstained``). It is one of ``options``, so the
+    closed set stays closed and a model cannot invent an extra label; the Core decides what an
+    abstention means for its task (a rule, an escalation), never HyperAgent (ADR-0028 §7).
+    """
 
     options: tuple[str, ...]
+    abstain: str | None = None
 
     def __post_init__(self) -> None:
         if len(self.options) < 2:
             raise ValueError("OptionsShape.options must contain at least two options")
         if len(set(self.options)) != len(self.options):
             raise ValueError("OptionsShape.options must be unique")
+        if self.abstain is not None and self.abstain not in self.options:
+            raise ValueError("OptionsShape.abstain must be one of options")
 
 
 AnswerShape = TextShape | JsonShape | OptionsShape
@@ -188,7 +197,9 @@ class AskAnswer:
     ``json`` for a ``JsonShape`` (already validated against the schema), ``options`` (a
     probability per option) for an ``OptionsShape``. ``calibrated`` follows invariant 10: a
     model's own confidence is never calibrated. ``calls`` counts the model calls made (a re-ask
-    after a shape failure is a second call).
+    after a shape failure is a second call). ``abstained`` is set when the engine chose the
+    option ``OptionsShape.abstain`` names (#155): the probabilities still describe the answer,
+    but the engine declined to decide, and the Core applies its own rule for that task.
     """
 
     text: str | None
@@ -198,6 +209,7 @@ class AskAnswer:
     provenance: ModelProvenance
     usage: Usage
     calls: int = 1
+    abstained: bool = False
 
 
 class Agent(Protocol):
