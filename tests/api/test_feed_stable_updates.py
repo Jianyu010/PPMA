@@ -1,0 +1,785 @@
+"""The Feed stays still while PPMA works in the background (#1528).
+
+The blink this file pins: an app-list poll whose traffic timestamps changed called ``onCount`` with
+the same number, the home screen redrew the whole Feed, every card was created afresh and
+``.card { animation: rise }`` played again — a flash, a lost caret, a closed Details panel.
+
+These tests run the real modules against a recording DOM that counts every structural write, so
+"nothing changed" is a number: a background read must write **zero** nodes, keep the same
+``<article>`` per item, and keep a free-text answer's node, text and open panels.
+"""
+
+import json
+import shutil
+import subprocess
+
+import pytest
+
+from ppma.api.gui import ASSETS
+
+pytestmark = pytest.mark.skipif(
+    shutil.which("node") is None, reason="needs node for GUI interactions"
+)
+
+# One recording DOM for every case: it keeps parent/child links the way a browser does (so keyed
+# moves are real moves) and counts every structural or attribute write.
+HARNESS = r"""
+import assert from "node:assert/strict";
+
+let writes = 0;
+const writeLog = [];
+const wrote = (what) => { writes += 1; writeLog.push(what); };
+
+class TestNode {
+  constructor(tag, text = null) {
+    this.tag = tag; this.text = text; this.children = []; this.parent = null;
+    this.attrs = {}; this.events = {}; this.dataset = {}; this.style = {};
+    this.className = ""; this.hidden = false; this.isConnected = true; this.value = "";
+    this.scrollHeight = 40;
+    const node = this;
+    this.classList = {
+      add: (name) => {
+        const names = [...node.className.split(" ").filter(Boolean), name];
+        node.className = [...new Set(names)].join(" ");
+      },
+      remove: (name) => {
+        node.className = node.className.split(" ").filter((c) => c && c !== name).join(" ");
+      },
+      toggle: (name, on) => {
+        const wanted = on === undefined ? !node.classList.contains(name) : on;
+        if (wanted) node.classList.add(name); else node.classList.remove(name);
+      },
+      contains: (name) => node.className.split(" ").includes(name),
+    };
+  }
+  append(child) { wrote("append"); child.parent = this; this.children.push(child); return child; }
+  insertBefore(child, ref) {
+    wrote("insertBefore");
+    const from = child.parent?.children.indexOf(child) ?? -1;
+    if (from >= 0) child.parent.children.splice(from, 1);
+    const at = ref == null ? this.children.length : this.children.indexOf(ref);
+    this.children.splice(at < 0 ? this.children.length : at, 0, child);
+    child.parent = this;
+    return child;
+  }
+  remove() {
+    wrote("remove");
+    const from = this.parent?.children.indexOf(this) ?? -1;
+    if (from >= 0) this.parent.children.splice(from, 1);
+    this.parent = null;
+    return this;
+  }
+  replaceChildren() {
+    wrote("replaceChildren");
+    for (const child of this.children) child.parent = null;
+    this.children = [];
+  }
+  setAttribute(k, v) { wrote("setAttribute:" + k); this.attrs[k] = String(v); }
+  removeAttribute(k) { wrote("removeAttribute:" + k); delete this.attrs[k]; }
+  getAttribute(k) { return this.attrs[k] ?? null; }
+  addEventListener(k, fn) { (this.events[k] ??= []).push(fn); }
+  removeEventListener(k, fn) { this.events[k] = (this.events[k] ?? []).filter((f) => f !== fn); }
+  dispatch(type, event = {}) { for (const fn of this.events[type] ?? []) fn(event); }
+  click() { this.dispatch("click", { currentTarget: this }); }
+  focus() { document.activeElement = this; }
+  setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
+  scrollIntoView() {}
+  get textContent() { return this.text ?? this.children.map((c) => c.textContent).join(""); }
+  set textContent(value) { this.children = []; this.text = String(value); }
+  flatten() { return [this, ...this.children.flatMap((c) => c.flatten())]; }
+  matches(selector) {
+    // ".card", "article", "input.input" — enough of CSS for what the page asks for.
+    return selector.split(",").some((part) =>
+      part.trim().split(/(?=[.#])/).every((bit) => {
+        if (!bit) return true;
+        if (bit.startsWith(".")) return this.classList.contains(bit.slice(1));
+        if (bit.startsWith("#")) return this.attrs.id === bit.slice(1);
+        return this.tag === bit;
+      }));
+  }
+  querySelectorAll(selector) {
+    return this.flatten().filter((n) => n !== this && n.matches(selector));
+  }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
+}
+
+globalThis.Node = TestNode;
+const pageEvents = new Map();
+globalThis.document = {
+  activeElement: null,
+  hidden: false,
+  body: new TestNode("body"),
+  createElement: (tag) => new TestNode(tag),
+  createElementNS: (_, tag) => new TestNode(tag),
+  createTextNode: (text) => new TestNode("text", String(text)),
+  addEventListener(type, fn) { pageEvents.set(type, [...(pageEvents.get(type) ?? []), fn]); },
+  removeEventListener(type, fn) {
+    pageEvents.set(type, (pageEvents.get(type) ?? []).filter((f) => f !== fn));
+  },
+  dispatch(type, event = {}) { for (const fn of pageEvents.get(type) ?? []) fn(event); },
+};
+const windowEvents = new Map();
+globalThis.window = {
+  location: { search: "" },
+  localStorage: { getItem: () => "en", setItem() {}, removeItem() {} },
+  setTimeout, clearTimeout, setInterval, clearInterval,
+  addEventListener(type, fn) { windowEvents.set(type, [...(windowEvents.get(type) ?? []), fn]); },
+  removeEventListener(type, fn) {
+    windowEvents.set(type, (windowEvents.get(type) ?? []).filter((f) => f !== fn));
+  },
+  dispatch(type, event = {}) { for (const fn of windowEvents.get(type) ?? []) fn(event); },
+  matchMedia: () => ({ matches: scenario.reducedMotion }),
+  requestAnimationFrame: (fn) => setTimeout(() => fn(performance.now()), 0),
+  cancelAnimationFrame: (id) => clearTimeout(id),
+};
+globalThis.requestAnimationFrame = window.requestAnimationFrame;
+globalThis.cancelAnimationFrame = window.cancelAnimationFrame;
+
+// What PPMA answers: the list the next read sees, and the stream a test pushes frames into.
+const scenario = { items: [], apps: [], failList: false, failStream: false, listGate: null,
+  reducedMotion: false };
+const stream = { controller: null };
+globalThis.why = null;
+globalThis.fetch = async (url, init = {}) => {
+  if (url === "/_local/feed") {
+    const snapshot = scenario.items; // what this read will answer, even if it is held
+    if (scenario.listGate) await scenario.listGate;
+    if (scenario.failList) return Response.json({ detail: "PPMA is restarting" }, { status: 503 });
+    return Response.json(snapshot);
+  }
+  if (url === "/_local/apps") return Response.json(scenario.apps);
+  if (url === "/_local/feed/events") {
+    if (scenario.failStream) throw new Error("stream refused");
+    const body = new ReadableStream({ start(controller) { stream.controller = controller; } });
+    return new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+  }
+  if (url.startsWith("/_local/feed/") && url.endsWith("/why")) {
+    return Response.json(globalThis.why ?? { rationale: "Because you said so.", basis: [] });
+  }
+  if (url.startsWith("/_local/feed/")) return Response.json({}, { status: 204 });
+  throw Error("Unexpected " + url);
+};
+
+const { setSetupToken, sources } = await import(__CLIENT__);
+setSetupToken("owner");
+const { renderFeed } = await import(__FEED__);
+globalThis.sources = sources;
+globalThis.renderFeed = renderFeed;
+
+const settle = async () => {
+  for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
+};
+const encode = (text) => new TextEncoder().encode(text);
+const push = async (items) => {
+  scenario.items = items;
+  try { stream.controller?.enqueue(encode("data: " + JSON.stringify(items) + "\n\n")); } catch {}
+  await settle();
+};
+const heartbeat = async () => {
+  try { stream.controller?.enqueue(encode(": waiting\n\n")); } catch {}
+  await settle();
+};
+globalThis.settle = settle;
+globalThis.push = push;
+globalThis.heartbeat = heartbeat;
+// The page a test starts from: its first read answers `items` (the render asks for it at once).
+globalThis.pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// Another module of the same GUI, loaded from next to feed.js.
+globalThis.importFromGui = (name) => import(new URL(name, __FEED__).href);
+globalThis.start = async (first = [], { linked = () => 1, openApps = () => {} } = {}) => {
+  scenario.items = first;
+  const root = new TestNode("root");
+  const app = renderFeed(root, { openApps, linked });
+  await settle();
+  return { root, app };
+};
+globalThis.probe = {
+  get writes() { return writes; },
+  get log() { return [...writeLog]; },
+  // A short account of the writes, for assertion messages; the full log stays on `log`.
+  get summary() {
+    const head = writeLog.slice(0, 12).join(",");
+    return writes + (writeLog.length > 12 ? ` writes (${head},…)` : ` writes (${head})`);
+  },
+  reset() { writes = 0; writeLog.length = 0; },
+};
+globalThis.articles = (root) => root.flatten().filter((n) => n.tag === "article");
+globalThis.articleOf = (root, id) => articles(root).find((n) => n.dataset.item === id);
+globalThis.byText = (root, tag, text) =>
+  root.flatten().find((n) => n.tag === tag && n.textContent === text);
+globalThis.items = {
+  notice: { id: "n1", kind: "notification", app: "mail", decision_id: "d1",
+    created_at: "2026-10-26T09:00:00Z", title: "Two mails from your tutor", body: "Nothing to do.",
+    status: "done", severity: "info", options: null, allow_free_text: false, link: null,
+    answer: null },
+  other: { id: "n2", kind: "brief", app: "calendar", decision_id: null,
+    created_at: "2026-10-26T08:00:00Z", title: "Your day", body: "Three meetings.",
+    status: "done", severity: "warning", options: null, allow_free_text: false, link: null,
+    answer: null },
+  question: { id: "q1", kind: "question", app: "inbox", decision_id: "d2",
+    created_at: "2026-10-26T10:00:00Z", title: "Move the review?",
+    body: "A long explanation. " + "y".repeat(260), status: "pending", severity: "warning",
+    options: ["Move it", "Keep it"], allow_free_text: true, link: null, answer: null },
+};
+"""
+
+
+def run(body: str, *, timeout: int = 40) -> str:
+    """Run one case against the real modules in node; the harness is shared."""
+    script = HARNESS.replace("__CLIENT__", json.dumps((ASSETS / "js" / "client.js").as_uri()))
+    script = script.replace("__FEED__", json.dumps((ASSETS / "js" / "feed.js").as_uri()))
+    result = subprocess.run(
+        ["node", "--input-type=module", "-e", script + body],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=timeout,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+def test_a_background_read_with_nothing_new_writes_nothing() -> None:
+    """F01/F02/F04: the same list, a heartbeat and an explicit redraw touch no node."""
+    run(
+        r"""
+      const { root, app } = await start([items.notice, items.question]);
+      const notice = articleOf(root, "n1");
+      const question = articleOf(root, "q1");
+      assert.ok(notice && question, "the first list drew the cards");
+
+      probe.reset();
+      await heartbeat();                       // ": waiting", no data
+      await push([items.notice, items.question]); // a poll that found the same list
+      await push([items.notice, items.question]);
+      app.redraw();                            // what a linked-count change used to do
+      app.redraw();
+      assert.equal(probe.writes, 0, "a background read wrote nodes: " + probe.summary);
+      assert.equal(articleOf(root, "n1"), notice, "the same article");
+      assert.equal(articleOf(root, "q1"), question, "the same article");
+      assert.equal(articles(root).filter((n) => n.classList.contains("is-new")).length, 0,
+        "history never plays the entry animation");
+
+      // The same items with the JSON keys in another order and unknown fields added: a different
+      // string, the same picture.
+      const reordered = [
+        { unknown: "x", answer: null, title: items.notice.title, id: "n1", kind: "notification",
+          app: "mail", decision_id: "d1", created_at: items.notice.created_at,
+          body: items.notice.body,
+          status: "done", severity: "info", options: null, allow_free_text: false, link: null },
+        { extra: 1, ...items.question },
+      ];
+      await push(reordered);
+      assert.equal(probe.writes, 0, "key order or unknown fields rebuilt a card: " + probe.summary);
+      assert.equal(articleOf(root, "n1"), notice);
+      assert.equal(articleOf(root, "q1"), question);
+      app.dispose();
+      console.log("ok");
+    """
+    )
+
+
+def test_a_new_message_enters_once_and_never_again() -> None:
+    """F05/F06: one new item animates alone; later updates patch it without re-entering."""
+    run(
+        r"""
+      const { root, app } = await start([items.notice]);
+      const first = articleOf(root, "n1");
+      assert.ok(first);
+
+      probe.reset();
+      await push([items.notice, items.other]);
+      const second = articleOf(root, "n2");
+      assert.ok(second, "the new message is on the page");
+      assert.ok(second.classList.contains("is-new"), "and enters once");
+      assert.ok(!articleOf(root, "n1").classList.contains("is-new"),
+        "the old card does not re-enter");
+      assert.equal(articleOf(root, "n1"), first, "the old card is the same node");
+      assert.equal(articles(root).filter((n) => n.classList.contains("is-new")).length, 1,
+        "only the new card animates");
+
+      second.dispatch("animationend");  // the animation ends
+      assert.ok(!second.classList.contains("is-new"));
+      const neighbour = articleOf(root, "n1").flatten();
+      probe.reset();
+      await push([items.notice, {...items.other, title: "Your day, edited"}]);
+      assert.equal(articleOf(root, "n2"), second, "the same article, patched in place");
+      assert.ok(second.textContent.includes("Your day, edited"), "with the new title");
+      assert.ok(!second.classList.contains("is-new"), "and no second entrance");
+      assert.equal(articleOf(root, "n1"), first, "the neighbour is still the same node");
+      assert.deepEqual(articleOf(root, "n1").flatten(), neighbour,
+        "and kept every node of its own");
+      assert.ok(!probe.log.includes("replaceChildren"), "no card was rebuilt");
+      app.dispose();
+      console.log("ok");
+    """
+    )
+
+
+def test_a_changed_card_does_not_disturb_its_neighbours() -> None:
+    """F07: a title, body, severity or options change patches one card only."""
+    run(
+        r"""
+      const { root, app } = await start([items.notice, items.other, items.question]);
+      const [notice, other, question] =
+        [articleOf(root, "n1"), articleOf(root, "n2"), articleOf(root, "q1")];
+      probe.reset();
+      await push([
+        {...items.notice, title: "Three mails", severity: "critical"},
+        items.other,
+        {...items.question, options: ["Move it", "Keep it", "Ask later"]},
+      ]);
+      assert.equal(articleOf(root, "n1"), notice, "the changed card keeps its node");
+      assert.ok(notice.textContent.includes("Three mails"));
+      assert.ok(notice.classList.contains("sev-critical"), "the severity class follows");
+      assert.equal(articleOf(root, "n2"), other, "the untouched neighbour is untouched");
+      assert.equal(articleOf(root, "q1"), question, "so is the question");
+      assert.ok(question.textContent.includes("Ask later"), "the new option was added");
+      assert.ok(probe.log.every((entry) => entry !== "replaceChildren"), "no card was rebuilt");
+      app.dispose();
+      console.log("ok");
+    """
+    )
+
+
+def test_the_linked_count_is_idempotent() -> None:
+    """F03: the same number twice changes nothing; a real change does."""
+    run(
+        r"""
+      const { root, app } = await start([]);
+      probe.reset();
+      app.setLinked(1);
+      app.setLinked(1);
+      assert.equal(probe.writes, 0, "an unchanged linked count wrote: " + probe.summary);
+      app.setLinked(0);
+      assert.ok(probe.writes > 0, "a real change reaches the empty state");
+      assert.ok(root.textContent.includes("Configure app"),
+        "no app linked, so it offers to link one");
+      app.dispose();
+      console.log("ok");
+    """
+    )
+
+
+def test_open_details_open_why_and_a_typed_answer_survive_background_updates() -> None:
+    """F08/F09: the disclosure, the reasons panel, the textarea, its text and its focus stay."""
+    run(
+        r"""
+      const { root, app } = await start([items.question, items.notice]);
+      const card = articleOf(root, "q1");
+      byText(card, "button", "Details").click();
+      byText(card, "button", "Why?").click();
+      await settle();
+      assert.ok(card.textContent.includes("Because you said so."), "the reasons arrived");
+
+      const area = card.querySelector("textarea");
+      assert.ok(area, "the free-text answer is there");
+      area.value = "A draft I am still writing";
+      area.dispatch("input", { target: area });
+      area.focus();
+      const caret = [area.value.length, area.value.length];
+      area.setSelectionRange(...caret);
+
+      probe.reset();
+      await push([items.question, items.notice]);          // the same list again
+      await push([items.question, {...items.notice, title: "Another title"}]);
+      app.redraw();
+      assert.equal(articleOf(root, "q1"), card, "the card is the same node");
+      assert.equal(card.querySelector("textarea"), area, "so is the textarea");
+      assert.equal(area.value, "A draft I am still writing", "with the text still in it");
+      assert.equal(document.activeElement, area, "and the caret still in focus");
+      assert.ok(card.textContent.includes("Because you said so."),
+        "the reasons panel is still open");
+      assert.equal(byText(card, "button", "Show less") !== undefined, true,
+        "Details is still open");
+      assert.ok(card.textContent.includes("A long explanation."), "and the full message is shown");
+      app.dispose();
+      console.log("ok");
+    """
+    )
+
+
+def test_a_card_moves_between_sections_without_being_recreated() -> None:
+    """F14: answering moves the question from Needs you to Earlier, same article."""
+    run(
+        r"""
+      const { root, app } = await start([items.question, items.notice]);
+      const card = articleOf(root, "q1");
+      const shown = () =>
+        root.flatten().filter((n) => n.classList.contains("feed-section") && !n.hidden);
+      assert.equal(shown().length, 2, "Needs you and Earlier");
+      assert.ok(shown()[0].textContent.includes("Needs you"));
+      assert.ok(shown()[1].textContent.includes("Earlier"));
+      const home = card.parent;
+      probe.reset();
+      await push([
+        {...items.question, status: "answered", answer: { answer: "Move it", option_index: 0 }},
+        items.notice,
+      ]);
+      assert.equal(articleOf(root, "q1"), card, "the same article, moved");
+      assert.ok(!card.classList.contains("is-new"), "a move is not an entrance");
+      assert.equal(shown().length, 1, "nothing needs you, so that section goes");
+      assert.ok(shown()[0].textContent.includes("Latest"), "and the rest is the latest");
+      assert.ok(shown()[0].textContent.includes("Move the review?"), "holding the same card");
+      assert.equal(byText(card, "button", "Dismiss"), undefined,
+        "an answered question is not actionable");
+      assert.notEqual(card.parent, home, "it is in the other section's list now");
+      app.dispose();
+      console.log("ok");
+    """
+    )
+
+
+def test_a_failed_read_keeps_the_last_messages_and_says_so() -> None:
+    """F10: an HTTP failure changes no card, shows one short line, and never shows preview data."""
+    run(
+        r"""
+      const { root, app } = await start([items.notice, items.other]);
+      const notice = articleOf(root, "n1");
+      assert.equal(sources.feed.mode, "live", "the Feed is live");
+      probe.reset();
+      scenario.failList = true;
+      app.focus("n1");                        // any read: it fails
+      await settle();
+      assert.equal(articleOf(root, "n1"), notice, "the last messages are still there");
+      assert.ok(articleOf(root, "n2"), "both of them");
+      assert.ok(root.textContent.includes("Could not refresh. Showing the last messages."),
+        "one short line says why nothing is moving");
+      assert.equal(sources.feed.mode, "live", "a live Feed never falls back to preview samples");
+      assert.equal(probe.log.filter((entry) => entry === "remove").length, 0,
+        "nothing was removed");
+      scenario.failList = false;
+      await push([items.notice, items.other]);
+      assert.ok(!root.textContent.includes("Could not refresh."),
+        "the line goes when a read works");
+      app.dispose();
+      console.log("ok");
+    """
+    )
+
+
+def test_a_first_read_that_fails_is_loading_not_an_empty_feed() -> None:
+    """F10b: a failure before the first list says so instead of confirming "nothing new"."""
+    run(
+        r"""
+      scenario.failList = true;
+      scenario.failStream = true;
+      const { root, app } = await start([]);
+      assert.ok(root.textContent.includes("Could not refresh. Showing the last messages."));
+      assert.ok(!root.textContent.includes("Nothing new yet."), "a failed read claims nothing");
+      assert.ok(!root.textContent.includes("Configure app"), "and does not claim there is no app");
+      assert.ok(root.flatten().some((n) => n.attrs["aria-busy"] === "true"),
+        "the page says it is waiting");
+      app.dispose();
+      console.log("ok");
+    """
+    )
+
+
+def test_a_malformed_or_duplicated_frame_keeps_the_page() -> None:
+    """F10c: a frame with no usable ids (or the same id twice) is refused, not drawn."""
+    run(
+        r"""
+      const { root, app } = await start([items.notice]);
+      const notice = articleOf(root, "n1");
+      probe.reset();
+      await push([items.notice, items.notice]);
+      assert.equal(articleOf(root, "n1"), notice, "a duplicate id changed nothing");
+      assert.ok(root.textContent.includes("unreadable"), "and is reported");
+      await push([null]);
+      assert.equal(articleOf(root, "n1"), notice, "a broken item changed nothing");
+      assert.ok(root.textContent.includes("unreadable"));
+      await push([items.notice]);
+      assert.ok(!root.textContent.includes("unreadable"), "a good frame clears the line");
+      assert.equal(articleOf(root, "n1"), notice, "still the same article");
+      app.dispose();
+      console.log("ok");
+    """
+    )
+
+
+def test_a_stale_read_never_overwrites_a_newer_frame() -> None:
+    """F12: a read that a newer frame has overtaken is dropped."""
+    run(
+        r"""
+      let release;
+      const { root, app } = await start([items.notice]);
+      assert.equal(articleOf(root, "n1") !== undefined, true);
+
+      scenario.listGate = new Promise((resolve) => { release = resolve; });
+      app.focus("n1");                         // starts a read; it is held
+      await settle();
+      await push([items.notice, items.other]); // a newer frame lands first
+      assert.ok(articleOf(root, "n2"), "the newer frame is on the page");
+      release();
+      await settle();
+      assert.ok(articleOf(root, "n2"), "an older read does not erase it");
+      assert.ok(articleOf(root, "n1"));
+      app.dispose();
+      console.log("ok");
+    """
+    )
+
+
+def test_the_relative_time_updates_without_a_new_card() -> None:
+    """F15: a minute passing rewrites one text node, never the card."""
+    run(
+        r"""
+      const { root, app } = await start([items.notice]);
+      const card = articleOf(root, "n1");
+      assert.ok(card.textContent.includes("h ago") || card.textContent.includes("just now"),
+        "the card says when it arrived");
+      const realNow = Date.now;
+      Date.now = () => realNow() + 3 * 60 * 60 * 1000; // three hours later
+      const structure = card.children.slice();
+      probe.reset();
+      document.dispatch("visibilitychange"); // the page wakes and the minute text catches up
+      Date.now = realNow;
+      assert.equal(articleOf(root, "n1"), card, "the card is the same node");
+      assert.ok(card.textContent.includes("20 h ago"), "the time follows");
+      assert.equal(card.children.length, structure.length, "the card kept its shape");
+      card.children.forEach((node, index) => assert.equal(node, structure[index], "and its nodes"));
+      assert.ok(probe.log.every((entry) => entry !== "insertBefore" && entry !== "remove"),
+        "only the text was rewritten: " + probe.summary);
+      app.dispose();
+      console.log("ok");
+    """
+    )
+
+
+def test_dispose_stops_every_writer() -> None:
+    """F16: after dispose, frames, redraws, a new count and a focus do nothing."""
+    run(
+        r"""
+      const { root, app } = await start([items.notice]);
+      probe.reset();
+      app.dispose();
+      app.dispose();                            // idempotent
+      await push([items.notice, items.other]);
+      app.redraw();
+      app.setLinked(0);
+      app.focus("n2");
+      await settle();
+      assert.equal(probe.writes, 0, "a disposed Feed still wrote: " + probe.summary);
+      assert.equal(articleOf(root, "n2"), undefined);
+      console.log("ok");
+    """
+    )
+
+
+def test_a_hundred_identical_snapshots_write_nothing() -> None:
+    """F01: a hundred reads of the same two messages leave the page, the request box and the
+    answer field exactly as they were."""
+    run(
+        r"""
+      const { root, app } = await start([items.notice, items.question]);
+      const card = articleOf(root, "q1");
+      const area = card.querySelector("textarea");
+      const ask = root.querySelector("input.input");
+      assert.ok(area && ask, "the question and the request box are drawn");
+      probe.reset();
+      for (let i = 0; i < 100; i += 1) {
+        // Every read is a new object graph (as JSON.parse makes), with the keys in another order.
+        await push(JSON.parse(JSON.stringify([
+          { body: items.notice.body, title: items.notice.title, id: "n1", kind: "notification",
+            app: "mail", decision_id: "d1", created_at: items.notice.created_at, status: "done",
+            severity: "info", options: null, allow_free_text: false, link: null, answer: null },
+          { answer: null, link: null, options: items.question.options, id: "q1", kind: "question",
+            app: "inbox", decision_id: "d2", created_at: items.question.created_at,
+            title: items.question.title, body: items.question.body, status: "pending",
+            severity: "warning", allow_free_text: true },
+        ])));
+      }
+      assert.equal(probe.writes, 0, "a hundred reads wrote: " + probe.summary);
+      assert.equal(articleOf(root, "q1"), card, "the same question card");
+      assert.equal(card.querySelector("textarea"), area, "the same answer field");
+      assert.equal(root.querySelector("input.input"), ask, "the same request box");
+      app.dispose();
+      console.log("ok");
+    """
+    )
+
+
+def test_an_answered_question_never_reopens_from_a_stale_snapshot() -> None:
+    """F07: once terminal, an older pending snapshot cannot bring the buttons back."""
+    run(
+        r"""
+      const { root, app } = await start([items.question]);
+      const card = articleOf(root, "q1");
+      assert.ok(byText(card, "button", "Move it"), "the question is answerable");
+      await push([
+        {...items.question, status: "answered", answer: { answer: "Move it", option_index: 0 }},
+      ]);
+      assert.ok(!byText(card, "button", "Move it"), "answering took the buttons away");
+      await push([items.question]);                     // a snapshot older than the answer
+      assert.equal(articleOf(root, "q1"), card, "the same card");
+      assert.ok(!byText(card, "button", "Move it"), "a stale snapshot cannot reopen it");
+      assert.ok(!byText(card, "button", "Dismiss"), "nor offer Dismiss again");
+      assert.ok(card.textContent.includes("Move it"), "it still shows the answer given");
+      app.dispose();
+      console.log("ok");
+    """
+    )
+
+
+def test_a_slow_why_answer_cannot_overwrite_a_panel_that_closed() -> None:
+    """F08: reasons that arrive after the panel closed are dropped, and asked for once."""
+    run(
+        r"""
+      const { root, app } = await start([items.notice]);
+      const card = articleOf(root, "n1");
+      let asked = 0;
+      globalThis.why = null;
+      const realFetch = globalThis.fetch;
+      globalThis.fetch = async (url, init) => {
+        if (url.endsWith("/why")) {
+          asked += 1;
+          await pause(30);           // a slow answer
+          return Response.json({ rationale: "A late rationale.", basis: [] });
+        }
+        return realFetch(url, init);
+      };
+      byText(card, "button", "Why?").click();
+      await pause(5);
+      byText(card, "button", "Why?").click();  // the toggle closes it while the answer is in flight
+      assert.ok(!card.textContent.includes("A late rationale."), "nothing is shown yet");
+      await pause(80);
+      assert.ok(!card.textContent.includes("A late rationale."),
+        "a slow answer does not reopen a panel the owner closed");
+      byText(card, "button", "Why?").click();
+      await pause(80);
+      assert.ok(card.textContent.includes("A late rationale."), "asking again shows it");
+      assert.equal(asked, 1, "the same item's reasons are asked for once");
+      app.dispose();
+      console.log("ok");
+    """
+    )
+
+
+def test_a_new_answer_updates_its_request_and_leaves_the_rest_alone() -> None:
+    """F13: an answer card changes its request's status text; no other card moves."""
+    run(
+        r"""
+      const request = { id: "r1", kind: "request", app: "inbox", decision_id: null,
+        created_at: "2026-10-26T11:00:00Z", title: "Received", body: "Book the lab.",
+        status: "working", severity: "info", options: null, allow_free_text: false, link: null,
+        answer: null };
+      const answer = { id: "a1", kind: "answer", app: "inbox", decision_id: null,
+        created_at: "2026-10-26T11:01:00Z", title: "Answer", body: "Booked for Thursday.",
+        status: "done", severity: "info", options: null, allow_free_text: false, link: null,
+        answer: null, request_id: "r1" };
+      const { root, app } = await start([request, items.notice]);
+      const asked = articleOf(root, "r1");
+      const neighbour = articleOf(root, "n1");
+      assert.ok(asked.textContent.includes("PPMA is thinking about it"),
+        "the request says PPMA is still working");
+      await push([request, {...answer, request_id: "r1"}, items.notice]);
+      const replied = articleOf(root, "r1");
+      assert.equal(replied, asked, "the request card is the same node");
+      assert.ok(replied.textContent.includes("Answered above"),
+        "and it now says the answer is above");
+      assert.ok(articleOf(root, "a1"), "the answer is its own card");
+      assert.equal(articleOf(root, "n1"), neighbour, "the other card is untouched");
+      app.dispose();
+      console.log("ok");
+    """
+    )
+
+
+def test_only_an_explicit_focus_scrolls_the_feed() -> None:
+    """F15: a new card never moves the viewport; only a notification's click scrolls to its card."""
+    run(
+        r"""
+      const { root, app } = await start([items.notice]);
+      let scrolled = 0;
+      const real = TestNode.prototype.scrollIntoView;
+      TestNode.prototype.scrollIntoView = function () { scrolled += 1; };
+      await push([items.notice, items.other]);         // a new card arrives
+      await push([items.notice, items.other, items.question]);
+      assert.equal(scrolled, 0, "a new card does not move the viewport");
+      app.focus("n2");                                 // what a notification's click asks for
+      await settle();
+      assert.equal(scrolled, 1, "an explicit focus scrolls to it once");
+      app.dispose();
+      TestNode.prototype.scrollIntoView = real;
+      console.log("ok");
+    """
+    )
+
+
+def test_the_orbit_announces_its_count_once_and_keeps_the_final_zero() -> None:
+    """F02/F03: a poll that changed only traffic stamps announces nothing, and the count still
+    reaches 0 when the last app's exit animation ends."""
+    run(
+        r"""
+      scenario.reducedMotion = true;      // exits land at once, so the final 0 is observable
+      const { renderOrbit } = await importFromGui("orbit.js");
+      const link = (stamp) => [{ app_id: "mail", name: "Mail", status: "connected",
+        traffic_known: true, last_event_at: stamp, last_command_at: null }];
+      scenario.apps = link("2026-10-26T09:00:00Z");
+      const root = new TestNode("root");
+      const counts = [];
+      const stop = renderOrbit(root, { openApps: () => {}, onCount: (n) => counts.push(n) });
+      await settle();
+      assert.deepEqual(counts, [1], "the first app list announces the count once");
+      // The app list keeps changing its traffic stamps while the count stays 1: the chain that
+      // used to redraw the whole Feed on every poll.
+      scenario.apps = link("2026-10-26T09:05:00Z");
+      window.dispatch("ppma:apps-changed");
+      await settle();
+      scenario.apps = link("2026-10-26T09:09:00Z");
+      window.dispatch("ppma:apps-changed");
+      await settle();
+      assert.deepEqual(counts, [1], "a poll with the same count announces nothing: " + counts);
+      // The last app leaves; its exit ends, and only then does the home screen hear 0.
+      scenario.apps = [];
+      window.dispatch("ppma:apps-changed");
+      await pause(30);
+      assert.deepEqual(counts, [1, 0], "the last app leaving announces 0 exactly once: " + counts);
+      window.dispatch("ppma:apps-changed");
+      await pause(30);
+      assert.deepEqual(counts, [1, 0], "and not again: " + counts);
+      stop();
+      console.log("ok");
+    """
+    )
+
+
+def test_a_card_animates_only_when_it_is_new() -> None:
+    """F05 visual half: the stylesheet moves the entrance onto `.card.is-new`."""
+    styles = (ASSETS / "styles.css").read_text()
+    card = styles.split(".card {", 1)[1].split("}", 1)[0]
+    assert "animation" not in card, "a card must not animate on being placed"
+    assert ".card.is-new { animation: rise 0.35s ease both; }" in styles
+    # Reduced motion already turns every animation off; the class is all that is left to gate.
+    assert "prefers-reduced-motion: reduce" in styles
+    module = (ASSETS / "js" / "feed-cards.js").read_text()
+    assert "function syncChildren" in module, "the keyed placement lives in one place"
+
+
+def test_card_projection_ignores_key_order_and_unknown_fields() -> None:
+    """F04: the display projection is a fixed field order, so JSON key order cannot redraw."""
+    cards = (ASSETS / "js" / "feed-cards.js").as_uri()
+    script = r"""
+      import assert from "node:assert/strict";
+      const { cardProjection } = await import(__CARDS__);
+      const base = { id: "a", kind: "question", title: "T", body: "B", status: "pending",
+        severity: "info", created_at: "2026-10-26T09:00:00Z", options: ["x"] };
+      const reordered = { options: ["x"], created_at: "2026-10-26T09:00:00Z", severity: "info",
+        status: "pending", body: "B", title: "T", kind: "question", id: "a", unknown: 1,
+        link: "z" };
+      assert.equal(cardProjection(base), cardProjection(reordered),
+        "key order and fields the card does not show cannot change the projection");
+      assert.notEqual(cardProjection(base), cardProjection({ ...base, title: "U" }));
+      assert.notEqual(cardProjection(base), cardProjection({ ...base, status: "answered" }));
+      assert.notEqual(cardProjection(base, { whyOpen: true }), cardProjection(base));
+      console.log("ok");
+    """.replace("__CARDS__", json.dumps(cards))
+    result = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stderr

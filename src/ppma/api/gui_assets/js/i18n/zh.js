@@ -26,6 +26,7 @@ export default {
   "PPMA is not connected, so its version is unknown. Open PPMA from its desktop app and retry.": "PPMA 未连接，因此无法得知其版本。请从桌面应用打开 PPMA 后重试。",
 
   "Interruptions": "打扰设置",
+  "The feed sent something unreadable. Showing the last messages.": "动态内容读不出来，先显示最近的消息。",
   "The feed always updates. Banners and question windows wait during quiet hours or after your daily limit.": "动态会照常更新。安静时段或达到每日上限后，通知横幅和提问窗口将推迟显示。",
   "Timezone: {zone}. Reserved today: {used}. Quiet hours: {source}.": "时区：{zone}。今日已占用：{used} 次。安静时段来源：{source}。",
   "Quiet hours start": "安静时段开始",
@@ -152,6 +153,7 @@ export default {
   "Connection works. Click Save to use these settings.": "连接正常。点击“保存”即可启用这些设置。",
   "Contract": "接口协议",
   "Could not confirm dismissal. Check before trying again.": "无法确认是否已忽略。请先确认一下，再重试。",
+  "Could not refresh. Showing the last messages.": "刷新失败，先显示最近的消息。",
   "Couldn't add {name}": "无法添加 {name}",
   "Couldn't connect {name}": "无法关联 {name}",
   "Couldn't link {name}": "无法连接 {name}",

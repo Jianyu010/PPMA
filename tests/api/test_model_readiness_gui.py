@@ -72,7 +72,7 @@ def test_waiting_ready_preview_and_unknown_states_update_home_and_stop_polling()
         assert.equal(document.body.dataset.modelState,"waiting");
         assert.match(root.textContent,/PPMA is waiting for its model/);
         assert.match(root.textContent,/Events are still recorded/);
-        linked=2; feed.redraw();
+        linked=2; feed.setLinked(2);
         assert.match(root.textContent,/PPMA is waiting for its model/);
         views=[{slot:"main",kind:"openai",status:"works"}];
         await client.engines.update("main",{kind:"openai",model:"test"});

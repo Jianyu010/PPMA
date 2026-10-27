@@ -262,16 +262,20 @@ async function boot() {
   setTimeout(() => {
     if (linked === null) {
       linked = 0;
-      feedView.redraw();
+      feedView.setLinked(0);
       settle();
     }
   }, FIRST_LIST_WAIT_MS);
   renderOrbit(orbitRoot, {
     openApps: () => openSheet("apps"),
     onCount: (count) => {
+      // The count arrives again for every app-list poll; only a real change is worth a redraw
+      // (#1528 §5.1). The Feed patches one card at a time, so this is cheap either way — but a
+      // repeat must not touch the page at all.
+      if (linked === count) return;
       linked = count;
       home.classList.toggle("linked", count > 0);
-      feedView.redraw();
+      feedView.setLinked(count);
       settle();
     },
   });
