@@ -53,11 +53,11 @@ component map cannot show are drawn there:
   continues to the IntakeFilter and the Core: memory stays complete and the Commander does not
   react to the same event twice.
 - **The task record stays in Core.** The committed `MissionTask` owns lifecycle, epoch, revision,
-  scopes and binding; Missions' `task_manager` executes it and only caches committed state, and
-  the Worker holds the work checkpoint and transcript, so there is no second source of truth.
-  The two boxes the plan called "proxy" are named for their jobs: Missions mailbox and Core
-  facade. `task_manager` runs lifecycle transitions against that committed record; the lifecycle
-  it transitions belongs to the `MissionTask`, not to Missions.
+  scopes and binding, and the Worker holds the work checkpoint and transcript, so there is no
+  second source of truth. Missions' `task_manager` runs that record's transitions and only caches
+  committed state; running the mission is the executor's job, which reaches HyperAgent. The two
+  boxes the plan called "proxy" are named for their jobs: Missions mailbox and Core facade. The
+  lifecycle `task_manager` transitions belongs to the `MissionTask`, not to Missions.
 
 ### 2.1 The four directions
 
