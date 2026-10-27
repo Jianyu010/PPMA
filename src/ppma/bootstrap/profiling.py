@@ -42,6 +42,14 @@ SETTINGS_SCHEMA_VERSION: Final = 1
 """The preference file: ``schema_version``, ``revision`` and ``enabled``, nothing else."""
 
 
+class _WriterStuck(Exception):
+    """A writer whose ``stop`` began and whose thread still has not left (F32).
+
+    Only one writer may hold the log, so a start that finds the old one in this state must refuse
+    rather than open a second one on the same path.
+    """
+
+
 class ProfilingController:
     """The installation switch: preference, writer, generation and the effective status."""
 
@@ -102,7 +110,13 @@ class ProfilingController:
         # A second start() while collection is already on keeps the writer it has: opening a
         # second one would leak a thread and a descriptor on the same log, and would strand the
         # records the first one still holds (F17).
-        writer = self._writer if self._writer is not None and self._writer.running else None
+        try:
+            writer = self._reusable_writer()
+        except _WriterStuck:
+            # The old writer still owns the log; refusing leaves the state visibly degraded
+            # instead of collecting into a writer that is already leaving (F32).
+            self._error = "stop_timeout"
+            return
         if writer is None:
             writer = ProfileWriter(self._log_path)
             try:
@@ -147,6 +161,10 @@ class ProfilingController:
             # Only a writer whose thread outlived its stop is still held here: it owns the file,
             # but nothing is being collected for the owner, so "on" would be a lie.
             state, effective = "degraded", False
+        elif not writer.running or writer.stopping:
+            # The held writer is not collecting: its stop already began (F32) or its thread has
+            # left. "on" here would hide that every record is now refused and only counted.
+            state, effective = "degraded", False
         elif writer.state == "degraded":
             state, effective = "degraded", False
         else:
@@ -163,12 +181,35 @@ class ProfilingController:
             active_traces=self._collector.active_traces,
         )
 
+    def _reusable_writer(self) -> ProfileWriter | None:
+        """The held writer a start may keep, or ``None`` when a fresh one may open (F32).
+
+        A writer that already began its ``stop`` is not reusable: its loop ends on that flag, so
+        it would accept a few records and then refuse every later one while ``status`` said "on".
+        It is waited out here — this runs in a worker thread — and replaced by a fresh writer on
+        the same path, so the log keeps exactly one owner. Raises ``_WriterStuck`` when it will
+        not leave at all, because a second writer would then rotate the file under the first.
+        """
+        writer = self._writer
+        if writer is None:
+            return None
+        if not writer.running:
+            self._writer = None
+            return None
+        if not writer.stopping:
+            return writer
+        writer.stop()
+        if writer.running:
+            raise _WriterStuck
+        self._writer = None
+        return None
+
     def _release_writer(self) -> bool:
         """Stop the writer; a thread that will not stop keeps its own reference and file.
 
         Two writers appending and rotating one log would interleave, so a writer whose thread is
-        still alive after its bound is kept here: a later enable reuses it (``start`` is a no-op
-        for a live thread) instead of opening a second one on the same path. Its file is left to
+        still alive after its bound is kept here rather than replaced: ``_reusable_writer`` waits
+        it out or refuses, and never opens a second one on the same path. Its file is left to
         that thread, which closes it when it finally drains.
         """
         writer = self._writer
@@ -209,9 +250,13 @@ class ProfilingController:
     # ------------------------------------------------------------------ transitions
 
     def _enable(self, revision: int) -> None:
-        # A writer whose thread outlived its stop still owns the log: reuse it rather than open a
-        # second one on the same path (``start`` is a no-op for a live thread).
-        writer = self._writer if self._writer is not None and self._writer.running else None
+        # A writer whose thread outlived its stop still owns the log: it is waited out and
+        # replaced, never reused (F32), and never joined by a second writer on the same path.
+        try:
+            writer = self._reusable_writer()
+        except _WriterStuck as stuck:
+            self._error = "stop_timeout"
+            raise OSError("the previous profile log has not closed") from stuck
         if writer is None:
             writer = ProfileWriter(self._log_path)
             try:
