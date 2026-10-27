@@ -83,8 +83,17 @@ def test_manual_report_is_reused_but_remains_strict() -> None:
     assert decide["env"]["CALLER"] == "${{ github.workflow_ref }}"
     assert "GITHUB_EVENT_NAME" not in GUI.read_text(encoding="utf-8")
     assert "github.event_name" not in GUI.read_text(encoding="utf-8")
+    # Only this exact repository/workflow/main ref may authorize either entry point.
+    script = decide["run"]
+    assert '"$GITHUB_REPOSITORY" != "Jianyu010/PPMA"' in script
+    assert (
+        'expected_gui="Jianyu010/PPMA/.github/workflows/gui-report.yml@refs/heads/main"' in script
+    )
+    assert (
+        'expected_nightly="Jianyu010/PPMA/.github/workflows/nightly.yml@refs/heads/main"' in script
+    )
     # A direct dispatch of this file can never be advisory, whatever its input says.
-    strict_branch = decide["run"].split("gui-report.yml@*)")[1].split(";;")[0]
+    strict_branch = script.split('"$expected_gui")')[1].split(";;")[0]
     assert "advisory=false" in strict_branch
     assert "advisory=true" not in strict_branch
     # Any other caller is refused rather than silently tolerated.
@@ -93,6 +102,7 @@ def test_manual_report_is_reused_but_remains_strict() -> None:
     # ubuntu26.04-x64 (and its -1/-2 runners never leave `Set up runner`), while hosted
     # minutes are billing-blocked (#342), and the CN host runs Playwright's generic
     # chromium-linux.zip once its shared libraries are installed on the host.
+    # Admission hardening does not move the browser back to a hosted image.
     assert job["runs-on"] == ["self-hosted", "ppma-ci-cn-check"]
     assert admission["runs-on"] == ["self-hosted", "ppma-ci-cn-check"]
     setup_uv = next(step for step in job["steps"] if step.get("uses") == "astral-sh/setup-uv@v7")
@@ -191,6 +201,19 @@ def test_gui_job_timeout_reserves_artifact_upload_headroom() -> None:
     assert verifier["run"].count("uv run") == 1
 
 
+def test_gui_uv_cache_is_run_attempt_scoped_and_shared_within_report() -> None:
+    """No shared uv cache lock from soak/live, including repeated GUI attempts."""
+    job = _workflow(GUI)["jobs"]["report"]
+    scoped = "${{ runner.temp }}/ppma-gui-uv-${{ github.run_id }}-${{ github.run_attempt }}"
+    # `runner` is not an allowed context in job-level `env`; GitHub would reject the whole
+    # workflow file and create no job at all, so the cache is set on each uv step instead.
+    assert "UV_CACHE_DIR" not in job.get("env", {})
+    uv_steps = [step for step in job["steps"] if "uv " in step.get("run", "")]
+    assert uv_steps
+    for step in uv_steps:
+        assert step["env"]["UV_CACHE_DIR"] == scoped
+
+
 def test_gui_spec_matches_reusable_nightly_contract() -> None:
     """F8: operators must not be sent to a stale manual-only workflow name/cap."""
     spec = (ROOT / "docs/specs/gui-browser-checks.md").read_text(encoding="utf-8")
@@ -229,7 +252,6 @@ REUSABLE_CALL_JOB_KEYS = frozenset(
         "if",
         "permissions",
         "concurrency",
-        "cache-mode",
     }
 )
 
@@ -245,18 +267,49 @@ def test_no_workflow_puts_an_illegal_key_on_a_reusable_call_job() -> None:
 
 
 def _referenced_inputs(text: str) -> set[str]:
-    """Input names a workflow reads as `inputs.<name>`.
+    """Find workflow input references without counting YAML comments (#1548 F7).
 
-    `github.event.inputs.<name>` is the dispatch-only context, not an input either trigger
-    declares, and a comment is prose, so neither counts (#1293 F5).
+    Explicit GitHub expressions are inspected in all string values, while an
+    unwrapped `if: inputs.foo` condition is a valid GitHub expression too.
+    `github.event.inputs.foo` is distinct from the reusable `inputs` context.
     """
-    code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
-    return set(re.findall(r"(?<!event\.)\binputs\.([A-Za-z0-9_-]+)\b", code))
+    node = yaml.safe_load(text)
+    expressions: list[str] = []
+
+    def visit(value: Any, *, condition: bool = False) -> None:
+        if isinstance(value, dict):
+            for key, item in value.items():
+                visit(item, condition=key == "if")
+        elif isinstance(value, list):
+            for item in value:
+                visit(item)
+        elif isinstance(value, str):
+            expressions.extend(re.findall(r"\$\{\{(.*?)\}\}", value, flags=re.DOTALL))
+            if condition and "${{" not in value:
+                expressions.append(value)
+
+    visit(node)
+    return {
+        name
+        for expression in expressions
+        for name in re.findall(r"(?<![.\w])inputs\.([A-Za-z0-9_-]+)\b", expression)
+    }
 
 
 def test_referenced_inputs_ignores_the_dispatch_context_and_comments() -> None:
     text = "a: ${{ inputs.alpha }}\nb: ${{ github.event.inputs.beta }}\n# inputs.gamma\n"
     assert _referenced_inputs(text) == {"alpha"}
+
+
+def test_referenced_inputs_ignores_trailing_comments_and_plain_prose() -> None:
+    """#1548 F7: an inline comment cannot invent a workflow input."""
+    text = (
+        "run: echo hi  # inputs.debug\n"
+        "condition: ${{ inputs.alpha }}  # inputs.fake\n"
+        "note: 'inputs.prose'\n"
+        "if: inputs.ready\n"
+    )
+    assert _referenced_inputs(text) == {"alpha", "ready"}
 
 
 def test_every_input_the_workflows_read_is_declared_by_each_trigger() -> None:
@@ -277,7 +330,14 @@ def test_every_input_the_workflows_read_is_declared_by_each_trigger() -> None:
             assert referenced <= declared, f"{path.name}:{trigger} omits {referenced - declared}"
 
 
-def _decide(tmp_path: Path, *, ref: str, caller: str, soft_fail: str) -> tuple[int, str, str]:
+def _decide(
+    tmp_path: Path,
+    *,
+    ref: str,
+    caller: str,
+    soft_fail: str,
+    repository: str = "Jianyu010/PPMA",
+) -> tuple[int, str, str]:
     """Run the admission job's real script with one environment, as GitHub would."""
     script = tmp_path / "decide.sh"
     script.write_text(
@@ -288,6 +348,7 @@ def _decide(tmp_path: Path, *, ref: str, caller: str, soft_fail: str) -> tuple[i
     env = {
         **os.environ,
         "GITHUB_REF": ref,
+        "GITHUB_REPOSITORY": repository,
         "CALLER": caller,
         "SOFT_FAIL": soft_fail,
         "GITHUB_OUTPUT": str(output),
@@ -327,3 +388,46 @@ def test_admission_refuses_every_lane_the_owner_named(tmp_path: Path) -> None:
     )
     assert code == 1
     assert "unexpected GUI report caller" in text
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="the admission job is a bash script")
+@pytest.mark.parametrize(
+    "caller",
+    [
+        "outsider/PPMA/.github/workflows/nightly.yml@refs/heads/main",
+        "outsider/PPMA/.github/workflows/gui-report.yml@refs/heads/main",
+        "Jianyu010/PPMA/.github/workflows/nightly.yml@refs/heads/feature",
+        "Jianyu010/PPMA/.github/workflows/nightly.yml@refs/tags/latest",
+        "Jianyu010/PPMA/.github/workflows/gui-report.yml@refs/heads/feature",
+    ],
+)
+def test_admission_rejects_foreign_or_nonmain_workflow_provenance(
+    tmp_path: Path, caller: str
+) -> None:
+    """F6: a filename suffix or a valid ref alone grants no advisory permission."""
+    code, output, message = _decide(
+        tmp_path, ref="refs/heads/main", caller=caller, soft_fail="true"
+    )
+    assert code == 1
+    assert output == ""
+    assert "unexpected GUI report caller" in message
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="the admission job is a bash script")
+def test_admission_rejects_mismatched_github_repository(tmp_path: Path) -> None:
+    """The actual runner repository must match the identity of its caller."""
+    code, output, message = _decide(
+        tmp_path,
+        ref="refs/heads/main",
+        caller="Jianyu010/PPMA/.github/workflows/nightly.yml@refs/heads/main",
+        soft_fail="true",
+        repository="untrusted/fork",
+    )
+    assert code == 1
+    assert output == ""
+    assert "GUI report requires Jianyu010/PPMA" in message
+
+
+def test_reusable_call_allowlist_rejects_cache_mode() -> None:
+    """F4: an unsupported reusable-job field is not accepted by the guard."""
+    assert "cache-mode" not in REUSABLE_CALL_JOB_KEYS

@@ -281,18 +281,27 @@ advisory, and only then does the `report` job take
 tempting shortcuts are refused by construction: the dispatch input never drives
 tolerance (a hand run could otherwise make its own failure a pass), and the
 inherited event name is never inspected (a reusable workflow sees its caller's
-event, so a hand-dispatched Nightly would look hand-dispatched). The caller is
-identified by `github.workflow_ref` — its workflow **file**, which a dispatch
-cannot choose — so a direct dispatch of `gui-report.yml` is always strict, the
-Nightly is advisory whether scheduled or dispatched by hand, and any other
-caller is refused. `continue-on-error` is not a legal keyword on a `uses:` job,
+event, so a hand-dispatched Nightly would look hand-dispatched). The admission
+checks `GITHUB_REPOSITORY == Jianyu010/PPMA` and compares `github.workflow_ref`
+against the **fully qualified** `Jianyu010/PPMA/.github/workflows/gui-report.yml@refs/heads/main`
+or `Jianyu010/PPMA/.github/workflows/nightly.yml@refs/heads/main`.
+A matching filename in another repository or a tag/feature-ref caller is rejected,
+even if it requests `soft_fail: true`. A direct main GUI dispatch is always strict;
+only the trusted main Nightly caller can request an advisory outcome. `continue-on-error` is not a legal keyword on a `uses:` job,
 which is why the tolerance lives in the callee rather than on the Nightly job
 that calls it.
 
 Both paths fetch the exact `GITHUB_SHA` tree via the GitHub API on the CN
 tier-1 self-hosted pool (see "Runner platform" below) and install the locked
 optional `gui` dependency group (Playwright `1.57.0`) and matching Chromium
-**only in this workflow**.
+**only in this workflow**. `UV_CACHE_DIR` is set on each `uv` step to
+`runner.temp`-scoped run ID and attempt — job-level `env` may not use the
+`runner` context, and doing so makes GitHub reject the workflow file with no
+job at all — so this job's `uv sync` and `uv run` steps share one private cache
+but other soak/live/GUI attempts do not: this avoids the shared-cache lock that
+previously stalled a trusted Nightly for about 55 minutes. The 12-minute sync
+step cap remains a fail-closed safety bound, not proof that Chromium is
+provisioned.
 The job has a **100-minute** outer cap, including headroom for evidence upload
 and the summary. It executes `web-request-box` and `settings-controls`
 separately, each with isolated English/简体中文 normal and deliberately broken
@@ -348,7 +357,8 @@ of: a Playwright release that supports the runner's distribution, a
 host-provisioned Chromium passed through `PPMA_GUI_CHROMIUM`, or a browser job
 on a supported image. The third option was taken; see "Runner platform" below.
 The same night showed the shared uv cache making
-`uv sync --group gui` take ~55 minutes, so that step is now bounded.
+`uv sync --group gui` take ~55 minutes; this follow-up isolates that cache per
+run attempt and retains a bounded install step.
 
 The first two manual dispatches of this workflow also failed at creation with
 **no job at all**: a job-level `continue-on-error` reading an input the
