@@ -51,8 +51,7 @@ def select_target(
     if not isinstance(inventory, list) or not all(isinstance(row, dict) for row in inventory):
         return {**blocked, "reason": "Stage-A inventory is malformed"}
     matching = [
-        row for row in inventory
-        if type(row.get("number")) is int and row["number"] == int(issue)
+        row for row in inventory if type(row.get("number")) is int and row["number"] == int(issue)
     ]
     if len(matching) != 1:
         return {**blocked, "reason": "target is absent or ambiguous in Stage-A inventory"}
