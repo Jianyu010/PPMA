@@ -23,7 +23,10 @@ upstream and unchanged:
   gsb/project.py         runs come from the lane run window; coverage is per lane;
                          the per-day store fills the lanes and the trend cards;
                          detailed runs are chosen Nightly-first and the morning
-                         section is appended to the export
+                         section is appended to the export; PPMA Nightly artifact
+                         names and real-app classifier evidence reach the E2E tab
+  gsb/ppma_e2e.py        new: PPMA-specific Nightly E2E status, provenance and
+                         bounded real-app classifier receipt projection
   gsb/morning.py         new: read-only morning brief (verdict, soak/live proof,
                          release readiness, deduplicated triage, trends)
   gsb/collectors.py      the CI section reads the same merged window
@@ -34,13 +37,18 @@ upstream and unchanged:
                          the incremental views pass the board's rules to that aggregate
   static/app.js          morning card; only empty days a lane did not reach are hatched;
                          stored days draw their counts instead of runs; the scheduled
-                         lanes say how many days should have run
+                         lanes say how many days should have run; PPMA's E2E tab
+                         displays actual Nightly evidence classes instead of the
+                         upstream-only empty sections
+  static/index.html      E2E tab JS/CSS cache version bump
   static/style.css       morning card styles, the stored days' proportional blocks and
                          legend, and the lane cadence label
 
 README.md replaces the template's own README with PPMA's integration notes.
 board-config.ppma.json, gsb/run_window.py, gsb/daily_history.py,
 gsb/history_sync.py, backfill.py, gsb/morning.py, tests/test_morning.py,
+gsb/ppma_e2e.py, tests/test_ppma_e2e.py,
 UPSTREAM.md and this NOTICE are new files.
 
 UPSTREAM.md records the pin, the copied files and the patches for re-vendoring.
+

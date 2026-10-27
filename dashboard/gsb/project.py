@@ -81,6 +81,19 @@ def run_details(gh, cfg, run, *, cache=None, parser_version=None):
         run["reports_status"] = "unavailable"
         return run
     run["reports_status"] = "missing"
+    # PPMA's Nightly uploads run/attempt-named evidence, not the upstream
+    # template's e2e-results archive. Keep bounded metadata even when its ZIP
+    # contains no generic test-report format: the E2E tab links to real proof.
+    run["artifacts"] = [{"id": a["id"], "name": a["name"],
+                         "size": a.get("size_in_bytes"), "expired": a.get("expired"),
+                         "url": (run.get("url") or f"https://github.com/{cfg.repo}/actions/runs/{run['id']}")
+                         + f"/artifacts/{a['id']}"}
+                        for a in artifacts
+                        if re.match(r"^(soak|live|live-app-e2e|missions|gui)-\d+-\d+(?:-|$)", a.get("name") or "")
+                        and (a.get("workflow_run") or {}).get("id", run["id"]) == run["id"]
+                        and (a.get("workflow_run") or {}).get("head_sha", run.get("sha")) == run.get("sha")
+                        and (run.get("attempt", 1) <= 1 or
+                             (a.get("created_at") or "") >= (run.get("started_at") or ""))][:40]
     cached = {str(t["artifact_id"]): t for t in (cache or {}).get("tests", [])}
     # Artifacts already read that held no test counts; the same artifact is not downloaded again.
     inspected = dict((cache or {}).get("inspected") or {})
@@ -404,6 +417,24 @@ def build_project(gh, repo, settings=None, *, history=None):
     tests = doc["sections"]["tests"].get("data")
     if isinstance(tests, dict):
         tests["tagged"] = tagged.view(meta["default_branch"])
+        if repo.lower() == "jianyu010/ppma":
+            # PPMA does not produce the vendored ScienceDiscovery E2E artifacts.
+            # Project its actual trusted-main Nightly jobs/artifact links instead.
+            from .ppma_e2e import build as build_ppma_e2e, read_real_app_report
+            nights = [run for run in nightly_runs(doc["quality"]["runs"], rules)
+                      if run.get("branch") == meta["default_branch"]]
+            app_report = None
+            if nights:
+                try:
+                    app_report = read_real_app_report(gh, cfg, nights[0])
+                except (GitHubError, OSError, ValueError, RuntimeError, KeyError, TypeError,
+                        zipfile.BadZipFile):
+                    # Missing or unreadable proof is not a PASS; the E2E tab
+                    # still shows the Nightly and its independently read jobs.
+                    pass
+            tests["ppma_e2e"] = build_ppma_e2e(doc["quality"]["runs"], rules,
+                                                 meta["default_branch"], app_report=app_report)
     if gh.token and gh.token in json.dumps(doc, ensure_ascii=False):
         raise ValueError("credential detected in export")
     return doc
+

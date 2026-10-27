@@ -78,6 +78,34 @@ busy PR day no longer spends the whole detail budget on gate runs. `release_anch
 `release_period_days` are optional settings in `board-config.ppma.json`; the defaults above apply
 when they are absent.
 
+## PPMA E2E page: actual Nightly evidence
+
+The E2E tab for `Jianyu010/PPMA` is intentionally **not** the upstream template's
+ScienceDiscovery Playwright history, Real E2E quality score or `tagged/catalog.json` matrix:
+PPMA's Nightly does not publish those artifacts. Instead `gsb/ppma_e2e.py` projects the latest
+default-branch `Nightly` attempts into five distinct, linked execution classes:
+
+| Class | Evidence that can make it green | What it does **not** prove |
+| --- | --- | --- |
+| Soak (real-model load) | `Soak night (make soak)` **step** success | External App integration |
+| Live model (synthetic inputs) | `Live tests (make live)` **step** success | External App-origin input or ACK |
+| GUI Fake | Job status and link; a green job stays `UNVERIFIED` pending per-case report | Physical GUI or real App E2E |
+| Live app E2E | Exact-run `live-app-e2e-<run>-<attempt>` classifier report, with nonempty authenticated receipt data for PASS | Release readiness; unprovisioned job is `NOT_RUN`/`BLOCKED` |
+| Bounded scenario E2E | The trusted Nightly's `e2e-evidence` job and link; green job alone remains `UNVERIFIED` | A verified real-app pass without external event + readback |
+
+The board retains job URLs, artifact links, source SHA, run attempt and a short recent-Nightly
+history. It shows `UNKNOWN` when the job detail is unreadable, `NOT_RUN` for an absent/skipped
+job, `BLOCKED` for a green model job without its execution step, and `UNVERIFIED` for a green
+advisory job without receipt. A real-app count/pass rate is displayed **only** for a validated
+exact-SHA/run/attempt classifier; `0/0` is **N/A**, never 100%. An expired, oversized, malformed or
+stale report cannot make a cell green. Only the newest Nightly classifier ZIP (up to 1 MiB) is
+read, and only the bounded aggregate enters the snapshot; raw app events and logs stay in Actions.
+
+The repo-tree test-file distribution is still accessible inside the collapsed **辅助信息** section;
+its file counts are *not* executed E2E cases. Future #1708/#988 work must provision a trusted
+real-App executor before the live-app lane can earn PASS. This view changes no release gates,
+workflows, schedules, or live-call budgets (part of #1468).
+
 Upstream's incremental mode (`--incremental`) keeps `.sync/` and `site/data/history/` between runs
 through its publisher, which commits them to a target repository; this copy never publishes, so
 that path is off. Instead, a local per-day store carries history (`gsb/daily_history.py`,
@@ -239,3 +267,4 @@ serves `dist/`, and does not run the template's Playwright journey.
   Gate is commit-status based and does not emit one yet; the CI page works without it. See
   [#1299](https://github.com/Jianyu010/PPMA/issues/1299).
 - The template's public-Pages and OIDC-bot paths are unused here.
+

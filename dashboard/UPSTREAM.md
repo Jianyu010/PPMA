@@ -66,6 +66,10 @@ file also carries a one-line notice naming the change (Apache-2.0 section 4(b)).
     contains "weekly"), both follow the same `schedule` read as the daily lane, and each scheduled
     row carries `cadence_days` (1 / 7 / 14) that the lane head turns into "N days expected, K days
     with a run" — day counts over the days the lane reached, not a cron-slot audit.
+13. `gsb/ppma_e2e.py` (new), `gsb/project.py`, `static/app.js`, `static/index.html`: PPMA's E2E
+    tab now reads its own Nightly's job steps and `soak-*`/`live-*`/`live-app-e2e-*` evidence instead
+    of showing empty ScienceDiscovery-specific Playwright/Real E2E sections. Synthetic model,
+    fake GUI and external real-app status remain distinct; missing receipts fail closed.
 
 ## Added, not patched
 
@@ -80,8 +84,11 @@ file also carries a one-line notice naming the change (Apache-2.0 section 4(b)).
 - `gsb/daily_history.py`, `gsb/history_sync.py`, `backfill.py`: the local per-day store and the
   reads that fill it (patches 9 and 10 above).
 - `tests/test_github.py`: the client's classification of a truncated response (patch 11 above).
+- `gsb/ppma_e2e.py`, `tests/test_ppma_e2e.py`: read-only Nightly E2E execution/evidence matrix
+  and strict offline negative tests (patch 13 above).
 - `README.md`: upstream's template README is replaced by PPMA's integration notes (how to run
   this copy, what stays private). `UPSTREAM.md` (this file) and `NOTICE` are new.
 
 Everything else is upstream. Prefer fixing a defect upstream and re-vendoring over growing this
 list.
+
