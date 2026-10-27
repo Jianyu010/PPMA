@@ -162,6 +162,24 @@ class CollectTests(unittest.TestCase):
                            {1: [artifact(11, "soak-1-2"), artifact(10, "soak-1-1")]}, blobs={11: self.blob})
         self.assertEqual(out["downloads"], [11])
 
+    def test_a_rerun_without_its_own_artifact_reads_unknown(self):
+        # Attempt 2 died before uploading; attempt 1's artifact must not stand in for it.
+        out = self.collect([run(1, "2026-10-26T17:00:00Z", attempt=2)],
+                           {1: [artifact(10, "soak-1-1")]}, blobs={10: self.blob})
+        self.assertEqual(out["downloads"], [])
+        self.assertEqual(out["state"], "MISSING")
+        self.assertIsNone(out["latest"])
+
+    def test_a_corrupt_member_only_costs_its_own_night(self):
+        corrupt = self.blob.replace(b'"STABLE"', b'"STABLX"')  # CRC mismatch inside the member
+        out = self.collect([run(1, "2026-10-26T17:00:00Z"), run(2, "2026-10-25T17:00:00Z")],
+                           {1: [artifact(10, "soak-1-1")], 2: [artifact(20, "soak-2-1")]},
+                           blobs={10: corrupt, 20: self.blob})
+        self.assertEqual(out["downloads"], [10, 20])
+        self.assertTrue(any("1 的性能产物不可读" in note for note in out["notes"]))
+        self.assertEqual(out["state"], "STABLE")
+        self.assertEqual(out["window"]["assessed"], 1)
+
     def test_expired_or_oversized_artifacts_are_not_downloaded(self):
         out = self.collect([run(1, "2026-10-26T17:00:00Z"), run(2, "2026-10-25T17:00:00Z")], {
             1: [artifact(10, "soak-1-1", expired=True)],

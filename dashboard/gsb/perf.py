@@ -75,18 +75,30 @@ def _when(value) -> str | None:
 
 
 def _member(archive: zipfile.ZipFile, pattern: re.Pattern, limit: int) -> bytes | None:
-    """The shallowest archive member whose basename matches ``pattern``, size-bounded."""
+    """The shallowest archive member whose basename matches ``pattern``, size-bounded.
+
+    A member can still fail to decode after the archive opened (a CRC mismatch, an
+    encrypted entry, an unsupported method); that is this artifact's problem, so it
+    leaves as ValueError and the night, not the section, becomes unreadable.
+    """
     found = [info for info in archive.infolist() if pattern.fullmatch(info.filename.rsplit("/", 1)[-1])]
     if not found:
         return None
     info = min(found, key=lambda item: (item.filename.count("/"), len(item.filename)))
     if info.file_size > limit:
         return None
-    return archive.read(info)
+    try:
+        return archive.read(info)
+    except (zipfile.BadZipFile, RuntimeError, NotImplementedError, OSError, ValueError) as error:
+        raise ValueError(f"unreadable member {info.filename[:80]}") from error
 
 
 def _json_member(archive: zipfile.ZipFile, pattern: re.Pattern, limit: int):
-    payload = _member(archive, pattern, limit)
+    # The raw report is optional: a broken one degrades its own measurements, not the night.
+    try:
+        payload = _member(archive, pattern, limit)
+    except ValueError:
+        return None
     if payload is None:
         return None
     try:
@@ -207,15 +219,18 @@ def parse_artifact(blob: bytes) -> dict:
 
 
 def _artifact_for(run: dict, artifacts: list[dict]) -> dict | None:
-    found = []
+    """The artifact this attempt uploaded; an earlier attempt's footprint is not evidence.
+
+    A rerun whose soak job never got far enough to upload leaves attempt 1's artifact
+    behind, and reading it would label the older verdict as this attempt's — a night
+    whose latest attempt produced nothing must read unknown, not inherit a green.
+    """
+    attempt = run.get("attempt") or 1
     for artifact in artifacts:
         match = ARTIFACT_NAME.match(str(artifact.get("name") or ""))
-        if match and int(match.group(1)) == run["id"]:
-            found.append((int(match.group(2)), artifact))
-    if not found:
-        return None
-    exact = [artifact for attempt, artifact in found if attempt == (run.get("attempt") or 1)]
-    return exact[0] if exact else max(found, key=lambda item: item[0])[1]
+        if match and int(match.group(1)) == run["id"] and int(match.group(2)) == attempt:
+            return artifact
+    return None
 
 
 def _alerts(issues) -> list[dict]:
@@ -266,7 +281,7 @@ def collect(gh, cfg, runs, rules, default_branch: str, now: datetime, issues=Non
             # The night predates the watchdog. That is the normal shape of history,
             # not an error; the summary note already counts unassessed nights.
             continue
-        except (GitHubError, ValueError) as error:
+        except (GitHubError, ValueError, zipfile.BadZipFile, RuntimeError, NotImplementedError) as error:
             kind = getattr(error, "kind", type(error).__name__)
             notes.append(f"运行 {run['id']} 的性能产物不可读（{kind}）")
             continue
