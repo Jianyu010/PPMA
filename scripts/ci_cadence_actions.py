@@ -101,10 +101,14 @@ def _job_state(job: Mapping[str, Any], proof_step: str | None) -> str:
     return str(conclusion) if conclusion in ("success", "failure", "cancelled") else "skipped"
 
 
-def nightly_from_actions(gh: Any, *, run_id: int, sha: str) -> Decision:
+def nightly_from_actions(gh: Any, *, run_id: int, sha: str, attempt: int | None = None) -> Decision:
     """Authenticate run/attempt/job identities through the Actions API (no tag writes)."""
     if not _positive_int(run_id) or not isinstance(sha, str) or not _SHA.fullmatch(sha):
         return Decision("BLOCKED", "invalid requested run ID or full SHA")
+    # A caller that already authenticated an attempt must not accept a rerun.
+    expected = attempt
+    if expected is not None and (type(expected) is not int or expected <= 0):
+        return Decision("BLOCKED", "invalid expected Actions attempt")
     try:
         run = gh.call("GET", f"/actions/runs/{run_id}")
         if not isinstance(run, Mapping) or not _positive_int(run.get("id")) or run["id"] != run_id:
@@ -120,6 +124,8 @@ def nightly_from_actions(gh: Any, *, run_id: int, sha: str) -> Decision:
         attempt = run.get("run_attempt")
         if not _positive_int(attempt):
             return Decision("BLOCKED", "invalid Actions attempt", sha)
+        if expected is not None and attempt != expected:
+            return Decision("BLOCKED", "Nightly attempt differs from the proven attempt", sha)
         if run.get("status") != "completed":
             return Decision("BLOCKED", "Nightly still pending", sha)
         if run.get("conclusion") != "success":
