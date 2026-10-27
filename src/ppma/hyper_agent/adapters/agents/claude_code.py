@@ -253,7 +253,7 @@ class ClaudeCodeAgent:
         """Run ``claude -p`` for the request; re-ask once on a shape failure."""
         # The CLI's --max-budget-usd is a postflight signal, not a pre-egress
         # ceiling. Fail before sandbox setup or any subprocess creation.
-        refuse_unverified_hard_cost(request.budget.max_cost_usd)
+        refuse_unverified_hard_cost(request)
         request = await asyncio.to_thread(resolve_attachments, request, self._files)
         limit = self._limit(request)
         workdir = self._cwd if self._cwd is not None else Path(tempfile.mkdtemp(prefix="ppma-ask-"))

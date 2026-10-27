@@ -510,7 +510,7 @@ class CliAgent:
     async def ask(self, request: AskRequest) -> AskAnswer:
         # Codex/OpenCode can issue an unbounded number of internal paid calls.
         # No verified hard ceiling exists; refuse before cwd claims or spawning.
-        refuse_unverified_hard_cost(request.budget.max_cost_usd)
+        refuse_unverified_hard_cost(request)
         started = time.monotonic()
         request = _within_text_budget(
             await asyncio.to_thread(resolve_attachments, request, self._files)

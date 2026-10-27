@@ -85,7 +85,7 @@ class JiuwenSwarmAgent:
 
     async def ask(self, request: AskRequest) -> AskAnswer:
         """Render the ask once, send it once per attempt, and parse the requested shape."""
-        refuse_unverified_hard_cost(request.budget.max_cost_usd)
+        refuse_unverified_hard_cost(request)
         # This adapter sends one text part: an inlined text attachment is part of the prompt, but
         # a picture or a binary file would only be described, never seen, and a URI would ask the
         # remote to fetch. Refuse those before rendering rather than answer uninformed (#807 F2).

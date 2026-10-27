@@ -1,8 +1,8 @@
 """Issue #157 B3: unverified monetary hard caps must cause zero physical egress.
 
-These are offline transport/subprocess negative tests. They do *not* assert
-that PPMA has a provider whose dollar ceiling is verified or that B2 reserves
-money for uncapped asks; both features are still pending.
+These are offline transport/subprocess negative tests: they assert that no provider whose
+dollar ceiling is unproven is called for a capped ask. A cap that *is* held — one whose ask
+carries B2's admission — is no longer refused, which the closing tests pin down.
 """
 
 import asyncio
@@ -14,6 +14,7 @@ from typing import Any, Literal, cast
 
 import pytest
 
+from ppma.hyper_agent.adapters.agents._hard_money import refuse_unverified_hard_cost
 from ppma.hyper_agent.adapters.agents._subprocess import CompletedRun, Invocation
 from ppma.hyper_agent.adapters.agents.call_policy import CallPolicy, CallPolicyAgent
 from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
@@ -29,6 +30,7 @@ from ppma.hyper_agent.ports import (
     Usage,
     is_transient,
 )
+from ppma.hyper_agent.ports.money import MoneyTerms
 
 
 def _request(*, cap: float | None = 0.01) -> AskRequest:
@@ -132,6 +134,62 @@ def test_call_policy_must_not_retry_unverified_money_preflight() -> None:
     with pytest.raises(UnverifiableBudgetError) as info:
         asyncio.run(agent.ask(replace(_request(), task="ingest.gate")))
     assert info.value.calls == 0
+
+
+def test_a_money_carrying_capped_ask_is_sent() -> None:
+    """#157 B2: the refusal lifts only for an attempt the ledger already holds."""
+    calls: list[dict[str, Any]] = []
+
+    def post(
+        _url: str, _headers: dict[str, str], body: dict[str, Any], _timeout: float
+    ) -> dict[str, Any]:
+        calls.append(body)
+        return {
+            "model": "unverified",
+            "choices": [{"message": {"content": "ok"}}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+        }
+
+    client = LLMClient(base_url="https://unverified.example", model="unverified", post=post)
+    request = replace(
+        _request(cap=0.01),
+        money=MoneyTerms(
+            space="owner-space",
+            dispatch_id="d-1",
+            daily_ceiling_micro_usd=1_000_000,
+            dispatch_ceiling_micro_usd=10_000,
+            attempt_prefix="owner-space:d-1",
+        ),
+    )
+    result = asyncio.run(OpenAIAgent(client, clock=_clock).ask(request))
+    assert result.text == "ok"
+    assert len(calls) == 1, "a cap the ledger holds no longer blocks the call"
+
+
+def _admitted(request: AskRequest) -> bool:
+    """Whether the pre-egress guard lets ``request`` through to the provider."""
+    try:
+        refuse_unverified_hard_cost(request)
+    except UnverifiableBudgetError:
+        return False
+    return True
+
+
+def test_the_guard_lifts_only_the_admission_it_was_given() -> None:
+    refused = replace(_request(cap=0.01))
+    assert not _admitted(refused), "a cap nobody holds is still refused"
+    assert _admitted(
+        replace(
+            refused,
+            money=MoneyTerms(
+                space="owner-space",
+                dispatch_id="d-1",
+                daily_ceiling_micro_usd=1_000_000,
+                dispatch_ceiling_micro_usd=10_000,
+                attempt_prefix="owner-space:d-1",
+            ),
+        )
+    ), "B2's admission is what lifts the refusal, not the presence of a number"
 
 
 def test_openai_uncapped_request_remains_unchanged() -> None:

@@ -18,6 +18,11 @@ and the harness renders them for its engine. Every result carries the request's 
 the Core keeps on a Worker. A message-based agent sends it as the request's last user message, so
 the next mission's request extends this one verbatim; an agent that takes one prompt saw it as
 that prompt's body, so the Worker still keeps what it was asked.
+
+A harness built with the owner's money policy (#157) stamps each request with the ledger terms of
+its dispatch: the Space and Dispatch the Core named, under the Space/day and Dispatch ceilings.
+The terms are money, not a budget hint — an ask that carries none is still refused before egress
+on a capped live call, so a deployment without a ledger admits no capped mission.
 """
 
 import copy
@@ -36,6 +41,8 @@ from ppma.hyper_agent.ports import (
     DispatchResult,
     MissionAnswer,
     ModelProvenance,
+    MoneyPolicy,
+    MoneyTerms,
     Usage,
 )
 from ppma.hyper_agent.ports.ask import (
@@ -59,8 +66,9 @@ class MissionHarness:
 
     answer_shape: ClassVar[type[MissionAnswer]] = MissionAnswer
 
-    def __init__(self, *, clock: Callable[[], datetime]) -> None:
+    def __init__(self, *, clock: Callable[[], datetime], money: MoneyPolicy | None = None) -> None:
         self._clock = clock
+        self._money = money
 
     @property
     def name(self) -> str:
@@ -219,6 +227,23 @@ class MissionHarness:
             history=envelope.transcript,
             sensitivity=labels,
             shape_in_instructions=bool(envelope.transcript),
+            money=self._terms(envelope),
+        )
+
+    def _terms(self, envelope: DispatchEnvelope) -> MoneyTerms | None:
+        """The ledger terms this dispatch's paid attempts are admitted under (#157 B2).
+
+        The Core's Space and Dispatch are the ledger's keys and the Core's own cap is the
+        dispatch ceiling; ``None`` when the deployment configured no policy, or when the envelope
+        names no Space to charge — the engine edge then reserves nothing, and a live adapter's
+        unverified-cap refusal still stands rather than sending a cap nobody holds.
+        """
+        if self._money is None:
+            return None
+        return self._money.terms(
+            space=envelope.space,
+            dispatch_id=envelope.dispatch_id,
+            dispatch_ceiling_usd=envelope.budget.max_cost_usd,
         )
 
     def _provenance(self, answer: AskAnswer | None) -> ModelProvenance:
@@ -293,8 +318,10 @@ def _if_sent(sent: str | None, error: InferenceError) -> str | None:
 class AskHarness(MissionHarness):
     """Runs one dispatch as one ``mission.run`` ask of the shared agent (no tools of its own)."""
 
-    def __init__(self, agent: Agent, *, clock: Callable[[], datetime]) -> None:
-        super().__init__(clock=clock)
+    def __init__(
+        self, agent: Agent, *, clock: Callable[[], datetime], money: MoneyPolicy | None = None
+    ) -> None:
+        super().__init__(clock=clock, money=money)
         self._agent = agent
 
     @property

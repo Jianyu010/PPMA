@@ -57,7 +57,7 @@ from ppma.hyper_agent.ports.mission import (
     ProposedPlan,
     WorkspaceMissionAnswer,
 )
-from ppma.hyper_agent.ports.money import MonetaryLedger, MoneyTerms
+from ppma.hyper_agent.ports.money import MonetaryLedger, MoneyPolicy, MoneyTerms
 from ppma.hyper_agent.ports.service import ServiceClass, service_class
 from ppma.hyper_agent.ports.tasks import MEDIA_CLASSES, Task, check_route_key
 from ppma.hyper_agent.ports.trust import (
@@ -97,6 +97,7 @@ __all__ = [
     "MissionAnswer",
     "ModelProvenance",
     "MonetaryLedger",
+    "MoneyPolicy",
     "MoneyTerms",
     "NotClearedError",
     "OptionsShape",

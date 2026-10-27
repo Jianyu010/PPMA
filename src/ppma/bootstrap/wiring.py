@@ -68,6 +68,7 @@ from ppma.hyper_agent.adapters.harnesses.workspace import WorkspaceHarness
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.hyper_agent.ports.harness import Harness
+from ppma.hyper_agent.ports.money import MoneyPolicy
 from ppma.hyper_agent.ports.trust import EngineTrust
 from ppma.runtime.ingress.router import Router
 from ppma.storage.ports.read import EventLedgerReader, FileReader, StateReader
@@ -496,6 +497,7 @@ def mission_harness(
     files: FileResolver | None = None,
     wrap: Callable[[Agent], Agent] = lambda agent: agent,
     trust: EngineTrust | None = None,
+    money: MoneyPolicy | None = None,
 ) -> WorkspaceHarness:
     """The live ``--agent claude-code`` mission harness: per dispatch, Claude Code with
     ``MISSION_TOOLS`` (plus ``Bash`` when the workspace holds a code checkout) in the workspace,
@@ -504,7 +506,8 @@ def mission_harness(
     sandbox is tried once now (``workspace_root`` holds the workspaces), so a host where it does
     not run fails at startup. ``wrap`` adds what every agent gets (the call tally); ``trust`` is
     the engine's (ADR-0033), else ``claude-code``'s default. The agent factory itself is
-    ``mission_agent_for``, shared with the roster harness (#855)."""
+    ``mission_agent_for``, shared with the roster harness (#855). ``money`` is the owner's S2
+    admission policy, so each dispatch's ask carries the ledger's terms (#157)."""
     engine_home = mission_engine_home(workspace_root)
     check_mission_sandbox(workspace_root, hidden, engine_home, CLAUDE_CONFIG_DIR_ENV)
     bare = mission_agent_for(
@@ -517,7 +520,7 @@ def mission_harness(
         cleared = ClearedAgent(agent, engine_trust("claude-code") if trust is None else trust)
         return wrap(CallPolicyAgent(cleared, clock=clock))
 
-    return WorkspaceHarness(agent_for, clock=clock)
+    return WorkspaceHarness(agent_for, clock=clock, money=money)
 
 
 class CheckedInClaude:
