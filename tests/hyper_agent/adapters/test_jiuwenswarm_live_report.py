@@ -421,7 +421,7 @@ def test_a_refused_send_is_a_diagnosis_and_never_a_report_token() -> None:
 
 def test_an_unusable_call_count_is_read_as_sent() -> None:
     """#1729 review F2: classifying must not raise a second error inside the handler."""
-    for calls in (None, "three", object(), [0]):
+    for calls in (None, "three", object(), [0], float("inf")):
         exc = PermanentInferenceError("boom")
         exc.calls = calls  # type: ignore[assignment]
         assert send_error(exc) == ("PermanentInferenceError", 1)

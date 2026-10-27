@@ -64,7 +64,9 @@ def send_error(exc: BaseException) -> tuple[str, int]:
     """
     try:
         calls = int(getattr(exc, "calls", 1))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # `int()` also refuses an infinite float or Decimal, and any object whose `__int__` does
+        # (#1729 review F6).
         calls = 1
     return type(exc).__name__, calls
 

@@ -326,7 +326,12 @@ def test_a_restart_leaves_the_task_unrecoverable(
     seen, task = _await_task(endpoint, context_id)
     if task is None:
         thread.join(timeout=600.0)
-        pytest.fail(f"the task never appeared in its own context; nothing to lose: {seen}")
+        # A send refused before it left PPMA leaves no task at all, so this is the one message the
+        # operator gets for that night: name the diagnosis here too (#1729 review F5).
+        pytest.fail(
+            f"the task never appeared in its own context; nothing to lose: {seen}; "
+            f"diagnosis={send_diagnosis(errors) if errors else None} errors={errors}"
+        )
     print(f"[live] before the restart: {seen}; task={task}")
     if RESTART_CMD:
         print("[live] restarting the gateway with the deployment's own command", flush=True)
