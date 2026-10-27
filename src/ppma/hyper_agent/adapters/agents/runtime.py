@@ -35,7 +35,6 @@ from ppma.hyper_agent.ports.settings import PURPOSES, Purpose
 _log = logging.getLogger(__name__)
 
 
-
 @dataclass
 class _PurposeMeasurement:
     asks: int = 0
@@ -137,9 +136,7 @@ class RuntimeAgent:
             "mean_latency_ms": round(measure.seconds * 1000 / measure.asks, 1)
             if measure.asks
             else None,
-            "cost_usd": round(measure.cost_usd, 6)
-            if measure.asks and measure.cost_known
-            else None,
+            "cost_usd": round(measure.cost_usd, 6) if measure.asks and measure.cost_known else None,
         }
 
     async def ask(self, request: AskRequest) -> AskAnswer:
