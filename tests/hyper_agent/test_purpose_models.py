@@ -201,3 +201,53 @@ async def test_hot_swapping_a_purpose_does_not_cancel_inflight_asks() -> None:
     release.set()
     assert (await pending).provenance.adapter == "old"
     assert (await runtime.ask(_request())).provenance.adapter == "new"
+
+
+def _routed_manager(tmp_path: Path) -> tuple[EngineManager, Path, MemorySecrets]:
+    path, keys = tmp_path / "engines.json", MemorySecrets()
+    manager = EngineManager(path=path, secrets=keys)
+    manager.update("main", EngineUpdate(kind="claude-code"))
+    manager.update(
+        "system1",
+        EngineUpdate(
+            kind="openai", base_url="https://models.example/v1", model="qwen", api_key="private-key"
+        ),
+    )
+    manager.set_purpose("extract", PurposeRouteUpdate(slot="system1", effort="low", thinking=False))
+    return manager, path, keys
+
+
+def test_disconnecting_a_routed_slot_stops_applying_its_route(tmp_path: Path) -> None:
+    """A route left pointing at a disconnected slot fails every ask of its purpose (#857 F1)."""
+    manager, path, keys = _routed_manager(tmp_path)
+    manager.update("system1", EngineUpdate(kind=None))
+    assert next(view for view in manager.purposes() if view.purpose == "extract").slot is None
+    # A Disconnect keeps the owner's route for the reconnect, as it keeps the slot's settings.
+    assert json.loads(path.read_text(encoding="utf-8"))["purposes"]["extract"]["slot"] == "system1"
+    reopened = EngineManager(path=path, secrets=keys)
+    assert next(view for view in reopened.purposes() if view.purpose == "extract").slot is None
+
+
+def test_forgetting_a_routed_slot_erases_its_route(tmp_path: Path) -> None:
+    manager, path, keys = _routed_manager(tmp_path)
+    manager.update("system1", EngineUpdate(kind=None, forget=True))
+    assert next(view for view in manager.purposes() if view.purpose == "extract").slot is None
+    assert "extract" not in json.loads(path.read_text(encoding="utf-8"))["purposes"]
+    reopened = EngineManager(path=path, secrets=keys)
+    assert next(view for view in reopened.purposes() if view.purpose == "extract").slot is None
+
+
+def test_repurposing_a_routed_slot_drops_only_the_thinking_override(tmp_path: Path) -> None:
+    path = tmp_path / "engines.json"
+    manager = EngineManager(path=path, secrets=MemorySecrets())
+    manager.update(
+        "main",
+        EngineUpdate(
+            kind="openai", base_url="https://models.example/v1", model="qwen", api_key="k"
+        ),
+    )
+    manager.set_purpose("chat", PurposeRouteUpdate(slot="main", effort="low", thinking=False))
+    manager.update("main", EngineUpdate(kind="claude-code"))
+    route = next(view for view in manager.purposes() if view.purpose == "chat")
+    assert (route.slot, route.effort, route.thinking) == ("main", "low", None)
+    assert "thinking" not in json.loads(path.read_text(encoding="utf-8"))["purposes"]["chat"]

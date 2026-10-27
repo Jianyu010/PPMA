@@ -910,8 +910,24 @@ class EngineManager:
                 route = PurposeRouteUpdate.model_validate(raw_route)
                 if route.slot is None:
                     continue
-                self._purposes[purpose] = route.model_dump(exclude_none=True)
-                self.agent.set_purpose(purpose, route.slot, route.effort, route.thinking)
+                kind = self._config[route.slot]["kind"]
+                if kind is None:
+                    # A slot the settings file leaves unconfigured cannot serve the route; every
+                    # ask of that purpose would fail, so the single-main default is the honest
+                    # fallback. The route is kept on disk, so reconnecting the slot restores it
+                    # (#857 F1).
+                    continue
+                thinking = route.thinking
+                if thinking is not None and kind != "openai":
+                    # An engine that takes no thinking flag keeps the route without one.
+                    thinking = None
+                stored = route.model_dump(exclude_none=True)
+                if thinking is None:
+                    stored.pop("thinking", None)
+                else:
+                    stored["thinking"] = thinking
+                self._purposes[purpose] = stored
+                self.agent.set_purpose(purpose, route.slot, route.effort, thinking)
         except (OSError, ValueError, TypeError) as exc:
             # Do not mask malformed local configuration by silently using fake inference.
             self._status["main"] = "failing"
@@ -1356,6 +1372,31 @@ class EngineManager:
                     self._remembered[slot].get(kind, {}).get("base_url") for kind in KEYED_KINDS
                 ]
                 plain_url = next((url for url in candidates if isinstance(url, str)), None)
+                # A saved route is only as good as the slot it names: disconnecting, forgetting
+                # or repurposing the slot would otherwise leave every ask of that purpose failing
+                # (#857 F1). A Disconnect keeps the route on disk for the reconnect, as it keeps
+                # the slot's remembered settings (#1344); a Forget erases it, and an engine that
+                # takes no thinking flag drops just that override.
+                next_purposes = dict(self._purposes)
+                for purpose, route in self._purposes.items():
+                    if route.get("slot") != slot:
+                        continue
+                    if config["kind"] is None:
+                        next_purposes.pop(purpose, None)
+                    elif route.get("thinking") is not None and config["kind"] != "openai":
+                        next_purposes[purpose] = {
+                            key: value for key, value in route.items() if key != "thinking"
+                        }
+                saved_purposes = (
+                    self._purposes
+                    if config["kind"] is None and not change.forget
+                    else next_purposes
+                )
+                rerouted = [
+                    purpose
+                    for purpose in self._purposes.keys() | next_purposes.keys()
+                    if self._purposes.get(purpose) != next_purposes.get(purpose)
+                ]
             cli = config["kind"] is not None and config["kind"] not in KEYED_KINDS
             # A Disconnect that keeps a keyed backend keeps its key as it is, bound or plain:
             # the next load binds a plain one to that remembered URL (#936, #1344).
@@ -1413,7 +1454,7 @@ class EngineManager:
                         self._secrets.set(slot, new_entry)
                     else:
                         self._secrets.delete(slot)
-                self._persist(next_config, dispatch, remembered, pins)
+                self._persist(next_config, dispatch, remembered, pins, purposes=saved_purposes)
             except Exception:
                 if changed_key:
                     try:
@@ -1441,6 +1482,15 @@ class EngineManager:
                 previous = self.agent.selected(slot)
                 self.agent.replace(slot, replacement)
                 _retire_sessions(previous)
+                self._purposes = next_purposes
+                for purpose in rerouted:
+                    route = next_purposes.get(purpose) or {}
+                    self.agent.set_purpose(
+                        purpose,
+                        cast(Slot | None, route.get("slot")),
+                        route.get("effort"),
+                        route.get("thinking"),
+                    )
                 return self._view(slot)
 
     def set_trust(self, slot: Slot, change: TrustUpdate) -> EngineView:
