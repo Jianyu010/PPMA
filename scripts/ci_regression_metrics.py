@@ -254,9 +254,7 @@ def _history_lock(history: Path) -> Iterator[None]:
         try:
             after = history.stat(follow_symlinks=False)
         except OSError as exc:
-            raise MetricsError(
-                "metric history directory changed during lock acquisition"
-            ) from exc
+            raise MetricsError("metric history directory changed during lock acquisition") from exc
         if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
             raise MetricsError("metric history directory changed during lock acquisition")
         yield
