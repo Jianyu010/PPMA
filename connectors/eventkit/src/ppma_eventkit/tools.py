@@ -158,13 +158,16 @@ def register(
 
     @runtime.reconcile("eventkit.move_block")
     async def reconcile_move_block(command: Message) -> CommandOutcomePayload:
-        """A move that died mid-effect: executed only if the new span is what landed."""
+        """A move that died mid-effect: executed only if the new span is what landed.
+
+        Today's write scope is not asked: the handler checked it before writing, and a scope not
+        read yet after a restart (or switched off since) would turn a landed move into a failure.
+        """
         args = MoveBlock.model_validate(command.payload)
         async with serial:
             found = await asyncio.to_thread(store.event, args.id)
             if (
                 found is None
-                or not (found.ppma or found.writable)
                 or not _same_instant(found.start, args.start)
                 or not _same_instant(found.end, args.end)
             ):

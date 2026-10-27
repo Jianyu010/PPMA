@@ -1161,3 +1161,30 @@ async def test_a_move_whose_span_differs_from_what_landed_is_not_executed(
         assert outcome["status"] == "failed"  # same end, other start: not this move
     finally:
         link.close()
+
+
+@pytest.mark.anyio
+async def test_a_landed_move_in_a_switched_on_calendar_reconciles_before_the_scope_is_read(
+    ppma: FakePpma, tmp_path: Path, command: Callable[..., Message]
+) -> None:
+    store = _Interrupted(events=[dentist(calendar_id="cal-1")], clock=lambda: NOW)
+    store.set_allowed({"cal-1"})  # the owner switched the user's calendar on
+    link = _link(store, tmp_path, ppma)
+    request = _move(command, "u1")
+    try:
+        await link.sync()
+        store.method, store.error = "move_event", asyncio.CancelledError()
+        with pytest.raises(asyncio.CancelledError):
+            await link.runtime._handle_command(request)
+    finally:
+        link.close()
+    store.set_allowed(())  # restarted: no switch read from PPMA yet
+    restarted = _link(store, tmp_path, ppma)
+    try:
+        await restarted.runtime._recover()
+        outcome = restarted.runtime.recorded_outcome(request.id)
+        assert outcome is not None
+        assert outcome.payload["status"] == "executed"
+        assert restarted.state.snapshot.events["u1"].start == NOW + 3 * H
+    finally:
+        restarted.close()
