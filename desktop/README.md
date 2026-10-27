@@ -6,7 +6,7 @@ A thin Electron window around the GUI PPMA serves at `/app/` (ADR-0027). The GUI
 | File | Role |
 |---|---|
 | `main.js` | attach to PPMA or start it as a sidecar; startup screen, with the window loading behind it until the page's first paint settles (#1146); window; hide on close; tray (Open, version and channel, Update, Open at login, Quit) |
-| `sidecar.js` | the sidecar's `ppma serve` arguments (`--auth strict` by default) and the owner-token lookup; plain node, tested by `tests/api/test_gui_auth.py` |
+| `sidecar.js` | the sidecar's `ppma serve` arguments (`--auth strict` by default), the owner-token lookup, and the program holding a busy port, named in the startup error (`lsof`/`ps`, or `netstat`/`tasklist` on Windows; #1600); plain node, tested by `tests/api/test_gui_auth.py` and `tests/api/test_desktop_quit.py` |
 | `logfile.js` | the sidecar's log, rotated at 5 MB with 5 files kept; plain node, tested by `tests/api/test_desktop_logfile.py` |
 | `update.js` | what is installed (`desktop.json` `install`) and the installer's environment for an update within its channel; plain node, tested by `tests/api/test_install_channels.py` |
 | `install.sh` | copied here by the installer, so the tray's *Update* re-runs it for the same channel (ADR-0021 Amendment 4 point 6); once it has fetched the new version it hands over to that version's own installer (#659) |
