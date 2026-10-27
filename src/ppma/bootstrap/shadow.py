@@ -101,7 +101,7 @@ class Shadowing:
     agent: Agent
     closers: tuple[Closer, ...] = ()
     join: OutcomeJoin | None = None
-    """Told each command outcome and the decision that issued it (#160); ``None`` when off."""
+    """Told each command outcome under each name its questions may carry (#160); ``None`` off."""
 
 
 def with_shadow(
@@ -170,7 +170,7 @@ class ShadowRecords:
         return await self._log.attach_outcome(record_id, dict(outcome))
 
     async def attach_outcomes(self, correlation: str, outcome: Mapping[str, Any]) -> int:
-        """Join ``outcome`` to every record of the decision ``correlation`` names."""
+        """Join ``outcome`` to every record of the subject ``correlation`` names."""
         return await self._log.attach_outcomes(correlation, dict(outcome))
 
     async def recent(self, limit: int = 20) -> tuple[ShadowRecord, ...]:

@@ -1189,8 +1189,13 @@ async def test_a_second_container_replaces_the_fact_instead_of_adding_one() -> N
     assert "Gmail" not in text
 
 
-async def test_the_gate_names_the_decision_its_question_belongs_to() -> None:
-    """A shadow run of the gate question joins the outcome by that name (#160)."""
+async def test_the_gate_names_the_event_its_question_is_about() -> None:
+    """A shadow run of the gate question joins the outcome of the event it asked about (#160).
+
+    The event, not this decision: the command that this event goes on to produce is issued by a
+    later Commander decision, so the ingest decision's id would never match its command record
+    (#1770 F11).
+    """
     ingestor, agent, _ = build(
         {
             "ingest.gate": gate("digest", ["episode"], "a logged meal"),
@@ -1200,4 +1205,5 @@ async def test_the_gate_names_the_decision_its_question_belongs_to() -> None:
     )
     await ingestor.ingest(SPACE, message(), skip_gate=False, decision_id=DECISION)
     (asked,) = [request for request in agent.requests if request.task == "ingest.gate"]
-    assert asked.correlation == DECISION
+    assert asked.correlation == EVENT
+    assert asked.correlation != DECISION, "the decision that settles it does not exist yet"

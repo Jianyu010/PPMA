@@ -95,29 +95,37 @@ logger = logging.getLogger(__name__)
 
 async def note_outcome(
     join: OutcomeJoin | None,
-    command: Mapping[str, JsonValue] | None,
+    work: WorkRecord | None,
     command_id: str,
     payload: CommandOutcomePayload,
 ) -> None:
-    """Tell the shadow edge which decision this outcome answers (#160).
+    """Tell the shadow edge what settled this command, under every name a question may carry.
 
-    The issued command record names the decision that issued it, so a shadow run of that
-    decision's question joins this outcome by a name the Core chose at ask time — long after the
-    question was asked. A decision nothing shadowed simply answers ``0`` there; a joiner that
-    fails is logged, because an unjoined label is a smaller loss than a failed outcome.
+    A shadow question is recorded under the Core's own name for what it is about
+    (``AskRequest.correlation``): the event a gate question asks about, the entry an exit check
+    asks about. One command outcome answers several of those names at once — its own entry, the
+    decision that issued it and the events that decision woke on — so the outcome is offered
+    under each and the shadow log joins whichever one it was asked under. A name nothing was
+    shadowed under simply answers ``0``; a joiner that fails is logged, because an unjoined
+    label is a smaller loss than a failed outcome.
     """
     if join is None:
         return
-    issued_by = None if command is None else command.get("decision_id")
-    if not isinstance(issued_by, str):
-        return
-    try:
-        await join(
-            issued_by,
-            {"command": command_id, "status": payload.status.value, "path": payload.path.value},
-        )
-    except Exception:
-        logger.warning("shadow: could not join the outcome of %s", command_id, exc_info=True)
+    outcome = {"command": command_id, "status": payload.status.value, "path": payload.path.value}
+    for name in _answered_by(work, command_id):
+        try:
+            await join(name, outcome)
+        except Exception:
+            logger.warning("shadow: could not join the outcome of %s", command_id, exc_info=True)
+
+
+def _answered_by(work: WorkRecord | None, command_id: str) -> tuple[str, ...]:
+    """Every name a shadow question about this command's outcome may have been recorded under."""
+    names = [command_id]
+    if work is not None:
+        names.append(work.decision_id)
+        names.extend(work.event_ids)
+    return tuple(dict.fromkeys(name for name in names if name))
 
 
 PPMA_MISSION_REPORTED = "ppma.mission_reported"
@@ -342,8 +350,10 @@ class Events:
         self._ingestor = ingestor
         self._ledger = ledger
         self._join_outcome = join_outcome
-        """Told each command outcome and the decision that issued it (#160): a shadow run of that
-        decision's question joins the outcome by its name. ``None``: nothing is joined."""
+        """Told each command outcome under every name a shadow question about it may carry
+        (#160): the command's own entry, the decision that issued it and the events that decision
+        woke on. A question shadowed under any of them joins this outcome. ``None``: nothing is
+        joined."""
         self._artifacts = MissionArtifacts(commit.state, files)
         self._missions_enabled = missions_enabled
         self._reads = reads if reads is not None else IntakeReads(commit, ingestor)
@@ -925,7 +935,7 @@ class Events:
         decision_id = self._ids()
         work = (await self._commit.work(space)).get(command_id)
         command = await self._command(space, work)
-        await note_outcome(self._join_outcome, command, command_id, payload)
+        await note_outcome(self._join_outcome, work, command_id, payload)
         manifests = await load_manifests(self._commit.state)
         shown = shown_only(payload, work)
         reason = stays_on_work(payload, work, manifests)

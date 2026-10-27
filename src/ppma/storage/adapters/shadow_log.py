@@ -64,7 +64,7 @@ class SqliteShadowLog(SqliteStoreBase):
         return await self._run(self._sync_attach, record_id, outcome)
 
     async def attach_outcomes(self, correlation: str, outcome: dict[str, Any]) -> int:
-        """Join ``outcome`` to every record of the decision ``correlation`` names."""
+        """Join ``outcome`` to every record of the subject ``correlation`` names."""
         return await self._run(self._sync_attach_correlated, correlation, outcome)
 
     async def recent(self, limit: int = 20) -> tuple[ShadowRow, ...]:

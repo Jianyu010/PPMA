@@ -1,6 +1,7 @@
 """Tests for ``ShadowAgent``: a sampled S2 shadow never changes the live answer (#160)."""
 
 import asyncio
+import json
 from collections.abc import Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -13,6 +14,7 @@ from ppma.hyper_agent.adapters.agents.shadow import ShadowAgent
 from ppma.hyper_agent.ports import (
     AskAnswer,
     AskRequest,
+    ContextBlock,
     ModelProvenance,
     TextShape,
     TransientInferenceError,
@@ -334,3 +336,28 @@ async def test_the_record_carries_the_decision_the_core_named() -> None:
 
 def test_a_decision_name_does_not_change_the_question() -> None:
     assert question_id(_request(correlation="decision-1")) == question_id(_request())
+
+
+def test_the_clock_a_question_is_asked_at_does_not_change_it() -> None:
+    """#1770 F12: NOW is the deployment's clock, so a re-run of one event is one question."""
+
+    def _asked_at(time: str, weekday: str) -> AskRequest:
+        return replace(
+            _request(),
+            context=(
+                ContextBlock("EVENT", '{"id": "ev-1"}'),
+                ContextBlock("NOW", json.dumps({"time": time, "weekday": weekday})),
+            ),
+        )
+
+    early = _asked_at("2026-10-28T12:00:00+00:00", "Wednesday")
+    late = _asked_at("2026-10-30T09:30:00+00:00", "Friday")
+    assert question_id(early) == question_id(late), "the same event is the same question"
+
+
+def test_the_zone_note_in_the_framing_does_not_change_it() -> None:
+    """#1770 F12: ``asking.in_user_zone`` appends the current time to the instructions."""
+    zone_note = "\n\nThe user is in Asia/Shanghai; it is 20:00 on Wednesday."
+    assert question_id(_request()) == question_id(
+        replace(_request(), instructions=_request().instructions + zone_note)
+    )

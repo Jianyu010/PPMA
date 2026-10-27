@@ -49,8 +49,8 @@ async def run_gate(
     ``filters`` are the space's intake filter rows (ADR-0042): one small ``FILTERS`` block, and a
     line of framing about it, only when there are any. ``reduction`` is the ask's slice
     (``gate_slice.part``) and its fixed labels, so a refused ask is retried once with less
-    (#447). ``correlation`` names the decision this question belongs to, so a shadow run of it
-    can be joined by that decision's outcome later (#160).
+    (#447). ``correlation`` names the event this question is about, so the command outcome that
+    event later settles joins this question's shadow by the same name (#160).
     """
     context = [
         now_block(now),

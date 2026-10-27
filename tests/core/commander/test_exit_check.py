@@ -43,6 +43,13 @@ async def _check(answer: Any, entry_id: str = "s1") -> tuple[ExitVerdict, FakeAg
     return verdict, agent
 
 
+def test_the_ask_names_the_entry_it_is_about() -> None:
+    """A shadow run of the exit check joins the outcome that settles its entry (#160, #1770 F11)."""
+    answer = {"verdict": "keep", "until": at(12).isoformat(), "reason": "ECG still pending"}
+    _, agent = asyncio.run(_check(answer))
+    assert agent.requests[0].correlation == "s1", "the entry id is the work id an outcome names"
+
+
 def test_keep_with_a_new_until() -> None:
     answer = {"verdict": "keep", "until": at(12).isoformat(), "reason": "ECG still pending"}
     verdict, agent = asyncio.run(_check(answer))

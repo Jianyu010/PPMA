@@ -26,26 +26,36 @@ from typing import Any, Protocol
 from ppma.hyper_agent.ports.ask import AskAnswer, AskRequest
 from ppma.hyper_agent.ports.types import Usage
 
+VOLATILE_BLOCKS = frozenset({"NOW"})
+"""Context blocks that carry the deployment's clock rather than the question (#1770 F12)."""
+
 
 def question_id(request: AskRequest) -> str:
     """A stable id for the question ``request`` asks, independent of any counter or clock.
 
-    The task, framing, question, answer shape, context blocks and attachments decide it: two asks
-    with the same rendered content are the same question, so a replayed or retried take lands on
-    the record it already wrote. Sensitivity labels are excluded — the same question is the same
-    record whether or not the engine it is asked of is cleared for it — and so is ``correlation``,
-    which names the decision the question belongs to rather than the question itself.
+    The task, question, answer shape, context blocks and attachments decide it: two asks with the
+    same rendered content are the same question, so a replayed or retried take lands on the record
+    it already wrote instead of shadowing it twice under two ids.
+
+    Three parts are deliberately left out. ``instructions`` are the task's framing — constant per
+    task, which ``task`` already names — plus the zone note ``asking.in_user_zone`` appends when
+    the owner's zone is not UTC, and that note carries the current time. Labels are the engine's
+    business: the same question is the same record whether or not the engine it is asked of is
+    cleared for it. ``correlation`` names the subject the question is about, not the question. The
+    ``NOW`` block is the clock written into the context, so hashing it made a re-run of one event
+    a new question with a new sample draw and left its outcome on the stale record (#1770 F12).
     """
     digest = hashlib.blake2b(digest_size=16)
     for part in (
         request.task,
-        request.instructions,
         request.question,
         "\x1f".join(getattr(request.shape, "options", ())),
     ):
         digest.update(part.encode("utf-8"))
         digest.update(b"\x00")
     for block in request.context:
+        if block.label in VOLATILE_BLOCKS:
+            continue
         digest.update(f"{block.label}:{block.media_type}:".encode())
         digest.update(block.content.encode("utf-8"))
         digest.update(b"\x00")
@@ -160,12 +170,13 @@ class ShadowedAnswer:
 class ShadowRecord:
     """One question's S1 answer, its sampled S2 answer and, later, the outcome (#160).
 
-    ``id`` is stable for a question: the same task, instructions, question, context and
-    attachments hash to the same id, so a replayed take re-records the same question rather than
-    a near-duplicate, and the outcome can be attached to it afterwards. ``correlation`` is the
-    Core's name for the decision the question belongs to (``AskRequest.correlation``, ``None``
-    when the Core named none): the outcome that answers that decision joins every question the
-    decision asked by it, which a content hash alone cannot do.
+    ``id`` is stable for a question: the same question content hashes to the same id
+    (``question_id``), so a replayed take re-records the same question rather than a near-duplicate,
+    and the outcome can be attached to it afterwards. ``correlation`` is the Core's own name for
+    what the question is about — the event a gate question asks about, the entry an exit check
+    asks about (``AskRequest.correlation``, ``None`` when the Core named none): the outcome that
+    settles that subject joins every question asked about it, which a content hash alone cannot
+    do once the surrounding surface has moved on.
     """
 
     id: str
@@ -178,12 +189,13 @@ class ShadowRecord:
 
 
 OutcomeJoin = Callable[[str, Mapping[str, Any]], Awaitable[int]]
-"""Told one command outcome and the decision that issued it (#160).
+"""Told one command outcome and one name a question about it may carry (#160).
 
-The Core names the decision the command record says issued it and the outcome it just received;
-what stands behind this is the shadow log (``bootstrap.shadow``), which joins the outcome to
-every question that decision shadowed. The result is how many records it reached: ``0`` is an
-ordinary answer, an outcome for a decision nothing shadowed.
+The Core passes every name the outcome's command answers to — the command itself, the decision
+that issued it, the events that decision woke on — and what stands behind this is the shadow log
+(``bootstrap.shadow``), which joins the outcome to every question recorded under that name. The
+result is how many records this one name reached: ``0`` is an ordinary answer, a name nothing was
+asked about.
 """
 
 
@@ -193,7 +205,7 @@ class ShadowLog(Protocol):
     ``append`` replaces the record with the same id, so a re-run rewrites its question instead of
     duplicating it. ``attach_outcome`` returns whether a record matched: an outcome without a
     shadowed question is not an error, it is simply not part of the dataset yet.
-    ``attach_outcomes`` does the same for a whole decision, and returns how many questions it
+    ``attach_outcomes`` does the same for one subject's questions, and returns how many it
     reached, so an outcome that arrives late — or never — needs no bookkeeping at ask time.
     """
 
@@ -206,9 +218,9 @@ class ShadowLog(Protocol):
         ...
 
     async def attach_outcomes(self, correlation: str, outcome: Mapping[str, Any]) -> int:
-        """Join ``outcome`` to every record of the decision ``correlation`` names.
+        """Join ``outcome`` to every record of the subject ``correlation`` names.
 
-        Returns how many records it reached: ``0`` is an outcome for a decision nothing shadowed,
+        Returns how many records it reached: ``0`` is an outcome for a subject nothing shadowed,
         which is the common case and not an error.
         """
         ...

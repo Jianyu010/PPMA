@@ -565,7 +565,8 @@ class Asks:
         ``AnswerShapeError`` too, contained by the stage that asked. ``reduction`` lets one
         engine-clearance refusal be answered by the same ask with the part's permitted view
         (#447); what it left out is recorded through ``reduction.record``. ``correlation`` names
-        the decision the answer belongs to, for a shadow run's later outcome join (#160).
+        what the question is about — the event a gate question asks about, the entry an exit
+        check asks about — so the outcome that settles it joins the shadow run later (#160).
         """
         blocks = tuple(context)
         request = AskRequest(
