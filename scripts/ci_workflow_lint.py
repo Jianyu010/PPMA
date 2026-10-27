@@ -77,8 +77,6 @@ _TOKEN = re.compile(
     """,
     re.VERBOSE,
 )
-_STRING = re.compile(r"'(?:[^']|'')*'")
-_INPUT_REF = re.compile(r"(?<![\w.-])inputs\s*(?:\.\s*([A-Za-z_][\w-]*)|\[\s*'([^']*)'\s*\])", re.I)
 
 
 def _tokens(text: str) -> tuple[list[tuple[str, str]], list[str]]:
@@ -181,6 +179,27 @@ class _Parser:
             raise SyntaxError(f"unknown context {value!r}")
 
 
+def input_refs(text: str) -> set[str]:
+    """Return the names `text` reads as `inputs.X` or `inputs['X']`, from its tokens.
+
+    Tokens, not a regex over the text: a quoted 'inputs.x' is a string, not a reference, and
+    the quoted name in `inputs['x']` is the reference (review F3, F4).
+    """
+    tokens, _ = _tokens(text)
+    refs: set[str] = set()
+    for index, (kind, value) in enumerate(tokens):
+        if kind != "ident" or value.lower() != "inputs":
+            continue
+        if index and tokens[index - 1][1] == ".":
+            continue  # github.event.inputs.x: a property named inputs, not the context
+        after = [token[1] for token in tokens[index + 1 : index + 4]]
+        if len(after) >= 2 and after[0] == "." and tokens[index + 2][0] == "ident":
+            refs.add(after[1])
+        elif after[::2] == ["[", "]"] and tokens[index + 2][0] == "string":
+            refs.add(after[1][1:-1].replace("''", "'"))
+    return refs
+
+
 def check_expression(text: str) -> list[str]:
     """Return why `text` (the inside of `${{ }}`) is not a valid GitHub expression."""
     tokens, errors = _tokens(text)
@@ -273,9 +292,7 @@ def check_workflow(path: Path) -> list[str]:
     elif isinstance(triggers, list):
         triggers = {str(trigger): None for trigger in triggers}
     if isinstance(triggers, dict):
-        # A quoted 'inputs.x' inside an expression is text, not a reference.
-        bare = [_STRING.sub("''", text) for text in expressions]
-        used = {a or b for text in bare for a, b in _INPUT_REF.findall(text)}
+        used = {ref for text in expressions for ref in input_refs(text)}
         for trigger in DISPATCH_TRIGGERS:
             if trigger not in triggers:
                 continue

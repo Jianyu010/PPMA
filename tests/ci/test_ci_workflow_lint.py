@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.ci_workflow_lint import check_expression, check_workflow, main
+from scripts.ci_workflow_lint import check_expression, check_workflow, input_refs, main
 
 WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
 
@@ -134,6 +134,31 @@ def test_inputs_text_inside_a_string_literal_is_not_a_reference(tmp_path: Path) 
         tmp_path,
         "on: [push, workflow_dispatch]\njobs:\n  a:\n    runs-on: x\n"
         "    if: contains(github.event.head_commit.message, 'inputs.soft_fail')\n"
+        "    steps: [{run: 'true'}]\n",
+    )
+    assert check_workflow(path) == []
+
+
+@pytest.mark.parametrize(
+    ("expression", "refs"),
+    [
+        ("inputs.soft_fail", {"soft_fail"}),
+        ("inputs['soft_fail'] || inputs.days", {"soft_fail", "days"}),
+        ("contains(github.event.head_commit.message, 'inputs.soft_fail')", set()),
+        ("github.event.inputs.days", set()),
+        ("INPUTS.Days", {"Days"}),
+    ],
+)
+def test_input_refs_come_from_tokens(expression: str, refs: set[str]) -> None:
+    # Review F3 and F4: quoted text is not a reference; the quoted index name is.
+    assert input_refs(expression) == refs
+
+
+def test_bracket_input_declared_passes(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "on:\n  workflow_dispatch:\n    inputs: {soft_fail: {type: boolean}}\n"
+        "jobs:\n  a:\n    runs-on: x\n    continue-on-error: ${{ inputs['soft_fail'] }}\n"
         "    steps: [{run: 'true'}]\n",
     )
     assert check_workflow(path) == []
