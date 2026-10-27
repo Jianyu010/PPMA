@@ -271,7 +271,7 @@ def test_replay_returns_the_recorded_answer_and_marks_provenance(tmp_path: Path)
 
 @pytest.mark.parametrize(
     ("read", "write"),
-    ((60, 20), (0, 0), (None, 7), (9, None), (None, None)),
+    [(60, 20), (0, 0), (None, 7), (9, None), (None, None)],
 )
 def test_record_replay_preserves_cache_usage_and_hit_tally(
     tmp_path: Path, read: int | None, write: int | None

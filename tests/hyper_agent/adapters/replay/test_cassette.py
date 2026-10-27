@@ -67,8 +67,8 @@ def test_save_and_load_round_trip(tmp_path: Path) -> None:
     assert loaded == record
 
 
-@pytest.mark.parametrize("field", ("cache_read_tokens", "cache_write_tokens"))
-@pytest.mark.parametrize("value", (-1, True, 1.5, "2"))
+@pytest.mark.parametrize("field", ["cache_read_tokens", "cache_write_tokens"])
+@pytest.mark.parametrize("value", [-1, True, 1.5, "2"])
 def test_cache_usage_rejects_invalid_counts(field: str, value: object) -> None:
     """Reported cache counts must be actual non-negative integers, not coerced data."""
     with pytest.raises(ValidationError):
