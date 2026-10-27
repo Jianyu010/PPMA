@@ -1186,3 +1186,55 @@ def test_f25_a_typed_key_is_never_what_the_idempotency_map_remembers() -> None:
     assert data["bodies"][2] == {"kind": "provided", "api_key": "typed-key-1"}, (
         "the body still carries the key: only the map that outlives the form may not"
     )
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_f26_an_open_update_form_saves_the_revision_it_was_opened_on() -> None:
+    """Saving cannot overwrite a change another window made while this form was open."""
+    data = _run(
+        r"""
+      // Answer the write this test makes, and record it like the harness's own stub does.
+      const outer = globalThis.fetch;
+      globalThis.fetch = async (url, options = {}) => {
+        if (url === '/_local/engine-profiles/01J0A' && options.method === 'PUT') {
+          const body = JSON.parse(options.body);
+          calls.push({url, method: 'PUT', headers: options.headers ?? {}, body});
+          return new Response(JSON.stringify({...list.items[0], ...body, revision: 4}),
+            {status: 200});
+        }
+        return outer(url, options);
+      };
+      find('[data-profile-manage="main"]').events.click[0]();
+      await wait();
+      find('[data-profile-update-open="01J0A"]').events.click[0]();
+      await wait();
+      const model = find('[data-profile-update-model="01J0A"]');
+      model.value = 'model-form';
+      model.events.input[0]({target: model});
+      // Another window revised the same connection while this form stood open, and this page has
+      // since re-read the list: the rendered entry is newer than the form.
+      list = {...list, revision: list.revision + 1,
+        items: [{...list.items[0], revision: 3, model: 'model-other'}]};
+      const {refreshProfiles} = await import(__PROFILES__);
+      await refreshProfiles();
+      await wait();
+      const rendered = find('[data-profile-update-model="01J0A"]').value;
+      find('[data-profile-update-save="01J0A"]').events.click[0]();
+      await wait();
+      const put = posts('/_local/engine-profiles/01J0A')[0];
+      console.log(JSON.stringify({
+        rendered,
+        body: put ? put.body : null,
+        message: find('[data-profile-message="main"]')?.textContent ?? null,
+      }));
+    """,
+        items=[saved("01J0A", "Daily API")],
+    )
+    assert data["rendered"] == "model-form", "the open form keeps what the owner typed"
+    assert data["body"]["model"] == "model-form", "and saves what they are looking at"
+    assert data["body"]["expected_revision"] == 2, "the revision the form was opened on (#1464 F26)"
+    assert data["body"]["credential"] == {
+        "kind": "profile",
+        "profile_id": "01J0A",
+        "expected_profile_revision": 2,
+    }, "so the key it keeps is the one that URL had when the form opened"

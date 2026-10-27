@@ -757,9 +757,14 @@ async function rename(entry, slot) {
 function updateFor(entry) {
   return {
     id: entry.id,
+    // The revision this form was opened on: every list reload repaints the panel from a fresh
+    // fetch, so the rendered entry may be newer than what the owner is looking at. Basing the
+    // write on it would save these older fields over another window's change (#1464 F26).
     revision: entry.revision,
     name: entry.name,
     base_url: entry.base_url,
+    // The URL the existing key is bound to (#936), as it stood when this form opened.
+    saved_url: entry.base_url,
     model: entry.model,
     allow_insecure_http: Boolean(entry.allow_insecure_http),
     key: "",
@@ -770,7 +775,7 @@ function updateFor(entry) {
 function updateForm(entry, slot, props) {
   const values = state.update;
   // A key is bound to the URL it was saved for (#936), so keeping it only works while the URL stays.
-  const keepsKey = sameUrl(values.base_url, entry.base_url);
+  const keepsKey = sameUrl(values.base_url, values.saved_url);
   const typed = values.credential === "provided";
   const consent = httpConsent(values, "data-profile-update-http", entry.id);
   return h("div", { class: "profiles-inline", "data-profile-update": entry.id },
@@ -836,15 +841,17 @@ function updateForm(entry, slot, props) {
 async function update(entry, slot) {
   const values = state.update;
   if (!values) return;
-  const keepsKey = values.credential === "keep" && sameUrl(values.base_url, entry.base_url);
+  const keepsKey = values.credential === "keep" && sameUrl(values.base_url, values.saved_url);
   // Keeping the key needs the URL it was saved with (#936); another URL needs its own key.
   if (values.credential === "keep" && !keepsKey) {
     state.message[slot] = { tone: "error", text: t(URL_BOUND) };
     paintAll();
     return;
   }
+  // Both revisions are the form's own: a list reload while this form was open moves the rendered
+  // entry, and a write based on that would silently overwrite whatever moved it (#1464 F26).
   const credential = keepsKey
-    ? { kind: "profile", profile_id: entry.id, expected_profile_revision: entry.revision }
+    ? { kind: "profile", profile_id: entry.id, expected_profile_revision: values.revision }
     : values.credential === "provided"
       ? (values.key ? { kind: "provided", api_key: values.key } : null)
       : { kind: "none" };
@@ -863,7 +870,7 @@ async function update(entry, slot) {
       // Consent is only meaningful for a plain-HTTP URL; the server refuses the pair otherwise.
       allow_insecure_http: isHttpUrl(values.base_url) && Boolean(values.allow_insecure_http),
       credential,
-      expected_revision: entry.revision,
+      expected_revision: values.revision,
     });
     state.update = null;
     state.message[slot] = {

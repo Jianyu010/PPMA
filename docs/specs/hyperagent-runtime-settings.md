@@ -128,13 +128,17 @@ request, so the same words in a new form are a new save.
 
 Every write carries `expected_revision` — the connection's for an update, a rename or an
 activation, plus `expected_slot_revision` for an activation — and a 409 names what moved, so the
-page reloads instead of overwriting. `DELETE /_local/engine-profiles/{id}` removes one connection
-and its key. A connection a slot is running is refused with 409 and the slots that use it: it has
-to be switched or disconnected first, never disconnected on the owner's behalf. When the vault
-refuses the erasure, the deletion answers 202 and the record stays `pending_cleanup` until the key
-is gone. A rename is a versioned write too, but a name is not an endpoint: a slot that was current
-for the connection follows the rename, while a marker already behind an update the owner has not
-applied stays behind, so a rename can never clear `profile_outdated` on its own.
+page reloads instead of overwriting. An open form sends the revision it was opened on, not the
+revision of the entry it is rendered from, so a list reload while it stands (another window's
+change) turns its save into a 409 rather than an overwrite of the newer connection.
+
+`DELETE /_local/engine-profiles/{id}` removes one connection and its key. A connection a slot is
+running is refused with 409 and the slots that use it: it has to be switched or disconnected first,
+never disconnected on the owner's behalf. When the vault refuses the erasure, the deletion answers
+202 and the record stays `pending_cleanup` until the key is gone. A rename is a versioned write
+too, but a name is not an endpoint: a slot that was current for the connection follows the rename,
+while a marker already behind an update the owner has not applied stays behind, so a rename can
+never clear `profile_outdated` on its own.
 
 Credentials live in the same native keychain, one entry per connection, never in `engines.json`, a
 log or browser storage. The GUI only learns `present`, `absent` or `unavailable` — never characters,
@@ -160,11 +164,14 @@ could find.
 back, so a save from an older page or another section never drops a saved connection. A
 `schema_version` this build does not know is kept verbatim: the region is preserved, profile writes
 are refused with 503, and ordinary settings saves still work. A malformed entry is skipped and
-reported in the list's `problems` rather than deleted. Idempotency keys are bounded: the 50 most
-recent non-secret mutations are remembered, so a retried create or activation replays its result
-instead of duplicating it. The write creates the file's directory when it does not exist yet — a
-fresh install whose owner token comes from `PPMA_OWNER_TOKEN` writes no setup-token file first — and
-publishes atomically at mode 0600.
+reported in the list's `problems` rather than deleted, and so is one this build cannot hold — a
+repeated id, or an entry past the cap — kept verbatim for the same reason. A slot's marker
+naming a preserved entry survives the next save and still reports what the slot runs, so a
+connection this build cannot parse is never silently turned into "not saved". Idempotency keys are
+bounded: the 50 most recent non-secret mutations are remembered, so a retried create or activation
+replays its result instead of duplicating it. The write creates the file's directory when it does
+not exist yet — a fresh install whose owner token comes from `PPMA_OWNER_TOKEN` writes no
+setup-token file first — and publishes atomically at mode 0600.
 
 Known limits, recorded rather than hidden: replays answer with the slot's current `EngineView`
 rather than a snapshot taken at the first attempt, and a rollback that cannot restore a credential

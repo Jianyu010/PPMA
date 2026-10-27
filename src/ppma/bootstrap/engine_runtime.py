@@ -1025,12 +1025,21 @@ class EngineManager:
             # Every marker names an item this build cannot read, so filtering them here would
             # forget which connection a slot runs and then write that loss back (#1464 F13).
             self._active_raw = dict(active)
+        # An item this build keeps but cannot read (F16) still names the connection a slot runs:
+        # dropping its marker would report "no saved connection" and write that loss back on the
+        # next save (#1464 F27).
+        known = set(self._book.items)
+        for raw in self._book.unreadable:
+            if isinstance(raw, dict):
+                named = raw.get("id")
+                if isinstance(named, str) and named:
+                    known.add(named)
         for slot in SLOTS:
             entry = active.get(slot) if isinstance(active, dict) else None
             marker: dict[str, Any] | None = None
             if isinstance(entry, dict) and isinstance(entry.get("id"), str):
                 revision = entry.get("revision")
-                if entry["id"] in self._book.items:
+                if entry["id"] in known:
                     marker = {
                         "id": entry["id"],
                         "revision": revision if isinstance(revision, int) and revision >= 0 else 0,
@@ -1201,22 +1210,43 @@ class EngineManager:
             **self._source_marker(slot),
         )
 
+    def _preserved(self, profile_id: str) -> dict[str, Any] | None:
+        """The raw entry of a saved connection this build keeps but cannot read (#1464 F16)."""
+        for raw in self._book.unreadable:
+            if isinstance(raw, dict) and raw.get("id") == profile_id:
+                return raw
+        return None
+
     def _source_marker(self, slot: Slot) -> dict[str, Any]:
         """The saved connection this slot was last activated from, if it still exists.
 
         The name is read from the saved connection, so a rename shows through without
         touching the running slot; the revision is the one the slot actually took, so a
-        later update of the saved connection reads as ``profile_outdated`` (#1464 §5).
+        later update of the saved connection reads as ``profile_outdated`` (#1464 §5). An entry
+        this build keeps but cannot read still names what the slot runs, so its own fields are
+        reported rather than "no saved connection" (#1464 F27).
         """
         marker = self._active.get(slot)
-        record = self._book.items.get(marker["id"]) if marker else None
-        if marker is None or record is None:
+        if marker is None:
             return {}
+        record = self._book.items.get(marker["id"])
+        if record is not None:
+            return {
+                "profile_id": record.id,
+                "profile_name": record.name,
+                "profile_revision": marker["revision"],
+                "profile_outdated": record.revision != marker["revision"],
+            }
+        raw = self._preserved(marker["id"])
+        if raw is None:
+            return {}
+        name = raw.get("name")
+        revision = raw.get("revision")
         return {
-            "profile_id": record.id,
-            "profile_name": record.name,
+            "profile_id": marker["id"],
+            "profile_name": name if isinstance(name, str) else "",
             "profile_revision": marker["revision"],
-            "profile_outdated": record.revision != marker["revision"],
+            "profile_outdated": isinstance(revision, int) and revision != marker["revision"],
         }
 
     def views(self) -> list[EngineView]:
@@ -1657,9 +1687,22 @@ class EngineManager:
     def _active_view(self, slot: Slot) -> ActiveProfileView | None:
         """``slot``'s source marker, with the saved connection's current name and revision."""
         marker = self._active.get(slot)
-        record = self._book.items.get(marker["id"]) if marker else None
-        if marker is None or record is None:
+        if marker is None:
             return None
+        record = self._book.items.get(marker["id"])
+        if record is None:
+            raw = self._preserved(marker["id"])
+            if raw is None:
+                return None
+            name = raw.get("name")
+            revision = raw.get("revision")
+            return ActiveProfileView(
+                slot=slot,
+                id=marker["id"],
+                name=name if isinstance(name, str) else "",
+                revision=marker["revision"],
+                outdated=isinstance(revision, int) and revision != marker["revision"],
+            )
         return ActiveProfileView(
             slot=slot,
             id=record.id,

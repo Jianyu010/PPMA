@@ -1312,3 +1312,69 @@ def test_f22_a_corrupt_journal_is_a_503_on_the_route_never_a_500(tmp_path: Path)
     assert response.status_code == 503, response.text
     assert "journal" in response.json()["detail"]
     assert "key-1" not in response.text
+
+
+# -- Fifth review round: F27, F28 --------------------------------------------------------
+
+
+def test_f27_a_marker_for_an_item_this_build_cannot_read_is_kept(tmp_path: Path) -> None:
+    """A preserved item still names what its slot runs, and the marker survives the next save."""
+    instance = manager(tmp_path, MemorySecrets())
+    activated = instance.create_profile(create("A"))
+    instance.activate_profile(
+        "main",
+        ProfileActivation(
+            profile_id=activated.id, expected_profile_revision=1, expected_slot_revision=0
+        ),
+    )
+    document = save_document(tmp_path)
+    # Readable name, unreadable timestamp: this build keeps the item but cannot parse it (F5).
+    document["connection_profiles"]["items"][0]["created_at"] = "not a time"
+    (tmp_path / "engines.json").write_text(json.dumps(document), encoding="utf-8")
+    restarted = manager(tmp_path, MemorySecrets())
+    view = restarted.views()[0]
+    assert (view.profile_id, view.profile_name) == (activated.id, "A"), (
+        "the slot still names the connection it runs"
+    )
+    active = restarted.profiles().active["main"]
+    assert active is not None
+    assert (active.id, active.name) == (activated.id, "A")
+    restarted.set_trust("main", TrustUpdate(trust="local"))
+    assert save_document(tmp_path)["active_profiles"]["main"]["id"] == activated.id, (
+        "and the next save does not forget it"
+    )
+
+
+def test_f28_a_readable_item_this_build_cannot_hold_is_kept_in_the_file(tmp_path: Path) -> None:
+    """A repeated id skips the item for reading; it is still the owner's saved connection."""
+    instance = manager(tmp_path, MemorySecrets())
+    instance.create_profile(create("A"))
+    document = save_document(tmp_path)
+    items = document["connection_profiles"]["items"]
+    duplicate = {**items[0], "name": "A twice"}
+    items.append(duplicate)
+    (tmp_path / "engines.json").write_text(json.dumps(document), encoding="utf-8")
+    restarted = manager(tmp_path, MemorySecrets())
+    assert any("cannot hold it" in problem for problem in restarted.profiles().problems)
+    restarted.update(
+        "main", EngineUpdate(kind="openai", base_url="https://one.test/v1", model="model-a")
+    )
+    kept = save_document(tmp_path)["connection_profiles"]["items"]
+    assert duplicate in kept, "an item this build cannot hold is never deleted by a save"
+
+
+def test_f28_an_item_beyond_the_cap_is_kept_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same rule for an entry past the cap: reading one fewer must not delete one."""
+    instance = manager(tmp_path, MemorySecrets())
+    instance.create_profile(create("A"))
+    instance.create_profile(create("B", base_url="https://two.test/v1"))
+    monkeypatch.setattr("ppma.bootstrap.engine_profiles.MAX_PROFILES", 1)
+    restarted = manager(tmp_path, MemorySecrets())
+    assert len(restarted.profiles().items) == 1, "only one is read at this cap"
+    restarted.update(
+        "main", EngineUpdate(kind="openai", base_url="https://one.test/v1", model="model-a")
+    )
+    items = save_document(tmp_path)["connection_profiles"]["items"]
+    assert len(items) == 2, "the entry past the cap stays in the file"

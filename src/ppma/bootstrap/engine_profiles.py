@@ -232,7 +232,13 @@ class ProfileBook:
                 book.unreadable.append(entry)
                 continue
             if not record.id or record.id in book.items or len(book.items) >= MAX_PROFILES:
-                book.problems.append("One saved connection could not be read and was skipped")
+                # Readable, but this build cannot hold it: a repeated id or a region beyond the
+                # cap. It is still the owner's saved connection, so it stays in the file verbatim
+                # and keeps its key named, exactly like an item that fails validation (#1464 F28).
+                book.problems.append(
+                    "One saved connection was left untouched because this build cannot hold it"
+                )
+                book.unreadable.append(entry)
                 continue
             book.items[record.id] = record
         deletions = raw.get("deletions", {})
