@@ -12,6 +12,7 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Protocol
 
+from ppma.common.profiling import NO_PROFILING, Component, ProfilingWiring
 from ppma.hyper_agent.ports.harness import DispatchEnvelope
 from ppma.missions.execution import (
     ExecutionControl,
@@ -300,8 +301,10 @@ class TaskManager:
         stop_inspection_interval: float = 10.0,
         stop_max_inspections: int = 3,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        profiling: ProfilingWiring = NO_PROFILING,
     ) -> None:
         self._execution = execution
+        self._profiler = profiling.profiler
         self._input_injector = input_injector
         self._report = report
         self._stop_timeout = stop_timeout
@@ -557,6 +560,10 @@ class TaskManager:
         This method only acknowledges inbox receipt and keeps a process-local deduplication cache;
         replay after restart still uses the same delivery key.
         """
+        with self._profiler.span("missions.input", component=Component.MISSIONS):
+            return await self._accept_input(space, message)
+
+    async def _accept_input(self, space: str, message: TaskInput) -> InputDeliveryResult:
         key = (space, message.task_id)
         lock = self._input_locks.setdefault(key, asyncio.Lock())
         async with lock:
@@ -780,6 +787,7 @@ class TaskManager:
                 inspection_interval=self._stop_inspection_interval,
                 max_inspections=self._stop_max_inspections,
                 sleep=self._sleep,
+                profiler=self._profiler,
             )
         finally:
             self._stop_in_flight.discard(attempt_key)
@@ -871,6 +879,7 @@ class TaskManager:
                                 inspection_interval=self._stop_inspection_interval,
                                 max_inspections=self._stop_max_inspections,
                                 sleep=self._sleep,
+                                profiler=self._profiler,
                             )
                         finally:
                             self._stop_in_flight.discard(identity)

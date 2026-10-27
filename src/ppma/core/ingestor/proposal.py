@@ -26,6 +26,7 @@ from ppma.core.skeleton.nodes import Node, decision_node, entry_node, event_node
 from ppma.core.surface.entry import AwareUtc, Entry
 from ppma.core.surface.primitives import Actor
 from ppma.core.surface.size import SIZE_KEY, complete_record
+from ppma.core.surface.verb_types import Applied
 from ppma.storage.ports.read import StateReader
 from ppma_contracts.base import RESERVED_NAMESPACES
 from ppma_contracts.envelope import Message
@@ -202,19 +203,43 @@ async def _existing_nodes(state: StateReader, space: str, ids: Iterable[str]) ->
     return found
 
 
-def _growth(surfaces: Surfaces, replay: Replay, changed: Sequence[str]) -> tuple[BasisRef, ...]:
+NEW_REASON_PREFIXES = ("new:", "new：")  # noqa: RUF001  (the full-width colon is intended)
+"""How a creating application says why no existing entry fits (#953): the top resistance level's
+framing asks the model to begin that reason with ``new:``; the full-width colon is accepted too."""
+
+
+def _new_reason(reason: str) -> bool:
+    """Whether a creating application gave the ``new:`` reason (#697): the admission criterion
+    the top resistance level asks for, recorded so its compliance is measurable."""
+    return reason.strip().casefold().startswith(NEW_REASON_PREFIXES)
+
+
+def _growth(
+    surfaces: Surfaces,
+    replay: Replay,
+    changed: Sequence[str],
+    applied: Sequence[Applied] = (),
+) -> tuple[BasisRef, ...]:
     """``size``: the size and level a creating framing was given, what the run added and changed,
     and the size it left (#953). The measure of resistance: the add/update ratio per level and
     the size over time read from these. Runs with no such framing record none; a trim records
     its own size (``extra_basis``).
+
+    ``model_created`` and ``new_reason`` (#697) count the entries a model-written verb created
+    and how many of those gave the ``new:`` reason the top level asks for; entries the Core's
+    own rules create (rule 2's fallback, rule 12's marking, rule 18's corrections, holding) are
+    in ``created`` but in neither, so the two numbers measure admission, not the Core's writes.
     """
     if replay.asked is None:
         return ()
     before, level = replay.asked
     created = sum(1 for entry_id in changed if entry_id not in surfaces.before)
+    model_created = sum(len(item.created) for item in applied)
+    new_reason = sum(len(item.created) for item in applied if _new_reason(item.reason))
     value = (
         f"before={before} level={level} after={surfaces.size()} "
-        f"created={created} changed={len(changed) - created}"
+        f"created={created} changed={len(changed) - created} "
+        f"model_created={model_created} new_reason={new_reason}"
     )
     return (BasisRef("size", value),)
 
@@ -229,11 +254,14 @@ async def build(
     used: Sequence[str],
     relied_on: Sequence[str],
     extra_deltas: tuple[Delta, ...] = (),
+    applied: Sequence[Applied] = (),
 ) -> SurfaceProposal:
     """The proposal for the working copy as it stands after the applications.
 
     ``extra_deltas`` are record deltas a deterministic rule adds beside the entries (the stream
     outage record, #603): committed with the proposal, never applied to the working copy.
+    ``applied`` are the model verb applications, for the admission counts the ``size`` ref
+    records (#697).
     """
     changed = surfaces.changed_ids()
     deltas: list[Delta] = [
@@ -306,7 +334,7 @@ async def build(
 
     basis = (
         *replay.basis,
-        *_growth(surfaces, replay, changed),
+        *_growth(surfaces, replay, changed, applied),
         *(BasisRef("memory", entry_id) for entry_id in changed),
         *(BasisRef("plugin", ref) for ref in used),
         *(replay.extra_basis(surfaces) if replay.extra_basis is not None else ()),

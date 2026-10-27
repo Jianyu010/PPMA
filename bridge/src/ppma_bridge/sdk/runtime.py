@@ -17,7 +17,7 @@ import sqlite3
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import AbstractContextManager, suppress
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, cast
@@ -1003,6 +1003,54 @@ class AppRuntime:
         if record is None or record.outcome_json is None:
             return None
         return Message.model_validate_json(record.outcome_json)
+
+    def record_handled(self, conn: sqlite3.Connection, outcome: Message) -> bool:
+        """Record a command an earlier version of this app handled, with its saved outcome.
+
+        For an app migrating its own pre-SDK state (#1725): the at-most-once store starts empty,
+        so without this a command the earlier version ran, but whose outcome never reached PPMA,
+        would run again when PPMA redelivers it. Runs inside the caller's :meth:`transaction`.
+        The command (``outcome.causation_id``) is recorded terminal with ``outcome``, so a
+        redelivery re-posts that outcome, same id, and runs nothing. The command itself is gone,
+        so its row holds a stand-in naming it. Nothing is queued: an unsent outcome is the
+        caller's to queue again. Returns ``False``, writing nothing, when the command is already
+        known; raises ``ValueError`` unless ``outcome`` is this app's ``command.outcome`` in this
+        runtime's space, naming its command.
+        """
+        if outcome.type != COMMAND_OUTCOME or outcome.causation_id is None:
+            raise ValueError("record_handled takes a command.outcome with its causation_id")
+        if outcome.source.app != self._manifest.app:
+            raise ValueError(
+                f"outcome is from {outcome.source.app!r}, not the {self._manifest.app} app"
+            )
+        if outcome.space != self._space:
+            raise ValueError(f"outcome is in space {outcome.space!r}, not {self._space!r}")
+        command_id = outcome.causation_id
+        stand_in = Message(
+            id=command_id,
+            kind=Kind.COMMAND,
+            type=f"{self._manifest.app}.migrated_command",
+            space=self._space,
+            source=Source(app="ppma", app_version="0"),
+            target=self._manifest.app,
+            occurred_at=outcome.occurred_at,
+            expires_at=outcome.occurred_at + timedelta(seconds=1),
+            confidence=0.0,
+            rationale="Handled by an earlier version of this app.",
+            decision_id=command_id,
+            payload={},
+        )
+        assert stand_in.expires_at is not None
+        return self._store.insert_terminal_if_absent(
+            conn,
+            self._space,
+            command_id,
+            stand_in.type,
+            stand_in.model_dump_json(),
+            stand_in.expires_at.isoformat(),
+            outcome.id,
+            outcome.model_dump_json(),
+        )
 
     def new_id(self, now: datetime | None = None) -> str:
         """Mint a deterministic ULID from this app's id source (``ppma_bridge.sdk.ids``).

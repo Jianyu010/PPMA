@@ -27,8 +27,26 @@ def test_feed_long_body_details_preserve_content_and_open_state_across_updates(
           this.tag = tag; this.text = text; this.children = []; this.attrs = {};
           this.events = {}; this.dataset = {}; this.style = {}; this.className = "";
         }
-        append(child) { this.children.push(child); }
-        replaceChildren() { this.children = []; }
+        append(child) { child.parent = this; this.children.push(child); }
+        // Keyed reconciliation (#1528) needs the moves a browser does: insert, detach, remove.
+        insertBefore(child, ref) {
+          const from = child.parent?.children.indexOf(child) ?? -1;
+          if (from >= 0) child.parent.children.splice(from, 1);
+          const at = ref == null ? this.children.length : this.children.indexOf(ref);
+          this.children.splice(at < 0 ? this.children.length : at, 0, child);
+          child.parent = this;
+          return child;
+        }
+        remove() {
+          const from = this.parent?.children.indexOf(this) ?? -1;
+          if (from >= 0) this.parent.children.splice(from, 1);
+          this.parent = null;
+        }
+        removeAttribute(k) { delete this.attrs[k]; }
+        replaceChildren() {
+          for (const child of this.children) child.parent = null;
+          this.children = [];
+        }
         setAttribute(k, v) { this.attrs[k] = v; }
         addEventListener(k, fn) { this.events[k] = fn; }
         flatten() { return [this, ...this.children.flatMap(c => c.flatten())]; }
@@ -161,8 +179,26 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
           this.attrs = {}; this.events = {}; this.dataset = {}; this.style = {};
           this.className = ""; this.selectionStart = 0; this.selectionEnd = 0;
         }
-        append(child) { this.children.push(child); }
-        replaceChildren() { this.children = []; }
+        append(child) { child.parent = this; this.children.push(child); }
+        // Keyed reconciliation (#1528) needs the moves a browser does: insert, detach, remove.
+        insertBefore(child, ref) {
+          const from = child.parent?.children.indexOf(child) ?? -1;
+          if (from >= 0) child.parent.children.splice(from, 1);
+          const at = ref == null ? this.children.length : this.children.indexOf(ref);
+          this.children.splice(at < 0 ? this.children.length : at, 0, child);
+          child.parent = this;
+          return child;
+        }
+        remove() {
+          const from = this.parent?.children.indexOf(this) ?? -1;
+          if (from >= 0) this.parent.children.splice(from, 1);
+          this.parent = null;
+        }
+        removeAttribute(k) { delete this.attrs[k]; }
+        replaceChildren() {
+          for (const child of this.children) child.parent = null;
+          this.children = [];
+        }
         setAttribute(k, v) { this.attrs[k] = v; }
         addEventListener(k, fn) { this.events[k] = fn; }
         flatten() { return [this, ...this.children.flatMap(c => c.flatten())]; }
@@ -619,8 +655,26 @@ def test_request_box_spins_shows_the_request_at_once_and_keeps_text_on_failure()
           this.tag = tag; this.text = text; this.children = []; this.attrs = {};
           this.events = {}; this.dataset = {}; this.style = {}; this.className = "";
         }
-        append(child) { this.children.push(child); }
-        replaceChildren() { this.children = []; }
+        append(child) { child.parent = this; this.children.push(child); }
+        // Keyed reconciliation (#1528) needs the moves a browser does: insert, detach, remove.
+        insertBefore(child, ref) {
+          const from = child.parent?.children.indexOf(child) ?? -1;
+          if (from >= 0) child.parent.children.splice(from, 1);
+          const at = ref == null ? this.children.length : this.children.indexOf(ref);
+          this.children.splice(at < 0 ? this.children.length : at, 0, child);
+          child.parent = this;
+          return child;
+        }
+        remove() {
+          const from = this.parent?.children.indexOf(this) ?? -1;
+          if (from >= 0) this.parent.children.splice(from, 1);
+          this.parent = null;
+        }
+        removeAttribute(k) { delete this.attrs[k]; }
+        replaceChildren() {
+          for (const child of this.children) child.parent = null;
+          this.children = [];
+        }
         setAttribute(k, v) { this.attrs[k] = v; }
         addEventListener(k, fn) { this.events[k] = fn; }
         flatten() { return [this, ...this.children.flatMap(c => c.flatten())]; }
@@ -668,7 +722,7 @@ def test_request_box_spins_shows_the_request_at_once_and_keeps_text_on_failure()
       assert.ok(ask().textContent.includes("Sending"), "Ask says Sending at once");
       assert.ok(ask().flatten().some(n => n.className === "spinner"), "and spins");
       assert.equal(ask().attrs["aria-busy"], "true");
-      assert.equal(input().attrs.value, "Plan my week", "the text stays while sending");
+      assert.equal(input().value, "Plan my week", "the text stays while sending");
 
       let release; holdFeed = new Promise(r => { release = r; });
       post(Response.json({id:"01REQ", text:"Plan my week"}, {status:202}));
@@ -677,7 +731,7 @@ def test_request_box_spins_shows_the_request_at_once_and_keeps_text_on_failure()
       assert.ok(card, "the request shows before the feed read answers");
       assert.ok(card.textContent.includes("Received"));
       assert.ok(card.textContent.includes("PPMA is thinking about it"));
-      assert.equal(input().attrs.value, "", "the box is empty only once PPMA has the request");
+      assert.equal(input().value, "", "the box is empty only once PPMA has the request");
       assert.equal(ask().textContent, "Ask");
       release(); await flush();
       assert.ok(root.flatten().some(n => n.tag === "article" && n.dataset.item === "01REQ"),
@@ -693,7 +747,7 @@ def test_request_box_spins_shows_the_request_at_once_and_keeps_text_on_failure()
       post(new Response(JSON.stringify({detail:"PPMA is restarting"}),
         {status:503, headers:{"Content-Type":"application/json"}}));
       await flush();
-      assert.equal(input().attrs.value, "Book the dentist", "a failed send keeps the text");
+      assert.equal(input().value, "Book the dentist", "a failed send keeps the text");
       assert.ok(box().textContent.includes("Not sent: PPMA is restarting"));
       type("Don't bother me before 8"); submit();
       const proposal = {pinned_quiet_hours: {start:"22:00", end:"08:00"}, pinned_cap:0};
@@ -732,8 +786,25 @@ def test_an_apps_confirmation_is_answered_in_the_feed_with_its_digest() -> None:
           this.tag = tag; this.text = text; this.children = []; this.attrs = {};
           this.events = {}; this.dataset = {}; this.style = {}; this.className = "";
         }
-        append(child) { this.children.push(child); }
-        replaceChildren() { this.children = []; }
+        append(child) { child.parent = this; this.children.push(child); }
+        // Keyed reconciliation (#1528) needs the moves a browser does: insert, detach, remove.
+        insertBefore(child, ref) {
+          const from = child.parent?.children.indexOf(child) ?? -1;
+          if (from >= 0) child.parent.children.splice(from, 1);
+          const at = ref == null ? this.children.length : this.children.indexOf(ref);
+          this.children.splice(at < 0 ? this.children.length : at, 0, child);
+          child.parent = this;
+          return child;
+        }
+        remove() {
+          const from = this.parent?.children.indexOf(this) ?? -1;
+          if (from >= 0) this.parent.children.splice(from, 1);
+          this.parent = null;
+        }
+        replaceChildren() {
+          for (const child of this.children) child.parent = null;
+          this.children = [];
+        }
         setAttribute(k, v) { this.attrs[k] = v; }
         addEventListener(k, fn) { this.events[k] = fn; }
         flatten() { return [this, ...this.children.flatMap(c => c.flatten())]; }

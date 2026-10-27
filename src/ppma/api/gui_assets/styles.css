@@ -179,8 +179,10 @@ button, input, select, textarea { font: inherit; color: inherit; }
   padding: 16px 18px 12px;
   margin-bottom: 12px;
   box-shadow: var(--shadow);
-  animation: rise 0.35s ease both;
 }
+/* A card enters once, when it really is new (#1528): a background update patches the card it
+   already has, so it never replays this. Reduced motion turns it off with everything else. */
+.card.is-new { animation: rise 0.35s ease both; }
 .card::before {
   content: "";
   position: absolute;

@@ -17,6 +17,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
+from ppma.common.profiling import NO_PROFILING, Component, ProfilingWiring
 from ppma.hyper_agent.ports.harness import (
     Artifact,
     DispatchEnvelope,
@@ -158,11 +159,13 @@ class CheckoutHarness:
         *,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         code: bool = False,
+        profiling: ProfilingWiring = NO_PROFILING,
     ) -> None:
         self._harness = harness
         self._repositories = dict(repositories)
         self._clock = clock
         self._code = code
+        self._profiler = profiling.profiler
 
     @property
     def name(self) -> str:
@@ -173,14 +176,17 @@ class CheckoutHarness:
         branch = mission_branch(envelope.dispatch_id)
         if source is not None:
             seconds = min(remaining_seconds(envelope, self._clock()), MAX_STAGE_SECONDS)
-            await asyncio.to_thread(
-                stage_source,
-                source,
-                envelope.workspace,
-                timeout=max(seconds, 1.0),
-                code=self._code,
-                branch=branch,
-            )
+            # The export is blocking, so it runs in a thread; the span stays in the event loop
+            # and times the hop as well, as ``missions.artifact_check`` does (#1530 §7).
+            with self._profiler.span("missions.checkout", component=Component.MISSIONS):
+                await asyncio.to_thread(
+                    stage_source,
+                    source,
+                    envelope.workspace,
+                    timeout=max(seconds, 1.0),
+                    code=self._code,
+                    branch=branch,
+                )
         result = await self._harness.run(envelope)
         if self._code and source is not None:
             result = await asyncio.to_thread(

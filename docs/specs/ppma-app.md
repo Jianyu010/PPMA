@@ -232,6 +232,19 @@ FeedItem { id, app, kind: notification | question | confirmation | brief | reque
 - The GUI reads the stream with `fetch` (not `EventSource`, which can't send headers), so the
   `X-PPMA-Setup-Token` header goes along like on every other route. Heartbeat comments are fine.
   If the stream drops, the GUI polls `GET /_local/feed` every 5 s and reconnects.
+- **The Feed stays still while PPMA works in the background (#1528).** The page is mounted once
+  and each item owns one `<article>` keyed by its id (`gui_assets/js/feed-cards.js`), patched in
+  place: a slot is rebuilt only when its own display projection changed, so a read carrying the
+  same items — a poll whose traffic timestamps moved, a reordered JSON object, a heartbeat, a
+  linked-app count that did not change — writes no node at all, and an open *Details* or *Why?*
+  panel, a typed answer with its text, caret and focus, and a card moving between *Needs you* and
+  *Latest* all survive it. Only an item the first list did not carry enters with the `rise`
+  animation (`.card.is-new`, cleared on `animationend`, still under reduced motion); history and
+  reconnects never replay it. A read that fails keeps the last messages and adds one short line,
+  a first read that fails says it is still loading rather than confirming an empty Feed, a
+  snapshot a newer frame has overtaken is dropped, and a Feed that has been live never falls back
+  to preview samples. `feed.redraw()` stays for a caller with no targeted update; it is
+  idempotent, so it cannot restart the animation.
 - The desktop app announces the feed (ADR-0038 point 4, #629; `desktop/inbox.js`): it reads
   `GET /_local/feed` as the owner every 5 s and shows each new pending question or delivered
   notice once as a PPMA notification. A connector's notice is in the feed too, and the connector

@@ -26,6 +26,7 @@ from typing import cast
 
 from ppma.api.auth import OWNER_TOKEN_PATH
 from ppma.bootstrap.trust import engine_trust
+from ppma.common.profiling import NO_PROFILING, ProfilingWiring
 from ppma.core.calibration import Calibrator
 from ppma.core.commander.commander import Commander
 from ppma.core.commit import Committer
@@ -394,6 +395,7 @@ def build_agent(
     files: FileResolver | None = None,
     trust: EngineTrust | None = None,
     hidden: Sequence[Path] = AGENT_HIDDEN_PATHS,
+    profiling: ProfilingWiring = NO_PROFILING,
 ) -> Agent:
     """One agent per ``--agent`` kind, wrapped for record/replay when a cassette is given.
 
@@ -401,6 +403,8 @@ def build_agent(
     ``hidden`` is what an agent's child process may not read. The engine sits behind the trust
     check (``trust``, else its kind's default level): a request it is not cleared for is refused
     before it is sent, recorded too (ADR-0033). Replay sends nothing, so it has no check.
+    ``profiling`` is the injected diagnostic capability (#1530): an adapter that can time its own
+    step (the shape-failure re-ask) needs it, and the stateless no-op is the default.
     """
     if kind not in AGENTS:
         raise ValueError(f"unknown agent {kind!r}; known: {', '.join(AGENTS)}")
@@ -442,7 +446,7 @@ def build_agent(
             raise ValueError(
                 "--agent openai needs PPMA_LLM_BASE_URL (an OpenAI-compatible endpoint)"
             )
-        inner = OpenAIAgent(client, clock=clock, files=files)
+        inner = OpenAIAgent(client, clock=clock, files=files, profiling=profiling)
     if trust is None:
         trust = engine_trust(kind)
     inner = ClearedAgent(inner, trust)
@@ -706,6 +710,7 @@ def wire_core(
     missions_enabled: bool = False,
     files: FileReader | None = None,
     rotation_grace: timedelta = ROTATION_GRACE,
+    profiling: ProfilingWiring = NO_PROFILING,
 ) -> WiredCore:
     """Build the object graph over the shared stores (plan §9.2).
 
@@ -731,6 +736,7 @@ def wire_core(
         ids=ids,
         size_base=trim_threshold,
         layouts=layouts,
+        profiling=profiling,
     )
     commander = Commander(
         state,
@@ -742,6 +748,7 @@ def wire_core(
         dispatch_capabilities=dispatch_capabilities,
         layouts=layouts,
         missions_enabled=missions_enabled,
+        profiling=profiling,
     )
     core = EpistemicCore(
         committer,
@@ -762,6 +769,7 @@ def wire_core(
         files=files,
         missions_enabled=missions_enabled,
         rotation_grace=rotation_grace,
+        profiling=profiling,
     )
     return WiredCore(
         core=core,

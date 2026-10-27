@@ -1813,7 +1813,7 @@ def test_cli_model_discovery_keeps_manual_choice_and_save_semantics() -> None:
     assert observed["requests"] == [
         "GET /_local/engines",
         "GET /_local/engines/dispatch",
-        # The advanced per-purpose routes are read with the sheet, before any discovery (#857).
+        # #857: the panel reads the purpose routes before the slot's model list.
         "GET /_local/engines/purposes",
         "GET /_local/engines/models?kind=opencode",
         "PUT /_local/engines/main",

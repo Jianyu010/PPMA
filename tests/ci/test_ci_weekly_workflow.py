@@ -43,7 +43,19 @@ def test_weekly_is_pinned_to_authenticated_nightly_not_moving_main() -> None:
 def test_weekly_executes_full_gate_and_fails_closed_without_scenario_runner() -> None:
     weekly = _jobs()["weekly"]
     steps = {step.get("id"): step for step in weekly["steps"] if step.get("id")}
-    assert steps["check"]["run"] == "make check"
+    # No git in the tarball: the breaking-change gate reads its tags from the API (as ci.yml does).
+    assert (
+        steps["check"]["run"] == 'make check BREAKING_ARGS="--tags-dir $RUNNER_TEMP/contract-tags"'
+    )
+    assert "contract-tags" in steps["tags"]["run"]
+    assert "set -euo pipefail" in steps["tags"]["run"]
+    assert "python3 -I scripts/ci_api.py" in steps["tags"]["run"]
+    assert "env -u PYTHONPATH" in steps["tags"]["run"]
+    order = [step.get("id") for step in weekly["steps"]]
+    assert order.index("tags") < order.index("check")
+    tags_dir = "$RUNNER_TEMP/contract-tags"
+    assert tags_dir in steps["tags"]["run"]
+    assert tags_dir in steps["check"]["run"]
     assert "python -m tests.scenarios run --tier weekly" in steps["scenarios"]["run"]
     assert "make soak" in steps["soak"]["run"]
     assert "make live" in steps["live"]["run"]

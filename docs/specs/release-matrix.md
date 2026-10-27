@@ -63,6 +63,11 @@ the matrix. `case_hash` is the §5.4 hash of the manual checklist; a sign-off fo
   on it never fails the candidate.
 - **Linux proof is the `check` and the fake/live soak** already produced by the #988 workflow, so
   the matrix consumes evidence that exists rather than inventing a second runner.
+- **The button-by-button checklist is not bound yet.**
+  `core-confidence/desktop-install-and-controls` covers install, upgrade, startup, model
+  Save/Test, essential controls, hotkeys, app linking, a real response and uninstall/restart, but
+  v1's manual rows still name only the semester trace. Giving it a required row is a manifest
+  revision, not something a tester can settle.
 
 ## Support claims and what proves them
 
@@ -76,11 +81,15 @@ row without evidence is `BLOCKED` or `NOT_RUN`, never assumed:
 | Linux: bounded live soak on one pinned `openai-compat` model | #988 soak lane | `linux-synthetic-soak` receipt | automated |
 | Windows desktop: install, startup, app linking, a long trace | `core-confidence/semester-long-trace` | required §6 sign-off (D10) | manual, required |
 | macOS desktop: the same checklist | `core-confidence/semester-long-trace` | §6 sign-off | manual, optional |
+| Windows/macOS desktop: install, upgrade, startup, model Save/Test, essential controls, hotkeys, app linking, uninstall/restart | `core-confidence/desktop-install-and-controls` | a checked-in §6 checklist; no v1 row names it, so it is blocked on a manifest revision rather than on a tester | manual, not in v1 |
 | Windows native installer, signed `.dmg` | `README.md` (#284) | nothing ships yet | not claimed |
 | Native Windows CLI sandboxing | `README.md` (#466) | not available yet | not claimed |
 | macOS EventKit calendar/reminders tools | `README.md`, `ppma-eventkit` | no v1 row and no automated proof | not claimed |
 | `claude-code`, `codex`, `opencode` providers | `README.md`, `scripts/serve-windows-cli.ps1` | no v1 row; every manual row pins `openai-compat` | not yet in the matrix |
 | Upgrades and history import | `scripts/ci_upgrade.py`, `history-import-then-operate` | no v1 row; other lanes cover them | not yet in the matrix |
+| `jiuwenswarm` A2A backend (opt-in) | `docs/plans/2026-10-19-jiuwenswarm-a2a-integration.md`, #807 | no v1 row; its live evidence is opt-in and needs a provisioned gateway | not yet in the matrix |
+| Native app linking through the real bridge | `linking-native-app` scenario, `README.md` | only the Windows checklist's app-linking step; no automated row | manual only |
+| Missions lifecycle, dispatch kinds and delegation | `missions-*` scenarios | no v1 row names a Mission scenario; a receipt's `source_digest` pins whatever the lane ran | not yet in the matrix |
 | Fixtures and scenarios behind a row | `tests/scenarios` | receipt `source_digest` (#988), manual `case_hash` (§5.4) | inherited |
 
 Linux runners, headless sessions and shims cannot stand in for a desktop claim, which is why v1 has
