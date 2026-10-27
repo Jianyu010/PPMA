@@ -1,6 +1,7 @@
 """Offline producer tests: a run.json exists only when the evidence is complete."""
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -389,18 +390,16 @@ def test_successful_atomic_publish_leaves_only_a_complete_final_file() -> None:
 
 
 def test_a_racing_writer_cannot_be_overwritten(monkeypatch: pytest.MonkeyPatch) -> None:
-    from scripts import ci_regression_producer as producer
-
     with tempfile.TemporaryDirectory() as root:
         directory = Path(root)
         out = directory / "run.json"
-        real_link = producer.os.link
+        real_link = os.link
 
         def racing_link(source: Path, destination: Path) -> None:
             destination.write_text("the other producer won")
             real_link(source, destination)
 
-        monkeypatch.setattr(producer.os, "link", racing_link)
+        monkeypatch.setattr(os, "link", racing_link)
         with pytest.raises(MetricsError, match="could not be written"):
             write_run({"complete": True}, out)
         assert out.read_text() == "the other producer won"
@@ -410,8 +409,6 @@ def test_a_racing_writer_cannot_be_overwritten(monkeypatch: pytest.MonkeyPatch) 
 def test_an_interrupted_serialization_never_creates_the_final_file(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from scripts import ci_regression_producer as producer
-
     with tempfile.TemporaryDirectory() as root:
         directory = Path(root)
         out = directory / "run.json"
@@ -420,7 +417,7 @@ def test_an_interrupted_serialization_never_creates_the_final_file(
             stream.write('{"truncated":')
             raise KeyboardInterrupt
 
-        monkeypatch.setattr(producer.json, "dump", interrupt)
+        monkeypatch.setattr(json, "dump", interrupt)
         with pytest.raises(KeyboardInterrupt):
             write_run({"complete": True}, out)
         assert not out.exists()
