@@ -11,10 +11,12 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import signal
 import subprocess
 import sys
 import tempfile
+from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic_ns
 from typing import Any
@@ -25,6 +27,23 @@ from tests.scenarios.schema import BACKENDS, TIERS, Case, Scenario, backend_appl
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 # Owner #1283 D8: every Weekly/Biweekly case has three independent attempts.
 WEEKLY_REPEATS = 3
+# A versioned root keeps current evidence out of artifact globs that still see
+# the pre-isolation `cases/<scenario>/<case>` layout (#1286 F3).
+EVIDENCE_LAYOUT = "v2"
+
+
+def _new_run_id() -> str:
+    """A fresh evidence root per invocation so a failed attempt never blocks a retry (#1286 F2)."""
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    return f"{stamp}-{os.getpid()}-{secrets.token_hex(4)}"
+
+
+def _legacy_case_entries(out: Path) -> list[str]:
+    """Entries directly under ``out/cases`` that precede the versioned layout."""
+    cases = out / "cases"
+    if not cases.is_dir():
+        return []
+    return sorted(entry.name for entry in cases.iterdir() if entry.name != EVIDENCE_LAYOUT)
 
 
 def _case_result(
@@ -290,6 +309,13 @@ def run(
         if not selected_root.is_relative_to(root.resolve()):
             report["reason"] = "scenario root outside pinned repository"
             return 2
+        # Refuse the unversioned layout instead of letting an uploader glob
+        # stale PASS evidence next to this run's fresh attempt roots (#1286 F3).
+        legacy = _legacy_case_entries(out)
+        if legacy:
+            report["legacy_evidence"] = legacy[:5]
+            report["reason"] = "legacy scenario artifacts present; use a fresh out"
+            return 2
         entries = load_reservoir(selected_root)
         selected = [
             (scenario, case, digest)
@@ -334,6 +360,23 @@ def run(
             report["attempts_skipped"] = report["planned_attempts"]
             report["reason"] = "required scenario execution is not implemented"
             return 2
+        # One root owns every attempt of this invocation. A later run gets a
+        # different root, so leftover evidence from a killed or failed attempt
+        # is never adopted and never blocks the retry (#1286 F2).
+        evidence_root = out / "cases" / EVIDENCE_LAYOUT / _new_run_id()
+        try:
+            evidence_root.mkdir(parents=True, exist_ok=False)
+        except FileExistsError:
+            report["attempts_skipped"] = report["planned_attempts"]
+            report["reason"] = "run evidence root exists; stale evidence refused"
+            return 2
+        except OSError:
+            report["attempts_skipped"] = report["planned_attempts"]
+            report["reason"] = "run evidence root unavailable"
+            return 2
+        report["evidence_layout"] = EVIDENCE_LAYOUT
+        report["evidence_root"] = evidence_root.relative_to(out).as_posix()
+        _write_report(out, report)
         for scenario, case, digest in selected:
             for repeat in range(1, repeats + 1):
                 # Persist the last completed observations *before* a paid child starts.
@@ -349,29 +392,46 @@ def run(
                 report["attempts_skipped"] = report["planned_attempts"] - len(report["cases"]) - 1
                 report["reason"] = "attempt in progress; physical call usage unverified"
                 _write_report(out, report)
+                # An attempt is an independent observation, not a retry of another
+                # attempt's artifact directory. mkdir(exist_ok=False) also refuses
+                # stale evidence from a repeated invocation of the same run root.
+                artifact_root = evidence_root / f"attempt-{len(report['cases']) + 1:04d}"
+                blocked = {
+                    "scenario_id": scenario.id,
+                    "case_id": case.id,
+                    "case_sha256": digest,
+                    "implementation": case.implementation,
+                    "state": "BLOCKED",
+                }
+                observation: dict[str, Any]
                 try:
-                    observation = _case_result(
-                        root,
-                        scenario,
-                        case,
-                        digest,
-                        agent=agent,
-                        model=model,
-                        backend=backend,
-                        platform=platform,
-                        evidence_dir=out / "cases",
-                    )
-                except (OSError, ValueError, subprocess.SubprocessError):
-                    # A worker may have spent real calls before an OS error.
-                    # Preserve earlier receipts and mark this cost as unknown.
+                    artifact_root.mkdir(exist_ok=False)
+                except FileExistsError:
                     observation = {
-                        "scenario_id": scenario.id,
-                        "case_id": case.id,
-                        "case_sha256": digest,
-                        "implementation": case.implementation,
-                        "state": "BLOCKED",
-                        "reason": "attempt interrupted; physical call count unknown",
+                        **blocked,
+                        "reason": "existing attempt artifacts; stale evidence refused",
                     }
+                else:
+                    try:
+                        observation = _case_result(
+                            root,
+                            scenario,
+                            case,
+                            digest,
+                            agent=agent,
+                            model=model,
+                            backend=backend,
+                            platform=platform,
+                            evidence_dir=artifact_root,
+                        )
+                    except (OSError, ValueError, subprocess.SubprocessError):
+                        # A worker may have spent real calls before an OS error.
+                        # Preserve earlier receipts and mark this cost as unknown.
+                        observation = {
+                            **blocked,
+                            "reason": "attempt interrupted; physical call count unknown",
+                        }
+                observation["evidence_path"] = artifact_root.relative_to(out).as_posix()
                 # _case_result measures the child lifecycle in the parent.
                 # No child spawned / interrupted wait => no invented duration.
                 observation["repeat"] = repeat
