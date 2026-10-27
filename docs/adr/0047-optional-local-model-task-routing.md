@@ -379,6 +379,8 @@ Only a standalone greeting (`你好`, `您好`, `嗨`, `hello`, `hi`, `hey`, opt
 an empty memory view. `好`, `好的`, `OK`, `do it`, or a greeting followed by a question/request do
 not take that path. The complete user turn, language, SENSITIVE stamp and arrival deadline remain.
 This is context selection, not a hard-coded reply or a second reasoning/ingestion path.
+Standalone greetings also skip recent file artifacts and the Mission status listing; neither is
+needed for a greeting. Other turns retain their existing artifact/Mission evidence path.
 
 Clearly targeted factual replies use the existing Core closeness selector with an 8,000 estimated-token surface
 budget. Small surfaces remain complete. Keep whole records, explicit entry IDs, necessary linked
