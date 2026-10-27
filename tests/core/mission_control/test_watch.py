@@ -1172,3 +1172,50 @@ async def test_an_input_sort_key_survives_a_malformed_ledger_sequence() -> None:
     )
     await operations.handle(SPACE, MissionOperation(kind="mission.watch_poll", task_id="all"))
     assert len(await harness.state.list(SPACE, prefix="surface/wake/")) == 1
+
+
+@pytest.mark.anyio
+async def test_a_coercible_input_keeps_its_place_in_the_ledger_order() -> None:
+    """A numeric-string sequence must not sort first and step the watermark (#170 F22)."""
+    from ppma.core.ingestor.progress import progress_key
+    from ppma.core.mission_control import keys
+    from ppma.core.mission_control.models import MissionInput
+    from ppma.core.mission_control.plan import MissionCommit, MissionWrite
+    from ppma.core.mission_control.watch_plans import ingested_sequence
+    from tests.core.facade.test_mission_messages import AT, SPACE, TASK_ID, Harness
+
+    harness = Harness()
+    task = await harness.task(watch_notified_sequence=0)
+    lower = MissionInput(
+        task_id=TASK_ID, event_id="lower", ledger_seq=1, registered_at=AT, updated_at=AT
+    )
+    higher = MissionWrite(
+        keys.inputs_prefix(TASK_ID) + "higher",
+        {
+            **MissionInput(
+                task_id=TASK_ID, event_id="higher", ledger_seq=2, registered_at=AT, updated_at=AT
+            ).model_dump(mode="json"),
+            "ledger_seq": "2",
+        },
+    )
+    await harness.committer.commit_mission(
+        SPACE, MissionCommit(records=(task, lower), extra=(higher,)), trigger="test.seed"
+    )
+    await harness.committer.commit_mission(
+        SPACE,
+        MissionCommit(
+            extra=(
+                MissionWrite(
+                    progress_key("higher"),
+                    {
+                        "event_id": "higher",
+                        "at": AT.isoformat(),
+                        "ingestion": {"status": "committed"},
+                    },
+                ),
+            )
+        ),
+        trigger="test.progress",
+    )
+
+    assert await ingested_sequence(harness.state, SPACE, task) == 0

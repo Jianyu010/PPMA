@@ -190,10 +190,22 @@ def review_wake(
     )
 
 
-def _ledger_order(row: StateRecord) -> int:
-    """Sort unreadable input rows last instead of raising before validation (#170 F21)."""
+def _ledger_order(row: StateRecord) -> tuple[int, int]:
+    """Sort by the readable ledger sequence, unreadable rows last (#170 F21, F22).
+
+    A numeric string or whole float is coercible by ``MissionInput``, so it must keep its real
+    place in the order; sorting it first would let it advance the watermark over a lower input
+    whose ingestion has not committed yet.
+    """
     value = row.value.get("ledger_seq")
-    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+    if isinstance(value, int) and not isinstance(value, bool):
+        return (0, value)
+    if isinstance(value, (str, float)):
+        try:
+            return (0, int(value))
+        except (TypeError, ValueError, OverflowError):
+            return (1, 0)
+    return (1, 0)
 
 
 async def ingested_sequence(state: StateReader, space: str, task: MissionTask) -> int:
