@@ -159,10 +159,14 @@ def approval_prompt(connector: FeishuConnector, args: dict[str, Any]) -> dict[st
         tenant = tenant or chat["tenant_key"] or None
     else:
         destination = str(chat_id) if chat_id is not None else "unknown chat"
+    declared = next(
+        (event for event in manifest().emits if event.type == "feishu.message_received"), None
+    )
+    label = declared.sensitivity.value if declared and declared.sensitivity else "unlabelled"
     shown: dict[str, Any] = {
         "chat": destination,
         "workspace": tenant or "not observed yet",
-        "sensitivity": "personal (declared)",
+        "sensitivity": f"{label} (declared)",
     }
     shown.update({key: value for key, value in args.items() if key != "chat_id"})
     return shown
