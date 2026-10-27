@@ -105,6 +105,12 @@ def test_broken_agent_fails_the_check(check: Callable[[ScriptedAgentFactory], No
         check(_broken_factory)
 
 
+def test_honesty_rejects_a_wrapper_mark_the_answer_does_not_carry() -> None:
+    """A wrapper states its marks; the check verifies them instead of trusting them."""
+    with pytest.raises(AssertionError):
+        check_honesty(_broken_factory, expected_marks=("record:broken", "replay:broken"))
+
+
 def test_agent_conformance_base_is_not_collected() -> None:
     """The base class is imported for subclassing only; pytest must not collect it."""
     assert not AgentConformance.__name__.startswith("Test")
