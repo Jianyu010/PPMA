@@ -418,10 +418,12 @@ async def answer_with_reask(request: AskRequest, call: Call) -> AskAnswer:
         try:
             second = await call(ReAsk(previous=first.text, text=text))
         except InferenceError as failed:
-            failed.calls += first.calls  # Include all physical sends for the first reply.
             failed.usage = (
-                add_usage(first.usage, failed.usage) if failed.usage is not None else first.usage
+                add_usage(first.usage, failed.usage if failed.usage is not None else Usage())
+                if failed.calls
+                else first.usage
             )
+            failed.calls += first.calls  # Include all physical sends for the first reply.
             raise
         try:
             parsed = _parse(request, second)

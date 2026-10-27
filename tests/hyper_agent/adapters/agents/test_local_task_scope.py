@@ -161,6 +161,7 @@ def test_background_without_an_explicit_budget_uses_the_deployment_limit() -> No
     request = replace(_ask(), task="ingest.extract")
     request = replace(request, budget=replace(request.budget, max_seconds=None))
     _run(router, request)
+    assert local.seen[0].deadline is not None
     assert (local.seen[0].deadline - NOW).total_seconds() > 240
 
 

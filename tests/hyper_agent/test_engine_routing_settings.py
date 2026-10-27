@@ -46,6 +46,7 @@ from ppma.bootstrap import _engine_ready
 from ppma.bootstrap import engine_runtime as engine_module
 from ppma.bootstrap.engine_runtime import EngineManager
 from ppma.hyper_agent.adapters.agents.local_router import LocalRouterAgent
+from ppma.hyper_agent.adapters.agents.ollama_client import OllamaClient
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.local.catalog import CATALOG
 from ppma.hyper_agent.ports.ask import AskAnswer, AskBudget, AskRequest, TextShape
@@ -930,7 +931,7 @@ def test_the_routed_leg_speaks_the_same_segment_as_the_probe(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The binding keeps the owner's spelling; the client is built on the mounted path (§8.4)."""
-    real = engine_module.OllamaClient
+    real = OllamaClient
     built: list[str] = []
 
     def spy(**kwargs: Any) -> Any:
