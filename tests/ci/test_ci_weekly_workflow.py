@@ -74,6 +74,9 @@ def test_report_cannot_write_tags_or_authorize_release() -> None:
     assert upload["uses"] == "actions/upload-artifact@v4"
     assert "${{ runner.temp }}/weekly-execution.json" in upload["with"]["path"]
     assert "${{ runner.temp }}/weekly-scenarios/scenario-execution.json" in upload["with"]["path"]
+    # Only the receipt is uploaded; a cases/** glob would mix every prior run's
+    # attempt artifacts into the evidence bundle (#1286 F4).
+    assert "cases/" not in upload["with"]["path"]
 
 
 def test_python_receipts_never_import_from_reused_workspace() -> None:
@@ -378,6 +381,7 @@ def test_weekly_fake_uploads_observation_not_release_proof() -> None:
     assert upload["with"]["if-no-files-found"] == "error"
     assert "weekly-fake/scenario-execution.json" in upload["with"]["path"]
     assert "weekly-fake-execution.json" in upload["with"]["path"]
+    assert "cases/" not in upload["with"]["path"]
     assert fake["env"]["SOURCE_RUN_ID"] == "${{ needs.audit.outputs.nightly_run_id }}"
     assert fake["env"]["SOURCE_ATTEMPT"] == "${{ needs.audit.outputs.nightly_attempt }}"
     receipt = next(
