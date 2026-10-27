@@ -469,7 +469,7 @@ def test_every_event_of_a_batch_waits_for_the_wake_its_intake_left() -> None:
     assert asyncio.run(run()) == set()
 
 
-def _waiting_store() -> InMemoryStateStore:
+def _waiting_store() -> tuple[InMemoryStateStore, list[StateChange], list[StateChange]]:
     """A space holding one mission, held on a question and on a read PPMA runs itself (#839)."""
     state = InMemoryStateStore(clock=_fixed_clock)
     manifest = AppManifest(
