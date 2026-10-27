@@ -2,8 +2,8 @@
 
 A record of what the code does today (#1403, part of #677): which model asks an event causes,
 what surface each ask reads and how it is rendered, and how each engine turns that into cached
-input tokens. It describes `main` as of 2026-10-27 (after #1381, #1391, #1401, and the decide and
-jurisdiction slices #1244, #1114). Plans are not described here; open follow-ups are listed at the
+input tokens. It describes `main` as of 2026-10-27 (after #1381, #1391, #1401, #1640, #1641, and the decide
+and jurisdiction slices #1244, #1114). Plans are not described here; open follow-ups are listed at the
 end. Where this file and the code disagree, the code wins. The request format itself is in
 [`epistemic-core-v0-prompts.md`](epistemic-core-v0-prompts.md).
 
@@ -75,13 +75,16 @@ render marked "stable layout" in §1 goes through `SurfaceLayouts`, which holds 
   - `flush`: departed lines pass `FLUSH_SHARE` = 25% of the base's tokens;
   - `costly`: rent or buy. Re-sending the log and the departed lines has cost one rebase:
     `carried + log + dead ≥ ratio × base`, where the ratio is `PPMA_CACHE_PRICE_RATIO`
-    (default `PRICE_RATIO` = 10, OpenAI's ratio; about 50 for DeepSeek);
+    (default `PRICE_RATIO` = 10, OpenAI's ratio; about 50 for DeepSeek). A departed entry counts
+    once as dead: its old base line, never again a line of it already in the log (#1640);
   - `long_log`: the log grew larger than the base.
   A render that rebases for none of these reports `appended`.
 - **Privacy (ADR-0033):** an ask's sensitivity labels must cover every line it sends. Departed
   lines stay in the base, so a stable-layout ask counts the labels of every id the layout still
   carries (`SurfaceLayouts.held`), departed ones included: in `Surfaces.held`
-  (`core/ingestor/surfaces.py`, the Ingestor's whole-surface asks and an unsliced trim), the
+  (`core/ingestor/surfaces.py`, the Ingestor's whole-surface asks and an unsliced trim, which
+  renders its surface before stamping its labels, so it never counts a line a rebase dropped,
+  #1640), the
   Commander's decide (`core/commander/commander.py`) and a whole exit check
   (`core/commander/exit_check.py`). An engine not cleared for those labels refuses the ask, as for
   any material. A refused ask is retried from the permitted entries rendered plain, never through
@@ -100,17 +103,21 @@ own preamble, so a Core ask resumes a session instead (`codex exec resume`).
   never resumes another space's session, or one that holds material labelled differently. An ask
   with no known space (`ASK_SPACE`), or with attachments or history (`resumable`), never uses a
   session.
-- **Stable cwd slot** (#951, #1401): Codex's preamble names the cwd. A session-mode ask takes the
-  lowest free slot of **its task's own** directory (`_core_path(task)`, `<base>-<task>`, with
-  `-slot-N` for N > 0, `_acquire_core_slot`). Only two concurrent asks of the same task use slot
-  1+; an ask that finds slot 0 taken and no session for its own slot logs `busy`.
+- **Stable cwd slot** (#951, #1401, #1641): Codex's preamble names the cwd. An ask that can open
+  a session (sessions on, space known, `resumable`) takes the lowest free slot of **its
+  partition's own** directory: the Core base name plus `CliAgent._partition`, a task slug and a
+  hash of space, task, effort and labels (the `SessionKey` minus its workdir; the model is already
+  in the base name), with `-slot-N` for N > 0 (`_core_path`, `_acquire_core_slot`). Only two
+  concurrent asks of the same partition use slot 1+, so an ask of another space, effort, label set
+  or task never pushes a partition off its warm slot 0; an ask that finds slot 0 taken and no
+  session for its own slot logs `busy`. An ask with no space uses the shared Core base.
 - **A resumed turn** (`resumed_turn`) sends only what changed per section: an unchanged block is
   named as unchanged; a block that grew at its end (the changes log) sends "the previous version
   minus its last ≤ `MAX_DROPPED_LINES` = 3 lines, then these lines"; anything else is sent whole.
 - **Starts fresh** instead, logged as `codex session … start=fresh reason=… slot=…`
   (`SessionPolicy` defaults):
   - `none`: no session kept for the partition;
-  - `busy`: another ask of the partition holds its session, or the task's slot 0;
+  - `busy`: another ask of the partition holds its session, or the partition's slot 0;
   - `idle`: unused past 600 s (`idle_seconds`), or swept as idle by another partition's ask;
   - `max_turns`: 64 asks;
   - `growth`: the history grew past the first turn by `growth_ratio` = 0.5 of it;
@@ -175,9 +182,9 @@ session`) and the per-ask usage line `core ask completed task=… cache_read_tok
 
 ## 5. Open follow-ups
 
-- #1393: departed lines living in the log are counted twice (flushes come early); an idle unsliced
-  trim can be over-labelled.
-- #1402: Codex slots should be keyed by the whole session partition, and only for asks with a
-  space.
+The follow-ups the 2026-10-25 session left in #1403 are done except the last two below: #1393
+(dead lines counted once, unsliced trim stamped after it renders) landed in #1640, and #1402
+(slots keyed by the whole partition, only for asks with a space) in #1641.
+
 - #1387: a DeepSeek window with real traffic.
 - #677: the cost tracker this record belongs to.
