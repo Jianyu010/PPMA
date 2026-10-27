@@ -102,6 +102,10 @@ class Plan(BaseModel):
     installed_by: str
     installed_at: AwareUtc
     updated_at: AwareUtc
+    proposed_by: tuple[str, ...] = ()
+    """The dispatch work ids whose reports proposed the plan (the ``mission_report`` wakes the
+    installing decision woke on, #774); an effect step copies them onto its work record. Kept
+    across ``amend`` like ``installed_by``, and ``()`` on plans installed before it."""
 
     @property
     def key(self) -> str:
@@ -228,6 +232,7 @@ def amend(
         installed_by=plan.installed_by,
         installed_at=plan.installed_at,
         updated_at=now,
+        proposed_by=plan.proposed_by,
     )
     deltas = (
         amended.delta(),

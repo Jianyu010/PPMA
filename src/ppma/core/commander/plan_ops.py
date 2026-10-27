@@ -157,11 +157,13 @@ async def apply_ops(
     *,
     decision_id: str,
     now: datetime,
+    proposed_by: tuple[str, ...] = (),
 ) -> PlanResult:
     """Turn validated ops into deltas against the space's plans and pending timers.
 
     ``install`` of an existing plan amends it; ``amend`` or ``stop`` of an unknown plan is
-    unmet. The facade commits the deltas with its decision.
+    unmet. The facade commits the deltas with its decision; ``proposed_by`` is the missions whose
+    reports the decision answered, recorded on a plan it installs (#774).
     """
     if not ops:
         return PlanResult()
@@ -197,6 +199,7 @@ async def apply_ops(
                 installed_by=decision_id,
                 installed_at=now,
                 updated_at=now,
+                proposed_by=proposed_by,
             )
             new = install(plan, now=now)
         plans[op.plan_id] = plan

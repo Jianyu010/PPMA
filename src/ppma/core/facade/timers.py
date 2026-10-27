@@ -364,6 +364,7 @@ class Timers:
                         issued_at=now,
                         decision_id=decision_id,
                         expires_at=issued.commands[0].expires_at,
+                        proposed_by=plan.proposed_by,
                     )
                 )
             )

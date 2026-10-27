@@ -39,8 +39,15 @@ from ppma.core.commander.plan_ops import PlanResult, apply_ops, load_plans
 from ppma.core.commander.plans import Plan, PlanOp
 from ppma.core.commander.proposal import CommandProposal
 from ppma.core.commander.tools import MANIFESTS_PREFIX, load_manifests
-from ppma.core.commander.wakes import PLAN_CHECK, WAKE_PREFIX, WokeBy, wake_key, woke_by_from
-from ppma.core.commander.work import WorkRecord, closed
+from ppma.core.commander.wakes import (
+    PLAN_CHECK,
+    WAKE_PREFIX,
+    WokeBy,
+    mission_report_ids,
+    wake_key,
+    woke_by_from,
+)
+from ppma.core.commander.work import WORK_PREFIX, WorkRecord, closed
 from ppma.core.commit import (
     ASK_REFUSALS_PREFIX,
     CONVERSE_TURN,
@@ -723,6 +730,13 @@ class Wake:
         stale_missions: frozenset[str] = frozenset(),
     ) -> Handled:
         consumed = tuple(Delta(key=record.key, value=None) for record in wakes)
+        # The missions whose reports this decision answered: read off the wake records, never off
+        # what the model wrote, so an effect names its proposer by construction (#774). Only refs
+        # naming a work record are the answered dispatch; the rest are entries and events.
+        work_ids = {
+            key.removeprefix(WORK_PREFIX) for key in snapshot if key.startswith(WORK_PREFIX)
+        }
+        proposed_by = mission_report_ids(wakes, work_ids)
         # A failed ask decided nothing, so the finished work it read stays open: the next decision
         # that sees it settles it (#377), instead of the silence or answer vanishing unseen.
         if proposal.skipped is not None:
@@ -780,7 +794,12 @@ class Wake:
             aligned[slots[position]] = issued_id
         dispatch_id = self._ids() if dispatch is not None else None
         plan_result = await apply_ops(
-            self._commit.state, space, plans, decision_id=decision_id, now=now
+            self._commit.state,
+            space,
+            plans,
+            decision_id=decision_id,
+            now=now,
+            proposed_by=proposed_by,
         )
         # Read again in every build (ADR-0042): a hold committed meanwhile makes this commit
         # stale, and the rebuilt lift must release the event that hold just added.
@@ -991,6 +1010,7 @@ class Wake:
                             expires_at=draft.expires_at,
                             asks_in_row=draft.asks_in_row,
                             answers_to=draft.answers_to,
+                            proposed_by=proposed_by,
                             event_ids=tuple(events),
                             # This record's own events (``event_ids`` above), and no one else's:
                             # ``events`` already carries those of the work the wake is about, while

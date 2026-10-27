@@ -43,6 +43,9 @@ PLAN_CHECK = "plan_check"
 """The wake kind of the plan check (#909): plans out of step with what they are about, or a
 user's dated commitment with nothing keeping it (spec §14 rule 16)."""
 
+MISSION_REPORT = "mission_report"
+"""The wake kind of a mission's report: the ref beside it is the answered dispatch's work id."""
+
 EVENT_APP_REF_PREFIX = "from:"
 """Prefix of a ref naming an app an event of the waking commit came in."""
 
@@ -161,6 +164,27 @@ def woke_by_from(
         _append(found_refs, ref)
     _append(texts, text.strip())
     return WokeBy(kinds=tuple(found_kinds), refs=tuple(found_refs), text="\n".join(texts))
+
+
+def mission_report_ids(records: Iterable[StateRecord], work_ids: Iterable[str]) -> tuple[str, ...]:
+    """The dispatch work ids the mission-report wakes among ``records`` answered (#774).
+
+    ``Answering.finish`` puts the answered work's id on the report's wake record beside the
+    entry and event refs the ingestion wrote, so only a ref naming one of ``work_ids`` is that
+    id. The ids order as the records come and each appears once: a coalesced wake carrying two
+    reports proposes both.
+    """
+    known = set(work_ids)
+    if not known:
+        return ()
+    found: list[str] = []
+    for record in records:
+        if MISSION_REPORT not in _strings(record.value.get("kinds")):
+            continue
+        for ref in _strings(record.value.get("refs")):
+            if ref in known:
+                _append(found, ref)
+    return tuple(found)
 
 
 def render_woke_by(
