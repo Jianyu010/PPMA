@@ -40,6 +40,7 @@ from scripts.ci_regression_metrics import (
     _timestamp,
     extract,
 )
+from scripts.ci_regression_publish import MAX_PUBLISH_RECORDS
 
 SHA_RE = re.compile(r"[0-9a-f]{40}\Z")
 SCENARIO_ID_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\Z")
@@ -197,7 +198,10 @@ def _scenario(
     return {
         "id": scenario_id,
         "verdict": "PASS",
-        "cases": [item["case"] for item in parsed],
+        # Non-active cases are validated above but never emitted: the envelope
+        # contract gives every case nonempty attempts, and a probation,
+        # quarantined or retired case can never enter a baseline anyway.
+        "cases": [item["case"] for item in parsed if item["case"]["status"] == "active"],
         "identity": parsed[0]["identity"],
     }
 
@@ -277,6 +281,10 @@ def build_run(
     records = extract(run, sha)
     if not records:
         raise MetricsError("produced run.json has no publishable records")
+    if len(records) > MAX_PUBLISH_RECORDS:
+        raise MetricsError(
+            f"produced run.json exceeds the publisher's {MAX_PUBLISH_RECORDS}-record cap"
+        )
     return run, len(records)
 
 

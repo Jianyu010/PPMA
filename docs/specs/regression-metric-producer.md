@@ -20,11 +20,13 @@ active case without exactly three contiguous green repeats, a retry row counted
 as a fourth sample, a provider token count the runner never observed (it stays
 absent instead of becoming a zero), `cost_usd` without a cost-model revision, an
 environment fingerprint with an unexpected key, and a case pin that disagrees
-with its scenario report. It projects only allowlisted fields, so a private
-prompt or transcript in an input report cannot reach the output, and it runs the
-publisher's own `extract()` before writing: a successful exit means the
-publisher accepts the file. It cannot prove a genuine runner ran or that the
-provider reported the tokens.
+with its scenario report. A validated probation, quarantined or retired case is
+omitted from the envelope instead of being written with no attempts, and a run
+that would exceed the publisher's 256-record cap is refused. It projects only
+allowlisted fields, so a private prompt or transcript in an input report cannot
+reach the output, and it runs the publisher's own `extract()` before writing: a
+successful exit means the publisher accepts the file. It cannot prove a genuine
+runner ran or that the provider reported the tokens.
 
 ## Publisher
 

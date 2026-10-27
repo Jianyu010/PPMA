@@ -9,7 +9,7 @@ import pytest
 
 from scripts.ci_regression_metrics import MetricsError
 from scripts.ci_regression_producer import build_run, main, write_run
-from scripts.ci_regression_publish import stage_records
+from scripts.ci_regression_publish import MAX_PUBLISH_RECORDS, stage_records
 from tests.scenarios.report import render_scenario as render_trusted_scenario
 from tests.scenarios.test_vote import PIN as TRUSTED_PIN
 from tests.scenarios.test_vote import TODAY as TRUSTED_TODAY
@@ -243,6 +243,19 @@ def test_a_green_scenario_without_an_active_case_is_refused() -> None:
     probation = case(status="probation", attempts=[attempt(1, verdict="FAIL")])
     with pytest.raises(MetricsError, match="no active case metrics"):
         build([("core-confidence", report(cases=[probation]))])
+
+
+def test_a_non_active_case_is_validated_but_never_emitted() -> None:
+    probation = case("shadow-case", status="probation", attempts=[attempt(1, verdict="FAIL")])
+    run, records = build([("core-confidence", report(cases=[case(), probation]))])
+    assert records == 1
+    assert [row["id"] for row in run["scenarios"][0]["cases"]] == ["weekly-trace"]
+
+
+def test_the_publisher_record_cap_is_enforced() -> None:
+    rows = [case(f"case-{index}") for index in range(MAX_PUBLISH_RECORDS + 1)]
+    with pytest.raises(MetricsError, match=f"{MAX_PUBLISH_RECORDS}-record cap"):
+        build([("core-confidence", report(cases=rows))])
 
 
 def test_a_failed_active_case_is_refused_even_when_the_scenario_says_pass() -> None:
