@@ -157,25 +157,40 @@ def test_slow_http_response_observes_ask_budget() -> None:
 
 
 @pytest.mark.parametrize(
-    ("route", "body", "status"),
+    ("route", "body", "status", "logged"),
     [
-        ("/missing", b'{"probe": true}', 404),
-        ("/chat/completions", b"{broken json", 400),
-        ("/chat/completions", b'{"probe":NaN}', 400),
-        ("/chat/completions", b'{"probe":Infinity}', 400),
-        ("/chat/completions", b'{"probe":-Infinity}', 400),
-        ("/chat/completions", b'{"probe":1e999}', 400),
-        ("/chat/completions", b'{"probe":-1e999}', 400),
-        ("/chat/completions", b"x" * (MAX_REQUEST_BYTES + 1), 413),
+        ("/missing", b'{"probe": true}', 404, [{"probe": True}]),
+        ("/missing", b"{broken json", 404, []),
+        ("/chat/completions", b"{broken json", 400, []),
+        ("/chat/completions", b'{"probe":NaN}', 400, []),
+        ("/chat/completions", b'{"probe":Infinity}', 400, []),
+        ("/chat/completions", b'{"probe":-Infinity}', 400, []),
+        ("/chat/completions", b'{"probe":1e999}', 400, []),
+        ("/chat/completions", b'{"probe":-1e999}', 400, []),
+        ("/chat/completions", b"[" * 5000, 400, []),
+        ("/chat/completions", b"x" * (MAX_REQUEST_BYTES + 1), 413, []),
+    ],
+    ids=[
+        "unknown-route",
+        "unknown-route-unparseable",
+        "broken-json",
+        "nan",
+        "infinity",
+        "negative-infinity",
+        "overflowing-float",
+        "negative-overflowing-float",
+        "deeply-nested",
+        "oversized",
     ],
 )
 def test_rejected_http_requests_return_status_not_socket_reset(
-    route: str, body: bytes, status: int
+    route: str, body: bytes, status: int, logged: list[dict[str, Any]]
 ) -> None:
     """Invalid/oversized local requests yield HTTP errors after consuming their bodies.
 
-    The POST is still counted, so a probe sees that it went out, but no scripted reply is
-    consumed and no body is logged: none of these is a JSON object.
+    The POST is always counted, so a probe sees that it went out, and no scripted reply is
+    consumed. Only a body that parsed as a JSON object is logged — even on an unknown route,
+    where the route rather than the body is what got refused.
     """
     with fake_http_engine([EngineReply()]) as engine:
         request = urllib.request.Request(
@@ -191,7 +206,7 @@ def test_rejected_http_requests_return_status_not_socket_reset(
         finally:
             error.value.close()
         assert engine.calls == 1
-        assert engine.requests == []
+        assert engine.requests == logged
 
 
 def test_extremely_long_content_length_returns_413() -> None:

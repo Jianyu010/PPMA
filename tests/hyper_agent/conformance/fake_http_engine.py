@@ -103,6 +103,19 @@ class FakeEngine:
             return self._replies[index] if index < len(self._replies) else None
 
 
+def _parse_object(raw: bytes) -> dict[str, Any] | None:
+    """``raw`` as a JSON object, or ``None`` when it is invalid, not an object, or too deep.
+
+    ``RecursionError``: a body nested deeply enough to exhaust the decoder's stack is
+    unparseable, not a reason to drop the connection without an HTTP status.
+    """
+    try:
+        body = json.loads(raw, parse_constant=_reject_nonfinite, parse_float=_parse_finite_float)
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return None
+    return body if isinstance(body, dict) else None
+
+
 def _offered_options(body: dict[str, Any]) -> list[str] | None:
     """The decision's offered options, or ``None`` when it offers none to choose from."""
     options = body.get("options")
@@ -167,19 +180,14 @@ class _Handler(BaseHTTPRequestHandler):
             engine.record_request(None)
             self.send_error(400, "incomplete body")
             return
+        body = _parse_object(raw)
         if self.path not in ROUTES:
-            engine.record_request(None)
+            # The route is unknown, so the status stays 404 whatever the body — but a well-formed
+            # body is still what the caller sent, so it is logged when it parses.
+            engine.record_request(body)
             self.send_error(404)
             return
-        try:
-            body = json.loads(
-                raw, parse_constant=_reject_nonfinite, parse_float=_parse_finite_float
-            )
-        except (ValueError, UnicodeDecodeError):
-            engine.record_request(None)
-            self.send_error(400)
-            return
-        if not isinstance(body, dict):
+        if body is None:
             engine.record_request(None)
             self.send_error(400)
             return
