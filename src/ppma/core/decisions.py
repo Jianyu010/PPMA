@@ -127,6 +127,9 @@ class CommandDraft:
     origin: str = MODEL_ORIGIN
     """Who decided it, set by the Core (never a source): ``MODEL_ORIGIN`` or ``PLAN_ORIGIN``.
     The calibrator learns each origin from its own labels (#821)."""
+    core_notice: bool = False
+    """Whether the Core composed this notice's text and may still fill it before commit: a
+    model-written draft is never marked, so ``rationale`` stays an explanation only (#1569 F3)."""
 
 
 @dataclass(frozen=True, slots=True)

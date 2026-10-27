@@ -1,0 +1,34 @@
+id: commander-controls
+title: Commander inspects and controls a managed Mission
+tier: nightly
+status: probation
+implementation: in-suite
+differs_by: state
+platforms: [linux]
+backends: [fake]
+budget:
+  calls: 1
+  minutes: 2
+setup:
+  profile: fake
+  environment:
+    PPMA_MISSIONS: 'on'
+  state_source: Core committed task/control/outbox records and real fake-executor stops
+  pytest_entrypoint: tests/core/facade/test_commander_mission_commit.py::test_commander_pause_resume_revoke_reaches_real_execution
+steps:
+- request: ask Commander to pause the running brief, resume it, then revoke it
+- wait: settled
+predicates:
+- missions:
+    path: commander_pause_confirmed
+    value: true
+- missions:
+    path: commander_new_attempt
+    value: true
+- missions:
+    path: commander_revoke_fenced
+    value: true
+source_tests:
+- tests/core/facade/test_commander_mission_commit.py
+- tests/core/commander/test_mission_controls.py
+entrypoint: tests/scenarios/missions_run.py::run

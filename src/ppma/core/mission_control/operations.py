@@ -151,6 +151,14 @@ class MissionOperations:
                 )
         raise AssertionError("unreachable")
 
+    async def plan_control(self, space: str, operation: MissionOperation) -> MissionCommit | None:
+        """Plan a Commander lifecycle control; its caller commits with the decision's CAS."""
+        if operation.kind not in {"mission.pause", "mission.resume", "mission.revoke"}:
+            raise ValueError("unsupported Commander Mission control")
+        if operation.expected_revision is None or operation.expected_epoch is None:
+            raise ValueError("Mission control requires committed revision and epoch")
+        return await self._plan(space, operation)
+
     async def _plan(self, space: str, op: MissionOperation) -> MissionCommit | None:
         now = self.clock()
         if op.kind == "mission.transport":
