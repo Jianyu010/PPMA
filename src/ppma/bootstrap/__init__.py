@@ -459,15 +459,16 @@ def _app(
                 raise
         try:
             try:
-                await wired.runtime.start()
                 if profiling is not None:
-                    # After the Runtime: a preference may ask for collection, and only then does
-                    # the writer open the log. A refused writer is a status, never a failed boot.
+                    # Before the Runtime: ``Runtime.start`` re-queues owed work and resumes
+                    # dispatches, and those recovery runs are exactly what is hard to observe.
+                    # A refused writer is a status, never a failed boot.
                     await profiling.start()
+                await wired.runtime.start()
             except BaseException:
+                await wired.runtime.stop()  # a half-started Runtime: stop it and close the stores
                 if profiling is not None:
                     await asyncio.to_thread(profiling.shutdown)
-                await wired.runtime.stop()  # a half-started Runtime: stop it and close the stores
                 raise
             try:
                 yield
@@ -562,26 +563,29 @@ def _profiling(
     reset and is never rewritten by an engine update. ``fake`` never reads or writes that file,
     with or without a data directory: its switch must not depend on — or change — the owner's
     real preference. The log sits in the data directory, or, when a build has none, in a
-    throwaway directory of its own. Nothing here starts collection: the saved preference
-    decides at lifespan.
+    throwaway directory of its own, which the controller removes when the app closes. Nothing
+    here starts collection: the saved preference decides at lifespan.
     """
-    scratch = Path(tempfile.mkdtemp(prefix="ppma-profiling-")) if directory is None else None
+    scratch = (
+        None if directory is not None else tempfile.TemporaryDirectory(prefix="ppma-profiling-")
+    )
+    scratch_path = None if scratch is None else Path(scratch.name)
     if engine_settings_path is not None:
         settings_path = engine_settings_path.with_name("profiling.json")
     elif directory is not None and profile == "fake":
         # A fake app's switch is as disposable as its store: keep it with that store.
         settings_path = directory.path / "profiling.json"
     elif profile == "fake":
-        assert scratch is not None
-        settings_path = scratch / "profiling.json"
+        assert scratch_path is not None
+        settings_path = scratch_path / "profiling.json"
     else:
         settings_path = DEFAULT_PATH.with_name("profiling.json")
     if directory is not None:
         log_path = directory.logs / "profile.jsonl"
     else:
-        assert scratch is not None
-        log_path = scratch / "logs" / "profile.jsonl"
-    return ProfilingController(settings_path=settings_path, log_path=log_path)
+        assert scratch_path is not None
+        log_path = scratch_path / "logs" / "profile.jsonl"
+    return ProfilingController(settings_path=settings_path, log_path=log_path, scratch=scratch)
 
 
 def build(

@@ -14,12 +14,14 @@ import json
 import os
 import re
 import stat
+import threading
 import time
 from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
 
+import ppma.bootstrap as bootstrap_module
 from ppma.bootstrap import _profiling
 from ppma.bootstrap.data_dir import DataDir
 from ppma.bootstrap.profile_collector import (
@@ -49,6 +51,7 @@ from ppma.common.profiling import (
 )
 from ppma.common.trace import PROFILE_CONTEXT
 from ppma.hyper_agent.adapters.agents.llm_client import ProviderUsage
+from ppma.runtime.service import Runtime
 from tests.profiling_support import RecordingProfiler
 
 DEFAULT_PATH = Path.home() / ".config" / "ppma"
@@ -1033,3 +1036,109 @@ def test_the_preference_sits_beside_the_engine_settings_and_the_log_in_the_data_
     controller = _profiling(engines, DataDir(tmp_path / "data"), "default")
     assert controller.settings_path == engines.with_name("profiling.json")
     assert controller.log_path == tmp_path / "data" / "logs" / "profile.jsonl"
+
+
+def test_one_unserializable_record_does_not_stop_the_writer(tmp_path: Path) -> None:
+    """PR #1667 F9: a record the encoder refuses is dropped and counted, not a dead sink.
+
+    The records are built by this project, so an unserializable one is a data fault: degrading
+    the writer for the rest of the process would stop every later diagnostic for one bad line.
+    The loss is still counted, so ``stop`` reports an incomplete log rather than a clean flush.
+    """
+    log = tmp_path / "logs" / "profile.jsonl"
+    writer = ProfileWriter(log, flush_records=1, flush_seconds=0.01)
+    writer.start()
+    assert writer.submit({"schema_version": 1, "event": "span_end", "bad": object()}) is True
+    assert writer.submit({"schema_version": 1, "event": "trace_summary", "spans": 0}) is True
+    assert writer.stop(timeout=5.0) is False
+    assert writer.state == "stopped"  # a data fault is not a failing disk
+    assert writer.last_error_code is None
+    assert writer.dropped_records == 1
+    assert writer.written_records == 1
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line)["event"] for line in lines] == ["trace_summary"]
+
+
+def test_a_full_queue_cannot_hold_shutdown_past_its_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR #1667 F12: one deadline, and the owner thread still closes the file it opened.
+
+    The sentinel used to be enqueued with a timeout and then joined with the same timeout, so a
+    full queue could wait about twice the bound; when the sentinel never fit, the thread kept
+    polling and its descriptor stayed open. The closing flag ends it anyway.
+    """
+    log = tmp_path / "logs" / "profile.jsonl"
+    writer = ProfileWriter(log, capacity=1, flush_records=1, flush_seconds=0.01)
+    entered, release = threading.Event(), threading.Event()
+    real_write = os.write
+
+    def blocked_write(fd: int, data: object) -> int:
+        entered.set()
+        release.wait(timeout=5.0)
+        return real_write(fd, data)  # type: ignore[arg-type]
+
+    writer.start()
+    monkeypatch.setattr(os, "write", blocked_write)
+    try:
+        assert writer.submit({"schema_version": 1, "event": "span_end"}) is True
+        assert entered.wait(timeout=5.0), "the writer never reached its first write"
+        # The owner thread holds one record in a one-slot queue; the next cannot be queued.
+        assert writer.submit({"schema_version": 1, "event": "span_end"}) is True
+        assert writer.submit({"schema_version": 1, "event": "span_end"}) is False
+        started = time.monotonic()
+        assert writer.stop(timeout=0.2) is False
+        assert time.monotonic() - started < 1.0  # one deadline, not one per step (§11)
+    finally:
+        monkeypatch.setattr(os, "write", real_write)
+        release.set()
+    deadline = time.monotonic() + 5.0
+    while writer.running and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert writer.running is False
+    assert writer.state == "stopped"
+    # The thread closed its own descriptor; a stopped writer accepts nothing more.
+    assert writer.submit({"schema_version": 1, "event": "span_end"}) is False
+
+
+@pytest.mark.anyio
+async def test_profiling_starts_before_the_runtime_and_cleans_its_scratch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PR #1667 F13/F10: recovery is collectable, and a directory-less build leaves nothing.
+
+    ``Runtime.start`` re-queues owed work and resumes dispatches; starting collection after it
+    left exactly those recovery runs unobserved. And the throwaway directory a build without a
+    data directory makes for its switch is removed when the app closes.
+    """
+    order: list[str] = []
+    made: list[ProfilingController] = []
+    real_profiling = bootstrap_module._profiling
+    real_profiling_start = ProfilingController.start
+    real_runtime_start = Runtime.start
+
+    def capture(*args: object, **kwargs: object) -> ProfilingController:
+        controller = real_profiling(*args, **kwargs)  # type: ignore[arg-type]
+        made.append(controller)
+        return controller
+
+    async def profiling_start(self: ProfilingController) -> None:
+        order.append("profiling")
+        await real_profiling_start(self)
+
+    async def runtime_start(self: Runtime) -> None:
+        order.append("runtime")
+        await real_runtime_start(self)
+
+    monkeypatch.setattr(bootstrap_module, "_profiling", capture)
+    monkeypatch.setattr(ProfilingController, "start", profiling_start)
+    monkeypatch.setattr(Runtime, "start", runtime_start)
+
+    app = bootstrap_module.build("fake", auth="dev")
+    assert len(made) == 1
+    scratch = made[0].settings_path.parent
+    assert scratch.name.startswith("ppma-profiling-")
+    async with app.router.lifespan_context(app):
+        pass
+    assert order[:2] == ["profiling", "runtime"]
+    assert scratch.exists() is False

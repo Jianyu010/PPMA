@@ -21,6 +21,7 @@ import os
 import threading
 from collections.abc import Callable
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Final
 
 from ppma.bootstrap.profile_collector import ProfileCollector
@@ -51,6 +52,7 @@ class ProfilingController:
         log_path: Path,
         collector: ProfileCollector | None = None,
         new_id: Callable[[], str] = new_ulid,
+        scratch: TemporaryDirectory[str] | None = None,
     ) -> None:
         self._settings_path = settings_path
         self._log_path = log_path
@@ -60,6 +62,8 @@ class ProfilingController:
         self._requested = False
         self._writer: ProfileWriter | None = None
         self._error: str | None = None
+        self._scratch = scratch
+        """A throwaway directory this switch owns when the build had no data directory."""
 
     # ------------------------------------------------------------------ host lifecycle
 
@@ -118,9 +122,10 @@ class ProfilingController:
             self._collector.set_enabled(False)
             self._collector.close_all(status="profiling_stopped")
             self._collector.note_dropped("shutdown")
-            writer, self._writer = self._writer, None
             self._collector.set_writer(None)
-        return writer.stop() if writer is not None else True
+            complete = self._release_writer()
+            self._close_scratch()
+        return complete
 
     # ------------------------------------------------------------------ ProfilerControl
 
@@ -133,6 +138,10 @@ class ProfilingController:
             # an error: it must not read as the owner's deliberate choice of "off" (§12).
             failed = bool(self._requested or self._error)
             state, effective = ("error", False) if failed else ("off", False)
+        elif not self._requested:
+            # Only a writer whose thread outlived its stop is still held here: it owns the file,
+            # but nothing is being collected for the owner, so "on" would be a lie.
+            state, effective = "degraded", False
         elif writer.state == "degraded":
             state, effective = "degraded", False
         else:
@@ -148,6 +157,30 @@ class ProfilingController:
             log_path=str(self._log_path),
             active_traces=self._collector.active_traces,
         )
+
+    def _release_writer(self) -> bool:
+        """Stop the writer; a thread that will not stop keeps its own reference and file.
+
+        Two writers appending and rotating one log would interleave, so a writer whose thread is
+        still alive after its bound is kept here: a later enable reuses it (``start`` is a no-op
+        for a live thread) instead of opening a second one on the same path. Its file is left to
+        that thread, which closes it when it finally drains.
+        """
+        writer = self._writer
+        if writer is None:
+            return True
+        complete = writer.stop()
+        if writer.running:
+            self._error = self._error or "stop_timeout"
+            return False
+        self._writer = None
+        return complete
+
+    def _close_scratch(self) -> None:
+        """Remove a throwaway directory a build without a data directory made for this switch."""
+        scratch, self._scratch = self._scratch, None
+        if scratch is not None:
+            scratch.cleanup()
 
     async def set_enabled(
         self, enabled: bool, *, expected_revision: int | None = None
@@ -171,13 +204,17 @@ class ProfilingController:
     # ------------------------------------------------------------------ transitions
 
     def _enable(self, revision: int) -> None:
-        writer = ProfileWriter(self._log_path)
-        try:
-            writer.start()
-        except OSError as failure:
-            # Nothing was saved: the preference still asks for nothing, so nothing changed.
-            self._error = _error_code(failure)
-            raise
+        # A writer whose thread outlived its stop still owns the log: reuse it rather than open a
+        # second one on the same path (``start`` is a no-op for a live thread).
+        writer = self._writer if self._writer is not None and self._writer.running else None
+        if writer is None:
+            writer = ProfileWriter(self._log_path)
+            try:
+                writer.start()
+            except OSError as failure:
+                # Nothing was saved: the preference still asks for nothing, so nothing changed.
+                self._error = _error_code(failure)
+                raise
         try:
             _write_settings(self._settings_path, revision=revision, enabled=True)
         except OSError as failure:
@@ -205,13 +242,11 @@ class ProfilingController:
         self._collector.note_state(
             "off", enabled_requested=False, enabled_effective=False, settings_revision=revision
         )
-        writer, self._writer = self._writer, None
         self._collector.set_writer(None)
-        if writer is not None:
-            writer.stop()
         self._revision = revision
         self._requested = False
         self._error = None
+        self._release_writer()
 
 
 def provider_observer(profiling: ProfilingWiring) -> UsageObserver:

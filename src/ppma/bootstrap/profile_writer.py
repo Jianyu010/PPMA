@@ -91,6 +91,7 @@ class ProfileWriter:
         self._queue: queue.Queue[dict[str, object] | None] = queue.Queue(maxsize=capacity)
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
+        self._closing = threading.Event()
         self._fd: int | None = None
         self._state = "idle"
         self._error: str | None = None
@@ -133,7 +134,10 @@ class ProfileWriter:
 
     def submit(self, record: Mapping[str, object]) -> bool:
         """Queue one record; ``False`` when it did not fit and the caller should mark a partial."""
-        if self._thread is None:
+        thread = self._thread
+        if thread is None or not thread.is_alive():
+            # Never started, or the owner already left (a stop that timed out ends here): a
+            # record queued for a dead thread would be accepted and never written.
             return False
         try:
             self._queue.put_nowait(dict(record))
@@ -152,6 +156,12 @@ class ProfileWriter:
         """``idle``, ``writing``, ``degraded`` or ``stopped``; ``degraded`` still drains."""
         with self._lock:
             return self._state
+
+    @property
+    def running(self) -> bool:
+        """Whether the owner thread is still alive; ``False`` once it closed its file."""
+        thread = self._thread
+        return thread is not None and thread.is_alive()
 
     @property
     def last_error_code(self) -> str | None:
@@ -183,29 +193,34 @@ class ProfileWriter:
     # ------------------------------------------------------------------ shutdown
 
     def stop(self, *, timeout: float = STOP_SECONDS) -> bool:
-        """Ask the writer to drain and wait at most ``timeout``; ``True`` when all was written.
+        """Ask the writer to drain and wait at most ``timeout`` in total; ``True`` when complete.
 
-        Both the timeout and a degraded writer make this ``False``: the caller reports an
-        incomplete log instead of claiming a flush the disk never accepted.
+        The closing flag, not the sentinel, is what ends the thread: a full queue can reject the
+        sentinel, and a sentinel that arrives after a rejection would never be read. One deadline
+        covers the whole call, so a full queue cannot make shutdown wait twice its bound. A
+        timeout, a degraded writer or any dropped record makes this ``False``: the caller reports
+        an incomplete log instead of claiming a flush that did not happen.
         """
         thread = self._thread
         if thread is None:
             return True
-        try:
+        deadline = time.monotonic() + timeout
+        self._closing.set()
+        with contextlib.suppress(queue.Full):
+            # Best effort: the flag above already makes the thread leave once it drains.
             self._queue.put_nowait(None)
-        except queue.Full:
-            # The queue is full of records; the sentinel is not needed, the writer keeps
-            # draining and stops when it is told. Record the intent anyway.
-            with contextlib.suppress(queue.Full):
-                self._queue.put(None, timeout=timeout)
-        thread.join(timeout)
+        thread.join(max(0.0, deadline - time.monotonic()))
         alive = thread.is_alive()
         with self._lock:
             if not alive:
-                self._state = "stopped"
-            complete = not alive and self._written == self._accepted and self._error is None
-        if not alive:
-            self._close()
+                # The thread closes its own descriptor; a writer that never started has none.
+                self._thread = None
+            complete = (
+                not alive
+                and self._error is None
+                and self._dropped == 0
+                and self._written == self._accepted
+            )
         return complete
 
     # ------------------------------------------------------------------ the writer thread
@@ -213,34 +228,40 @@ class ProfileWriter:
     def _run(self) -> None:
         deadline = time.monotonic() + self._flush_seconds
         pending: list[dict[str, object]] = []
-        closing = False
-        while True:
-            remaining = max(0.0, deadline - time.monotonic())
-            try:
-                item = self._queue.get(timeout=remaining if pending else self._flush_seconds)
-            except queue.Empty:
-                if pending:
-                    self._write(pending)
-                    pending = []
-                deadline = time.monotonic() + self._flush_seconds
-                if closing:
+        try:
+            while True:
+                remaining = max(0.0, deadline - time.monotonic())
+                try:
+                    item = self._queue.get(timeout=remaining if pending else self._flush_seconds)
+                except queue.Empty:
+                    if pending:
+                        self._write(pending)
+                        pending = []
+                    deadline = time.monotonic() + self._flush_seconds
+                    if self._closing.is_set():
+                        break
+                    continue
+                if item is None:
+                    if pending:
+                        self._write(pending)
+                        pending = []
+                    # Drain whatever arrived before the sentinel, then leave.
+                    self._drain_rest()
                     break
-                continue
-            if item is None:
-                closing = True
-                if pending:
+                pending.append(item)
+                if len(pending) >= self._flush_records or (
+                    self._closing.is_set() and self._queue.empty()
+                ):
                     self._write(pending)
                     pending = []
-                # Drain whatever arrived before the sentinel, then leave.
-                self._drain_rest()
-                break
-            pending.append(item)
-            if len(pending) >= self._flush_records:
-                self._write(pending)
-                pending = []
-                deadline = time.monotonic() + self._flush_seconds
-        with self._lock:
-            self._state = "stopped" if self._error is None else "degraded"
+                    deadline = time.monotonic() + self._flush_seconds
+                if self._closing.is_set() and self._queue.empty():
+                    break
+        finally:
+            # The owner closes its own descriptor: a caller that stopped waiting never leaks it.
+            with self._lock:
+                self._state = "stopped" if self._error is None else "degraded"
+            self._close()
 
     def _drain_rest(self) -> None:
         rest: list[dict[str, object]] = []
@@ -298,9 +319,11 @@ class ProfileWriter:
         try:
             line = json.dumps(record, separators=(",", ":"), allow_nan=False).encode("ascii")
         except (TypeError, ValueError):
+            # One record the encoder cannot represent is dropped and counted, never a reason to
+            # stop the sink: the caller's records are built by this project, so this is a data
+            # fault, and the remaining diagnostics are still worth writing (#1530 §11).
             with self._lock:
                 self._dropped += 1
-                self._error = self._error or "unserializable"
             return None
         if len(line) > self._max_record_bytes:
             with self._lock:
@@ -345,7 +368,9 @@ class ProfileWriter:
                 self._state = "degraded"
 
     def _close(self) -> None:
-        fd, self._fd = self._fd, None
+        """Close the descriptor exactly once; safe from the owner thread and from a stop."""
+        with self._lock:
+            fd, self._fd = self._fd, None
         if fd is None:
             return
         with contextlib.suppress(OSError):
