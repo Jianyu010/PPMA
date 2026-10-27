@@ -24,6 +24,7 @@ from tests.hyper_agent.conformance.kit import (
     EngineBehaviour,
     EngineScript,
     ScriptedAgentFactory,
+    check_abstain,
     check_budget,
     check_budget_exhausted,
     check_cut_off,
@@ -76,6 +77,7 @@ def test_broken_factory_satisfies_the_protocol() -> None:
 @pytest.mark.parametrize(
     "check",
     [
+        check_abstain,
         check_json_shape,
         check_text_shape,
         check_options_shape,
@@ -88,6 +90,7 @@ def test_broken_factory_satisfies_the_protocol() -> None:
         check_cut_off,
     ],
     ids=[
+        "abstain",
         "json_shape",
         "text_shape",
         "options_shape",
