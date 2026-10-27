@@ -92,7 +92,7 @@ class Commander:
                 EventSource(app=event.source.app, type=event.type) for event in events
             ),
         )
-        part = call.surface_part(space_view, now=now, layouts=self._layouts)
+        part = call.surface_part(space_view, woke_by, now=now, layouts=self._layouts)
         blocks = call.decide_blocks(
             space_view, woke_by, now=now, fast=fast, layouts=self._layouts, part=part
         )
@@ -121,12 +121,23 @@ class Commander:
         try:
             # A label failure is a contained skipped decision, as before #861.
             # Rendered above: what the stable layout holds now is exactly what this ask carries.
+            # A sliced ask renders plain, so it holds no departed entry's old base line (#1387),
+            # and its stamp counts the entries the part carries, not every external entry
+            # (#1244, review F1): a space with one uncleared entry must not make every wake
+            # refuse a part that never held it.
             held = (
                 self._layouts.held(space, SURFACE_EXTERNAL, prompts.DECIDE_TASK)
-                if self._layouts is not None
+                if self._layouts is not None and part is None
                 else frozenset()
             )
-            labels = call.decide_labels(space_view, woke_by, now=now, fast=fast, held=held)
+            labels = call.decide_labels(
+                space_view,
+                woke_by,
+                now=now,
+                fast=fast,
+                held=held,
+                carried=part.shown if part is not None else None,
+            )
             reduction = (
                 None
                 # Receipts are model-written command arguments from an earlier wake: nothing
@@ -168,6 +179,7 @@ class Commander:
                             else ""
                         )
                     ),
+                    sliced=part is not None and part.sliced,
                 ),
                 prompts.DECIDE_QUESTION,
                 CommanderAnswer,

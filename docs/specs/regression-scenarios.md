@@ -505,7 +505,7 @@ calibrated writes none).
 **How report-only works.** `tests/scenarios/invariants.py` keeps one map, `REPORT_ONLY`: each
 invariant's name to its window, a `since` and an inclusive `until`. On or before `until` the
 invariant's verdict is recorded — as `report_only: true` with its `report_only_until`, in the
-`Result.render()` entry `run.json` carries once the runner is wired (#1284) — but a failure does
+`Result.render()` entry the runner copies into `scenario-execution.json` (#1284, #1286) — but a failure does
 not fail the case; past `until` the same entry is hard, with no code change. Removing or renewing
 a window is a PR editing that map, so a window that lapses is visible in review instead of
 silently staying soft. Today all twelve carry `D9_WEEK`: 2026-10-27 to 2026-11-03, the first week
@@ -1003,5 +1003,7 @@ tag, and a lower pointer value after a higher one. None of these rules enables a
 4. The hygiene rule in report-only mode, the PR template line (#1292), the reservoir index (#1285).
    Manual cases and `distill` (#1291); the `gui:` step and GUI seeds (#1293).
 5. `weekly.yml`, promotion PRs, rollback tags (#1284).
-6. Biweekly rows and sign-offs (#1288).
+6. Biweekly rows and sign-offs (#1288): the report-only `release-matrix-v1` manifest and its
+   offline validator exist (`docs/specs/release-matrix.md`); wiring a lane to it, tag or release
+   permissions is still pending.
 7. Soak migration (§12).

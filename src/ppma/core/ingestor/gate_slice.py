@@ -32,7 +32,7 @@ content_words = closeness.content_words
 
 def select(surfaces: Surfaces, message: Message) -> tuple[list[Entry], list[Entry]]:
     """The entries closest to the event, under the budget, split ``(external, internal)``."""
-    return closeness.select(surfaces, (message,), budget=GATE_SLICE_TOKENS)
+    return closeness.select(surfaces, closeness.queries((message,)), budget=GATE_SLICE_TOKENS)
 
 
 def blocks(surfaces: Surfaces, message: Message) -> tuple[ContextBlock, ContextBlock]:
@@ -43,4 +43,6 @@ def blocks(surfaces: Surfaces, message: Message) -> tuple[ContextBlock, ContextB
 
 def part(surfaces: Surfaces, labeller: Labeller, message: Message) -> SurfacePart:
     """The gate's slice as a reducible part (#447), retried from the permitted entries (#950)."""
-    return closeness.part(surfaces, labeller, (message,), budget=GATE_SLICE_TOKENS)
+    return closeness.part(
+        surfaces, labeller, closeness.queries((message,)), budget=GATE_SLICE_TOKENS
+    )

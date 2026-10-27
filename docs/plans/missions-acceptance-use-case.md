@@ -126,3 +126,14 @@ format; it does not produce that export automatically. The integration test in
 and an export ZIP, which use a different schema and cannot be passed as `--mission-trace`.
 Therefore this runner is a partial acceptance driver, not a standalone green CI acceptance job.
 Never hand-author a successful trace to bypass this limitation.
+
+## Scenario reservoir coverage
+
+`tests/scenarios/missions-delegation` runs the request-box path nightly with the fake execution
+profile: the owner's request wakes the Commander, its dispatch becomes a managed Mission, the Core
+reviews the staged result, and a follow-up converse turn can read the artifact's download URL. Its
+weekly sibling uses the same request box and a real `mission.run` engine while the Commander and
+review stay deterministic; it asserts dispatch, completion, review and one real mission call, not
+artifact visibility. Both assert committed Core/Missions records, not the observer trace above, so
+they do not satisfy the `--mission-trace` contract or the real-engine north-star acceptance. Those
+remain outstanding (#1492).

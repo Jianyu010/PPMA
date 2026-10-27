@@ -136,11 +136,13 @@ evidence        replicas: event id, when, a one-line summary   ← never rendere
   No ordering is required: the surface is the full context every decision is based on.
 - **No budget.** The surface is kept small by design (no replicas, entries leave when they stop
   mattering), never by a hard cap on what a call may see. Size has a trigger instead (§10).
-  Two kinds of ask read a slice instead of the whole surface, both picked by the same
-  deterministic ranking: the gate, closest to the event under `GATE_SLICE_TOKENS` (§6.1, #950),
-  and the stages that create entries — jurisdiction, burst, batch and the one-ask intake —
-  closest to the events and records under `JURISDICTION_SLICE_TOKENS` (§6.2a, §6.3, #1114). A
-  surface within either budget is still read whole. Extract and the Commander are uncapped.
+  Four kinds of ask read a slice instead of the whole surface, all picked by the same
+  deterministic ranking: the gate, closest to the event under `GATE_SLICE_TOKENS` (§6.1, #950);
+  the stages that create entries — jurisdiction, burst, batch and the one-ask intake — closest to
+  the events and records under `JURISDICTION_SLICE_TOKENS` (§6.2a, §6.3, #1114); the Commander's
+  decide ask, closest to what woke it under `DECIDE_SLICE_TOKENS` (§8.2, #1244); and the exit
+  check, the neighbourhood of the entry whose `until` passed, under `EXIT_SLICE_TOKENS` (§9,
+  #1169). A surface within the budget is still read whole. Extract is uncapped.
 - **Memory views.** `about_me` becomes a rendering of the external surface. The wire statement
   shape is unchanged (§16).
 
@@ -459,7 +461,8 @@ entry and is not a deterministic merge rule. Promotion, TTL, salience and pin po
 
 ### 8.2 The call
 
-- **In:** the external surface, what woke it, the tools (manifests, app usage instructions,
+- **In:** the external surface (a slice of it past `DECIDE_SLICE_TOKENS`, §5, #1244), what woke
+  it, the tools (manifests, app usage instructions,
   standard `ui.*` commands), the suite guide (plug-in text), the recent asks and the recent
   failed or rejected commands and dispatches.
 - **One `ask`**, with sections: a short review, then a typed plan:
@@ -604,7 +607,8 @@ answers wake the Commander, which dispatches with them in `OPEN_WORK`.
 ## 9. `until` and the exit check
 
 - Jurisdiction sets a situation's `until` when it creates or changes it. New evidence may move it.
-- When `until` passes, the Commander gets a short **exit check** with the entry and the surface:
+- When `until` passes, the Commander gets a short **exit check** with the entry and the
+  neighbourhood of the surface closest to it (§5, `EXIT_SLICE_TOKENS`, #1169):
   keep (a new `until`), act (a normal Commander pass), or let go (the entry leaves the surfaces).
   On Route A a cheap model call; on Route B System-1.
 - Letting go retires attention, not truth: the entry is retired with the reason, and its raw
@@ -637,8 +641,9 @@ Growth meets two soft forces, never a wall: trims that compress, and resistance 
   apply; the pass is skipped only when every ask failed and nothing changed.
 - **Base threshold:** configurable, default **64k tokens** (owner decision): the first trigger,
   and the unit of the resistance levels. The gate reads a budgeted slice (§6.1, #950) and so do
-  jurisdiction, burst, batch and the one-ask intake (§6.2a, §6.3, #1114); only the Commander still
-  carries the whole surface. The base sets where the soft forces start.
+  jurisdiction, burst, batch and the one-ask intake (§6.2a, §6.3, #1114), the Commander's decide
+  ask (§8.2, #1244) and the exit check (§9, #1169): no ask reads the whole surface past a size.
+  The base sets where the soft forces start.
 - **The trigger moves** (#953): each trimming pass whose every ask answered records the size it left
   (`surface/size`, `{"after": tokens, "complete": true}`), also when it changed nothing. The next
   trigger is the base or that size plus 25% (`TRIM_HEADROOM`), whichever is larger. A surface made

@@ -1,8 +1,9 @@
 """Surface size: the estimate behind the trim trigger and the resistance levels (spec §10, #953).
 
-Every gate, jurisdiction and Commander call carries the whole surface, so its size bounds the
-cost of every call. Size never meets a wall (owner, #953): the surface may grow as far as the
-model judges it needs. It meets two soft forces instead.
+Every ask that reads a surface reads the part of it closest to what it is about, under a budget of
+its own (spec §5); the surface's size is what a commit, a trim and every one of those budgets are
+measured against. Size never meets a wall (owner, #953): the surface may grow as far as the model
+judges it needs. It meets two soft forces instead.
 
 - **Trim trigger.** The Core measures the rendered surfaces after each commit and records
   ``ppma.surface_oversize`` above the *trigger*: the base threshold, or, once a trim has run, the

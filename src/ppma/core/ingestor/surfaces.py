@@ -294,6 +294,10 @@ class SurfacePart:
     """The whole surface's measured size, when the part was picked by measuring it (#1114,
     review F8): the stage's resistance framing and the proposal's basis read it rather than
     render the surface again."""
+    shown: frozenset[str] = frozenset()
+    """The entries the blocks carry, by id (#1244): the decide ask stamps the labels of those,
+    not of every external entry, so an engine is not asked to refuse a part that holds nothing
+    it lacks clearance for. Empty when the part did not record them."""
 
     def less(
         self, allowed: frozenset[str]
