@@ -652,7 +652,7 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
   agent can run tests and linters and commit locally, but still holds no credentials and cannot
   push. Its work reaches the Core as PPMA-collected artifacts — `mission.patch` (the whole work
   tree against the clone's base) and `mission-commits.txt` — collected by `CheckoutHarness` after
-  the run, not named by the agent, so the result remains a proposal (ADR-0029 decision 3, ADR-0048).
+  the run, not named by the agent, so the result remains a proposal (ADR-0029 decision 3, ADR-0047).
 - **Envelope** — goal, completion criteria, allowed context, tool scope, budget, deadline, stop
   conditions, the Worker key the dispatch runs on. The Core decides it; the Runtime assembles it.
   Missions get context as data in the envelope and never read memory.
