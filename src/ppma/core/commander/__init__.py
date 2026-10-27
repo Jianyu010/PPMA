@@ -19,7 +19,7 @@ unmet capability and the other commands still issue (rule 9).
 - ``commander``: ``Commander``.
 """
 
-from ppma.core.commander.answers import CommanderAnswer, ExitAnswer, StepModel
+from ppma.core.commander.answers import CommanderAnswer, StepModel
 from ppma.core.commander.commander import Commander
 from ppma.core.commander.exit_check import ExitVerdict
 from ppma.core.commander.plan_ops import PlanResult, apply_ops, validate_op
@@ -45,7 +45,6 @@ __all__ = [
     "CommandProposal",
     "Commander",
     "CommanderAnswer",
-    "ExitAnswer",
     "ExitVerdict",
     "Fired",
     "Plan",

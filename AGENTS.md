@@ -30,6 +30,20 @@ them verbatim to `docs/status-log.md` and deletes the files. The ten newest summ
 changes since the last night are in `docs/status/`. Each entry describes what was true on its
 date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-10-28 — **Since the last nightly** (120 changes, in `docs/status-log.md`): Record/Replay
+  stores prompt-cache usage (#158). Regression tooling now rejects symlinked `records/`, `resets/`
+  and history roots, supports per-scenario comparison, verifies D9 invariants per attempt, and
+  spends the nightly predicate retry (#1287, #1286); `weekly-checkpoint.yml` creates
+  `weekly-YYYY-MM-DD` only from trusted main, and Stage-B E2E is Nightly-only behind
+  `E2E_NIGHTLY_ENABLED` (#1284, #988). `command.decide` reads a `DECIDE_SLICE_TOKENS` slice (#1244),
+  Core owns `MISSION_FRAMING`/`MISSION_ANSWER_SCHEMA` (#763), Missions add adaptive watches and
+  Commander pause/resume/revoke (#170, #1560), and `limited` clearance reduces commands (#446).
+  Routing adds `engines.json` chains and a 30 s breaker (#156). Connectors add `ppma-anki` per-deck
+  cursors (#1002), gcal `gcal://freebusy` with no-write refused grants (#1001), and unified
+  confirmations (#1607); `/v0/spaces/{space}/stream` returns 422 for over-long `Last-Event-ID` and
+  preserves error headers (#1500, #1501). Internal profiling writes bounded
+  `<data_dir>/logs/profile.jsonl` behind owner-only `/_local/profiling` (#1530).
+
 - 2026-10-26 — **Since the last nightly** (40 changes, in `docs/status-log.md`): Missions now uses
   the real #1030 Core/Host peer and default execution reaches Core review, with fenced-epoch revoke
   reconciliation (#1152) and executable cadence cases (#1477); PPMA_MISSIONS stays off. Weekly
@@ -162,21 +176,6 @@ date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   event's own pictures first (ADR-0036), a question answered, dismissed or left silent is not asked
   again, the user's newer word supersedes the older, a mission completes on its deliverable, CLI
   agents get the system proxy and never inherit a host Claude Code session.
-
-- 2026-10-17 — **Since the last nightly** (56 changes, in `docs/status-log.md`): One real default
-  path (#113, ADR-0031): `ppma serve` keeps everything in SQLite under `~/.local/share/ppma`,
-  restarts model-free (missed steps and expiries caught up, imports and dispatches resumed), and
-  observation is loopback, owner-only `/_local/*` (`ledger`, `status`, `settle`); `--profile fake`
-  stays the mock. Auth v0 (#332): an owner token and app tokens bound to their app (contracts
-  0.4.0); agent processes run sandboxed and cannot read the token or the data dir. Engines: one
-  retry level (`CallPolicyAgent`), trust levels and clearances (`--agent-trust`, `--agent-clear`),
-  flow policy rule 13 with sensitivity labels (ADR-0033), unplaced responses rule 12 (ADR-0032),
-  pictures attached and described, decisions name the agent that answered. Missions run as sandboxed
-  Claude Code processes with file tools. Data at rest (ADR-0035): automatic backup, `ppma
-  backup|restore|export`, cassettes in the data dir. GUI: engines, Privacy, Backup and export, file
-  import. First connector: `connectors/eventkit`. CI runs on hp-laptop's `ppma-ci` and `ppma-gate`
-  runners without git fetches; the merger merges green PRs whether or not they are up to date
-  (ADR-0021 Amendments 3 and 5); contracts release from `main`; the nightly soak is on.
 
 ## 3. Read before working
 

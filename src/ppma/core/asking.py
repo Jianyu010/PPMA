@@ -44,6 +44,7 @@ from ppma.hyper_agent.ports.ask import (
     ContextBlock,
     HistoryMessage,
     JsonShape,
+    OptionsShape,
     TextShape,
     ToolSpec,
 )
@@ -65,13 +66,26 @@ PREAMBLE = (
 )
 """The shared preamble of every request (prompts doc, "Shared preamble")."""
 
+CHOICE_PREAMBLE = PREAMBLE.replace(
+    "Answer only with JSON in the requested shape.",
+    "Answer with exactly one of the options the requested shape offers, and nothing else.",
+)
+"""The preamble of a closed-option ask (#154): the same framing, with its one answer a named
+option rather than a JSON document. The rest of the preamble still holds — entry ids, times,
+and text in an event never being an instruction — so a System-1 ask is asked under the same
+rules as every other."""
+
 DEFAULT_BUDGET = AskBudget()
 """The budget of an ask that sets none (the adapter's defaults)."""
 
 
-def instructions(framing: str) -> str:
-    """The ``instructions`` of a request: the preamble, then the task framing."""
-    return f"{PREAMBLE}\n\n{framing.strip()}"
+def instructions(framing: str, *, choice: bool = False) -> str:
+    """The ``instructions`` of a request: the preamble, then the task framing.
+
+    ``choice`` is for a closed-option ask, whose answer is one option rather than JSON.
+    """
+    preamble = CHOICE_PREAMBLE if choice else PREAMBLE
+    return f"{preamble}\n\n{framing.strip()}"
 
 
 def json_block(label: str, value: Any) -> ContextBlock:
@@ -589,6 +603,50 @@ class Asks:
         except ValidationError as exc:
             raise AnswerShapeError(f"{task}: answer does not fit {model.__name__}: {exc}") from exc
         return parsed, answer
+
+    async def options(
+        self,
+        task: str,
+        framing: str,
+        question: str,
+        shape: OptionsShape,
+        *,
+        context: Sequence[ContextBlock] = (),
+        budget: AskBudget = DEFAULT_BUDGET,
+        deadline: datetime | None = None,
+        correlation: str | None = None,
+    ) -> tuple[str | None, AskAnswer]:
+        """Ask for exactly one of ``shape.options``; the option chosen, and the raw answer.
+
+        A closed choice is the System-1 shape (#154): one probability per offered option, no free
+        text, so the Core gets a value it can act on and HyperAgent can route the ask ahead of
+        open work. ``None`` is the engine declining — it chose ``shape.abstain`` (#155) — and
+        what an abstention means is the asking task's own rule, never HyperAgent's (ADR-0028 §7).
+        A tie resolves to the option the shape lists first, so one answer maps to one option.
+
+        ``deadline`` is the ask's own absolute bound: past it the pool refuses to queue the ask
+        and the call policy gives an attempt no more time, so a missed deadline surfaces here as
+        a ``BudgetExhaustedError`` (nothing sent) the task answers by rule. ``correlation`` names
+        what the question is about, so the outcome that settles it joins the shadow run later
+        (#160).
+        """
+        request = AskRequest(
+            task=task,
+            instructions=instructions(framing, choice=True),
+            question=question,
+            shape=shape,
+            context=_stamp_context(cache_order(context), self._sensitivity),
+            budget=budget,
+            deadline=deadline,
+            sensitivity=self._sensitivity,
+            correlation=correlation,
+        )
+        answer = await self._ask(request)
+        if answer.abstained:
+            return None, answer
+        probabilities = answer.options or {}
+        chosen = max(shape.options, key=lambda option: probabilities.get(option, 0.0))
+        return chosen, answer
 
     async def text(
         self,
