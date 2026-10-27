@@ -32,8 +32,7 @@ const END_LABEL = { local: t("Local first"), api: t("API first") };
 // The fixed sentence every preference control carries (#773 §9): the dial decides the normal first
 // pick, and it is not a permission. Never reword it per page: it is the same promise everywhere.
 const SWITCH_NOTE = t(
-  "If one engine fails or its answer isn't good enough, PPMA may switch to the other one. "
-  + "What each engine may see is set separately.",
+  "If one engine fails or its answer isn't good enough, PPMA may switch to the other one. What each engine may see is set separately.",
 );
 
 const LOCAL_STATUS = {

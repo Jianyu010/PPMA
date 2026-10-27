@@ -1074,6 +1074,18 @@ class LocalRouterAgent:
                         )
                         break
                 continue
+            except InferenceError as terminal:
+                # A hard refusal stops the route, but does not erase an earlier leg's spend.
+                own_calls = terminal.calls
+                terminal.calls += spent_calls
+                if spent_usage is not None:
+                    terminal.usage = (
+                        add_usage(spent_usage, terminal.usage or Usage())
+                        if own_calls
+                        else spent_usage
+                    )
+                self._record(first, None, reason_for(terminal), latency_ms=self._since(started))
+                raise
             if index:
                 logger.info("routing: %s answered %s after one switch", target, request.task)
             # The reason belongs to the engine that did not answer, not to the one that did — and

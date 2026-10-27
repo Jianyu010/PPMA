@@ -114,6 +114,18 @@ def test_remaining_shape_failure_uses_one_backup_and_retains_reported_usage() ->
     assert (len(local.seen), len(api.seen)) == (1, 1)
 
 
+def test_a_backup_budget_refusal_preserves_the_first_legs_reported_spend() -> None:
+    malformed = AnswerShapeError("two invalid replies")
+    malformed.calls = 2
+    malformed.usage = Usage(input_tokens=20, output_tokens=10)
+    refused = BudgetExhaustedError("hard budget refused before backup send")
+    refused.calls = 0
+    with pytest.raises(BudgetExhaustedError) as caught:
+        _run(_router(Leg("api", error=refused), Leg("local", error=malformed), _view(strictness=0)))
+    assert caught.value.calls == 2
+    assert caught.value.usage == malformed.usage
+
+
 def test_a_direct_answer_keeps_known_cost_and_cache_counters() -> None:
     expected = Usage(input_tokens=8, output_tokens=2, cost_known=True, cache_read_tokens=4)
 
