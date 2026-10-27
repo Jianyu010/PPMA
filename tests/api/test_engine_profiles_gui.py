@@ -1488,3 +1488,57 @@ def test_f34_a_rename_form_saves_the_revision_it_was_opened_on() -> None:
     assert data["body"]["name"] == "typed name", "the form saves the name the owner typed"
     assert data["body"]["expected_revision"] == 2, "the revision it was opened on (#1464 F34)"
     assert data["message"].startswith("Renamed"), "and the rename it does make is reported"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_f36_a_rebased_update_keeps_the_name_another_window_set() -> None:
+    """The update form has no name field, so its rebase must take the name now current."""
+    data = _run(
+        r"""
+      const outer = globalThis.fetch;
+      let writes = 0;
+      globalThis.fetch = async (url, options = {}) => {
+        if (url === '/_local/engine-profiles/01J0A' && options.method === 'PUT') {
+          writes += 1;
+          const body = JSON.parse(options.body);
+          calls.push({url, method: 'PUT', headers: options.headers ?? {}, body});
+          if (writes === 1) {
+            // Another window renamed this connection, which moved the revision this form holds.
+            list = {...list, revision: list.revision + 1,
+              items: [{...list.items[0], revision: 5, name: 'Renamed elsewhere'}]};
+            return new Response(
+              JSON.stringify({detail: 'That saved connection changed; reload and retry'}),
+              {status: 409},
+            );
+          }
+          return new Response(JSON.stringify({...list.items[0], ...body, revision: 6}),
+            {status: 200});
+        }
+        return outer(url, options);
+      };
+      find('[data-profile-manage="main"]').events.click[0]();
+      await wait();
+      find('[data-profile-update-open="01J0A"]').events.click[0]();
+      await wait();
+      const model = find('[data-profile-update-model="01J0A"]');
+      model.value = 'model-form';
+      model.events.input[0]({target: model});
+      find('[data-profile-update-save="01J0A"]').events.click[0]();
+      await wait();
+      find('[data-profile-update-save="01J0A"]').events.click[0]();
+      await wait();
+      const puts = posts('/_local/engine-profiles/01J0A');
+      console.log(JSON.stringify({
+        first: puts[0]?.body ?? null,
+        retried: puts[1]?.body ?? null,
+        message: find('[data-profile-message="main"]')?.textContent ?? null,
+      }));
+    """,
+        items=[saved("01J0A", "Daily API")],
+    )
+    assert data["first"]["name"] == "Daily API", "the form left with the name it was opened on"
+    assert data["retried"]["expected_revision"] == 5, "the retry runs on the revision now current"
+    assert data["retried"]["name"] == "Renamed elsewhere", (
+        "and carries the name another window set, not the one it still holds (#1464 F36)"
+    )
+    assert data["retried"]["model"] == "model-form", "while still saving what the owner typed"

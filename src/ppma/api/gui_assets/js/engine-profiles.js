@@ -103,9 +103,16 @@ async function afterConflict(error, slot, entryId) {
   refreshSlot(slot);
   const fresh = (state.list?.items ?? []).find((item) => item.id === entryId);
   if (state.update?.id === entryId) {
-    // Gone: there is nothing left for this form to save over.
+    // Gone: there is nothing left for this form to save over. Its revision and the URL its key is
+    // bound to are rebased; so is the name, which this form has no field for — sending the name it
+    // captured would undo a rename another window made while it stood (#1464 F36).
     state.update = fresh
-      ? { ...state.update, revision: fresh.revision, saved_url: fresh.base_url }
+      ? {
+        ...state.update,
+        revision: fresh.revision,
+        saved_url: fresh.base_url,
+        name: fresh.name,
+      }
       : null;
   }
   if (state.rename?.id === entryId && fresh) {

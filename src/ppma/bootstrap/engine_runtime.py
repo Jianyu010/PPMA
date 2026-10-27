@@ -1905,6 +1905,10 @@ class EngineManager:
         """
         with self._update_lock:
             with self._guard:
+                # Switching publishes the whole document too, and a file that did not finish
+                # loading still has this connection in it, so the button is reachable: it must
+                # answer 503 rather than write the constructor's defaults over the rest (#1464 F35).
+                self._ensure_writable()
                 record = self._saved(change.profile_id)
                 # The revisions are part of what this request is: a reused key for the same
                 # connection at another revision is another request, and answers 409 like the

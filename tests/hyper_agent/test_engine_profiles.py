@@ -1464,3 +1464,32 @@ def test_f33_an_activation_replay_answers_the_revisions_it_was_asked_for(tmp_pat
             ),
             key,
         )
+
+
+# -- F35 --------------------------------------------------------------------------------
+
+
+def test_f35_an_activation_on_a_file_that_did_not_load_is_refused(tmp_path: Path) -> None:
+    """Switching composes the whole document too, so it is refused on a file that did not load."""
+    secrets = MemorySecrets()
+    instance = manager(tmp_path, secrets)
+    saved = instance.create_profile(create("A"))
+    document = save_document(tmp_path)
+    # The connections are read before the region that fails, so this one is still offered.
+    document["slots"] = "not the slot map"
+    (tmp_path / "engines.json").write_text(json.dumps(document), encoding="utf-8")
+    restarted = manager(tmp_path, secrets)
+    assert [item.id for item in restarted.profiles().items] == [saved.id], (
+        "the panel offers the connection, so its button is reachable (#1464 F35)"
+    )
+    before = save_document(tmp_path)
+    with pytest.raises(ProfileUnavailable):
+        restarted.activate_profile(
+            "main",
+            ProfileActivation(
+                profile_id=saved.id,
+                expected_profile_revision=1,
+                expected_slot_revision=0,
+            ),
+        )
+    assert save_document(tmp_path) == before, "the refused switch leaves the file exactly as it was"

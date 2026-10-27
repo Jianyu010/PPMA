@@ -141,7 +141,9 @@ revision of the entry it is rendered from, so a list reload while it stands (ano
 change) turns its save into a 409 rather than an overwrite of the newer connection. Because that
 message tells the owner to reload, the page does it for them: a 409 re-reads the list and repaints
 the row, and an open form keeps what was typed and takes the revision that is now current, so the
-retry it invites is a retry that can succeed.
+retry it invites is a retry that can succeed. A form takes every field it does not let the owner
+edit from the same reload — the update form has no name field, so its rebase takes the name now
+current rather than sending the one it was opened with, which would undo another window's rename.
 
 `DELETE /_local/engine-profiles/{id}` removes one connection and its key. A connection a slot is
 running is refused with 409 and the slots that use it: it has to be switched or disconnected first,
@@ -182,18 +184,21 @@ naming a preserved entry survives the next save and still reports what the slot 
 connection this build cannot parse is never silently turned into "not saved". Connections are read
 before the regions that can fail, so one malformed section elsewhere never reads as "no saved
 connections" and never lets the next write publish that emptiness; and a file whose read did not
-finish is not written over at all — profile writes are refused with 503 until it loads, because
-the write composes the whole document from what was read. Idempotency keys are bounded: the 50 most
-recent non-secret mutations are remembered, so a retried create or activation replays its result
-instead of duplicating it. What a key names includes the revisions that request asked for: the same
-key with another expected revision is another request and answers 409, never a stale replay of the
-first answer. The write creates the file's directory when it does
-not exist yet — a fresh install whose owner token comes from `PPMA_OWNER_TOKEN` writes no
-setup-token file first — and publishes atomically at mode 0600.
+finish is not written over at all — every saved-connection write, a switch included, is refused
+with 503 until it loads, because each of them composes the whole document from what was read.
+Idempotency keys are bounded: the 50 most recent non-secret mutations are remembered, so a retried
+create or activation replays its result instead of duplicating it. What a key names includes the
+revisions that request asked for: the same key with another expected revision is another request
+and answers 409, never a stale replay of the first answer. The write creates the file's directory
+when it does not exist yet — a fresh install whose owner token comes from `PPMA_OWNER_TOKEN` writes
+no setup-token file first — and publishes atomically at mode 0600.
 
 Known limits, recorded rather than hidden: replays answer with the slot's current `EngineView`
 rather than a snapshot taken at the first attempt, and a rollback that cannot restore a credential
-logs a warning instead of surfacing a recovery flag in the GUI.
+logs a warning instead of surfacing a recovery flag in the GUI. A switch copies the connection's
+key into the slot's own account before it publishes, so a hard kill inside that window can leave
+the slot's previous typed key replaced while the file still names the old URL; the connection's own
+key is never touched, and the owner recovers by typing the key again or switching again.
 
 ## Local API
 
