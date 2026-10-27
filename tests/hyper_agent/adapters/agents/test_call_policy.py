@@ -528,3 +528,9 @@ def test_jitter_never_pushes_a_wait_past_its_cap() -> None:
 
 def test_retry_after_is_ignored_by_default() -> None:
     assert CallPolicy().delay(1, retry_after=30.0) == 2.0
+
+
+@pytest.mark.parametrize("retry_after", [0.0, 1.0])
+def test_a_small_retry_after_does_not_lift_the_backoff_ceiling(retry_after: float) -> None:
+    policy = CallPolicy(base_delay=2.0, max_delay=16.0, max_retry_after=30.0)
+    assert policy.delay(5, retry_after=retry_after) == 16.0

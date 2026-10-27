@@ -86,14 +86,17 @@ class CallPolicy:
 
         ``roll`` in [0, 1) scales the jitter; ``retry_after`` is the engine's own request.
         """
-        wait = self.base_delay * (2.0 ** (attempt - 1))
-        if retry_after is not None:
-            wait = max(wait, min(retry_after, self.max_retry_after))
-        # Jitter is spread inside the caps, so no wait ever exceeds ``max_delay`` (or, when the
-        # engine named one, ``max_retry_after``) and the sequence keeps its documented bound.
-        cap = max(self.max_delay, self.max_retry_after if retry_after is not None else 0.0)
-        jittered = wait * (1.0 + self.jitter * roll)
-        return float(min(cap, jittered))
+        wait = min(self.max_delay, self.base_delay * (2.0 ** (attempt - 1)))
+        cap = self.max_delay
+        if retry_after is not None and retry_after > 0:
+            # The engine's request lifts the wait, and the ceiling with it, only as far as
+            # ``max_retry_after``; a header naming less than the backoff changes nothing.
+            requested = min(retry_after, self.max_retry_after)
+            if requested > wait:
+                wait = requested
+                cap = max(cap, requested)
+        # Jitter is spread inside the ceiling, so no wait exceeds it.
+        return float(min(cap, wait * (1.0 + self.jitter * roll)))
 
 
 DEFAULT_CALL_POLICY = CallPolicy()
