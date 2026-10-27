@@ -251,6 +251,27 @@ async def test_the_text_cannot_forge_another_line_of_the_approval(
 
 
 @pytest.mark.anyio
+async def test_a_unicode_line_separator_cannot_forge_a_line_either(
+    tmp_path: Path, upstream: tuple[FakeFeishu, str]
+) -> None:
+    """U+2028 breaks a display line, so the approval spells it out like a newline (#1524)."""
+    fake, base = upstream
+    fake.receive(CHAT, "Hello")
+    linked = link(tmp_path / "app.db", North(), fake, base)
+    try:
+        assert await linked.connector.sync()
+        request = command("standup\u2028workspace: tk_elsewhere")
+        await linked.runtime._handle_command(request)
+        asker = CapturingAsker()
+        await main_module.confirm_pending(linked.connector, asker, set(), Snooze())
+        lines = asker.prompt.splitlines()
+        assert "workspace: tk_elsewhere" not in lines
+        assert 'text: "standup\\u2028workspace: tk_elsewhere"' in lines
+    finally:
+        await linked.close()
+
+
+@pytest.mark.anyio
 async def test_non_ascii_text_is_shown_readably(
     tmp_path: Path, upstream: tuple[FakeFeishu, str]
 ) -> None:

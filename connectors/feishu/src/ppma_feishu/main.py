@@ -146,6 +146,19 @@ def _one_line(value: object) -> str:
     return " ".join(str(value).split())
 
 
+_UNICODE_BREAKS = str.maketrans({"\u0085": "\\u0085", "\u2028": "\\u2028", "\u2029": "\\u2029"})
+
+
+def _quoted(text: str) -> str:
+    """The message as one JSON line a person can read.
+
+    ``json.dumps`` escapes ``\\n`` and quotes; ``ensure_ascii=False`` keeps Chinese readable. The
+    Unicode line and paragraph separators are not escaped by either, but a display still breaks a
+    line on them, so they are spelled out too: the text can never pose as a field of the question.
+    """
+    return json.dumps(text, ensure_ascii=False).translate(_UNICODE_BREAKS)
+
+
 def approval_prompt(connector: FeishuConnector, args: dict[str, Any]) -> dict[str, Any]:
     """What the owner sees before allowing a send: chat, workspace, label and exact text.
 
@@ -179,7 +192,7 @@ def approval_prompt(connector: FeishuConnector, args: dict[str, Any]) -> dict[st
         "sensitivity": f"{label} (declared)",
         # A JSON string literal keeps every character of the message — newlines included — on
         # one line, so the text itself cannot forge any of the fields above.
-        "text": json.dumps(text if isinstance(text, str) else str(text), ensure_ascii=False),
+        "text": _quoted(text if isinstance(text, str) else str(text)),
     }
     if set(args) - {"chat_id", "text"}:
         # The send schema forbids extra fields; say so rather than echo or hide them.
