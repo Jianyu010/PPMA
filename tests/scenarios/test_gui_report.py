@@ -93,7 +93,7 @@ def test_bilingual_report_requires_both_languages_and_broken_route(tmp_path: Pat
     ]
     assert all(c["verified"] for c in report["checks"])
     assert len(calls) == 4
-    assert json.loads((tmp_path / "out" / "report.json").read_text()) == report
+    assert json.loads((tmp_path / "out" / "report.json").read_text(encoding="utf-8")) == report
 
 
 @pytest.mark.parametrize("fault", ["no-intercept", "wrong-error", "false-pass", "missing-zh"])

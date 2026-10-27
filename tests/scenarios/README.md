@@ -106,7 +106,16 @@ transcripts into the redacted report. A successful local assertion is only
 verified Actions artifact, or a Weekly PASS. The command exits **0** only
 when every selected scenario returned a validated `OBSERVED_PASS`, so the
 separate `make soak` and `make live` steps can run; any failed or missing
-case still exits nonzero. The JSON report remains `BLOCKED` and both
+case still exits nonzero.
+
+The nightly lane reserves spec §7.2's single retry per case before any child
+starts, and spends it only when an attempt failed **only** on declared
+predicates: the retry is recorded as `retry: 1` on the same `repeat`, the second
+attempt decides, and both attempts stay in `cases` (with `retried_attempts`
+counting them) so a retry cannot conceal the failure it answered. A declared
+step, declared hard assertion, D9 hard invariant, timeout, cleanup or
+missing-evidence failure is never retried; weekly and biweekly repeats are
+independent samples, not retries. The JSON report remains `BLOCKED` and both
 promotion fields remain `NOT_AUTHORIZED` regardless of exit status.
 
 The receipt includes hashed agent/model identity, per-case validated

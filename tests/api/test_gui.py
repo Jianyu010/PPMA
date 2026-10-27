@@ -2727,3 +2727,19 @@ def test_a_busy_scoped_button_announces_that_it_is_busy(lang: str, idle: str, bu
         "during": [busy, "true"],
         "after": [idle, None],
     }
+
+
+def test_gui_files_are_revalidated_so_an_update_never_shows_the_old_gui() -> None:
+    # #1079: a cached /app/ asset must be revalidated, not run as is after an update.
+    client = _client()
+    for path in ("/app/", "/app/js/main.js", "/app/styles.css"):
+        response = client.get(path)
+        assert response.headers["cache-control"] == "no-cache", path
+    etag = client.get("/app/js/main.js").headers["etag"]
+    unchanged = client.get("/app/js/main.js", headers={"If-None-Match": etag})
+    assert unchanged.status_code == 304
+    assert unchanged.headers["cache-control"] == "no-cache"
+
+
+def test_routes_outside_the_gui_keep_their_own_caching() -> None:
+    assert "cache-control" not in _client().get("/", follow_redirects=False).headers
