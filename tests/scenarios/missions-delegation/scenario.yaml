@@ -1,0 +1,9 @@
+id: missions-delegation
+title: A user request is delegated to a reviewed Mission result
+goal: The owner's request becomes a bounded Mission, its result is reviewed by the Core, and the owner can read it.
+family: missions
+feature_issue: 1492
+owner: "@Jianyu010"
+status: active
+floor: nightly
+hard_invariants: default
