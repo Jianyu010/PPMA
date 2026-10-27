@@ -67,6 +67,21 @@ class Stale(Exception):
     """The question's words changed since the owner saw them: they must look again."""
 
 
+class NotOffered(ValueError):
+    """The answer is not one the question offers (an Allow to a question with no Allow)."""
+
+
+Presented = Callable[[Confirmation, Confirm], None]
+"""Told when a question is actually put to the person (a window opens, a Feed answer matches).
+
+Describing must have no side effects: the Feed lists every pending question on each refresh, so
+anything an app remembers about what the owner saw (Obsidian's reviewed note version) belongs
+here, never in ``describe``.
+"""
+
+_OFFERED: dict[str, str] = {"allow": ALLOW, "dont_allow": DONT_ALLOW}
+
+
 def digest(question: Confirm) -> str:
     """A fingerprint of what the owner is shown, so an answer is tied to those words."""
     shown = "\0".join([question.heading, question.prompt, *(c.label for c in question.choices)])
@@ -88,6 +103,7 @@ class Confirmer:
         now: Callable[[], datetime] | None = None,
         connected: Callable[[], bool] | None = None,
         describe: Describe | None = None,
+        presented: Presented | None = None,
         snooze: Snooze | None = None,
         settled_poll: float = SETTLED_POLL,
     ) -> None:
@@ -95,13 +111,14 @@ class Confirmer:
 
         ``describe`` lets an app say what a command does in its own terms (a note's path rather
         than its id); without it, or when it returns ``None``, the tool's description and the
-        arguments are shown.
+        arguments are shown. ``presented`` is told which words the person was actually shown.
         """
         self.runtime = runtime
         self.asker = asker
         self.now = now or (lambda: datetime.now(UTC))
         self.connected = connected
         self.describe = describe
+        self.presented = presented
         self.later = snooze or Snooze()
         self.settled_poll = settled_poll
         self.shown: set[str] = set()
@@ -182,8 +199,13 @@ class Confirmer:
         )
         if item is None:
             raise KeyError(f"no pending confirmation {command_id!r}")
-        if digest(self.question(item)) != shown:
+        question = self.question(item)
+        if digest(question) != shown:
             raise Stale(command_id)
+        offered = _OFFERED.get(action)
+        if offered is not None and offered not in {choice.label for choice in question.choices}:
+            raise NotOffered(action)
+        self._presented(item, question)
         await self.runtime.confirm(command_id, _DECISIONS[action])
         outcome = self.runtime.recorded_outcome(command_id)
         return None if outcome is None else str(outcome.payload.get("status"))
@@ -210,6 +232,7 @@ class Confirmer:
     async def _ask(self, item: Confirmation) -> str | None:
         """Show one confirmation; record a decision with the runtime; return the answer."""
         question = self.question(item)
+        self._presented(item, question)
         window = asyncio.ensure_future(
             self.asker.choose(
                 question.heading,
@@ -241,6 +264,15 @@ class Confirmer:
         elif answer == DONT_ALLOW:
             await self._record(item, reject)
         return answer
+
+    def _presented(self, item: Confirmation, question: Confirm) -> None:
+        """Tell the app which words the person is shown; its failure never hides the question."""
+        if self.presented is None:
+            return
+        try:
+            self.presented(item, question)
+        except Exception:
+            logger.exception("Recording what was shown for %s failed.", item.command_id)
 
     def _waiting(self, command_id: str) -> bool:
         """Whether the command still waits for a decision."""

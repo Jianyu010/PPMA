@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field, SecretStr, ValidationError
 
 from ppma_bridge.client import ContractClient
 from ppma_bridge.local import DEFAULT_SPACE
-from ppma_bridge.sdk.confirmations import Action, Confirmer, Stale
+from ppma_bridge.sdk.confirmations import Action, Confirmer, NotOffered, Stale
 from ppma_bridge.sdk.credentials import ConnectionStorage
 from ppma_bridge.sdk.dialogs import NullAsker
 from ppma_bridge.sdk.files import write_private
@@ -414,6 +414,8 @@ class NativePairing:
                 raise HTTPException(404, "Nothing waits for that answer any more") from exc
             except Stale as exc:
                 raise HTTPException(409, "The question changed; look at it again") from exc
+            except NotOffered as exc:
+                raise HTTPException(422, "That answer is not one the question offers") from exc
             return {"command_id": command_id, "status": status}
 
         return router

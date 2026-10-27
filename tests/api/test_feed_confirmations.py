@@ -109,7 +109,9 @@ async def test_the_owners_answer_goes_back_to_the_app_with_the_digest() -> None:
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(("status", "said"), [(409, 409), (404, 404), (502, 502), (500, 502)])
+@pytest.mark.parametrize(
+    ("status", "said"), [(409, 409), (404, 404), (422, 422), (502, 502), (500, 502)]
+)
 async def test_an_app_refusal_says_which_one(status: int, said: int) -> None:
     apps = Apps()
     apps.refuse = BridgeError("refused", status)

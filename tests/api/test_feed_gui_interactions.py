@@ -786,7 +786,29 @@ def test_an_apps_confirmation_is_answered_in_the_feed_with_its_digest() -> None:
       await flush(); await flush(); await flush();
       assert.deepEqual(posted, [{action:"allow", digest:"d".repeat(64)}]);
       assert.equal(card("01ASKED"), undefined, "settled: gone from the feed");
-      app.dispose(); console.log("ok");
+      // #1660 F2: a question offering only "Don't allow" gets that button, and it says no.
+      upstream = [{...asked, id:"01NOALLOW", options:["Don't allow"],
+        choices:[{label:"Don't allow", effect:"Nothing is written."}]}];
+      globalThis.fetch = async (url, init = {}) => {
+        if (url === "/_local/feed") return Response.json(upstream);
+        if (url === "/_local/feed/events") return new Response(new ReadableStream({start(){}}),
+          {status:200,headers:{"Content-Type":"text/event-stream"}});
+        if (url === "/_local/feed/01NOALLOW/confirm") {
+          posted.push(JSON.parse(init.body)); upstream = [];
+          return Response.json({...asked, id:"01NOALLOW", status:"rejected"});
+        }
+        throw Error("Unexpected " + url);
+      };
+      app.dispose();
+      const again = renderFeed(root,{openApps:()=>{},linked:()=>1});
+      await flush(); await flush();
+      assert.equal(button(card("01NOALLOW"),"Allow"), undefined, "no Allow it does not offer");
+      const only = button(card("01NOALLOW"),"Don't allow");
+      assert.ok(only.className.includes("btn") && !only.className.includes("btn-primary"));
+      only.events.click();
+      await flush(); await flush(); await flush();
+      assert.deepEqual(posted.at(-1), {action:"dont_allow", digest:"d".repeat(64)});
+      again.dispose(); console.log("ok");
     """.replace("__FEED__", json.dumps(feed)).replace("__CLIENT__", json.dumps(client))
     result = subprocess.run(
         ["node", "--input-type=module"],

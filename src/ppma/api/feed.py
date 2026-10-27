@@ -247,6 +247,10 @@ def feed_router(
                 raise HTTPException(
                     status_code=409, detail="The request changed. Look at it again."
                 ) from exc
+            if exc.status == 422:
+                raise HTTPException(
+                    status_code=422, detail="That answer is not one this request offers."
+                ) from exc
             if exc.status == 404:
                 raise HTTPException(
                     status_code=404, detail="Nothing waits for that answer any more."

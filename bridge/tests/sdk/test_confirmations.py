@@ -13,7 +13,14 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from ppma_bridge.sdk import AppRuntime, Confirmation, ManualClock, ToolCall
-from ppma_bridge.sdk.confirmations import MAX_DIALOG, Action, Confirmer, Stale, digest
+from ppma_bridge.sdk.confirmations import (
+    MAX_DIALOG,
+    Action,
+    Confirmer,
+    NotOffered,
+    Stale,
+    digest,
+)
 from ppma_bridge.sdk.dialogs import (
     ALLOW,
     DONT_ALLOW,
@@ -441,3 +448,46 @@ async def test_the_pairing_port_lists_and_answers_confirmations(
         assert bad.status_code == 422
 
     assert calls == [{"x": 1}]
+
+
+async def test_an_answer_the_question_does_not_offer_is_refused(
+    tmp_path: Path, runtime: AppRuntime, command: CommandFactory, clock: ManualClock
+) -> None:
+    """#1660 F2: an Allow to a question offering only Don't allow never runs the command."""
+    calls: list[dict[str, Any]] = []
+    _asked(runtime, calls)
+    cmd = await _pending(runtime, command)
+    shown: list[str] = []
+
+    def describe(item: Confirmation) -> Confirm:
+        return Confirm("PPMA wants to: x", "cannot show it", (Choice(DONT_ALLOW),), Why())
+
+    confirmer = _confirmer(
+        runtime,
+        FakeAsker(),
+        clock,
+        describe=describe,
+        presented=lambda item, question: shown.append(question.prompt),
+    )
+    pairing = NativePairing(
+        runtime, runtime.manifest, tmp_path / "pair.db", "http://127.0.0.1:8002"
+    )
+    pairing.confirmer = confirmer
+    assert confirmer.listing()
+    assert shown == []  # listing presents nothing (#1660 F1)
+    app = FastAPI()
+    app.include_router(pairing.router())
+    key = {"X-PPMA-Pairing-Key": pairing.key}
+    answer = {"action": "allow", "digest": confirmer.listing()[0]["digest"]}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8002"
+    ) as http:
+        refused = await http.post(f"/_ppma/confirmations/{cmd.id}", headers=key, json=answer)
+
+    assert refused.status_code == 422
+    assert calls == []
+    assert len(runtime.pending_confirmations()) == 1
+    with pytest.raises(NotOffered):
+        await confirmer.decide(cmd.id, "allow", answer["digest"])
+    assert await confirmer.decide(cmd.id, "dont_allow", answer["digest"]) == "rejected"
+    assert shown == ["cannot show it"]  # presented once, when the matching answer came in

@@ -7,8 +7,9 @@ import { busyLabel, busyProps, spinner } from "./pending.js";
 import { modelCopy, onModelChange } from "./readiness.js";
 
 const KIND_ICON = { notification: "bell", question: "ask", confirmation: "ask", brief: "brief", request: "check", answer: "brief" };
-// What the owner answers to an app's own confirmation (#1650), and the button that says it.
-const CONFIRM_ACTIONS = [["allow", 0], ["dont_allow", 1]];
+// What the owner answers to an app's own confirmation (#1650), by the choice's own label: a
+// question may offer only some of them (Obsidian's "cannot show you" offers no Allow, #1660 F2).
+const CONFIRM_ACTIONS = { Allow: "allow", "Don't allow": "dont_allow" };
 /** Waits for the owner: an open question PPMA asked, or an app asking before it acts (#1650). */
 const waiting = (i) => (i.kind === "question" || i.kind === "confirmation") && i.status === "pending";
 const BODY_PREVIEW_LIMIT = 240;
@@ -429,12 +430,12 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
     h(
       "div",
       { class: "card-actions" },
-      CONFIRM_ACTIONS.map(([action, index]) => {
-        const choice = item.choices?.[index];
-        return choice && h(
+      (item.choices ?? []).map((choice) => {
+        const action = Object.hasOwn(CONFIRM_ACTIONS, choice.label) ? CONFIRM_ACTIONS[choice.label] : null;
+        return action && h(
           "button",
           {
-            class: index === 0 ? "btn btn-primary" : "btn",
+            class: action === "allow" ? "btn btn-primary" : "btn",
             type: "button",
             title: choice.effect || undefined,
             onclick: () => submitConfirm(item, action, choice.label),
