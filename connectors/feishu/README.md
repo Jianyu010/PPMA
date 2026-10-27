@@ -18,10 +18,25 @@ the person who installed it, so PPMA never presents an outbound message as the u
    - `im:chat:readonly` — list the chats the app is a member of;
    - `im:message:readonly` — read their message history;
    - `im:message:send_as_bot` — send as the app's own bot identity.
-4. Publish a version of the app in the workspace, so the permissions take effect for the tenant.
+4. Publish a version of the app in the workspace and have the tenant's administrator approve it,
+   so the installation and its permissions take effect for that workspace.
 
-The connector never asks for a user access token, an impersonation scope, or a contact or
-directory scope: it reads chats, not people.
+The app is installed by the tenant and acts only there. It authenticates as itself with a
+**tenant access token** minted from the App ID and App Secret — the two values in the OS keyring.
+It never asks for a user access token, an impersonation scope, or a contact or directory scope: it
+reads chats, not people.
+
+`feishu` and `lark` are separate open platforms: register an app in each region you use and run
+one connector per region with the matching `--base`. A chat, a message and a token never cross
+between them.
+
+### Events, not subscriptions
+
+This connector does **not** use Feishu's event subscriptions, a callback URL or a long-connection
+event channel, and it asks for no event-subscription scope. It polls the message history of chats
+the app belongs to on a durable per-chat cursor. That keeps the integration to three read/send
+scopes and means no inbound webhook is exposed; the cost is the poll interval (30 seconds by
+default) before a new message is seen.
 
 ## Run it
 
@@ -31,10 +46,10 @@ printf '%s\n' "$APP_SECRET" | uv run --project connectors/feishu ppma-feishu --s
 uv run --project connectors/feishu ppma-feishu            # then Link Feishu / Lark in PPMA
 ```
 
-The app id and secret go to the OS keyring (`ppma-feishu` service), never to PPMA, a model, a log
-or the connector's database; `PPMA_FEISHU_APP_ID` and `PPMA_FEISHU_APP_SECRET` are an explicit
-override for a headless host, and the environment is read, not stored. `--forget-credentials`
-deletes both halves.
+The app id and secret go to the OS keyring (`ppma-feishu` service) — the same connector credential
+store the other standalone connectors use — never to PPMA, a model, a log or the connector's
+database; `PPMA_FEISHU_APP_ID` and `PPMA_FEISHU_APP_SECRET` are an explicit override for a headless
+host, and the environment is read, not stored. `--forget-credentials` deletes both halves.
 
 `--base feishu` (the default) talks to `open.feishu.cn`, `--base lark` to `open.larksuite.com`.
 One process talks to exactly one of them: the choice names the region once, on the command line.
@@ -47,8 +62,20 @@ start it yourself.
 ## What it sends, and what it never sends
 
 `feishu.send_text` has `effect: send`: **PPMA always asks before running it**, and no learned or
-pinned threshold can lower that (docs/contract.md §6, PPMA#1033). The question shows the chat and
-the exact text, with the command's deadline; *Don't allow*, or letting it expire, sends nothing.
+pinned threshold can lower that (docs/contract.md §6, PPMA#1033). The question is shown in the
+PPMA desktop app (with macOS dialogs as the fallback there) and names the chat and its id, the
+workspace the connector is bound to, the `personal` label this connector declares for everything
+it reads, and the **exact text**; it also carries the command's deadline. *Don't allow*, letting it
+expire, or a command that is no longer pending sends nothing. No send ever runs without that
+per-action answer.
+
+The connector sends **plain text only**. Markdown, post/rich-text, interactive cards, files, media,
+threads and reply-to threading are not sent and are not silently approximated as text: there is no
+argument that could carry them (`extra="forbid"`), and non-text inbound messages are likewise not
+read (see below). The budget for one chat is at most 4 000 characters per message, one message per
+second, and 20 messages in a rolling hour. Feishu does not meter a per-message price for these
+calls, so the rate ceiling *is* the cost budget: it bounds what one compromised or looping PPMA
+install can post.
 
 Beyond the approval, the connector refuses — before any network call — an argument set that is:
 
@@ -69,7 +96,9 @@ Beyond the approval, the connector refuses — before any network call — an ar
 - If the answer is lost (a timeout, a 5xx, a dropped response), PPMA does **not** retry blindly.
   Recovery reads the chat's history and looks for the app's own message with this command's text,
   inside a two-minute clock-skew window: exactly one match is `executed`; none, or several, is
-  `failed` with a bounded detail. An ambiguous send is never reported as executed.
+  `failed` with a bounded `Blocked: …; it was not sent again` detail. The v0 North contract has
+  no `unknown` or `blocked` status, so `failed` is its terminal "needs a human" answer and the
+  `Blocked:` detail is what the Inbox shows. An ambiguous send is never reported as executed.
 
 The provider error taxonomy is fixed and never quotes a response body or a token:
 
@@ -95,7 +124,17 @@ per-chat cursor committed together with the facts it produced.
 - The first workspace the connector sees is the one it is bound to. A message from any other
   workspace stops the sync and reports the connector degraded, rather than mixing two tenants.
 - Unlinking and linking another PPMA installation clears what was reported, the cursors and the
-  send attempts; the chats and the bound workspace — provider-side facts — stay.
+  send attempts; the chats and the bound workspace — provider-side facts — stay. Pending sends
+  stop with the old link.
+- Unlink, revoke or `--forget-credentials` stops future API access: polling makes no request while
+  no linked PPMA client is connected, and forgetting the credentials removes both keyring halves
+  (revoking the app or its scopes in the workspace console stops it provider-side too). None of
+  these deletes PPMA's own memory of what it already learned; only this connector's cursors and
+  attempt rows are reset, so a later re-link reads the visible history afresh (#1060).
+- The event type is declared `personal`, the strict label. PPMA's flow policy decides whether a
+  piece of that information may reach the `feishu` target *before* a command exists; the connector
+  can never widen a clearance, and its own send-time checks add the tenant, chat and quota gates
+  below. A command PPMA withheld never reaches this app.
 
 ## Check it by hand (a throwaway tenant)
 

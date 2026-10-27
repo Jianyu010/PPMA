@@ -32,6 +32,7 @@ from ppma_bridge.sdk.dialogs import (
     DONT_ALLOW,
     LATER,
     Asker,
+    DesktopAsker,
     NoAnswer,
     NullAsker,
     Snooze,
@@ -67,10 +68,17 @@ BASES = {"feishu": BASE_FEISHU, "lark": BASE_LARK}
 
 
 def choose_asker(no_dialogs: bool) -> Asker:
-    """PPMA's desktop app, else macOS dialogs; silent off a Mac or with ``--no-dialogs``."""
-    if no_dialogs or sys.platform != "darwin":
+    """PPMA's desktop app (which shows the question in the Inbox); macOS dialogs back it up.
+
+    Off macOS the desktop app is still reachable, so a Windows or Linux connector asks there
+    instead of falling silent. Only ``--no-dialogs`` disables every surface; a send then waits
+    unanswered until its deadline and is never executed.
+    """
+    if no_dialogs:
         return NullAsker()
-    return mac_asker()
+    if sys.platform == "darwin":
+        return mac_asker()
+    return DesktopAsker(NullAsker())
 
 
 async def _status(runtime: AppRuntime, state: str, reason: str, last: dict[str, str]) -> None:
@@ -133,6 +141,33 @@ async def poll_loop(
         await asyncio.sleep(delay)
 
 
+def approval_prompt(connector: FeishuConnector, args: dict[str, Any]) -> dict[str, Any]:
+    """What the owner sees before allowing a send: chat, workspace, label and exact text.
+
+    The command's own args are exactly ``{chat_id, text}``. This adds the context the person
+    needs to judge it, without changing what the app will execute: the chat's provider name and
+    id, the workspace the connector is bound to, and the ``personal`` label the manifest declares
+    for everything this connector reads. PPMA has already cleared the command for this target
+    under its flow policy before the app sees it.
+    """
+    chat_id = args.get("chat_id")
+    with connector.runtime.transaction() as conn:
+        chat = store.chat(conn, chat_id) if isinstance(chat_id, str) else None
+        tenant = store.tenant(conn)
+    if chat is not None:
+        destination = f"{chat['name']} ({chat['chat_id']})" if chat["name"] else chat["chat_id"]
+        tenant = tenant or chat["tenant_key"] or None
+    else:
+        destination = str(chat_id) if chat_id is not None else "unknown chat"
+    shown: dict[str, Any] = {
+        "chat": destination,
+        "workspace": tenant or "not observed yet",
+        "sensitivity": "personal (declared)",
+    }
+    shown.update({key: value for key, value in args.items() if key != "chat_id"})
+    return shown
+
+
 async def confirm_pending(
     connector: FeishuConnector, asker: Asker, seen: set[str], snoozed: Snooze
 ) -> None:
@@ -150,7 +185,7 @@ async def confirm_pending(
         tool = manifest().tool(confirmation.tool)
         question = confirm_question(
             tool.description if tool is not None else confirmation.tool,
-            confirmation.args,
+            approval_prompt(connector, confirmation.args),
             rationale=confirmation.rationale,
             decision_id=confirmation.decision_id,
             space=confirmation.space,
