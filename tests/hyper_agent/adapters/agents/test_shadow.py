@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from ppma.hyper_agent.adapters.agents._hard_money import refuse_unverified_hard_cost
 from ppma.hyper_agent.adapters.agents.shadow import ShadowAgent, question_id
 from ppma.hyper_agent.ports import (
     AskAnswer,
@@ -189,11 +190,30 @@ async def test_the_shadow_spends_its_own_budget_not_the_live_asks() -> None:
     await agent.ask(_request())
     await agent.aclose()
     (request,) = shadow.requests
-    assert request.budget.max_cost_usd == pytest.approx(0.05)
+    assert request.budget.max_cost_usd is None, "a wire cap a live engine would refuse (#1770 F1)"
     assert request.budget.max_seconds == pytest.approx(120.0)
     assert request.deadline is not None
     assert request.money is None, "a shadow never reserves against the Core's ledger"
     assert request.sensitivity == _request().sensitivity, "trust sees the same labels"
+
+
+@pytest.mark.anyio
+async def test_a_live_engine_that_refuses_an_unverifiable_cap_still_answers_the_shadow() -> None:
+    """#1770 F1: the cap is the shadow's bookkeeping, never a wire ceiling a live engine refuses."""
+
+    class _Strict(_Engine):
+        async def ask(self, request: AskRequest) -> AskAnswer:
+            refuse_unverified_hard_cost(request.budget.max_cost_usd)
+            return await super().ask(request)
+
+    log = _Log()
+    agent = ShadowAgent(_Engine(), _Strict("shadow"), log, policy=_policy(), clock=lambda: NOW)
+    await agent.ask(_request())
+    await agent.aclose()
+    (record,) = log.records
+    assert record.s2 is not None
+    assert record.s2.failure is None, "the shadow reached the engine instead of being refused"
+    assert record.s2.text == "shadow"
 
 
 @pytest.mark.anyio

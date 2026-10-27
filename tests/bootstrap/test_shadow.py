@@ -56,12 +56,18 @@ class _Engine:
 class _Runtime:
     """A ``PurposeSource`` that hands out one engine and remembers what it was asked for."""
 
-    def __init__(self, engine: _Engine) -> None:
+    def __init__(self, engine: _Engine, *, routed: tuple[Purpose, ...] = ("judging",)) -> None:
         self._engine = engine
+        self._routed = routed
         self.purposes: list[Purpose] = []
+
+    def has_purpose(self, purpose: Purpose) -> bool:
+        """Only the purposes this fake was configured with have their own route."""
+        return purpose in self._routed
 
     def purpose_agent(self, purpose: Purpose) -> _Engine:
         """Hand out the engine, recording the purpose."""
+        assert purpose in self._routed, "an unrouted purpose must never be asked for an engine"
         self.purposes.append(purpose)
         return self._engine
 
@@ -103,6 +109,31 @@ async def test_the_opt_in_shadows_onto_the_named_purpose(tmp_path: Path) -> None
     await agent.ask(_gate_request())
     for close in closers:
         await close()
+
+
+@pytest.mark.anyio
+async def test_an_unrouted_purpose_shadows_onto_the_fallback(tmp_path: Path) -> None:
+    """#1770 F2: the default purpose is usually unpinned, and that must not fail every shadow."""
+    runtime = _Runtime(_Engine("shadow"), routed=())
+    path = tmp_path / "ppma.db"
+    agent, closers = with_shadow(
+        _Engine("live"),
+        fallback=_Engine("fallback"),
+        runtime=runtime,
+        store=path,
+        environ={"PPMA_SHADOW": "1"},
+        clock=lambda: AT,
+    )
+    assert isinstance(agent, ShadowAgent)
+    assert runtime.purposes == [], "an unpinned purpose is not asked for an engine"
+    await agent.ask(_gate_request())
+    for close in closers:
+        await close()
+    store = SqliteShadowLog(path)
+    (record,) = await ShadowRecords(store).recent()
+    assert record.s2 is not None
+    assert record.s2.text == "fallback", "the shadow engine is the agent every ask goes through"
+    await store.close()
 
 
 @pytest.mark.anyio

@@ -38,6 +38,10 @@ class PurposeSource(Protocol):
         """The engine ``purpose`` routes to, as a plain agent."""
         ...
 
+    def has_purpose(self, purpose: Purpose) -> bool:
+        """Whether ``purpose`` has its own route; an unset purpose asks the default slot."""
+        ...
+
 
 TRUE = frozenset({"1", "true", "yes", "on"})
 """What ``PPMA_SHADOW`` accepts as on; anything else, unset included, leaves shadowing off."""
@@ -46,7 +50,7 @@ DEFAULT_TASKS = (Task.INGEST_GATE.value, Task.COMMAND_EXIT_CHECK.value)
 """The System-1 questions shadow runs exist for (#160): the gate and the exit check."""
 
 DEFAULT_PURPOSE = "chat"
-"""Which configured purpose is the S2 shadow engine; it falls back to the main slot unset."""
+"""Which configured purpose is the S2 shadow engine; unconfigured, the shadow asks ``fallback``."""
 
 
 def shadow_enabled(environ: Mapping[str, str]) -> bool:
@@ -97,14 +101,18 @@ def with_shadow(
 
     Returns the agent unchanged and nothing to close when shadowing is off: CI, and every
     deployment that did not set ``PPMA_SHADOW``, opens no store and wraps nothing. The shadow
-    engine is the named purpose's engine when configured engines exist, and ``fallback`` (the
-    agent every ask already goes through) when they do not.
+    engine is the named purpose's engine when that purpose has its own route, and ``fallback``
+    (the agent every ask already goes through) when it does not — a purpose the owner never
+    pinned must not turn every shadow into an ``EngineUnavailableError`` (#1770 F2).
     """
     policy = shadow_policy(environ)
     if policy is None:
         return agent, ()
     log = SqliteShadowLog(store)
-    engine = runtime.purpose_agent(shadow_purpose(environ)) if runtime is not None else fallback
+    purpose = shadow_purpose(environ)
+    engine: Agent = fallback
+    if runtime is not None and runtime.has_purpose(purpose):
+        engine = runtime.purpose_agent(purpose)
     shadowed = ShadowAgent(agent, engine, ShadowRecords(log), policy=policy, clock=clock)
     # The agent drains its shadows before the log closes, so shutdown truncates no record.
     return shadowed, (shadowed.aclose, log.close)

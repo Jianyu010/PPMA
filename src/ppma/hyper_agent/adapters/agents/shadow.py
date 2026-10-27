@@ -139,7 +139,11 @@ class ShadowAgent:
                 budget=AskBudget(
                     max_seconds=self._policy.ask_seconds,
                     max_tokens=self._policy.max_tokens,
-                    max_cost_usd=self._policy.per_ask_usd,
+                    # No cost ceiling on the wire: a live adapter refuses an unverifiable hard cap
+                    # before egress (#157 B3), so naming one here would make every production
+                    # shadow a failed record. The shadow's own cap is bookkeeping — admission
+                    # reserves ``per_ask_usd`` and an unreported cost is charged it (#1770 F1).
+                    max_cost_usd=None,
                 ),
                 deadline=now + timedelta(seconds=self._policy.ask_seconds),
                 # The shadow is not the Dispatch's egress: it spends the shadow's own cap and

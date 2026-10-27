@@ -185,6 +185,15 @@ class RuntimeAgent:
         """
         return _PurposeEngine(self, purpose)
 
+    def has_purpose(self, purpose: Purpose) -> bool:
+        """Whether ``purpose`` has its own route; an unset one asks the default slot instead.
+
+        Callers that build an engine *around* a purpose (#160's shadow edge) need this before
+        ``purpose_agent``: ``_ask_purpose`` refuses an unset purpose, which the ordinary task
+        routing never reaches because it falls back to the main slot (#1770 F2).
+        """
+        return purpose in self._purpose_routes
+
     def purpose_stats(self, purpose: Purpose) -> dict[str, int | float | None]:
         measure = self._measurements[purpose]
         return {
