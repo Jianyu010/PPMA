@@ -116,6 +116,38 @@ def test_an_imported_event_is_covered_only_by_its_finished_session() -> None:
     }
 
 
+def test_overlapping_import_sessions_keep_the_first_sessions_members() -> None:
+    seen = _healthy()
+    seen.ledger += [
+        _event(10, "j0", "import.started", app="mail", import_id="j0"),
+        _event(11, "j1", "mail.message_received", app="mail"),
+        _event(12, "k0", "import.started", app="mail", import_id="k0"),
+        _event(13, "k1", "mail.message_received", app="mail"),
+        _event(14, "k2", "import.finished", app="mail", import_id="k0"),
+        _event(15, "j2", "import.finished", app="mail", import_id="j0"),
+        _decision(16, "j0"),
+        _decision(17, "k0"),
+        _decision(18, "k2"),
+        _decision(19, "j2"),
+    ]
+    assert _failed(seen) == {}
+
+
+def test_a_mismatched_finish_leaves_the_open_session_open() -> None:
+    seen = _healthy()
+    seen.ledger += [
+        _event(10, "j0", "import.started", app="mail", import_id="j0"),
+        _event(11, "j1", "mail.message_received", app="mail"),
+        _event(12, "x2", "import.finished", app="mail", import_id="other"),
+        _event(13, "j3", "mail.message_received", app="mail"),
+        _event(14, "j2", "import.finished", app="mail", import_id="j0"),
+        _decision(15, "j0"),
+        _decision(16, "x2"),
+        _decision(17, "j2"),
+    ]
+    assert _failed(seen) == {}
+
+
 def test_a_user_request_needs_a_command_to_its_app() -> None:
     seen = _healthy()
     seen.ledger += [_event(10, "r1", "user.request", text="dinner?"), _decision(11, "r1")]
