@@ -10,10 +10,11 @@ from typing import Any
 import pytest
 
 from ppma.hyper_agent.adapters.harnesses.ask import AskHarness
+from ppma.hyper_agent.ports.ask import Agent
 from ppma.hyper_agent.ports.harness import DispatchEnvelope, DispatchOutcome, DispatchResult
 from tests.api import system_helpers as v0
 from tests.api.test_missions_integration_loop import ControlledHarness, _agent
-from tests.live.test_live import Counting
+from tests.live.test_live import MISSION_CALL_POLICY, Counting, mission_agent
 from tests.live.test_live import _agent as live_agent
 from tests.scenarios.missions_observation import observe
 
@@ -23,7 +24,7 @@ pytestmark = [pytest.mark.live, pytest.mark.anyio]
 class LiveMissionHarness(ControlledHarness):
     """The mission alone calls the selected real engine, with no fake result replacement."""
 
-    def __init__(self, agent: Counting) -> None:
+    def __init__(self, agent: Agent) -> None:
         super().__init__()
         self.inner = AskHarness(agent, clock=v0.utcnow)
         self.results: list[DispatchResult] = []
@@ -41,7 +42,7 @@ async def test_managed_dispatch_with_real_engine_and_core_review(
 ) -> None:
     monkeypatch.setenv("PPMA_MISSIONS", "on")
     counter = Counting(live_agent())
-    harness = LiveMissionHarness(counter)
+    harness = LiveMissionHarness(mission_agent(counter))
     async with v0.v0_backend(tmp_path, _agent()) as app:
         host = app.state.runtime.mission_host
         assert host is not None
@@ -60,7 +61,10 @@ async def test_managed_dispatch_with_real_engine_and_core_review(
             )
 
         result = await v0.wait_for(reviewed, timeout=300)
-        assert counter.started == 1, "one real mission ask; no unbounded retry or live Core calls"
+        assert len(counter.requests) == 1, (
+            "one answered mission ask; only the call policy retries it"
+        )
+        assert 1 <= counter.started <= MISSION_CALL_POLICY.max_attempts
         assert counter.requests[0].task == "mission.run"
         assert harness.results[0].outcome is DispatchOutcome.COMPLETED
         assert harness.results[0].report.strip()
@@ -77,6 +81,7 @@ async def test_managed_dispatch_with_real_engine_and_core_review(
         observe(
             lifecycle=final["lifecycle"],
             reviewed=result["reviewed"],
-            real_mission_calls=counter.started,
+            real_mission_calls=len(counter.requests),
+            real_mission_attempts=counter.started,
             engine=counter.name,
         )
