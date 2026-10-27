@@ -125,8 +125,7 @@ def _format_metrics_error(exc: BaseException) -> str:
 def _reject_unsafe_history_paths(history: Path) -> None:
     """Reject directory links before reading or mutating portable history."""
     if any(
-        path.is_symlink()
-        for path in (history, history / "records", history / "resets")
+        path.is_symlink() for path in (history, history / "records", history / "resets")
     ):
         raise MetricsError("unsafe metric history path")
 
