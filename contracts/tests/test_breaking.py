@@ -237,3 +237,16 @@ def test_severity_levels_make_an_added_response_enum_value_additive() -> None:
     """ADR-0024: the policy file lowers exactly this oasdiff rule, and nothing else."""
     rules = breaking.SEVERITY_LEVELS.read_text().split("\n")
     assert [line for line in rules if line.strip()] == ["response-property-enum-value-added info"]
+
+
+def test_main_tells_how_to_install_a_missing_oasdiff(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#1340: the hint names no Go package path (``.../cmd/oasdiff`` stopped resolving)."""
+    _stub_oasdiff(monkeypatch, 0)
+    monkeypatch.setattr(shutil, "which", lambda _: None)
+    assert breaking.main() == 1
+    err = capsys.readouterr().err
+    assert "oasdiff is required" in err
+    assert "https://github.com/oasdiff/oasdiff/releases" in err
+    assert "go install" not in err
