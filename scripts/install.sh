@@ -29,8 +29,9 @@
 #   PPMA_NO_OPEN=1       don't open PPMA at the end
 #   PPMA_CONNECTORS="eventkit code obsidian"
 #                        also install these standalone connectors, each as its own tool (#627,
-#                        ADR-0037). Login-start connectors are configured on macOS; Obsidian and
-#                        Anki are manual-start because their vault and decks must be explicitly
+#                        ADR-0037). Login-start connectors are configured on macOS; Obsidian
+#                        starts at login once `ppma-obsidian --vault PATH --login on` saved its
+#                        vaults (#1686), Anki is manual-start because its decks must be explicitly
 #                        selected. Installed connectors upgrade on every re-run.
 # Flags:
 #   --uninstall          remove the app, the `ppma` command and standalone connectors; keeps
@@ -90,8 +91,8 @@ if [ "${1:-}" = "--uninstall" ]; then
       name="${dist#ppma-connector-}"
       say "Removing the $name connector (its data and link are kept)"
       case "$name" in
-        # Manual-start connectors have no login agent, so --login would be a usage error.
-        obsidian | anki) ;;
+        # A manual-start connector has no login agent, so --login would be a usage error.
+        anki) ;;
         *)
           if [ "$PLATFORM" = darwin ] && [ -x "$(uv tool dir --bin)/ppma-$name" ]; then
             "$(uv tool dir --bin)/ppma-$name" --login off || warn "could not stop the $name connector"
