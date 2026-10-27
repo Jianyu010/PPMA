@@ -1346,7 +1346,8 @@ download buttons; copying the internal URL into a browser does not supply owner 
 ### Conversation context cost (#1649)
 
 `core/facade/converse_context.py` selects the reply's memory before the shared ask boundary:
-standalone greetings need none, clearly targeted turns use Core relevance with a soft 8K surface budget,
+standalone greetings omit memory, recent file artifacts and Mission listings. Clearly targeted
+turns use Core relevance with a soft 8K surface budget,
 and explicit/linked/oversized relevant sources remain complete. The framing marks partial views;
 broad/temporal/unmatched turns retain the full view. Selection changes neither stored memory nor
 action authority. HyperAgent only admits the complete
