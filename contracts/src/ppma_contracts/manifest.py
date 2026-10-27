@@ -10,7 +10,6 @@ with the envelope.
 """
 
 import logging
-import re
 from enum import StrEnum
 from typing import Any, Self
 
@@ -24,11 +23,11 @@ from ppma_contracts.base import (
     NonEmptyStr,
     Probability,
     UtcDatetime,
+    enum_fallback,
 )
 from ppma_contracts.flow import Sensitivity
 
 logger = logging.getLogger(__name__)
-_EFFECT_VALUE = re.compile(r"[a-z][a-z_]*")
 
 JsonSchema = dict[str, Any]
 """A JSON Schema document. In v0 it is validated only as a JSON object, not schema-checked."""
@@ -50,13 +49,10 @@ class ToolEffect(StrEnum):
         """ADR-0024 fallback: an effect this reader does not know is read as ``send``, the
         strictest effect, so it is always asked and never more permissive than ``external``.
 
-        Only a well-formed value (lowercase letters and ``_``) falls back, and it is logged; a
+        Only a well-formed value (``ENUM_VALUE_PATTERN``) falls back, warned once per value; a
         wrong-case, empty or non-string value still fails validation (#1108 review F4).
         """
-        if not isinstance(value, str) or _EFFECT_VALUE.fullmatch(value) is None:
-            return None
-        logger.warning("unknown tool effect %r read as 'send' (always asked)", value)
-        return cls.SEND
+        return enum_fallback(value, cls.SEND, logger, " (always asked)")
 
 
 _EFFECT_DEFAULT_THRESHOLD: dict[ToolEffect, float] = {

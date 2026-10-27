@@ -76,7 +76,10 @@ referenced, and PPMA reads them on demand (§5).
 an unknown enum value, reading it as that enum's documented fallback (an enum without one reads as
 if the field were absent). This is what makes additive changes, including a new enum value,
 non-breaking (ADR-0024). Removing or renaming a value stays breaking. Documented fallbacks:
-`StatementOrigin` → `inferred`; `ToolEffect` → `send` (§5).
+`StatementOrigin` → `inferred`; `ToolEffect` → `send` (§5). Only a well-formed unknown value
+falls back: a lowercase letter, then lowercase letters, digits or `_` (`^[a-z][a-z0-9_]*$`,
+`ppma_contracts.base.ENUM_VALUE_PATTERN`); a wrong-case, empty or non-string value still fails
+validation. A reader logs each distinct fallback value once (a WARNING), not on every read.
 
 PPMA-generated identifiers — `decision_id` (also on `converse.done`, `Explanation`), `dispatch_id` and
 `DispatchView.dispatch_id` — are ULIDs. `Statement.id` stays a plain string: apps may supply it.
@@ -157,8 +160,8 @@ AppManifest {
   `openWorldHint = (effect in (external, send))`; `idempotentHint` is not derived.
 - `effect: send` is a message delivered to other people in the user's name (mail, a chat
   message). `external` is any other effect outside the app's own store (an upstream write, a
-  private draft). Fallback (ADR-0024): an unknown, well-formed `effect` (lowercase letters and
-  `_`) is read as `send`, so it is always asked; a malformed one fails validation. A reader from
+  private draft). Fallback (ADR-0024): an unknown, well-formed `effect` (§3: lowercase letters,
+  digits and `_`) is read as `send`, so it is always asked; a malformed one fails validation. A reader from
   before `send` (contracts ≤ 0.6.0) rejects the tool rather than reading it as `external`.
 - `default_threshold` seeds the app's execution-policy table (§6). A manifest that sets it keeps
   it; a tool that omits it gets its effect's default (ADR-0045).
