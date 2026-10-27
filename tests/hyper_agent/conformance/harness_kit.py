@@ -246,6 +246,9 @@ def _check_usage(usage: Usage) -> None:
     assert usage.input_tokens >= 0, "honesty: input_tokens must be non-negative"
     assert usage.output_tokens >= 0, "honesty: output_tokens must be non-negative"
     assert usage.cost_usd >= 0.0, "honesty: cost_usd must be non-negative"
+    for count in (usage.cache_read_tokens, usage.cache_write_tokens):
+        # ``None`` means the engine did not report it, which is honest; a count cannot be negative.
+        assert count is None or count >= 0, "honesty: cache token counts must be non-negative"
 
 
 class HarnessConformance:
