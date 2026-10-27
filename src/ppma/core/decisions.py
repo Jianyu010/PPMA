@@ -146,6 +146,10 @@ class DispatchRequest:
     deadline: datetime | None = None
     sources: tuple[str, ...] = ()
     """The surface entries the dispatch serves (its ``about``, spec §8.6)."""
+    answers_to: tuple[str, ...] = ()
+    """The answered ``ui.ask`` work ids whose answers the dispatch follows (#111): the user's
+    own words that authorize the mission, kept on its work record so the effects the mission
+    proposes are checked against them, never against the model's plan."""
     flow_sources: tuple[EventSource, ...] = ()
     """The events whose information the dispatch carries (ADR-0033): its entries' and its wake's.
     The mission's report shapes entries as these, not as a PPMA event."""

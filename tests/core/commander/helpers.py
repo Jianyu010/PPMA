@@ -127,6 +127,7 @@ def work_delta(
     type_: str = RECORD_ECG,
     title: str = "ECG",
     question: str | None = None,
+    answers_to: Iterable[str] = (),
 ) -> Delta:
     value: dict[str, Any] = {
         "kind": kind,
@@ -147,6 +148,8 @@ def work_delta(
         value["goal"] = title
     if question is not None:
         value["question"] = question
+    if tuple(answers_to):
+        value["answers_to"] = list(answers_to)
     return Delta(key=work_key(work_id), value=value)
 
 

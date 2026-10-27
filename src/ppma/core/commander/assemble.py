@@ -168,6 +168,9 @@ logger = logging.getLogger(__name__)
 USER_REQUEST_KIND = "user_request"
 """The wake kind of a ``user.request`` (rule 2)."""
 
+MISSION_REPORT_KIND = "mission_report"
+"""The wake kind of a dispatch's report (rule 22)."""
+
 RULE_2_RATIONALE = "core rule 2: a user request always gets a user-facing answer"
 """Rationale of the acknowledgement the Core adds for an unanswered user request."""
 
@@ -402,6 +405,13 @@ class _Assembly:
         self.commands: list[CommandDraft] = []
         self.unmet: list[str] = []
         self.unmet_refs: list[BasisRef] = []
+        self.answer_grants = answer_grants(
+            woke_by.plain_refs, space_view.work, space_view.entries, space_view.asked
+        )
+        """The user's answers that authorized the missions whose reports this wake shows (#111):
+        the entries each answer showed are what those missions' effects may act on."""
+        self.answer_refs: list[BasisRef] = []
+        """The answers a dispatch follows, recorded in its decision's basis (#111)."""
         self.about: list[str] = []
         self.notes: list[str] = []
         self.accounted = asked.accounted_entries(space_view.asked)
@@ -638,6 +648,38 @@ class _Assembly:
             )
         return None
 
+    def _answer_note(self, args: Mapping[str, Any], about: Sequence[str]) -> str | None:
+        """Rule 22 (#111): a mission's effect acts only on what the user's answer named.
+
+        Checked for an effect that serves what the mission's dispatch serves (``about``) or is
+        decided on a wake whose only substance is the mission's report: anything else the same
+        wake brought keeps its own authority. A value in the arguments that names a *different*
+        entry of the space is what a widened plan looks like — a recipient the user never named
+        — and holds the command: the model's plan is no authority, the user's answer is. A value
+        no entry places is left alone, as rule 12 leaves an unplaced premise.
+        """
+        grants = self.answer_grants
+        if not grants:
+            return None
+        named = frozenset().union(*(grant.entries for grant in grants))
+        report_only = set(self._woke_by.kinds) == {MISSION_REPORT_KIND}
+        if not report_only and not named.intersection(about):
+            return None
+        for value in _strings(args):
+            item = value.strip()
+            if not item:
+                continue
+            for entry in self._view.entries.values():
+                if entry.entry_id in named or not entry.active or not names_item(entry, item):
+                    continue
+                ask = grants[0].asks[0]
+                return (
+                    f"withheld by core rule 22: {item!r} is {entry.entry_id} "
+                    f"({entry.claim.text!r}), which the user's answer to ask {ask.id} "
+                    f"({ask.question!r}) never named"
+                )
+        return None
+
     def _premise_note(self, premises: Sequence[str], *, to_user: bool) -> str | None:
         """Why a command's declared premises do not hold, or ``None`` when they all resolve.
 
@@ -752,6 +794,8 @@ class _Assembly:
             reason = self._premise_note(answered.premises, to_user=to_user)
         if reason is None and not to_user:
             reason = self._effect_note(answered.about)
+        if reason is None and not to_user and self._is_effect(answered.target, answered.type):
+            reason = self._answer_note(answered.args, answered.about)
         if reason is None:
             reason = self._read_only_note(answered)
         bound = self.rule15.bound((*answered.about, *answered.premises), (answered.args,))
@@ -1249,6 +1293,13 @@ class _Assembly:
         # Missions carry copied content under its true flow; HyperAgent checks the engine.
         bound = self._entry_ids((*answered.about, *holds)) or self.external_ids
         about = self.bind((*answered.about, *holds, *copied))
+        # The user's answer this mission follows (#111) travels with it: what the answer showed
+        # is what its effects may act on, whatever plan the model wrote around it.
+        answers_to = self._answered_asks(about, ())
+        self.answer_refs.extend(
+            BasisRef("answer", ask_id, "the user's answer to it authorizes this mission")
+            for ask_id in answers_to
+        )
         sources = {
             *entry_sources(self._view.entries, (*bound, *self.woke_entries, *copied)),
             *self.answers,
@@ -1263,6 +1314,7 @@ class _Assembly:
             tool_scope=tuple(dict.fromkeys(answered.tools)),
             deadline=deadline,
             sources=about,
+            answers_to=answers_to,
             flow_sources=sorted_sources(sources),
             sensitivity=self._view.labeller.sensitivity(sources) | self._view.missions.labels,
             difficulty=answered.difficulty,
@@ -1326,6 +1378,7 @@ class _Assembly:
                 held = (
                     self._plan_read_only_note(op)
                     or self._effect_note(op.about)
+                    or self._plan_answer_note(op)
                     or self._plan_flow_note(op, copied, copied_args)
                     or self._plan_hold_note(op)
                 )
@@ -1368,6 +1421,22 @@ class _Assembly:
             note = self._read_only_note(draft)
             if note is not None:
                 return note
+        return None
+
+    def _plan_answer_note(self, op: PlanOp) -> str | None:
+        """Rule 22 (#111) for each effect step of a plan being installed or amended.
+
+        A plan's steps run later with no model call, so the check is now, against the answer the
+        mission followed: a step that would send to someone the user never named is withheld
+        with the whole plan.
+        """
+        for step in op.steps:
+            command = step.command
+            if step.kind != "effect" or command is None:
+                continue
+            note = self._answer_note(command.args, op.about)
+            if note is not None:
+                return f"step {step.step_id}: {note}"
         return None
 
     def _plan_flow_note(
@@ -1652,6 +1721,58 @@ def answered_missions(work: Iterable[WorkRecord]) -> tuple[str, ...]:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class AnswerGrant:
+    """What the user's answer authorized a mission to act on (#111).
+
+    ``asks`` are the answered ``ui.ask`` records the dispatch followed and ``entries`` what those
+    answers showed: the entries the asks were about, the ones the answer's own words name, and
+    the entries the dispatch was decided on. The model's plan is no part of it.
+    """
+
+    asks: tuple[asked.PastAsk, ...]
+    entries: frozenset[str]
+
+
+def answer_grants(
+    woke: Iterable[str],
+    work: Mapping[str, WorkRecord],
+    entries: Mapping[str, Entry],
+    past: Sequence[asked.PastAsk],
+) -> tuple[AnswerGrant, ...]:
+    """The answers behind the missions whose reports woke this decision (#111).
+
+    Only a dispatch this wake shows, that finished, and that followed a ``ui.ask``'s answer
+    (``WorkRecord.answers_to``) has one: its effects are bound to what the user said, not to a
+    plan the model wrote. A dispatch woken by anything else (a request, an app's event, a plan)
+    grants nothing and its effects are checked as they always were.
+    """
+    found: list[AnswerGrant] = []
+    for ref in woke:
+        record = work.get(ref)
+        if (
+            record is None
+            or record.kind != "dispatch"
+            or record.status != "answered"
+            or not record.answers_to
+        ):
+            continue
+        asks = tuple(ask for ask in past if ask.id in record.answers_to)
+        if not asks:
+            continue
+        shown = set(record.about)
+        for ask in asks:
+            shown.update(ask.about)
+            if ask.answer:
+                shown.update(
+                    entry.entry_id
+                    for entry in entries.values()
+                    if entry.active and _mentions(entry, ask.answer)
+                )
+        found.append(AnswerGrant(asks=asks, entries=frozenset(shown)))
+    return tuple(found)
+
+
 def sorted_sources(sources: Iterable[EventSource]) -> tuple[EventSource, ...]:
     """``sources`` once each, in a stable order."""
     return tuple(
@@ -1823,6 +1944,7 @@ def assemble(
     basis.extend(item.basis() for item in withheld)
     basis.extend(BasisRef("plugin", ref) for ref in space_view.plugin_refs)
     basis.extend(work.unmet_refs)
+    basis.extend(work.answer_refs)
     basis.extend(
         BasisRef(
             "mission",

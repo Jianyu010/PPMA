@@ -598,7 +598,9 @@ A plan is versioned state attached to its entries' open work. Minimal step forma
 A dispatch is an `ask` with tools allowed and a larger budget. In v0 a mission is one-shot. Its
 report returns through the doorbell as an event. Consent to send on the user's behalf is the
 app's execution policy and the user's own answer (#111), not a scope language the model writes
-(the `authorized_scope` rules of #244 go). Long-lived missions and injecting updates into a
+(the `authorized_scope` rules of #244 go): a dispatch that follows the user's answer keeps that
+answer on its work record (`answers_to`), and the effects the mission's report leads to act only
+on what the answer named (rule 22). Long-lived missions and injecting updates into a
 running mission come later (#170, #279).
 
 A mission does not start before the answers its decision asked for (#252). When one Commander
@@ -1008,6 +1010,20 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     labels are read only for a reply that may be health copy, so an ordinary turn pays nothing
     extra; when the labels cannot be read, a reply that copies and suggests no doctor is kept
     back as if it were health copy, so a state miss cannot let one out.
+22. **A mission's effects act only on what the user's answer named** (#111,
+    `core/commander/assemble.py`). A dispatch decided on a wake that brought an answered
+    `ui.ask` records that answer on its work (`WorkRecord.answers_to`) and in its basis (an
+    `answer` ref, "the user's answer to it authorizes this mission"), so `explain` shows what
+    the mission answers to. The answer authorizes the entries it showed: the entries the ask
+    and the dispatch are about, and the active entries the answer's own words name. From then
+    on, an effect that is decided on a wake whose only substance is that mission's report, or
+    that serves (in `about`) one of those entries, may only act on what the answer showed: a
+    value in its arguments that names a *different* active entry of the space — a recipient the
+    user never named — is withheld as unmet ("withheld by core rule 22: … which the user's
+    answer to ask … never named"). A plan with such a step is not installed, and the reason
+    names the step. A value no entry places is left alone, as rule 12 leaves an unplaced
+    premise, and a dispatch woken by anything else (a request, an app's event, a plan) grants
+    nothing: its effects are checked as they always were.
 
 ## 15. Concurrency, ordering, failures
 

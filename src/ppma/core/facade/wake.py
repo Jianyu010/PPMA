@@ -968,6 +968,7 @@ class Wake:
                             issued_at=now,
                             decision_id=decision_id,
                             expires_at=run.deadline,
+                            answers_to=run.answers_to,
                             phase=phase,
                         )
                     )
