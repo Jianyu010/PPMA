@@ -11,6 +11,7 @@ from collections.abc import Iterable, Sequence
 from typing import Any
 
 from ppma.core.commander.proposal import CommandProposal
+from ppma.core.decisions import Delta
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.storage.adapters.memory import InMemoryStateStore
 from ppma_contracts.manifest import AppManifest, EventTypeDecl, ToolDecl, ToolEffect
@@ -29,6 +30,7 @@ from tests.core.commander.helpers import (
     seed,
     seed_system,
     woke,
+    work_delta,
 )
 
 RULE = "withheld by core rule 21: health copy"
@@ -68,10 +70,13 @@ async def _wake(
     *,
     manifest: AppManifest | None = None,
     entries: Iterable[str] = ("s1",),
+    rest: Sequence[Delta] = (),
 ) -> CommandProposal:
     state = InMemoryStateStore(clock=clock)
     await seed_system(state, (manifest if manifest is not None else _declared(),))
     await seed(state, SPACE, [entry_delta(entry(entry_id)) for entry_id in entries])
+    if rest:
+        await seed(state, SPACE, rest)
     agent = FakeAgent({"command.decide": decide(commands=list(commands))}, clock=clock)
     return await commander(state, agent).wake(SPACE, woke())
 
@@ -142,3 +147,33 @@ def test_the_question_and_its_options_are_read_too() -> None:
 
     assert [draft.type for draft in proposal.commands] == []
     assert any(note.startswith(RULE) for note in _unmet(proposal))
+
+
+def test_a_notice_about_work_reaches_the_health_entries_it_names() -> None:
+    """#1113 review F4: work names its entries, as rule 13 reads them, and rule 21 reads
+    the same."""
+    notice = command(
+        HEALTH,
+        UI_NOTIFY,
+        {"title": "Heart", "body": "You may have atrial fibrillation overnight."},
+        about=("w1",),
+    )
+    proposal = asyncio.run(_wake([notice], rest=[work_delta("w1", about=("s1",))]))
+
+    assert [draft.type for draft in proposal.commands] == []
+    assert any(note.startswith(f"{RULE} names a condition") for note in _unmet(proposal))
+
+
+def test_a_premise_naming_work_reaches_the_health_entries_it_names() -> None:
+    """The same through ``premises``, the binding the model more often writes (#1113 review F4)."""
+    notice = command(
+        HEALTH,
+        UI_NOTIFY,
+        {"title": "Heart", "body": "Your rate was high overnight."},
+        about=(),
+    )
+    notice["premises"] = ["w1"]
+    proposal = asyncio.run(_wake([notice], rest=[work_delta("w1", about=("s1",))]))
+
+    assert [draft.type for draft in proposal.commands] == []
+    assert any(note.startswith(f"{RULE} does not suggest a doctor") for note in _unmet(proposal))

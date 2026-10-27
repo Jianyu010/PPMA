@@ -1152,7 +1152,7 @@ class Events:
         entry whose sources declare ``health`` — and only when that reply also breaks it, so a
         compliant answer that describes what was observed goes out as it is. The index is built
         in memory over the surface the prompt already rendered, and the labels are read only when
-        the reply copies something; a label read that fails leaves the reply as it is rather than
+        the reply copies something; a label read that fails keeps the reply back rather than
         failing the turn.
         """
         if not text:
@@ -1167,8 +1167,11 @@ class Events:
         try:
             labeller = await load_labeller(self._commit.state, space)
         except Exception:
+            # A reply that copies a surface entry and suggests no doctor is one the rule keeps
+            # back if the entry is health content. An unreadable label state cannot show that it
+            # is not, so it fails closed to the re-ask and then the Core's own words (#1113 F5).
             logger.warning("could not read the labels for the reply's health check")
-            return False
+            return True
         return health_copy.declares_health(labeller, entry_sources(entries, copied))
 
     async def _recent_turns(self, space: str, turn_id: str) -> list[str]:

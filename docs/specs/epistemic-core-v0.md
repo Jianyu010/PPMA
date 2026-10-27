@@ -948,7 +948,9 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     `core/flow/health.py`). A `ui.notify`, `ui.deliver_brief` or `ui.ask` is health copy when its
     `about` or `premises` bind an entry that *declares* the `health` label — the owner's label
     for its type, or its manifest's `sensitivity`; a source nothing declares fails closed for
-    rule 13 but is not known health copy, so an ordinary notice about it is left alone. The check
+    rule 13 but is not known health copy, so an ordinary notice about it is left alone. A
+    `premises` naming work rather than an entry is read as that record's own `about`, as rule 13
+    reads it. The check
     reads the text the user would read: a notify's title and body, a brief's title,
     `body_markdown` and the titles of its `resources`, an ask's question and options. Text that
     names a condition (`arrhythmia`, `fibrillation`, `atrial`, `afib`, and their Chinese names) or
@@ -969,7 +971,8 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     this.") with a `failure` basis ref; the dropped text is never recorded. A reply that copies
     a declared-health entry and gets the rule right goes out as it is. The copy index and the
     labels are read only for a reply that may be health copy, so an ordinary turn pays nothing
-    extra.
+    extra; when the labels cannot be read, a reply that copies and suggests no doctor is kept
+    back as if it were health copy, so a state miss cannot let one out.
 
 ## 15. Concurrency, ordering, failures
 

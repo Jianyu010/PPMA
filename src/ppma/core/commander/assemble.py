@@ -500,7 +500,9 @@ class _Assembly:
         """
         if answered.type not in health_copy.TEXT_FIELDS:
             return None
-        named = (*answered.about, *answered.premises)
+        # What a work record is about is what the text is about (#1113 review F4), as ``flow``
+        # reads it: a step bound to a work record must not slip past the check.
+        named = self._entry_ids((*answered.about, *answered.premises))
         if not health_copy.entries_declare_health(self._view.labeller, self._view.entries, named):
             return None
         problem = health_copy.problem(

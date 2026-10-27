@@ -22,4 +22,6 @@
   make a medical judgement from what PPMA holds. Please talk to a doctor about this.") with a
   `failure` basis ref — the dropped text is never recorded, a compliant answer about a health
   entry goes out as it is, and a reply that is neither health copy nor a condition costs no
-  extra read.
+  extra read. A `premises` naming work is read as that record's own `about`, as the flow check
+  reads it, and a label state that cannot be read keeps a copying, doctorless reply back rather
+  than letting it out.
