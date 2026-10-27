@@ -353,7 +353,9 @@ per traced root** — which is the useful, defensible claim, and is not the same
   `latency_ns`, `cpu_ns`, `queue_depth`, `active_traces`.
 - `summary.json` — environment, config, per-arm statistics, per-round values, gate verdicts with
   their arithmetic, the noise band, the structural gates, the sustained result, and the limitations
-  below.
+  below. Its `informational` list holds the measurements that are printed but deliberately never
+  gated: today the pending-loop-timer delta, which is not attributable to one arm because the loop
+  is shared. The closing stdout summary repeats the same two blocks.
 
 Raw samples are **not** committed to git: they are machine-specific and reproducible from the
 script. The numbers belong in §6, with the command and the build SHA that produced them. A run is

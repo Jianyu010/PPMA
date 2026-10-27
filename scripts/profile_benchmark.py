@@ -1437,8 +1437,15 @@ def _merge_writer(items: Sequence[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def structural_gates(measured: dict[str, Any], args: argparse.Namespace) -> list[dict[str, Any]]:
-    """The doc's OFF-path structural requirements, checked rather than asserted."""
+def structural_gates(
+    measured: dict[str, Any], args: argparse.Namespace
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The doc's OFF-path structural requirements, checked rather than asserted.
+
+    Returns the gates and the measurements printed beside them. The informational entries are
+    deliberately not gates: they are returned rather than dropped so ``summary.json`` shows them,
+    which is what a reader uses to see why a timer delta was excluded (F21).
+    """
     found = measured["structural"]
     constructs = _scheduling_constructs(REPO_ROOT)
     informational: list[dict[str, Any]] = []
@@ -1512,8 +1519,9 @@ def structural_gates(measured: dict[str, Any], args: argparse.Namespace) -> list
         )
         if a_timers or b_timers:
             # Deliberately not a gate: the shared loop also holds other components' timers, which
-            # outlive a round, so this delta is not attributable to one arm. It is printed for
-            # inspection and excluded from every verdict; the source check above decides.
+            # outlive a round, so this delta is not attributable to one arm. It is reported for
+            # inspection (``summary.json`` and the closing summary) and excluded from every
+            # verdict; the source check above decides.
             informational.append(
                 {
                     "measurement": f"{concurrency}: pending loop timers, A vs B (informational)",
@@ -1539,7 +1547,7 @@ def structural_gates(measured: dict[str, Any], args: argparse.Namespace) -> list
                 else "fail",
             }
         )
-    return gates
+    return gates, informational
 
 
 # --------------------------------------------------------------------------- output
@@ -1658,7 +1666,10 @@ async def run(args: argparse.Namespace, out: Path) -> dict[str, Any]:
             await sustained(args, workspace, progress) if args.sustained_seconds > 0 else None
         )
         summary = summarise(measured, args)
-        report = {
+        structural, informational = structural_gates(measured, args)
+        # Annotated because the literal mixes lists, dicts and strings; without it the join is
+        # ``object`` and the gate block below cannot be written back.
+        report: dict[str, Any] = {
             "schema_version": 1,
             "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
             "command": " ".join(["python", *sys.argv]),
@@ -1684,8 +1695,8 @@ async def run(args: argparse.Namespace, out: Path) -> dict[str, Any]:
                 "C": "the same collector enabled behind a real ProfileWriter on a temp file",
             },
             "results": summary,
-            "structural": structural_gates(measured, args),
-            "informational": measured.get("informational", []),
+            "structural": structural,
+            "informational": informational,
             "sustained": sustained_result,
             "limitations": NOT_MEASURED,
         }
@@ -1737,6 +1748,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         json.dumps(
             {
                 "gates": report["gates"],
+                "informational": report["informational"],
                 "sustained": {
                     key: report["sustained"][key]
                     for key in (
