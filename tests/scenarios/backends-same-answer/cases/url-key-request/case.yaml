@@ -2,7 +2,7 @@ id: url-key-request
 title: OpenAI-compatible URL and key configuration answers a request
 tier: weekly
 status: probation
-implementation: documented
+implementation: automated
 differs_by: route
 platforms: [linux, macos, windows]
 backends: [openai-compat]
@@ -14,3 +14,4 @@ steps:
 predicates:
   - ledger: {kind: decision, count: ">=1"}
 source_tests: [tests/api/test_engine_wiring.py]
+entrypoint: tests/scenarios/live_entrypoint.py::run_case

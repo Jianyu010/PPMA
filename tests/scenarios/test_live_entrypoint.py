@@ -1,0 +1,330 @@
+"""#1785: the generic live entrypoint, proved on the fake agent (no model call, invariant 12).
+
+The entrypoint plays a case's ``request``, ``event``, ``import`` and ``wait: settled`` steps on the
+default path, reads ``ledger`` and ``feed`` predicates, writes the spec §7.3 evidence and honours
+the case's budget. Through the runner, a failing predicate is ``FAIL``, missing evidence or an
+unsupported case is ``BLOCKED``, and a refused call is a failed hard invariant. The one live
+smoke runs a checked-in case on the configured OpenAI-compatible engine, by hand only.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
+
+import pytest
+
+from ppma.core.records import INBOX_APP
+from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+from ppma.hyper_agent.ports import AskRequest
+from tests.api import system_helpers as v0
+from tests.scenarios import live_entrypoint as live
+from tests.scenarios import runner
+from tests.scenarios.invariants import REQUIRED_FILES
+from tests.scenarios.schema import Case, Scenario, load_reservoir
+from tests.soak import driver
+
+ROOT = Path(__file__).resolve().parents[2]
+NOTE = "../../fixtures/synthetic-note.txt"
+FILES = {NOTE: ("synthetic-note.txt", "text/plain", b"Synthetic note for fictional Atlas.")}
+
+
+def _case(**fields: Any) -> Case:
+    base: dict[str, Any] = {
+        "id": "every-kind",
+        "title": "Every step and predicate kind",
+        "tier": "weekly",
+        "status": "probation",
+        "implementation": "automated",
+        "entrypoint": "tests/scenarios/live_entrypoint.py::run_case",
+        "differs_by": "route",
+        "platforms": ["linux"],
+        "backends": ["openai-compat"],
+        "budget": {"calls": 60, "minutes": 2},
+        "setup": {
+            "apps": [
+                {"id": "fakeboth", "role": "both", "events": ["fakeboth.note"]},
+                {"id": "fakerecv", "role": "receiver", "tools": ["fakerecv.act"]},
+            ],
+            "inbox_user": "silent",
+        },
+        "fixtures": [NOTE],
+        "steps": [
+            {"event": {"app": "fakeboth", "type": "fakeboth.note", "payload": {"text": "x"}}},
+            {"import": [NOTE]},
+            {"request": "Do the synthetic thing."},
+            {"wait": "settled"},
+        ],
+        "predicates": [
+            {"ledger": {"kind": "event", "app": "fakeboth", "type": "fakeboth.note"}},
+            {"ledger": {"kind": "event", "type": "import.finished", "count": 1}},
+            {"ledger": {"kind": "command", "app": "fakerecv", "tool": "fakerecv.act"}},
+            {"ledger": {"kind": "outcome", "app": "fakerecv", "where": {"status": "executed"}}},
+            {"ledger": {"kind": "decision", "activation": "issue_command", "count": ">=1"}},
+            {"ledger": {"kind": "command", "where": {"type": "~^(?!ui\\.)"}, "count": "<=1"}},
+            {"feed": {"kind": "question", "status": "pending", "text": "~Saturday"}},
+            {"feed": {"kind": "request", "app": INBOX_APP, "count": 1}},
+        ],
+    }
+    base.update(fields)
+    return Case.model_validate(base)
+
+
+def _acting() -> FakeAgent:
+    """Once: ask the inbox a question and command the receiver; then silent."""
+    acted = False
+
+    def answer(request: AskRequest) -> dict[str, Any]:
+        nonlocal acted
+        if acted:
+            return v0.SILENT_DECIDE
+        acted = True
+        base = {"about": [], "confidence": 0.9, "reason": "synthetic", "expires_at": None}
+        question = {"question": "Which Saturday?", "options": ["This one", "Next"]}
+        return v0.decide(
+            [
+                {"target": INBOX_APP, "type": "ui.ask", "args": question, **base},
+                {"target": "fakerecv", "type": "fakerecv.act", "args": {}, **base},
+            ]
+        )
+
+    return FakeAgent({"command.decide": answer}, clock=v0.utcnow)
+
+
+def _silent() -> FakeAgent:
+    return FakeAgent({"command.decide": v0.SILENT_DECIDE}, clock=v0.utcnow)
+
+
+def _attempt(
+    tmp_path: Path, case: Case, agent: FakeAgent, *, max_calls: int | None = None
+) -> dict[str, Any]:
+    return asyncio.run(
+        live.attempt(
+            case,
+            directory=tmp_path / "evidence",
+            data_dir=tmp_path / "data",
+            agent="fake",
+            model=None,
+            max_calls=case.budget.calls if max_calls is None else max_calls,
+            files=FILES,
+            agent_instance=agent,
+        )
+    )
+
+
+def test_every_step_and_predicate_kind_runs_and_writes_its_evidence(tmp_path: Path) -> None:
+    case = _case()
+    receipt = _attempt(tmp_path, case, _acting())
+    assert receipt["steps"] == [True] * 4
+    assert receipt["predicates"] == [True] * len(case.predicates)
+    assert receipt["hard_invariants"] is True
+    assert 0 < receipt["calls_used"] <= case.budget.calls
+    evidence = tmp_path / "evidence"
+    assert {*REQUIRED_FILES, "manifests.json", "apps.json"} <= {p.name for p in evidence.iterdir()}
+    commands = json.loads((evidence / "apps.json").read_text())["fakerecv"]
+    assert [command["type"] for command in commands] == ["fakerecv.act"]
+    manifests = json.loads((evidence / "manifests.json").read_text())
+    assert {manifest["app"] for manifest in manifests} == {"fakeboth", "fakerecv"}
+
+
+def test_a_failing_predicate_is_reported_false(tmp_path: Path) -> None:
+    receipt = _attempt(tmp_path, _case(), _silent())
+    assert receipt["steps"] == [True] * 4
+    # No command, outcome or question: those predicates fail, the rest still hold.
+    assert receipt["predicates"] == [True, True, False, False, False, True, False, True]
+
+
+def test_the_call_cap_refusal_fails_the_hard_invariants(tmp_path: Path) -> None:
+    receipt = _attempt(tmp_path, _case(), _acting(), max_calls=1)
+    assert receipt["hard_invariants"] is False
+    assert receipt["calls_used"] <= 1
+
+
+def test_budget_minutes_ends_the_steps_with_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def slow(self: driver.Night, phase: str) -> None:
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(driver.Night, "settle", slow)
+    monkeypatch.setattr(live, "RESERVE_SECONDS", 119.0)  # one second of the two minutes
+    receipt = _attempt(tmp_path, _case(), _silent())
+    assert receipt["steps"] == [True, True, True, False]
+    assert receipt["hard_invariants"] is False
+    assert receipt["calls_used"] == 60, "an unsettled attempt reports its cap, never less"
+    log = (tmp_path / "evidence" / "log.txt").read_text()
+    assert "budget.minutes ran out" in log
+
+
+def test_missing_evidence_blocks_the_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(live._Attempt, "write", lambda self, seen: None)
+    receipt = _attempt(tmp_path, _case(), _silent())
+    assert receipt == {"blocked": f"evidence missing: {', '.join(REQUIRED_FILES)}"}
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({"setup": {"data_dir": "snap"}}, "setup keys"),
+        ({"setup": {"engine": "configured-openai-compat"}}, "not this row's"),
+        ({"steps": [{"restart": True}]}, "step restart"),
+        ({"steps": [{"wait": {"seconds": 1}}]}, "only wait: settled"),
+        ({"predicates": [{"surface": {"category": "fact"}}]}, "predicate surface"),
+        ({"predicates": [{"ledger": {"kind": "event", "nope": 1}}]}, "predicate ledger"),
+    ],
+)
+def test_an_unsupported_case_is_blocked_before_any_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: dict[str, Any], reason: str
+) -> None:
+    monkeypatch.setattr(live, "build", lambda *a, **k: pytest.fail("built an unsupported case"))
+    case = _case(**change).model_dump(mode="json")
+    context = {"backend": "fake", "agent": "fake", "max_calls": 0, "artifact_dir": str(tmp_path)}
+    receipt = live.run_case(case, context)
+    assert set(receipt) == {"blocked"}
+    assert reason in receipt["blocked"]
+
+
+def test_a_live_context_may_not_exceed_the_case_budget(tmp_path: Path) -> None:
+    case = _case().model_dump(mode="json")
+    context = {"backend": "openai-compat", "agent": "openai", "artifact_dir": str(tmp_path)}
+    for max_calls in (0, 61, None):
+        with pytest.raises(ValueError, match="call budget"):
+            live.run_case(case, {**context, "max_calls": max_calls})
+    assert live.run_case(case, {**context, "backend": "claude-code", "max_calls": 1}) == {
+        "blocked": "no live entrypoint for backend 'claude-code'"
+    }
+
+
+def _checked_in(case_id: str) -> tuple[Scenario, Case]:
+    for scenario, cases in load_reservoir(ROOT / "tests" / "scenarios"):
+        for case, _ in cases:
+            if case.id == case_id:
+                return scenario, case
+    raise AssertionError(case_id)
+
+
+def test_run_case_plays_a_checked_in_case_on_the_fake_row(tmp_path: Path) -> None:
+    """The real ``run_case`` path: context, admission, fixtures, build and evidence."""
+    _, case = _checked_in("synthetic-note")
+    context = {"backend": "fake", "agent": "fake", "max_calls": 0, "artifact_dir": str(tmp_path)}
+    receipt = live.run_case(case.model_dump(mode="json"), context)
+    assert receipt["steps"] == [True, True, True]
+    assert receipt["calls_used"] == 0  # the fake row runs no cap
+    assert {p.name for p in tmp_path.iterdir()} >= set(REQUIRED_FILES)
+    imported = json.loads((tmp_path / "ledger.json").read_text())
+    assert any(entry.get("type") == "import.finished" for entry in imported)
+
+
+@pytest.mark.parametrize(
+    ("agent", "patch", "state", "reason"),
+    [
+        (
+            _acting,
+            None,
+            "OBSERVED_PASS",
+            "local assertions only; trusted Weekly proof not established",
+        ),
+        (_silent, None, "FAIL", "declared predicate failed"),
+        (_silent, "no-evidence", "BLOCKED", "incomplete or over-budget executable evidence"),
+    ],
+)
+def test_the_runner_judges_the_entrypoint_receipt(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    agent: Any,
+    patch: str | None,
+    state: str,
+    reason: str,
+) -> None:
+    """The child is replaced by an in-process attempt; everything after it is the runner's."""
+    if patch == "no-evidence":
+        monkeypatch.setattr(live._Attempt, "write", lambda self, seen: None)
+    case = _case()
+
+    class Reaped:
+        pid = 4321
+
+        def wait(self, timeout: int | None = None) -> int:
+            return 0
+
+        def poll(self) -> int:
+            return 0
+
+    def launch(*args: Any, **kwargs: Any) -> Reaped:
+        request = json.loads(Path(args[0][-2]).read_text(encoding="utf-8"))
+        receipt = asyncio.run(
+            live.attempt(
+                Case.model_validate(request["case"]),
+                directory=Path(request["context"]["artifact_dir"]),
+                data_dir=tmp_path / "data",
+                agent="fake",
+                model=None,
+                max_calls=request["context"]["max_calls"],
+                files=FILES,
+                agent_instance=agent(),
+            )
+        )
+        Path(args[0][-1]).write_text(json.dumps(receipt), encoding="utf-8")
+        return Reaped()
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    result = runner._case_result(
+        tmp_path,
+        cast(Scenario, SimpleNamespace(id="family")),
+        case,
+        "a" * 64,
+        agent="openai",
+        model="synthetic-model",
+        backend="openai-compat",
+        platform="linux",
+    )
+    assert (result["state"], result["reason"]) == (state, reason)
+
+
+def test_the_six_live_row_cases_are_automated_on_this_entrypoint() -> None:
+    automated = {
+        case.id
+        for _, cases in load_reservoir(ROOT / "tests" / "scenarios")
+        for case, _ in cases
+        if case.entrypoint == "tests/scenarios/live_entrypoint.py::run_case"
+    }
+    assert automated == {
+        "clear-command",
+        "ambiguous-request",
+        "url-key-request",
+        "receiver-only",
+        "sender-only",
+        "synthetic-note",
+    }
+    for case_id in automated:
+        _, case = _checked_in(case_id)
+        assert case.implementation == "automated"
+        assert case.status == "probation"
+        live._admit(case, "openai-compat")  # every one is executable as declared
+
+
+@pytest.mark.live
+def test_live_clear_command_on_the_configured_engine(tmp_path: Path) -> None:
+    """By hand: ``PPMA_LLM_BASE_URL`` (and key, model) set; spends at most the case's 5 calls."""
+    if not os.environ.get("PPMA_LLM_BASE_URL"):
+        pytest.skip("PPMA_LLM_BASE_URL is not set")
+    _, case = _checked_in("clear-command")
+    context = {
+        "backend": "openai-compat",
+        "agent": "openai",
+        "model": os.environ.get("PPMA_LLM_MODEL"),
+        "max_calls": case.budget.calls,
+        "artifact_dir": str(tmp_path),
+    }
+    receipt = live.run_case(case.model_dump(mode="json"), context)
+    assert receipt["steps"] == [True, True]
+    assert receipt["hard_invariants"] is True
+    assert 0 < receipt["calls_used"] <= case.budget.calls
+    assert receipt["predicates"] == [True]

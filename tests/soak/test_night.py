@@ -337,3 +337,35 @@ def test_the_previous_night_is_one_of_the_same_agent_and_model(tmp_path: Path) -
     assert second["previous"] is None, "a new model starts a new baseline"
     assert third["previous"] == str(reports[0])
     assert third["run"]["agent_model"] == "m1"
+
+
+@pytest.mark.parametrize(
+    ("mode", "status", "quiet"),
+    [
+        ("first_option", {"state": "idle"}, True),
+        ("silent", {"state": "idle"}, True),
+        (
+            "first_option",
+            {"state": "waiting", "waiting_for": [{"target": "inbox", "type": "ui.ask"}]},
+            False,
+        ),
+        (
+            "silent",
+            {"state": "waiting", "waiting_for": [{"target": "inbox", "type": "ui.ask"}]},
+            True,
+        ),
+        (
+            "silent",
+            {"state": "waiting", "waiting_for": [{"target": "diet", "type": "diet.log"}]},
+            False,
+        ),
+        ("silent", {"state": "waiting", "waiting_for": []}, False),
+        ("silent", {"state": "working"}, False),
+    ],
+)
+def test_a_silent_users_open_question_is_where_ppma_rests(
+    mode: str, status: dict[str, Any], quiet: bool
+) -> None:
+    """A scenario case's ``inbox_user: silent`` never answers; waiting on it is settled (#1785)."""
+    night = driver.Night(None, user=apps.InboxUser(mode=mode), apps={}, manifests=(), **FAST)
+    assert night._quiet(status) is quiet
