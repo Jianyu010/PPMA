@@ -7,6 +7,7 @@ parent restarts over the same data directory and asserts the watch resumed where
 
 import asyncio
 import json
+import os
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -74,6 +75,24 @@ async def mission_records(app: Any) -> dict[str, Any]:
     return {prefix: await v0.records(app, prefix) for prefix in MISSION_RECORDS}
 
 
+async def stable_records(app: Any) -> dict[str, Any]:
+    """The mission records as the service agrees them: two settled reads with no commit between.
+
+    The service keeps running while the snapshot is read, so a prefix-by-prefix read is no single
+    instant. Settling first and requiring both passes to agree keeps a commit that lands mid-read
+    out of the snapshot (#1781 review F4).
+    """
+    await app.state.runtime.settle(10)
+    previous = await mission_records(app)
+    for _ in range(20):
+        await app.state.runtime.settle(10)
+        current = await mission_records(app)
+        if current == previous:
+            return current
+        previous = current
+    raise AssertionError("mission records kept changing while they were read")
+
+
 async def run(root: Path) -> None:
     """Commit a watch, wait until it is the resting state, then stay alive to be killed."""
     until, review_at = datetime.now(UTC) + timedelta(days=5), datetime.now(UTC) + timedelta(hours=3)
@@ -91,18 +110,21 @@ async def run(root: Path) -> None:
         assert tasks, "the Commander's dispatch did not commit a mission"
         task_id = next(iter(tasks.values()))["task_id"]
         await v0.wait_for(lambda: waiting_task(app, task_id))
-        await app.state.runtime.settle(10)
-        (root / "ready.json").write_text(
+        snapshot = await stable_records(app)
+        staged = root / "ready.json.tmp"
+        staged.write_text(
             json.dumps(
                 {
                     "task_id": task_id,
                     "until": until.isoformat(),
                     "review_at": review_at.isoformat(),
-                    "records": await mission_records(app),
+                    "records": snapshot,
                 }
             ),
             encoding="utf-8",
         )
+        # Publish in one step: the parent may SIGKILL the moment the file appears (#1781 F3).
+        os.replace(staged, root / "ready.json")
         await asyncio.Event().wait()
 
 

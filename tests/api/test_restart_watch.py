@@ -4,8 +4,9 @@ The acceptance for a long-lived mission is a restart in the middle of it. The Co
 the watch exactly as in production, the fake harness runs the one bounded analysis, and the task
 is left waiting on its watch when the process is killed. The second server must find the same
 committed lifetime and review date, the same installed route and grant, and no command to send
-again: a restart resumes the watch where it was rather than starting it over, and the watch still
-wakes on a new observation.
+again: a restart resumes the watch where it was rather than starting it over, the re-armed review
+timer still wakes the Commander when its committed date arrives, and the watch still wakes on a
+new observation.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ import asyncio
 import json
 import os
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -23,13 +24,14 @@ import pytest
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from tests.api import system_helpers as v0
 from tests.api.test_missions_integration_loop import ControlledHarness
-from tests.scenarios.watch_process import mission_records
+from tests.scenarios.watch_process import stable_records
 
 
 @pytest.fixture(autouse=True)
 def managed(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Exercise opt-in managed Missions; the default path keeps its ingestion progress."""
+    """Exercise opt-in managed Missions; the restart runs no sandbox the first process did not."""
     monkeypatch.setenv("PPMA_MISSIONS", "on")
+    monkeypatch.setenv("PPMA_AGENT_SANDBOX", "off")
     monkeypatch.delenv("PPMA_FAST_EVENTS", raising=False)
 
 
@@ -43,30 +45,41 @@ async def _notified(app: Any, task_id: str) -> dict[str, Any] | None:
     return row if row and row["watch_notified_sequence"] > 0 else None
 
 
+async def _reviewed(app: Any, task_id: str) -> dict[str, Any] | None:
+    """The task once a due review has been fed to the Commander for its current revision."""
+    row = (await v0.records(app, "mission_tasks/")).get("mission_tasks/" + task_id)
+    return row if row and row["watch_notified_revision"] == row["task_revision"] else None
+
+
 @pytest.mark.anyio
-async def test_a_kill_in_the_middle_of_a_watch_resumes_it_where_it_was(tmp_path: Path) -> None:
-    process = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-m",
-        "tests.scenarios.watch_process",
-        str(tmp_path),
-        env={**os.environ, "PPMA_MISSIONS": "on", "PPMA_AGENT_SANDBOX": "off"},
-        stdout=asyncio.subprocess.DEVNULL,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    try:
+async def test_a_kill_in_the_middle_of_a_watch_resumes_it_where_it_was(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The child's diagnostics go to a file: nothing drains a pipe, so a chatty child cannot block
+    # on a full buffer, and its last words survive the kill (#1781 review F2).
+    child_log = tmp_path / "child-stderr.log"
+    with child_log.open("wb") as stderr:
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-m",
+            "tests.scenarios.watch_process",
+            str(tmp_path),
+            env={**os.environ, "PPMA_MISSIONS": "on", "PPMA_AGENT_SANDBOX": "off"},
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=stderr,
+        )
+        try:
 
-        async def ready() -> bool:
-            if process.returncode is not None:
-                assert process.stderr is not None
-                raise AssertionError((await process.stderr.read()).decode())
-            return (tmp_path / "ready.json").exists()
+            async def ready() -> bool:
+                if process.returncode is not None:
+                    raise AssertionError(child_log.read_text(encoding="utf-8", errors="replace"))
+                return (tmp_path / "ready.json").exists()
 
-        await v0.wait_for(ready, timeout=30)
-    finally:
-        if process.returncode is None:
-            process.kill()
-            await asyncio.wait_for(process.wait(), timeout=10)
+            await v0.wait_for(ready, timeout=30)
+        finally:
+            if process.returncode is None:
+                process.kill()
+                await asyncio.wait_for(process.wait(), timeout=10)
     killed = json.loads((tmp_path / "ready.json").read_text(encoding="utf-8"))
     task_id = killed["task_id"]
 
@@ -78,7 +91,7 @@ async def test_a_kill_in_the_middle_of_a_watch_resumes_it_where_it_was(tmp_path:
         await app.state.runtime.settle(10)
 
         # The same lifetime, routing and next analysis time, from committed records only.
-        after = await mission_records(app)
+        after = await stable_records(app)
         for prefix, records in killed["records"].items():
             assert after[prefix] == records, f"a restart changed {prefix}"
         task = after["mission_tasks/"]["mission_tasks/" + task_id]
@@ -103,6 +116,20 @@ async def test_a_kill_in_the_middle_of_a_watch_resumes_it_where_it_was(tmp_path:
         resumption = await app.state.core.resume_missions(v0.SPACE)
         assert (resumption.survey.inspect, resumption.survey.resume) == ((), ())
         assert resumption.survey.held == (), "a waiting watch is not a mission to resume or block"
+
+        # The re-armed review timer: no observation arrives after the restart. Only the committed
+        # review date passing wakes the watch, and it asks the Commander to decide what is next.
+        assert (await v0.records(app, "surface/wake/")) == {}, "the due review is still ahead"
+        clock_now = datetime.fromisoformat(killed["review_at"]) + timedelta(seconds=1)
+        monkeypatch.setattr(app.state.core._mission_operations, "clock", lambda: clock_now)
+        await app.state.runtime.mission_host.operation(v0.SPACE, "watch_poll", "all")
+        reviewed = await _reviewed(app, task_id)
+        assert reviewed is not None, "the committed review date woke the restarted watch"
+        assert reviewed["watch_notified_sequence"] == 0, "the review woke on the clock, no event"
+        wakes = await v0.records(app, "surface/wake/")
+        assert wakes, "the due review writes the wake the Commander decides on"
+        await app.state.runtime.settle(10)
+        assert restarted.envelopes == [], "a due review asks; it does not start an analysis"
 
         # The watch still works after the restart: a matching observation wakes the Commander.
         episode = v0.event("notes.page_saved", payload={"title": "Episode after restart"})
