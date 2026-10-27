@@ -78,7 +78,8 @@ recorded in that attempt's `d9_invariants` entry as `Result.render()`; a failure
 report-only window fails the case with `hard invariant failed: <name>` even when every declared
 step and predicate passed, and the run stops further paid attempts. An attempt without that
 evidence stays `NOT_VERIFIED` — never scored as an empty pass — and the run-level
-`d9_invariants` is `VERIFIED` only when every attempt was. The current entrypoints write no D9
+`d9_invariants` is `VERIFIED` only when every planned attempt ran and was verified. The current
+entrypoints write no D9
 evidence yet, so today's runs still report `NOT_VERIFIED` and never authorize a rollback
 checkpoint, Weekly PASS or stable release.
 

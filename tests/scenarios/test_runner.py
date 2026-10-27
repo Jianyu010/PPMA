@@ -501,10 +501,10 @@ def _evidence_writer(*, log: str = "") -> Any:
     return launch
 
 
-def _attempt(tmp_path: Path, case: Any) -> dict[str, Any]:
+def _attempt(tmp_path: Path, case: Any, scenario: Any = None) -> dict[str, Any]:
     return runner._case_result(
         tmp_path,
-        cast(Scenario, SimpleNamespace(id="family")),
+        cast(Scenario, scenario or SimpleNamespace(id="family")),
         case,
         "a" * 64,
         agent="openai",
@@ -546,18 +546,68 @@ def test_absent_attempt_evidence_is_never_read_as_a_pass(
     assert "results" not in d9
 
 
-def test_declared_invariant_the_runner_cannot_check_is_not_verified(tmp_path: Path) -> None:
+def test_declared_invariant_the_runner_cannot_check_is_not_verified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """`default` plus an extra name is only verified when the extra is a D9 invariant."""
-    case = _case(implementation="in-suite")
-    case.hard_invariants = ["default", "settles"]
+    # The declaration is the scenario's (spec §4); a case object never carries it.
+    scenario = cast(Scenario, SimpleNamespace(id="family", hard_invariants=["default", "settles"]))
+    monkeypatch.setattr(subprocess, "Popen", _evidence_writer())
+    result = _attempt(tmp_path, _executable_case(), scenario)
+    assert result["d9_invariants"]["state"] == "NOT_VERIFIED"
+    assert result["d9_invariants"]["unverified"] == ["settles"]
+    assert result["state"] == "OBSERVED_PASS"
+
+
+def test_malformed_evidence_is_recorded_instead_of_aborting_the_run(tmp_path: Path) -> None:
+    """Parseable wrong-shaped evidence is an unverified attempt, not a crashed cadence run."""
+    scenario = cast(Scenario, SimpleNamespace(id="family"))
     attempt = tmp_path / "attempt"
     attempt.mkdir()
-    for name in invariants.REQUIRED_FILES:
-        (attempt / name).write_text("{}" if name.endswith(".json") else "", encoding="utf-8")
-    receipt, failure = runner._d9_attempt(case, attempt, secrets=())
-    assert receipt["state"] == "NOT_VERIFIED"
-    assert receipt["unverified"] == ["settles"]
+    (attempt / "ledger.json").write_text("[1]", encoding="utf-8")
+    (attempt / "feed.json").write_text("[]", encoding="utf-8")
+    (attempt / "status.json").write_text("{}", encoding="utf-8")
+    (attempt / "log.txt").write_text("", encoding="utf-8")
+    receipt, failure = runner._d9_attempt(scenario, attempt, secrets=())
+    assert receipt == {"state": "NOT_VERIFIED", "reason": "unreadable attempt evidence"}
     assert failure is None
+
+
+def test_run_claim_requires_every_planned_attempt_even_when_one_verified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A verified first attempt followed by a stop is 1 of 3, never a run-level VERIFIED."""
+    monkeypatch.setattr(subprocess, "Popen", _failing_assertion_writer())
+    report = _invoke(tmp_path, monkeypatch, [_executable_case()])
+    assert len(report["cases"]) == 1
+    assert report["cases"][0]["d9_invariants"]["state"] == "VERIFIED"
+    assert report["attempts_skipped"] == 2
+    assert report["d9_invariants"] == "NOT_VERIFIED"
+
+
+def _failing_assertion_writer() -> Any:
+    """Complete D9 evidence, but the child's declared predicate fails."""
+
+    def launch(*args: Any, **kwargs: Any) -> _Reaped:
+        request = json.loads(Path(args[0][-2]).read_text(encoding="utf-8"))
+        target = Path(request["context"]["artifact_dir"])
+        target.mkdir(parents=True)
+        for name, text in (
+            ("ledger.json", "[]"),
+            ("feed.json", "[]"),
+            ("status.json", "{}"),
+            ("log.txt", ""),
+        ):
+            (target / name).write_text(text, encoding="utf-8")
+        Path(args[0][-1]).write_text(
+            json.dumps(
+                {"steps": [True], "predicates": [False], "hard_invariants": True, "calls_used": 1}
+            ),
+            encoding="utf-8",
+        )
+        return _Reaped()
+
+    return launch
 
 
 def _write_receipt(args: Any) -> _Reaped:

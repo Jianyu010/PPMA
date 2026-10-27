@@ -48,7 +48,7 @@ def _legacy_case_entries(out: Path) -> list[str]:
 
 
 def _d9_attempt(
-    case: Case, artifact_dir: Path, *, secrets: tuple[str, ...]
+    scenario: Scenario, artifact_dir: Path, *, secrets: tuple[str, ...]
 ) -> tuple[dict[str, Any], invariants.Result | None]:
     """Run the D9 invariants over one attempt's evidence, or say why it cannot.
 
@@ -60,22 +60,25 @@ def _d9_attempt(
     """
     try:
         seen = invariants.Observation.from_dir(artifact_dir, secrets=secrets)
+        # ``hard_invariants`` is a scenario field (spec §4); a case carries none.
+        declared = getattr(scenario, "hard_invariants", "default")
+        names = list(declared) if isinstance(declared, list) else ["default"]
+        results = invariants.check(seen, list(invariants.INVARIANTS))
+        failure = invariants.case_fails(results)
     except invariants.MissingEvidence as exc:
         return {"state": "NOT_VERIFIED", "missing": list(exc.missing)}, None
-    except (OSError, ValueError):
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        # Parseable but wrong-shaped evidence: record it, never abort the cadence run.
         return {"state": "NOT_VERIFIED", "reason": "unreadable attempt evidence"}, None
-    declared = getattr(case, "hard_invariants", "default")
-    names = list(declared) if isinstance(declared, list) else ["default"]
     # ``default`` is the twelve; a declared extra is only checkable when it is one of them. An
     # unverifiable declaration makes the attempt NOT_VERIFIED rather than silently narrower.
     extra = sorted(set(names) - {"default"} - set(invariants.INVARIANTS))
-    results = invariants.check(seen, list(invariants.INVARIANTS))
     receipt: dict[str, Any] = {"results": [result.render() for result in results]}
     if extra:
         receipt.update(state="NOT_VERIFIED", unverified=extra)
     else:
         receipt["state"] = "VERIFIED"
-    return receipt, invariants.case_fails(results)
+    return receipt, failure
 
 
 def _case_result(
@@ -233,7 +236,7 @@ def _case_result(
         handed = tuple(
             value for key in ("PPMA_LLM_API_KEY", "OPENAI_API_KEY") if (value := env.get(key))
         )
-        d9, hard_failure = _d9_attempt(case, artifact_dir, secrets=handed)
+        d9, hard_failure = _d9_attempt(scenario, artifact_dir, secrets=handed)
         result["d9_invariants"] = d9
 
     # These assertions come from checked-in test code, not independently
@@ -497,11 +500,13 @@ def run(
             if report["cases"][-1]["state"] != "OBSERVED_PASS":
                 break
         observations = report["cases"]
-        # VERIFIED only when every attempt carried the spec §7.3 evidence and every invariant
-        # was really checked; a missing observation is never read as passed (#1508 F2).
+        # VERIFIED only when every planned attempt ran, carried the spec §7.3 evidence and had
+        # every invariant really checked; a skipped or missing observation is never read as
+        # passed (#1508 F2).
         report["d9_invariants"] = (
             "VERIFIED"
             if observations
+            and len(observations) == report["planned_attempts"]
             and all(
                 isinstance(item.get("d9_invariants"), dict)
                 and item["d9_invariants"].get("state") == "VERIFIED"
