@@ -500,6 +500,27 @@ async def test_a_refused_chat_is_forgotten_and_the_others_still_sync(
 
 
 @pytest.mark.anyio
+async def test_every_refused_chat_raises_instead_of_reporting_ok(
+    tmp_path: Path, upstream: tuple[FakeFeishu, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Total read-permission loss is visible as degraded, never as a healthy sync (#1581 F10)."""
+    fake, base = upstream
+    fake.receive(CHAT, "never read")
+    linked = link(tmp_path / "app.db", North(), fake, base)
+
+    async def messages(chat_id: str, *, after_ms: int, page_token: str | None = None) -> Any:
+        raise RefusedError(403, "Feishu refused this chat for the app.")
+
+    monkeypatch.setattr(linked.api, "messages", messages)
+    try:
+        with pytest.raises(ProviderError) as refused:
+            await linked.connector.sync()
+        assert refused.value.status == 403
+    finally:
+        await linked.close()
+
+
+@pytest.mark.anyio
 async def test_a_chat_the_provider_no_longer_lists_is_forgotten(
     tmp_path: Path, upstream: tuple[FakeFeishu, str]
 ) -> None:

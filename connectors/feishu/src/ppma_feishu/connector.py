@@ -191,17 +191,25 @@ class FeishuConnector:
         with self.runtime.transaction() as conn:
             store.remember_chats(conn, chats)
             known = store.chats(conn)
-        for chat in known[:MAX_CHATS]:
+        attempted = known[:MAX_CHATS]
+        refused = 0
+        for chat in attempted:
             try:
                 await self._sync_chat(chat["chat_id"], chat["name"])
             except RefusedError as exc:
                 # One chat's permission is gone (removed, deleted, revoked): forget it and keep
                 # reading the others instead of failing every poll on the same stale row.
+                refused += 1
                 logger.info(
                     "Chat %s is no longer readable (%s); forgetting it.", chat["chat_id"], exc
                 )
                 with self.runtime.transaction() as conn:
                     store.forget_chat(conn, chat["chat_id"])
+        if attempted and refused == len(attempted):
+            # Every read was refused: the permission is gone, not one stale chat. Report it.
+            raise ProviderError(
+                403, "Feishu refused every chat; check the app's message-history permission."
+            )
         return True
 
     async def _sync_chat(self, chat_id: str, chat_name: str) -> None:
