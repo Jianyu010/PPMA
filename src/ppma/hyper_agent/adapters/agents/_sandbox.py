@@ -190,8 +190,9 @@ def confined(
     must be one of ``private``. macOS ignores ``home``: Seatbelt has no mounts, and its prefix
     rule already allows the write.
 
-    Raises ``SandboxUnavailable`` like ``sandboxed``, and for a prefix that overlaps a hidden path
-    or a ``home`` outside ``private``; ``PPMA_AGENT_SANDBOX=off`` returns ``argv``.
+    Raises ``SandboxUnavailable`` like ``sandboxed``, and for a prefix that overlaps a hidden path,
+    a ``home`` outside ``private``, or a writable path that is a private tree or above one;
+    ``PPMA_AGENT_SANDBOX=off`` returns ``argv``.
     """
     command = tuple(argv)
     if environ.get(SANDBOX_ENV) == "off":
@@ -208,6 +209,12 @@ def confined(
             raise SandboxUnavailable(f"the seeded home {seed[0]} is not one of the private paths")
         if not os.path.isdir(seed[1]):
             raise SandboxUnavailable(f"the seeded home {seed[1]} is not a directory")
+    for path in write:
+        # A writable tree above a private one reopens it on either platform (last rule wins on
+        # macOS, the deeper mount wins on Linux). A path from the environment (the engine's
+        # config dir) is refused here rather than silently granting the whole home.
+        if any(Path(closed_path).is_relative_to(path) for closed_path in closed):
+            raise SandboxUnavailable(f"writable path {path} would reopen a private tree")
     for prefix in prefixes:
         # Prefix rules come last on macOS: one inside a hidden path, or one that a hidden path
         # starts with, would reopen it. Refused as an unusable sandbox, so the ask fails closed.

@@ -811,8 +811,10 @@ owner sets `PPMA_AGENT_SANDBOX=off`. Bootstrap also hides the data dir (the data
 files) from every agent child. A mission's tool-using agent runs under the stricter
 `_sandbox.confined`: it may write only to its workspace and the engine's own state (#164), and on
 Linux its home is a PPMA-owned directory seeded with the CLI's global config, so the CLI can save
-that config the way it does — a sibling and a rename, which a bound file refuses (#450); the
-runner kills an agent's whole process group on a timeout or cancellation.
+that config the way it does — a sibling and a rename, which a bound file refuses — unless the
+owner set `CLAUDE_CONFIG_DIR`, whose directory is then the engine's own state, bound writable with
+nothing seeded (#450); the runner kills an agent's whole process group on a timeout or
+cancellation.
 
 A closed-option ask is the System-1 shape (a JEV-class model answers it with a calibrated
 probability, `calibrated=True`); an LLM answers `calibrated=False` and the Core's calibration

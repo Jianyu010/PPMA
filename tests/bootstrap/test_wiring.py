@@ -331,10 +331,9 @@ def test_the_engine_home_is_seeded_from_the_owner_global_config(tmp_path: Path) 
     config = tmp_path / "owner" / ".claude.json"
     config.parent.mkdir()
     config.write_text('{"hasCompletedOnboarding": true}', encoding="utf-8")
-    environment = {"CLAUDE_CONFIG_DIR": str(config.parent)}
     home = tmp_path / "engine-home"
 
-    wiring.seed_engine_home(home, environment)
+    wiring.seed_engine_home(home, config)
     seeded = home / ".claude.json"
     assert seeded.read_text(encoding="utf-8") == config.read_text(encoding="utf-8")
 
@@ -342,14 +341,42 @@ def test_the_engine_home_is_seeded_from_the_owner_global_config(tmp_path: Path) 
     config.write_text('{"hasCompletedOnboarding": true, "theme": "dark"}', encoding="utf-8")
     later = config.stat().st_mtime_ns + 1_000_000
     os.utime(config, ns=(later, later))
-    wiring.seed_engine_home(home, environment)
+    wiring.seed_engine_home(home, config)
     assert "dark" in seeded.read_text(encoding="utf-8")
 
     seeded.write_text("mission's own", encoding="utf-8")
     earlier = config.stat().st_mtime_ns - 1_000_000
     os.utime(config, ns=(earlier, earlier))
-    wiring.seed_engine_home(home, environment)
+    wiring.seed_engine_home(home, config)
     assert seeded.read_text(encoding="utf-8") == "mission's own"
+    assert not list(home.glob("*.seed")), "the copy is renamed into place, never left behind"
+
+
+def test_a_seed_that_fails_keeps_the_copy_and_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy that dies midway must not leave a truncated config that its newer mtime would keep
+    from ever being seeded again — and the failure is the sandbox's own, not a raw OSError (#450
+    review)."""
+    import ppma.bootstrap.wiring as wiring
+    from ppma.hyper_agent.adapters.agents._sandbox import SandboxUnavailable
+
+    config = tmp_path / ".claude.json"
+    config.write_text("new", encoding="utf-8")
+    home = tmp_path / "engine-home"
+    home.mkdir()
+    seeded = home / ".claude.json"
+    seeded.write_text("old", encoding="utf-8")
+    os.utime(seeded, ns=(1, 1))  # the owner's copy is unambiguously the newer one
+
+    def half_copy(source: object, target: object) -> None:
+        Path(str(target)).write_text("half")
+        raise OSError("disk full")
+
+    monkeypatch.setattr("ppma.bootstrap.wiring.shutil.copy2", half_copy)
+    with pytest.raises(SandboxUnavailable, match="could not seed"):
+        wiring.seed_engine_home(home, config)
+    assert (home / ".claude.json").read_text(encoding="utf-8") == "old"
 
 
 def test_a_mission_sandbox_binds_the_seeded_home_only_on_linux(
@@ -371,16 +398,45 @@ def test_a_mission_sandbox_binds_the_seeded_home_only_on_linux(
     home = tmp_path / ".engine-home"
 
     wiring.mission_sandbox(tmp_path / "ws", (), engine_home=home, platform="linux")(
-        ("true",), (), environ={"CLAUDE_CONFIG_DIR": str(tmp_path)}
+        ("true",), (), environ={}
     )
     wiring.mission_sandbox(tmp_path / "ws", (), engine_home=home, platform="darwin")(
-        ("true",), (), environ={"CLAUDE_CONFIG_DIR": str(tmp_path)}
+        ("true",), (), environ={}
     )
 
     assert seen[0]["home"] == (Path.home(), home)
     assert seen[0]["platform"] == "linux"
     assert seen[1]["home"] is None
     assert seen[1]["platform"] == "darwin"
+
+
+def test_a_configured_config_dir_is_the_engines_own_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The child inherits ``CLAUDE_CONFIG_DIR``: the CLI reads and saves its config there, not in
+    the home, so that directory is bound writable and nothing is seeded (#450 review)."""
+    from collections.abc import Sequence
+
+    import ppma.bootstrap.wiring as wiring
+
+    seen: list[dict[str, Any]] = []
+
+    def spy(argv: Sequence[str], hidden: Sequence[Path], **kwargs: Any) -> tuple[str, ...]:
+        seen.append(kwargs)
+        return tuple(argv)
+
+    monkeypatch.setattr(wiring, "confined", spy)
+    home = tmp_path / ".engine-home"
+    config_dir = tmp_path / "claude-config"
+
+    wiring.mission_sandbox(
+        tmp_path / "ws", (), engine_home=home, config_dir_env="CLAUDE_CONFIG_DIR", platform="linux"
+    )(("true",), (), environ={"CLAUDE_CONFIG_DIR": str(config_dir)})
+
+    assert seen[0]["home"] is None, "the seeded home is not where the CLI looks"
+    assert config_dir in seen[0]["writable"]
+    assert config_dir.is_dir(), "the CLI's config dir is made for it"
+    assert not home.exists(), "nothing is seeded into a home the CLI never reads"
 
 
 def test_the_mission_probe_runs_in_the_real_sandbox_with_the_home_closed(

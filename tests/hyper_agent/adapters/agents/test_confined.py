@@ -389,6 +389,23 @@ def test_a_seeded_home_still_binds_the_engines_own_state(tmp_path: Path) -> None
     assert seeded < state, "the deeper engine state is bound on top of the seeded home"
 
 
+def test_a_writable_path_that_reopens_a_private_tree_is_refused(tmp_path: Path) -> None:
+    """A writable path from the environment (the engine's config dir) must not be the home or
+    above it: either platform would let the child read and write everything under it (#450)."""
+    home = tmp_path / "home"
+    for writable in (home, home.parent):
+        with pytest.raises(SandboxUnavailable, match="reopen a private tree"):
+            confined(
+                _CMD,
+                (),
+                writable=(tmp_path / "ws", writable),
+                private=(home,),
+                platform="linux",
+                which=_which("bwrap"),
+                environ={},
+            )
+
+
 def test_a_seeded_home_must_be_one_of_the_private_trees(tmp_path: Path) -> None:
     with pytest.raises(SandboxUnavailable, match="private"):
         confined(

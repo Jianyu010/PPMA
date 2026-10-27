@@ -138,32 +138,42 @@ ENGINE_HOME = ".engine-home"
 Its name is not a dispatch id, so ``missions.Sandbox.workspaces`` never lists it."""
 
 
-def claude_global_config(environ: Mapping[str, str]) -> Path:
-    """The ``claude`` CLI's global config file for an environment (its own default or its dir)."""
-    configured = environ.get("CLAUDE_CONFIG_DIR")
-    if configured:
-        return Path(configured) / CLAUDE_GLOBAL_CONFIG
-    return Path.home() / CLAUDE_GLOBAL_CONFIG
+CLAUDE_CONFIG_DIR_ENV = "CLAUDE_CONFIG_DIR"
+"""The CLI's config-dir variable. A mission's child inherits PPMA's environment, so an owner
+who set it is read and written there, and the child's config dir is that directory (#450)."""
 
 
-def seed_engine_home(home: Path, environ: Mapping[str, str]) -> Path:
-    """``home`` seeded with the owner's global ``claude`` config, and returned.
+def seed_engine_home(home: Path, source: Path | None = None) -> Path:
+    """``home`` seeded with the owner's global ``claude`` config (``source``), and returned.
 
     The CLI saves that file by writing ``.claude.json.tmp.*`` beside it and renaming it over the
     file. bubblewrap has no path prefix, so binding the file itself leaves a mount point and the
     rename fails with ``EBUSY``; a home directory bound in its place gives the CLI a writable
     directory to save into as usual (#450). The owner's newer file is copied over the seeded one;
     an older one is not, so a mission's own saves survive. The login itself is not copied: it
-    stays in ``~/.claude``, which the sandbox binds writable."""
-    home.mkdir(parents=True, exist_ok=True, mode=0o700)
-    source = claude_global_config(environ)
+    stays in ``~/.claude``, which the sandbox binds writable.
+
+    The copy is written beside the file and renamed into place, so a crash mid-copy cannot leave a
+    truncated config whose newer mtime then keeps it from being seeded again; concurrent missions
+    each see one whole file (review of #450). No file, or an unreadable one, is not an error.
+    """
     seeded = home / CLAUDE_GLOBAL_CONFIG
+    owner = Path.home() / CLAUDE_GLOBAL_CONFIG if source is None else source
     try:
-        current = not source.is_file() or source.stat().st_mtime_ns <= seeded.stat().st_mtime_ns
-    except OSError:
-        current = False
-    if not current:
-        shutil.copy2(source, seeded)
+        home.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if not owner.is_file():
+            return home
+        try:
+            seeded_at = seeded.stat().st_mtime_ns
+        except FileNotFoundError:
+            seeded_at = -1
+        if owner.stat().st_mtime_ns <= seeded_at:
+            return home
+        temporary = seeded.with_name(seeded.name + ".seed")
+        shutil.copy2(owner, temporary)
+        os.replace(temporary, seeded)
+    except OSError as exc:
+        raise SandboxUnavailable(f"could not seed the engine home {home}: {exc}") from exc
     return home
 
 
@@ -265,6 +275,7 @@ def mission_sandbox(
     engine_state: Sequence[Path] = CLAUDE_ENGINE_STATE,
     engine_files: Sequence[Path] = CLAUDE_ENGINE_FILES,
     engine_home: Path | None = None,
+    config_dir_env: str | None = None,
     platform: str = sys.platform,
 ) -> Sandboxer:
     """The ``Sandboxer`` of a mission's agent: ``confined`` to ``workspace`` and the engine's own
@@ -272,22 +283,31 @@ def mission_sandbox(
 
     ``engine_home`` is the directory a mission's child gets as its home on Linux, seeded with the
     owner's global config: bubblewrap cannot let the CLI save a config file it bound, and a home
-    bound in its place can be saved into (#450). macOS keeps the prefix rule and ignores it."""
+    bound in its place can be saved into (#450). macOS keeps the prefix rule and ignores it.
+
+    ``config_dir_env`` names the variable that moves the CLI's config dir (``CLAUDE_CONFIG_DIR``).
+    The child inherits PPMA's environment, so when the owner set it, that directory — not the
+    home — is where the CLI reads and saves its config: it joins the engine's own state, writable,
+    and nothing is seeded into a home the CLI would not look at (#450 review)."""
 
     def sandbox(
         argv: Sequence[str], hidden: Sequence[Path], *, environ: Mapping[str, str]
     ) -> tuple[str, ...]:
-        seeded = (
-            seed_engine_home(engine_home, environ)
-            if engine_home is not None
+        configured = environ.get(config_dir_env) if config_dir_env is not None else None
+        seeded = None
+        state = engine_state
+        if configured:
+            state = (*engine_state, _config_dir(Path(configured)))
+        elif (
+            engine_home is not None
             and platform.startswith("linux")
             and environ.get(SANDBOX_ENV) != "off"
-            else None
-        )
+        ):
+            seeded = seed_engine_home(engine_home)
         return confined(
             argv,
             hidden,
-            writable=(workspace, *engine_state),
+            writable=(workspace, *state),
             writable_prefixes=engine_files,
             # The rest of the user's files are not the mission's: no ~/.ssh, no Documents.
             private=(Path.home(),),
@@ -298,6 +318,15 @@ def mission_sandbox(
         )
 
     return sandbox
+
+
+def _config_dir(path: Path) -> Path:
+    """``path``, the owner's configured engine config dir, made if the CLI has not yet (#450)."""
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise SandboxUnavailable(f"could not use the engine config dir {path}: {exc}") from exc
+    return path
 
 
 def cli_mission_sandbox(kind: str, workspace: Path) -> Sandboxer:
@@ -422,7 +451,9 @@ def mission_agent_for(
             files=files,
             cwd=workspace,
             tools=mission_tools(workspace),
-            sandbox=mission_sandbox(workspace, reads, engine_home=engine_home),
+            sandbox=mission_sandbox(
+                workspace, reads, engine_home=engine_home, config_dir_env=CLAUDE_CONFIG_DIR_ENV
+            ),
         )
 
     return agent_for
