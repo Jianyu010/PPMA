@@ -931,23 +931,32 @@ case's data is synthetic.
 
 ### 15.1 Reruns, fix-forward and idempotency
 
-A cadence run is identified by its cadence, its exact SHA, `run_id` and `run_attempt`. Evidence
-naming another one of those is `STALE` (§13.1) and allows nothing, so a duplicate event can never
-be read as a second proof of the same night or week.
+A cadence run is identified by its cadence, its exact SHA, `run_id` and `run_attempt`. What counts
+as `STALE` evidence stays as §13.1 defines it; a different run on the same SHA is not stale
+evidence, it is a different run, and the rules below say what it may add.
 
-- **A duplicate event repeats, never adds**: a redelivered `workflow_run`, a rerun, or a second
-  manual dispatch of the same cadence and SHA re-reads the same evidence and posts the same result.
-  It creates no second tag or checkpoint, and a rerun after a PASS does not move or rename the one
-  that exists.
-- **The newest completed attempt decides**: a green first attempt never outlives a red later one of
-  the same run. The nightly tag job reads every attempt of its run, each job's newest
-  (`scripts/ci_nightly_tag.py`, #1316), and a run whose state or attempt changed while its
+- **A redelivered event repeats, never adds**: a redelivered `workflow_run` or a rerun of an
+  existing run re-reads that run's own evidence and adds no tag or checkpoint. Arriving twice can
+  never turn a red night green, and a rerun after a PASS never moves or renames the tag it created.
+- **A new dispatch is a new run**: a manual dispatch of the same cadence on the same SHA gets its
+  own `run_id` and executes again. When it is green it may create the tag or checkpoint the earlier
+  red run never created, and it never relabels that earlier run. This is the fix-forward path on
+  the same SHA.
+- **Each job's newest attempt is read**: the nightly tag job reads every attempt of its run, each
+  job's newest, so "Re-run failed jobs" on the tag job alone keeps the first attempt's soak and
+  live proof (`scripts/ci_nightly_tag.py`, #1316). A run whose state or attempt changed while its
   artifacts were being verified is BLOCKED, not PASS.
 - **Tags and checkpoints are create-only**: the nightly tag and the weekly `weekly-YYYY-MM-DD`
-  rollback tag are created once (`POST /git/refs`) and never moved. A name that already exists on
-  another commit is left as it is with a warning; an ambiguous POST is re-read before any second
-  write (`scripts/ci_nightly_tag.py`, `scripts/ci_cadence_refs.py`). Creating a checkpoint is never
-  a `PATCH` or a `DELETE`.
+  rollback tag are created once (`POST /git/refs`) and never moved or deleted. A later red attempt
+  of a run whose tag already exists cannot revoke it — creating a checkpoint is never a `PATCH` or
+  a `DELETE` — and the red night raises the failure alarm instead (#1304). The weekly never treats
+  the tag alone as proof: it selects the SHA whose full-run artifacts it authenticated, so an
+  existing tag can never make a red night a candidate. An ambiguous POST is re-read before any
+  second write (`scripts/ci_nightly_tag.py`, `scripts/ci_cadence_refs.py`).
+- **A tag-name collision is reported, not silently skipped**: when a green night's version name
+  already exists on another commit, the name keeps pointing at the older SHA and the newer night is
+  reported as untagged with a warning; the older SHA is never re-pointed and the newer one is never
+  treated as recorded.
 - **Out-of-order completion cannot regress the pointer**: the latest-pass pointer only moves
   forward, so an older or lower run finishing last never overwrites a newer value, and the pointer
   authorizes nothing by itself (`scripts/ci_cadence_pointer.py`).
