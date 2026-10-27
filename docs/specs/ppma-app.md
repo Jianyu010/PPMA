@@ -76,8 +76,9 @@ ADR-0035); the GUI reads `/_local/status` and `/_local/export` on its Backup and
 
 The `/_local/*` routes are PPMA's **local** API, not the north contract: loopback only, same
 origin, `X-PPMA-Setup-Token` required (PR #325's rules apply to them). The `/v0/spaces/me/...`
-routes of §3.5 and §3.8 are the north contract's owner routes and take the owner bearer token. Responses are
-JSON with `Cache-Control: no-store`.
+routes of §3.5 and §3.8 are the north contract's owner routes and take the owner bearer token. Responses carry
+`Cache-Control: no-store` and are JSON, except `GET /_local/export`, which streams a zip
+(`application/zip`, named by `Content-Disposition`; §3.6).
 
 ### 3.1 Engines — HyperAgent (#289, PR #325)
 
