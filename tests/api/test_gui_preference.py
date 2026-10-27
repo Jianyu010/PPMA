@@ -1057,6 +1057,74 @@ def test_a_finished_install_does_not_claim_to_be_in_use() -> None:
     assert answer["stopped"]["text"] == "qwen3:8b · Stopped You stopped it."
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to render the card")
+def test_an_installed_model_is_still_offered_after_the_page_is_reopened() -> None:
+    """§8.5: a finished job leaves the poll but not the card, so its last step stays reachable.
+
+    The page keeps a *walking* job in view and lets a terminal one go, which is right: a failure
+    from last week is not today's state. But "downloaded" is not "in use", so a job that ended at
+    ``ready_unprofiled`` still owes the owner one press. If the card only ever drew the job it was
+    watching, reopening PPMA would leave a checked model with no way to become the local engine:
+    the install would look finished and do nothing.
+    """
+    module = (ASSET / "local.js").as_uri()
+    installed = _job(phase="ready_unprofiled", probe_seconds=4.21)
+    script = f"""
+      {STUB}
+      const {{ localCard }} = await import({json.dumps(module)});
+      const viewOf = (model) => ({{
+        settings: {{ enabled: true, strictness: 100 }},
+        local: {{ deployment_mode: "external", model }},
+        api_ready: true,
+      }});
+      const installed = {json.dumps(installed)};
+      const shown = (model) => {{
+        // No job at all: the page was reopened after the install finished, so nothing is walked.
+        const card = localCard(viewOf(model), {{
+          candidates: {json.dumps(TWO_CANDIDATES)},
+          installs: [installed],
+          selectedModel: "qwen3:8b",
+        }});
+        const nodes = walk(card);
+        const row = nodes.find((node) => "data-install-job" in node.attrs);
+        return {{
+          options: nodes.filter((node) => node.tagName === "option").map((node) => text(node)),
+          row: row ? text(row) : null,
+          attach: nodes.filter((node) => "data-install-attach" in node.attrs)
+            .map((node) => text(node)),
+          offer: nodes.filter((node) => "data-install-start" in node.attrs).length,
+        }};
+      }};
+      console.log(JSON.stringify({{
+        elsewhere: shown("custom:local"),
+        itself: shown("qwen3:8b"),
+      }}));
+    """
+    answer = _run_node(script)
+
+    # The record is matched to the candidate by its digest, and only that match says "Installed":
+    # a tag is not evidence, so a changed digest would leave the owner no step to take.
+    assert answer["elsewhere"]["options"] == [
+        "llama3.2:3b · Not installed",
+        "qwen3:8b · Installed",
+        "custom:local · Current",
+    ]
+    # The row survives the reload: it is drawn from the record, not from the job being watched.
+    assert answer["elsewhere"]["row"] == (
+        "qwen3:8b · Downloaded and checked It answered the test question in 4.2 s. "
+        "It is not attached to routing yet, so answers still come from your saved preference."
+    )
+    # One press is what is left, and it is offered once — not beside a second download.
+    assert answer["elsewhere"]["attach"] == ["Use this model"]
+    assert answer["elsewhere"]["offer"] == 0
+    # Once the model is the local engine the same reload offers nothing: the step is done (§8.5).
+    assert answer["itself"]["attach"] == []
+    assert answer["itself"]["row"] == (
+        "qwen3:8b · Downloaded and checked It answered the test question in 4.2 s. "
+        "This is your local engine."
+    )
+
+
 def _check(kind: str, outcome: str = "answered", **changes: Any) -> dict[str, Any]:
     """One check of the install test as the job record carries it."""
     check: dict[str, Any] = {
