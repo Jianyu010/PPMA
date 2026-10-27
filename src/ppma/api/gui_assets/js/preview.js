@@ -42,6 +42,10 @@ export const engines = {
     return engineView(slot);
   },
   test: async (slot) => engineView(slot),
+  purposes: async () => ["intake", "extract", "judging", "deciding", "chat", "vision"].map(
+    (purpose) => ({ purpose, slot: null, effort: null, thinking: null, asks: 0, calls: 0,
+      mean_latency_ms: null, cost_usd: null }),
+  ),
   // The dispatch roster (#855): a stand-in list for the sample view, never sent anywhere.
   dispatch: async () =>
     sample

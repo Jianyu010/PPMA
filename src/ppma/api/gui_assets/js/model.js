@@ -75,9 +75,16 @@ const SLOT_NAME = { main: t("main agent"), system1: t("System-1 model") };
 export function renderModel(root) {
   const state = {
     loaded: false, main: null, system1: null, s1Enabled: false, busy: null,
-    message: null, dispatch: [],
+    message: null, dispatch: [], purposes: [], advancedOpen: false, purposeAvailable: false,
+    purposeMessage: null,
   };
   let loading = false;
+  const purposeDrafts = {};
+  const purposeLabels = {
+    intake: t("Intake / gate"), extract: t("Extraction"),
+    judging: t("Judging"), deciding: t("Deciding"),
+    chat: t("Chat replies"), vision: t("Vision"),
+  };
   let modelLookup = { kind: null, models: [], detail: null, loading: false };
   let modelRequest = 0;
 
@@ -113,6 +120,23 @@ export function renderModel(root) {
     }
   };
 
+  const loadPurposes = async () => {
+    if (sources.engines.mode !== "live") {
+      state.purposeAvailable = false;
+      state.purposes = [];
+      return;
+    }
+    try {
+      state.purposes = await engines.purposes.list();
+      state.purposeAvailable = true;
+      state.purposeMessage = null;
+    } catch (error) {
+      // An older PPMA service may not expose advanced settings; the main agent stays usable.
+      state.purposeAvailable = false;
+      if (state.advancedOpen) state.purposeMessage = describe(error);
+    }
+  };
+
   const load = async () => {
     if (loading) return false;
     loading = true;
@@ -134,6 +158,7 @@ export function renderModel(root) {
     }
     // The dispatch roster (#855) is a plain read: no probe, no model call.
     await loadDispatch();
+    await loadPurposes();
     // Re-authentication must not discard unsaved URL, model, key or kind.
     if (!kindTouched && live) {
       form.main.kind = state.main?.kind ?? "claude-code";
@@ -275,7 +300,128 @@ export function renderModel(root) {
       slotCard("main", t("Main agent"), t("Answers every question PPMA asks today."), main),
       dispatchCard(),
       s1Card(),
+      advancedCard(),
       usageSettings(),
+    );
+  };
+
+  // #857: invisible until the owner opens Advanced. The default needs one main agent only.
+  const advancedCard = () => h(
+    "section", { class: "slot", "data-model-advanced": "" },
+    h("button", {
+      class: "btn", type: "button", "aria-expanded": String(state.advancedOpen),
+      "data-model-advanced-toggle": "",
+      onclick: () => { state.advancedOpen = !state.advancedOpen; draw(); },
+    }, t("Advanced: a model per purpose")),
+    state.advancedOpen && h("div", { "data-model-purpose-routes": "" },
+      h("p", { class: "hint" },
+        t("Optional. Each purpose uses the main agent unless you choose a configured slot. Dispatch agents are unchanged.")),
+      !state.purposeAvailable
+        ? h("p", { class: "hint" },
+          t("Advanced routing requires a connected, up-to-date PPMA service."))
+        : state.purposes.map(purposeRow),
+      state.purposeMessage && h("p", { class: "message", role: "status" }, state.purposeMessage),
+    ),
+  );
+
+  const editPurpose = (view, changes) => {
+    purposeDrafts[view.purpose] = {
+      slot: view.slot ?? null, effort: view.effort ?? null, thinking: view.thinking ?? null,
+      ...purposeDrafts[view.purpose], ...changes,
+    };
+    state.purposeMessage = null;
+    draw();
+  };
+
+  const savePurpose = async (view) => {
+    if (state.busy !== null || !state.purposeAvailable) return;
+    const change = purposeDrafts[view.purpose] ?? {
+      slot: view.slot, effort: view.effort, thinking: view.thinking,
+    };
+    state.busy = `purpose-${view.purpose}`;
+    state.purposeMessage = null;
+    draw();
+    try {
+      const saved = await engines.purposes.set(view.purpose, change);
+      state.purposes = state.purposes.map((entry) =>
+        entry.purpose === saved.purpose ? saved : entry);
+      delete purposeDrafts[view.purpose];
+      state.purposeMessage = t("Advanced model route saved.");
+    } catch (error) {
+      state.purposeMessage = describe(error);
+    } finally {
+      state.busy = null;
+      draw();
+    }
+  };
+
+  const purposeRow = (view) => {
+    const chosen = {
+      slot: view.slot ?? null, effort: view.effort ?? null, thinking: view.thinking ?? null,
+      ...purposeDrafts[view.purpose],
+    };
+    const kind = chosen.slot ? state[chosen.slot]?.kind : null;
+    const thinkingSupported = kind === "openai";
+    const busy = state.busy !== null || !state.purposeAvailable;
+    const measures = view.asks
+      ? t("{asks} asks · mean {ms} ms · {calls} calls · cost {cost}", {
+        asks: view.asks, ms: view.mean_latency_ms ?? "—", calls: view.calls,
+        cost: view.cost_usd === null ? t("unknown") : `${Number(view.cost_usd).toFixed(4)}`,
+      })
+      : t("No measured asks yet.");
+    return h("div", { class: "dispatch-agent", "data-model-purpose": view.purpose },
+      h("p", { class: "slot-title" }, purposeLabels[view.purpose] ?? view.purpose),
+      h("label", { class: "field" },
+        h("span", { class: "field-label" }, t("Engine")),
+        h("select", {
+          class: "input", disabled: busy, "data-purpose-slot": view.purpose,
+          onchange: (event) => editPurpose(view, {
+            slot: event.target.value === "default" ? null : event.target.value,
+            effort: null, thinking: null,
+          }),
+        },
+        h("option", { value: "default", selected: chosen.slot === null }, t("Default (main agent)")),
+        h("option", { value: "main", selected: chosen.slot === "main", disabled: !state.main?.kind },
+          t("Main agent")),
+        h("option", { value: "system1", selected: chosen.slot === "system1", disabled: !state.system1?.kind },
+          t("System-1 model")),
+        ),
+      ),
+      h("label", { class: "field" },
+        h("span", { class: "field-label" }, t("Reasoning effort")),
+        h("select", {
+          class: "input", disabled: busy || chosen.slot === null,
+          "data-purpose-effort": view.purpose,
+          onchange: (event) => editPurpose(view, {
+            effort: event.target.value === "default" ? null : event.target.value,
+          }),
+        },
+        ["default", "low", "medium", "high"].map((option) =>
+          h("option", { value: option,
+            selected: (chosen.effort ?? "default") === option }, t(option))),
+        ),
+      ),
+      h("label", { class: "field" },
+        h("span", { class: "field-label" }, t("Thinking mode (compatible APIs only)")),
+        h("select", {
+          class: "input", disabled: busy || !thinkingSupported,
+          "data-purpose-thinking": view.purpose,
+          onchange: (event) => editPurpose(view, {
+            thinking: event.target.value === "default"
+              ? null : event.target.value === "on",
+          }),
+        },
+        ["default", "on", "off"].map((option) =>
+          h("option", { value: option,
+            selected: (chosen.thinking === null ? "default" : chosen.thinking ? "on" : "off") === option },
+          t(option))),
+        ),
+      ),
+      h("p", { class: "hint", "data-purpose-metrics": view.purpose }, measures),
+      h("button", {
+        class: "btn", type: "button", disabled: busy,
+        "data-purpose-save": view.purpose, onclick: () => savePurpose(view),
+      }, t("Save purpose route")),
     );
   };
 
