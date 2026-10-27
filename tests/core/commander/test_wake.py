@@ -271,6 +271,28 @@ def test_dispatch_budget_derives_from_the_deadline() -> None:
     assert [ref.ref for ref in proposal.basis if ref.kind == "memory"] == ["s1"]
 
 
+def test_dispatch_carries_completion_and_stop_criteria_from_the_decision() -> None:
+    """#763: a non-empty criterion survives the decision; blanks and repeats are dropped."""
+    proposal, _ = asyncio.run(
+        _wake(
+            decide(
+                dispatch={
+                    "goal": "Investigate the elevated resting heart rate",
+                    "completion_criteria": [" ECG recorded ", "", "ECG recorded"],
+                    "stop_conditions": ["the sensor is unreachable"],
+                }
+            )
+        )
+    )
+    assert proposal.dispatch is not None
+    assert proposal.dispatch.completion_criteria == ("ECG recorded",)
+    assert proposal.dispatch.stop_conditions == ("the sensor is unreachable",)
+    empty, _ = asyncio.run(_wake(decide(dispatch={"goal": "Look"})))
+    assert empty.dispatch is not None
+    assert empty.dispatch.completion_criteria == ()
+    assert empty.dispatch.stop_conditions == ()
+
+
 def test_dispatch_difficulty_defaults_to_medium_and_reads_unreadable_values_as_medium() -> None:
     """#855: the Core judges how hard the work is; a value it cannot read is ``medium``."""
     proposal, _ = asyncio.run(_wake(decide(dispatch={"goal": "Look"})))

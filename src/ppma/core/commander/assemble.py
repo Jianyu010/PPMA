@@ -238,6 +238,12 @@ def _strings(value: object) -> list[str]:
     return []
 
 
+def _mission_lines(items: Iterable[str]) -> tuple[str, ...]:
+    """A dispatch's completion criteria or stop conditions as the Core carries them (#763):
+    trimmed, empty lines dropped, duplicates removed, order kept."""
+    return tuple(dict.fromkeys(text for item in items if (text := item.strip())))
+
+
 def is_read_only(entry: Entry, app: str | None = None) -> bool:
     """Whether PPMA may not change the entry's item through ``app`` (#1092, ADR-0046 point 6):
     that app's handle says so, or, for an app with no handle, every handle does."""
@@ -1120,8 +1126,9 @@ class _Assembly:
         return DispatchRequest(
             title=answered.goal[:60],
             goal=answered.goal,
-            completion_criteria=(),
+            completion_criteria=_mission_lines(answered.completion_criteria),
             context=(ContextItem("context", answered.context),),
+            stop_conditions=_mission_lines(answered.stop_conditions),
             budget=Budget(max_wall_seconds=min(seconds, self._settings.mission_seconds)),
             tool_scope=tuple(dict.fromkeys(answered.tools)),
             deadline=deadline,
