@@ -10,6 +10,7 @@ import zipfile
 from urllib.parse import quote
 
 from . import daily_history, history_sync
+from .collection_health import collection_quality
 from .ci_lanes import DISPLAY_ZONE, WINDOW_DAYS, build_lanes, lane_of, parse
 from .ci_gates import parse_artifact as parse_gate_artifact, summary as gate_summary
 from .morning import PROOF_STEPS, build_morning, nightly_runs
@@ -288,7 +289,7 @@ def build_project(gh, repo, settings=None, *, history=None):
         doc["notices"].append({"section": "quality", "message": "Actions 数据不可读取，构建与测试结果未知。"})
     # The daily store carries the days this collection did not re-read; the walk stops at
     # what it already holds, so a collection only pays for the days since the last one.
-    history_store, history_note = None, None
+    history_store, history_note, history_summary = None, None, None
     if history:
         try:
             history_store = daily_history.load(history)
@@ -296,6 +297,7 @@ def build_project(gh, repo, settings=None, *, history=None):
                                         default_branch=meta["default_branch"], now=now,
                                         run_pages=int(settings.get("history_run_pages", 600)))
             daily_history.save(history, history_store)
+            history_summary = summary
             notes = []
             if summary["runs_stop"] not in ("end", "done"):
                 # The stored days are still drawn; the note says where the history ends.
@@ -404,6 +406,10 @@ def build_project(gh, repo, settings=None, *, history=None):
     tests = doc["sections"]["tests"].get("data")
     if isinstance(tests, dict):
         tests["tagged"] = tagged.view(meta["default_branch"])
+    doc["collection"] = collection_quality(
+        gh, doc, coverage=coverage, history_enabled=bool(history),
+        history_summary=history_summary, history_store=history_store,
+        completed_at=datetime.now(timezone.utc).isoformat())
     if gh.token and gh.token in json.dumps(doc, ensure_ascii=False):
         raise ValueError("credential detected in export")
     return doc
