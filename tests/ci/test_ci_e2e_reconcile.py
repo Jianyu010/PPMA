@@ -764,7 +764,7 @@ def test_nightly_evidence_uses_exact_real_night_and_artifact_target() -> None:
         {"event": "push"},
         {"head_branch": "test/branch"},
     ):
-        with pytest.raises(ValueError, match="run title|workflow run"):
+        with pytest.raises(ValueError, match=r"run title|workflow run"):
             reconcile.validate_artifact(
                 _zip(_receipt()), run={**run, **updates}, artifact=_artifact(), repo=REPO
             )
