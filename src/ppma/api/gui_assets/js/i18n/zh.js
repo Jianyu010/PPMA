@@ -172,6 +172,7 @@ export default {
   "Dismiss usage warning": "关闭用量提醒",
   "Dismissed. Waiting for PPMA to close it…": "已忽略，等 PPMA 把它关掉…",
   "Dismissing this question…": "正在忽略这个问题…",
+  "Not dismissed: {error}": "没能忽略：{error}",
   "Dispatch agents": "可委派的智能体",
   "Done": "已完成",
   "Downloaded from {release} and checked against its signature.": "从{release}下载，并已校验签名。",

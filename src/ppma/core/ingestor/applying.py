@@ -27,6 +27,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
+from ppma.core.ingestor import record_refs
 from ppma.core.ingestor.entry_ids import repair_application
 from ppma.core.ingestor.user_words import REQUEST_FIELD
 from ppma.core.surface.categories import Category
@@ -195,17 +196,26 @@ def apply_all(
     """
     before = dict(entries)
     items = items or {}
+    refers = [record_refs.refers(item.application, _verb_of(item, verbs)) for item in pending]
+    # #1330: an application naming an entry as ``record:<n>`` waits for the one placing record n.
+    pending = [pending[i] for i in record_refs.ordered(pending, refers)]
     results: list[Applied | Dropped] = []
     relied: list[str] = []
+    placed_on: dict[int, str] = {}
     for item in pending:
-        verb = verbs.get(item.application.verb)
-        if verb is None and item.actor.core:
-            verb = CORE_VERBS.get(item.application.verb)
+        verb = _verb_of(item, verbs)
         if verb is None:
             results.append(Dropped(item.application.verb, "not a registered verb"))
             continue
+        application = item.application
+        if record_refs.refers(application, verb):
+            resolved = record_refs.resolve(application, verb, placed_on)
+            if isinstance(resolved, Dropped):
+                results.append(resolved)
+                continue
+            application = resolved
         # Only the model's own ids are repaired (#961): a redirect's target is the Core's.
-        application, repairs = repair_application(item.application, verb, before)
+        application, repairs = repair_application(application, verb, before)
         if application.verb == "observe" and "reinforce" in verbs:
             redirect = _handle_redirect(
                 application, items.get(item.actor.event_id), item.records, entries, categories
@@ -238,12 +248,23 @@ def apply_all(
             result = replace(result, reason="; ".join(p for p in (result.reason, *repairs) if p))
         elif repairs:
             result = Dropped(result.verb, f"{result.reason} ({'; '.join(repairs)})")
+        placed = record_refs.landed_on(_bound_index(verb, item.application), result)
+        if placed is not None:
+            placed_on.setdefault(*placed)
         results.append(result)
     landed = _land_dropped_records(
         entries, pending, results, verbs=verbs, categories=categories, ids=ids, items=items
     )
     results.extend(landed)
     return Applications(tuple(results), tuple(relied))
+
+
+def _verb_of(item: Pending, verbs: Mapping[str, Verb]) -> Verb | None:
+    """The verb ``item`` applies: a registered one, else a Core verb when the Core acts."""
+    verb = verbs.get(item.application.verb)
+    if verb is None and item.actor.core:
+        verb = CORE_VERBS.get(item.application.verb)
+    return verb
 
 
 LANDED_CONFIDENCE = 0.9

@@ -1,0 +1,52 @@
+{
+  "acceptance_fingerprint": "3e1fbf56f9cd7bde4db831d799b1b0810d74f05e89140422f129745ef9bafdd4",
+  "artifact_digest": "a2021d6405df0d9b0ca1acc17f1fb95d505f6ba90fe4927b86308fe54e121348",
+  "artifact_files": {
+    "soak-report.json": "b7bf7942d005b3e64039702714a5152f8a5b2e93395f01f88cde807d5cad8117",
+    "soak.log": "93ad9b25cfb758a33db502482bbcfa1b8a857c9e4ef7b20bfabf69f5f1c942ae"
+  },
+  "assertions": [
+    {
+      "id": "soak:drift",
+      "result": "PASS"
+    },
+    {
+      "id": "soak:cost",
+      "result": "PASS"
+    },
+    {
+      "id": "soak:no-orphan",
+      "result": "PASS"
+    }
+  ],
+  "budget": {
+    "max_calls": 250,
+    "retries": 0,
+    "timeout_seconds": 2400
+  },
+  "check_digest": "ed3aad70f0b4c50e46ba9357cf688f67be0676fbc93e0b6b755339547f245b00",
+  "created_at": "2026-11-02T11:40:00+00:00",
+  "dependency_refs": {
+    "python": "3.13"
+  },
+  "exit_code": 0,
+  "issue": 1288,
+  "issue_acceptance_verified": false,
+  "reason": "synthetic demonstration: the bounded soak passed inside its budget",
+  "result": "PASS",
+  "route": "synthetic-soak",
+  "runner": {
+    "arch": "X64",
+    "environment": "self-hosted",
+    "expected_labels": [
+      "self-hosted",
+      "ppma-gate"
+    ],
+    "name": "ppma-gate",
+    "os": "linux"
+  },
+  "schema": "ppma-e2e-evidence-v1",
+  "source_digest": "b0211c4ff122d3be3379533c231d65e4bdcb0e436877624ce69c1186df0ab90b",
+  "tested_sha": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+  "workflow_url": "https://example.invalid/ppma/actions/runs/0"
+}
