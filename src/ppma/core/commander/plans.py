@@ -59,6 +59,11 @@ class Step(StepModel):
     model_config = ConfigDict(frozen=True, extra="ignore", populate_by_name=True)
 
     command: StepCommand | None = None
+    copied_args: tuple[str, ...] = ()
+    """Arguments of an effect step's command that copied surface content when the plan was
+    installed (rule 12). A fire under a ``limited`` clearance drops them even when their schema
+    property would keep them, because the source entry may have left the surface since and the
+    text still carries its value (#446)."""
 
     @property
     def recurring(self) -> bool:
@@ -125,7 +130,10 @@ class Plan(BaseModel):
             "status": self.status,
             "about": list(self.about),
             "ends": None if self.ends is None else self.ends.isoformat(),
-            "steps": [step.model_dump(mode="json", by_alias=True) for step in self.steps],
+            "steps": [
+                step.model_dump(mode="json", by_alias=True, exclude={"copied_args"})
+                for step in self.steps
+            ],
             "installed_at": self.installed_at.isoformat(),
         }
         return rendered

@@ -2,8 +2,9 @@
 
 ``draft_review_comment`` writes into a pending review the connector created; if the user already
 has their own pending review on that PR, it refuses rather than touch the user's draft.
-``discard_draft_review`` deletes only a pending review the connector created. ``pr_status``
-reads. ``claim_issue`` and ``release_claim`` take an issue for PPMA and give it back
+``discard_draft_review`` deletes only a pending review the connector created. ``pr_status`` and
+``issue_status`` read, the second including the issue's description a task needs.
+``claim_issue`` and ``release_claim`` take an issue for PPMA and give it back
 (``claiming.py``); they are the only writes others see. The runtime has applied the execution
 policy before any of these runs.
 """
@@ -15,7 +16,7 @@ from pydantic import ConfigDict, Field, ValidationError, field_validator, model_
 
 from ppma_code.changes import payload
 from ppma_code.claiming import Claimer, Refused
-from ppma_code.github import GitHub, GitHubError, text
+from ppma_code.github import GitHub, GitHubError, issue_body, text
 from ppma_code.holders import Claim
 from ppma_contracts.base import ContractModel, NonEmptyStr
 
@@ -178,6 +179,8 @@ class Tools:
                 return "executed", await self.discard(OnPr.model_validate(args))
             if name == "pr_status":
                 return "executed", await self.status(OnPr.model_validate(args))
+            if name == "issue_status":
+                return "executed", await self.issue_status(OnIssue.model_validate(args))
             if name == "search_repositories":
                 return "executed", await self.search_repositories(
                     RepositorySearch.model_validate(args)
@@ -257,6 +260,23 @@ class Tools:
             "failing": list(item.failing),
             "reviews": [_review(r, s, bodies.get(i)) for i, r, s in item.reviews],
         }
+
+    async def issue_status(self, args: OnIssue) -> dict[str, Any]:
+        """An issue as a task states it, description included; a pull request is refused.
+
+        The sensor reports an item's title and comments, never its description, so this is how a
+        delegation learns what an issue asks for before a mission is dispatched on it.
+        """
+        try:
+            hit = await self.github.issue(args.repo, args.number)
+        except GitHubError as exc:
+            raise Refused(str(exc)) from exc
+        if "pull_request" in hit:
+            raise Refused(f"{args.key} is a pull request, not an issue; use pr_status.")
+        item = await self.github.item(hit)
+        login = await self.github.me()
+        body, truncated = issue_body(hit)
+        return {**payload(item, login), "body": body, "truncated": truncated}
 
     async def list_repository_files(self, args: RepositoryDirectory) -> dict[str, Any]:
         return await self.github.list_repository_files(

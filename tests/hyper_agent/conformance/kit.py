@@ -26,7 +26,8 @@ R3 failures a timeout, HTTP 429/5xx and a dropped connection are ``TransientInfe
             HTTP 400/401, malformed output and bad config are ``PermanentInferenceError``; never a
             bare exception; no error message carries the prompt or question text.
 R4 honesty  ``calibrated is False``; a non-empty, stable ``provenance.adapter`` (the adapter's
-            ``name``); a timezone-aware ``provenance.at``; a ``usage`` with non-negative numbers.
+            ``name``, or the marks a wrapper states for its two probes); a timezone-aware
+            ``provenance.at``; a ``usage`` with non-negative numbers.
 R5 budget   ``AskBudget.max_seconds`` bounds the call: an engine slower than it fails transiently.
 R6 spent    an engine that reports its money or token cap reached raises ``BudgetExhaustedError``
             (permanent; ADR-0028 §5), never a plain permanent error.
@@ -44,6 +45,7 @@ from __future__ import annotations
 
 import asyncio
 import warnings
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from enum import StrEnum
@@ -389,22 +391,33 @@ def check_failure_classes(agent_factory: ScriptedAgentFactory) -> None:
         )
 
 
-def check_honesty(agent_factory: ScriptedAgentFactory) -> None:
-    """R4: ``calibrated`` False, a stable non-empty adapter id, aware time, non-negative usage."""
+def check_honesty(
+    agent_factory: ScriptedAgentFactory, *, expected_marks: Sequence[str] = ()
+) -> None:
+    """R4: ``calibrated`` False, an honest adapter id, aware time, non-negative usage.
+
+    ``expected_marks`` is one expected ``provenance.adapter`` per ask, for a wrapper whose mark
+    differs between the check's two identical asks: ``ReplayAgent`` answers the first live
+    (``record:<inner>``) and the second from the cassette (``replay:<inner>``). Empty means the
+    adapter names itself with ``name`` and must do so on both calls.
+    """
     request = _request(TextShape())
     first_agent = agent_factory(EngineScript.ok_text(TEXT_ANSWER))
     first = _ask(first_agent, request)
     second = _ask(first_agent, request)
+    if expected_marks:
+        assert len(expected_marks) == 2, "honesty: two marks are expected, one per ask"
+        marks = list(expected_marks)
+    else:
+        marks = [first_agent.name, first_agent.name]
 
     assert first.calibrated is False, "honesty: calibrated must be False"
     assert second.calibrated is False, "honesty: calibrated must be False on every call"
-    assert first.provenance.adapter, "honesty: provenance.adapter must be non-empty"
-    assert first.provenance.adapter == first_agent.name, (
-        f"honesty: provenance.adapter={first.provenance.adapter!r} != name={first_agent.name!r}"
-    )
-    assert first.provenance.adapter == second.provenance.adapter, (
-        "honesty: provenance.adapter must be stable across calls on one adapter"
-    )
+    for answer, mark in zip((first, second), marks, strict=True):
+        assert answer.provenance.adapter, "honesty: provenance.adapter must be non-empty"
+        assert answer.provenance.adapter == mark, (
+            f"honesty: provenance.adapter={answer.provenance.adapter!r} != {mark!r}"
+        )
     assert first.provenance.at.tzinfo is not None, "honesty: provenance.at must be timezone-aware"
     assert first.provenance.at.utcoffset() == timedelta(0), (
         f"honesty: provenance.at must be UTC, got offset {first.provenance.at.utcoffset()}"
@@ -523,9 +536,20 @@ class AgentConformance:
         """R3: engine failures are classified transient/permanent, never bare."""
         check_failure_classes(agent_factory)
 
-    def test_honesty(self, agent_factory: ScriptedAgentFactory) -> None:
+    @pytest.fixture
+    def provenance_marks(self) -> Sequence[str]:
+        """The adapter ids the honesty check expects from its two asks.
+
+        Empty means the adapter names itself with ``name``, on both calls. A wrapper overrides
+        it: its answer is the wrapped engine's, marked with what the wrapper did (``replay:``).
+        """
+        return ()
+
+    def test_honesty(
+        self, agent_factory: ScriptedAgentFactory, provenance_marks: Sequence[str]
+    ) -> None:
         """R4: calibration, provenance and usage are honest."""
-        check_honesty(agent_factory)
+        check_honesty(agent_factory, expected_marks=provenance_marks)
 
     def test_budget(self, agent_factory: ScriptedAgentFactory) -> None:
         """R5: ``AskBudget.max_seconds`` bounds the call."""

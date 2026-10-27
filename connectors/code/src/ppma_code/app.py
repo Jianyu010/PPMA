@@ -98,6 +98,7 @@ class CodeApp:
         runtime.tool(f"{APP}.draft_review_comment")(self.draft_review_comment)
         runtime.tool(f"{APP}.discard_draft_review")(self.discard_draft_review)
         runtime.tool(f"{APP}.pr_status")(self.pr_status)
+        runtime.tool(f"{APP}.issue_status")(self.issue_status)
         runtime.tool(f"{APP}.search_repositories")(self.search_repositories)
         runtime.tool(f"{APP}.list_repository_files")(self.list_repository_files)
         runtime.tool(f"{APP}.read_repository_file")(self.read_repository_file)
@@ -201,6 +202,9 @@ class CodeApp:
         return await self._run_tool(call)
 
     async def pr_status(self, call: ToolCall) -> Any:
+        return await self._run_tool(call)
+
+    async def issue_status(self, call: ToolCall) -> Any:
         return await self._run_tool(call)
 
     async def search_repositories(self, call: ToolCall) -> Any:

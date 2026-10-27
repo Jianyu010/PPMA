@@ -8,6 +8,26 @@ from ppma.missions.checkout import repository_key
 
 MISSION_REPOS = "PPMA_MISSION_REPOS"
 """The repositories a mission may check out, as a JSON ``{"owner/name": "/absolute/path"}``."""
+MISSION_CODE = "PPMA_MISSION_CODE"
+"""Opt in with ``on`` to run commands and make local commits in an approved checkout."""
+
+
+def mission_code(environ: Mapping[str, str]) -> bool:
+    """Whether missions may run commands and commit locally in an owner-approved checkout.
+
+    Default off: an approved repository is read and edited as before. ``on`` gives a mission a
+    shallow clone with its own ``.git`` and the Bash tool, so it can run tests and commit on a
+    local branch; it still holds no credentials and cannot push. An invalid setting fails before
+    serving starts.
+    """
+    setting = environ.get(MISSION_CODE)
+    if setting is None:
+        return False
+    if setting == "on":
+        return True
+    if setting == "off":
+        return False
+    raise ValueError(f"{MISSION_CODE} must be on or off")
 
 
 def missions_enabled(environ: Mapping[str, str], *, injected_peer: bool = False) -> bool:

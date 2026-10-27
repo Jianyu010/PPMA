@@ -6,7 +6,8 @@ who changed what (invariant 9); setting a clearance also answers that pair's pen
 these methods write ``flow/clearances/`` and ``flow/labels/``: learning never does (invariant
 11's rule).
 
-Clearing a pair to ``full`` that PPMA held commands for (pending, or ``deny`` before) also
+Clearing a pair to ``full`` — or to ``limited``, which lets commands through with their values
+removed (ADR-0033 decision 9) — that PPMA held commands for (pending, or ``deny`` before) also
 commits a ``flow_cleared`` wake record in the same decision, so the Commander decides again on
 what it held (#437). The owner's route calls the Core outside ``handle``, so the Runtime queues
 that wake (``Runtime.wake_due``). ``deny`` and ``ask`` never wake.
@@ -79,21 +80,31 @@ class Flows:
     ) -> Clearance:
         """Pin ``(label, target)`` to ``level`` (``ask`` unpins); the pair is no longer pending.
 
-        ``full`` on a pair that held commands (pending, or denied before) wakes the Commander.
+        ``full`` or ``limited`` on a pair that held commands (pending, denied before, or limited
+        before) wakes the Commander. A pair already at the level that is being set again does
+        not: the owner answered the same thing, and nothing new may issue.
         """
         at = self._commit.clock()
         deltas = flow_state.clearance_deltas(label.value, target, level.value, at=at)
 
         async def wake(decision_id: str) -> tuple[Delta, ...]:
-            if level.value != flow_state.FULL:
+            if level.value not in (flow_state.FULL, flow_state.LIMITED):
                 return ()
             current = await flow_state.load(self._commit.state, space)
             pair = (label.value, target)
             before = current.level(*pair)
             held = current.pending.get(pair)
-            if before == flow_state.FULL or (held is None and before != flow_state.DENY):
+            if before in (flow_state.FULL, level.value) or (
+                held is None and before not in (flow_state.DENY, flow_state.LIMITED)
+            ):
+                # Nothing waited on this pair — no pending record, no denial and no limited
+                # form that might have held a command whole (ADR-0033 decision 9, #446 F2).
                 return ()
-            return (_wake_delta(decision_id, label.value, target, before, held, at=at),)
+            return (
+                _wake_delta(
+                    decision_id, label.value, target, before, held, at=at, level=level.value
+                ),
+            )
 
         await self._record(
             space,
@@ -171,17 +182,29 @@ def _wake_delta(
     held: Mapping[str, Any] | None,
     *,
     at: datetime,
+    level: str,
 ) -> Delta:
     """The ``flow_cleared`` wake record: the pair, what the owner answered before, and what was
     held (the pending record's count and example command type, when there was one)."""
-    was = "denied" if before == flow_state.DENY else "undecided"
-    text = f"the owner cleared {label} for {target} (was {was})"
+    was = {
+        flow_state.DENY: "denied",
+        flow_state.LIMITED: "times and titles only",
+    }.get(before, "undecided")
+    if level == flow_state.LIMITED:
+        answer = f"limited {label} for {target} to times and generic titles (was {was})"
+        closing = (
+            "Work withheld for this flow (core rule 13) may be issued now, with its values removed."
+        )
+    else:
+        answer = f"cleared {label} for {target} (was {was})"
+        closing = "Work withheld for this flow (core rule 13) may be issued now."
+    text = f"the owner {answer}"
     if held is not None:
         count = held.get("held")
         example = held.get("example")
         if isinstance(count, int) and isinstance(example, str):
             text = f"{text}; {count} command(s) were held for it, e.g. {example}"
-    text = f"{text}. Work withheld for this flow (core rule 13) may be issued now."
+    text = f"{text}. {closing}"
     return Delta(
         key=wake_key(decision_id),
         value={

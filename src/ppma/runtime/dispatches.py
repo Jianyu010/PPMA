@@ -31,6 +31,7 @@ from pydantic import ValidationError
 from ppma.core import records
 from ppma.core.core import Core, ResumedDispatch
 from ppma.core.decisions import ActivationDecision, DispatchRequest
+from ppma.core.mission_control.framing import MISSION_ANSWER_SCHEMA, MISSION_FRAMING
 from ppma.core.triggers import DispatchResultTrigger
 from ppma.core.workers.keys import parse_worker, worker_record_key
 from ppma.core.workers.replay import history
@@ -73,6 +74,7 @@ class DispatchRunner:
         sleep: Sleeper = default_sleep,
         state: StateReader | None = None,
         mission_repos: Mapping[str, Path] | None = None,
+        mission_code: bool = False,
     ) -> None:
         self._core = core
         self._state = state
@@ -82,7 +84,9 @@ class DispatchRunner:
         self._sleep = sleep
         # The approved checkout is staged inside the dispatch, under its own budget, and a
         # checkout that cannot be staged is a FAILED proposal like any other failed run (#1661).
-        self._harness = CheckoutHarness(harness, mission_repos or {}, clock=clock)
+        self._harness = CheckoutHarness(
+            harness, mission_repos or {}, clock=clock, code=mission_code
+        )
 
     async def start_dispatch(
         self, space: str, decision: ActivationDecision, dispatch_id: str
@@ -137,6 +141,8 @@ class DispatchRunner:
             preferred_engine=dispatch.preferred_engine,
             preferred_trust_generation=dispatch.preferred_trust_generation,
             work=dispatch.work,
+            instructions=MISSION_FRAMING,
+            answer_schema=MISSION_ANSWER_SCHEMA,
         )
         result = await run_dispatch(self._harness, envelope, clock=self._clock, sleep=self._sleep)
         await self._core.dispatch_status(space, dispatch_id, DispatchStatus.REVIEWING)

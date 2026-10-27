@@ -252,8 +252,88 @@ def test_unreadable_restart_listing_cannot_certify_a_lost_task(
     report = _restart(after_listing=unreadable, after_get_task="remote-error")
     _, path = write_report(tmp_path, report)
     summary = path.read_text(encoding="utf-8")
-    assert "does not match it." in summary
-    assert "The deployment's claim was `lost` and the measurement matches it." not in summary
+    assert "does not settle it." in summary
+    assert "matches it." not in summary
+
+
+@pytest.mark.parametrize("expected", sorted(RESTART_EXPECTATIONS))
+@pytest.mark.parametrize("unreadable", ["remote-error", "malformed", "unreachable"])
+def test_a_listed_task_with_an_unread_state_is_not_a_refutation_of_kept(
+    expected: str, unreadable: str
+) -> None:
+    """#807: the verdict must not refute `kept` while the consequence says the task survived."""
+    summary = render_summary(
+        _restart(expected=expected, after_listing="task-listed", after_get_task=unreadable)
+    )
+    prose = " ".join(summary.split())  # the wrap must not hide a phrase from the check
+    assert "its state stays unknown" in prose
+    assert "answered" not in prose
+    if expected == "kept":
+        assert "only partly confirms it." in prose
+        assert "does not match it." not in prose
+    else:
+        assert "does not match it." in prose
+
+
+@pytest.mark.parametrize("expected", sorted(RESTART_EXPECTATIONS))
+@pytest.mark.parametrize("unreadable", ["remote-error", "malformed", "unreachable"])
+def test_an_unreadable_listing_still_reports_a_state_get_task_returned(
+    expected: str, unreadable: str
+) -> None:
+    """#807 F2: a failed listing must not deny the readable `GetTask` reply next to it."""
+    summary = render_summary(
+        _restart(expected=expected, after_listing=unreadable, after_get_task="TASK_STATE_WORKING")
+    )
+    prose = " ".join(summary.split())
+    assert "The listing could not be read, but `GetTask` returned `TASK_STATE_WORKING`" in prose
+    assert "says nothing about recovery" not in prose
+    assert "survived the restart" in prose
+    if expected == "kept":
+        assert "matches it." in prose
+    else:
+        assert "does not match it." in prose
+
+
+@pytest.mark.parametrize(
+    ("listing", "lookup"),
+    [
+        ("unreachable", "unreachable"),
+        ("unreachable", "malformed"),
+        ("unreachable", "remote-error"),
+        ("malformed", "remote-error"),
+    ],
+)
+def test_an_unusable_listing_never_claims_the_gateway_answered(listing: str, lookup: str) -> None:
+    """#807 F2: an unreachable gateway answered nothing, so the prose must not say it did."""
+    summary = render_summary(_restart(after_listing=listing, after_get_task=lookup))
+    prose = " ".join(summary.split())
+    assert "answered" not in prose
+    assert "does not settle it." in prose
+    assert "says nothing about recovery" in prose
+
+
+@pytest.mark.parametrize("expected", sorted(RESTART_EXPECTATIONS))
+@pytest.mark.parametrize("unreadable", ["malformed", "unreachable"])
+def test_an_empty_listing_with_an_unread_lookup_never_says_get_task_answered(
+    expected: str, unreadable: str
+) -> None:
+    """#807: `GetTask` did not answer, so the summary must not claim that it still does."""
+    summary = render_summary(
+        _restart(expected=expected, after_listing="empty", after_get_task=unreadable)
+    )
+    prose = " ".join(summary.split())
+    assert "still answers" not in prose
+    assert "could not be read" in prose
+    assert "does not settle it." in prose
+
+
+def test_a_listed_task_with_a_readable_state_confirms_kept() -> None:
+    summary = render_summary(
+        _restart(expected="kept", after_listing="task-listed", after_get_task="TASK_STATE_WORKING")
+    )
+    prose = " ".join(summary.split())
+    assert "matches it." in prose
+    assert "survived the restart" in prose
 
 
 @pytest.mark.parametrize(
@@ -274,7 +354,18 @@ def test_the_sentinel_summary_claims_no_more_than_it_measured(
 
 def test_a_present_sentinel_matches_a_deployment_that_allows_effects() -> None:
     summary = render_summary(_sentinel(after="present", expected="present"))
-    assert "matches it." in summary
+    prose = " ".join(summary.split())  # the wrap must not hide a phrase from the check
+    assert "matches it." in prose
+    assert "policy in force" in prose
+    assert "policy did not hold" not in prose
+
+
+def test_a_present_sentinel_still_contradicts_a_no_effect_claim() -> None:
+    """#807 F8: the `present` claim allowance must not soften the `absent` case."""
+    summary = render_summary(_sentinel(after="present"))
+    prose = " ".join(summary.split())
+    assert "does not match it." in prose
+    assert "policy did not hold" in prose
 
 
 def test_the_report_names_its_scenario_in_the_filename(tmp_path: Path) -> None:

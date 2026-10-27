@@ -77,6 +77,46 @@ def request_item(
     }
 
 
+def confirmation_item(
+    *,
+    app: str,
+    command_id: str,
+    tool: str,
+    heading: str,
+    prompt: str,
+    choices: list[dict[str, str]],
+    decision_id: str | None,
+    occurred_at: datetime | None,
+    expires_at: datetime | None,
+    digest: str,
+    now: datetime,
+) -> dict[str, Any]:
+    """One app's own confirmation (#1650): a command it waits on the owner for before running.
+
+    The app's execution policy asked, so the app holds the decision; the feed shows its words and
+    carries the owner's Allow, Don't allow or dismissal back to it, tied to ``digest``.
+    """
+    return {
+        "id": command_id,
+        "kind": "confirmation",
+        "app": app,
+        "tool": tool,
+        "decision_id": decision_id,
+        "created_at": (occurred_at or now).isoformat(),
+        "title": heading,
+        "body": prompt,
+        "status": "pending",
+        "severity": "info",
+        "options": [choice["label"] for choice in choices],
+        "choices": choices,
+        "allow_free_text": False,
+        "link": None,
+        "answer": None,
+        "expires_at": expires_at.isoformat() if expires_at is not None else None,
+        "digest": digest,
+    }
+
+
 def answer_item(
     request_id: str, text: str, created_at: datetime, *, decision_id: str | None
 ) -> dict[str, Any]:

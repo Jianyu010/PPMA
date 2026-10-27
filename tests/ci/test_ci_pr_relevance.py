@@ -412,6 +412,42 @@ def test_a_reordered_or_renamed_line_is_not_checkbox_only() -> None:
     assert "requirements edited" in relevance_problems(gh, pr())[0]
 
 
+def test_a_requirement_edit_reverted_before_the_end_still_invalidates() -> None:
+    """Endpoints alone would call this checkbox-only: the reverted edit left no trace there."""
+    gh = FakeGitHub()
+    blocked = TICKED.replace("lane A", "lane A (blocked)")
+    edited_issue(
+        gh,
+        [
+            {"editedAt": "2026-10-16T05:00:00Z", "deletedAt": None, "diff": TICKED},
+            {"editedAt": "2026-10-16T04:00:00Z", "deletedAt": None, "diff": blocked},
+            {"editedAt": EDITED, "deletedAt": None, "diff": TICKED},
+            {"editedAt": BEFORE, "deletedAt": None, "diff": TRACKER},
+        ],
+    )
+    gh.edits[17] = "2026-10-16T05:00:00Z"
+    assert "requirements edited" in relevance_problems(gh, pr())[0]
+
+
+def test_each_tick_of_a_multi_edit_history_is_still_exempt() -> None:
+    """The per-edit comparison must not turn two separate ticks into a requirement change."""
+    gh = FakeGitHub()
+    base = "## Gaps\n\n- [ ] lane A\n- [ ] lane B\n"
+    middle = "## Gaps\n\n- [x] lane A\n- [ ] lane B\n"
+    last = "## Gaps\n\n- [x] lane A\n- [x] lane B\n"
+    edited_issue(
+        gh,
+        [
+            {"editedAt": "2026-10-16T05:00:00Z", "deletedAt": None, "diff": last},
+            {"editedAt": "2026-10-16T04:00:00Z", "deletedAt": None, "diff": middle},
+            {"editedAt": EDITED, "deletedAt": None, "diff": base},
+            {"editedAt": BEFORE, "deletedAt": None, "diff": base},
+        ],
+    )
+    gh.edits[17] = "2026-10-16T05:00:00Z"
+    assert relevance_problems(gh, pr()) == []
+
+
 def test_no_snapshot_of_the_body_at_the_checkpoint_fails_closed() -> None:
     gh = FakeGitHub()
     edited_issue(gh, [{"editedAt": EDITED, "deletedAt": None, "diff": TICKED}])

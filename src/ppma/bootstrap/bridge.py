@@ -69,6 +69,22 @@ class BridgeProcess:
         self._key = ""
         self._lock = asyncio.Lock()
 
+    async def running(self) -> tuple[str, str] | None:
+        """The Bridge's address and key if it is already up; never starts it (#1650).
+
+        The Feed reads apps' confirmations on every refresh: that alone must not start a daemon
+        the owner never asked for. ``None`` means there is no Bridge to ask right now.
+        """
+        if os.environ.get("PPMA_BRIDGE_URL"):
+            try:
+                return await self.endpoint()
+            except BridgeError:
+                return None
+        async with self._lock:
+            if self._process is None or self._process.returncode is not None:
+                return None
+            return self._url, self._key
+
     async def endpoint(self) -> tuple[str, str]:
         """Start only when the local Apps UI is used; ordinary API tests need no daemon."""
         async with self._lock:

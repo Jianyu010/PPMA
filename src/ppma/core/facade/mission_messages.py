@@ -115,6 +115,30 @@ _TERMINAL_RESULTS = frozenset(
 """Control results that end an attempt's pursuit; ``unknown`` and ``applied`` do not."""
 
 
+def _proves_the_stop(
+    control: MissionControl, message: MissionToCore, payload: ControlResultPayload
+) -> bool:
+    """Whether one result, by itself, proves the stop it claims for every attempt it answers.
+
+    The aggregate ``result`` is a claim; the dispositions are the evidence. Reopening a resolved
+    control needs the evidence: a result that names only some of the control's targets, or marks
+    one of them ``unknown``/``failed``, is weaker than what the record already holds (§6.1, F2).
+    """
+    if payload.result is not ControlResultValue.STOPPED:
+        return False
+    if any(item.disposition is not ControlResultValue.STOPPED for item in payload.attempts):
+        return False
+    answered = {item.attempt_id for item in payload.attempts}
+    if message.attempt_id is not None:
+        answered.add(message.attempt_id)
+    targets = _targets(control)
+    if targets:
+        return targets <= answered
+    # A task-wide control names no attempt, so any proven stop answers it; with nothing proven
+    # there is no evidence to reopen it on.
+    return bool(answered) or payload.task_scoped
+
+
 def _targets(control: MissionControl) -> frozenset[str]:
     """The attempt ids a control names, so a result cannot answer for a different one.
 
@@ -589,12 +613,32 @@ class MissionMessages:
                 MissionErrorCode.REFERENCE_UNAVAILABLE,
                 f"no committed control {payload.control_message_id} for task {task.task_id}",
             )
-        if message.owner_epoch not in {control.current_epoch, control.target_epoch}:
+        # A result echoes the epoch the control fenced, never the one the owner moved on to
+        # (§6.1, ADR-0044): accepting the new epoch would let a result about the execution that
+        # replaced the old attempt confirm a stop of that attempt, which is the one thing a
+        # revoke must never relabel. ``target_epoch`` is that fenced epoch for every operation.
+        if message.owner_epoch != control.target_epoch:
             return _refused(
                 message,
                 MissionErrorCode.STALE_OWNER,
                 f"control {control.control_id} targets epoch {control.target_epoch}, "
                 f"not {message.owner_epoch}",
+            )
+        # A control answers once: a second result would regress the state it already reached and
+        # rewrite the dispositions it resolved on, leaving the record claiming an answer the task
+        # never gave (§6.1, #1152). The one exception is an ``unknown`` left open for missing
+        # evidence: a later result that *proves* the stop may still settle it. The proof is
+        # checked, not asserted — the aggregate ``result`` is the sender's word, so a follow-up
+        # that covers part of the targets, or calls one of them ``unknown``, would replace a
+        # proven record with a weaker one while an attempt still reads stopped (F2). A stop of an
+        # attempt no control named belongs on that attempt, not on a control that is done.
+        if control.state.resolved and not (
+            control.state is ControlState.UNKNOWN and _proves_the_stop(control, message, payload)
+        ):
+            return _refused(
+                message,
+                MissionErrorCode.INVALID_MESSAGE,
+                f"control {control.control_id} already ended {control.state.value}",
             )
         now = self._clock()
         records: list[MissionRecord] = []
@@ -653,6 +697,18 @@ class MissionMessages:
                     message,
                     MissionErrorCode.STALE_ATTEMPT,
                     f"control {control.control_id} does not target attempt {attempt.attempt_id}",
+                )
+            # The envelope's epoch only says which task the sender answered for; the attempt's
+            # own epoch says which execution it is. A task-wide control names no attempt, so
+            # without this check a disposition could confirm the stop of the execution that took
+            # over after the fence and settle a pause or revoke on stale evidence (§6.1, F3).
+            # ``_scoped_result`` already holds its single attempt to the same rule.
+            if attempt.owner_epoch != control.target_epoch:
+                return _refused(
+                    message,
+                    MissionErrorCode.STALE_OWNER,
+                    f"attempt {attempt.attempt_id} ran in epoch {attempt.owner_epoch}, "
+                    f"not the control's {control.target_epoch}",
                 )
             # The pair was committed together with the control, so the control's fenced epoch is
             # the authority for its own attempt even after the task's owner moved (§13.2).
@@ -1221,13 +1277,31 @@ class MissionMessages:
         *,
         now: datetime,
     ) -> _Outcome:
-        """Retire a committed route; retiring one never needs a boundary."""
+        """Retire a committed route; retiring one is the current owner's own decision."""
+        # Withdrawing a subscription only removes work, so the grant's liveness is not the fence
+        # here — the owner epoch is. A request from a fenced epoch would end the subscription the
+        # task's current owner still relies on, and a late one would rewrite why a route the
+        # revoke or the task's end already retired went away (§10.1, ADR-0044 §6.1, #1152).
+        if message.owner_epoch != task.owner_epoch:
+            return _refused(
+                message,
+                MissionErrorCode.STALE_OWNER,
+                f"task {task.task_id} is owned by epoch {task.owner_epoch}",
+            )
         existing = await self._record(space, keys.route_key(payload.route_id or ""))
         if not isinstance(existing, MissionRoute) or existing.task_id != task.task_id:
             return _refused(
                 message,
                 MissionErrorCode.REFERENCE_UNAVAILABLE,
                 f"no route {payload.route_id} committed to task {task.task_id}",
+            )
+        if existing.state is RouteState.RETIRED:
+            # Retirement is recorded once with the cause that ended it: a second retire would
+            # replace "revoked" or "completed" with whatever a late sender claims.
+            return _refused(
+                message,
+                MissionErrorCode.INVALID_MESSAGE,
+                f"route {existing.route_id} is already retired",
             )
         retired = existing.model_copy(
             update={

@@ -17,11 +17,11 @@ from pathlib import Path
 import pytest
 
 from ppma.bootstrap.wiring import MISSION_TOOLS
+from ppma.core.mission_control.framing import MISSION_ANSWER_SCHEMA, MISSION_FRAMING
 from ppma.hyper_agent.adapters.agents._sandbox import SandboxUnavailable, confined
 from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
-from ppma.hyper_agent.adapters.harnesses.ask import FRAMING
-from ppma.hyper_agent.adapters.harnesses.workspace import WorkspaceHarness
+from ppma.hyper_agent.adapters.harnesses.workspace import WORKSPACE_RULE, WorkspaceHarness
 from ppma.hyper_agent.ports import Budget, DispatchEnvelope, DispatchOutcome
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.hyper_agent.ports.errors import BudgetExhaustedError
@@ -45,6 +45,8 @@ def _envelope(workspace: Path, seconds: int = 60) -> DispatchEnvelope:
         deadline=None,
         stop_conditions=(),
         workspace=workspace,
+        instructions=MISSION_FRAMING,
+        answer_schema=MISSION_ANSWER_SCHEMA,
     )
 
 
@@ -79,9 +81,21 @@ def test_the_answer_s_files_become_artifacts_of_an_agent_made_for_the_workspace(
     assert result.provenance.adapter == "workspace:fake"
     request = agent.requests[-1]
     assert request.task == "mission.run"
-    assert request.instructions.startswith(FRAMING)
-    assert "current directory" in request.instructions
+    assert request.instructions.startswith(MISSION_FRAMING)
+    assert request.instructions.endswith(WORKSPACE_RULE)
     assert "artifacts" in request.shape.schema["properties"]  # type: ignore[union-attr]
+
+
+def test_the_workspace_schema_extends_the_cores_answer_shape(tmp_path: Path) -> None:
+    """#763: the Core's shape is the base; ``artifacts`` is this harness's own capability."""
+    agent = FakeAgent({"mission.run": {"outcome": "completed", "report": "ok"}}, clock=_clock)
+    harness = WorkspaceHarness(lambda _: agent, clock=_clock)
+    asyncio.run(run_dispatch(harness, _envelope(tmp_path), clock=_clock))
+
+    schema = agent.requests[-1].shape.schema  # type: ignore[union-attr]
+    for name, spec in MISSION_ANSWER_SCHEMA["properties"].items():
+        assert schema["properties"][name] == spec, f"{name} is still the Core's"
+    assert set(schema["properties"]) - set(MISSION_ANSWER_SCHEMA["properties"]) == {"artifacts"}
 
 
 def test_the_workspace_mission_also_carries_the_stop_conditions(tmp_path: Path) -> None:

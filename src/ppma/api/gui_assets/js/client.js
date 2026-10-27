@@ -216,6 +216,20 @@ export const intakeFilters = {
 export const engines = {
   list: (signal) => live("engines", () => call("GET", "/_local/engines", undefined, { signal }), preview.engines.list, PROBE),
   health: (signal) => live("engines", () => call("GET", "/_local/engines/health", undefined, { signal }), preview.engines.list),
+  purposes: {
+    list: (signal) => live(
+      "engines",
+      () => call("GET", "/_local/engines/purposes", undefined, { signal }),
+      preview.engines.purposes,
+    ),
+    set: async (purpose, change) => {
+      if (sources.engines.mode === "preview") await engines.list();
+      if (sources.engines.mode !== "live") {
+        throw new PpmaError(503, t("Connect PPMA before saving advanced model routing."));
+      }
+      return call("PUT", `/_local/engines/purposes/${encodeURIComponent(purpose)}`, change);
+    },
+  },
   dispatch: {
     list: (signal) => live("engines", () => call("GET", "/_local/engines/dispatch", undefined, { signal }), preview.engines.dispatch),
     /** Check one dispatch agent in or out; the next dispatch PPMA runs uses it (#855). */
@@ -635,6 +649,14 @@ export const feed = {
       "feed",
       () => call("POST", `/_local/feed/${encodeURIComponent(id)}/dismiss`),
       () => preview.feed.dismiss(id),
+    ),
+  /** Answer an app's own confirmation (#1650): action allow|dont_allow|dismiss, with the
+   *  `digest` of the words shown, so the app refuses (409) an answer to words since changed. */
+  confirm: (id, action, digest) =>
+    live(
+      "feed",
+      () => call("POST", `/_local/feed/${encodeURIComponent(id)}/confirm`, { action, digest }),
+      () => preview.feed.confirm(id, action),
     ),
   why: (id) =>
     live(

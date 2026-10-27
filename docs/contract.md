@@ -76,7 +76,8 @@ referenced, and PPMA reads them on demand (§5).
 an unknown enum value, reading it as that enum's documented fallback (an enum without one reads as
 if the field were absent). This is what makes additive changes, including a new enum value,
 non-breaking (ADR-0024). Removing or renaming a value stays breaking. Documented fallbacks:
-`StatementOrigin` → `inferred`; `ToolEffect` → `send` (§5). Only a well-formed unknown value
+`StatementOrigin` → `inferred`; `ToolEffect` → `send` (§5); `ClearanceLevel` → `ask` (§6a).
+Only a well-formed unknown value
 falls back: a lowercase letter, then lowercase letters, digits or `_` (`^[a-z][a-z0-9_]*$`,
 `ppma_contracts.base.ENUM_VALUE_PATTERN`); a wrong-case, empty or non-string value still fails
 validation. A reader logs each distinct fallback value once (a WARNING), not on every read.
@@ -172,6 +173,11 @@ AppManifest {
 - `responds_to_ppma` (bool, default `true`): `false` says events of the type report activity the
   app observes (the user's, other people's, bots'), never a response to something PPMA did, so
   PPMA never tells the user it cannot place one (PPMA spec §14 rule 12, ADR-0032 Amendment 3).
+- `x-ppma-carries` (in `input_schema`, optional, `time | title | value`) says what a tool's
+  property carries, for the `limited` clearance (§6a, ADR-0033 decision 9): a property declaring
+  `time` or `title` is kept in a reduced command, and anything else — `value` or no declaration at
+  all — is dropped. It fails closed: an app that declares nothing keeps no property, and a
+  command left with none is held whole, as one is when a required property would go.
 - `holding` (optional) marks a tool that claims a piece of work for PPMA or releases it
   (ADR-0039). Its args name the work's URI; the app settles a race and answers `rejected` when
   the claim lost. A holding tool's `effect` is never `none`.
@@ -191,6 +197,12 @@ AppManifest {
   `truncated` (with zero-based metadata only for an empty file). Directory
   traversal, binary/oversize contents and missing or unauthorized repos fail as tool outcomes.
   This does not assert that a dispatched mission's worktree has been cloned.
+- **Issue reads (#862):** `code.issue_status` (the issue's work URI, or repo and number) is a tool
+  with `effect: none` returning an issue's title, description, state, labels, assignees and author
+  through the linked account's access. The sensor reports an item's title and comments but never
+  its description, so this is how a delegation learns what an issue asks for. The description is
+  cut at 8000 characters with `truncated` saying so; a pull request's number is refused
+  (`code.pr_status` reads those), and the tool writes nothing.
 - **One tool per effect.** `calendar.add_block` and `calendar.delete_block`, not one tool with a
   mode flag — execution thresholds key on the tool name.
 - Resource reads travel over the command channel (`resources.read`), so an app needs no
@@ -280,8 +292,17 @@ Sensing is open: every app feeds one memory. Egress is cleared:
   event type per space (`PUT /v0/spaces/{space}/flow/labels/{type}`); that wins over the
   manifest. An unlabelled event type counts as `health`, `financial` and `personal` at once.
   `general` needs no clearance.
-- **Clearances.** Per space, per `(label, target app)`: `full`, `deny` or `ask` (not decided, the
-  default). Set only by the owner (`PUT /v0/spaces/{space}/flow/clearances/{label}/{target}`);
+- **Clearances.** Per space, per `(label, target app)`: `full`, `limited`, `deny` or `ask` (not
+  decided, the default). `limited` (ADR-0033 decision 9, #446) keeps the values behind the label
+  from the app and lets the rest of the command go: the Core drops every argument whose
+  JSON-Schema property declares no `x-ppma-carries` of `time` or `title` — a property with no
+  declaration carries a value, so it is dropped. A property that would be kept is still dropped
+  when its text copies surface content behind a label the target is not cleared for, and a plan
+  step also drops the arguments recorded as copied when the plan was installed. A required
+  argument that would be dropped holds the command whole, and so do a command with any pair that
+  is not `limited` and one left with no argument at all; what was removed is recorded in the
+  decision basis as a `flow_reduced` ref. Set only by the owner
+  (`PUT /v0/spaces/{space}/flow/clearances/{label}/{target}`);
   PPMA never changes them. Information from an app back to that same app needs none.
 - **The check.** PPMA traces each command through its provenance to the apps and event types
   behind it. A command carrying a label its target is not cleared for is **not issued**: the
@@ -321,7 +342,7 @@ a command, …). Both are optional and may be absent or empty; consumers tolerat
 | `GET` | `/v0/spaces/{space}/plans` | Owner only: `PlansResponse{space, items[{id, version, status: active\|stopped\|ended, title, about[text], ends?, next_step?{at?, what}, steps}]}`: the Commander's plans as the user reads them. `title` is derived from the `about` entries and the next step, never raw ids; `about` holds the entries' texts. |
 | `GET` | `/v0/spaces/{space}/decisions/{decision_id}/explain` | `{decision_id, rationale, basis[{kind, ref, note}], summary?, steps?[{kind, ref, summary}]}` (§7). |
 | `GET` | `/v0/spaces/{space}/flow` | Owner only: `FlowPolicy{space, clearances[{label, target, level, set_at}], labels[{type, sensitivity, set_at}], pending[{label, target, first_held_at, last_held_at, held, example}]}` (§6a). |
-| `PUT` | `/v0/spaces/{space}/flow/clearances/{label}/{target}` | Owner only: `ClearanceRequest{level: full\|deny\|ask}` → `Clearance`; `ask` unpins the pair; any answer clears its pending flow. |
+| `PUT` | `/v0/spaces/{space}/flow/clearances/{label}/{target}` | Owner only: `ClearanceRequest{level: full\|limited\|deny\|ask}` → `Clearance`; `ask` unpins the pair; any answer clears its pending flow. |
 | `PUT` | `/v0/spaces/{space}/flow/labels/{type}` | Owner only: `LabelRequest{sensitivity}` → `LabelSetting`. |
 | `GET` | `/v0/spaces/{space}/holding` | Owner only: `HoldingPolicy{space, default_take_open, apps[{app, take_open, pinned, set_at?, acts_as?}]}`: whether PPMA may take work nobody holds, per registered app (ADR-0039). |
 | `PUT` | `/v0/spaces/{space}/holding/{app}` | Owner only: `TakeOpenRequest{take_open}` → `TakeOpenSetting`. `true` (teammate, the default): PPMA may claim work nobody holds; `false` (delegate): only work the user handed over. A pin is never changed by learning. |
@@ -699,6 +720,15 @@ wall clock (300 s at most) and is refused past 512 MiB; it is moved into `repo/`
 complete, so a resumed attempt keeps the checkout it was working on and never adopts a torn tree.
 A staging failure — no such work tree, an unsafe entry, the bounds — is reviewed as a failed run
 on both the managed and the legacy path; an unusable setting refuses to start.
+
+`PPMA_MISSION_CODE` (`on|off`, default `off`) lets a mission execute in an approved checkout
+(#1466, ADR-0047). With `on`, the checkout is a shallow clone with its own `.git`, its own Git
+identity and a `mission/<dispatch>` branch, and the harness tool scope gains `Bash` for a
+workspace that holds a `.git`. The clone has no remote and no credentials: the mission may run
+commands and commit locally, but cannot push or open a pull request. After the run PPMA collects
+`mission.patch` (the work tree against the clone's base, untracked files included) and
+`mission-commits.txt` as artifacts, so the result stays a proposal the Core reviews. An
+unreadable value refuses to start.
 
 The default server exposes owner-only loopback endpoints (these are not app contract commands):
 `GET /_local/missions?space=me`,

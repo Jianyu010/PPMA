@@ -11,6 +11,7 @@ from ppma_bridge.sdk.login import (
     agent_path,
     install,
     installed,
+    load,
     proxy_environment,
     remove,
 )
@@ -181,3 +182,24 @@ def test_other_systems_are_refused_before_anything_runs(tmp_path: Path) -> None:
 def test_only_set_proxy_variables_are_handed_on() -> None:
     env = {"HTTPS_PROXY": "http://p:1", "no_proxy": "localhost", "HTTP_PROXY": "", "HOME": "/x"}
     assert proxy_environment(env) == {"HTTPS_PROXY": "http://p:1", "no_proxy": "localhost"}
+
+
+def test_load_reads_an_installed_agent_back(tmp_path: Path) -> None:
+    agent = _agent(tmp_path)
+    install(agent, home=tmp_path, uid=501, run=Recorder(), platform="darwin")
+    assert load("com.example.app.login", tmp_path) == agent
+    assert load("com.example.other.login", tmp_path) is None  # no such agent
+
+
+def test_load_refuses_a_plist_that_is_not_ours_or_is_broken(tmp_path: Path) -> None:
+    path = agent_path("com.example.app.login", tmp_path)
+    path.parent.mkdir(parents=True)
+    path.write_bytes(plistlib.dumps({"Label": "com.example.other", "ProgramArguments": ["x"]}))
+    assert load("com.example.app.login", tmp_path) is None
+    path.write_bytes(plistlib.dumps({"Label": "com.example.app.login", "ProgramArguments": "x"}))
+    assert load("com.example.app.login", tmp_path) is None
+    path.write_bytes(b"not a plist")
+    assert load("com.example.app.login", tmp_path) is None
+    # A truncated XML plist raises ExpatError, which is no InvalidFileException (#1700).
+    path.write_bytes(b'<?xml version="1.0"?><plist version="1.0"><dict><key>Label</key><string>x')
+    assert load("com.example.app.login", tmp_path) is None

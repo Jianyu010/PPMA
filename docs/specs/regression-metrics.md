@@ -162,8 +162,11 @@ comparison takes one lock-protected snapshot of validated records **and** audite
 for all cases before computing any deltas. Concurrent imports or baseline resets therefore
 cannot mix pre-change and post-change histories within one scenario report. Standalone case
 comparisons use the same snapshot path; resets serialize with imports and readers. This
-guarantees a consistent view of cooperating history writers, not provenance for untrusted
-external artifacts. The report carries
+rejects symlinked history roots and `records/` or `resets/` subdirectories on both
+POSIX shared-lock reads and portable-lock writes, so comparison never intentionally follows
+an external metrics directory. It guarantees a consistent view of cooperating history writers,
+not provenance for untrusted external artifacts or protection against non-cooperating
+filesystem mutations. The report carries
 the candidate SHA and run once, each case's identity (`case_id`, fixture `case_hash`,
 `cost_model_revision`), its own `baseline_count`/five, and only its flagged deltas. The Markdown is
 a case table followed by a WARN/CRITICAL/NOISY delta table; metrics that are `UNCALIBRATED`
@@ -338,3 +341,21 @@ cannot manufacture genuine Actions artifacts. Synthetic offline tests use
 fake GitHub responses and never count as acceptance evidence. A real
 five-run comparison, CPU/RSS measurement, #1288 physical E2E and #1283
 owner-approved policy remain required before #1287 can close.
+
+## History path safety (2026-10-27, #1287)
+
+Portable metric histories reject symlinked or Windows NTFS junction-backed
+history roots and `records/` or `resets/` subdirectories. Writers validate
+these paths both before and after acquiring the portable directory lock and
+POSIX exclusive lock, and reject a history-root identity change while waiting.
+The read-only POSIX snapshot path retains its shared lock and validates the
+subdirectories before loading. Offline tests exercise junction detection, a
+real Windows junction when a Windows runner is available, and deterministic
+directory/link swaps during lock acquisition.
+
+These are **fail-closed cooperative-history guards**, not a sandbox against
+a malicious same-user process that can replace directories *after* validation.
+For stronger hostile-writer isolation, use a protected artifact directory or
+descriptor-relative, no-follow file operations. None of this establishes a
+real three-repeat Nightly `run.json`, authenticated five-run baseline or
+release-blocking performance policy; metrics remain advisory.

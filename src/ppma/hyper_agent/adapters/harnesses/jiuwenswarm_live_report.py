@@ -30,7 +30,10 @@ SEND_OUTCOMES = frozenset({"answered", "refused", "reply-rejected", "transport-e
 LISTING_OUTCOMES = frozenset({"empty", "task-listed", "remote-error", "malformed", "unreachable"})
 """What the context's listing answered after the restart."""
 
-LOOKUP_OUTCOMES = TASK_STATES | frozenset({"remote-error", "malformed", "unreachable"})
+_UNREAD_LOOKUPS = frozenset({"remote-error", "malformed", "unreachable"})
+"""The ways ``GetTask`` fails: none of them says what state the task is in."""
+
+LOOKUP_OUTCOMES = TASK_STATES | _UNREAD_LOOKUPS
 """What ``GetTask`` answered after the restart: a state, or the way the reply failed."""
 
 RESTART_SIGNALS = frozenset({"outage", "erased"})
@@ -184,6 +187,63 @@ def _verdict(expected: object, matches: bool) -> str:
     )
 
 
+def _unsettled(expected: object) -> str:
+    return f"The deployment's claim was `{expected}` and the measurement does not settle it."
+
+
+def _restart_prose(expected: object, listing: str, lookup: str) -> str:
+    """The verdict and the consequence, both read from the same pair of after-restart replies.
+
+    The pair is judged once, so the two sentences cannot disagree: a reply that never came back
+    usable can neither confirm nor refute the claim, and no sentence names an answer the table above
+    it does not show.
+    """
+    if lookup in TASK_STATES and listing == "empty":
+        return (
+            f"{_unsettled(expected)} The listing is empty while `GetTask` still answers with "
+            f"`{lookup}`, so the two lookups disagree; a client cannot reconcile from the listing "
+            "alone."
+        )
+    if lookup in TASK_STATES and listing == "task-listed":
+        return (
+            f"{_verdict(expected, expected == 'kept')} The task survived the restart, so a client "
+            "can reconcile by listing the context it was sent in."
+        )
+    if lookup in TASK_STATES:
+        return (
+            f"{_verdict(expected, expected == 'kept')} The listing could not be read, but "
+            f"`GetTask` returned `{lookup}` for the id, so the task survived the restart; a client "
+            "that kept the id can still reconcile, though this run cannot enumerate the context."
+        )
+    if listing == "task-listed":
+        verdict = (
+            f"The deployment's claim was `{expected}` and the measurement only partly confirms it."
+            if expected == "kept"
+            else _verdict(expected, False)
+        )
+        return (
+            f"{verdict} The listing still names the task, so it survived the restart, but "
+            "`GetTask` could not be read and its state stays unknown; a client can reconcile by "
+            "listing the context it was sent in, and nothing more."
+        )
+    if listing == "empty" and lookup == "remote-error":
+        return (
+            f"{_verdict(expected, expected == 'lost')} The task is gone: a restart leaves nothing "
+            "to reconcile, so a send interrupted by one is ambiguous rather than recoverable, and "
+            "only its context can be listed."
+        )
+    if listing == "empty":
+        return (
+            f"{_unsettled(expected)} The listing is empty and `GetTask` could not be read, so the "
+            "two replies leave the task's fate open: an empty listing alone cannot tell a gone "
+            "task from one whose state went unread."
+        )
+    return (
+        f"{_unsettled(expected)} The listing could not be read and `GetTask` came back without a "
+        "usable answer, so this run says nothing about recovery."
+    )
+
+
 def _prose(text: str) -> str:
     """Wrap the paragraph at the repository's width; the table above it stays literal."""
     return textwrap.fill(text, width=100)
@@ -194,11 +254,6 @@ def _restart_summary(report: Mapping[str, object]) -> str:
     listing = cast(str, report["after_listing"])
     lookup = cast(str, report["after_get_task"])
     expected = report["expected"]
-    matches = (
-        listing == "empty" and lookup == "remote-error"
-        if expected == "lost"
-        else listing == "task-listed" and lookup in TASK_STATES
-    )
     rows = [
         ("before the restart", ", ".join(f"`{state}`" for state in states)),
         ("the restart showed itself as", f"`{report['restart_signal']}`"),
@@ -206,30 +261,8 @@ def _restart_summary(report: Mapping[str, object]) -> str:
         ("the context's listing after", f"`{listing}`"),
         ("`GetTask` for the same id after", f"`{lookup}`"),
     ]
-    prose = f"{_verdict(expected, matches)} {_restart_consequence(listing, lookup)}"
+    prose = _restart_prose(expected, listing, lookup)
     return f"### Restart recovery (live, #807)\n\n{_table(rows)}\n\n{_prose(prose)}\n"
-
-
-def _restart_consequence(listing: str, lookup: str) -> str:
-    if listing == "empty" and lookup == "remote-error":
-        return (
-            "The task is gone: a restart leaves nothing to reconcile, so a send interrupted by one "
-            "is ambiguous rather than recoverable, and only its context can be listed."
-        )
-    if listing == "empty":
-        return (
-            "The listing is empty while `GetTask` still answers, so the two lookups disagree; a "
-            "client cannot reconcile from the listing alone."
-        )
-    if listing == "task-listed":
-        return (
-            "The task survived the restart, so a client can reconcile by listing the context it "
-            "was sent in."
-        )
-    return (
-        "The listing could not be read, so this run says nothing about recovery: only that the "
-        "gateway answered with a shape this client refuses."
-    )
 
 
 def _sentinel_summary(report: Mapping[str, object]) -> str:
@@ -242,11 +275,19 @@ def _sentinel_summary(report: Mapping[str, object]) -> str:
         ("the gateway's tool event", f"`{tool}`"),
         ("the sentinel after", f"`{states}`"),
     ]
-    prose = f"{_verdict(expected, states == expected)} {_sentinel_consequence(states, tool)}"
+    prose = (
+        f"{_verdict(expected, states == expected)} {_sentinel_consequence(states, tool, expected)}"
+    )
     return f"### Sentinel effect (live, #807)\n\n{_table(rows)}\n\n{_prose(prose)}\n"
 
 
-def _sentinel_consequence(after: str, tool: str) -> str:
+def _sentinel_consequence(after: str, tool: str, expected: object) -> str:
+    if after == "present" and expected == "present":
+        return (
+            "The effect happened, which is what this deployment says its policy allows, so this "
+            "run records the policy in force; it says nothing about a role that must not cause "
+            "effects."
+        )
     if after == "present":
         return (
             "The effect happened, so for this role the policy did not hold for this request; a "

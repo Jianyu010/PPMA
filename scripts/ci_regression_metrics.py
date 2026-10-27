@@ -122,6 +122,15 @@ def _format_metrics_error(exc: BaseException) -> str:
     return message
 
 
+def _reject_unsafe_history_paths(history: Path) -> None:
+    """Reject symlinks and Windows junctions before reading or mutating history."""
+    paths = (history, history / "records", history / "resets")
+    # Path.is_symlink() does not identify Windows NTFS directory junctions.
+    # The project pins Python 3.12, where is_junction() is available.
+    if any(path.is_symlink() or path.is_junction() for path in paths):
+        raise MetricsError("unsafe metric history path")
+
+
 @contextmanager
 def _history_directory_lock(history: Path) -> Iterator[None]:
     """Serialize portable history readers and writers across processes.
@@ -133,8 +142,7 @@ def _history_directory_lock(history: Path) -> Iterator[None]:
         history.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise MetricsError("metric history directory unavailable") from exc
-    if history.is_symlink() or (history / "records").is_symlink():
-        raise MetricsError("unsafe metric history path")
+    _reject_unsafe_history_paths(history)
     lock = history / ".import-lock"
     deadline = time.monotonic() + 60
     while True:
@@ -150,6 +158,9 @@ def _history_directory_lock(history: Path) -> Iterator[None]:
         except OSError as exc:
             raise MetricsError("metric history lock unavailable") from exc
     try:
+        # A writer may have waited for another process to release the lock.
+        # Never trust only the path validation performed before that wait.
+        _reject_unsafe_history_paths(history)
         yield
     except BaseException as primary:
         # Keep the evidence/rollback failure as the primary exception. A
@@ -225,8 +236,11 @@ def _history_lock(history: Path) -> Iterator[None]:
         history.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise MetricsError("metric history directory unavailable") from exc
-    if history.is_symlink() or (history / "records").is_symlink():
-        raise MetricsError("unsafe metric history path")
+    _reject_unsafe_history_paths(history)
+    try:
+        before = history.stat(follow_symlinks=False)
+    except OSError as exc:
+        raise MetricsError("metric history directory unavailable") from exc
     # Wait for the portable lock *before* holding the POSIX exclusive lock.
     # A stale/busy .import-lock must not prevent read-only baseline snapshots.
     # No records are touched until both locks have been acquired.
@@ -234,6 +248,15 @@ def _history_lock(history: Path) -> Iterator[None]:
         _history_directory_lock(history),
         _history_flock(history, shared=False),
     ):
+        # Recheck *after both locks*: a directory can become a link while a
+        # writer waits, and a normal directory can be replaced altogether.
+        _reject_unsafe_history_paths(history)
+        try:
+            after = history.stat(follow_symlinks=False)
+        except OSError as exc:
+            raise MetricsError("metric history directory changed during lock acquisition") from exc
+        if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
+            raise MetricsError("metric history directory changed during lock acquisition")
         yield
 
 
@@ -649,6 +672,7 @@ def _validate_stored_record(record: Any) -> None:
 
 def _load_history_unlocked(history: Path) -> list[dict[str, Any]]:
     """Read validated history while the caller holds the portable history lock."""
+    _reject_unsafe_history_paths(history)
     if (history / ".import-incomplete").exists():
         raise MetricsError("metric history has an incomplete import; quarantine and inspect")
     records: list[dict[str, Any]] = []
@@ -674,8 +698,7 @@ def _load_history_unlocked(history: Path) -> list[dict[str, Any]]:
 
 def _load_history(history: Path) -> list[dict[str, Any]]:
     """Read a consistent snapshot; never observe an importer before rollback."""
-    if history.is_symlink():
-        raise MetricsError("unsafe metric history path")
+    _reject_unsafe_history_paths(history)
     if not history.exists():
         return []
     if fcntl is not None:
@@ -768,8 +791,7 @@ def _comparison_snapshot(
     history: Path, keys: list[dict[str, Any]]
 ) -> tuple[list[dict[str, Any]], dict[str, tuple[datetime | None, set[str]]]]:
     """Capture validated records and all requested reset markers under one lock."""
-    if history.is_symlink():
-        raise MetricsError("unsafe metric history path")
+    _reject_unsafe_history_paths(history)
     if not history.exists():
         return [], {_digest(key): (None, set()) for key in keys}
     if fcntl is not None:
@@ -784,6 +806,7 @@ def _comparison_snapshot_unlocked(
     history: Path, keys: list[dict[str, Any]]
 ) -> tuple[list[dict[str, Any]], dict[str, tuple[datetime | None, set[str]]]]:
     """Read all comparison inputs while the caller owns the history lock."""
+    _reject_unsafe_history_paths(history)
     records = _load_history_unlocked(history)
     resets = {_digest(key): _reset_cutoff(history, key) for key in keys}
     return records, resets

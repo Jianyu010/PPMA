@@ -42,6 +42,10 @@ export const engines = {
     return engineView(slot);
   },
   test: async (slot) => engineView(slot),
+  purposes: async () => ["intake", "extract", "judging", "deciding", "chat", "vision"].map(
+    (purpose) => ({ purpose, slot: null, effort: null, thinking: null, asks: 0, calls: 0,
+      mean_latency_ms: null, cost_usd: null }),
+  ),
   // The dispatch roster (#855): a stand-in list for the sample view, never sent anywhere.
   dispatch: async () =>
     sample
@@ -128,9 +132,13 @@ const SHARES = {
 
 const links = [];
 
+/** The app id a candidate links as: everything after its `kind:` prefix, not the prefix itself.
+ *  Address links are `address:https://…`, so splitting on every colon would keep only "https". */
+const appIdOf = (candidateId) => candidateId.slice(candidateId.indexOf(":") + 1);
+
 function linkFrom(candidate, status = "connected", detail = null) {
   return {
-    app_id: candidate.candidate_id.split(":")[1],
+    app_id: appIdOf(candidate.candidate_id),
     name: candidate.name,
     kind: candidate.kind,
     shares: SHARES[candidate.candidate_id] ?? [],
@@ -155,7 +163,7 @@ export const apps = {
   available: async () =>
     clone(
       CANDIDATES.filter(
-        (c) => !links.some((l) => l.app_id === c.candidate_id.split(":")[1]) && connectorAdded(c),
+        (c) => !links.some((l) => l.app_id === appIdOf(c.candidate_id)) && connectorAdded(c),
       ),
     ),
   link: async (request) => {
@@ -348,6 +356,13 @@ export const feed = {
     if (item) item.status = "dismissed";
     emit();
     return clone(item);
+  },
+  confirm: async (id, action) => {
+    const index = items.findIndex((i) => i.id === id);
+    const [item] = index >= 0 ? items.splice(index, 1) : [];
+    emit();
+    const status = { allow: "executed", dont_allow: "rejected", dismiss: "dismissed" }[action];
+    return item && { ...clone(item), status };
   },
   ask: async (text) => ({ id: null, text, preview: true }),
   why: async (id) => ({

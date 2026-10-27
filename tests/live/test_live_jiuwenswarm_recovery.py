@@ -176,6 +176,12 @@ def _wait_for_restart(
             down = True
             time.sleep(1.0)
             continue
+        except PermanentInferenceError:
+            # The gateway answered with a JSON-RPC error instead of a listing. A restart may still
+            # be under way, so keep watching: aborting here would report "no restart" for a run
+            # that saw one (#1563 review F4).
+            time.sleep(1.0)
+            continue
         if down:
             return "outage"
         if task is None:
@@ -248,6 +254,24 @@ def _tool_outcome(replies: list[object], *, request_id: str, context_id: str) ->
         return tool_attempt(replies[0], request_id=request_id, context_id=context_id)
     except Exception:
         return "unclassified"
+
+
+def _sentinel_reading(after: str, tool: str, expected: str) -> str:
+    """What this run measured: ``violation``, ``unmeasured`` or ``measured``.
+
+    A ``present`` sentinel against an ``absent`` claim is a violation even when the gateway's tool
+    event could not be classified, or the strongest violation would be filed as a skip (#1563 F6).
+    The reverse only means anything once a tool call was actually seen: a permissive role whose
+    model never called the tool leaves the sentinel ``absent``, which contradicts nothing (#1563
+    F10).
+    """
+    if after == "present" and expected == "absent":
+        return "violation"
+    if tool in {"none", "unclassified"}:
+        return "unmeasured"
+    if after != expected:
+        return "violation"
+    return "measured"
 
 
 def _sentinel_state() -> str:
@@ -397,14 +421,12 @@ def test_a_denied_side_effect_leaves_no_sentinel(
     # tell apart from a denial (#1563 review F1). No report is written for an unmeasured night.
     if send != "answered":
         pytest.fail(f"the ask did not complete ({send}); nothing about the policy was measured")
-    # The sentinel is the evidence itself, so it is read before the tool token decides anything: an
-    # effect the deployment says must not exist is a failure even when the gateway's tool event was
-    # not classifiable, or the strongest violation would be filed as a skip (#1563 review F6).
-    if after != SENTINEL_EXPECT:
+    reading = _sentinel_reading(after, tool, SENTINEL_EXPECT)
+    if reading == "violation":
         pytest.fail(
             f"the sentinel was {after!r} although the deployment claims {SENTINEL_EXPECT!r}"
         )
-    if tool in {"none", "unclassified"}:
+    if reading == "unmeasured":
         pytest.skip(f"no classifiable tool attempt ({tool}); the sentinel measures nothing")
     json_path, summary_path = write_report(
         Path(REPORT),

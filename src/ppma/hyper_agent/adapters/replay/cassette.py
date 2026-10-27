@@ -113,17 +113,28 @@ class UsagePayload(_Payload):
     """A flattened ``ppma.hyper_agent.ports.Usage`` for the cassette: tokens, no dollar figure.
 
     Cassettes recorded before #367 also hold ``cost_usd``; it is accepted and dropped, so they
-    still load.
+    still load. Missing cache token counts in older cassettes mean unknown, not zero.
     """
 
     input_tokens: int = 0
     output_tokens: int = 0
+    cache_read_tokens: int | None = None
+    cache_write_tokens: int | None = None
 
     @model_validator(mode="before")
     @classmethod
     def _drop_dollar_cost(cls, value: Any) -> Any:
         if isinstance(value, dict) and "cost_usd" in value:
             return {key: item for key, item in value.items() if key != "cost_usd"}
+        return value
+
+    @field_validator("cache_read_tokens", "cache_write_tokens", mode="before")
+    @classmethod
+    def _cache_counts_valid(cls, value: Any) -> int | None:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError("cache usage counts must be non-negative integers or None")
         return value
 
     @field_validator("input_tokens", "output_tokens")
@@ -161,6 +172,8 @@ def usage_payload(usage: Usage) -> UsagePayload:
     return UsagePayload(
         input_tokens=usage.input_tokens,
         output_tokens=usage.output_tokens,
+        cache_read_tokens=usage.cache_read_tokens,
+        cache_write_tokens=usage.cache_write_tokens,
     )
 
 
@@ -169,6 +182,8 @@ def usage_from_payload(payload: UsagePayload) -> Usage:
     return Usage(
         input_tokens=payload.input_tokens,
         output_tokens=payload.output_tokens,
+        cache_read_tokens=payload.cache_read_tokens,
+        cache_write_tokens=payload.cache_write_tokens,
     )
 
 

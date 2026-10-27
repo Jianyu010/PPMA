@@ -29,8 +29,9 @@
 #   PPMA_NO_OPEN=1       don't open PPMA at the end
 #   PPMA_CONNECTORS="eventkit code obsidian"
 #                        also install these standalone connectors, each as its own tool (#627,
-#                        ADR-0037). Login-start connectors are configured on macOS; Obsidian and
-#                        Anki are manual-start because their vault and decks must be explicitly
+#                        ADR-0037). Login-start connectors are configured on macOS; Obsidian
+#                        starts at login once `ppma-obsidian --vault PATH --login on` saved its
+#                        vaults (#1686), Anki is manual-start because its decks must be explicitly
 #                        selected. Installed connectors upgrade on every re-run.
 # Flags:
 #   --uninstall          remove the app, the `ppma` command and standalone connectors; keeps
@@ -90,8 +91,8 @@ if [ "${1:-}" = "--uninstall" ]; then
       name="${dist#ppma-connector-}"
       say "Removing the $name connector (its data and link are kept)"
       case "$name" in
-        # Manual-start connectors have no login agent, so --login would be a usage error.
-        obsidian | anki) ;;
+        # A manual-start connector has no login agent, so --login would be a usage error.
+        anki) ;;
         *)
           if [ "$PLATFORM" = darwin ] && [ -x "$(uv tool dir --bin)/ppma-$name" ]; then
             "$(uv tool dir --bin)/ppma-$name" --login off || warn "could not stop the $name connector"
@@ -103,7 +104,7 @@ if [ "${1:-}" = "--uninstall" ]; then
     say "Removing the ppma command"
     uv tool uninstall ppma >/dev/null 2>&1 || true
   fi
-  rm -f "$CONFIG_DIR/desktop.json"
+  # desktop.json holds the port, auth mode and the app's own settings; keep it as promised (#344).
   say "Done. Your settings and data in $CONFIG_DIR were kept; delete that folder to remove them too."
   exit 0
 fi
@@ -244,6 +245,10 @@ need unzip
 
 # ------------------------------------------------------------------ 2. uv
 
+# The PATH this shell started with. uv is set up here without touching shell startup files, so
+# whether a new terminal finds `ppma` depends on this PATH, not the one this script adjusts (#344).
+PATH_AT_START="$PATH"
+
 # After the hand-over, so the installer being installed owns its prerequisites too (#659).
 if ! command -v uv >/dev/null 2>&1; then
   if [ -x "$HOME/.local/bin/uv" ]; then
@@ -325,6 +330,13 @@ uv tool install --force --quiet --python 3.12 --with "keyring>=25.0" \
   "$WORK"/wheels/ppma-[0-9]*.whl
 PPMA_BIN="$(uv tool dir --bin)/ppma"
 [ -x "$PPMA_BIN" ] || die "ppma was not installed where expected ($PPMA_BIN)"
+# uv is installed without modifying shell startup files. The desktop finds ppma by absolute path,
+# but say how to use the command in a new terminal (#344). Ask the PATH the shell started with: the
+# one above has just gained uv's bin directory, where ppma usually lands.
+case ":$PATH_AT_START:" in
+  *:"$(dirname "$PPMA_BIN")":*) ;;
+  *) warn "To run 'ppma' from a new terminal, add $(dirname "$PPMA_BIN") to your PATH (or run 'uv tool update-shell')." ;;
+esac
 
 # Connectors are offered, not installed (#543): their wheels go into the tool environment, and the
 # owner adds one from Configure app, which installs it in the bridge. Core ppma depends on none.

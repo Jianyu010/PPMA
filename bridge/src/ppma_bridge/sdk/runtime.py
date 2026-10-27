@@ -95,6 +95,8 @@ class Confirmation:
     decision_id: str | None = None
     """The issuing decision, so a UI can offer "Why?" (``explain``, #621)."""
     space: str | None = None
+    occurred_at: datetime | None = None
+    """When PPMA issued the command, so a list of confirmations can be ordered (#1650)."""
 
 
 @dataclass(frozen=True)
@@ -565,6 +567,7 @@ class AppRuntime:
                     expires_at=command.expires_at,
                     decision_id=command.decision_id,
                     space=command.space,
+                    occurred_at=command.occurred_at,
                 )
             )
         return confirmations
@@ -967,6 +970,23 @@ class AppRuntime:
         if client.app != self._manifest.app or client.space != self._space:
             raise ValueError("a paired client must keep the app identity and space")
         self._client = client
+
+    def replace_manifest(self, manifest: AppManifest) -> None:
+        """Adopt a new declaration of the same app while it runs (#1702).
+
+        An app whose tools describe what it was configured with (the Obsidian write tools name
+        the selected vaults) changes its manifest when that configuration changes. The new
+        manifest routes and validates commands from now on and seeds policy for any new tool;
+        it reaches PPMA through :meth:`register` or the next start.
+        """
+        if manifest.app != self._manifest.app:
+            raise ValueError("a replacement manifest must keep the app identity")
+        self._manifest = manifest
+        self._store.seed_policy(PolicyEntry.from_tool(tool) for tool in manifest.tools)
+
+    async def register(self) -> None:
+        """Send the current manifest to PPMA once; a failure is the caller's to handle."""
+        await self._client.register_manifest(self.manifest)
 
     def close(self) -> None:
         """Close the durable store. The injected client is the caller's to close."""

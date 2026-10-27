@@ -279,6 +279,11 @@ def _rules_from(patterns: tuple[str, ...]) -> tuple[IgnoreRule, ...]:
     return tuple(rules)
 
 
+def vault_id_for(resolved: Path) -> str:
+    """The stable id of a canonical vault root: 24 hex digits of its case-folded path."""
+    return hashlib.sha256(str(resolved).casefold().encode("utf-8")).hexdigest()[:24]
+
+
 class Scanner:
     """Poll one explicitly selected vault without following symlinks or indexing config files."""
 
@@ -300,7 +305,7 @@ class Scanner:
         if not resolved.is_dir():
             raise ScanError("each --vault path must be a directory")
         self.root = resolved
-        self.vault_id = hashlib.sha256(str(resolved).casefold().encode("utf-8")).hexdigest()[:24]
+        self.vault_id = vault_id_for(resolved)
         self.max_files = max_files
         self.max_note_bytes = max_note_bytes
         self.include_excerpts = include_excerpts
@@ -521,6 +526,7 @@ class Scanner:
                         "obsidian.note_excluded",
                         {
                             "vault_id": self.vault_id,
+                            "vault_label": self.root.name,
                             "note_id": old.note_id,
                             "path": relative,
                             "reason": reason,
@@ -576,6 +582,7 @@ class Scanner:
                     "obsidian.note_deleted",
                     {
                         "vault_id": self.vault_id,
+                        "vault_label": self.root.name,
                         "note_id": note.note_id,
                         "path": relative,
                         "title": note.title,
@@ -949,6 +956,7 @@ class Scanner:
         """Build the bounded event payload; the content hash and full note body stay local."""
         payload: dict[str, Any] = {
             "vault_id": self.vault_id,
+            "vault_label": self.root.name,
             "note_id": note.note_id,
             "path": note.path,
             "title": note.title,

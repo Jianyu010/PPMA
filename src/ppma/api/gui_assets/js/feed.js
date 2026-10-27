@@ -6,7 +6,12 @@ import { locale, t, tn, tx } from "./i18n.js";
 import { busyLabel, busyProps, spinner } from "./pending.js";
 import { modelCopy, onModelChange } from "./readiness.js";
 
-const KIND_ICON = { notification: "bell", question: "ask", brief: "brief", request: "check", answer: "brief" };
+const KIND_ICON = { notification: "bell", question: "ask", confirmation: "ask", brief: "brief", request: "check", answer: "brief" };
+// What the owner answers to an app's own confirmation (#1650), by the choice's own label: a
+// question may offer only some of them (Obsidian's "cannot show you" offers no Allow, #1660 F2).
+const CONFIRM_ACTIONS = { Allow: "allow", "Don't allow": "dont_allow" };
+/** Waits for the owner: an open question PPMA asked, or an app asking before it acts (#1650). */
+const waiting = (i) => (i.kind === "question" || i.kind === "confirmation") && i.status === "pending";
 const BODY_PREVIEW_LIMIT = 240;
 // The request box waits this long for PPMA to take a request in (a local write, normally a few
 // milliseconds) before it says it could not confirm the send (#739).
@@ -64,7 +69,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
     const today = new Date();
     const hour = Number(new Intl.DateTimeFormat("en-US", inZone({ hour: "numeric", hourCycle: "h23" })).format(today));
     const greeting = hour < 5 ? t("Good night.") : hour < 12 ? t("Good morning.") : hour < 18 ? t("Good afternoon.") : t("Good evening.");
-    const pending = items.filter((i) => i.kind === "question" && i.status === "pending").length;
+    const pending = items.filter(waiting).length;
     return h(
       "header",
       { class: "feed-head" },
@@ -186,7 +191,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
       h("p", { class: "message error", role: "alert" }, `${title}: ${errors.get(id)}`));
     if (visible.length === 0) return notices.length
       ? h("div", { class: "feed-body" }, notices, emptyState()) : emptyState();
-    const needs = visible.filter((i) => i.kind === "question" && i.status === "pending");
+    const needs = visible.filter(waiting);
     const rest = visible.filter((i) => !needs.includes(i));
     return h(
       "div",
@@ -281,7 +286,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
         item.severity !== "info" && h("span", { class: `sev-pill sev-${item.severity}` }, SEVERITY_TEXT[item.severity] ?? item.severity),
       ),
       h("h3", { class: "card-title" }, item.title),
-      fullBody && h("p", { class: `card-body${longBody && !openDetails.has(item.id) ? " card-body-preview" : ""}` },
+      fullBody && h("p", { class: `card-body${item.kind === "confirmation" ? " card-body-exact" : ""}${longBody && !openDetails.has(item.id) ? " card-body-preview" : ""}` },
         longBody && !openDetails.has(item.id) ? `${fullBody.slice(0, BODY_PREVIEW_LIMIT).trimEnd()}…` : fullBody),
       artifactActions(item, fullBody),
       item.kind === "question" && item.status === "pending" &&
@@ -301,6 +306,11 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
                     : tx("Received. PPMA is acting on your reply: {answer}", { answer: submitting.get(item.id).answer?.answer ?? "" }),
             )
           : questionActions(item)),
+      item.kind === "confirmation" && item.status === "pending" &&
+        (submitting.has(item.id)
+          ? h("p", { class: "card-answer muted", "aria-live": "polite", "aria-busy": "true" }, spinner(), " ",
+              tx("Telling {app}: {answer}", { app: item.app, answer: submitting.get(item.id).answer?.answer ?? "" }))
+          : confirmActions(item)),
       item.kind === "request" && requestStatus(item),
       errors.has(item.id) && h("p", { class: "message error" }, errors.get(item.id)),
       answered && item.answer && h("p", { class: "card-answer" }, icon("check", 14), ...tx("You answered: {answer}", { answer: item.answer.answer })),
@@ -339,6 +349,14 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
           h("button", { class: "link-btn", type: "button", onclick: () => submitDismiss(item.id) }, t("Dismiss")),
         ["notification", "brief"].includes(item.kind) && item.status === "delivered" &&
           h("button", { class: "link-btn", type: "button", onclick: () => dismissShown(item.id) }, t("Dismiss")),
+        item.kind === "confirmation" &&
+          item.status === "pending" && !submitting.has(item.id) &&
+          h("button", {
+            class: "link-btn",
+            type: "button",
+            title: t("Put it away without deciding. Nothing is done."),
+            onclick: () => submitConfirm(item, "dismiss", t("Dismiss")),
+          }, t("Dismiss")),
       ),
       longBody && h("span", { id: detailsId, class: "sr-only" },
         openDetails.has(item.id) ? t("Full message is shown above.") : t("Opens the full message.")),
@@ -405,6 +423,48 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
           h("button", { class: "btn", type: "submit" }, t("Send")),
         ),
     );
+  };
+
+  // An app's own confirmation (#1650): its buttons say what each does; the answer goes to the app.
+  const confirmActions = (item) =>
+    h(
+      "div",
+      { class: "card-actions" },
+      (item.choices ?? []).map((choice) => {
+        const action = Object.hasOwn(CONFIRM_ACTIONS, choice.label) ? CONFIRM_ACTIONS[choice.label] : null;
+        return action && h(
+          "button",
+          {
+            class: action === "allow" ? "btn btn-primary" : "btn",
+            type: "button",
+            title: choice.effect || undefined,
+            onclick: () => submitConfirm(item, action, choice.label),
+          },
+          choice.label,
+        );
+      }),
+    );
+
+  const submitConfirm = async (item, action, label) => {
+    const pending = beginPending(item.id, "sending", { answer: label });
+    if (!pending) return;
+    try {
+      const done = await feed.confirm(item.id, action, item.digest);
+      if (submitting.get(item.id) !== pending) return;
+      clearSubmitting(item.id);
+      if (!["executed", "modified", "rejected", "dismissed"].includes(done?.status)) {
+        // The owner said yes and the app could not do it, or it ran out meanwhile: say so.
+        rememberDetached(item.id);
+        errors.set(item.id, tx("{app} did not do it: {status}", { app: item.app, status: done?.status ?? "" }));
+      }
+    } catch (error) {
+      if (submitting.get(item.id) !== pending) return;
+      clearSubmitting(item.id);
+      rememberDetached(item.id);
+      errors.set(item.id, t("Not sent: {error}", { error: error?.message ?? error }));
+    }
+    draw();
+    await refresh();
   };
 
   const sizeReply = (field) => {
@@ -651,6 +711,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
 
 function labelFor(item) {
   if (item.kind === "question") return t("Question");
+  if (item.kind === "confirmation") return tx("{app} asks first", { app: item.app });
   if (item.kind === "brief") return t("Brief");
   if (item.kind === "request") return t("You asked");
   if (item.kind === "answer") return t("Answer");

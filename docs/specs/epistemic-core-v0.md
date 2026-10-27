@@ -478,8 +478,11 @@ entry and is not a deterministic merge rule. Promotion, TTL, salience and pin po
 - `about` binds each command, dispatch and plan to the entries it serves. Answers come back to
   those entries' open work, and the next wake continues the plan instead of re-deriving it (#254).
 - `premises` names what must be true for a command to be right: entries or open work. Each must
-  resolve to an active, placed entry or a work record in view; a command with one that does not
-  is withheld as unmet with the premise named (#262).
+  resolve to an active, placed entry, a work record in view, an answered ask, or a `user.request`
+  among the events that woke the decision (#1695: the request is shown on its wake, §14 rule 2,
+  so its event id is a premise and an `about` even when intake kept a fact from it and no entry
+  or work record holds it); a command with one that does not is withheld as unmet with the
+  premise named (#262).
 - An `expires_at` the Commander sets for a `ui.ask` is capped at the expiry policy's lifetime for
   it (24 h by default, ADR-0011): the desktop question window closes at the expiry it is given
   even while the feed cannot be read, so a model may shorten a question's life, never stretch it
@@ -808,7 +811,8 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     about one, such an effect with no `about` is withheld too; and when no `ui.*` command names
     it on the wake of the commit that marked it, the Core adds a `ui.notify` to the app the
     event came in, once (an unregistered app is recorded as unmet, never replaced by another
-    app). A command whose `premises` do not resolve is withheld (§8.2).
+    app). A command whose `premises` do not resolve is withheld (§8.2); the id of a
+    `user.request` among the waking events resolves (#1695), any other event id does not.
 13. **A command never carries a label its target is not cleared for** (ADR-0033). Every entry
     records the `(app, type)` of the events that shaped it (`shaped_by`, never rendered). A
     command's flow is that of the entries it binds (`about`, `premises`, and what they link to)
@@ -817,15 +821,34 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     effect steps are checked at install and inside the commit of every fire. A command with a
     `(source app, label)` its target is not cleared for (not its own app, not `general`, not
     pinned `full` by the owner) is withheld as unmet; an undecided pair is recorded as a pending
-    flow.
+    flow. The owner's `limited` clearance (ADR-0033 decision 9) reduces instead of withholding:
+    a command whose every uncleared pair is `limited` goes out without the arguments that carry
+    values. A property of the tool's `input_schema` declaring `x-ppma-carries: time` or `title`
+    is kept; a property declaring `value`, or declaring nothing, is dropped — the hint fails
+    closed, so an app that says nothing keeps nothing. A kept property is dropped too when its
+    text copies content behind a label the target is not cleared for (rule 12): the hint says
+    what an argument is for, not that its text is free of values, and a plan step also drops the
+    arguments recorded as copied when the plan was installed, since their source entry may have
+    left the surface since. A required property that would be dropped holds the whole command, as
+    does a command left with no argument at all and any pair that is not `limited`: the reduction
+    is all or nothing, and the args actually issued are what the content check (rule 12) and
+    `explain` read, at install as at fire. Each reduction is a `flow_reduced` basis ref,
+    `<label>/<target>` with a note naming the removed arguments ("removed notes"), recorded only
+    once every check passed and the command actually goes out, so what left with the command is
+    recorded; a plan step the same rules reduce is reduced when it fires and again inside the
+    commit of that fire, and a step held inside its commit carries the `flow_hold` refs, never a
+    reduction it did not get.
     A claim or release (a tool tagged `holding`, rule 15) whose args are only the URI of work
     its target app reported is not checked: it carries the app's own information back to it, as
     the Core's own claims do (#791); one with any other arg is checked as usual, and the
     copied-content check applies to both. Each held label is also a `flow_hold` basis ref (`<label>/<target>`, the owner's answer
     `ask` or `deny`), so how often the policy blocks is counted (`/_local/status.flow`, the
-    soak). When the owner pins a pair to `full` that PPMA held commands for (pending, or `deny`
-    before), the same decision commits a wake record of kind `flow_cleared` whose text names the
-    pair, so the Commander decides again on what it held (#437); `deny` and `ask` never wake.
+    soak), a `limited` hold among them. When the owner pins a pair to `full` that PPMA held
+    commands for (pending, `deny` before, or `limited` before — work that had to be withheld
+    whole because it could not be reduced), the same decision commits a wake record of kind
+    `flow_cleared` whose text names the pair and the answer it replaces, so the Commander decides
+    again on what it held (#437); `deny` and `ask` never wake. Setting a pair to the level it
+    already has wakes nothing.
     `ask` starts a pair over: a hold under `deny` leaves no pending record, so after `deny` →
     `ask` → `full` the held work is decided again on the next wake, as before #437.
 14. **The user's words are said once, and a question is disposable** (#691). A question or a
@@ -946,6 +969,45 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     cost a merge or a link, never the app's facts. Before it observes, rule 20 looks for the entry holding the app's handle, else one of the
     same identity, and reinforces it (ADR-0046 point 4, §4), so the item keeps one entry with
     both apps' handles where either matches.
+21. **Health copy the user reads names no condition and suggests a doctor** (#1113,
+    `core/flow/health.py`). A `ui.notify`, `ui.deliver_brief` or `ui.ask` is health copy when its
+    `about` or `premises` bind an entry that *declares* the `health` label — the owner's label
+    for its type, or its manifest's `sensitivity`; a source nothing declares fails closed for
+    rule 13 but is not known health copy, so an ordinary notice about it is left alone. A
+    `premises` naming work rather than an entry is read as that record's own `about`, as rule 13
+    reads it, and a text that copies a surface entry is about it too, as rule 13's flow reads a
+    copied fact: a notice that leaves `about` empty and repeats a health entry's words is still
+    checked. The check
+    reads the text the user would read: a notify's title and body, a brief's title,
+    `body_markdown` and the titles of its `resources`, an ask's question and options. Text that
+    names a condition (`arrhythmia`, `fibrillation`, `atrial`, `afib` — spelled apart or
+    hyphenated too, "A-fib" — and their Chinese names, Simplified and Traditional) or
+    a diagnosis (`diagnose`, `diagnosed`, `diagnosis`, `diagnosing`, `诊断`/`診斷` — whole words,
+    so an ordinary "diagnostics" is not one), or that suggests no care (no doctor, physician,
+    clinician, hospital, emergency or urgent care, and no ambulance or A&E, no "the ER", and no
+    emergency number as *advice* — "call 911", "dial 999", "phone 112", the number directly after
+    the verb; "can reach 112 bpm" is a reading, not advice — in English or Chinese, every Chinese
+    care word in both scripts: a doctor, a physician, a hospital, urgent care, an ambulance), is
+    withheld as unmet
+    ("withheld by core rule 21: health copy names a condition or diagnosis" / "… does not suggest
+    a doctor"). A plan's effect step is checked when it fires and again as the step is committed
+    (`facade/timers.py`), so a label or manifest that changes in between cannot let it through:
+    its text is the model's too, written when the plan was installed, and a `ui.*` step is
+    withheld the same way when the plan binds such an entry *or* the flow the decision that
+    installed it carried (`Plan.flow_sources` — the wake, the answers, the copied entries), so a
+    plan installed on a health wake that binds no entry is health copy too — the plan stays, and
+    the step issues nothing. It reads the model's own words: the past answers the Commander offers
+    as ask options are the user's, and the Core's own notices are never checked. A converse reply
+    cannot be withheld: when it names a condition, or when it copies a declared-health entry and
+    breaks the rule, the Core asks once more with the rule restated (§15's shape re-ask), and
+    when that reply fails too it answers in its own words, in the turn's language (English,
+    PPMA's default, and Simplified or Traditional Chinese)
+    ("I can't make a medical judgement from what PPMA holds. Please talk to a doctor about
+    this.") with a `failure` basis ref; the dropped text is never recorded. A reply that copies
+    a declared-health entry and gets the rule right goes out as it is. The copy index and the
+    labels are read only for a reply that may be health copy, so an ordinary turn pays nothing
+    extra; when the labels cannot be read, a reply that copies and suggests no doctor is kept
+    back as if it were health copy, so a state miss cannot let one out.
 
 ## 15. Concurrency, ordering, failures
 

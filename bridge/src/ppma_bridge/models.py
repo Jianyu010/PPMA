@@ -150,3 +150,41 @@ class AccountStatus(BridgeModel):
     has_client: bool = False
     url: str | None = None
     detail: str | None = None
+
+
+class ConfirmationChoice(BridgeModel):
+    """One button on a confirmation, and what pressing it does."""
+
+    label: str = Field(max_length=200)
+    effect: str = Field(default="", max_length=1000)
+
+
+class PendingConfirmation(BridgeModel):
+    """A command a linked app is waiting on the owner for (#1650); words as its window says them."""
+
+    app: AppId
+    command_id: str = Field(pattern=r"^[0-9A-Za-z_-]{1,64}$")
+    tool: str = Field(max_length=200)
+    heading: str = Field(max_length=4000)
+    prompt: str = Field(max_length=50_000)
+    choices: list[ConfirmationChoice] = Field(max_length=10)
+    rationale: str | None = Field(default=None, max_length=4000)
+    decision_id: str | None = Field(default=None, max_length=64)
+    space: str | None = Field(default=None, max_length=64)
+    occurred_at: datetime | None = None
+    expires_at: datetime | None = None
+    digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class ConfirmationAnswer(BridgeModel):
+    """The owner's answer, tied to the digest of the words they saw."""
+
+    action: Literal["allow", "dont_allow", "dismiss"]
+    digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class ConfirmationResult(BridgeModel):
+    """What the app recorded: ``executed``, ``rejected``, ``dismissed``, ``expired``, ``failed``."""
+
+    command_id: str
+    status: str | None = None

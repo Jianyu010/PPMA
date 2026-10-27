@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="680" height="550" viewBox="0 0 680 550" role="img" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="600" viewBox="0 0 1400 600" role="img" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
   <title>PPMA system map</title>
-  <desc>PPMA with API, Runtime, Epistemic Core, Missions, Common, Storage and HyperAgent. North: native apps and the ppma-bridge package in front of third-party apps. West: chat agents that read memory. East: third-party agents, next to Missions. South: storage backends next to Storage, model vendors next to HyperAgent. Outside arrows point at the core as a whole.</desc>
+  <desc>Left: PPMA with API, Runtime, Epistemic Core, Missions, Common, Storage and HyperAgent. North: native apps and the ppma-bridge package in front of third-party apps. West: chat agents that read memory. East: third-party agents, next to Missions. South: storage backends next to Storage, model vendors next to HyperAgent. Outside arrows point at the core as a whole. Right: how one trigger reaches a running mission — the Core commits mission routes like filters and both arrive on one committed channel, the runtime applies them (routes at the doorbell scan, filters in the IntakeFilter) and copies a subscribed event into the Missions mailbox while the same event continues to the IntakeFilter, task_manager takes its input and the committed controls from the mailbox and reports back through it to the Core facade, the committed MissionTask rather than a Missions-side copy is the task record that task_manager caches and transitions, and execution is the executor's, the Missions worker calling HyperAgent.</desc>
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
       <path d="M2 1L8 5L2 9" fill="none" stroke="#5F5E5A" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
@@ -19,7 +19,10 @@
       .c { text-anchor: middle; dominant-baseline: central; }
     </style>
   </defs>
-  <rect x="0" y="0" width="680" height="550" rx="12" fill="#FFFFFF"/>
+  <rect x="0" y="0" width="1400" height="600" rx="12" fill="#FFFFFF"/>
+
+  <text class="ph" x="40" y="26">PPMA components</text>
+  <text class="ph" x="700" y="26">Missions message flow</text>
 
   <text class="h" x="530" y="104">North</text>
   <text class="s" x="530" y="122">Apps</text>
@@ -80,4 +83,56 @@
   <line class="arr" x1="417" y1="418" x2="417" y2="444" marker-start="url(#a)" marker-end="url(#a)"/>
 
   <text class="s" x="340" y="532" text-anchor="middle">Purple: PPMA · Teal: thin translation layers we own · Gray: outside, or shared</text>
+
+  <rect class="gray" x="740" y="52" width="540" height="34" rx="4"/>
+  <text class="t c" x="1010" y="69">Apps and connectors</text>
+  <rect class="purple" x="740" y="110" width="540" height="42" rx="4"/>
+  <text class="ph c" x="1010" y="126">Runtime ingress</text>
+  <text class="s c" x="1010" y="142">auth · record · route</text>
+  <rect class="purple" x="740" y="180" width="240" height="44" rx="4"/>
+  <text class="ph c" x="860" y="197">Missions mailbox</text>
+  <text class="s c" x="860" y="214">input · controls · reports</text>
+  <rect class="purple" x="1040" y="180" width="240" height="44" rx="4"/>
+  <text class="ph c" x="1160" y="197">IntakeFilter</text>
+  <text class="s c" x="1160" y="214">committed rules · Pass / Probe</text>
+  <rect class="purple" x="740" y="254" width="240" height="58" rx="4"/>
+  <text class="ph c" x="860" y="274">task_manager</text>
+  <text class="s c" x="860" y="292">cache of committed state</text>
+  <text class="s c" x="860" y="306">runs transitions</text>
+  <rect class="purple" x="1080" y="254" width="200" height="52" rx="4"/>
+  <text class="ph c" x="1180" y="272">Core facade</text>
+  <text class="s c" x="1180" y="290">validate · dedupe · register</text>
+  <rect class="purple" x="1080" y="336" width="200" height="56" rx="4"/>
+  <text class="ph c" x="1180" y="354">gate · Ingestor</text>
+  <text class="s c" x="1180" y="370">Commander</text>
+  <text class="s c" x="1180" y="384">typed routing, no model call</text>
+  <rect class="purple" x="1080" y="418" width="200" height="56" rx="4"/>
+  <text class="ph c" x="1180" y="436">commit</text>
+  <text class="s c" x="1180" y="452">MissionTask, routes,</text>
+  <text class="s c" x="1180" y="466">filters · one commit</text>
+
+  <line class="arr" x1="1010" y1="88" x2="1010" y2="108" marker-end="url(#a)"/>
+  <line class="arr" x1="800" y1="154" x2="800" y2="178" marker-end="url(#a)" stroke-dasharray="4 3"/>
+  <text class="s" x="812" y="168">reliable subscription: a copy, not a divert</text>
+  <line class="arr" x1="1160" y1="154" x2="1160" y2="178" marker-end="url(#a)"/>
+  <line class="arr" x1="1180" y1="226" x2="1180" y2="252" marker-end="url(#a)"/>
+  <path class="arr" d="M1080 268 H1028 V202 H982" marker-end="url(#a)"/>
+  <text class="s c" x="1054" y="258">controls</text>
+  <path class="arr" d="M982 216 H1012 V296 H1080" marker-end="url(#a)"/>
+  <text class="s c" x="1030" y="310">reports · acks</text>
+  <line class="arr" x1="860" y1="226" x2="860" y2="252" marker-end="url(#a)"/>
+  <text class="s c" x="800" y="240">input · controls</text>
+  <line class="arr" x1="920" y1="252" x2="920" y2="226" marker-end="url(#a)"/>
+  <text class="s c" x="950" y="240">reports</text>
+  <line class="arr" x1="1180" y1="308" x2="1180" y2="334" marker-end="url(#a)"/>
+  <line class="arr" x1="1180" y1="394" x2="1180" y2="416" marker-end="url(#a)"/>
+  <path class="arr" d="M1282 446 H1330 V131 H1284" marker-end="url(#a)"/>
+  <text class="s c" x="1150" y="100">committed filters + mission routes</text>
+
+  <text class="s" x="740" y="500">· Rule source: the Core commits mission routes like filters; both arrive on one committed channel.</text>
+  <text class="s" x="740" y="516">· Application: the runtime applies them — routes at the doorbell scan, filters in the IntakeFilter.</text>
+  <text class="s" x="740" y="532">· Fan-out: a subscribed event is copied and also continues to the IntakeFilter and the Core.</text>
+  <text class="s" x="740" y="548">· State of record: the MissionTask, committed in Core; task_manager caches it.</text>
+  <text class="s" x="740" y="580">· Execution: not task_manager — the executor runs the mission, the Missions worker calling HyperAgent.</text>
+  <text class="s" x="740" y="564">· Naming: Missions mailbox and Core facade — the two boxes the plan called "proxy".</text>
 </svg>

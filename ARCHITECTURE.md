@@ -38,8 +38,27 @@ Python Protocol implemented by a module and registered in `bootstrap`.
 
 ![PPMA system map](docs/architecture/system-map.svg)
 
-The picture is component level only. Outside parties point at PPMA as a whole; where they sit
+The first panel is component level only. Outside parties point at PPMA as a whole; where they sit
 hints at the component or port closest to them.
+
+The second panel follows one trigger into a running mission (#1030, ADR-0044). Three things the
+component map cannot show are drawn there:
+
+- **The subscription rule source is the commit.** Core commits a mission's routes the way it
+  commits filters, and both arrive on one committed channel, so nothing acts on a rule the Core
+  does not have. They are not applied at the ingress: the doorbell records the fact and wakes
+  route scanning, and the IntakeFilter screens the event afterwards, so the panel's "Runtime
+  ingress" only records and routes.
+- **A subscribed event is copied, not diverted.** It enters the Missions mailbox and still
+  continues to the IntakeFilter and the Core: memory stays complete and the Commander does not
+  react to the same event twice.
+- **The task record stays in Core.** The committed `MissionTask` owns lifecycle, epoch, revision,
+  scopes and binding, and the Core's Worker holds the work checkpoint and transcript, so there is
+  no second source of truth. Missions' `task_manager` runs that record's transitions and only
+  caches committed state; running the mission is the executor's job — the Missions worker
+  (`missions/worker.py`) calling HyperAgent. The two boxes the plan called "proxy" are named for
+  their jobs: Missions mailbox and Core facade. The lifecycle `task_manager` transitions belongs
+  to the `MissionTask`, not to Missions.
 
 ### 2.1 The four directions
 
@@ -99,7 +118,10 @@ Standalone connectors run as their own tools rather than inside the bridge. `con
 Scheduled Task. `connectors/eventkit` uses Apple EventKit and remains macOS-only. `connectors/obsidian`
 (#1000, #1521) is an explicitly selected Markdown-vault sensor; it supports Windows and other
 hosts, labels its events `personal`, and keeps excerpts and write tools off unless the owner opts
-in to each separately. Its write-enabled manifest exposes bounded create/update only. `connectors/anki`
+in to each separately. Its write-enabled manifest exposes bounded create/update only. Its vaults are
+a saved list in its data dir that `--vault` adds to and that PPMA's app card edits through the
+Git connector's `/_ppma/folders` shape (#1702); the write tools name the vaults selected now, so a
+change re-sends the manifest (`AppRuntime.replace_manifest`, `NativePairing.update_manifest`). `connectors/anki`
 (#1002) reads review outcomes from decks the owner names, through the local AnkiConnect add-on on
 loopback: it labels its events `personal`, reports scheduling numbers and tags but never card text,
 and exposes `anki.add_note` only with `--allow-writes`, where every write is confirmed first and
@@ -447,10 +469,16 @@ modules and their record shapes; its §12 lists where the code deviates from the
   target is not cleared for, and records an undecided pair as a pending flow (rule 13); a `ui.*`
   command to the app the waking event came in is not checked (ADR-0033 Amendment 1), nor is a
   `ui.*` command or plan step to the PPMA app's own `inbox` in the owner's space, the one it
-  follows (Amendment 2, #609). The
-  owner reads and pins clearances on `/v0/spaces/{space}/flow` (`core/facade/flow.py`); pinning
-  a held pair to `full` commits a `flow_cleared` wake, which the Runtime queues
-  (`Runtime.wake_due`), so held work is decided again (#437).
+  follows (Amendment 2, #609). A pair the owner pinned `limited` reduces the command instead
+  (`core/flow/check.py`: keep the args whose schema property declares `x-ppma-carries: time` or
+  `title`, drop the rest — no declaration means a value — and hold the whole command when a
+  required arg would go, nothing would be left, or any pair is not `limited`), recorded as a
+  `flow_reduced` basis ref only when the command is issued; an arg whose text copies surface
+  content behind an uncleared label is dropped too (`core/flow/content.py`), and plan steps are
+  reduced when they fire and again in that fire's commit, dropping what was recorded as copied at
+  install (#446). The owner reads and pins clearances on `/v0/spaces/{space}/flow`
+  (`core/facade/flow.py`); pinning a held or limited pair to `full` commits a `flow_cleared` wake,
+  which the Runtime queues (`Runtime.wake_due`), so held work is decided again (#437).
 - **Who holds the work** (ADR-0039, rule 15) ─ an `app.holder` report sets the holder record of
   the app's `commitment` for that `work` URI with no model call (`core/ingestor/holding.py`, pure
   transitions in `core/surface/holding.py`; only the Core or the entry's own app sets it). The
@@ -489,6 +517,13 @@ modules and their record shapes; its §12 lists where the code deviates from the
   is held too), one line of the decide framing, and the most asks in a row. A user request is
   answered at every level; the exit check runs at every level. Owner routes:
   `/_local/proactivity` (`api/proactivity.py`), with the last week's counts.
+- **The write language** (`core/reply_language.py`, `core/facade/turns.py`, #931, #1024) ─ the
+  language the user reads PPMA's own words in: the converse reply follows its turn and, since
+  #1024, the Commander's `ui.*` texts follow the conversation. Both select over the same bounded
+  ledger read (`facade/turns.py`: a `user.request` or a converse turn's user message), so they
+  never disagree; the decide framing gains one language bullet only when the conversation is not
+  English, so an English wake keeps the prompt it always had. Command arguments, ids and JSON
+  property names are never translated.
 - **Workers** (`core/workers/`, ADR-0041, #910; on by default since #918, `PPMA_WORKERS=off`
   turns them off and missions run fresh)
   ─ a checkpoint of mission work per exact work ID (an app's work URI, or `entry:<id>`): a
@@ -581,8 +616,9 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
   is final (completed, failed, cancelled) the Runtime removes it; a run left in flight keeps it
   for its next attempt, and a start clears leftovers of final or unknown dispatches (#455).
 - **Isolation (#164, ADR-0029 decision 8):** with live `--agent claude-code` a mission runs in its
-  own process, Claude Code with file tools only (`Read`, `Write`, `Edit`, `Glob`, `Grep`; no Bash,
-  no web) in its workspace, under `_sandbox.confined`: it cannot read PPMA's config or data dir and
+  own process, Claude Code with file tools only (`Read`, `Write`, `Edit`, `Glob`, `Grep`; no Bash
+  unless the workspace holds an approved code checkout, see below; no web) in its workspace, under
+  `_sandbox.confined`: it cannot read PPMA's config or data dir and
   writes only to the workspace and the engine's own state. The worker's deadline kills the
   process group, so nothing the agent started outlives the mission. A roster-checked-in codex or
   opencode mission runs the same way, in its CLI's workspace-write mode under the same wall
@@ -598,6 +634,14 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
   place only when complete, so a resumed attempt keeps the checkout it was working on and never
   adopts a torn tree. A staging failure becomes a failed result for Core review on both the
   managed and the legacy path.
+- **Code execution in an approved checkout (#1466, `PPMA_MISSION_CODE=on`):** with the owner's
+  opt-in, an approved checkout is instead a shallow clone with its own `.git` and a `mission/...`
+  branch, and the harness's tool scope gains `Bash` (only when the workspace really holds a
+  `.git`, `bootstrap/wiring.py`). The clone carries its own Git identity and no remote, so the
+  agent can run tests and linters and commit locally, but still holds no credentials and cannot
+  push. Its work reaches the Core as PPMA-collected artifacts — `mission.patch` (the whole work
+  tree against the clone's base) and `mission-commits.txt` — collected by `CheckoutHarness` after
+  the run, not named by the agent, so the result remains a proposal (ADR-0029 decision 3, ADR-0047).
 - **Envelope** — goal, completion criteria, allowed context, tool scope, budget, deadline, stop
   conditions, the Worker key the dispatch runs on. The Core decides it; the Runtime assembles it.
   Missions get context as data in the envelope and never read memory.
@@ -1136,12 +1180,23 @@ an ingestion commit is two calls, one commit each, and never a second commit per
   and a `ui.ask` offering PPMA moving or deleting it, is withheld the same way: the new event
   goes to PPMA's calendar and the user changes the original. The newest `writable` report wins,
   even one intake has not reached yet: it is kept per item when the event is recorded (#1123).
-- **Health copy** (#1033): every text the user reads is the model's words, so the rule lives in
-  the framings: the decide framing (prompts doc §5) and the converse and request-box framings
-  (§10, `HEALTH_WORDING`) say that text about the user's health describes what was observed and
-  suggests a doctor, and never diagnoses or names a condition. `tests/api/test_system_health_copy.py`
-  checks the framings reach the model; `tests/live` checks a real model's copy. It is an
-  instruction, not a fixed rule (spec §14): no Core post-check rewrites the model's text.
+- **Health copy** (#1033, #1113): every text the user reads is the model's words, so the rule
+  lives in the framings: the decide framing (prompts doc §5) and the converse and request-box
+  framings (§10, `HEALTH_WORDING`) say that text about the user's health describes what was
+  observed and suggests a doctor, and never diagnoses or names a condition. Behind them is a
+  deterministic check (spec §14 rule 21, `core/flow/health.py`): a `ui.notify`,
+  `ui.deliver_brief` or `ui.ask` bound to a declared-health entry — or copying one, as rule 13
+  reads a copied surface fact — whose text names a condition or
+  suggests no care is withheld as unmet — a plan's `ui.*` effect step included, checked when it
+  fires and again as it is committed, and health copy when the plan binds such an entry or the
+  install-time flow that wrote it carried one (`Plan.flow_sources`) — and a converse reply that
+  names a condition, or that copies such an entry and breaks the rule, is asked once more with
+  the rule restated and then replaced by the Core's own words in the turn's language. Emergency
+  advice (a hospital, urgent care, "the ER", an emergency number directly after call/dial/phone —
+  not a bare reading) counts as suggesting care, and a condition spelled apart or hyphenated
+  ("A-fib") counts as naming it, in either Chinese script.
+  `tests/api/test_system_health_copy.py` checks the framings and the check; `tests/live` checks a
+  real model's copy.
 - **Confidence** (invariant 10): every command passes the calibrator before it is emitted; the
   model's own number never leaves PPMA unchanged. `issue` gives it a configured prior (the suite's
   per command type, `--calibration`, ADR-0013; the `fast` prior on an early wake). For a normal
