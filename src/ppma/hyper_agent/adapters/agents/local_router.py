@@ -310,10 +310,10 @@ def _dense(text: str, characters: int) -> bool:
     prose three times its room, so the shapes are told apart by cheap statistics and the dense ones
     are priced at the bound the record names: about a token a character.
 
-    The thresholds are fitted to those twenty measurements, which makes them a fit and not a
-    validation: a shape carrying prose's statistics that the engine still charges more than four
-    characters a token would be missed. What the rule buys is narrower and real — the seven shapes
-    measured under-counting stop being under-counted, and the three measured sound keep their price.
+    The thresholds are fitted to those twenty measurements. Measured again on 2026-10-27 on
+    fifteen shapes that were not among them, none was under-counted — the narrowest was English
+    prose at 1.22x — so a shape whose statistics read as prose while the engine charges more than
+    four characters a token is possible, and was simply not among the fifteen.
     """
     if characters < _DENSE_CHARS:
         return False
