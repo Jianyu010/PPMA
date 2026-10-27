@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 from fastapi import FastAPI
 
+from ppma.api.local import LOCAL_SPACE
 from ppma.core.facade.events import HEALTH_FALLBACK, HEALTH_REFUSED, HEALTH_WORDING
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import AskRequest
@@ -263,6 +264,47 @@ async def test_a_reply_about_diagnostics_is_not_health_copy(tmp_path: Path) -> N
 
         (answer,) = await v0.wait_for(answered)
         assert answer["body"] == text
+        assert len(v0.requests_for(agent, "converse.reply")) == 1
+
+
+@pytest.mark.anyio
+async def test_a_compliant_reply_about_a_health_entry_goes_out_as_it_is(tmp_path: Path) -> None:
+    """#1113 review F1: a reply that copies a declared-health entry and gets the rule right is
+    the answer the user asked for — it is not re-asked and not replaced."""
+    reply = "Your watch reported: irregular heart rhythm flagged overnight. A doctor can help."
+    agent = FakeAgent(
+        {
+            "ingest.extract": v0.extract_title,
+            "ingest.intake": v0.intake_title,
+            "converse.reply": reply,
+            DECIDE: v0.SILENT_DECIDE,
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, _health_manifest("watch", "watch.heart_rhythm_flagged"))
+        await v0.post(
+            app,
+            v0.event(
+                "watch.heart_rhythm_flagged",
+                app="watch",
+                payload={"title": "Irregular heart rhythm flagged overnight"},
+                space=LOCAL_SPACE,
+            ),
+            space=LOCAL_SPACE,
+        )
+
+        async def landed() -> dict[str, dict[str, Any]]:
+            return await v0.records(app, "surface/entries/", LOCAL_SPACE)
+
+        await v0.wait_for(landed)
+        assert (await _ask(app, "what did my watch see?")).status == 202
+
+        async def answered() -> list[dict[str, Any]]:
+            return await _feed(app, "answer")
+
+        (answer,) = await v0.wait_for(answered)
+        assert answer["body"] == reply
         assert len(v0.requests_for(agent, "converse.reply")) == 1
 
 

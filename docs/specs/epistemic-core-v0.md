@@ -956,17 +956,20 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     ordinary "diagnostics" is not one), or that suggests no care (no doctor, physician, clinician
     or emergency care, in English or Chinese), is withheld as unmet
     ("withheld by core rule 21: health copy names a condition or diagnosis" / "… does not suggest
-    a doctor"). A plan's effect step is checked when it fires (`facade/timers.py`): its text is
-    the model's too, written when the plan was installed, and a `ui.*` step about entries that
-    declare `health` is withheld the same way — the plan stays, and the step issues nothing.
-    It reads the model's own words: the past answers the Commander offers as ask options are the
-    user's, and the Core's own notices are never checked. A converse reply cannot be withheld:
-    when it copies a declared-health entry or names a condition, the Core asks once more with the
-    rule restated (§15's shape re-ask), and when that reply fails too it answers in its own words
+    a doctor"). A plan's effect step is checked when it fires and again as the step is committed
+    (`facade/timers.py`), so a label or manifest that changes in between cannot let it through:
+    its text is the model's too, written when the plan was installed, and a `ui.*` step about
+    entries that declare `health` is withheld the same way — the plan stays, and the step issues
+    nothing. It reads the model's own words: the past answers the Commander offers as ask
+    options are the user's, and the Core's own notices are never checked. A converse reply
+    cannot be withheld: when it names a condition, or when it copies a declared-health entry and
+    breaks the rule, the Core asks once more with the rule restated (§15's shape re-ask), and
+    when that reply fails too it answers in its own words
     ("I can't make a medical judgement from what PPMA holds. Please talk to a doctor about
-    this.") with a `failure` basis ref; the dropped text is never recorded. The copy index and
-    the labels are read only for a reply that may be health copy, so an ordinary turn pays
-    nothing extra.
+    this.") with a `failure` basis ref; the dropped text is never recorded. A reply that copies
+    a declared-health entry and gets the rule right goes out as it is. The copy index and the
+    labels are read only for a reply that may be health copy, so an ordinary turn pays nothing
+    extra.
 
 ## 15. Concurrency, ordering, failures
 

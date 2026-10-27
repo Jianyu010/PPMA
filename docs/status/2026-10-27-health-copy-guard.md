@@ -12,12 +12,14 @@
   is not one), or suggests no care (no doctor, physician, clinician or emergency care, in English
   or Chinese); a brief's resource titles are read too. A source nothing declares still fails
   closed for the flow clearances but is not known health copy, so an ordinary notice about it is
-  left alone. A plan's effect step is checked when it fires — its text is the model's too,
-  written at install time — and issues nothing when it fails. The check reads the model's own
+  left alone. A plan's effect step is checked when it fires and again as it is committed, so a
+  label or manifest that changes in between cannot let it through — its text is the model's too,
+  written at install time — and it issues nothing when it fails. The check reads the model's own
   words: past answers the Commander offers as an ask's options are the user's, and the Core's
-  fixed notices are never checked. A converse reply cannot be withheld, so a reply that copies a
-  declared-health entry or names a condition is asked once more with the rule restated, and a
-  second failing reply is replaced by the Core's own words ("I can't make a medical judgement
-  from what PPMA holds. Please talk to a doctor about this.") with a `failure` basis ref — the
-  dropped text is never recorded, and a reply that is neither health copy nor a condition costs
-  no extra read.
+  fixed notices are never checked. A converse reply cannot be withheld, so a reply that names a
+  condition, or that copies a declared-health entry and breaks the rule, is asked once more with
+  the rule restated, and a second failing reply is replaced by the Core's own words ("I can't
+  make a medical judgement from what PPMA holds. Please talk to a doctor about this.") with a
+  `failure` basis ref — the dropped text is never recorded, a compliant answer about a health
+  entry goes out as it is, and a reply that is neither health copy nor a condition costs no
+  extra read.

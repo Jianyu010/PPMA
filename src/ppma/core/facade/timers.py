@@ -371,6 +371,10 @@ class Timers:
                 taken, refs = await self._holder_hold(space, plan, command)
                 if taken is not None:
                     raise _HeldAtCommit(taken, (), refs)
+                # Rule 21 again too: its answer turns on the owner's labels and the manifests.
+                broken = await self._health_step(space, plan, command)
+                if broken is not None:
+                    raise _HeldAtCommit(broken, (), ())
             return decision(
                 decision_id,
                 rationale=rationale,

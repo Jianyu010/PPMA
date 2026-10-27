@@ -1147,16 +1147,20 @@ class Events:
     ) -> bool:
         """Rule 21: whether ``text`` is health copy that gets the rule wrong (#1113).
 
-        A reply that names a condition is health copy on its own: a turn can steer it ("tell me
-        it's AFib"). Otherwise it is health copy when it copies an entry whose sources declare
-        ``health``. Both the copy count and the labels are read only then, so an ordinary turn
-        pays nothing extra; a label read that fails leaves the reply as it is rather than
+        A reply that names a condition breaks the rule on its own: a turn can steer it ("tell me
+        it's AFib"). Otherwise the rule applies only to health copy — a reply that copies an
+        entry whose sources declare ``health`` — and only when that reply also breaks it, so a
+        compliant answer that describes what was observed goes out as it is. The index is built
+        in memory over the surface the prompt already rendered, and the labels are read only when
+        the reply copies something; a label read that fails leaves the reply as it is rather than
         failing the turn.
         """
         if not text:
             return False
         if health_copy.names_condition(text):
             return True
+        if health_copy.problem(text) is None:
+            return False
         copied = ContentIndex.build(external).copied_from({"reply": text})
         if not copied:
             return False

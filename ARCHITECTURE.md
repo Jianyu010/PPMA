@@ -1128,8 +1128,9 @@ an ingestion commit is two calls, one commit each, and never a second commit per
   deterministic check (spec §14 rule 21, `core/flow/health.py`): a `ui.notify`,
   `ui.deliver_brief` or `ui.ask` bound to a declared-health entry whose text names a condition or
   suggests no care is withheld as unmet — a plan's `ui.*` effect step included, checked when it
-  fires — and a converse reply that names a condition or copies such an entry is asked once
-  more with the rule restated and then replaced by the Core's own words.
+  fires and again as it is committed — and a converse reply that names a condition, or that
+  copies such an entry and breaks the rule, is asked once more with the rule restated and then
+  replaced by the Core's own words.
   `tests/api/test_system_health_copy.py` checks the framings and the check; `tests/live` checks a
   real model's copy.
 - **Confidence** (invariant 10): every command passes the calibrator before it is emitted; the
