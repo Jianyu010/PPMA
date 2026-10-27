@@ -170,7 +170,10 @@ async def test_a_wrong_method_is_method_not_allowed(tmp_path: Path) -> None:
     assert response.status == 405
     assert ErrorResponse.model_validate_json(response.body).error == METHOD_NOT_ALLOWED
     allow = {value.strip() for value in (response.header("allow") or "").split(",")}
-    assert allow == {"GET"}  # RFC 9110 §15.5.6: a 405 names the allowed methods (#1501)
+    # RFC 9110 §15.5.6: a 405 names the allowed methods (#1501). FastAPI's APIRoute lists only
+    # GET; Starlette's Route would add HEAD, which is just as allowed.
+    assert "GET" in allow
+    assert allow <= {"GET", "HEAD"}
 
 
 @pytest.mark.anyio
