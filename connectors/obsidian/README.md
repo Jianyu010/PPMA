@@ -83,6 +83,26 @@ path.
 An unreadable directory or an exceeded file-count bound fails the whole scan without advancing the
 cursor, rather than producing mass false deletions.
 
+## Run on macOS
+
+Install the connector as its own tool with PPMA's installer, then turn it on for the vault you
+choose (#1686):
+
+~~~bash
+PPMA_CONNECTORS=obsidian sh scripts/install.sh
+ppma-obsidian --vault ~/Documents/"Obsidian Vault" --allow-writes --login on
+~~~
+
+`--login on` saves exactly that command (vaults, limits, `--allow-writes`, `--no-dialogs`) as a
+per-user LaunchAgent, `~/Library/LaunchAgents/com.ppma.connector.obsidian.login.plist`, and starts
+it now, at every login and again whenever it stops; its log is `~/Library/Logs/ppma-obsidian.log`.
+Nothing is implied: a flag is in the saved command only because you put it there, and a vault
+that does not exist is refused before anything is written. `--login off` stops the connector and
+removes the command; `--login refresh` restarts the saved command on new code, which a PPMA
+upgrade (`sh scripts/install.sh`) does for you. Then link it in PPMA's *Link your apps*; with
+`--allow-writes` the linked app is called *Obsidian* and a write PPMA is not sure enough about
+opens PPMA's question window on this Mac, as below.
+
 ## Privacy and data flow
 
 - Vault selection is explicit. No parent/sibling traversal, vault discovery, Obsidian configuration

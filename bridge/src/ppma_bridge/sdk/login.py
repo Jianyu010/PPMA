@@ -97,6 +97,45 @@ def installed(label: str, home: Path | None = None) -> bool:
     return agent_path(label, home).exists()
 
 
+def load(label: str, home: Path | None = None) -> LoginAgent | None:
+    """The agent ``label``'s plist describes, or ``None`` when there is none or it is not one.
+
+    An app whose start needs the owner's explicit choices (Obsidian's vaults) cannot be rebuilt
+    from defaults: a refresh after an upgrade reloads what the owner turned on instead.
+    """
+    try:
+        info = plistlib.loads(agent_path(label, home).read_bytes())
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        return None
+    if not isinstance(info, dict) or info.get("Label") != label:
+        return None
+    arguments = info.get("ProgramArguments")
+    log = info.get("StandardOutPath")
+    if not _strings(arguments) or not arguments or not isinstance(log, str):
+        return None
+    environment = info.get("EnvironmentVariables", {})
+    if (
+        not isinstance(environment, dict)
+        or not _strings(list(environment))
+        or not _strings(list(environment.values()))
+    ):
+        environment = {}
+    throttle = info.get("ThrottleInterval", 30)
+    bundles = info.get("AssociatedBundleIdentifiers")
+    return LoginAgent(
+        label=label,
+        arguments=tuple(arguments),
+        log=Path(log),
+        environment=dict(environment),
+        throttle_seconds=throttle if isinstance(throttle, int) else 30,
+        associated_bundle=bundles[0] if _strings(bundles) and bundles else None,
+    )
+
+
+def _strings(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
 def unload_command(label: str, uid: int) -> list[str]:
     """Stop the agent and forget it for this session (exits nonzero when it was not loaded)."""
     return [LAUNCHCTL, "bootout", f"gui/{uid}/{label}"]
