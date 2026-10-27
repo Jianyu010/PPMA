@@ -116,7 +116,13 @@ cannot reuse an expected revision or copy a key to a URL it was not read for.
 that one changed after the slot started it. `EngineView` carries the same three facts
 (`profile_id`, `profile_name`, `profile_outdated`), so a settings read alone says what a slot runs.
 A selection in the GUI is a draft: it never saves, never activates and never reaches the keychain,
-and "current" always comes from the server, never from the selection.
+and "current" always comes from the server, never from the selection. The row is redrawn from the
+view the page holds at that moment, because the status poll republishes a slot's view without
+redrawing the settings sheet: a row left holding the view it was drawn with would send a slot
+revision the server has already moved past. A typed key lives only in the open form — the
+idempotency key a retried save reuses is stamped by the count of the owner's key edits, never by the
+key's characters — and cancelling the form ends that request, so the same words in a new form are a
+new save.
 
 Every write carries `expected_revision` — the connection's for an update, a rename or an
 activation, plus `expected_slot_revision` for an activation — and a 409 names what moved, so the
@@ -134,7 +140,18 @@ never a prefix or a suffix. `present` needs a timestamped write or read of that 
 a reference with no such observation reads `unavailable`, which is also what an unreadable vault or
 another machine's install looks like. An update is copy-on-write: the new key is written before the
 new revision is published, and a failed key write leaves the old revision runnable. A key is only
-copied from a connection whose saved URL matches the URL being written.
+copied from a connection whose saved URL matches the URL being written. Copying a slot's current
+connection reads the slot's own entry exactly as the slot does, so a plain pre-#936 entry the load
+has not rewritten yet is that slot's key for the file's URL and is copied, not refused as saved for
+another URL.
+
+A vault write is journaled before it happens, so a crash between the write and the publish leaves a
+reference the next start can find: an entry whose reference the published connections no longer name
+is erased, and one they name is settled. A reference an entry this build could not read still names
+counts as named — the item is kept in the file, so its key is kept too. A journal that cannot be
+read is not an empty journal: that start erases nothing it cannot account for, and a save that
+cannot record its entry refuses before touching the vault rather than leaving a key no recovery
+could find.
 
 `engines.json` gains `connection_profiles`, `active_profiles` and `slot_revisions` beside `slots`,
 `dispatch`, `remembered`, `pins`, `dispatch_pins` and `dispatch_models`. Every save path writes them

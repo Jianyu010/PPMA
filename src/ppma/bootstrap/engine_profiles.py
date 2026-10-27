@@ -194,8 +194,20 @@ class ProfileBook:
         return other
 
     def live_refs(self) -> set[str]:
-        """Every credential reference the saved connections still name."""
-        return {item.credential_ref for item in self.items.values() if item.credential_ref}
+        """Every credential reference the saved connections still name.
+
+        An item this build cannot read is still the owner's saved connection and stays in the
+        file (F16), so the credential it names is live too: erasing that reference would leave
+        the preserved item without its key (#1464 F21).
+        """
+        refs = {item.credential_ref for item in self.items.values() if item.credential_ref}
+        for entry in self.unreadable:
+            if not isinstance(entry, dict):
+                continue
+            ref = entry.get("credential_ref")
+            if isinstance(ref, str) and ref:
+                refs.add(ref)
+        return refs
 
     @classmethod
     def load(cls, raw: object) -> ProfileBook:
@@ -313,6 +325,13 @@ class JournalEntry(BaseModel):
     at: str
 
 
+class JournalUnreadable(OSError):
+    """The journal exists but could not be read, so no write may replace what it still holds."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(f"the credential journal {path} cannot be read")
+
+
 class CredentialJournal:
     """The recovery journal for credential writes and deletes, fsynced before each side effect."""
 
@@ -325,14 +344,19 @@ class CredentialJournal:
         return settings_path.with_name(settings_path.name + JOURNAL_SUFFIX)
 
     def entries(self) -> list[JournalEntry]:
-        """Pending entries; a missing journal is empty, a malformed one is reported and kept."""
+        """Pending entries; a missing journal is empty, an unreadable one is an error.
+
+        A read that failed cannot be told from an empty journal, and writing what this call
+        did see would drop every reference it could not: the journal is the only record of a
+        key that still has to be erased, so the caller aborts instead (#1464 F22).
+        """
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return []
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
             logger.warning("Could not read the credential journal; leaving it untouched")
-            return []
+            raise JournalUnreadable(self.path) from exc
         pending = raw.get("pending") if isinstance(raw, dict) else None
         entries: list[JournalEntry] = []
         for entry in pending if isinstance(pending, list) else ():

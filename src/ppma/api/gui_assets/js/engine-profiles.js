@@ -79,6 +79,12 @@ const state = {
   confirm: null, // the profile id awaiting a second click to delete
 };
 
+// How many times the owner has changed a typed key in this panel. A request's identity must follow
+// the form, but the key itself must never be remembered outside it (#1464 F25), so this number
+// stands in for the key in the idempotency stamp: the same form retried replays, a different key is
+// a different request.
+let keyEdits = 0;
+
 // One entry per mounted row: the settings sheet rebuilds its DOM on every draw, so rows come and
 // go and each repaint drops the ones that are no longer attached.
 const rows = new Map();
@@ -160,6 +166,15 @@ function propsFor(slot) {
   return null;
 }
 
+/**
+ * The slot's view as the page holds it now. A row captured the view it was drawn with, and the
+ * health poll republishes views without redrawing it, so reading the capture would let "Use this
+ * connection" send a slot revision the server has already moved past (#1464 F23).
+ */
+function liveView(props) {
+  return props.viewFor?.() ?? props.view;
+}
+
 // A saved connection changed, so the slot's own view is stale too: one re-read keeps the list and
 // the view saying the same thing, without touching what the owner has typed (#1464 F9).
 function refreshSlot(slot) {
@@ -174,6 +189,18 @@ export function refreshProfiles() {
   return load(true);
 }
 
+/**
+ * Repaint `slot`'s row from the view the page holds now, for a change made outside this panel (the
+ * health poll republishes a slot's view in place): the row then reads the same connection the rest
+ * of the page does (#1464 F23). Typing in the panel wins, so a poll never moves the caret.
+ */
+export function refreshRow(slot) {
+  if (typingInPanel()) return;
+  for (const [element, props] of rows) {
+    if (props.slot === slot && element.isConnected) paint(element, props);
+  }
+}
+
 /** Which saved connection a row's selection names, if it still exists. */
 function selectedItem(list, slot) {
   const id = state.draft[slot];
@@ -182,8 +209,16 @@ function selectedItem(list, slot) {
 
 // ------------------------------------------------------------------ the row above the summary
 
-/** One saved-connections row for `slot`; `props.view` is the server's current `EngineView`. */
+/**
+ * One saved-connections row for `slot`. `props.viewFor()` returns the `EngineView` the page holds
+ * for that slot now — the settings sheet republishes views without redrawing rows — and
+ * `props.view` is the fallback for a caller that has none.
+ */
 export function savedConnectionsRow(props) {
+  // The settings sheet redraws on every change, and the row it replaces is detached: dropping such
+  // a row here (rather than only when the next repaint walks the map) keeps one row per slot, so a
+  // repaint never redraws a panel nobody can see (#1464 F24).
+  for (const element of rows.keys()) if (!element.isConnected) rows.delete(element);
   const element = h("div", { class: "saved-connections", "data-profiles-for": props.slot });
   rows.set(element, props);
   paint(element, props);
@@ -192,7 +227,8 @@ export function savedConnectionsRow(props) {
 }
 
 function paint(element, props) {
-  const { slot, view } = props;
+  const { slot } = props;
+  const view = liveView(props);
   const list = state.list;
   const items = list?.items ?? [];
   const item = selectedItem(list, slot);
@@ -308,7 +344,9 @@ function label(entry, marker) {
 
 /** What the slot runs now, in the server's words: never the row's selection. */
 function currentLine(view, marker, props) {
-  const status = props.statusText ?? "";
+  // The status light is polled separately from the view, so read it live as well: a slot that
+  // starts failing must not keep a row saying it is ready (#1464 F23).
+  const status = (props.statusTextFor?.() ?? props.statusText) ?? "";
   if (marker) {
     const parts = [marker.name, view.model, status].filter(Boolean);
     return [
@@ -336,7 +374,7 @@ function messageFor(slot) {
 // ------------------------------------------------------------------ save as a new connection
 
 function formFor(slot, props) {
-  const { view } = props;
+  const view = liveView(props);
   const draft = props.draft?.() ?? {};
   const typed = String(draft.api_key ?? "");
   return {
@@ -353,6 +391,7 @@ function formFor(slot, props) {
 
 function saveForm(slot, props) {
   const values = state.form[slot] ?? (state.form[slot] = formFor(slot, props));
+  const view = liveView(props);
   const busy = state.busy === `save-${slot}`;
   const typed = values.credential === "provided";
   const consent = httpConsent(values, "data-profile-http", slot);
@@ -372,13 +411,13 @@ function saveForm(slot, props) {
       value: "slot",
       selected: values.credential === "slot",
       // Only for the URL that key was saved with: another URL needs its own key (#936).
-      disabled: !props.view.has_api_key || !sameUrl(values.base_url, props.view.base_url),
+      disabled: !view.has_api_key || !sameUrl(values.base_url, view.base_url),
     },
       t("Use the key saved for this slot")),
     h("option", { value: "provided", selected: typed }, t("Enter a key for this connection")),
     h("option", { value: "none", selected: values.credential === "none" }, t("No key needed")),
     ),
-    props.view.has_api_key
+    view.has_api_key
       ? null
       : h("p", { class: "hint" },
         t("This slot has no saved key, so the new connection needs its own.")),
@@ -425,7 +464,10 @@ function saveForm(slot, props) {
         h("input", {
           class: "input", type: "password", value: values.key, autocomplete: "off",
           "data-profile-key": slot,
-          oninput: (event) => { values.key = event.target.value; },
+          oninput: (event) => {
+            if (values.key !== event.target.value) keyEdits += 1;
+            values.key = event.target.value;
+          },
         }),
       )
       : null,
@@ -444,6 +486,8 @@ function saveForm(slot, props) {
           state.panel[slot] = null;
           state.form[slot] = null; // the key leaves memory with the form
           state.message[slot] = null;
+          // A cancelled form is over: the next save is a new request, whatever it contains.
+          finishAction(`create:${slot}`);
           paintAll();
         },
       }, t("Cancel")),
@@ -454,14 +498,15 @@ function saveForm(slot, props) {
 async function create(slot, props) {
   const values = state.form[slot];
   if (!values) return;
+  const view = liveView(props);
   // A key only works for the URL it was saved with (#936); say so here instead of a round trip
   // whose 409 the owner would have to translate into "type the key again".
-  if (values.credential === "slot" && !sameUrl(values.base_url, props.view.base_url)) {
+  if (values.credential === "slot" && !sameUrl(values.base_url, view.base_url)) {
     state.message[slot] = { tone: "error", text: t(URL_BOUND) };
     paintAll();
     return;
   }
-  const credential = credentialFor(values, slot, props);
+  const credential = credentialFor(values, slot, view);
   if (credential === null) {
     state.message[slot] = { tone: "error", text: t("Enter the key for this connection first.") };
     paintAll();
@@ -479,10 +524,18 @@ async function create(slot, props) {
     allow_insecure_http: isHttpUrl(values.base_url) && Boolean(values.allow_insecure_http),
     credential,
   };
+  // What names this request for the idempotency map: the key itself is in the body, and that map
+  // outlives the form, so a typed key is named by the count of the owner's edits instead (#1464
+  // F25). The same form retried still replays, and a different key is a different request (#1464
+  // F10).
+  const stamp = JSON.stringify({
+    ...change,
+    credential: credential.kind === "provided"
+      ? { kind: "provided", edits: keyEdits }
+      : credential,
+  });
   try {
-    // The key belongs to this exact form: a retried save replays, an edited one is a new request
-    // (#1464 F10).
-    await profiles.create(change, actionKey(action, change));
+    await profiles.create(change, actionKey(action, change, stamp));
     finishAction(action);
     const name = values.name.trim();
     state.form[slot] = null; // the key is gone as soon as it is stored
@@ -506,9 +559,9 @@ async function create(slot, props) {
 }
 
 /** The request's credential, or null when the typed one is still missing. */
-function credentialFor(values, slot, props) {
+function credentialFor(values, slot, view) {
   if (values.credential === "slot") {
-    return { kind: "slot", slot, expected_slot_revision: Number(props.view.settings_revision ?? 0) };
+    return { kind: "slot", slot, expected_slot_revision: Number(view.settings_revision ?? 0) };
   }
   if (values.credential === "provided") {
     return values.key ? { kind: "provided", api_key: values.key } : null;
@@ -525,7 +578,7 @@ async function use(slot, props) {
   state.message[slot] = null;
   paintAll();
   const action = `use:${slot}:${item.id}`;
-  const slotRevision = Number(props.view.settings_revision ?? 0);
+  const slotRevision = Number(liveView(props).settings_revision ?? 0);
   try {
     // Same connection and same slot revision: a retried activation replays instead of queueing a
     // second one (#1464 F10).

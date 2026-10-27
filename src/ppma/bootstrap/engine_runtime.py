@@ -1084,7 +1084,15 @@ class EngineManager:
             del book.tombstones[identity]
             changed = True
         live = book.live_refs()
-        for entry in self._journal.entries():
+        try:
+            pending = self._journal.entries()
+        except OSError:
+            # The journal cannot be read, so this start cannot tell which references are still
+            # in flight; it must not erase any of them. The tombstones above are the file's own
+            # record and were already finished (#1464 F22).
+            logger.warning("The credential journal is unreadable; skipping journal recovery")
+            return changed
+        for entry in pending:
             if entry.ref in live:
                 self._settle_quietly(entry.ref)  # Published: the file is the record now.
                 continue
@@ -2075,14 +2083,14 @@ class EngineManager:
                     "That slot runs a different connection; save its own settings instead"
                 )
             try:
-                bound, key = self._credentials.read(source.slot)
+                # Read as the slot itself does: a plain pre-#936 entry the load may not have
+                # rewritten is still this slot's key for this URL, so a copy must not refuse
+                # it as "saved for a different URL" (#1464 F20).
+                key = self._load_key(source.slot, base_url, migrate=False)
             except RuntimeError:
                 raise ProfileUnavailable("The OS credential store is unavailable") from None
-            if key is None or bound != base_url:
-                raise ValueError(
-                    "That slot's key was saved for a different URL; enter the key for this "
-                    "connection"
-                )
+            if key is None:
+                raise ValueError("That slot has no key to copy; enter the key for this connection")
             return key
         record = self._saved(source.profile_id)
         if record.revision != source.expected_profile_revision:
@@ -2103,9 +2111,18 @@ class EngineManager:
 
     def _store_credential(self, ref: str, base_url: str, key: str) -> None:
         """Write one credential revision under its own reference, journaled first (#8.1)."""
-        self._journal.record(
-            JournalEntry(ref=ref, state="writing", base_url=base_url, at=self._clock().isoformat())
-        )
+        try:
+            self._journal.record(
+                JournalEntry(
+                    ref=ref, state="writing", base_url=base_url, at=self._clock().isoformat()
+                )
+            )
+        except OSError:
+            # Nothing was written to the vault: without a journal entry a crash between the key
+            # write and the publish would leave a key nothing can find (#1464 F22).
+            raise ProfileUnavailable(
+                "The saved connections' recovery journal could not be updated; no key was saved"
+            ) from None
         try:
             self._credentials.write(ref, base_url, key)
             bound, stored = self._credentials.read(ref)

@@ -95,7 +95,9 @@ def run_script(script: str, *, language: str = "en") -> dict[str, Any]:
     """Run one node script and return the JSON it prints; a failure prints the whole stderr."""
     body = PRELUDE.replace("__LANGUAGE__", json.dumps(language)) + script.replace(
         "__CLIENT__", json.dumps((ASSETS / "client.js").as_uri())
-    ).replace("__MODEL__", json.dumps((ASSETS / "model.js").as_uri()))
+    ).replace("__MODEL__", json.dumps((ASSETS / "model.js").as_uri())).replace(
+        "__PROFILES__", json.dumps((ASSETS / "engine-profiles.js").as_uri())
+    )
     result = subprocess.run(
         ["node", "--input-type=module"],
         input=body,
@@ -977,3 +979,146 @@ def test_f12_a_slot_drafted_back_to_the_api_keeps_the_url_and_its_consent() -> N
     assert data["consent"] is True
     assert data["disabled"] is False, "a plain-HTTP URL can be consented to"
     assert data["checked"] is True, "and the consent it was saved with is carried over"
+
+
+# -- Fourth review round: F23, F25 -------------------------------------------------------
+
+# The row's own module, drawn directly: a health poll republishes a slot's view without
+# redrawing the card, so this is what the row must read a revision from.
+ROW_HARNESS = r"""
+const calls = [];
+const listing = __LIST__;
+globalThis.fetch = async (url, options = {}) => {
+  calls.push({url, method: options.method ?? 'GET', body: options.body ?? null});
+  if (url === '/_local/engine-profiles' && (options.method ?? 'GET') === 'GET') {
+    return new Response(JSON.stringify(listing), {status: 200});
+  }
+  if (url === '/_local/engines/main/activate-profile') {
+    return new Response(JSON.stringify(__VIEW__), {status: 200});
+  }
+  throw new Error(`unexpected ${options.method} ${url}`);
+};
+const {setSetupToken, sources} = await import(__CLIENT__);
+setSetupToken('owner-test-token');
+// The page's settings read is what marks the engine area live; here the stub is the backend.
+sources.engines = {mode: 'live', reason: null};
+const {savedConnectionsRow} = await import(__PROFILES__);
+const wait = () => new Promise(r => setTimeout(r, 40));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_f23_the_row_reads_the_slot_view_the_page_holds_now() -> None:
+    """A poll republishes a slot's view in place, so the row must not act on its own capture."""
+    captured = engine_view(settings_revision=7)
+    live = engine_view(
+        settings_revision=9,
+        model="model-b",
+        base_url="https://daily.example.com/v1",
+        profile_id="01J0A",
+        profile_name="Daily API",
+        profile_revision=3,
+        profile_outdated=True,
+    )
+    script = (
+        ROW_HARNESS.replace(
+            "__LIST__",
+            json.dumps(
+                {
+                    "revision": 1,
+                    "items": [saved("01J0A", "Daily API")],
+                    "active": {"main": None, "system1": None},
+                    "pending_cleanup": [],
+                    "problems": [],
+                }
+            ),
+        ).replace("__VIEW__", json.dumps(live))
+        + r"""
+      const captured = __CAPTURED__;
+      const live = __LIVE__;
+      const element = savedConnectionsRow({
+        slot: 'main',
+        view: captured,
+        viewFor: () => live,
+        draft: () => ({kind: 'openai', base_url: live.base_url, model: live.model}),
+        statusText: 'Ready',
+        statusTextFor: () => 'Ready',
+        onChanged: () => {},
+      });
+      await wait();
+      const current = element.find(n => matches(n, '[data-profile-current="main"]')).textContent;
+      const select = element.find(n => matches(n, '[data-profile-select="main"]'));
+      select.value = '01J0A';
+      select.events.change[0]({target: select});
+      await wait();
+      element.find(n => matches(n, '[data-profile-use="main"]')).events.click[0]();
+      await wait();
+      const post = calls.find(c => c.url === '/_local/engines/main/activate-profile');
+      console.log(JSON.stringify({
+        current,
+        body: post ? JSON.parse(post.body) : null,
+      }));
+    """.replace("__CAPTURED__", json.dumps(captured)).replace("__LIVE__", json.dumps(live))
+    )
+    data = run_script(script)
+    assert "Daily API" in data["current"], "the row names the connection the slot runs now"
+    assert "changed after it started" in data["current"], "the marker behind is reported too"
+    assert data["body"] == {
+        "profile_id": "01J0A",
+        "expected_profile_revision": 2,
+        "expected_slot_revision": 9,
+    }, "the slot revision is the one the page holds now, not the one the card was drawn with"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_f25_a_typed_key_is_never_what_the_idempotency_map_remembers() -> None:
+    """The same form retried replays; a form the owner cancelled is over, whatever it contains."""
+    data = _run(
+        r"""
+      find('[data-profile-save="main"]').events.click[0]();
+      await wait();
+      const credential = () => find('[data-profile-credential="main"]');
+      // The exact same words every time, so only the form's own identity can tell them apart.
+      const fill = async () => {
+        credential().value = 'provided';
+        credential().events.change[0]({target: credential()});
+        await wait();
+        const name = find('[data-profile-name="main"]');
+        name.value = 'Work API';
+        name.events.input[0]({target: name});
+        const key = find('[data-profile-key="main"]');
+        key.value = 'typed-key-1';
+        key.events.input[0]({target: key});
+      };
+      const typeKey = async () => {
+        find('[data-profile-create="main"]').events.click[0]();
+        await wait();
+      };
+      await fill();
+      const keys = () => posts('/_local/engine-profiles')
+        .map(call => call.headers['Idempotency-Key']);
+      await typeKey();                       // refused, so the form stays as it is
+      const first = keys()[0];
+      find('[data-profile-create="main"]').events.click[0]();
+      await wait();                          // the same form again: one request, replayed
+      const second = keys()[1];
+      find('[data-profile-cancel="main"]').events.click[0]();
+      await wait();
+      find('[data-profile-save="main"]').events.click[0]();
+      await wait();
+      await fill();                          // a fresh form with the same words
+      await typeKey();                       // …yet a new request, because that form is over
+      const third = keys()[2];
+      console.log(JSON.stringify({first, second, third, bodies: posts('/_local/engine-profiles')
+        .map(call => call.body.credential)}));
+    """,
+        create_status=503,
+        create_body="The OS credential store is unavailable",
+    )
+    assert data["first"] == data["second"], "a retry of the same form must replay (#1464 F10)"
+    assert data["third"] != data["second"], "a cancelled form is over: the next save is new"
+    assert data["bodies"][2] == data["bodies"][0], "the two requests are identical in content"
+    assert all(len(key) == 32 for key in (data["first"], data["second"], data["third"]))
+    assert data["bodies"][2] == {"kind": "provided", "api_key": "typed-key-1"}, (
+        "the body still carries the key: only the map that outlives the form may not"
+    )

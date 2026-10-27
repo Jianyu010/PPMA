@@ -6,7 +6,7 @@
 
 import { engines, PpmaError, sources } from "./client.js";
 import { fill, h } from "./dom.js";
-import { refreshProfiles, savedConnectionsRow } from "./engine-profiles.js";
+import { refreshProfiles, refreshRow, savedConnectionsRow } from "./engine-profiles.js";
 import { t } from "./i18n.js";
 import { busyLabel, busyName, spinner, track } from "./pending.js";
 import {
@@ -184,6 +184,11 @@ export function renderModel(root) {
               const label = pill.querySelector(".engine-status-label");
               if (label) label.textContent = STATUS_TEXT[next.status] ?? next.status;
             }
+            // The saved-connections row reads this view too, and the poll replaces it in place:
+            // repaint the row so it never shows a connection the slot already left (#1464 F23).
+            // The row skips a repaint while the owner types in it, and lines this up with the
+            // next tick that can draw.
+            if (rowKey(previous) !== rowKey(next)) refreshRow(slot);
             if (matchesDraft && previous?.status !== next.status && state.message?.slot === slot && !state.message?.probe) {
               state.message = null;
               root.querySelector(`[data-engine-message="${slot}"]`)?.remove();
@@ -215,6 +220,8 @@ export function renderModel(root) {
               const label = pill.querySelector(".engine-status-label");
               if (label) label.textContent = t("Disconnected");
             }
+            // The row's current line carries this status too (#1464 F23).
+            refreshRow(slot);
           }
         } finally {
           polling = false;
@@ -543,6 +550,13 @@ export function renderModel(root) {
     JSON.stringify([view?.kind, view?.base_url, view?.model, Boolean(view?.has_api_key),
       view?.session, Boolean(view?.a2a_attested)]);
 
+  // What the saved-connections row draws from a view: the slot's connection and the registry's
+  // marker (#1464 F23). A poll that moves any of it must move the row too.
+  const rowKey = (view) =>
+    JSON.stringify([view?.kind, view?.base_url, view?.model, Boolean(view?.has_api_key),
+      view?.settings_revision, view?.status, view?.profile_id, view?.profile_name,
+      view?.profile_revision, Boolean(view?.profile_outdated)]);
+
   const modelSummary = (slot, view, meta) => {
     const rows = [summaryRow(t("Backend"), meta?.label ?? t("Not configured"))];
     if (view.kind === "openai") {
@@ -586,7 +600,13 @@ export function renderModel(root) {
     return savedConnectionsRow({
       slot,
       view,
+      // Read when the row draws or a call it makes needs a revision, never the capture above: a
+      // health poll republishes a slot's view without redrawing this card (#1464 F23).
+      viewFor: () => state[slot] ?? view,
       statusText: STATUS_TEXT[view.status] ?? view.status,
+      // Live, for the same reason as `viewFor`: the health poll owns the status (#1464 F23).
+      statusTextFor: () =>
+        STATUS_TEXT[state[slot]?.status ?? view.status] ?? state[slot]?.status ?? view.status,
       // Read when the save form opens, not when this card was drawn: the owner may have typed.
       draft: () => {
         // A slot only drafted as API has no saved view of its own, so its fields come from what

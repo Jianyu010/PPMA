@@ -312,9 +312,12 @@ const actionKeys = new Map();
 /**
  * The idempotency key for `action` with `body`: unchanged while that same request is retried, new
  * once the request changed. Call it beside the body it describes.
+ *
+ * `stamp` names the request when the body cannot: the save form's body carries the owner's typed
+ * key, and this map outlives the form, so the key itself must never be what is remembered here
+ * (#1464 F25).
  */
-export function actionKey(action, body) {
-  const stamp = JSON.stringify(body ?? null);
+export function actionKey(action, body, stamp = JSON.stringify(body ?? null)) {
   const known = action ? actionKeys.get(action) : null;
   if (known && known.stamp === stamp) return known.key;
   const key = randomKey();

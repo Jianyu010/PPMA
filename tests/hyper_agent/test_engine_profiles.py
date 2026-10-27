@@ -1167,3 +1167,148 @@ def test_f15_a_delete_whose_journal_cannot_be_written_still_deletes(
     assert instance.profiles().items == []
     assert ref not in secrets.data, "the credential is erased even without a journal"
     assert save_document(tmp_path)["connection_profiles"]["deletions"] == {}
+
+
+# -- Fourth review round: F20, F21, F22 --------------------------------------------------
+
+
+class ReadOnlyAccount(MemorySecrets):
+    """A vault that refuses to re-save one account, as an un-unlocked keychain does."""
+
+    def __init__(self, data: dict[str, str], account: str) -> None:
+        super().__init__(data)
+        self.account = account
+
+    def set(self, account: str, secret: str) -> None:
+        if account == self.account:
+            raise RuntimeError("keychain refused the credential")
+        super().set(account, secret)
+
+
+def test_f20_a_copy_reads_a_plain_slot_key_the_load_could_not_rewrite(tmp_path: Path) -> None:
+    """A pre-#936 plain entry is still the slot's own key for the file's URL (#1464 F20).
+
+    The load rewrites such an entry in the bound form, but a vault that refuses that rewrite keeps
+    the plain one, and the slot goes on using it. Copying it must read the entry as the slot does,
+    or the owner is told to retype a key that is already there.
+    """
+    secrets = ReadOnlyAccount({"main": "legacy-key"}, "main")
+    path = tmp_path / "engines.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "slots": {
+                    "main": {
+                        "kind": "openai",
+                        "base_url": "https://one.test/v1",
+                        "model": "model-a",
+                    },
+                    "system1": {"kind": None},
+                },
+            }
+        )
+    )
+    instance = EngineManager(path=path, secrets=secrets)
+    instance._build = Recorder()  # type: ignore[method-assign]
+    view = next(item for item in instance.views() if item.slot == "main")
+    assert view.has_api_key, "the slot itself reads the plain entry"
+    saved = instance.create_profile(
+        create(
+            "Copy",
+            credential=SlotCredential(
+                kind="slot", slot="main", expected_slot_revision=view.settings_revision
+            ),
+        )
+    )
+    assert saved.credential_state == "present"
+    assert stored(secrets, _ref(instance, saved.id) or "") == "legacy-key"
+    # The copy reads, it never writes: the plain entry is left for the next load to bind.
+    assert secrets.data["main"] == "legacy-key"
+
+
+def test_f21_a_key_a_broken_item_still_names_is_never_erased(tmp_path: Path) -> None:
+    """An unreadable saved connection keeps its credential: the file still names it (#1464 F21).
+
+    Recovery erases the references nothing names, so "names" has to include an item this build
+    could not validate but writes back verbatim (F16).
+    """
+    secrets = MemorySecrets()
+    ref = "profile:01BROKEN:credential:01REV"
+    secrets.set(ref, pack_credential("https://one.test/v1", "kept"))
+    journal = CredentialJournal(CredentialJournal.path_for(tmp_path / "engines.json"))
+    journal.record(JournalEntry(ref=ref, state="writing", base_url="https://one.test/v1", at=_at()))
+    path = tmp_path / "engines.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "slots": {"main": {"kind": None}, "system1": {"kind": None}},
+                "connection_profiles": {
+                    "schema_version": 1,
+                    "revision": 1,
+                    # No id: this build cannot read it, and keeps it in the file as it stands.
+                    "items": [{"id": "", "name": "broken", "credential_ref": ref}],
+                },
+            }
+        )
+    )
+    instance = manager(tmp_path, secrets)
+    assert ref in secrets.data, "a key an unreadable saved connection names is still in use"
+    assert instance.profiles().problems
+    assert not journal.path.exists(), "the entry is settled: the file is the record"
+
+
+def test_f22_an_unreadable_journal_never_erases_and_never_saves(tmp_path: Path) -> None:
+    """A journal this build cannot read is not "nothing pending" (#1464 F22).
+
+    Erasing then would be guessing; saving a key with no journal entry would leave a key no
+    recovery can find. The delete tombstone is the file's own record and still finishes.
+    """
+    secrets = MemorySecrets()
+    journal = CredentialJournal(CredentialJournal.path_for(tmp_path / "engines.json"))
+    journal.path.parent.mkdir(parents=True, exist_ok=True)
+    journal.path.write_text('{"entries": [', encoding="utf-8")
+    gone = "profile:01GONE:credential:01REV"
+    secrets.set(gone, pack_credential("https://one.test/v1", "gone"))
+    path = tmp_path / "engines.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "slots": {"main": {"kind": None}, "system1": {"kind": None}},
+                "connection_profiles": {
+                    "schema_version": 1,
+                    "revision": 1,
+                    "items": [],
+                    "deletions": {
+                        "01GONE": {
+                            "id": "01GONE",
+                            "credential_ref": gone,
+                            "requested_at": _at(),
+                        }
+                    },
+                },
+            }
+        )
+    )
+    instance = manager(tmp_path, secrets)
+    assert gone not in secrets.data, "a tombstone is finished even with the journal unreadable"
+    with pytest.raises(ProfileUnavailable):
+        instance.create_profile(create("A"))
+    assert instance.profiles().items == [], "nothing was published, so nothing was saved"
+
+
+def test_f22_a_corrupt_journal_is_a_503_on_the_route_never_a_500(tmp_path: Path) -> None:
+    """The route says the key could not be journaled; it never leaks the file's own error."""
+    journal = CredentialJournal(CredentialJournal.path_for(tmp_path / "engines.json"))
+    journal.path.parent.mkdir(parents=True, exist_ok=True)
+    journal.path.write_text("not a journal at all", encoding="utf-8")
+    client, instance = _client(tmp_path, MemorySecrets())
+    headers = {"X-PPMA-Setup-Token": instance.setup_token}
+    response = client.post(
+        "/_local/engine-profiles", json=create("A").model_dump(), headers=headers
+    )
+    assert response.status_code == 503, response.text
+    assert "journal" in response.json()["detail"]
+    assert "key-1" not in response.text
