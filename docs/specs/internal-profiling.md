@@ -228,7 +228,7 @@ Rules that the code enforces and the tests pin:
 
 | `usage_source` | Chosen when | Who records the atom |
 |---|---|---|
-| `provider` | the engine is the OpenAI-compatible adapter reached through `LLMClient`, and inference is not replay | the transport-level `provider_observer` in `bootstrap/profiling.py`, one atom per real POST, *before* any answer-shape validation — so a response that carries usage but a wrong shape is still counted, and a POST that fails after it left the process (timeout, 4xx/5xx, dropped connection, cancellation) records one `unknown` atom with no numbers rather than vanishing |
+| `provider` | the engine is the OpenAI-compatible adapter reached through `LLMClient`, and inference is not replay | the transport-level `provider_observer` in `bootstrap/profiling.py`, one atom per real POST, *before* any answer-shape validation — so a response that carries usage but a wrong shape is still counted, and a POST that fails after it left the process (timeout, 4xx/5xx, dropped connection, cancellation, or a body that cannot be decoded) records one `unknown` atom with no numbers rather than vanishing |
 | `adapter_aggregate` | every other case | `core/asking.py`, one atom per logical ask, so an opaque CLI/harness that reports one cumulative number is not multiplied by retries |
 | `external_aggregate` | a mission worker reports one aggregate for a whole sandboxed engine run | `missions/worker.py`, with `engine_internal_breakdown: false`; suppressed when the source is `provider` so the same run is not counted twice |
 

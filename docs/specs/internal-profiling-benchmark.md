@@ -175,8 +175,9 @@ re-measure, not interpret, them.
 
 ### 6.2 Root latency per arm (R1, pooled over 5 rounds)
 
-Percentiles are nearest-rank over all measured roots; `cpu/root` is process CPU amortised over the
-roots of that arm.
+Percentiles are nearest-rank over all measured roots — the value at rank `ceil(q·n)`, clamped to
+`[1, n]`, so a six-root sample's p50 is its third smallest; `cpu/root` is process CPU amortised
+over the roots of that arm.
 
 | Concurrency | Arm | Roots | p50 (ms) | p95 (ms) | p99 (ms) | CPU per root |
 |---|---|---|---|---|---|---|
