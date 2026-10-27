@@ -715,6 +715,53 @@ async def _two_report_proposal(
     return await commander(state, agent).wake(SPACE, woke(kinds, refs))
 
 
+def test_a_refusal_by_short_name_withholds_the_person_the_question_names() -> None:
+    """The answer's refusal is resolved like its consent: "not Sam" is not consent to Samantha.
+
+    "Yes, but not Sam" is no denial, so ``asked.refuses`` leaves the question standing as what
+    the user consented to; the person it names must still be withheld when the answer refused
+    them by another form (#111 review F14).
+    """
+    proposal = asyncio.run(
+        _proposal(
+            decide(commands=[_send(SAM)]),
+            said="Yes, but not Sam",
+            question="Should I invite Samantha?",
+            contacts=(("samantha", "Samantha", SAM),),
+        )
+    )
+
+    assert proposal.commands == ()
+    notes = [(ref, note) for ref, note in _unmet(proposal) if note and "core rule 22" in note]
+    [(ref, note)] = notes
+    assert ref == f"{MAIL}.{SEND}"
+    assert note is not None
+    assert SAM in note
+
+
+def test_a_coalesced_wake_keeps_the_recipient_its_own_mission_named() -> None:
+    """Two missions report on one wake: an effect bound to one of them keeps its recipient (F15).
+
+    The tennis mission's answer named Alex and the choir mission's named Jordan. An effect about
+    the choir's work is the choir answer's to authorize, so a send to Jordan does not become
+    withheld merely because the tennis report arrived in the same wake.
+    """
+    proposal = asyncio.run(
+        _two_report_proposal(
+            decide(
+                commands=[
+                    command(MAIL, SEND, {"to": JORDAN, "body": "Choir Sunday?"}, about=["s2"])
+                ]
+            ),
+            kinds=("mission_report", "answer"),
+            refs=(MISSION, "d2"),
+        )
+    )
+
+    (issued,) = proposal.commands
+    assert issued.args["to"] == JORDAN
+
+
 def test_a_coalesced_wake_keeps_each_missions_consent_apart() -> None:
     """Two missions' answers on one wake authorize only what both named (#111 review F10)."""
     proposal = asyncio.run(

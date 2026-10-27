@@ -603,28 +603,30 @@ def _answer_words(answer: str) -> list[tuple[str, str]]:
     return [(raw, folded) for raw, folded, refused in _answer_tokens(answer) if not refused]
 
 
-def _refused_words(answer: str) -> frozenset[str]:
-    """The words of the answer a refusal governs: what it says no to (#111 review F13)."""
-    return frozenset(folded for _, folded, refused in _answer_tokens(answer) if refused)
+def _refused_words(answer: str) -> list[tuple[str, str]]:
+    """The words of the answer a refusal governs, as written and folded (#111 review F13)."""
+    return [(raw, folded) for raw, folded, refused in _answer_tokens(answer) if refused]
 
 
-def _names_words(text: str, words: frozenset[str], names: frozenset[str]) -> bool:
-    """Whether ``text`` says one of ``words``: the word itself, or the start of a name.
+def _names_token(raw: str, folded: str, words: frozenset[str], names: frozenset[str]) -> bool:
+    """Whether one written word names an entry's claim: the word itself, or the start of its name.
 
     A word the text writes with a capital may be the start of a longer name — "Alex" for
     "Alexander Smith" — but only of a *name*, never of any word of a claim (#111 review F7),
     and the word itself still counts ("Sam" for a contact claimed "Sam").
     """
-    for raw, folded in _answer_words(text):
-        if folded in words:
-            return True
-        if (
-            raw[:1].isupper()
-            and len(folded) >= 3
-            and any(name.startswith(folded) for name in names if len(name) > len(folded))
-        ):
-            return True
-    return False
+    if folded in words:
+        return True
+    return (
+        raw[:1].isupper()
+        and len(folded) >= 3
+        and any(name.startswith(folded) for name in names if len(name) > len(folded))
+    )
+
+
+def _names_words(text: str, words: frozenset[str], names: frozenset[str]) -> bool:
+    """Whether ``text`` says one of ``words``: the word itself, or the start of a name."""
+    return any(_names_token(raw, folded, words, names) for raw, folded in _answer_words(text))
 
 
 @dataclass(frozen=True, slots=True)
@@ -981,12 +983,18 @@ class _Assembly:
         answer matches, every answer on record is authority: an effect that names work no answer
         touched must not thereby escape the rule, and the only value such an effect can
         legitimately carry is one they all named (see :meth:`_named`).
+
+        Two missions' reports may share one wake, and then the effect's ``about`` still says
+        which of them it serves: the grants bound to it are read alone, so one mission's report
+        arriving beside another's does not withhold the recipient its own answer named
+        (#111 review F15). Only an effect bound to none of them is held to all of them.
         """
         woke = set(self._woke_by.plain_refs)
+        served = set(about)
         by_work = tuple(grant for grant in grants if grant.work in woke)
         if by_work:
-            return by_work
-        served = set(about)
+            bound = tuple(grant for grant in by_work if (grant.about | grant.entries) & served)
+            return bound or by_work
         by_about = tuple(grant for grant in grants if (grant.about | grant.entries) & served)
         return by_about or tuple(grants)
 
@@ -2256,7 +2264,10 @@ def _answer_shown(
     ("Alex or Jordan?") is no wider than the answer, which names the one chosen.
 
     A refusal is no consent to what the question named: "No" to "Should I email Jordan?" names
-    nobody, and "Yes, but not Jordan" withholds Jordan even as it agrees (#111 review F13).
+    nobody, and "Yes, but not Jordan" withholds Jordan even as it agrees (#111 review F13). The
+    refused words are resolved to entries the way the answer's own words are, so a refusal by one
+    form withholds the entry the question names by another — "Yes, but not Sam" against a question
+    about "Samantha", "not Jordan" against "jordan@example.com" (#111 review F14).
     """
     texts = [ask.answer] if ask.answer else []
     record = work.get(ask.id)
@@ -2284,11 +2295,22 @@ def _answer_shown(
         return shown
     if any(asked.refuses(text) for text in texts):
         return shown
-    withholds = frozenset().union(*(_refused_words(text) for text in texts))
-    for _, folded in _answer_words(ask.question):
-        if folded in withholds:
-            continue
-        shown.update(entry_id for entry_id, claim in words.items() if folded in claim)
+    withheld = {
+        entry_id
+        for entry_id, claim in words.items()
+        if any(
+            _names_token(raw, folded, claim, names[entry_id])
+            for text in texts
+            for raw, folded in _refused_words(text)
+        )
+    }
+    shown.update(
+        entry_id
+        for entry_id, claim in words.items()
+        if entry_id not in withheld
+        for _, folded in _answer_words(ask.question)
+        if folded in claim
+    )
     return shown
 
 
