@@ -374,8 +374,8 @@ def mission_harness(
 ) -> WorkspaceHarness:
     """The live ``--agent claude-code`` mission harness: per dispatch, Claude Code with
     ``MISSION_TOOLS`` (plus ``Bash`` when the workspace holds a code checkout) in the workspace,
-    in a sandbox that hides ``hidden`` and lets it write only
-    to the workspace and the engine's own state, behind the call policy (ADR-0028 §6). The
+    in a sandbox that hides ``hidden`` and lets it write only to the workspace and the engine's
+    own state, behind the call policy (ADR-0028 §6). The
     sandbox is tried once now (``workspace_root`` holds the workspaces), so a host where it does
     not run fails at startup. ``wrap`` adds what every agent gets (the call tally); ``trust`` is
     the engine's (ADR-0033), else ``claude-code``'s default. The agent factory itself is
