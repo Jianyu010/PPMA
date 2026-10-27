@@ -32,9 +32,16 @@ Three limits keep the answer honest:
   the engine, so below ``MIN_SPANS`` the filter makes no claim at all and the dial's order stands.
 
 The comparison is strict: a p95 exactly at the slice fits, because an answer that arrives on the
-boundary still arrives. What this cannot see is memory pressure, which has no signal in this build
-(no RAM or swap reading exists), and it does not model the API leg at all - that leg's own slice is
-not observed here.
+boundary still arrives. What this forecast does not use is memory pressure, and since round 100
+that is a choice rather than a gap: ``HardwareSnapshot.memory_pressure`` exists, ``hardware`` reads
+it at every preflight on both platforms, and ``catalog.withheld`` uses it to narrow what may be
+offered while the reading is tight (§20 B12). It is not used here because it answers a different
+question - whether a model may be installed on this machine now, rather than how long this engine's
+answers take - and because a filter that condemned a leg on weather nobody measured would take the
+model away with no send to blame, which is the direction the three limits above exist to keep. So a
+tight machine narrows the offer and leaves this forecast alone; what closes the gap between them is
+a measured span, which is the only evidence this module accepts. Swap is still unread, and this does
+not model the API leg either: that leg's own slice is not observed here.
 """
 
 from __future__ import annotations
