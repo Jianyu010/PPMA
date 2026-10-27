@@ -8,6 +8,6 @@
   count (never zeroed), a `cost_usd` without an identified cost model, an environment fingerprint
   with a stray key and a case pin that disagrees with its report. It then runs the publisher's own
   `extract()` before writing, so a successful run is accepted by the publisher by construction.
-  Twenty-two offline tests include one that feeds a real `render_scenario()` output through the
+  Twenty-three offline tests include one that feeds a real `render_scenario()` output through the
   producer and stages the record. Still no genuine runner, no live Nightly wiring, no authenticated
   artifact and no five-run baseline: metrics stay advisory.

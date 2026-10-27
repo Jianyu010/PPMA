@@ -355,6 +355,14 @@ def test_write_run_never_replaces_an_existing_file() -> None:
         assert out.read_text() == "{}"
 
 
+def test_a_failed_write_leaves_no_truncated_envelope() -> None:
+    with tempfile.TemporaryDirectory() as root:
+        out = Path(root) / "run.json"
+        with pytest.raises(MetricsError, match="could not be written"):
+            write_run({"bad": object()}, out)
+        assert not out.exists()
+
+
 def test_a_real_trusted_scenario_report_becomes_a_publishable_run() -> None:
     """The producer consumes the actual render_scenario output, not a fixture only."""
     original = trusted_case("held-out-world", (True, True, True))

@@ -18,6 +18,7 @@ instead of becoming a zero.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -283,16 +284,21 @@ def write_run(run: Mapping[str, Any], out: Path) -> None:
     """Write a new run.json without ever replacing an existing file."""
     if out.is_symlink() or out.exists():
         raise MetricsError("run.json output must be a new file")
+    created = False
     try:
         with out.open("x", encoding="utf-8") as stream:
+            created = True
             json.dump(run, stream, indent=2, sort_keys=True, allow_nan=False)
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
-    except OSError as exc:
+    except (OSError, TypeError, ValueError) as exc:
+        # Never leave a truncated envelope behind after a full disk or a
+        # failed write; only remove a file this call created.
+        if created:
+            with contextlib.suppress(OSError):
+                out.unlink()
         raise MetricsError(f"run.json could not be written ({type(exc).__name__})") from exc
-    except ValueError as exc:
-        raise MetricsError("run.json is not strict JSON") from exc
 
 
 def main(argv: list[str] | None = None) -> int:
