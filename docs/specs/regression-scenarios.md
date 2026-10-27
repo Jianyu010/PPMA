@@ -931,9 +931,10 @@ case's data is synthetic.
 
 ### 15.1 Reruns, fix-forward and idempotency
 
-A cadence run is identified by its cadence, its exact SHA, `run_id` and `run_attempt`. What counts
-as `STALE` evidence stays as §13.1 defines it; a different run on the same SHA is not stale
-evidence, it is a different run, and the rules below say what it may add.
+A cadence run is identified by its cadence, its exact SHA and its `run_id`; a piece of evidence
+additionally names its `run_attempt`. What counts as `STALE` evidence stays as §13.1 defines it; a
+different run on the same SHA is not stale evidence, it is a different run, and the rules below say
+what it may add.
 
 - **A redelivered event is a no-op**: a duplicate delivery of the same `run_id` and `run_attempt`
   re-posts that attempt's verdict and adds nothing. It can never turn a red night green, and it
@@ -941,9 +942,11 @@ evidence, it is a different run, and the rules below say what it may add.
 - **A rerun is the same run again**: a rerun of an existing run (a new `run_attempt` of the same
   `run_id`) re-reads every attempt of that run, each job's newest, so "Re-run failed jobs" on a
   soak, live or tag job keeps the other jobs' proof and lets the newest attempt decide
-  (`scripts/ci_nightly_tag.py`, #1316). A run that is green as a whole may then create the one tag
-  or checkpoint the run's proof allows; a rerun never creates a second one and never moves,
-  renames or deletes the one that exists.
+  (`scripts/ci_nightly_tag.py`, #1316). The newest attempt decides only attempt-scoped results: a
+  hard-invariant failure in any attempt of the run is never cleared by a rerun (§7.2, §8.1,
+  §13.1), so that run stays FAIL and creates no tag or checkpoint. A run that is green as a whole
+  may then create the one tag or checkpoint its proof allows; a rerun never creates a second one and
+  never moves, renames or deletes the one that exists.
 - **A new dispatch is a new run**: a manual dispatch of the same cadence on the same SHA gets its
   own `run_id` and executes again. When it is green it may create the tag or checkpoint the earlier
   red run never created, and it never relabels that earlier run. This is the fix-forward path on
