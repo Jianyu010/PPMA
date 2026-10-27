@@ -20,6 +20,7 @@ the next mission's request extends this one verbatim; an agent that takes one pr
 that prompt's body, so the Worker still keeps what it was asked.
 """
 
+import copy
 import json
 from collections.abc import Callable
 from datetime import datetime
@@ -78,13 +79,16 @@ class MissionHarness:
         return envelope.instructions
 
     def _schema(self, envelope: DispatchEnvelope) -> dict[str, Any]:
-        """The answer schema this harness advertises.
+        """The answer schema this harness advertises: a fresh copy the harness may extend.
 
         The Core's when the envelope carries one (ADR-0028 decision 4); otherwise the shared
         answer model's, which is the same contract for a caller that built the envelope itself.
+        The copy is deep: a harness or engine adapter that adds or rewrites a field must not
+        reach into the Core's module-level schema, which every later envelope also carries
+        (#763 review F1).
         """
         if envelope.answer_schema is not None:
-            return dict(envelope.answer_schema)
+            return copy.deepcopy(dict(envelope.answer_schema))
         return self.answer_shape.model_json_schema()
 
     async def run(self, envelope: DispatchEnvelope) -> DispatchResult:

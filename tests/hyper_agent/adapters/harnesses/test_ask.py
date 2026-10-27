@@ -2,9 +2,11 @@
 
 import asyncio
 import json
+from collections.abc import Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -122,6 +124,33 @@ def test_the_core_supplies_the_answer_schema_and_the_harness_advertises_it(
     (request,) = agent.requests
     assert isinstance(request.shape, JsonShape)
     assert request.shape.schema == schema
+
+
+def test_the_advertised_schema_is_a_copy_no_one_can_corrupt(tmp_path: Path) -> None:
+    """#763 review F1: the Core's schema is process-wide, so a harness extends a copy of it.
+
+    A harness or engine adapter that adds a field or rewrites one in the advertised schema must
+    not change what the Core publishes, nor what the next mission is asked for.
+    """
+    agent = FakeAgent({"mission.run": {"outcome": "completed", "report": "ok"}}, clock=_clock)
+
+    def run_once() -> Mapping[str, Any]:
+        envelope = _envelope(tmp_path)
+        asyncio.run(AskHarness(agent, clock=_clock).run(envelope))
+        (request,) = agent.requests[-1:]
+        assert isinstance(request.shape, JsonShape)
+        return request.shape.schema
+
+    advertised = run_once()
+    properties = advertised["properties"]
+    assert isinstance(properties, dict)
+    properties["injected"] = {"type": "string"}
+    nested = properties["outcome"]
+    assert isinstance(nested, dict)
+    nested["type"] = "string"
+
+    assert "injected" not in MISSION_ANSWER_SCHEMA["properties"]
+    assert "injected" not in run_once()["properties"]
 
 
 def test_a_mission_without_the_cores_framing_fails_closed(tmp_path: Path) -> None:
