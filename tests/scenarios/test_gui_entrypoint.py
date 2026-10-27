@@ -136,6 +136,7 @@ def test_fake_runner_selects_only_explicit_fake_cases(
         implementation="automated",
         entrypoint="tests/scenarios/gui_entrypoint.py::run_case",
         budget=SimpleNamespace(calls=2, minutes=4),
+        setup={"profile": "fake", "ui": "web"},
     )
     live = SimpleNamespace(**{**vars(case), "id": "live-case", "backends": ["any"]})
     scenario = SimpleNamespace(id="gui-controls", status="active")
@@ -166,6 +167,7 @@ def test_fake_runner_selects_only_explicit_fake_cases(
             max_calls=0,
             out=tmp_path / "receipt",
             sha="c" * 40,
+            gui=True,
         )
         == 0
     )

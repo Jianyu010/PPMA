@@ -177,9 +177,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # `--gui` is what lets a `ui: web` case be selected at all: the general fake jobs
+          # never pass it, so they cannot select a case whose Chromium they do not install.
           uv run ${PPMA_UV_LOCK:---locked} --group gui python -m tests.scenarios run \
             --tier weekly --backend fake --agent fake --agent-model fake \
-            --platform linux --max-calls 0 --out .ppma/gui-results/scenario-runner
+            --platform linux --max-calls 0 --gui --out .ppma/gui-results/scenario-runner
 
       - name: Verify both canonical cases and SHA-bound zero-call receipts
         id: verify

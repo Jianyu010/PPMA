@@ -240,6 +240,7 @@ def run(
     out: Path,
     sha: str,
     scenario_root: Path | None = None,
+    gui: bool = False,
 ) -> int:
     """Emit a bounded redacted receipt even when no case can be executed."""
     report: dict[str, Any] = {
@@ -300,6 +301,10 @@ def run(
             and TIERS.index(case.tier) <= TIERS.index(tier)
             and platform in case.platforms
             and backend_applies(case.backends, backend)
+            # A `ui: web` case drives Chromium from the opt-in `gui` group (§5.2), which only
+            # the GUI lane installs: without `--gui` such a case is never selected, so a general
+            # fake job cannot report it BLOCKED for a browser it does not have (#1293 F7).
+            and (gui or case.setup.get("ui") != "web")
         ]
         repeats = report["repeats_per_case"]
         # Reserve every repeat before starting any child or spending model calls.

@@ -18,7 +18,9 @@ from tests.scenarios import runner
 from tests.scenarios.schema import Scenario
 
 
-def _case(*, implementation: str = "documented", calls: int = 2) -> Any:
+def _case(
+    *, implementation: str = "documented", calls: int = 2, setup: dict[str, Any] | None = None
+) -> Any:
     return SimpleNamespace(
         id="synthetic",
         tier="weekly",
@@ -28,6 +30,7 @@ def _case(*, implementation: str = "documented", calls: int = 2) -> Any:
         implementation=implementation,
         entrypoint="tests/scenarios/fake.py::run" if implementation != "documented" else None,
         budget=SimpleNamespace(calls=calls, minutes=1),
+        setup=setup if setup is not None else {"profile": "fake"},
     )
 
 
@@ -37,6 +40,7 @@ def _invoke(
     cases: list[Any],
     max_calls: int = 30,
     expected_exit: int = 2,
+    gui: bool = False,
 ) -> dict[str, Any]:
     scenario = SimpleNamespace(id="synthetic-family", status="active")
     monkeypatch.setattr(
@@ -53,6 +57,7 @@ def _invoke(
         max_calls=max_calls,
         out=out,
         sha="b" * 40,
+        gui=gui,
     )
     assert result == expected_exit
     report = json.loads((out / "scenario-execution.json").read_text())
@@ -96,6 +101,19 @@ def test_over_budget_blocks_before_execution(
     assert report["planned_attempts"] == 3
     assert report["attempts_skipped"] == 3
     assert report["cases"] == []
+
+
+def test_ui_web_cases_are_selected_only_by_a_gui_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A general fake job has no Chromium, so it never selects a `ui: web` case (#1293 F7)."""
+    case = _case(setup={"profile": "fake", "ui": "web"})
+    plain = _invoke(tmp_path / "plain", monkeypatch, [case])
+    assert plain["selected_cases"] == 0
+    assert plain["reason"] == "no applicable cases or cumulative budget exceeds cap"
+    gui = _invoke(tmp_path / "gui", monkeypatch, [case], gui=True)
+    assert gui["selected_cases"] == 1
+    assert gui["reason"] == "required scenario execution is not implemented"
 
 
 def test_missing_entrypoint_blocks_before_any_other_case_executes(

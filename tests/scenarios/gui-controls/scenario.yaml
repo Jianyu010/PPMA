@@ -15,11 +15,12 @@ floor: weekly
 floor_reason: >-
   The fake cases execute in the advisory D7 GUI lane: `nightly.yml`'s `gui-fake` job calls
   `gui-report.yml` with `soft_fail: true`, and that workflow runs `python -m tests.scenarios run
-  --tier weekly` (EN/ZH, zero model calls, CN tier-1 pool). Selection uses that `--tier`, so the
-  weekly-tier settings case and the nightly-tier request-box case are both selected; the `floor`
-  above is a coverage requirement (§11.1), not a selection input. The job is advisory: it is
-  absent from `report`/tag needs and `run` mode only records per-attempt observations, computing
-  no §9 scenario vote, so "applicable cases with none counted" never applies to it. Both cases
+  --tier weekly --gui` (EN/ZH, zero model calls, CN tier-1 pool). Selection uses that `--tier`,
+  so the weekly-tier settings case and the nightly-tier request-box case are both selected; the
+  `floor` above is a coverage requirement (§11.1), not a selection input. `--gui` is what admits
+  `ui: web` cases, so the cadence fake jobs never select this case and the nightly tier cannot
+  red one. The job is advisory: it is absent from `report`/tag needs and consumes
+  `scenario-execution.json` only, whose per-attempt rows carry no §9 scenario vote. Both cases
   stay probation until a §15 promotion PR walks a green weekly. A live-model configure → Test →
   request → feed-answer path cannot run yet: no trusted runner has both the pinned Chromium and
   model credentials, and a feed question has no deterministic GUI seed. Electron shell and native

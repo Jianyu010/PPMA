@@ -122,6 +122,8 @@ def test_manual_report_is_reused_but_remains_strict() -> None:
     canonical = next(step for step in steps if step.get("id") == "canonical")
     assert "--tier weekly --backend fake" in canonical["run"]
     assert "--max-calls 0" in canonical["run"]
+    # Only the lane that installed the gui group may select a `ui: web` case (#1293 F7).
+    assert "--gui" in canonical["run"]
     assert canonical["env"]["CANDIDATE_SHA"] == "${{ github.sha }}"
     verifier = next(step for step in steps if step.get("id") == "verify")
     assert verifier["if"] == "always()"
