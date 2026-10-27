@@ -86,7 +86,8 @@ correlated **explicitly**, never inherited by accident:
   task, so it captures `link = profiler.capture()` *inside* `runtime.trigger` and passes that link
   to `_start_dispatch` explicitly. The dispatch root therefore knows the trigger it came from
   without reading a stale context. A dispatch a restart cut off has no such cause left, so the
-  legacy route opens the same root linked to nothing (`Runtime._resume_dispatch`).
+  legacy route opens the same root linked to nothing and marks it `recovered`
+  (`Runtime._resume_dispatch` → `detached_root(..., recovered=True)`).
 
 Recorded links: a root's `trace_start` carries `linked_trace_id`/`linked_span_id` when it was
 started from a captured link. `recovered` marks a root opened from the ledger's own recovery path

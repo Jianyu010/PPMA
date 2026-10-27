@@ -259,6 +259,7 @@ async def test_a_dispatch_opens_its_own_root_even_from_inside_a_live_lane_trace(
 
     dispatch = profiler.root("dispatch.run")
     assert dispatch.root is True, "a dispatch must not join the trace of the item that caused it"
+    assert dispatch.recovered is False, "a live trigger asked for this run"
     assert dispatch.linked is not None, "the cause is linked, not inherited"
     assert dispatch.closed is True
     inside = {span.name for span in profiler.spans if span.trace_id == dispatch.trace_id}
@@ -297,6 +298,7 @@ async def test_a_dispatch_root_is_not_joined_to_the_live_trace_that_caused_it(
 
     dispatch = profiler.root("dispatch.run")
     assert dispatch.root is True, "a dispatch must not join the trace of the item that caused it"
+    assert dispatch.recovered is False, "a live trigger asked for this run"
     assert dispatch.linked is not None
     assert cause is not None
     assert dispatch.linked.trace_id == cause.trace_id
@@ -323,6 +325,7 @@ async def test_a_resumed_dispatch_runs_in_a_root_of_its_own(tmp_path: Path) -> N
     dispatch = profiler.root("dispatch.run")
     assert dispatch.root is True
     assert dispatch.linked is None, "nothing in the old process survives to link to"
+    assert dispatch.recovered is True, "the ledger, not a request, asked for this run (F20)"
     assert len(seen) == 1
     assert seen[0] is not None
     assert seen[0].trace_id == dispatch.trace_id

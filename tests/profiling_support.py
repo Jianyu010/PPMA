@@ -42,6 +42,7 @@ class TraceRecord:
     trigger_token: str | None = None
     linked: TraceLink | None = None
     adopted: bool = False
+    recovered: bool = False
 
 
 @dataclass
@@ -77,7 +78,9 @@ class RecordingProfiler(Profiler):
         if not self.on:
             self._note_off()
             return _NoopTrace()
-        self.traces.append(TraceRecord(kind=kind, trigger_token=trigger_token, linked=linked))
+        self.traces.append(
+            TraceRecord(kind=kind, trigger_token=trigger_token, linked=linked, recovered=recovered)
+        )
         return _NoopTrace()
 
     def span(self, name: str, *, component: Component, attempt: int | None = None) -> ProfileScope:

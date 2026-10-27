@@ -972,9 +972,10 @@ class Runtime:
         """Run one resumed legacy dispatch as its own root trace, linked to nothing.
 
         A restart left no trace to join, so the run opens the same finite root
-        ``_start_dispatch`` gives a fresh one (#1530 §6.4, §9).
+        ``_start_dispatch`` gives a fresh one (#1530 §6.4, §9). The root is marked ``recovered``
+        because the ledger, not a live request, asked for it (F20).
         """
-        with detached_root(self._profiler, "dispatch.run", None):
+        with detached_root(self._profiler, "dispatch.run", None, recovered=True):
             await self._dispatches.resume_dispatch(resumed)
 
     async def _handle_once(

@@ -22,16 +22,26 @@ from ppma.common.trace import PROFILE_CONTEXT
 
 
 @contextmanager
-def detached_root(profiler: Profiler, kind: str, link: TraceLink | None) -> Iterator[None]:
+def detached_root(
+    profiler: Profiler,
+    kind: str,
+    link: TraceLink | None,
+    *,
+    recovered: bool = False,
+) -> Iterator[None]:
     """Run the body inside a new root trace of ``kind``, linked to ``link``.
 
     ``link`` is the cause captured at the boundary; ``None`` means nothing was collected there.
+    ``recovered`` marks a root the ledger's own recovery path opened after a restart rather than a
+    live request, so a reader can tell a resumed run from one a caller asked for (F20). It is
+    threaded here because the flag lives on ``trace_start`` and every other root would have had to
+    reach into the collector to claim it.
     The ContextVar is only touched while collection is on, so the disabled profiler still costs
     nothing: it never reads the context and its own no-op trace scope is entered instead.
     """
     token = PROFILE_CONTEXT.set(None) if profiler.enabled else None
     try:
-        with profiler.trace(kind, linked=link):
+        with profiler.trace(kind, linked=link, recovered=recovered):
             yield
     finally:
         if token is not None:

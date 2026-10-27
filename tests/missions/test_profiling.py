@@ -87,6 +87,7 @@ class TraceRecord:
     trigger_token: str | None
     trace_id: str | None
     closed: bool = False
+    recovered: bool = False
 
 
 class _Scope:
@@ -156,6 +157,7 @@ class RecordingProfiler:
             linked=linked,
             trigger_token=trigger_token,
             trace_id=None if nested else f"trace-{next(self._ids)}",
+            recovered=recovered,
         )
         self.traces.append(record)
         if nested:
