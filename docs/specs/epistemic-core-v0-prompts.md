@@ -832,16 +832,27 @@ the task would rebase on every ask, and spread-out exit checks find the prefix c
 Rule 13's labels count the entries shown (the expiring one among them, and what they link to) and
 the answers of the open work hanging on them, nothing else.
 
-> This situation was expected to stop mattering by now. Decide:
-> - `keep`: it still matters; give a new `until` and why.
+> This situation was expected to stop mattering by now. Choose one option:
+> - `keep_hour`: it still matters; look again in an hour.
+> - `keep_day`: it still matters; look again tomorrow.
+> - `keep_week`: it still matters; look again in a week.
 > - `act`: something should be done about it now (PPMA will run a full decision next).
 > - `let_go`: it no longer needs attention. It leaves the surface; it is not deleted.
+>
+> Choose `unsure` when what you are shown is not enough to tell; PPMA then keeps the entry and
+> looks again tomorrow, the same as a call that did not arrive in time.
 
-```json
-{"verdict": "keep | act | let_go", "until": "time if keep", "reason": "one sentence"}
-```
+The answer is a **closed choice** (`OptionsShape`, #154), not JSON: one of `EXIT_OPTIONS` and
+a probability per option, no free text (#155). The verdict and the horizon ride in the same
+option, so the Core turns the option into the entry's `until` (`exit_check.KEEP_FOR`: an hour, a
+day, a week) and writes the reason from the option; the entry's reason is therefore the option
+it chose, not a sentence the model wrote. A closed answer is what makes this a System-1 ask: the
+pool reserves a slot for it, and the ask carries a five-second deadline (`EXIT_SECONDS`). An
+abstention, a refused slot or a failed call is answered by the deterministic rule — keep the
+entry for `RECHECK` (24 hours), with `skipped` set for a failure — so the exit check never waits.
 
-Budget (#677): `max_tokens` 4096 and effort `low` (`EXIT_BUDGET`).
+Budget (#677): `max_tokens` 4096 and effort `low` (`EXIT_BUDGET`); the cap bounds a reasoning
+model's hidden reasoning, not the one-word answer.
 
 ## 7. Trimming (`ingest.trim`)
 

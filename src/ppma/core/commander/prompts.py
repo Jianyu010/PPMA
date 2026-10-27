@@ -35,8 +35,30 @@ DECIDE_TASK = Task.COMMAND_DECIDE
 EXIT_TASK = Task.COMMAND_EXIT_CHECK
 
 EXIT_BUDGET = AskBudget(max_tokens=4096, effort="low")
-"""``command.exit_check``'s output budget (prompts doc §6): a yes/no on one entry, a runaway bound
-like jurisdiction's. Without an effort it ran at the engine's own default (#677)."""
+"""``command.exit_check``'s output budget (prompts doc §6): one option on one entry, a runaway
+bound like jurisdiction's (the cap counts a reasoning model's hidden reasoning, not the one-word
+answer). Without an effort it ran at the engine's own default (#677)."""
+
+EXIT_ABSTAIN = "unsure"
+"""``command.exit_check``'s abstention (#155): the engine says what it was shown cannot decide
+the verdict, and the Core keeps the entry for its usual recheck rather than guess."""
+
+EXIT_OPTIONS: tuple[str, ...] = (
+    "keep_hour",
+    "keep_day",
+    "keep_week",
+    "act",
+    "let_go",
+    EXIT_ABSTAIN,
+)
+"""``command.exit_check``'s closed choices (#154), the shape's exact option set.
+
+The verdict and the recheck horizon in one answer: ``keep_*`` keeps the entry and names when to
+look again (an hour, a day, a week), ``act`` keeps it and wakes the Commander for a full decision,
+``let_go`` retires it, and ``unsure`` is the abstention. The horizons are the Core's own
+(``exit_check.KEEP_FOR``); the shape only offers the names. A closed set is what makes this a
+System-1 ask, and the pool's headroom is what keeps it fast under a System-2 flood.
+"""
 
 DECIDE_BUDGET = AskBudget(max_tokens=6144, effort="medium")
 """``command.decide``'s output budget (prompts doc §5). As for jurisdiction, the cap counts hidden
@@ -226,14 +248,23 @@ DECIDE_QUESTION = (
 )
 
 EXIT_FRAMING = """\
-This situation was expected to stop mattering by now. Decide:
-- `keep`: it still matters; give a new `until` and why.
+This situation was expected to stop mattering by now. Choose one option:
+- `keep_hour`: it still matters; look again in an hour.
+- `keep_day`: it still matters; look again tomorrow.
+- `keep_week`: it still matters; look again in a week.
 - `act`: something should be done about it now (PPMA will run a full decision next).
 - `let_go`: it no longer needs attention. It leaves the surface; it is not deleted.
-"""
-"""The ``command.exit_check`` framing (prompts doc §6)."""
 
-EXIT_QUESTION = "Does the entry in `ENTRY` still matter? Answer with the verdict."
+Choose `unsure` when what you are shown is not enough to tell; PPMA then keeps the entry and
+looks again tomorrow, the same as a call that did not arrive in time.
+"""
+"""The ``command.exit_check`` framing (prompts doc §6): a closed choice, so a System-1 answer.
+
+The horizon rides in the option rather than a free-text time: a closed answer has no fields, and
+the Core turns the horizon it was given into the entry's ``until`` (``exit_check.KEEP_FOR``).
+"""
+
+EXIT_QUESTION = "Does the entry in `ENTRY` still matter? Choose one option."
 
 
 def filters_block(rows: Sequence[Mapping[str, object]]) -> ContextBlock:
