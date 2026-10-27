@@ -18,6 +18,13 @@ import pytest
 from tests.scenarios import invariants, runner
 from tests.scenarios.schema import Scenario
 
+# The runner terminates a timed-out child through its process group, a POSIX notion. Windows
+# kills the worker process directly, so the group-cleanup assertions have no Windows analogue.
+POSIX_PROCESS_GROUP = pytest.mark.skipif(
+    os.name != "posix",
+    reason="process-group cleanup is POSIX-only; Windows kills the worker directly",
+)
+
 
 def _case(
     *,
@@ -483,9 +490,10 @@ def test_successful_child_never_kills_reaped_process_and_strips_ci_secrets(
         return Completed()
 
     monkeypatch.setattr(subprocess, "Popen", launch)
-    monkeypatch.setattr(
-        os, "killpg", lambda *args: pytest.fail("reaped child must not be signaled")
-    )
+    if os.name == "posix":
+        monkeypatch.setattr(
+            os, "killpg", lambda *args: pytest.fail("reaped child must not be signaled")
+        )
     result = runner._case_result(
         tmp_path,
         cast(Scenario, SimpleNamespace(id="family")),
@@ -744,6 +752,7 @@ def test_report_claims_d9_verification_only_for_verified_attempts(
         assert (attempt / "synthetic-family" / "synthetic" / "ledger.json").is_file()
 
 
+@POSIX_PROCESS_GROUP
 def test_timeout_cleanup_failure_is_bounded_and_fail_closed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -786,6 +795,7 @@ def test_timeout_cleanup_failure_is_bounded_and_fail_closed(
     assert hung.killed
 
 
+@POSIX_PROCESS_GROUP
 def test_timed_out_case_kills_process_group(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -994,7 +1004,10 @@ def test_timeout_cleanup_does_not_inflate_child_wall_seconds(
 
     hung = Hung()
     monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: hung)
-    monkeypatch.setattr(os, "killpg", lambda *args: None)
+    if os.name == "posix":
+        monkeypatch.setattr(os, "killpg", lambda *args: None)
+    else:
+        monkeypatch.setattr(Hung, "kill", lambda self: None, raising=False)
     result = runner._case_result(
         tmp_path,
         cast(Scenario, SimpleNamespace(id="family")),

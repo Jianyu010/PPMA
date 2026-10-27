@@ -153,6 +153,11 @@ def _case_result(
                 env.pop(secret, None)
         env["HOME"] = str(location)
         env["TMPDIR"] = str(location)
+        # Windows resolves `~` and the child's temp through USERPROFILE/TEMP, not HOME/TMPDIR;
+        # without them `Path.expanduser()` raises before the entrypoint can be imported.
+        env["USERPROFILE"] = str(location)
+        env["TEMP"] = str(location)
+        env["TMP"] = str(location)
         env["PYTHONSAFEPATH"] = "1"
         # The SHA-bound CLI model is authoritative, never an ambient runner
         # variable that might select a different paid model.
