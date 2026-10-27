@@ -77,7 +77,13 @@ class MissionHost:
         # The checkout is prepared inside the dispatch, so an export that cannot be made reaches
         # ``run_dispatch`` and becomes a FAILED proposal the Core reviews (#1661 F1).
         self.executor = MissionExecutor(
-            CheckoutHarness(harness, mission_repos or {}, clock=clock, code=mission_code),
+            CheckoutHarness(
+                harness,
+                mission_repos or {},
+                clock=clock,
+                code=mission_code,
+                profiling=self._profiling,
+            ),
             self._result,
             clock=clock,
             on_finished=lambda: self.on_change(),

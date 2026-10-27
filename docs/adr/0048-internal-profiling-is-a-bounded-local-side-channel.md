@@ -107,7 +107,7 @@ queue. Profiling should reuse both rather than invent a second notion of identit
   outstanding; until it passes, nothing here is evidence of "low overhead".
 - **Not decided here.** No external export, no OpenTelemetry, no sampling policy, no UI charts, no
   retention beyond rotation. A future change to any of those is a new ADR, not a quiet addition.
-- **Known limits** are recorded in the spec §12: `missions.checkout` has no production caller,
-  result-submit retries run outside a trace, `Sandbox.create` and two Missions methods are
-  deliberately unspanned, an opaque engine contributes one aggregate atom, and the scope is one
-  process.
+- **Known limits** are recorded in the spec §12: the checkout stage covers one step inside the
+  harness stage, result-submit retries run outside a trace, `Sandbox.create` and two Missions
+  methods are deliberately unspanned, an opaque engine contributes one aggregate atom, and the
+  scope is one process.

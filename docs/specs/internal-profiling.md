@@ -164,10 +164,11 @@ for span names and fails if the code and the vocabulary drift apart in either di
 | `missions.input` | missions | `missions/task_manager.py` | one input is accepted by a task |
 | `missions.stop_confirm` | missions | `missions/execution.py` | the confirmed stop of a mission |
 | `missions.sandbox` | missions | `missions/sandbox.py` | a sandbox is reopened or removed |
-| `missions.checkout` | missions | *(none: see §12)* | a worker checkout |
+| `missions.checkout` | missions | `missions/checkout.py` | an approved checkout is staged |
 
-Every name in the table is emitted by production code except `missions.checkout`, which is in the
-vocabulary but has no production caller (§12.1).
+Every name in the table is emitted by a production call site, and
+`tests/common/test_profiling.py` reads the tree to keep it that way: a declared name nothing emits
+would be a promise the code does not keep.
 
 ## 6. Usage: atoms, totals and what "unknown" means
 
@@ -389,10 +390,10 @@ or a confirmed miss.
 
 ## 12. Limitations and known gaps
 
-1. **`missions.checkout` has no production caller.** The name is reserved in the vocabulary for the
-   worker-checkout stage, but `stage_checkout` is not reached from any production path today, so no
-   record is emitted. It is listed in the closed vocabulary (and therefore cannot be emitted under a
-   different name later without a deliberate change).
+1. **`missions.checkout` covers one step, inside the harness stage.** `CheckoutHarness.run` records
+   the export of the owner-approved work tree; a resumed attempt that finds `repo/` already there
+   records a near-zero span rather than skipping the record, and the approval lookup itself (a dict
+   read) is not timed.
 2. **Result-submit retries are outside any trace.** `MissionHost.poll → executor.retry_pending_results()`
    re-submits staged results on a timer, outside the trace that produced them. `missions.result_submit`
    covers the first submission; a later retry emits nothing rather than inventing a parent.

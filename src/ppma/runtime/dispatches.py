@@ -87,7 +87,7 @@ class DispatchRunner:
         # The approved checkout is staged inside the dispatch, under its own budget, and a
         # checkout that cannot be staged is a FAILED proposal like any other failed run (#1661).
         self._harness = CheckoutHarness(
-            harness, mission_repos or {}, clock=clock, code=mission_code
+            harness, mission_repos or {}, clock=clock, code=mission_code, profiling=profiling
         )
         self._profiling = profiling
         self._profiler = profiling.profiler

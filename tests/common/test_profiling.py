@@ -173,11 +173,10 @@ def test_every_span_literal_in_the_tree_is_a_declared_name() -> None:
             for literal in _strings(node, bound):
                 used.setdefault(literal, relative)
     assert {name: where for name, where in used.items() if name not in SPAN_NAMES} == {}
-    # A declared name nothing emits would be a promise the tree does not keep. One exception is
-    # deliberate and documented: ``missions.checkout`` names a staging step whose only caller is
-    # its own test, so it stays in the vocabulary without a production site (spec §7).
-    assert sorted(SPAN_NAMES - set(used)) == ["missions.checkout"]
-    assert len(used) == len(SPAN_NAMES) - 1
+    # A declared name nothing emits would be a promise the tree does not keep (#1530 §7): every
+    # name in the vocabulary is reachable from production code, checked here rather than trusted.
+    assert sorted(SPAN_NAMES - set(used)) == []
+    assert len(used) == len(SPAN_NAMES)
 
 
 def test_a_usage_observation_is_immutable_and_unknown_by_default() -> None:
