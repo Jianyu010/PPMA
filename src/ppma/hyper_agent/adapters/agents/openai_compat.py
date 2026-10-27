@@ -230,6 +230,9 @@ class OpenAIAgent:
                     model=completion.model,
                     at=self._clock(),
                     request_id=completion.request_id,
+                    # The response's model names the build that answered, which is what a
+                    # `.model` alias does not (#155).
+                    model_version=completion.model,
                 ),
             )
 

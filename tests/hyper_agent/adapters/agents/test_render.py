@@ -216,6 +216,15 @@ def test_parse_options_shape_rejects_other_text() -> None:
         parse_shape(_request(OptionsShape(("attend", "ignore"))), "maybe later")
 
 
+def test_parse_options_shape_keeps_the_option_the_engine_named() -> None:
+    """#155: the choice survives the parse, so an abstention can be told from a decision."""
+    parsed = parse_shape(
+        _request(OptionsShape(("attend", "ignore", "unsure"), abstain="unsure")), "unsure"
+    )
+    assert parsed.chosen == "unsure"
+    assert parsed.options == {"attend": 0.0, "ignore": 0.0, "unsure": 1.0}
+
+
 # ---------------------------------------------------------------- re-ask loop
 
 
@@ -405,3 +414,28 @@ def test_invalid_options_shape_reasks_in_options_not_json() -> None:
     assert calls[1] is not None
     assert "exactly one of the listed options" in calls[1].text
     assert "JSON" not in calls[1].text
+
+
+def test_an_abstention_is_reported_and_an_ordinary_choice_is_not() -> None:
+    """#155: the answer says the engine declined, on the first call and after a re-ask alike."""
+
+    def answer(raw: str) -> bool:
+        async def call(reask: ReAsk | None) -> RawAnswer:
+            return RawAnswer(raw, Usage(), _provenance())
+
+        shape = OptionsShape(("attend", "ignore", "unsure"), abstain="unsure")
+        return asyncio.run(answer_with_reask(_request(shape), call)).abstained
+
+    assert answer("unsure") is True
+    assert answer("ignore") is False
+
+
+def test_the_answer_carries_the_measured_latency() -> None:
+    """#155: latency is provenance, measured around the engine call, not guessed."""
+
+    async def call(reask: ReAsk | None) -> RawAnswer:
+        return RawAnswer("ok", Usage(), _provenance())
+
+    answer = asyncio.run(answer_with_reask(_request(TextShape()), call))
+    assert answer.provenance.latency_ms is not None
+    assert answer.provenance.latency_ms >= 0.0
