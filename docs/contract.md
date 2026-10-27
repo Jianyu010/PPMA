@@ -689,6 +689,17 @@ live acceptance and a later owner rollout decision (#1477). Reads and persisted 
 available with it off. Existing managed/unknown attempts are retained, never replayed through
 the legacy runner. Explicit injected peers opt in unless the owner explicitly sets `off`.
 
+`PPMA_MISSION_REPOS` (`{"owner/repo": "/absolute/worktree"}`, default none) approves local Git
+work trees a mission workspace may check out (#862). A dispatch whose work is
+`code://github/<owner>/<repo>/issues|pulls/<n>`, for an approved repository, starts with that
+repository's tracked revision staged at `repo/`. The checkout holds no `.git` directory and no
+credentials, so the mission reads and edits it but cannot commit, push or open a pull request,
+and its result remains a proposal. The export runs inside the dispatch, stops at its remaining
+wall clock (300 s at most) and is refused past 512 MiB; it is moved into `repo/` only when
+complete, so a resumed attempt keeps the checkout it was working on and never adopts a torn tree.
+A staging failure — no such work tree, an unsafe entry, the bounds — is reviewed as a failed run
+on both the managed and the legacy path; an unusable setting refuses to start.
+
 The default server exposes owner-only loopback endpoints (these are not app contract commands):
 `GET /_local/missions?space=me`,
 `POST /_local/missions/{task_id}/control/{operation}?space=me`, and

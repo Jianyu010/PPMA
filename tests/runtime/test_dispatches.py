@@ -1,6 +1,7 @@
 """The dispatch runner carries the Core's difficulty into the envelope (#855)."""
 
 import asyncio
+import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -8,6 +9,7 @@ from typing import Any, cast
 import pytest
 
 from ppma.core.decisions import DispatchRequest
+from ppma.core.triggers import DispatchResultTrigger
 from ppma.hyper_agent.ports.harness import (
     Budget,
     DispatchEnvelope,
@@ -96,3 +98,117 @@ async def test_the_difficulty_reaches_the_dispatch_envelope(tmp_path: Path) -> N
     assert envelope.goal == "G"
     assert [status for _, status, _ in core.statuses] == ["running", "reviewing"]
     assert lane.items, "the result was submitted for review"
+
+
+def _git(repository: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(repository), *args], check=True, capture_output=True)
+
+
+@pytest.fixture
+def approved_repository(tmp_path: Path) -> Path:
+    source = tmp_path / "source"
+    source.mkdir()
+    _git(source, "init", "-q")
+    _git(source, "config", "user.name", "Test")
+    _git(source, "config", "user.email", "test@example.com")
+    (source / "tracked.txt").write_text("approved")
+    _git(source, "add", "tracked.txt")
+    _git(source, "commit", "-qm", "initial")
+    (source / "untracked-token").write_text("secret")
+    return source
+
+
+def _request(work: str | None) -> DispatchRequest:
+    return DispatchRequest(
+        title="T",
+        goal="G",
+        completion_criteria=(),
+        context=(),
+        budget=Budget(max_wall_seconds=60),
+        work=work,
+    )
+
+
+@pytest.mark.anyio
+async def test_an_approved_repository_is_staged_in_the_workspace(
+    tmp_path: Path, approved_repository: Path
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    harness = CapturingHarness()
+    lane = DispatchesLane()
+    runner = DispatchRunner(
+        cast(Any, RecordingCore()),
+        harness,
+        sandbox=Sandbox(tmp_path / "sandboxes"),
+        lanes=cast(Lanes, {"dispatches": lane}),
+        mission_repos={"owner/repo": approved_repository},
+    )
+    await runner._run(
+        "me",
+        "dispatch-1",
+        "decision-1",
+        _request("code://github/Owner/Repo/issues/1"),
+        workspace=workspace,
+        attempt=1,
+    )
+    assert harness.envelopes, "the harness ran"
+    assert (workspace / "repo" / "tracked.txt").read_text() == "approved"
+    assert not (workspace / "repo" / "untracked-token").exists()
+    assert not (workspace / "repo" / ".git").exists()
+
+
+@pytest.mark.anyio
+async def test_an_unapproved_repository_stages_nothing(
+    tmp_path: Path, approved_repository: Path
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    harness = CapturingHarness()
+    runner = DispatchRunner(
+        cast(Any, RecordingCore()),
+        harness,
+        sandbox=Sandbox(tmp_path / "sandboxes"),
+        lanes=cast(Lanes, {"dispatches": DispatchesLane()}),
+        mission_repos={"other/repo": approved_repository},
+    )
+    await runner._run(
+        "me",
+        "dispatch-1",
+        "decision-1",
+        _request("code://github/owner/repo/issues/1"),
+        workspace=workspace,
+        attempt=1,
+    )
+    assert harness.envelopes, "the harness ran"
+    assert not (workspace / "repo").exists()
+
+
+@pytest.mark.anyio
+async def test_a_failed_checkout_is_reviewed_as_a_failed_run(
+    tmp_path: Path, approved_repository: Path
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    harness = CapturingHarness()
+    lane = DispatchesLane()
+    runner = DispatchRunner(
+        cast(Any, RecordingCore()),
+        harness,
+        sandbox=Sandbox(tmp_path / "sandboxes"),
+        lanes=cast(Lanes, {"dispatches": lane}),
+        mission_repos={"owner/repo": tmp_path / "not-a-repository"},
+    )
+    await runner._run(
+        "me",
+        "dispatch-1",
+        "decision-1",
+        _request("code://github/owner/repo/issues/1"),
+        workspace=workspace,
+        attempt=1,
+    )
+    assert not harness.envelopes, "the harness never saw a workspace it could not prepare"
+    (item,) = lane.items
+    trigger = item.trigger
+    assert isinstance(trigger, DispatchResultTrigger)
+    assert trigger.result.outcome is DispatchOutcome.FAILED

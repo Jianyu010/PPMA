@@ -74,6 +74,11 @@ class DispatchEnvelope:
     keeps the preference only when the generation is unchanged, and the Core compares it apart
     from the engine so a re-pin of the same engine reads as ``trust``, an engine switch as
     ``model`` (#1054). ``None``: no Worker, or none has run yet."""
+    work: str | None = None
+    """The Worker key this dispatch runs on — ``code://github/<owner>/<repo>/issues|pulls/<n>``,
+    else ``entry:<id>`` — copied from the Core's request, as the envelope carries every other
+    Core-decided value. The harness does not interpret it; the layer that prepares the workspace
+    reads it to stage the work's owner-approved local checkout (#862). ``None``: no work key."""
 
 
 class DispatchOutcome(StrEnum):

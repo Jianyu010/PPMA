@@ -31,7 +31,7 @@ import math
 import os
 import tempfile
 import tomllib
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -49,6 +49,7 @@ from ppma.bootstrap.bridge import BridgeProcess
 from ppma.bootstrap.cassettes import check_record_path, default_cassette
 from ppma.bootstrap.data_dir import DataDir, default_data_dir
 from ppma.bootstrap.engine_runtime import EngineManager, SecretStore
+from ppma.bootstrap.missions import mission_repos as approved_repositories
 from ppma.bootstrap.missions import missions_enabled
 from ppma.bootstrap.suite_guide import load_guide
 from ppma.bootstrap.trust import engine_trust
@@ -270,6 +271,7 @@ def _wire(
     default_zone: str = "UTC",
     engine_ready: Callable[[], bool] | None = None,
     missions_inbox: MissionInbox | None = None,
+    mission_repos: Mapping[str, Path] | None = None,
 ) -> Wired:
     """Wire one server: the Core, its views and harness, a Runtime over the stores, observers.
 
@@ -281,8 +283,11 @@ def _wire(
     The tap, the activity board and the owed answers observe every commit and serve the
     loopback ``/_local`` routes. ``harness`` runs missions (default: ``AskHarness`` over the agent).
     ``backups`` is the automatic backup the Runtime runs (default path only; #461).
+    ``mission_repos`` is the owner's approved checkout map; ``None`` reads
+    ``PPMA_MISSION_REPOS`` (#862).
     """
     managed_missions = missions_enabled(os.environ, injected_peer=missions_inbox is not None)
+    repositories = approved_repositories(os.environ) if mission_repos is None else mission_repos
     ledger: InMemoryEventLedger | SqliteEventLedger
     state: InMemoryStateStore | SqliteStateStore
     # The authorized-boundary capability (§12.3): the SQLite state store reads the ledger's head
@@ -370,6 +375,7 @@ def _wire(
         # every intent stays durable in the outbox until one is supplied (§15, §20 slice 6).
         mission_committer=committer,
         mission_inbox=missions_inbox if managed_missions else None,
+        mission_repos=repositories,
     )
     if managed_missions and missions_inbox is None:
         from ppma.runtime.mission_host import MissionHost
@@ -383,6 +389,7 @@ def _wire(
                 Sandbox(sandbox_root),
                 runtime.submit_mission_operation,
                 clock=clock,
+                mission_repos=repositories,
             ),
             committer,
         )
@@ -721,6 +728,9 @@ def build(
     sandbox_root = (
         directory.sandbox if directory is not None else Path(tempfile.mkdtemp(prefix="ppma-"))
     )
+    # Owner-approved checkouts (#862): a dispatch whose Worker key names one of these
+    # repositories gets its tracked revision staged at ``repo/`` in the mission workspace.
+    repositories = approved_repositories(os.environ)
     cap = CallCap(max_calls) if max_calls is not None else None
 
     def retry(engine: Agent) -> Agent:
@@ -791,6 +801,7 @@ def build(
                 hidden=hidden,
                 files=files.resolve,
                 wrap=mission_wrap,
+                repos=tuple(sorted(repositories)),
             )
         elif agent == "claude-code" and agent_instance is None:
             # ``--agent claude-code``: the CLI is the one dispatch agent, checked in implicitly
@@ -820,6 +831,7 @@ def build(
                 hidden=hidden,
                 files=files.resolve,
                 wrap=mission_wrap,
+                repos=tuple(sorted(repositories)),
             )
     calibrator = load_calibration(calibration) if calibration is not None else None
     wired = _wire(
@@ -836,6 +848,7 @@ def build(
         default_zone=default_zone,
         engine_ready=(lambda: manager.agent.selected("main") is not None) if manager else None,
         missions_inbox=missions_inbox,
+        mission_repos=repositories,
     )
     return _app(
         wired,
