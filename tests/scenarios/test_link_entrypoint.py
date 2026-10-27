@@ -1,0 +1,201 @@
+"""The link step's entrypoint links a real native App and proves its fact (#1785), offline."""
+
+import json
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
+
+import httpx
+import pytest
+import yaml  # type: ignore[import-untyped]  # PyYAML has no type stubs.
+
+from scripts import conformance_linking
+from tests.scenarios import link_entrypoint, runner
+from tests.scenarios.schema import Case, Scenario
+
+CASE = Path(__file__).parent / "linking-native-app" / "cases" / "native-sender" / "case.yaml"
+FAKE_ROW = {"backend": "fake", "agent": "fake", "model": "fake", "platform": "linux"}
+
+
+def _case() -> dict[str, Any]:
+    loaded = yaml.safe_load(CASE.read_text(encoding="utf-8"))
+    assert isinstance(loaded, dict)
+    return loaded
+
+
+def _through_runner(tmp_path: Path, receipt: dict[str, Any]) -> dict[str, Any]:
+    """What the runner records for ``receipt``, as the isolated worker would hand it back."""
+
+    class Reaped:
+        pid = 4321
+
+        def wait(self, timeout: int | None = None) -> int:
+            return 0
+
+        def poll(self) -> int:
+            return 0
+
+    def launch(*args: Any, **kwargs: Any) -> Reaped:
+        Path(args[0][-1]).write_text(json.dumps(receipt), encoding="utf-8")
+        return Reaped()
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(subprocess, "Popen", launch)
+        return runner._case_result(
+            tmp_path,
+            cast(Scenario, SimpleNamespace(id="linking-native-app")),
+            Case.model_validate(_case()),
+            "a" * 64,
+            agent="openai",
+            model="synthetic-model",
+            backend="openai-compat",
+            platform="linux",
+        )
+
+
+def test_a_linked_native_app_note_lands_in_the_ledger(tmp_path: Path) -> None:
+    """The real flow on the fake row: link, connected, the App's note in the ledger, evidence."""
+    evidence = tmp_path / "attempt"
+    receipt = link_entrypoint.run_case(_case(), {**FAKE_ROW, "artifact_dir": str(evidence)})
+    assert receipt == {
+        "steps": [True, True],
+        "predicates": [True],
+        "hard_invariants": True,
+        "calls_used": 0,
+    }
+    ledger = json.loads((evidence / "ledger.json").read_text(encoding="utf-8"))["entries"]
+    assert any(
+        entry.get("kind") == "event"
+        and entry.get("type") == "fake.note"
+        and entry.get("source_app") == "fake"
+        for entry in ledger
+    )
+    assert "link: connected" in (evidence / "log.txt").read_text(encoding="utf-8")
+    d9, _ = runner._d9_attempt(
+        cast(Scenario, SimpleNamespace(id="linking-native-app")), evidence, secrets=()
+    )
+    assert "missing" not in d9, "all four spec §7.3 files are written"
+
+
+def test_a_refused_link_fails_the_attempt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """PPMA refuses an address no App advertised; the step and the predicate fail, not pass."""
+    linked = link_entrypoint._link
+
+    def elsewhere(owner: httpx.Client, address: str, app_id: str, deadline: float) -> bool:
+        return linked(owner, "http://127.0.0.1:9", app_id, deadline)
+
+    monkeypatch.setattr(link_entrypoint, "_link", elsewhere)
+    evidence = tmp_path / "attempt"
+    receipt = link_entrypoint.run_case(_case(), {**FAKE_ROW, "artifact_dir": str(evidence)})
+    assert receipt["steps"] == [False, False]
+    assert receipt["predicates"] == [False]
+    assert "refused or never connected" in (evidence / "log.txt").read_text(encoding="utf-8")
+    result = _through_runner(tmp_path / "runner", receipt)
+    assert (result["state"], result["reason"]) == ("FAIL", "declared step failed")
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        None,
+        # A live row whose status carries no engine call count: the cost is unknown.
+        {"ledger.json": {"head": 0, "entries": []}, "status.json": {}, "feed.json": []},
+    ],
+    ids=["unreadable-reads", "no-call-count"],
+)
+def test_missing_evidence_blocks_the_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, evidence: dict[str, Any] | None
+) -> None:
+    """Without the reads or the call count nothing was proven either way: BLOCKED, not a verdict."""
+
+    def attempt(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return {"steps": [True, True], "evidence": evidence, "live": True, "budget": 8}
+
+    monkeypatch.setattr(link_entrypoint, "_attempt", attempt)
+    receipt = link_entrypoint.run_case(
+        _case(), {**FAKE_ROW, "backend": "openai-compat", "artifact_dir": str(tmp_path / "a")}
+    )
+    assert "calls_used" not in receipt
+    result = _through_runner(tmp_path / "runner", receipt)
+    assert result["state"] == "BLOCKED"
+    assert result["reason"] == "incomplete or over-budget executable evidence"
+
+
+def test_a_live_row_over_its_call_budget_fails_the_hard_invariant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engine's cap refused an ask: PPMA needed more than the case's budget (spec §7.2)."""
+    status = {"inference": {"cap": {"max_calls": 8, "sent": 8, "refused": 1}}}
+
+    def attempt(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        evidence = {"ledger.json": {"entries": []}, "status.json": status, "feed.json": []}
+        return {"steps": [True, True], "evidence": evidence, "live": True, "budget": 8}
+
+    monkeypatch.setattr(link_entrypoint, "_attempt", attempt)
+    receipt = link_entrypoint.run_case(
+        _case(), {**FAKE_ROW, "backend": "openai-compat", "artifact_dir": str(tmp_path / "a")}
+    )
+    assert receipt["calls_used"] == 8
+    assert receipt["hard_invariants"] is False
+    result = _through_runner(tmp_path / "runner", receipt)
+    assert (result["state"], result["reason"]) == ("FAIL", "declared hard invariant failed")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {
+            "steps": [
+                {"event": {"app": "native_app", "type": "fake.note", "payload": {"text": "x"}}}
+            ]
+        },
+        {"setup": {"apps": [{"id": "native_app", "native": False}]}},
+        {
+            "steps": [
+                {"link": {"app": "native_app"}},
+                {"event": {"app": "native_app", "type": "fake.weight", "payload": {"text": "x"}}},
+            ]
+        },
+    ],
+    ids=["no-link-first", "not-native", "not-a-note"],
+)
+def test_an_unsupported_case_shape_is_refused(change: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match=r"link case|native stand-in"):
+        link_entrypoint._contract({**_case(), **change})
+
+
+def test_an_app_that_never_serves_fails_with_its_evidence_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A step cut short by an error is a FAIL with evidence and log, not a crashed worker."""
+
+    def silent(env: dict[str, str], root: Path, log: Any, flags: int, app_id: str) -> None:
+        log.write(b"The native test App did not serve on any free port.\n")
+
+    monkeypatch.setattr(conformance_linking, "start_native_app", silent)
+    evidence = tmp_path / "attempt"
+    receipt = link_entrypoint.run_case(_case(), {**FAKE_ROW, "artifact_dir": str(evidence)})
+    assert receipt["steps"] == [False, False]
+    assert receipt["predicates"] == [False]
+    log = (evidence / "log.txt").read_text(encoding="utf-8")
+    assert "did not serve on any free port" in log
+    assert "attempt stopped: RuntimeError" in log
+    assert all((evidence / name).is_file() for name in ("ledger.json", "status.json", "feed.json"))
+    result = _through_runner(tmp_path / "runner", receipt)
+    assert (result["state"], result["reason"]) == ("FAIL", "declared step failed")
+
+
+def test_a_settle_cut_short_is_never_a_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every step answered, then a transport error during the settle: the attempt fails."""
+
+    def broken(*args: Any, **kwargs: Any) -> None:
+        raise httpx.ReadTimeout("settle")
+
+    monkeypatch.setattr(link_entrypoint, "_settle", broken)
+    evidence = tmp_path / "attempt"
+    receipt = link_entrypoint.run_case(_case(), {**FAKE_ROW, "artifact_dir": str(evidence)})
+    assert receipt["steps"] == [True, False]
+    assert "attempt stopped: ReadTimeout" in (evidence / "log.txt").read_text(encoding="utf-8")

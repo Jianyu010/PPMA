@@ -80,9 +80,13 @@ case with `hard invariant failed: <name>` even when every declared step and pred
 the run stops further paid attempts. An attempt without that evidence stays `NOT_VERIFIED` —
 never scored as an empty pass — and the run-level `d9_invariants` is `VERIFIED` only when every
 planned attempt ran and every one was `VERIFIED`, so a hard failure can never leave the run
-looking D9-clean. Of the entrypoints, only `live_entrypoint.py` writes that evidence (below); the
-others still report `NOT_VERIFIED`, and no run authorizes a rollback checkpoint, Weekly PASS or
-stable release.
+looking D9-clean. Two entrypoints write that evidence. `live_entrypoint.py` (below) does so for
+the declarative live-row cases. `link_entrypoint.py` (#1785, `linking-native-app/native-sender`)
+links `tests.native_app` into a fresh PPMA by `POST /_local/apps`, sends the App's own note
+through the link, and reads the engine's call count from `/_local/status`'s `inference.cap` (no
+readable count, or no evidence: the receipt omits `calls_used` and the attempt stays BLOCKED).
+The other entrypoints write no D9 evidence yet; no run authorizes a rollback checkpoint, Weekly
+PASS or stable release.
 
 ## The generic live entrypoint (#1785)
 

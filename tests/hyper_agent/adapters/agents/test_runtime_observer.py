@@ -8,6 +8,7 @@ import pytest
 from ppma.hyper_agent.adapters.agents.runtime import RuntimeAgent
 from ppma.hyper_agent.ports.ask import AskAnswer, AskRequest, OptionsShape, TextShape
 from ppma.hyper_agent.ports.errors import NotClearedError, PermanentInferenceError
+from ppma.hyper_agent.ports.service import ServiceClass
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
 
@@ -138,4 +139,75 @@ async def test_broken_status_observer_warning_does_not_leak_details(
     runtime.bind_status(leaking_observer)
     assert (await runtime.ask(_request())).text == "OK"
     assert "status observer failed (RuntimeError)" in caplog.text
+    assert "private-provider-credential" not in caplog.text
+
+
+@pytest.mark.anyio
+async def test_a_system1_fallback_is_reported_once_for_its_class() -> None:
+    """#161: only the runtime knows the answer came from the main engine; the tally asks it."""
+    runtime = RuntimeAgent()
+    runtime.replace("system1", StubAgent("s1", NotClearedError("not cleared")))
+    runtime.replace("main", StubAgent("main"))
+    seen: list[ServiceClass] = []
+    runtime.bind_fallback_observer(seen.append)
+    answer = await runtime.ask(_request(system1=True))
+    assert answer.provenance.adapter == "main"
+    assert seen == [ServiceClass.SYSTEM1]
+
+
+@pytest.mark.anyio
+async def test_an_ask_served_by_its_own_engine_reports_no_fallback() -> None:
+    runtime = RuntimeAgent()
+    runtime.replace("system1", StubAgent("s1"))
+    runtime.replace("main", StubAgent("main"))
+    seen: list[ServiceClass] = []
+    runtime.bind_fallback_observer(seen.append)
+    await runtime.ask(_request(system1=True))
+    await runtime.ask(_request())
+    assert seen == []
+
+
+@pytest.mark.anyio
+async def test_a_broken_fallback_observer_cannot_change_the_answer(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    runtime = RuntimeAgent()
+    runtime.replace("system1", StubAgent("s1", NotClearedError("not cleared")))
+    runtime.replace("main", StubAgent("main"))
+
+    def broken(_klass: ServiceClass) -> None:
+        raise RuntimeError("private-provider-credential")
+
+    runtime.bind_fallback_observer(broken)
+    assert (await runtime.ask(_request(system1=True))).provenance.adapter == "main"
+    assert "fallback observer failed (RuntimeError)" in caplog.text
+    assert "private-provider-credential" not in caplog.text
+
+
+def test_a_fallback_route_exists_only_with_both_slots() -> None:
+    """#161 F1: no System-1 engine means there is no fallback to measure, only a guess."""
+    runtime = RuntimeAgent()
+    routes: list[bool] = []
+    runtime.bind_fallback_route(routes.append)
+    assert routes == [False]  # bound before any slot is configured
+    runtime.replace("main", StubAgent("main"))
+    assert routes == [False, False]  # a main engine alone cannot fall back
+    runtime.replace("system1", StubAgent("s1"))
+    assert routes == [False, False, True]
+    runtime.replace("system1", None)
+    assert routes == [False, False, True, False]
+
+
+def test_a_broken_route_observer_cannot_fail_a_slot_change(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    runtime = RuntimeAgent()
+
+    def broken(_available: bool) -> None:
+        raise RuntimeError("private-provider-credential")
+
+    runtime.bind_fallback_route(broken)
+    runtime.replace("main", StubAgent("main"))
+    runtime.replace("system1", StubAgent("s1"))
+    assert "fallback route observer failed (RuntimeError)" in caplog.text
     assert "private-provider-credential" not in caplog.text

@@ -117,7 +117,7 @@ def serving(address: str, child: subprocess.Popen[bytes], nonce: str) -> bool | 
 
 
 def start_native_app(
-    env: dict[str, str], root: Path, log: BinaryIO, flags: int
+    env: dict[str, str], root: Path, log: BinaryIO, flags: int, app_id: str = "health"
 ) -> tuple[subprocess.Popen[bytes], str] | None:
     """Start the native test App on a port it really bound, retrying one lost to a race.
 
@@ -125,7 +125,8 @@ def start_native_app(
     take it before the App binds; the App then exits instead of serving. Retry on a fresh port
     rather than letting the tests wait out a stream-loss timeout against nobody. Returns ``None``
     when the App cannot serve, with the reason in ``log`` so the runner reports it like any other
-    failed start instead of a traceback that hides the App's own output.
+    failed start instead of a traceback that hides the App's own output. ``app_id`` names the App
+    (the scenario runner's link step starts one named for its case's events, #1785).
     """
     for _ in range(BIND_ATTEMPTS):
         port = free_port()
@@ -135,7 +136,7 @@ def start_native_app(
             **env,
             "PPMA_LINK_MODE": "bridge",
             "PPMA_SUITE_DATA": str(root / "apps"),
-            "NATIVE_APP_ID": "health",
+            "NATIVE_APP_ID": app_id,
             "NATIVE_APP_PORT": str(port),
             "NATIVE_APP_NONCE": nonce,
         }

@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from ppma.common.profiling import ProfilingWiring, UsageStatus
 from ppma.common.trace import TRACE_TOKEN
 from ppma.core.asking import (
+    CHOICE_PREAMBLE,
     PREAMBLE,
     Asks,
     Cost,
@@ -35,6 +36,7 @@ from ppma.hyper_agent.ports.ask import (
     ContextBlock,
     HistoryMessage,
     JsonShape,
+    OptionsShape,
     TextShape,
 )
 from ppma.hyper_agent.ports.errors import (
@@ -43,6 +45,7 @@ from ppma.hyper_agent.ports.errors import (
     NotClearedError,
     UnverifiableBudgetError,
 )
+from ppma.hyper_agent.ports.service import ServiceClass, service_class
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 from tests.profiling_support import RecordingProfiler
 
@@ -732,3 +735,68 @@ async def test_a_reported_aggregate_keeps_its_numbers() -> None:
     (atom,) = profiler.usage
     assert atom.status is UsageStatus.REPORTED
     assert (atom.input_tokens, atom.output_tokens) == (11, 3)
+
+
+@pytest.mark.anyio
+async def test_a_closed_choice_returns_the_option_the_answer_names() -> None:
+    """#154: a System-1 ask answers one option, under a preamble that asks for that, not JSON."""
+    agent = FakeAgent({"command.exit_check": "keep_day"}, clock=_clock)
+    asks = Asks(agent, clock=_clock)
+    chosen, answer = await asks.options(
+        "command.exit_check",
+        "Choose.",
+        "Which?",
+        OptionsShape(("keep_hour", "keep_day", "unsure"), abstain="unsure"),
+    )
+    assert chosen == "keep_day"
+    assert answer.options is not None
+    assert answer.options["keep_day"] > 0
+    request = agent.requests[-1]
+    assert isinstance(request.shape, OptionsShape)
+    assert request.instructions.startswith(CHOICE_PREAMBLE)
+    assert "Answer with exactly one of the options" in request.instructions
+    assert service_class(request) is ServiceClass.SYSTEM1
+
+
+@pytest.mark.anyio
+async def test_an_abstention_is_none_and_the_task_decides_what_it_means() -> None:
+    """#155: the engine declining is not a value; the asking task applies its own rule."""
+    agent = FakeAgent({"command.exit_check": "unsure"}, clock=_clock)
+    asks = Asks(agent, clock=_clock)
+    chosen, answer = await asks.options(
+        "command.exit_check",
+        "Choose.",
+        "Which?",
+        OptionsShape(("keep_hour", "keep_day", "unsure"), abstain="unsure"),
+    )
+    assert chosen is None
+    assert answer.abstained is True
+
+
+@pytest.mark.anyio
+async def test_a_tie_answers_the_first_option_the_shape_lists() -> None:
+    agent = FakeAgent(
+        {"command.exit_check": {"keep_hour": 1.0, "keep_day": 1.0}},
+        clock=_clock,
+    )
+    chosen, _ = await Asks(agent, clock=_clock).options(
+        "command.exit_check",
+        "Choose.",
+        "Which?",
+        OptionsShape(("keep_hour", "keep_day")),
+    )
+    assert chosen == "keep_hour"
+
+
+@pytest.mark.anyio
+async def test_a_closed_choice_carries_the_deadline_the_task_set() -> None:
+    agent = FakeAgent({"command.exit_check": "keep_hour"}, clock=_clock)
+    deadline = NOW.replace(hour=9)
+    await Asks(agent, clock=_clock).options(
+        "command.exit_check",
+        "Choose.",
+        "Which?",
+        OptionsShape(("keep_hour", "let_go")),
+        deadline=deadline,
+    )
+    assert agent.requests[-1].deadline == deadline

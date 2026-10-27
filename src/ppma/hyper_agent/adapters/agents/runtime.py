@@ -105,6 +105,8 @@ class RuntimeAgent:
         self._main: Agent | None = None
         self._system1: Agent | None = None
         self._on_result: Callable[[str, bool, str | None], None] | None = None
+        self._on_fallback: Callable[[ServiceClass], None] | None = None
+        self._on_fallback_route: Callable[[bool], None] | None = None
         self._wrap: Callable[[Agent], Agent] | None = None
         self._retry: Callable[[Agent], Agent] | None = None
         self._purpose_routes: dict[Purpose, tuple[str, Effort | None, bool | None]] = {}
@@ -122,6 +124,30 @@ class RuntimeAgent:
         """Record success/failure, and the engine's reason for a failure, without allowing the
         observer to affect an answer."""
         self._on_result = callback
+
+    def bind_fallback_observer(self, callback: Callable[[ServiceClass], None]) -> None:
+        """Record each ask this agent answered on its fallback engine (#161).
+
+        Only the runtime knows a System-1 ask was answered on the main engine; the tally above
+        it sees one ordinary answer. The observer never affects an answer, as ``bind_status``.
+        """
+        self._on_fallback = callback
+
+    @property
+    def can_fall_back(self) -> bool:
+        """A System-1 ask can fall back only with both a System-1 and a main engine (#161)."""
+        return self._system1 is not None and self._main is not None
+
+    def bind_fallback_route(self, callback: Callable[[bool], None]) -> None:
+        """Tell the observer whether a fallback route exists now and after every slot change.
+
+        A deployment with no System-1 engine has no fallback to measure, so the tally must
+        report ``null`` rather than a zero it never counted (#161). Called at once with the
+        current state, then from ``replace``: a slot connected or cleared later changes the
+        answer.
+        """
+        self._on_fallback_route = callback
+        self._report_route()
 
     def wrap_calls(
         self, wrap: Callable[[Agent], Agent], *, retry: Callable[[Agent], Agent] | None = None
@@ -146,6 +172,7 @@ class RuntimeAgent:
             self._system1 = agent
         else:
             raise ValueError("unknown engine slot")
+        self._report_route()
 
     def selected(self, slot: str) -> Agent | None:
         """Return the configured adapter, without applying S1 fallback."""
@@ -187,6 +214,24 @@ class RuntimeAgent:
                     raise ValueError(f"unknown model purpose {entry!r} in chain {key!r}")
             validated[key] = tuple(entries)
         self._chains = validated
+
+    def purpose_agent(self, purpose: Purpose) -> Agent:
+        """One configured purpose's engine as a plain agent, outside the Core's task routing.
+
+        The shadow edge (#160) asks a purpose directly: the same question that went to a System-1
+        engine is asked of the S2 purpose the owner named, whatever the task would otherwise route
+        to. Health, the cap and the call policy are the same ones every purpose ask goes through.
+        """
+        return _PurposeEngine(self, purpose)
+
+    def has_purpose(self, purpose: Purpose) -> bool:
+        """Whether ``purpose`` has its own route; an unset one asks the default slot instead.
+
+        Callers that build an engine *around* a purpose (#160's shadow edge) need this before
+        ``purpose_agent``: ``_ask_purpose`` refuses an unset purpose, which the ordinary task
+        routing never reaches because it falls back to the main slot (#1770 F2).
+        """
+        return purpose in self._purpose_routes
 
     def purpose_stats(self, purpose: Purpose) -> dict[str, int | float | None]:
         measure = self._measurements[purpose]
@@ -249,6 +294,9 @@ class RuntimeAgent:
             except InferenceError as fallback_error:
                 fallback_error.calls += spent
                 raise
+            # Counted only once the fallback answered: an ask that failed on both engines was
+            # not answered anywhere, and its class's failure counts say so (#161).
+            self._fallback(ServiceClass.SYSTEM1)
             return replace(answer, calls=answer.calls + spent)
 
     def _live(self, entries: tuple[Purpose, ...]) -> tuple[Purpose, ...]:
@@ -338,6 +386,26 @@ class RuntimeAgent:
             except Exception as exc:
                 # Never expose callback error messages (they may contain credentials).
                 _log.warning("status observer failed (%s)", type(exc).__name__)
+
+    def _fallback(self, klass: ServiceClass) -> None:
+        """Tell the take's tally one ask was answered on its fallback engine (#161)."""
+        if self._on_fallback is None:
+            return
+        try:
+            self._on_fallback(klass)
+        except Exception as exc:
+            # The observer is a diagnostic, never a reason an ask fails or changes.
+            _log.warning("fallback observer failed (%s)", type(exc).__name__)
+
+    def _report_route(self) -> None:
+        """Tell the fallback-route observer whether a System-1 ask can fall back now (#161)."""
+        if self._on_fallback_route is None:
+            return
+        try:
+            self._on_fallback_route(self.can_fall_back)
+        except Exception as exc:
+            # A slot change must not fail because its observer did.
+            _log.warning("fallback route observer failed (%s)", type(exc).__name__)
 
 
 def _request_fault(exc: Exception) -> bool:
