@@ -1984,6 +1984,23 @@ def test_with_no_api_peer_a_slow_local_leg_is_still_asked() -> None:
     assert local.seen != []
 
 
+def test_the_deadline_filter_reads_sends_and_not_the_machine() -> None:
+    """§20 B12's pressure reading narrows the offer and cannot reach this forecast (latency.py).
+
+    Two rules share one symptom - "the local model was not used" - and they must not be confused.
+    ``catalog.withheld`` withholds a candidate while ``HardwareSnapshot.memory_pressure`` reads
+    tight: a statement about what may be installed on this machine now. This filter drops a leg
+    whose own measured sends outrun one slice: a statement about one engine's answers, taken from
+    sends that actually happened. Neither half of the wish is expressible here, because the router
+    is handed no pressure reading at all - a tight machine cannot take a leg away before it has been
+    sent anything, and a comfortable one cannot talk it back into a leg that measured slow. This
+    test is the tripwire for that separation: the day a pressure field appears on the view, the
+    docstring that says the forecast does not use one becomes wrong, and this fails first.
+    """
+    assert "memory_pressure" not in RoutingView.model_fields
+    assert "memory_pressure" not in LocalEngineView.model_fields
+
+
 def test_a_local_send_is_timed_even_when_it_fails() -> None:
     """The span that matters most is the one that hit the slice, so a failure is a measurement."""
     spans = LocalSpans()
