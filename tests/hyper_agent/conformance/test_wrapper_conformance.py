@@ -304,11 +304,20 @@ class _Records:
         return tuple(reversed(self.records))[:limit]
 
 
+SHADOW_ANSWER: dict[str, Any] = {"shadow": True}
+"""What the second engine answers: not a valid answer to the kit's schema, and never the live one.
+
+The two engines must be tellable apart, or a wrapper that returned (or raised) the shadow's result
+instead of the live one would satisfy every rule the kit states. With this payload, a swap fails
+R1's shape check before any assertion could pass by coincidence (F1).
+"""
+
+
 def _shadowing_factory(script: EngineScript) -> ShadowAgent:
-    """The scripted engine, every probe ask also asked of a second scripted engine, out of path."""
+    """The scripted engine, each probe ask also asked of a different engine, off the live path."""
     return ShadowAgent(
         fake_agent_factory(script),
-        fake_agent_factory(script),
+        fake_agent_factory(EngineScript.ok_json(SHADOW_ANSWER)),
         _Records(),
         policy=_shadow_policy(),
         clock=lambda: FIXED_TIME,
@@ -318,9 +327,11 @@ def _shadowing_factory(script: EngineScript) -> ShadowAgent:
 class TestShadowConformance(AgentConformance):
     """The kit against ``ShadowAgent`` over ``FakeAgent``, with shadowing on for every ask.
 
-    Each probe ask starts a shadow, which the loop's close cancels exactly as shutdown does; the
-    kit judges the answer the caller received, so a shadow that never finishes cannot hide a
-    change to it. Sampling, the cap and the records are tested where the shadow is (#160).
+    The second engine answers what the kit's schema refuses, so the suite fails if the caller ever
+    receives the shadow's answer or its failure: what it judges is the live engine's own answer.
+    Each probe ask starts a shadow, which the loop's close cancels exactly as shutdown does, so a
+    shadow that never finishes cannot hide a change to the live answer either. Sampling, the cap
+    and the records are tested where the shadow is (#160).
     """
 
     @pytest.fixture
