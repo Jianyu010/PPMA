@@ -161,17 +161,17 @@ def evaluate(
 
 def render_summary(result: Report) -> str:
     rate = (
-        f'{result["passed"]}/{result["executed"]} ({result["pass_rate_pct"]:.1f}%)'
+        f"{result['passed']}/{result['executed']} ({result['pass_rate_pct']:.1f}%)"
         if result["pass_rate_pct"] is not None
         else "N/A (0 verified real-app scenarios)"
     )
     return (
         "## Live-app E2E (external connector, advisory)\n\n"
-        f'**Evidence:** {result["status"]}\n\n'
-        f'**Verified pass rate:** {rate}\n\n'
-        f'**Reason:** {result["reason"]}\n\n'
-        f'**SHA:** `{result["tested_sha"]}`; run '
-        f'`{result["run_id"]}/{result["attempt"]}`; runner `{result["runner"]}`.\n\n'
+        f"**Evidence:** {result['status']}\n\n"
+        f"**Verified pass rate:** {rate}\n\n"
+        f"**Reason:** {result['reason']}\n\n"
+        f"**SHA:** `{result['tested_sha']}`; run "
+        f"`{result['run_id']}/{result['attempt']}`; runner `{result['runner']}`.\n\n"
         "This is not the synthetic live-model lane or a release/Issue-closure gate.\n"
     )
 
@@ -199,7 +199,7 @@ def main() -> int:
     args.out.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     with args.summary.open("a", encoding="utf-8") as stream:
         stream.write(render_summary(result))
-    print(f'live-app-e2e: {result["status"]} ({result["reason"]})')
+    print(f"live-app-e2e: {result['status']} ({result['reason']})")
     return 0
 
 
