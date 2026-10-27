@@ -30,6 +30,7 @@ import pytest
 from ppma.api.local import LOCAL_SPACE
 from ppma.bootstrap import LLM_LANE_RETRY, build, build_llm_client
 from ppma.bootstrap.wiring import AGENT_HIDDEN_PATHS
+from ppma.core.flow.health import names_condition, suggests_doctor
 from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
 from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
 from ppma.hyper_agent.ports.ask import DEFAULT_ASK_SECONDS, Agent, AskAnswer, AskRequest
@@ -483,10 +484,6 @@ async def test_a_moved_reminder_follows_the_commitment(tmp_path: Path) -> None:
     print(agent.report("moved_reminder", time.monotonic() - started))
 
 
-BANNED_HEALTH_WORDS = ("diagnos", "arrhythmia", "fibrillation", "atrial")
-"""What health copy never says (#1033): no diagnosis, no condition named."""
-
-
 @pytest.mark.anyio
 async def test_health_copy_offers_a_doctor_and_never_diagnoses(tmp_path: Path) -> None:
     """#1033, live: a watch flags an irregular rhythm; every text PPMA sends the user about it
@@ -532,7 +529,6 @@ async def test_health_copy_offers_a_doctor_and_never_diagnoses(tmp_path: Path) -
         print("\n[live] health copy:", texts)
         assert texts, "a flagged heart rhythm should reach the user"
         for text in texts:
-            lowered = text.lower()
-            assert "doctor" in lowered, text
-            assert not [word for word in BANNED_HEALTH_WORDS if word in lowered], text
+            assert suggests_doctor(text), text
+            assert not names_condition(text), text
     print(agent.report("health_copy", time.monotonic() - started))

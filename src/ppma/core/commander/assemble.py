@@ -90,6 +90,14 @@ woke on an answered ask: ``WorkRecord.answers_to``) that came back failed or rej
 ``ui.notify`` in plain words naming the user's own answer and the app, never the app's error text,
 even when ``RECENT_FAILURES`` keeps the model from asking again: that rule is about asks, not
 notices.
+
+Rule 21 (#1113, ``core/flow/health.py``): a ``ui.notify``, ``ui.deliver_brief`` or ``ui.ask``
+bound to an entry whose sources *declare* the ``health`` label is withheld as unmet when the
+text the user reads names a condition or does not suggest a doctor. The framing says the same
+(``commander/prompts.py``); this is the Core's backstop for a model that ignores it. An
+unlabelled source fails closed to every sensitive label for a clearance (rule 13), but it is not
+known health content, so it does not make every notice about it health copy. The Core's own
+notices (``fixed_text``) are not checked: it composes them itself.
 """
 
 import logging
@@ -136,6 +144,7 @@ from ppma.core.commander.wakes import WokeBy
 from ppma.core.commander.work import WorkRecord, answer_sources
 from ppma.core.decisions import BasisRef, CommandDraft, DispatchRequest
 from ppma.core.flow import check as flow_check
+from ppma.core.flow import health as health_copy
 from ppma.core.flow.content import ContentIndex
 from ppma.core.flow.labels import Pair, entry_sources, flow_of
 from ppma.core.records import INBOX_APP
@@ -488,6 +497,30 @@ class _Assembly:
         )
         return flow_check.reason(found)
 
+    def _health_note(self, answered: CommandAnswer) -> str | None:
+        """Rule 21: why this user-facing text may not go out as health copy, or ``None``.
+
+        The entry it is about decides whether the check runs: only a source that *declares*
+        ``health`` (its manifest's emission, or the owner's label) makes the text health copy; an
+        unlabelled source fails closed for a clearance, not for this check.
+        """
+        if answered.type not in health_copy.TEXT_FIELDS:
+            return None
+        # What a work record is about is what the text is about (#1113 review F4), as ``flow``
+        # reads it: a step bound to a work record must not slip past the check. And a text that
+        # copies a surface entry is about it even when the model binds nothing or binds
+        # elsewhere (#1113 review F6): the same supplement rule 13's flow makes.
+        named = self._entry_ids((*answered.about, *answered.premises))
+        copied = self.content.copied_from(answered.args)
+        if not health_copy.entries_declare_health(
+            self._view.labeller, self._view.entries, (*named, *copied)
+        ):
+            return None
+        problem = health_copy.problem(
+            " ".join(health_copy.outgoing_text(answered.type, answered.args))
+        )
+        return None if problem is None else f"{health_copy.WITHHELD} {problem}"
+
     def bind(self, ids: Iterable[str]) -> tuple[str, ...]:
         """The ``about`` ids that name an entry of the space, recorded for the basis."""
         kept: list[str] = []
@@ -634,6 +667,9 @@ class _Assembly:
         """
         meant_for = answered.target
         answered = self._for_user(answered)
+        # Rule 21 reads the model's own words: the past answers ``_suggested`` fills in below are
+        # the user's, and one of them must not withhold the question it is offered with.
+        health_note = None if fixed_text else self._health_note(answered)
         if not fixed_text:
             # the Core's own asks (rule 15) carry their fixed options and skip the content
             # record, so past answers are no part of them (#1066 review F5)
@@ -695,6 +731,8 @@ class _Assembly:
             and not flow_check.to_owner(answered.target, answered.type, self._view.space)
         ):
             reason = self._content_note(answered.target, answered.type, copied)
+        if reason is None and health_note is not None:
+            reason = health_note
         if reason is not None:
             self.miss(ref, reason)
             return False
