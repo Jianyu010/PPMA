@@ -1369,3 +1369,12 @@ before `choose` rather than failing a mission another engine could answer. The g
 given a workspace.
 
 
+
+### Conversation context cost (#1649)
+
+[ADR-0047 Amendment 1](../adr/0047-optional-local-model-task-routing.md#amendment-1--core-owned-conversation-context-and-token-cost-1649-2026-10-27)
+specifies the Core reply view: standalone greetings omit memory; factual turns use a bounded
+relevant view, retaining complete required/linked/oversized sources and marking partial scope.
+This precedes both API/local inference and does not change ingestion, Commander or action rights.
+Native reviewed context choices include 40,960 where catalog and RAM fit allow it. A large user
+turn or necessary source can still exceed a local window; no silent truncation is introduced.

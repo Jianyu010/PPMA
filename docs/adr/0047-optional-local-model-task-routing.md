@@ -366,3 +366,49 @@ References: [Ollama usage metrics](https://docs.ollama.com/api/usage),
 [native chat API](https://docs.ollama.com/api/chat),
 [HyperAgent scope](0028-hyperagent-scope-ports-and-failures.md),
 [flow/trust](0033-flow-policy-labels-clearances-engine-trust.md).
+
+## Amendment 1 — Core-owned conversation context and token cost (#1649, 2026-10-27)
+
+A standalone `你好` still skipped local inference after the initial rollout: converse attached the
+entire external surface. One owner reply reported 41,800 API input tokens while the conservative
+local estimator reported about 105,150 against a 32,768 window. Different tokenizers/estimates are
+not interchangeable; those figures are not a measured local-token count or an error ratio.
+
+Core now selects the reply view before the existing ask boundary, for API and local peers alike.
+Only a standalone greeting (`你好`, `您好`, `嗨`, `hello`, `hi`, `hey`, optional punctuation) uses
+an empty memory view. `好`, `好的`, `OK`, `do it`, or a greeting followed by a question/request do
+not take that path. The complete user turn, language, SENSITIVE stamp and arrival deadline remain.
+This is context selection, not a hard-coded reply or a second reasoning/ingestion path.
+
+Ordinary replies use the existing Core closeness selector with an 8,000 estimated-token surface
+budget. Small surfaces remain complete. Keep whole records, explicit entry IDs, necessary linked
+context, and relevant oversized source records. Such required records may exceed the soft budget
+and legitimately make HyperAgent choose the API; never replace their content with a truncated
+record to manufacture local admission. A `SURFACE_SCOPE` block and Core framing mark omissions:
+absence from the supplied part is not evidence of absence from memory, and partial replies must
+not claim a complete inventory. Selection changes no stored entry, permission, task activation,
+request-box ingestion, Commander behavior or Committer authority. Core owns this relevance rule;
+HyperAgent still owns only technical admission and engine selection.
+
+The reviewed native choices become 40K/32K/16K/8K/4K. The installed Qwen3:8b GGUF and catalog
+both declare 40,960. On this 16-GiB machine the existing weights/KV/headroom calculation permits
+40,960 within its 80% physical-memory threshold, so 32K is no longer an artificial ceiling.
+This does not enable 64K/128K beyond reviewed model/RAM evidence; larger windows cost memory and
+may increase load/latency. Unknown models retain the conservative 4K rule. API-only and the
+120-second interactive bound do not change.
+
+Fail-first tests reproduce 182,592 context characters for a greeting with 120 unrelated records.
+After selection, the same record fixture's memory-related blocks shrink from 182,532 characters
+to 88 (including scope metadata). A separate bounded synthetic Core-ask -> router -> native
+local probe reported 541 input / 68 output tokens, one local physical call, zero API calls,
+23.73 generation tokens/s and 20.18 seconds including cold/context load. `/api/ps` confirmed
+40,960 loaded context and 8,220,699,524 runtime-reported bytes. These are observed synthetic
+figures, not a production benchmark, money-saving percentage or quality certification. The probe
+used no production messages, Committer or app actions. The foreground reply's API avoidance does
+not claim that separate request ingestion/Commander activity made no API calls.
+
+Acceptance includes confirmation/greeting-plus-request negatives; relevant, explicit-ID, linked
+and oversized-record cases; partial-view qualification; unchanged labels/deadline/memory; model/RAM
+capacity checks; zero local calls at API-only; and full offline regression. Real model probes stay
+outside tests and PR CI. Issue #1649 tracks the conversation token-cost reduction separately from
+the broader #773 rollout.
