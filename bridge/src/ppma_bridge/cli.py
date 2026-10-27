@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 from ppma_bridge.host import create_host
 from ppma_bridge.local import LinkStore, discovery_root
+from ppma_bridge.sdk.dialogs import default_asker
 from ppma_bridge.service import BridgeService
 
 if TYPE_CHECKING:
@@ -121,7 +122,7 @@ async def serve(
                 server.should_exit = True
 
             watcher = asyncio.create_task(parent_closed()) if parent_stdin else None
-            connectors = asyncio.create_task(Catalog(directory).run())
+            connectors = asyncio.create_task(Catalog(directory, asker=default_asker()).run())
             # Downloaded copies built for the previous version, from this version's release; the
             # catalog finds them on its next scan. A daemon thread, so a slow GitHub never holds
             # up shutdown (``asyncio.to_thread`` would be joined on the way out).

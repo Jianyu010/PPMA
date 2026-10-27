@@ -267,14 +267,14 @@ def test_update_refuses_a_note_that_changed_while_the_update_was_prepared(
         _observe(connector)
         note = connector.states[scanner.vault_id].notes["note.md"]
         calls = {"count": 0}
-        real = tools._read_bounded
+        real = tools.read_bounded
 
         def concurrent_edit(target: Path, limit: int) -> bytes:
             calls["count"] += 1
             raw = real(target, limit)
             return raw + b"# typed by hand\n" if calls["count"] == 2 else raw
 
-        monkeypatch.setattr(tools, "_read_bounded", concurrent_edit)
+        monkeypatch.setattr(tools, "read_bounded", concurrent_edit)
         with pytest.raises(Refused):
             VaultWriter(connector).update(
                 UpdateNote(vault_id=scanner.vault_id, note_id=note.note_id, content="# Second\n"),
@@ -435,7 +435,7 @@ def test_create_readback_mismatch_never_reports_verified(
     vault = tmp_path / "vault"
     vault.mkdir()
     with _writer_for(vault) as (_runtime, connector, scanner):
-        monkeypatch.setattr(tools, "_read_bounded", lambda _target, _cap: b"wrong bytes")
+        monkeypatch.setattr(tools, "read_bounded", lambda _target, _cap: b"wrong bytes")
         with pytest.raises(Refused, match="read-back did not match"):
             VaultWriter(connector).create(
                 CreateNote(vault_id=scanner.vault_id, path="note.md", content="# Intended\n"),
@@ -454,7 +454,7 @@ def test_create_unreadable_after_commit_is_uncertain(
         raise OSError("read permission changed")
 
     with _writer_for(vault) as (_runtime, connector, scanner):
-        monkeypatch.setattr(tools, "_read_bounded", unreadable)
+        monkeypatch.setattr(tools, "read_bounded", unreadable)
         with pytest.raises(Refused, match="could not verify"):
             VaultWriter(connector).create(
                 CreateNote(vault_id=scanner.vault_id, path="note.md", content="# Intended\n"),
@@ -472,7 +472,7 @@ def test_update_readback_mismatch_never_reports_verified(
     with _writer_for(vault) as (_runtime, connector, scanner):
         _observe(connector)
         note = connector.states[scanner.vault_id].notes["note.md"]
-        original = tools._read_bounded
+        original = tools.read_bounded
         reads = 0
 
         def change_after_replace(target: Path, cap: int) -> bytes:
@@ -481,7 +481,7 @@ def test_update_readback_mismatch_never_reports_verified(
             data = original(target, cap)
             return b"wrong bytes" if reads == 3 else data
 
-        monkeypatch.setattr(tools, "_read_bounded", change_after_replace)
+        monkeypatch.setattr(tools, "read_bounded", change_after_replace)
         with pytest.raises(Refused, match="read-back did not match"):
             VaultWriter(connector).update(
                 UpdateNote(vault_id=scanner.vault_id, note_id=note.note_id, content="# After\n"),

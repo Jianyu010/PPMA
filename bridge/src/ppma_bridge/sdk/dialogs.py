@@ -11,8 +11,11 @@ and three question shapes. There are three askers:
 - :class:`MacAsker` runs ``/usr/bin/osascript`` with the AppleScript on argv and every value passed
   as an ``on run argv`` argument, so no value is ever interpolated into the script text (no quoting
   bugs, no injection). macOS shows its notifications as Script Editor's, so it is the fallback.
-- :class:`NullAsker` is used off macOS or with ``--no-dialogs``: notifications are logged and every
-  question is left unanswered.
+- :class:`NullAsker` is used with ``--no-dialogs``, and off macOS when the desktop app is not
+  running: notifications are logged and every question is left unanswered.
+
+:func:`default_asker` picks them (#1607): the desktop app on every OS, then macOS's dialogs on a
+Mac or nothing elsewhere.
 
 A question returns the chosen label (or typed text), the marker :data:`LATER` when the person
 chose *Ask me later* (keep it pending and show it again after :data:`LATER_SECONDS`;
@@ -29,6 +32,7 @@ import json
 import logging
 import math
 import os
+import sys
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from dataclasses import asdict, dataclass
@@ -685,6 +689,19 @@ def _put_off(answer: str | None, later: str | None) -> str | None:
 def mac_asker() -> Asker:
     """The asker a connector uses on macOS: the desktop app, else macOS's own dialogs."""
     return DesktopAsker(MacAsker())
+
+
+def default_asker(*, no_dialogs: bool = False, platform: str | None = None) -> Asker:
+    """The asker every connector uses: the PPMA desktop app on any OS (#1607).
+
+    The desktop app's question window runs wherever the app does (Windows too), so a connector
+    asks it first everywhere. When it is not running, macOS falls back to its own dialogs and
+    every other OS shows nothing (:class:`NullAsker`). ``--no-dialogs`` shows nothing anywhere.
+    """
+    if no_dialogs:
+        return NullAsker()
+    on = sys.platform if platform is None else platform
+    return mac_asker() if on == "darwin" else DesktopAsker(NullAsker())
 
 
 def _kill(process: asyncio.subprocess.Process) -> None:

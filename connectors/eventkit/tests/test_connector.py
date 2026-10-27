@@ -398,7 +398,7 @@ async def test_a_closed_confirmation_is_asked_again(
     assert len(asker.asked) == 2
     assert ppma.posted[-1]["payload"]["status"] == "rejected"
     await link.confirm_pending()
-    assert link.seen == set()  # answered ids are forgotten on the next pass
+    assert link.confirmer.shown == set()  # answered ids are forgotten on the next pass
 
 
 @pytest.mark.anyio

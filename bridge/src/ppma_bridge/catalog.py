@@ -15,6 +15,7 @@ from ppma_bridge.connector_registry import definitions
 from ppma_bridge.connector_specs import ConnectorDefinition, ConnectorSpec, oauth_account
 from ppma_bridge.google.auth import GoogleAuth
 from ppma_bridge.google.http import Tokens
+from ppma_bridge.sdk.dialogs import Asker
 from ppma_bridge.sdk.files import write_private
 from ppma_bridge.vault import Vault
 
@@ -54,11 +55,14 @@ class Catalog:
         self,
         directory: Path,
         *,
+        asker: Asker,
         vault: Vault | None = None,
         tokens: TokenFactory | None = None,
         webhook_key: str | None = None,
     ) -> None:
+        """``asker`` shows every hosted connector's asked commands to the owner (#1607)."""
         self.directory = directory
+        self.asker = asker
         self.vault = vault
         self.tokens = tokens or (
             lambda definition, spec, store: GoogleAuth(
@@ -109,6 +113,7 @@ class Catalog:
                     self.directory / "connectors" / name / _identity(spec),
                     self.vault,
                     self.tokens(definition, spec, self.vault),
+                    asker=self.asker,
                     webhook_key=self.webhook_key,
                 )
                 await host.start()
