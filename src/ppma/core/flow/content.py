@@ -108,3 +108,7 @@ class ContentIndex:
             for entry_id, tokens in self.entries
             if any(_contains(text, token) for text in outgoing for token in tokens)
         )
+
+    def copied_args(self, args: Mapping[str, Any]) -> tuple[str, ...]:
+        """The argument names whose own text copies a visible entry, in argument order."""
+        return tuple(name for name, value in args.items() if self.copied_from({name: value}))

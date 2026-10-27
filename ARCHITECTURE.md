@@ -38,8 +38,27 @@ Python Protocol implemented by a module and registered in `bootstrap`.
 
 ![PPMA system map](docs/architecture/system-map.svg)
 
-The picture is component level only. Outside parties point at PPMA as a whole; where they sit
+The first panel is component level only. Outside parties point at PPMA as a whole; where they sit
 hints at the component or port closest to them.
+
+The second panel follows one trigger into a running mission (#1030, ADR-0044). Three things the
+component map cannot show are drawn there:
+
+- **The subscription rule source is the commit.** Core commits a mission's routes the way it
+  commits filters, and both arrive on one committed channel, so nothing acts on a rule the Core
+  does not have. They are not applied at the ingress: the doorbell records the fact and wakes
+  route scanning, and the IntakeFilter screens the event afterwards, so the panel's "Runtime
+  ingress" only records and routes.
+- **A subscribed event is copied, not diverted.** It enters the Missions mailbox and still
+  continues to the IntakeFilter and the Core: memory stays complete and the Commander does not
+  react to the same event twice.
+- **The task record stays in Core.** The committed `MissionTask` owns lifecycle, epoch, revision,
+  scopes and binding, and the Core's Worker holds the work checkpoint and transcript, so there is
+  no second source of truth. Missions' `task_manager` runs that record's transitions and only
+  caches committed state; running the mission is the executor's job — the Missions worker
+  (`missions/worker.py`) calling HyperAgent. The two boxes the plan called "proxy" are named for
+  their jobs: Missions mailbox and Core facade. The lifecycle `task_manager` transitions belongs
+  to the `MissionTask`, not to Missions.
 
 ### 2.1 The four directions
 
@@ -99,7 +118,10 @@ Standalone connectors run as their own tools rather than inside the bridge. `con
 Scheduled Task. `connectors/eventkit` uses Apple EventKit and remains macOS-only. `connectors/obsidian`
 (#1000, #1521) is an explicitly selected Markdown-vault sensor; it supports Windows and other
 hosts, labels its events `personal`, and keeps excerpts and write tools off unless the owner opts
-in to each separately. Its write-enabled manifest exposes bounded create/update only. `connectors/anki`
+in to each separately. Its write-enabled manifest exposes bounded create/update only. Its vaults are
+a saved list in its data dir that `--vault` adds to and that PPMA's app card edits through the
+Git connector's `/_ppma/folders` shape (#1702); the write tools name the vaults selected now, so a
+change re-sends the manifest (`AppRuntime.replace_manifest`, `NativePairing.update_manifest`). `connectors/anki`
 (#1002) reads review outcomes from decks the owner names, through the local AnkiConnect add-on on
 loopback: it labels its events `personal`, reports scheduling numbers and tags but never card text,
 and exposes `anki.add_note` only with `--allow-writes`, where every write is confirmed first and
@@ -447,10 +469,16 @@ modules and their record shapes; its §12 lists where the code deviates from the
   target is not cleared for, and records an undecided pair as a pending flow (rule 13); a `ui.*`
   command to the app the waking event came in is not checked (ADR-0033 Amendment 1), nor is a
   `ui.*` command or plan step to the PPMA app's own `inbox` in the owner's space, the one it
-  follows (Amendment 2, #609). The
-  owner reads and pins clearances on `/v0/spaces/{space}/flow` (`core/facade/flow.py`); pinning
-  a held pair to `full` commits a `flow_cleared` wake, which the Runtime queues
-  (`Runtime.wake_due`), so held work is decided again (#437).
+  follows (Amendment 2, #609). A pair the owner pinned `limited` reduces the command instead
+  (`core/flow/check.py`: keep the args whose schema property declares `x-ppma-carries: time` or
+  `title`, drop the rest — no declaration means a value — and hold the whole command when a
+  required arg would go, nothing would be left, or any pair is not `limited`), recorded as a
+  `flow_reduced` basis ref only when the command is issued; an arg whose text copies surface
+  content behind an uncleared label is dropped too (`core/flow/content.py`), and plan steps are
+  reduced when they fire and again in that fire's commit, dropping what was recorded as copied at
+  install (#446). The owner reads and pins clearances on `/v0/spaces/{space}/flow`
+  (`core/facade/flow.py`); pinning a held or limited pair to `full` commits a `flow_cleared` wake,
+  which the Runtime queues (`Runtime.wake_due`), so held work is decided again (#437).
 - **Who holds the work** (ADR-0039, rule 15) ─ an `app.holder` report sets the holder record of
   the app's `commitment` for that `work` URI with no model call (`core/ingestor/holding.py`, pure
   transitions in `core/surface/holding.py`; only the Core or the entry's own app sets it). The
@@ -809,8 +837,12 @@ the agent refuses to run while `PPMA_OWNER_TOKEN` is set. Every caller names the
 (`hidden` is required); with no sandbox the agent fails at startup (`build_agent`) unless the
 owner sets `PPMA_AGENT_SANDBOX=off`. Bootstrap also hides the data dir (the database, imported
 files) from every agent child. A mission's tool-using agent runs under the stricter
-`_sandbox.confined`: it may write only to its workspace and the engine's own state (#164); the
-runner kills an agent's whole process group on a timeout or cancellation.
+`_sandbox.confined`: it may write only to its workspace and the engine's own state (#164), and on
+Linux its home is a PPMA-owned directory seeded with the CLI's global config, so the CLI can save
+that config the way it does — a sibling and a rename, which a bound file refuses — unless the
+owner set `CLAUDE_CONFIG_DIR`, whose directory is then the engine's own state, bound writable with
+nothing seeded (#450); the runner kills an agent's whole process group on a timeout or
+cancellation.
 
 A closed-option ask is the System-1 shape (a JEV-class model answers it with a calibrated
 probability, `calibrated=True`); an LLM answers `calibrated=False` and the Core's calibration

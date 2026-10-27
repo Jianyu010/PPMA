@@ -18,7 +18,9 @@ platform's sandbox:
 ``confined`` is the stricter wall for a mission's tool-using agent (#164, ADR-0029 decision 8):
 besides hiding ``hidden`` it lets the child write only inside ``writable`` (its workspace and the
 engine's own state) and, with ``network=False``, cuts the network. Where a hidden and a writable
-path nest, the deeper one wins (a workspace may live inside the hidden data dir).
+path nest, the deeper one wins (a workspace may live inside the hidden data dir). On Linux the
+child can also be given a home of its own (``home``), bound in place of the closed one, so an
+engine that saves its config by a rename can (#450).
 
 With no sandbox tool the call raises ``SandboxUnavailable``: the agent does not run. The owner
 may set ``PPMA_AGENT_SANDBOX=off`` to run unsandboxed on purpose. Stdlib only.
@@ -165,6 +167,7 @@ def confined(
     writable_prefixes: Sequence[Path] = (),
     private: Sequence[Path] = (),
     readable: Sequence[Path] = (),
+    home: tuple[Path, Path] | None = None,
     network: bool = True,
     platform: str = sys.platform,
     which: Callable[[str], str | None] = shutil.which,
@@ -177,8 +180,18 @@ def confined(
     ``writable_prefixes``. ``writable_prefixes`` are files an engine saves by writing a sibling
     and renaming it over the file (``~/.claude.json`` with its ``.lock`` and ``.tmp.*``): every
     path that starts with one is readable and writable on macOS. bubblewrap has no prefix, so on
-    Linux only the existing file is bound; such an engine may then fail to save its own state.
-    Raises ``SandboxUnavailable`` like ``sandboxed``, and for a prefix that overlaps a hidden path;
+    Linux only the existing file is bound — and no mount point can be renamed onto, so such an
+    engine cannot save its own state there.
+
+    ``home`` is the answer to that on Linux: ``(the child's home, a directory bound there)``
+    takes the place of the empty tmpfs the private home would get, so the engine's config file is
+    a plain file in a writable directory and its save-and-rename works (#450). Prefixes inside
+    that directory are not bound on top (a bind there would restore the mount point). The home
+    must be one of ``private``. macOS ignores ``home``: Seatbelt has no mounts, and its prefix
+    rule already allows the write.
+
+    Raises ``SandboxUnavailable`` like ``sandboxed``, and for a prefix that overlaps a hidden path,
+    a ``home`` outside ``private``, or a writable path that is a private tree or above one;
     ``PPMA_AGENT_SANDBOX=off`` returns ``argv``.
     """
     command = tuple(argv)
@@ -190,6 +203,18 @@ def confined(
     read = [os.path.realpath(path) for path in readable]
     # The parent is resolved, not the file: a prefix need not exist yet.
     prefixes = [os.path.join(os.path.realpath(p.parent), p.name) for p in writable_prefixes]
+    seed = (os.path.realpath(home[0]), os.path.realpath(home[1])) if home is not None else None
+    if seed is not None:
+        if seed[0] not in closed:
+            raise SandboxUnavailable(f"the seeded home {seed[0]} is not one of the private paths")
+        if not os.path.isdir(seed[1]):
+            raise SandboxUnavailable(f"the seeded home {seed[1]} is not a directory")
+    for path in write:
+        # A writable tree above a private one reopens it on either platform (last rule wins on
+        # macOS, the deeper mount wins on Linux). A path from the environment (the engine's
+        # config dir) is refused here rather than silently granting the whole home.
+        if any(Path(closed_path).is_relative_to(path) for closed_path in closed):
+            raise SandboxUnavailable(f"writable path {path} would reopen a private tree")
     for prefix in prefixes:
         # Prefix rules come last on macOS: one inside a hidden path, or one that a hidden path
         # starts with, would reopen it. Refused as an unusable sandbox, so the ask fails closed.
@@ -217,16 +242,26 @@ def confined(
                 wrapper.append("--unshare-net")
             # Mounts stack in order: shallowest first, so the deeper of two nested paths wins.
             # A private or hidden tree is an empty tmpfs; what is readable is bound back read-only.
+            # Inside a seeded home the prefix files are already plain files: binding one back
+            # would rebuild the mount point its engine cannot save over. Deeper writable paths
+            # (the engine's own state, ``~/.claude``) are still bound, after the home.
+            writable_paths = [
+                path
+                for path in [*prefixes, *write]
+                if seed is None or path in write or not Path(path).is_relative_to(seed[0])
+            ]
             paths = {
                 _HIDDEN: hide,
                 _PRIVATE: closed,
                 _READABLE: read,
-                _WRITABLE: [*prefixes, *write],
+                _WRITABLE: writable_paths,
             }
             for path, kind in _by_depth(paths):
                 if not os.path.exists(path):
                     continue
-                if kind in (_HIDDEN, _PRIVATE):
+                if seed is not None and path == seed[0]:
+                    wrapper += ["--bind", seed[1], path]
+                elif kind in (_HIDDEN, _PRIVATE):
                     wrapper += ["--tmpfs", path]
                 elif kind == _READABLE:
                     wrapper += ["--ro-bind", path, path]

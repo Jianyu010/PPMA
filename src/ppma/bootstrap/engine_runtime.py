@@ -102,7 +102,7 @@ from ppma.hyper_agent.adapters.local.hardware import probe as probe_hardware
 from ppma.hyper_agent.adapters.local.peak import memory_requirement
 from ppma.hyper_agent.adapters.local.performance import LocalPerformance
 from ppma.hyper_agent.adapters.local.process_host import PosixProcessHost
-from ppma.hyper_agent.ports.ask import Agent, AskBudget, AskRequest, TextShape
+from ppma.hyper_agent.ports.ask import Agent, AskBudget, AskRequest, Effort, TextShape
 from ppma.hyper_agent.ports.local_install import (
     Candidate as InstallCandidate,
 )
@@ -120,6 +120,7 @@ from ppma.hyper_agent.ports.local_process import LocalProcessHost, ProcessHandle
 from ppma.hyper_agent.ports.local_runtime import LocalRuntime, LocalRuntimeError
 from ppma.hyper_agent.ports.settings import (
     POLICY_VERSION,
+    PURPOSES,
     CatalogSelection,
     DeploymentMode,
     DispatchAgentView,
@@ -130,6 +131,9 @@ from ppma.hyper_agent.ports.settings import (
     LocalAttach,
     LocalEngineView,
     LocalSelectionUpdate,
+    Purpose,
+    PurposeRouteUpdate,
+    PurposeRouteView,
     RememberedEngine,
     RoutingCounts,
     RoutingSettings,
@@ -1035,6 +1039,7 @@ class EngineManager:
         self._dispatch: dict[str, bool] = {}
         self._dispatch_pins: dict[str, dict[str, Any]] = {}
         self._dispatch_models: dict[str, str] = {}
+        self._purposes: dict[Purpose, dict[str, Any]] = {}
         # Per CLI kind: (ready, detail, monotonic time checked), and opencode's model listing
         # with its time; reused for DISPATCH_PROBE_TTL so a dispatch spawns no probe (#855).
         self._cli_login: dict[str, tuple[bool, str | None, float]] = {}
@@ -1353,6 +1358,26 @@ class EngineManager:
                 ):
                     raise ValueError("Invalid dispatch model")
                 self._dispatch_models[kind] = model.strip()
+            # An absent advanced-routing key preserves the single-main default (#857).
+            raw_purposes = data.get("purposes", {})
+            if not isinstance(raw_purposes, dict) or any(
+                name not in PURPOSES for name in raw_purposes
+            ):
+                raise ValueError("Invalid advanced purpose routes")
+            for purpose in PURPOSES:
+                raw_route = raw_purposes.get(purpose)
+                if raw_route is None:
+                    continue
+                if not isinstance(raw_route, dict):
+                    raise ValueError("Invalid advanced purpose route")
+                route = PurposeRouteUpdate.model_validate(raw_route)
+                if route.slot is None:
+                    continue
+                # The saved route is kept whole, even while its slot has no engine: a Disconnect
+                # keeps it for the reconnect (#857 F8). What is in force is derived from the
+                # slot's current engine below.
+                self._purposes[purpose] = route.model_dump(exclude_none=True)
+            self._apply_purposes()
         except (OSError, ValueError, TypeError) as exc:
             # Do not mask malformed local configuration by silently using fake inference.
             self._status["main"] = "failing"
@@ -1449,6 +1474,7 @@ class EngineManager:
         local: dict[str, Any] | None = None,
         dispatch_pins: dict[str, dict[str, Any]] | None = None,
         dispatch_models: dict[str, str] | None = None,
+        purposes: dict[Purpose, dict[str, Any]] | None = None,
     ) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         payload = {
@@ -1463,6 +1489,7 @@ class EngineManager:
             "dispatch_models": self._dispatch_models
             if dispatch_models is None
             else dispatch_models,
+            "purposes": self._purposes if purposes is None else purposes,
         }
         fd, temporary = tempfile.mkstemp(prefix=".engines-", dir=self.path.parent)
         try:
@@ -1502,6 +1529,83 @@ class EngineManager:
                 for kind, value in self._remembered[slot].items()
             },
         )
+
+    def _effective(self, purpose: Purpose) -> dict[str, Any] | None:
+        """The route in force for ``purpose``, read under ``_guard``.
+
+        A saved route whose slot has no engine is the single-main default: applying it would fail
+        every ask, and a Disconnect keeps it only for the reconnect (#857 F1, F8). An engine that
+        takes no thinking flag drops just that override, whatever an older file says.
+        """
+        route = self._purposes.get(purpose)
+        if not route:
+            return None
+        kind = self._config[cast(Slot, route["slot"])]["kind"]
+        if kind is None:
+            return None
+        if route.get("thinking") is not None and kind != "openai":
+            return {key: value for key, value in route.items() if key != "thinking"}
+        return route
+
+    def _apply_purposes(self) -> None:
+        """Make the agent route every purpose to what is in force, under ``_guard``.
+
+        Run after any change to a slot's engine, so a reconnect restores a saved route without a
+        new save (#857 F8).
+        """
+        for purpose in PURPOSES:
+            route = self._effective(purpose) or {}
+            self.agent.set_purpose(
+                purpose,
+                cast(Slot | None, route.get("slot")),
+                cast(Effort | None, route.get("effort")),
+                cast(bool | None, route.get("thinking")),
+            )
+
+    def purposes(self) -> list[PurposeRouteView]:
+        """Advanced routes are opt-in; metrics are process-local and never contain prompts."""
+        with self._guard:
+            rows = []
+            for purpose in PURPOSES:
+                route = self._effective(purpose) or {}
+                stats = self.agent.purpose_stats(purpose)
+                rows.append(
+                    PurposeRouteView(
+                        purpose=purpose,
+                        slot=cast(Slot | None, route.get("slot")),
+                        effort=cast(Effort | None, route.get("effort")),
+                        thinking=cast(bool | None, route.get("thinking")),
+                        asks=cast(int, stats["asks"]),
+                        calls=cast(int, stats["calls"]),
+                        mean_latency_ms=cast(float | None, stats["mean_latency_ms"]),
+                        cost_usd=cast(float | None, stats["cost_usd"]),
+                    )
+                )
+            return rows
+
+    def set_purpose(self, purpose: Purpose, change: PurposeRouteUpdate) -> PurposeRouteView:
+        """Persist an optional route atomically; subsequent asks see it without restart."""
+        if purpose not in PURPOSES:
+            raise ValueError("Unknown model purpose")
+        with self._update_lock, self._guard:
+            if change.slot is None:
+                if change.effort is not None or change.thinking is not None:
+                    raise ValueError("A default route cannot override effort or thinking")
+            else:
+                kind = self._config[change.slot]["kind"]
+                if kind is None:
+                    raise ValueError("Configure the selected model slot first")
+                if change.thinking is not None and kind != "openai":
+                    raise ValueError("Thinking on/off requires an OpenAI-compatible model")
+            next_purposes = dict(self._purposes)
+            if change.slot is None:
+                next_purposes.pop(purpose, None)
+            else:
+                next_purposes[purpose] = change.model_dump(exclude_none=True)
+            self._persist(self._config, self._dispatch, purposes=next_purposes)
+            self._purposes = next_purposes
+            self.agent.set_purpose(purpose, change.slot, change.effort, change.thinking)
+            return next(row for row in self.purposes() if row.purpose == purpose)
 
     def views(self) -> list[EngineView]:
         with self._guard:
@@ -2524,6 +2628,24 @@ class EngineManager:
                     self._remembered[slot].get(kind, {}).get("base_url") for kind in KEYED_KINDS
                 ]
                 plain_url = next((url for url in candidates if isinstance(url, str)), None)
+                # A saved route is only as good as the slot it names (#857 F1). A Disconnect
+                # keeps it saved for the reconnect, as it keeps the slot's remembered settings
+                # (#1344) and `_apply_purposes` stops using it; only a Forget erases it, and an
+                # engine that takes no thinking flag drops just that override, since it could
+                # never be cleared or saved again (#857 F8).
+                next_purposes = dict(self._purposes)
+                if change.forget:
+                    next_purposes = {
+                        purpose: route
+                        for purpose, route in next_purposes.items()
+                        if route.get("slot") != slot
+                    }
+                elif config["kind"] is not None and config["kind"] != "openai":
+                    for purpose, route in next_purposes.items():
+                        if route.get("slot") == slot and route.get("thinking") is not None:
+                            next_purposes[purpose] = {
+                                key: value for key, value in route.items() if key != "thinking"
+                            }
             cli = config["kind"] is not None and config["kind"] not in KEYED_KINDS
             # A Disconnect that keeps a keyed backend keeps its key as it is, bound or plain:
             # the next load binds a plain one to that remembered URL (#936, #1344).
@@ -2581,7 +2703,7 @@ class EngineManager:
                         self._secrets.set(slot, new_entry)
                     else:
                         self._secrets.delete(slot)
-                self._persist(next_config, dispatch, remembered, pins)
+                self._persist(next_config, dispatch, remembered, pins, purposes=next_purposes)
             except Exception:
                 if changed_key:
                     try:
@@ -2606,6 +2728,11 @@ class EngineManager:
                 self._request_failed[slot] = False
                 self._failure_reported[slot] = False
                 self._cli_observation_id[slot] += 1
+                self._purposes = next_purposes
+                # Route every purpose to what the slot now is before swapping the agent, so a
+                # concurrent ask never pairs a new (or missing) agent with a route that no longer
+                # fits it (#857 F9).
+                self._apply_purposes()
                 previous = self.agent.selected(slot)
                 self.agent.replace(slot, replacement)
                 _retire_sessions(previous)

@@ -5,6 +5,11 @@ only inside the writable paths (the workspace, the engine's own state). The real
 a small Python child through the platform's sandbox: it cannot read the database file under the
 hidden data dir, cannot write outside its workspace, and can write inside it, although the
 workspace lives inside the hidden data dir (as ``<data dir>/sandbox/<dispatch>`` does).
+
+A seeded ``home`` (#450) is bound in place of the private home on Linux: bubblewrap has no path
+prefix, so a config file bound over itself is a mount point, and an engine that saves it by
+renaming a sibling onto it (``claude`` does) fails with ``EBUSY``. The last real-sandbox test
+reproduces exactly that save.
 """
 
 import itertools
@@ -326,3 +331,133 @@ def test_a_prefix_above_a_private_tree_is_refused_one_inside_is_its_purpose(
             which=_which("sandbox-exec"),
             environ={},
         )
+
+
+def test_linux_binds_a_seeded_home_instead_of_the_config_file(tmp_path: Path) -> None:
+    """bubblewrap has no path prefix: a config file bound over itself is a mount point, and the
+    engine's save-and-rename onto it fails with EBUSY (#450). The home is bound from a directory
+    seeded with the file instead, and the file is not bound on top of it."""
+    home = tmp_path / "home"
+    home.mkdir()
+    seed = tmp_path / "engine-home"
+    seed.mkdir()
+    config = home / ".claude.json"
+    argv = confined(
+        _CMD,
+        (),
+        writable=(tmp_path / "ws",),
+        writable_prefixes=(config,),
+        private=(home,),
+        home=(home, seed),
+        platform="linux",
+        which=_which("bwrap"),
+        environ={},
+    )
+    pairs = list(itertools.pairwise(argv))
+    target = argv.index(_real(seed))
+    assert (argv[target - 1], argv[target], argv[target + 1]) == (
+        "--bind",
+        _real(seed),
+        _real(home),
+    )
+    assert ("--tmpfs", _real(home)) not in pairs
+    assert _real(config) not in argv  # the seeded copy stands in for the bind
+
+
+def test_a_seeded_home_still_binds_the_engines_own_state(tmp_path: Path) -> None:
+    """``~/.claude`` lives inside the home but is not a config prefix: it is still bound, after
+    the home, so the CLI keeps writing its sessions and login there (#450)."""
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    seed = tmp_path / "engine-home"
+    seed.mkdir()
+    argv = confined(
+        _CMD,
+        (),
+        writable=(tmp_path / "ws", home / ".claude"),
+        writable_prefixes=(home / ".claude.json",),
+        private=(home,),
+        home=(home, seed),
+        platform="linux",
+        which=_which("bwrap"),
+        environ={},
+    )
+    pairs = list(itertools.pairwise(argv))
+    seeded = pairs.index(("--bind", _real(seed)))
+    state = pairs.index(("--bind", _real(home / ".claude")))
+    assert argv[seeded + 2] == _real(home), "the seeded directory is bound as the home"
+    assert seeded < state, "the deeper engine state is bound on top of the seeded home"
+
+
+def test_a_writable_path_that_reopens_a_private_tree_is_refused(tmp_path: Path) -> None:
+    """A writable path from the environment (the engine's config dir) must not be the home or
+    above it: either platform would let the child read and write everything under it (#450)."""
+    home = tmp_path / "home"
+    for writable in (home, home.parent):
+        with pytest.raises(SandboxUnavailable, match="reopen a private tree"):
+            confined(
+                _CMD,
+                (),
+                writable=(tmp_path / "ws", writable),
+                private=(home,),
+                platform="linux",
+                which=_which("bwrap"),
+                environ={},
+            )
+
+
+def test_a_seeded_home_must_be_one_of_the_private_trees(tmp_path: Path) -> None:
+    with pytest.raises(SandboxUnavailable, match="private"):
+        confined(
+            _CMD,
+            (),
+            writable=(),
+            private=(tmp_path / "home",),
+            home=(tmp_path / "elsewhere", tmp_path / "seed"),
+            platform="linux",
+            which=_which("bwrap"),
+            environ={},
+        )
+
+
+_SAVER = """
+import sys
+from pathlib import Path
+config = Path(sys.argv[1])
+sibling = config.with_name(config.name + ".tmp.1")
+sibling.write_text("saved")
+print("sibling ok")
+sibling.replace(config)
+print("rename ok")
+"""
+
+
+def test_a_seeded_home_lets_the_engine_save_its_config_by_rename(tmp_path: Path) -> None:
+    """The save ``claude`` makes: write ``.claude.json.tmp.*`` beside the config and rename it
+    over the config. It fails with EBUSY on a bound file and works in a bound home (#450)."""
+    if not sys.platform.startswith("linux"):
+        pytest.skip("the seeded home is the Linux answer to bubblewrap's missing prefix")
+    reason = _sandbox_unusable(tmp_path)
+    if reason is not None:
+        pytest.skip(reason)
+    home = tmp_path / "home"
+    home.mkdir()
+    seed = tmp_path / "engine-home"
+    seed.mkdir()
+    config = home / ".claude.json"
+    config.write_text('{"hasCompletedOnboarding": true}')
+    (seed / ".claude.json").write_text(config.read_text())
+
+    argv = confined(
+        (sys.executable, "-I", "-B", "-c", _SAVER, str(config)),
+        (),
+        writable=(tmp_path / "ws",),
+        private=(home,),
+        home=(home, seed),
+        environ={},
+    )
+    ran = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=60)
+
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout.split("\n")[:2] == ["sibling ok", "rename ok"]
+    assert (seed / ".claude.json").read_text() == "saved"  # the copy takes the save

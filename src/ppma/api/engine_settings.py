@@ -25,6 +25,9 @@ from ppma.hyper_agent.ports.settings import (
     LocalAttach,
     LocalEngineView,
     LocalSelectionUpdate,
+    Purpose,
+    PurposeRouteUpdate,
+    PurposeRouteView,
     RoutingCounts,
     RoutingUpdate,
     RoutingView,
@@ -294,6 +297,27 @@ def router_for(manager: EngineSettings, *, setup_token: str) -> APIRouter:
         """Opt-in bounded readiness probes; plain settings reads stay offline."""
         response.headers["Cache-Control"] = "no-store"
         return await manager.refresh_health()
+
+    @router.get("/_local/engines/purposes", response_model=list[PurposeRouteView])
+    def list_purposes(response: Response) -> list[PurposeRouteView]:
+        """Advanced routes and process-local measurements; never engine credentials."""
+        response.headers["Cache-Control"] = "no-store"
+        return manager.purposes()
+
+    @router.put("/_local/engines/purposes/{purpose}", response_model=PurposeRouteView)
+    def update_purpose(
+        purpose: Purpose, payload: PurposeRouteUpdate, response: Response
+    ) -> PurposeRouteView:
+        """An owner-only optional route, never an implicit paid connection test."""
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            return manager.set_purpose(purpose, payload)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        except OSError:
+            raise HTTPException(
+                status_code=503, detail="Unable to save purpose model settings"
+            ) from None
 
     @router.get("/_local/engines/dispatch", response_model=list[DispatchAgentView])
     def list_dispatch_agents(response: Response) -> list[DispatchAgentView]:

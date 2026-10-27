@@ -55,15 +55,51 @@ class Connector:
                 "command_id TEXT NOT NULL, PRIMARY KEY (vault_id, path, content_hash))"
             )
             for vault_id in self.scanners:
-                row = conn.execute(
-                    f"SELECT payload FROM {_STATE_TABLE} WHERE vault_id = ?", (vault_id,)
-                ).fetchone()
-                raw = None if row is None else str(row[0])
-                self.saved_payloads[vault_id] = raw
-                self.states[vault_id] = VaultState.load(raw)
+                self._load_state(conn, vault_id)
         # A move to a different PPMA installation must re-report the history to that install.
         # This callback commits its reset with AppRuntime's outbox/command isolation.
         runtime.on_new_install(self._reset_for_new_install)
+
+    def _load_state(self, conn: sqlite3.Connection, vault_id: str) -> None:
+        """Adopt the saved cursor of one vault (an empty state when it was never scanned)."""
+        row = conn.execute(
+            f"SELECT payload FROM {_STATE_TABLE} WHERE vault_id = ?", (vault_id,)
+        ).fetchone()
+        raw = None if row is None else str(row[0])
+        self.saved_payloads[vault_id] = raw
+        self.states[vault_id] = VaultState.load(raw)
+
+    async def add_scanner(self, scanner: Scanner) -> bool:
+        """Start scanning one more selected vault from the next poll on (#1702).
+
+        Taken under the scan lock, so no poll and no write handler sees a half-added vault. A
+        vault selected before resumes its saved cursor: its notes are not observed again. Returns
+        ``False`` when the canonical vault is already scanned.
+        """
+        async with self.lock:
+            if scanner.vault_id in self.scanners:
+                return False
+            with self.runtime.transaction() as conn:
+                self._load_state(conn, scanner.vault_id)
+            self.scanners[scanner.vault_id] = scanner
+            return True
+
+    async def remove_scanner(self, vault_id: str) -> bool:
+        """Stop scanning one vault: no further event comes from it (#1702).
+
+        Its saved cursor stays in the connector's store, so selecting the vault again continues
+        from where it left off. Returns ``False`` when no such vault was scanned.
+        """
+        async with self.lock:
+            if self.scanners.pop(vault_id, None) is None:
+                return False
+            self.states.pop(vault_id, None)
+            self.saved_payloads.pop(vault_id, None)
+            self.last_counts.pop(vault_id, None)
+            self.last_errors.pop(vault_id, None)
+            self.vault_failures.pop(vault_id, None)
+            self.last_error = next(iter(self.last_errors.values()), None)
+            return True
 
     def _reset_for_new_install(self, conn: sqlite3.Connection) -> None:
         """Forget only this connector's cursors on a real PPMA install switch."""

@@ -211,6 +211,7 @@ class LLMClient:
         json_mode: bool,
         max_tokens: int | None = None,
         reasoning_effort: str | None = None,
+        enable_thinking: bool | None = None,
         temperature: float = 0.0,
         timeout: float | None = None,
         max_cost_usd: float | None = None,
@@ -231,6 +232,10 @@ class LLMClient:
         }
         if json_mode:
             body["response_format"] = {"type": "json_object"}
+        if enable_thinking is not None:
+            # Qwen-compatible endpoints accept this; unsupported endpoints refuse explicitly.
+            # It survives a 400 compatibility resend of effort/max_tokens, never silently on.
+            body["enable_thinking"] = enable_thinking
         budget: dict[str, Any] = {}
         if max_tokens is not None:
             budget["max_tokens"] = max_tokens

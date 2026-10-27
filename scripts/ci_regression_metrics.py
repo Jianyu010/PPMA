@@ -123,8 +123,11 @@ def _format_metrics_error(exc: BaseException) -> str:
 
 
 def _reject_unsafe_history_paths(history: Path) -> None:
-    """Reject directory links before reading or mutating portable history."""
-    if any(path.is_symlink() for path in (history, history / "records", history / "resets")):
+    """Reject symlinks and Windows junctions before reading or mutating history."""
+    paths = (history, history / "records", history / "resets")
+    # Path.is_symlink() does not identify Windows NTFS directory junctions.
+    # The project pins Python 3.12, where is_junction() is available.
+    if any(path.is_symlink() or path.is_junction() for path in paths):
         raise MetricsError("unsafe metric history path")
 
 
@@ -155,6 +158,9 @@ def _history_directory_lock(history: Path) -> Iterator[None]:
         except OSError as exc:
             raise MetricsError("metric history lock unavailable") from exc
     try:
+        # A writer may have waited for another process to release the lock.
+        # Never trust only the path validation performed before that wait.
+        _reject_unsafe_history_paths(history)
         yield
     except BaseException as primary:
         # Keep the evidence/rollback failure as the primary exception. A
@@ -231,6 +237,10 @@ def _history_lock(history: Path) -> Iterator[None]:
     except OSError as exc:
         raise MetricsError("metric history directory unavailable") from exc
     _reject_unsafe_history_paths(history)
+    try:
+        before = history.stat(follow_symlinks=False)
+    except OSError as exc:
+        raise MetricsError("metric history directory unavailable") from exc
     # Wait for the portable lock *before* holding the POSIX exclusive lock.
     # A stale/busy .import-lock must not prevent read-only baseline snapshots.
     # No records are touched until both locks have been acquired.
@@ -238,6 +248,15 @@ def _history_lock(history: Path) -> Iterator[None]:
         _history_directory_lock(history),
         _history_flock(history, shared=False),
     ):
+        # Recheck *after both locks*: a directory can become a link while a
+        # writer waits, and a normal directory can be replaced altogether.
+        _reject_unsafe_history_paths(history)
+        try:
+            after = history.stat(follow_symlinks=False)
+        except OSError as exc:
+            raise MetricsError("metric history directory changed during lock acquisition") from exc
+        if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
+            raise MetricsError("metric history directory changed during lock acquisition")
         yield
 
 

@@ -197,6 +197,31 @@ async def test_command_once_echo_link_and_later_user_edit(tmp_path: Path) -> Non
 
 
 @pytest.mark.anyio
+async def test_write_verified_names_the_command_not_its_outcome(tmp_path: Path) -> None:
+    """An echo event's causation is the command that caused it, as the contract says (#551)."""
+    north, upstream = North(), FakeCalendar()
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        request = command()
+        await runtime._handle_command(request)
+        recorded = runtime.recorded_outcome(request.id)
+        assert recorded is not None
+        # The write's outcome was not a success, yet the event is there: the echo is a fact.
+        failed = recorded.model_copy(update={"payload": {**recorded.payload, "status": "failed"}})
+        runtime.recorded_outcome = lambda _id: failed  # type: ignore[assignment]  # test seam
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        verified = [m for m in north.messages.values() if m["type"] == "gcal.write_verified"]
+        assert len(verified) == 1
+        assert verified[0]["causation_id"] == request.id
+        assert verified[0]["causation_id"] != recorded.id
+        assert verified[0]["payload"]["command_id"] == request.id
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
 async def test_crash_after_upstream_insert_is_reconciled_without_inserting_again(
     tmp_path: Path,
 ) -> None:

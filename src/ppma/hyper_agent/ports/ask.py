@@ -144,6 +144,8 @@ class AskBudget:
     max_tokens: int | None = None
     max_cost_usd: float | None = None
     effort: Effort | None = None
+    thinking: bool | None = None
+    """Optional OpenAI-compatible thinking switch; None keeps the provider default (#857)."""
 
 
 @dataclass(frozen=True, slots=True)

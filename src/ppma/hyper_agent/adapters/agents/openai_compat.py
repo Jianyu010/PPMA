@@ -181,14 +181,19 @@ class OpenAIAgent:
                     error.calls = 0  # Preflight, including a shape re-ask, sent no POST.
                     raise error
                 timeout = min(timeout, remaining)
+            # Omit an unset switch entirely: legacy injected clients need not accept
+            # enable_thinking, and a provider without this feature sees the old payload.
+            completion_options: dict[str, Any] = {
+                "json_mode": json_mode,
+                "max_tokens": request.budget.max_tokens,
+                "reasoning_effort": request.budget.effort,
+                "timeout": timeout,
+            }
+            if request.budget.thinking is not None:
+                completion_options["enable_thinking"] = request.budget.thinking
             try:
                 completion = await self._client.complete(
-                    request.task,
-                    messages,
-                    json_mode=json_mode,
-                    max_tokens=request.budget.max_tokens,
-                    reasoning_effort=request.budget.effort,
-                    timeout=timeout,
+                    request.task, messages, **completion_options
                 )
             except LLMTransientError:
                 raise

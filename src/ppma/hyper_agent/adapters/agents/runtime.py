@@ -13,12 +13,13 @@ a missing attachment) never marks a slot failing; any other failure does.
 from __future__ import annotations
 
 import logging
+import time
 import urllib.error
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
-from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest, OptionsShape
+from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest, Effort, OptionsShape
 from ppma.hyper_agent.ports.errors import (
     AnswerShapeError,
     AttachmentError,
@@ -30,8 +31,36 @@ from ppma.hyper_agent.ports.errors import (
     TransientInferenceError,
     UnverifiableBudgetError,
 )
+from ppma.hyper_agent.ports.settings import PURPOSES, Purpose
 
 _log = logging.getLogger(__name__)
+
+
+@dataclass
+class _PurposeMeasurement:
+    asks: int = 0
+    calls: int = 0
+    seconds: float = 0.0
+    cost_usd: float = 0.0
+    cost_known: bool = True
+
+
+def purpose_of(request: AskRequest) -> Purpose | None:
+    """Classify stable Core task names; unknown tasks keep the established main route."""
+    if any(item.mime_type.lower().startswith("image/") for item in request.attachments):
+        return "vision"
+    task = request.task
+    if task.startswith(("ingest.gate", "ingest.intake")):
+        return "intake"
+    if task.startswith(("ingest.extract", "ingest.batch_extract")):
+        return "extract"
+    if task.startswith(("ingest.jurisdiction", "command.judge", "judge.")):
+        return "judging"
+    if task.startswith("command.decide"):
+        return "deciding"
+    if task.startswith(("chat.", "reply.", "conversation.", "converse.reply", "interaction.reply")):
+        return "chat"
+    return None
 
 
 class RuntimeAgent:
@@ -43,6 +72,8 @@ class RuntimeAgent:
         self._on_result: Callable[[str, bool, str | None], None] | None = None
         self._wrap: Callable[[Agent], Agent] | None = None
         self._retry: Callable[[Agent], Agent] | None = None
+        self._purpose_routes: dict[Purpose, tuple[str, Effort | None, bool | None]] = {}
+        self._measurements = {name: _PurposeMeasurement() for name in PURPOSES}
 
     @property
     def name(self) -> str:
@@ -102,8 +133,73 @@ class RuntimeAgent:
         main = self._main
         return None if main is None else _MainPeer(self, main)
 
+    def set_purpose(
+        self, purpose: Purpose, slot: str | None, effort: Effort | None, thinking: bool | None
+    ) -> None:
+        """Hot-change one explicit purpose; an absent route preserves existing default behavior."""
+        if purpose not in PURPOSES:
+            raise ValueError("Unknown model purpose")
+        if slot is None:
+            self._purpose_routes.pop(purpose, None)
+        elif slot in ("main", "system1"):
+            self._purpose_routes[purpose] = (slot, effort, thinking)
+        else:
+            raise ValueError("Unknown model slot")
+
+    def purpose_stats(self, purpose: Purpose) -> dict[str, int | float | None]:
+        measure = self._measurements[purpose]
+        return {
+            "asks": measure.asks,
+            "calls": measure.calls,
+            "mean_latency_ms": round(measure.seconds * 1000 / measure.asks, 1)
+            if measure.asks
+            else None,
+            "cost_usd": round(measure.cost_usd, 6) if measure.asks and measure.cost_known else None,
+        }
+
     async def ask(self, request: AskRequest) -> AskAnswer:
-        """Route closed-option System-1 questions to S1, otherwise to main."""
+        """Measure successful asks by purpose, without retaining prompts or sensitive context."""
+        purpose = purpose_of(request)
+        started = time.perf_counter()
+        answer = await self._ask_routed(request, purpose)
+        if purpose is not None:
+            measure = self._measurements[purpose]
+            measure.asks += 1
+            measure.calls += answer.calls
+            measure.seconds += max(0.0, time.perf_counter() - started)
+            if answer.usage.cost_known:
+                measure.cost_usd += answer.usage.cost_usd
+            else:
+                measure.cost_known = False
+        return answer
+
+    async def _ask_routed(self, request: AskRequest, purpose: Purpose | None) -> AskAnswer:
+        """An explicit advanced choice wins; default keeps the existing optional-S1 behavior."""
+        route = self._purpose_routes.get(purpose) if purpose is not None else None
+        if route is not None:
+            slot, effort, thinking = route
+            agent = self.selected(slot)
+            if agent is None:
+                error = EngineUnavailableError("The selected purpose model is not configured")
+                error.calls = 0
+                raise error
+            if thinking is not None and agent.name != "openai":
+                error = EngineUnavailableError(
+                    "Thinking on/off requires an OpenAI-compatible configured engine"
+                )
+                error.calls = 0
+                raise error
+            if effort is not None or thinking is not None:
+                request = replace(
+                    request,
+                    budget=replace(
+                        request.budget,
+                        effort=effort if effort is not None else request.budget.effort,
+                        thinking=thinking if thinking is not None else request.budget.thinking,
+                    ),
+                )
+            return await self._invoke(slot, agent, request)
+
         # Snapshot each adapter once: a concurrent S1 disable must not
         # change the selected slot between the presence test and its use.
         system1 = self._system1

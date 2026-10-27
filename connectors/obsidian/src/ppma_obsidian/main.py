@@ -22,35 +22,68 @@ from ppma_bridge.sdk.confirmations import Confirmer
 from ppma_bridge.sdk.dialogs import Asker, default_asker
 from ppma_bridge.sdk.pairing import NativePairing
 
-from ppma_obsidian import __version__
+from ppma_obsidian import __version__, config
 from ppma_obsidian.confirm import Describer
 from ppma_obsidian.connector import Connector
 from ppma_obsidian.manifest import APP, manifest
 from ppma_obsidian.scanner import DEFAULT_MAX_FILES, DEFAULT_MAX_NOTE_BYTES, ScanError, Scanner
 from ppma_obsidian.tools import register as register_tools
+from ppma_obsidian.vaults import VaultList, folders_router
 
 DEFAULT_PORT = 8793
 DEFAULT_POLL = 2.0
 logger = logging.getLogger(__name__)
 
 
-def _scanners(args: argparse.Namespace) -> list[Scanner]:
-    """Validate explicit roots and build one bounded scanner per canonical vault."""
-    if not args.vault:
-        raise ValueError("select at least one vault with --vault PATH")
-    scanners = [
-        Scanner(
+def _scanner_factory(args: argparse.Namespace) -> config.ScannerFactory:
+    """One bounded scanner per vault, with this run's limits and flags."""
+
+    def make(root: Path) -> Scanner:
+        return Scanner(
             root,
             max_files=args.max_files,
             max_note_bytes=args.max_note_bytes,
             include_excerpts=args.include_excerpts,
             excludes=tuple(args.exclude),
         )
-        for root in args.vault
-    ]
-    if len({scanner.vault_id for scanner in scanners}) != len(scanners):
-        raise ValueError("the same canonical vault was selected more than once")
-    return scanners
+
+    return make
+
+
+def _select(args: argparse.Namespace, *, save: bool) -> list[Scanner]:
+    """The vaults this run scans: the saved list plus every ``--vault`` (#1702).
+
+    With ``save`` each ``--vault`` joins the saved list, validated exactly as PPMA's *Vaults* adds
+    one (it exists, is a directory, is not selected twice, holds at most ``--max-files`` notes);
+    a refused one stops the start. A saved vault that cannot be opened now is logged and not
+    scanned this run; it stays in the list, so the owner can remove it from PPMA.
+    """
+    make = _scanner_factory(args)
+    data_dir = args.data_dir.expanduser()
+    scanners: dict[str, Scanner] = {}
+    for root in config.load_vaults(data_dir):
+        try:
+            scanner = make(root)
+        except ScanError as exc:
+            logger.warning("saved vault %s is not scanned this run: %s", root, exc)
+            continue
+        scanners.setdefault(scanner.vault_id, scanner)
+    for root in args.vault:
+        scanner = make(root)  # a missing or non-directory --vault is refused here, as always
+        if scanner.vault_id in scanners:
+            continue  # saved already: not walked again, so a grown vault still starts (F6)
+        if save:
+            try:
+                scanner = config.add_vault(data_dir, root, make).scanner
+            except config.VaultError as exc:
+                raise ValueError(str(exc)) from exc
+        scanners[scanner.vault_id] = scanner
+    if not scanners:
+        raise ValueError(
+            "select at least one vault with --vault PATH; once linked, add or remove vaults "
+            "from PPMA's Configure app"
+        )
+    return list(scanners.values())
 
 
 def _vault_status(connector: Connector) -> list[dict[str, Any]]:
@@ -74,11 +107,14 @@ def build(
     poll_seconds: float = DEFAULT_POLL,
     allow_writes: bool = False,
     asker: Asker | None = None,
+    make_scanner: config.ScannerFactory | None = None,
 ) -> FastAPI:
     """Build the loopback pairing app and its durable SDK runtime.
 
     With ``allow_writes`` a write PPMA was not sure enough to run on its own waits for the owner,
     so the app also needs ``asker``: the SDK's confirmation loop shows each one through it (#1607).
+    ``make_scanner`` builds the scanner of a vault PPMA adds later (#1702), with the same limits
+    as ``scanners``; by default one with the connector's defaults.
     """
     if allow_writes and asker is None:
         raise ValueError("writes need an asker: an asked write would otherwise wait unseen")
@@ -113,6 +149,13 @@ def build(
     )
     if confirmer is not None:
         pairing.confirmer = confirmer  # the Feed lists what the window asks (#1650)
+    vaults = VaultList(
+        data_dir,
+        connector,
+        make_scanner or (lambda root: Scanner(root)),
+        pairing=pairing,
+        allow_writes=allow_writes,
+    )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -136,6 +179,7 @@ def build(
     mode = "writes enabled" if allow_writes else "read-only"
     app = FastAPI(title=f"PPMA connector: Obsidian ({mode})", lifespan=lifespan)
     app.include_router(pairing.router())
+    app.include_router(folders_router(vaults, pairing.guard))
     status_router = APIRouter(dependencies=[Depends(pairing.guard)])
 
     @status_router.get("/_obsidian/status")
@@ -157,15 +201,59 @@ def build(
     app.state.pairing = pairing
     app.state.connector = connector
     app.state.confirmer = confirmer
+    app.state.vaults = vaults
     return app
 
 
-def login_command(args: argparse.Namespace) -> None:
+def _agent_for(args: argparse.Namespace) -> Any:
+    """The LaunchAgent for this command's limits and flags; the vaults are the saved list."""
+    from ppma_obsidian import login
+
+    return login.agent(
+        Path(sys.executable),
+        port=args.port,
+        data_dir=Path(os.path.abspath(args.data_dir.expanduser())),
+        poll=args.poll,
+        max_files=args.max_files,
+        max_note_bytes=args.max_note_bytes,
+        excludes=args.exclude,
+        include_excerpts=args.include_excerpts,
+        allow_writes=args.allow_writes,
+        no_dialogs=args.no_dialogs,
+        log=login.LOG.expanduser(),
+    )
+
+
+def _migrate_saved_agent(parser: argparse.ArgumentParser, arguments: list[str]) -> Any:
+    """Move the vaults an agent from #1686 names into the saved list; run it on that list.
+
+    Each named vault that still opens is added (and stays if it was); one that does not is logged
+    and left out, so the connector still starts at login on the vaults that remain.
+    """
+    saved_args = parser.parse_args(arguments)
+    make = _scanner_factory(saved_args)
+    data_dir = saved_args.data_dir.expanduser()
+    for root in saved_args.vault:
+        try:
+            config.add_vault(data_dir, root, make)
+        except config.VaultError as exc:
+            logger.warning("saved vault %s was not kept: %s", root, exc)
+    if not config.load_vaults(data_dir):
+        raise ValueError(
+            "none of the saved command's vaults can be opened; select one with --vault"
+        )
+    return _agent_for(saved_args)
+
+
+def login_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     """``--login on|off|refresh``: run the selected vaults at every login on macOS.
 
-    ``on`` saves exactly this command (vaults, limits and flags) as a LaunchAgent and starts it;
-    ``refresh`` restarts the saved command on new code, or this one when vaults are given again;
-    ``off`` stops the connector and removes the agent. The data directory and the link stay.
+    ``on`` adds every ``--vault`` to the saved list, saves this command's limits and flags as a
+    LaunchAgent and starts it; the agent names no vault, so the list PPMA edits is the one the
+    connector runs on at every login (#1702). ``refresh`` restarts the saved command on new code
+    (an agent from #1686 that names its vaults first moves them into the saved list), or this one
+    when vaults are given again; ``off`` stops the connector and removes the agent. The data
+    directory and the link stay.
     """
     from ppma_bridge.sdk.login import LoginError
 
@@ -181,32 +269,20 @@ def login_command(args: argparse.Namespace) -> None:
             if agent is None:
                 print("Not set to start at login; nothing to refresh.")
                 return
+            if "--vault" in agent.arguments:
+                agent = _migrate_saved_agent(parser, list(agent.arguments[3:]))
         else:
-            _scanners(args)  # every vault must exist, and differ, before anything is written
+            _select(args, save=True)  # every vault must open before anything is written
             if args.poll <= 0:
                 raise ValueError("--poll must be positive")
-            agent = login.agent(
-                Path(sys.executable),
-                vaults=[Path(os.path.abspath(vault.expanduser())) for vault in args.vault],
-                port=args.port,
-                data_dir=Path(os.path.abspath(args.data_dir.expanduser())),
-                poll=args.poll,
-                max_files=args.max_files,
-                max_note_bytes=args.max_note_bytes,
-                excludes=args.exclude,
-                include_excerpts=args.include_excerpts,
-                allow_writes=args.allow_writes,
-                no_dialogs=args.no_dialogs,
-                log=login.LOG.expanduser(),
-            )
+            agent = _agent_for(args)
         login.turn_on(agent)
     except LoginError as error:
         sys.exit(f"Could not set the connector to start at login: {error}")
-    vaults = sum(1 for argument in agent.arguments if argument == "--vault")
     writes = "writes enabled" if "--allow-writes" in agent.arguments else "read-only"
     print(
-        f"Started; it watches {vaults} vault(s) ({writes}) at every login. "
-        f"Stop with --login off. Log: {agent.log}"
+        f"Started; it watches the selected vaults ({writes}) at every login, and PPMA's "
+        f"Configure app adds or removes vaults. Stop with --login off. Log: {agent.log}"
     )
 
 
@@ -219,7 +295,8 @@ def main() -> None:
         action="append",
         default=[],
         metavar="PATH",
-        help="explicitly approve a Markdown vault (repeatable; never auto-discovers vaults)",
+        help="explicitly approve a Markdown vault and add it to the saved list (repeatable; "
+        "never auto-discovers vaults; a linked PPMA's Configure app adds and removes vaults too)",
     )
     parser.add_argument("--data-dir", type=Path, default=app_data_dir(APP))
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
@@ -264,9 +341,9 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     try:
         if args.login:
-            login_command(args)
+            login_command(args, parser)
             return
-        scanners = _scanners(args)
+        scanners = _select(args, save=not args.check)
         if args.check:
             print(
                 json.dumps(
@@ -292,6 +369,7 @@ def main() -> None:
                 poll_seconds=args.poll,
                 allow_writes=args.allow_writes,
                 asker=default_asker(no_dialogs=args.no_dialogs) if args.allow_writes else None,
+                make_scanner=_scanner_factory(args),
             ),
             host="127.0.0.1",
             port=args.port,

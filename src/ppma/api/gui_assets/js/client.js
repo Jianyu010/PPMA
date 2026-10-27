@@ -216,6 +216,20 @@ export const intakeFilters = {
 export const engines = {
   list: (signal) => live("engines", () => call("GET", "/_local/engines", undefined, { signal }), preview.engines.list, PROBE),
   health: (signal) => live("engines", () => call("GET", "/_local/engines/health", undefined, { signal }), preview.engines.list),
+  purposes: {
+    list: (signal) => live(
+      "engines",
+      () => call("GET", "/_local/engines/purposes", undefined, { signal }),
+      preview.engines.purposes,
+    ),
+    set: async (purpose, change) => {
+      if (sources.engines.mode === "preview") await engines.list();
+      if (sources.engines.mode !== "live") {
+        throw new PpmaError(503, t("Connect PPMA before saving advanced model routing."));
+      }
+      return call("PUT", `/_local/engines/purposes/${encodeURIComponent(purpose)}`, change);
+    },
+  },
   dispatch: {
     list: (signal) => live("engines", () => call("GET", "/_local/engines/dispatch", undefined, { signal }), preview.engines.dispatch),
     /** Check one dispatch agent in or out; the next dispatch PPMA runs uses it (#855). */

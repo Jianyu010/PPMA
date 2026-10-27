@@ -31,6 +31,8 @@ StrictSwitchCount = Annotated[int, Field(strict=True, ge=0, le=1)]
 
 Two would be a loop (local to API to local), which the design forbids (§11.1).
 """
+Purpose = Literal["intake", "extract", "judging", "deciding", "chat", "vision"]
+PURPOSES: tuple[Purpose, ...] = ("intake", "extract", "judging", "deciding", "chat", "vision")
 Kind = Literal["openai", "claude-code", "codex", "opencode", "jiuwenswarm-a2a"]
 Trust = Literal["local", "approved-cloud", "cloud"]
 Label = Literal["health", "financial", "personal"]
@@ -711,10 +713,39 @@ class LocalSelectionUpdate(BaseModel):
     context_tokens: int | None = Field(default=None, ge=1024, le=131072)
 
 
+class PurposeRouteUpdate(BaseModel):
+    """Optional advanced route. A null slot resets to the unified main-agent default (#857).
+
+    Effort overrides only asks on this route; an explicitly configured thinking switch
+    is for OpenAI-compatible endpoints that accept enable_thinking, not a silent CLI no-op.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    slot: Slot | None = None
+    effort: Literal["low", "medium", "high"] | None = None
+    thinking: bool | None = None
+
+
+class PurposeRouteView(PurposeRouteUpdate):
+    """Safe per-purpose settings and measured successful asks since process start."""
+
+    purpose: Purpose
+    asks: int = 0
+    calls: int = 0
+    mean_latency_ms: float | None = None
+    cost_usd: float | None = None
+    """None means at least one ask had unknown provider cost, never free."""
+
+
 class EngineSettings(Protocol):
     """Only the operations the local settings HTTP router needs."""
 
     def views(self) -> list[EngineView]: ...
+
+    def purposes(self) -> list[PurposeRouteView]: ...
+
+    def set_purpose(self, purpose: Purpose, change: PurposeRouteUpdate) -> PurposeRouteView: ...
 
     def update(self, slot: Slot, change: EngineUpdate) -> EngineView: ...
 

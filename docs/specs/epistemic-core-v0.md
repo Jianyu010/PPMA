@@ -821,15 +821,34 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     effect steps are checked at install and inside the commit of every fire. A command with a
     `(source app, label)` its target is not cleared for (not its own app, not `general`, not
     pinned `full` by the owner) is withheld as unmet; an undecided pair is recorded as a pending
-    flow.
+    flow. The owner's `limited` clearance (ADR-0033 decision 9) reduces instead of withholding:
+    a command whose every uncleared pair is `limited` goes out without the arguments that carry
+    values. A property of the tool's `input_schema` declaring `x-ppma-carries: time` or `title`
+    is kept; a property declaring `value`, or declaring nothing, is dropped — the hint fails
+    closed, so an app that says nothing keeps nothing. A kept property is dropped too when its
+    text copies content behind a label the target is not cleared for (rule 12): the hint says
+    what an argument is for, not that its text is free of values, and a plan step also drops the
+    arguments recorded as copied when the plan was installed, since their source entry may have
+    left the surface since. A required property that would be dropped holds the whole command, as
+    does a command left with no argument at all and any pair that is not `limited`: the reduction
+    is all or nothing, and the args actually issued are what the content check (rule 12) and
+    `explain` read, at install as at fire. Each reduction is a `flow_reduced` basis ref,
+    `<label>/<target>` with a note naming the removed arguments ("removed notes"), recorded only
+    once every check passed and the command actually goes out, so what left with the command is
+    recorded; a plan step the same rules reduce is reduced when it fires and again inside the
+    commit of that fire, and a step held inside its commit carries the `flow_hold` refs, never a
+    reduction it did not get.
     A claim or release (a tool tagged `holding`, rule 15) whose args are only the URI of work
     its target app reported is not checked: it carries the app's own information back to it, as
     the Core's own claims do (#791); one with any other arg is checked as usual, and the
     copied-content check applies to both. Each held label is also a `flow_hold` basis ref (`<label>/<target>`, the owner's answer
     `ask` or `deny`), so how often the policy blocks is counted (`/_local/status.flow`, the
-    soak). When the owner pins a pair to `full` that PPMA held commands for (pending, or `deny`
-    before), the same decision commits a wake record of kind `flow_cleared` whose text names the
-    pair, so the Commander decides again on what it held (#437); `deny` and `ask` never wake.
+    soak), a `limited` hold among them. When the owner pins a pair to `full` that PPMA held
+    commands for (pending, `deny` before, or `limited` before — work that had to be withheld
+    whole because it could not be reduced), the same decision commits a wake record of kind
+    `flow_cleared` whose text names the pair and the answer it replaces, so the Commander decides
+    again on what it held (#437); `deny` and `ask` never wake. Setting a pair to the level it
+    already has wakes nothing.
     `ask` starts a pair over: a hold under `deny` leaves no pending record, so after `deny` →
     `ask` → `full` the held work is decided again on the next wake, as before #437.
 14. **The user's words are said once, and a question is disposable** (#691). A question or a

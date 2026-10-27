@@ -592,7 +592,7 @@ class CalendarConnector:
                             fact,
                             [f"gcal://event/{event.id}"],
                             occurred_at=event.updated or self.clock.now(),
-                            causation_id=outcome.id if outcome else None,
+                            causation_id=outcome.causation_id if outcome else None,
                             message_id=stable_id(
                                 self.instance + type_,
                                 event.id,

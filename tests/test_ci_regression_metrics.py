@@ -238,6 +238,119 @@ class TestRegressionMetrics(unittest.TestCase):
                 finally:
                     linked.unlink()
 
+    def test_junction_like_records_path_is_rejected_on_every_platform(self) -> None:
+        """Simulate the Windows junction flag even when CI runs on Linux."""
+        from scripts import ci_regression_metrics as metrics
+
+        self.history.mkdir()
+        real_is_junction = Path.is_junction
+        linked = self.history / "records"
+
+        def junction(path: Path) -> bool:
+            return path == linked or real_is_junction(path)
+
+        candidate = extract(run(7), SHA)[0]
+        with patch.object(Path, "is_junction", junction):
+            for action in (
+                lambda: self._compare(run(7)),
+                lambda: metrics._load_history(self.history),
+                lambda: compare_scenario(self.history, [candidate]),
+                lambda: self._ingest(run(1)),
+                lambda: reset(
+                    self.history,
+                    candidate,
+                    "reinitialize after a verified model change",
+                    "test-maintainer",
+                ),
+            ):
+                with pytest.raises(MetricsError, match="unsafe metric history path"):
+                    action()
+        assert not list(self.history.glob("records/*.json"))
+
+    @unittest.skipUnless(os.name == "nt", "requires a real Windows NTFS junction")
+    def test_windows_junction_cannot_escape_metric_history(self) -> None:
+        """A real mklink /J is not a symlink and must never touch its target."""
+        import subprocess
+
+        self.history.mkdir()
+        outside = self.path / "junction-target"
+        outside.mkdir()
+        sentinel = outside / "do-not-touch"
+        sentinel.write_text("external evidence")
+        linked = self.history / "records"
+        result = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(linked), str(outside)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode:
+            self.skipTest("Windows runner cannot create an NTFS junction")
+        try:
+            assert linked.is_junction()
+            with pytest.raises(MetricsError, match="unsafe metric history path"):
+                self._compare(run(7))
+            with pytest.raises(MetricsError, match="unsafe metric history path"):
+                self._ingest(run(1))
+            assert sentinel.read_text() == "external evidence"
+            assert not list(outside.glob("*.json"))
+        finally:
+            linked.rmdir()
+
+    @unittest.skipIf(os.name == "nt", "requires POSIX directory symlinks")
+    def test_writer_rechecks_paths_after_waiting_for_portable_lock(self) -> None:
+        """An external records link installed during lock acquisition is refused."""
+        from scripts import ci_regression_metrics as metrics
+
+        outside = self.path / "external-records"
+        outside.mkdir()
+        sentinel = outside / "do-not-touch"
+        sentinel.write_text("external evidence")
+        original = metrics._history_directory_lock
+
+        @contextmanager
+        def swap_during_lock(history: Path) -> Iterator[None]:
+            with original(history):
+                linked = history / "records"
+                linked.symlink_to(outside, target_is_directory=True)
+                try:
+                    yield
+                finally:
+                    linked.unlink()
+
+        with (
+            patch.object(metrics, "_history_directory_lock", swap_during_lock),
+            pytest.raises(MetricsError, match="unsafe metric history path"),
+        ):
+            self._ingest(run(1))
+        assert sentinel.read_text() == "external evidence"
+        assert not list(outside.glob("*.json"))
+
+    def test_writer_rejects_history_root_replacement_while_waiting(self) -> None:
+        """Even an ordinary replacement directory is not the locked original."""
+        from scripts import ci_regression_metrics as metrics
+
+        original = metrics._history_directory_lock
+        moved = self.path / "history-before-swap"
+
+        @contextmanager
+        def replace_during_lock(history: Path) -> Iterator[None]:
+            with original(history):
+                history.rename(moved)
+                history.mkdir()
+                try:
+                    yield
+                finally:
+                    history.rmdir()
+                    moved.rename(history)
+
+        with (
+            patch.object(metrics, "_history_directory_lock", replace_during_lock),
+            pytest.raises(MetricsError, match="changed during lock acquisition"),
+        ):
+            self._ingest(run(1))
+        assert not list(self.history.glob("records/*.json"))
+
     def test_read_only_history_uses_shared_lock_or_blocks_safely(self) -> None:
         self.history.mkdir()
         original_mkdir = Path.mkdir
