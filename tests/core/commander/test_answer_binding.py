@@ -87,13 +87,17 @@ def _ask_delta(
     )
 
 
-def _mission_delta() -> Any:
+def _mission_delta(*, about: tuple[str, ...] = (TENNIS,), status: str = "answered") -> Any:
     return work_delta(
         MISSION,
-        about=[TENNIS],
+        about=list(about),
         kind="dispatch",
-        status="answered",
-        answer={"outcome": "completed", "report": "Alex is free on Saturday."},
+        status=status,
+        answer=(
+            {"outcome": "completed", "report": "Alex is free on Saturday."}
+            if status == "answered"
+            else None
+        ),
         answers_to=[ASK],
     )
 
@@ -110,6 +114,8 @@ async def _proposal(
         ("alex", "Alex", ALEX),
         ("jordan", "Jordan", JORDAN),
     ),
+    mission_about: tuple[str, ...] = (TENNIS,),
+    mission_status: str = "answered",
 ) -> CommandProposal:
     state = InMemoryStateStore(clock=clock)
     await seed_system(state, (mail_manifest(),))
@@ -120,7 +126,7 @@ async def _proposal(
             entry_delta(entry(TENNIS, "Tennis on Saturday")),
             *(entry_delta(contact(*person)) for person in contacts),
             _ask_delta(said, option=option, options=options),
-            _mission_delta(),
+            _mission_delta(about=mission_about, status=mission_status),
             *cleared(MAIL),
         ],
     )
@@ -309,6 +315,175 @@ def test_a_recipient_by_display_name_the_answer_named_goes_out() -> None:
 
     (issued,) = proposal.commands
     assert issued.args["to"] == "Alex"
+
+
+def test_a_recipient_in_the_dispatch_about_is_not_authorized() -> None:
+    """The dispatch's about is the model's plan, not the user's consent (#111 review F4)."""
+    proposal = asyncio.run(
+        _proposal(
+            decide(commands=[_send(JORDAN)]),
+            mission_about=(TENNIS, "jordan"),
+        )
+    )
+
+    assert proposal.commands == ()
+    [(ref, note)] = _unmet(proposal)
+    assert ref == f"{MAIL}.{SEND}"
+    assert note is not None
+    assert "core rule 22" in note
+    assert JORDAN in note
+
+
+def test_a_running_mission_is_bound_before_it_reports() -> None:
+    """An open dispatch is on record too: a widening while it runs is caught (#111 review F5)."""
+    proposal = asyncio.run(
+        _proposal(
+            decide(commands=[_send(JORDAN)]),
+            kinds=("user_request",),
+            refs=(TENNIS,),
+            mission_status="open",
+        )
+    )
+
+    assert proposal.commands == ()
+    notes = [(ref, note) for ref, note in _unmet(proposal) if note and "core rule 22" in note]
+    [(ref, note)] = notes
+    assert ref == f"{MAIL}.{SEND}"
+    assert note is not None
+    assert JORDAN in note
+
+
+def test_an_effect_that_names_no_entry_is_bound_too() -> None:
+    """An effect cannot opt out of rule 22 by leaving ``about`` empty (#111 review F6)."""
+    proposal = asyncio.run(
+        _proposal(
+            decide(
+                commands=[command(MAIL, SEND, {"to": JORDAN, "body": "Tennis Saturday?"}, about=[])]
+            ),
+            kinds=("user_request",),
+            refs=(TENNIS,),
+        )
+    )
+
+    assert proposal.commands == ()
+    notes = [(ref, note) for ref, note in _unmet(proposal) if note and "core rule 22" in note]
+    [(ref, note)] = notes
+    assert ref == f"{MAIL}.{SEND}"
+    assert note is not None
+    assert JORDAN in note
+
+
+def test_a_name_that_is_a_prefix_of_another_does_not_reach_it() -> None:
+    """A word that names one entry is not a prefix of another's name (#111 review F7)."""
+    proposal = asyncio.run(
+        _proposal(
+            decide(commands=[_send("alexandra@example.com")]),
+            contacts=(
+                ("alex", "Alex", ALEX),
+                ("alexandra", "Alexandra", "alexandra@example.com"),
+            ),
+        )
+    )
+
+    assert proposal.commands == ()
+    [(ref, note)] = _unmet(proposal)
+    assert ref == f"{MAIL}.{SEND}"
+    assert note is not None
+    assert "alexandra@example.com" in note
+
+
+def test_a_common_word_of_a_claim_is_no_authority() -> None:
+    """A lowercase word of the answer does not name a claim by its start (#111 review F7)."""
+    proposal = asyncio.run(
+        _proposal(
+            decide(commands=[_send("daniel@example.com")]),
+            said="dan",
+            contacts=(
+                ("dan", "Dan", "dan@example.com"),
+                ("daniel", "Daniel", "daniel@example.com"),
+            ),
+        )
+    )
+
+    assert proposal.commands == ()
+    [(ref, note)] = _unmet(proposal)
+    assert ref == f"{MAIL}.{SEND}"
+    assert note is not None
+    assert "daniel@example.com" in note
+
+
+def test_a_phrase_that_refuses_a_name_is_no_consent() -> None:
+    """'instead of', 'rather than', 'other than' refuse as plainly as 'not' (#111 review F1)."""
+    for said in ("Alex instead of Jordan", "Alex rather than Jordan", "Alex, other than Jordan"):
+        proposal = asyncio.run(_proposal(decide(commands=[_send(JORDAN)]), said=said))
+
+        assert proposal.commands == (), said
+        [(ref, note)] = _unmet(proposal)
+        assert ref == f"{MAIL}.{SEND}"
+        assert note is not None
+        assert JORDAN in note
+        assert proposal.commands == ()
+
+
+def test_a_refusal_that_does_not_govern_the_name_leaves_it_authorized() -> None:
+    """'Alex isn't busy' refuses nothing about Alex, so the invitation goes (F1)."""
+    proposal = asyncio.run(
+        _proposal(decide(commands=[_send(ALEX)]), said="Alex isn't busy, invite him")
+    )
+
+    (issued,) = proposal.commands
+    assert issued.args["to"] == ALEX
+
+
+async def _two_answer_proposal(answer: dict[str, Any]) -> CommandProposal:
+    """Two missions on record, each with its own answered ask (the first is the choir one)."""
+    state = InMemoryStateStore(clock=clock)
+    await seed_system(state, (mail_manifest(),))
+    await seed(
+        state,
+        SPACE,
+        [
+            entry_delta(entry(TENNIS, "Tennis on Saturday")),
+            entry_delta(entry("s2", "Choir on Sunday")),
+            entry_delta(contact("alex", "Alex", ALEX)),
+            entry_delta(contact("jordan", "Jordan", JORDAN)),
+            work_delta(
+                "ask2",
+                about=["s2"],
+                status="answered",
+                answer={"status": "executed", "result": {"answer": "Alex"}},
+                target="inbox",
+                type_=UI_ASK,
+                question="Who sings?",
+            ),
+            work_delta(
+                "d2",
+                about=["s2"],
+                kind="dispatch",
+                status="answered",
+                answer={"outcome": "completed", "report": "Alex sings."},
+                answers_to=["ask2"],
+            ),
+            _ask_delta(),
+            _mission_delta(),
+            *cleared(MAIL),
+        ],
+    )
+    agent = FakeAgent({"command.decide": answer}, clock=clock)
+    return await commander(state, agent).wake(SPACE, woke(("user_request",), (TENNIS,)))
+
+
+def test_the_refusal_names_the_ask_of_the_mission_it_serves() -> None:
+    """The note names the answer to the tennis mission, not another mission's (#111 review F8)."""
+    proposal = asyncio.run(_two_answer_proposal(decide(commands=[_send(JORDAN)])))
+
+    assert proposal.commands == ()
+    notes = [(ref, note) for ref, note in _unmet(proposal) if note and "core rule 22" in note]
+    [(ref, note)] = notes
+    assert ref == f"{MAIL}.{SEND}"
+    assert note is not None
+    assert f"ask {ASK}" in note
+    assert "ask2" not in note
 
 
 async def _dispatch_proposal() -> CommandProposal:
