@@ -131,6 +131,8 @@ class RecordingProfiler:
         self.spans: list[SpanRecord] = []
         self.traces: list[TraceRecord] = []
         self.usage: list[UsageObservation] = []
+        self.usage_spans: list[str | None] = []
+        """The span each atom was recorded under: an atom belongs to the stage that spent it."""
         self.undeclared_names: list[str] = []
         self._ids = itertools.count(1)
         self._live: set[str] = set()
@@ -225,6 +227,8 @@ class RecordingProfiler:
         return NULL_SCOPE
 
     def observe_usage(self, observation: UsageObservation) -> None:
+        context = PROFILE_CONTEXT.get()
+        self.usage_spans.append(None if context is None else context.span_id)
         self.usage.append(observation)
 
     # ---------------------------------------------------------------- helpers for assertions
@@ -395,6 +399,9 @@ def test_a_mission_run_reports_delivery_submit_control_and_attempt_as_a_tree(
         assert (observation.cache_read_tokens, observation.cache_write_tokens) == (100, 20)
         assert observation.cost_usd == pytest.approx(0.02)
         assert (observation.engine_kind, observation.role) == ("claude-code", "main")
+        # F30: the atom belongs to the stage that spent it. The root span has no span_end, so an
+        # atom recorded after the harness span closed could never be attributed to it.
+        assert profiler.usage_spans == [profiler.one("missions.harness").span_id]
 
         # Nothing the profiler holds names a prompt, a workspace or an answer.
         dumped = repr(profiler.spans) + repr(profiler.traces) + repr(profiler.usage)
@@ -573,6 +580,35 @@ def test_reported_nothing_is_unknown_not_a_measured_zero(tmp_path: Path) -> None
         # PR #1667 F8: the default zeros must not ride along as if the harness reported them.
         assert (observation.input_tokens, observation.output_tokens) == (None, None)
         assert (observation.cache_read_tokens, observation.cache_write_tokens) == (None, None)
+
+    asyncio.run(run())
+
+
+def test_a_harness_that_times_out_records_one_unknown_atom(tmp_path: Path) -> None:
+    """F31: a run that used its whole budget may have spent tokens; a complete zero would lie."""
+
+    async def run() -> None:
+        profiler = RecordingProfiler()
+        harness = StubHarness(_result(DISPATCH), delay=10.0)
+        with profiler.trace("missions.execution"):
+            result = await run_dispatch(
+                harness,
+                _envelope(tmp_path, dispatch_id=DISPATCH, budget=Budget(max_wall_seconds=1)),
+                profiling=_wiring(profiler),
+            )
+
+        assert result.outcome is DispatchOutcome.TIMED_OUT
+        (observation,) = profiler.usage
+        # Unknown, not zero: the one call is counted, its numbers are not invented (§8.1, §8.3).
+        assert observation.status is UsageStatus.UNKNOWN
+        assert observation.source is UsageSource.EXTERNAL_AGGREGATE
+        assert observation.calls == 1
+        assert (observation.input_tokens, observation.output_tokens) == (None, None)
+        assert observation.cost_usd is None
+        # The atom names the stage that ran, and that stage closed as the error it was.
+        harness_span = profiler.one("missions.harness")
+        assert profiler.usage_spans == [harness_span.span_id]
+        assert harness_span.error is TimeoutError
 
     asyncio.run(run())
 

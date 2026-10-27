@@ -139,8 +139,9 @@ def _observe_usage(profiling: ProfilingWiring, usage: Usage) -> None:
 
     A harness is opaque: it reports one total for the run and no per-call breakdown, so this is a
     single ``EXTERNAL_AGGREGATE`` atom for the dispatch, never a running difference of totals. It
-    is recorded only where the harness actually returned a result — the pre-egress budget refusal
-    never reaches here, so a dispatch that spent nothing records nothing.
+    is recorded only once the harness has actually run: the pre-egress budget refusal never
+    reaches here and records nothing, while a run that timed out records one unknown atom
+    (#1667 F31).
     """
     if profiling.usage_source is UsageSource.PROVIDER:
         # The transport observer owns the atoms: a second one here would double count.
@@ -200,10 +201,20 @@ async def run_dispatch(
     profiler = profiling.profiler
     # The failure is converted *outside* the span: a timeout or an exception escaping the harness
     # must close ``missions.harness`` as an error with its class, not as an ok stage whose
-    # dispatch result happens to say FAILED (#1530 §7, §12).
+    # dispatch result happens to say FAILED (#1530 §7, §12). The usage atom, by contrast, is
+    # recorded *inside* the span: it belongs to the stage that spent it, and a root span has no
+    # span_end to carry it (#1667 F30).
     try:
         with profiler.span("missions.harness", component=Component.MISSIONS):
-            result = await _run_with_timeout(harness, envelope, timeout, sleep)
+            try:
+                result = await _run_with_timeout(harness, envelope, timeout, sleep)
+            except TimeoutError:
+                # The run had its whole budget, so it may have spent tokens this process cannot
+                # see. One unknown atom keeps the trace partial instead of a complete zero
+                # (#1667 F31, §8.3).
+                _observe_usage(profiling, Usage())
+                raise
+            _observe_usage(profiling, result.usage)
     except TimeoutError:
         return _failure(
             harness.name,
@@ -220,7 +231,6 @@ async def run_dispatch(
             f"{type(exc).__name__}: {exc}",
             clock(),
         )
-    _observe_usage(profiling, result.usage)
     if result.dispatch_id != envelope.dispatch_id:
         return _failure(
             harness.name,
