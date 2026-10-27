@@ -267,11 +267,49 @@ def test_a_listed_task_with_an_unread_state_is_not_a_refutation_of_kept(
     )
     prose = " ".join(summary.split())  # the wrap must not hide a phrase from the check
     assert "its state stays unknown" in prose
+    assert "answered" not in prose
     if expected == "kept":
         assert "only partly confirms it." in prose
         assert "does not match it." not in prose
     else:
         assert "does not match it." in prose
+
+
+@pytest.mark.parametrize("expected", sorted(RESTART_EXPECTATIONS))
+@pytest.mark.parametrize("unreadable", ["remote-error", "malformed", "unreachable"])
+def test_an_unreadable_listing_still_reports_a_state_get_task_returned(
+    expected: str, unreadable: str
+) -> None:
+    """#807 F2: a failed listing must not deny the readable `GetTask` reply next to it."""
+    summary = render_summary(
+        _restart(expected=expected, after_listing=unreadable, after_get_task="TASK_STATE_WORKING")
+    )
+    prose = " ".join(summary.split())
+    assert "The listing could not be read, but `GetTask` returned `TASK_STATE_WORKING`" in prose
+    assert "says nothing about recovery" not in prose
+    assert "survived the restart" in prose
+    if expected == "kept":
+        assert "matches it." in prose
+    else:
+        assert "does not match it." in prose
+
+
+@pytest.mark.parametrize(
+    ("listing", "lookup"),
+    [
+        ("unreachable", "unreachable"),
+        ("unreachable", "malformed"),
+        ("unreachable", "remote-error"),
+        ("malformed", "remote-error"),
+    ],
+)
+def test_an_unusable_listing_never_claims_the_gateway_answered(listing: str, lookup: str) -> None:
+    """#807 F2: an unreachable gateway answered nothing, so the prose must not say it did."""
+    summary = render_summary(_restart(after_listing=listing, after_get_task=lookup))
+    prose = " ".join(summary.split())
+    assert "answered" not in prose
+    assert "does not settle it." in prose
+    assert "says nothing about recovery" in prose
 
 
 @pytest.mark.parametrize("expected", sorted(RESTART_EXPECTATIONS))
