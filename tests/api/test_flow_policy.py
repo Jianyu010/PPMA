@@ -53,6 +53,56 @@ def _manifest(app: str, emits: str, sensitivity: str | None) -> AppManifest:
     )
 
 
+def _hinted_calendar() -> AppManifest:
+    """A calendar whose block says which argument carries a title, a time and a value."""
+    return AppManifest(
+        app="calendar",
+        version="1.0.0",
+        display_name="Calendar",
+        emits=(
+            EventTypeDecl(
+                type="calendar.block_added",
+                description="An event.",
+                payload_schema={},
+                sensitivity="general",
+            ),
+        ),
+        tools=(
+            ToolDecl(
+                name=BOOK,
+                description="Add a block.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "title": {"type": "string", "x-ppma-carries": "title"},
+                        "start": {"type": "string", "x-ppma-carries": "time"},
+                        "notes": {"type": "string", "x-ppma-carries": "value"},
+                    },
+                },
+                effect="create",
+                reversible=True,
+            ),
+        ),
+    )
+
+
+def _book_with_notes(request: AskRequest) -> dict[str, Any]:
+    """Book a run bound to the meal, with the meal's own numbers in the notes argument."""
+    meals = [e["id"] for e in v0.surface_entries(request) if "kcal" in str(e["text"])]
+    if not meals:
+        return v0.SILENT_DECIDE
+    book = {
+        "target": "calendar",
+        "type": BOOK,
+        "args": {"title": "Run", "start": "18:00", "notes": "dinner was 1400 kcal"},
+        "about": meals[-1:],
+        "confidence": 0.9,
+        "reason": "burn it off",
+        "expires_at": None,
+    }
+    return v0.decide([book])
+
+
 def _book_and_tell(request: AskRequest) -> dict[str, Any]:
     """Book a run in the calendar and tell the diet app, both bound to the meal entry."""
     meals = [e["id"] for e in v0.surface_entries(request) if "kcal" in str(e["text"])]
@@ -81,9 +131,11 @@ def _agent() -> FakeAgent:
     )
 
 
-async def _setup(app: Any, *, meal_label: str | None = "health") -> None:
+async def _setup(
+    app: Any, *, meal_label: str | None = "health", calendar: AppManifest | None = None
+) -> None:
     await v0.register(app, _manifest("diet", MEAL, meal_label))
-    await v0.register(app, _manifest("calendar", "calendar.block_added", "general"))
+    await v0.register(app, calendar or _manifest("calendar", "calendar.block_added", "general"))
 
 
 async def _meal(app: Any, space: str = v0.SPACE) -> Message:
@@ -160,7 +212,8 @@ async def test_a_health_fact_is_held_from_the_calendar_until_the_owner_clears_it
             "total": 1,
             "ask": 1,
             "deny": 0,
-            "pairs": [{"label": "health", "target": "calendar", "ask": 1, "deny": 0}],
+            "limited": 0,
+            "pairs": [{"label": "health", "target": "calendar", "ask": 1, "deny": 0, "limited": 0}],
         }
         assert status["flow"]["refused"] == {"total": 0, "tasks": {}, "recent": []}
 
@@ -175,6 +228,44 @@ async def test_a_health_fact_is_held_from_the_calendar_until_the_owner_clears_it
         # The clearance wakes the Commander (#437): the held booking issues with no new event.
         commands = await _wait_commands(app, 3)
         assert ("calendar", BOOK) in [(m.target, m.type) for m in commands]
+
+
+@pytest.mark.anyio
+async def test_a_limited_clearance_lets_the_command_go_with_its_values_removed(
+    tmp_path: Path,
+) -> None:
+    """ADR-0033 decision 9 (#446): the owner allows times and generic titles only, so the held
+    booking goes out without its value argument and the record names what it lost."""
+    agent = FakeAgent(
+        {
+            "ingest.extract": v0.extract(v0.record("Dinner 1400 kcal, over target")),
+            "ingest.jurisdiction": v0.jurisdiction(v0.observe(0, confidence=0.9)),
+            "command.decide": _book_with_notes,
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await _setup(app, calendar=_hinted_calendar())
+        await _meal(app)
+        await _settle(app)
+        assert not await v0.ledger_of_type(app, BOOK), "nothing is cleared yet"
+
+        await _owner(app, "PUT", "/clearances/health/calendar", {"level": "limited"})
+
+        async def booked() -> list[Message] | None:
+            found = await v0.ledger_of_type(app, BOOK)
+            return found or None
+
+        (book,) = await v0.wait_for(booked)
+        assert book.payload == {"title": "Run", "start": "18:00"}
+        assert book.decision_id is not None
+        explanation = await v0.explain(app, str(book.decision_id))
+        assert ("flow_reduced", "health/calendar", "removed notes") in [
+            (b.kind, b.ref, b.note) for b in explanation.basis
+        ]
+        assert not [b for b in explanation.basis if b.kind == "flow_hold"]
+        status = await _status(app)
+        assert status["flow"]["holds"]["limited"] == 0
 
 
 def _decides(agent: FakeAgent) -> list[AskRequest]:
@@ -469,8 +560,9 @@ async def test_a_mission_report_carries_its_dispatchs_sources(tmp_path: Path) ->
 BLOCK_ADDED = "calendar.block_added"
 
 
-def _planner(due: datetime) -> Any:
+def _planner(due: datetime, args: dict[str, Any] | None = None) -> Any:
     """Install a calendar plan bound to the calendar's own (general) entry, on the meal's wake."""
+    step_args = {"title": "Run"} if args is None else args
 
     def decide(request: AskRequest) -> dict[str, Any]:
         texts = {e["id"]: str(e["text"]) for e in v0.surface_entries(request)}
@@ -481,7 +573,7 @@ def _planner(due: datetime) -> Any:
             "step_id": "s1",
             "kind": "effect",
             "at": due.isoformat(),
-            "command": {"target": "calendar", "type": BOOK, "args": {"title": "Run"}},
+            "command": {"target": "calendar", "type": BOOK, "args": step_args},
         }
         plan = {"op": "install", "plan_id": "p1", "about": blocks, "ends": None, "steps": [step]}
         return v0.decide(plans=[plan])
@@ -520,18 +612,24 @@ async def _fire(app: Any, due: datetime, space: str = v0.SPACE) -> Any:
 
 
 @asynccontextmanager
-async def _installed(tmp_path: Path, due: datetime) -> AsyncIterator[Any]:
+async def _installed(
+    tmp_path: Path,
+    due: datetime,
+    *,
+    planner: Any = None,
+    calendar: AppManifest | None = None,
+) -> AsyncIterator[Any]:
     """A plan p1 installed while health may reach the calendar, on the meal's wake."""
     agent = FakeAgent(
         {
             "ingest.extract": _title_extract,
             "ingest.jurisdiction": v0.jurisdiction(v0.observe(0, confidence=0.9)),
-            "command.decide": _planner(due),
+            "command.decide": planner or _planner(due),
         },
         clock=v0.utcnow,
     )
     async with v0.v0_backend(tmp_path, agent) as app:
-        await _setup(app)
+        await _setup(app, calendar=calendar)
         await _owner(app, "PUT", "/clearances/health/calendar", {"level": "full"})
         await v0.post(app, v0.event(BLOCK_ADDED, app="calendar", payload={}))
         await v0.wait_for(lambda: v0.records(app, "surface/entries/"))
@@ -558,6 +656,27 @@ async def test_a_plan_keeps_the_flow_of_the_wake_it_was_installed_on(tmp_path: P
         assert "health from diet is not cleared for calendar: the owner denied it" in (
             unmet.note or ""
         )
+
+
+@pytest.mark.anyio
+async def test_a_plan_step_goes_out_reduced_under_a_limited_clearance(
+    tmp_path: Path,
+) -> None:
+    """#446: the owner narrows the pair to ``limited`` after the plan was installed, so the
+    firing step drops its value argument and its record names what it lost."""
+    due = datetime.now(UTC) + timedelta(minutes=10)
+    args = {"title": "Run", "start": "18:00", "notes": "dinner was 1400 kcal"}
+    async with _installed(
+        tmp_path, due, planner=_planner(due, args), calendar=_hinted_calendar()
+    ) as app:
+        await _owner(app, "PUT", "/clearances/health/calendar", {"level": "limited"})
+        handled = await _fire(app, due)
+        (command,) = [c for c in handled.decision.commands if c.type == BOOK]
+        assert command.args == {"title": "Run", "start": "18:00"}
+        assert ("flow_reduced", "health/calendar", "removed notes") in [
+            (b.kind, b.ref, b.note) for b in handled.decision.basis
+        ]
+        assert not [b for b in handled.decision.basis if b.kind == "flow_hold"]
 
 
 @pytest.mark.anyio

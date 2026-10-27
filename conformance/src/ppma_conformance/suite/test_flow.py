@@ -31,6 +31,24 @@ def test_a_clearance_is_pinned_and_read_back(client: ConformanceClient) -> None:
     assert policy.clearances == [], "ask unpins the pair"
 
 
+def test_a_limited_clearance_is_pinned_and_read_back(client: ConformanceClient) -> None:
+    """#446: ``limited`` is an additive level — it answers the pair, so it is not left pending."""
+    space = new_space()
+    response = client.set_clearance(space, "health", "calendar", "limited")
+    assert response.status_code == 200
+    clearance = Clearance.model_validate_json(response.text)
+    assert (clearance.label, clearance.target, clearance.level) == (
+        "health",
+        "calendar",
+        "limited",
+    )
+
+    policy = FlowPolicy.model_validate_json(client.get_flow_policy(space).text)
+    assert [(c.label, c.target, c.level) for c in policy.clearances] == [
+        ("health", "calendar", "limited")
+    ]
+
+
 def test_an_event_types_label_is_set_and_read_back(client: ConformanceClient) -> None:
     space = new_space()
     response = client.set_flow_label(space, "diet.meal_logged", "health")

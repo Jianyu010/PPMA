@@ -447,7 +447,11 @@ modules and their record shapes; its §12 lists where the code deviates from the
   target is not cleared for, and records an undecided pair as a pending flow (rule 13); a `ui.*`
   command to the app the waking event came in is not checked (ADR-0033 Amendment 1), nor is a
   `ui.*` command or plan step to the PPMA app's own `inbox` in the owner's space, the one it
-  follows (Amendment 2, #609). The
+  follows (Amendment 2, #609). A pair the owner pinned `limited` reduces the command instead
+  (`core/flow/check.py`: keep the args whose schema property declares `x-ppma-carries: time` or
+  `title`, drop the rest — no declaration means a value — and hold the whole command when a
+  required arg would go or any pair is not `limited`), recorded as a `flow_reduced` basis ref;
+  plan steps are reduced when they fire and again in that fire's commit (#446). The
   owner reads and pins clearances on `/v0/spaces/{space}/flow` (`core/facade/flow.py`); pinning
   a held pair to `full` commits a `flow_cleared` wake, which the Runtime queues
   (`Runtime.wake_due`), so held work is decided again (#437).

@@ -3,7 +3,7 @@
 Three record families in each space, all under ``flow/``:
 
 - ``flow/clearances/<label>/<target>``: the owner's pinned answer for one pair (``full``,
-  ``deny``; ``ask`` is the absence of a record);
+  ``deny``, ``limited``; ``ask`` is the absence of a record);
 - ``flow/labels/<event type>``: the owner's label for an event type, which wins over manifests;
 - ``flow/pending/<label>/<target>``: a pair PPMA held commands for while the owner had not
   decided.
@@ -28,6 +28,7 @@ PENDING_PREFIX = "flow/pending/"
 
 FULL = "full"
 DENY = "deny"
+LIMITED = "limited"
 ASK = "ask"
 
 
@@ -55,10 +56,11 @@ class FlowState:
     pending: Mapping[tuple[str, str], Mapping[str, Any]] = field(default_factory=dict)
 
     def level(self, label: str, target: str) -> str:
-        """The owner's answer for ``(label, target)``: ``full``, ``deny`` or ``ask``."""
+        """The owner's answer for ``(label, target)``: ``full``, ``deny``, ``limited`` or
+        ``ask`` (also the fallback for a value this build does not know)."""
         record = self.clearances.get((label, target))
         level = record.get("level") if record is not None else None
-        return level if level in (FULL, DENY) else ASK
+        return level if level in (FULL, DENY, LIMITED) else ASK
 
     def owner_labels(self) -> dict[str, str]:
         """Event type → the label the owner set for it."""
@@ -110,7 +112,7 @@ async def versions(state: StateReader, space: str) -> dict[str, int]:
 
 def clearance_deltas(label: str, target: str, level: str, *, at: datetime) -> tuple[Delta, ...]:
     """Pin ``(label, target)`` to ``level``; ``ask`` removes the pin. Either way the pair is no
-    longer pending: ``full`` and ``deny`` answer it, ``ask`` starts it over."""
+    longer pending: ``full``, ``limited`` and ``deny`` answer it, ``ask`` starts it over."""
     pin = (
         Delta(key=clearance_key(label, target), value=None)
         if level == ASK

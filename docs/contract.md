@@ -169,6 +169,11 @@ AppManifest {
 - `responds_to_ppma` (bool, default `true`): `false` says events of the type report activity the
   app observes (the user's, other people's, bots'), never a response to something PPMA did, so
   PPMA never tells the user it cannot place one (PPMA spec §14 rule 12, ADR-0032 Amendment 3).
+- `x-ppma-carries` (in `input_schema`, optional, `time | title | value`) says what a tool's
+  property carries, for the `limited` clearance (§6a, ADR-0033 decision 9): a property declaring
+  `time` or `title` is kept in a reduced command, and anything else — `value` or no declaration at
+  all — is dropped. It fails closed: an app that declares nothing keeps no property, and the
+  command is held whole if a required property would go.
 - `holding` (optional) marks a tool that claims a piece of work for PPMA or releases it
   (ADR-0039). Its args name the work's URI; the app settles a race and answers `rejected` when
   the claim lost. A holding tool's `effect` is never `none`.
@@ -277,8 +282,14 @@ Sensing is open: every app feeds one memory. Egress is cleared:
   event type per space (`PUT /v0/spaces/{space}/flow/labels/{type}`); that wins over the
   manifest. An unlabelled event type counts as `health`, `financial` and `personal` at once.
   `general` needs no clearance.
-- **Clearances.** Per space, per `(label, target app)`: `full`, `deny` or `ask` (not decided, the
-  default). Set only by the owner (`PUT /v0/spaces/{space}/flow/clearances/{label}/{target}`);
+- **Clearances.** Per space, per `(label, target app)`: `full`, `limited`, `deny` or `ask` (not
+  decided, the default). `limited` (ADR-0033 decision 9, #446) keeps the values behind the label
+  from the app and lets the rest of the command go: the Core drops every argument whose
+  JSON-Schema property declares no `x-ppma-carries` of `time` or `title` — a property with no
+  declaration carries a value, so it is dropped. A required argument that would be dropped holds
+  the command whole, and so does a command with any pair that is not `limited`; what was removed
+  is recorded in the decision basis as a `flow_reduced` ref. Set only by the owner
+  (`PUT /v0/spaces/{space}/flow/clearances/{label}/{target}`);
   PPMA never changes them. Information from an app back to that same app needs none.
 - **The check.** PPMA traces each command through its provenance to the apps and event types
   behind it. A command carrying a label its target is not cleared for is **not issued**: the
@@ -318,7 +329,7 @@ a command, …). Both are optional and may be absent or empty; consumers tolerat
 | `GET` | `/v0/spaces/{space}/plans` | Owner only: `PlansResponse{space, items[{id, version, status: active\|stopped\|ended, title, about[text], ends?, next_step?{at?, what}, steps}]}`: the Commander's plans as the user reads them. `title` is derived from the `about` entries and the next step, never raw ids; `about` holds the entries' texts. |
 | `GET` | `/v0/spaces/{space}/decisions/{decision_id}/explain` | `{decision_id, rationale, basis[{kind, ref, note}], summary?, steps?[{kind, ref, summary}]}` (§7). |
 | `GET` | `/v0/spaces/{space}/flow` | Owner only: `FlowPolicy{space, clearances[{label, target, level, set_at}], labels[{type, sensitivity, set_at}], pending[{label, target, first_held_at, last_held_at, held, example}]}` (§6a). |
-| `PUT` | `/v0/spaces/{space}/flow/clearances/{label}/{target}` | Owner only: `ClearanceRequest{level: full\|deny\|ask}` → `Clearance`; `ask` unpins the pair; any answer clears its pending flow. |
+| `PUT` | `/v0/spaces/{space}/flow/clearances/{label}/{target}` | Owner only: `ClearanceRequest{level: full\|limited\|deny\|ask}` → `Clearance`; `ask` unpins the pair; any answer clears its pending flow. |
 | `PUT` | `/v0/spaces/{space}/flow/labels/{type}` | Owner only: `LabelRequest{sensitivity}` → `LabelSetting`. |
 | `GET` | `/v0/spaces/{space}/holding` | Owner only: `HoldingPolicy{space, default_take_open, apps[{app, take_open, pinned, set_at?, acts_as?}]}`: whether PPMA may take work nobody holds, per registered app (ADR-0039). |
 | `PUT` | `/v0/spaces/{space}/holding/{app}` | Owner only: `TakeOpenRequest{take_open}` → `TakeOpenSetting`. `true` (teammate, the default): PPMA may claim work nobody holds; `false` (delegate): only work the user handed over. A pin is never changed by learning. |

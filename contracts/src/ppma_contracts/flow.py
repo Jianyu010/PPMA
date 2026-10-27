@@ -3,7 +3,8 @@
 Sensing is open; egress is cleared. An app labels each event type it emits
 (``EventTypeDecl.sensitivity``); the owner may relabel an event type per space and pins, per
 ``(label, target app)``, whether information carrying that label may reach that app: ``full``,
-``deny`` or ``ask`` (not decided, the default). PPMA withholds a command whose provenance carries
+``deny``, ``limited`` (only with the values removed) or ``ask`` (not decided, the default). PPMA
+withholds a command whose provenance carries
 a label its target is not cleared for, and lists the undecided ones as pending flows. Every route
 here is the owner's (ADR-0030); an app can never widen its own clearance.
 """
@@ -29,19 +30,26 @@ class Sensitivity(StrEnum):
 
 
 class ClearanceLevel(StrEnum):
-    """Whether a label may flow to a target app (ADR-0033 decision 4)."""
+    """Whether a label may flow to a target app (ADR-0033 decisions 4 and 9).
+
+    ``limited`` lets a command through only in a reduced form: the arguments the tool's
+    ``input_schema`` marks as carrying values are removed, times and generic titles stay. A
+    consumer that does not know the value reads it as ``ask`` (undecided, so commands are held).
+    """
 
     ASK = "ask"
     FULL = "full"
     DENY = "deny"
+    LIMITED = "limited"
 
 
 class ClearanceRequest(ContractModel):
     """Body of ``PUT /v0/spaces/{space}/flow/clearances/{label}/{target}``."""
 
     level: ClearanceLevel = Field(
-        description="``full`` lets the label reach the target, ``deny`` never, ``ask`` resets "
-        "the pair to undecided (commands carrying it are held and listed as pending)."
+        description="``full`` lets the label reach the target, ``deny`` never, ``limited`` only "
+        "with the values removed (times and generic titles stay), ``ask`` resets the pair to "
+        "undecided (commands carrying it are held and listed as pending)."
     )
 
 

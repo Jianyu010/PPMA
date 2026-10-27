@@ -310,8 +310,15 @@ class Timers:
         if problem is None and not proactivity.allowed(level, ("plan_step",)):
             problem = f"proactivity is {level.name}"
             holds = (BasisRef("owner", f"proactivity:{level.name}"),)
+        flow_refs: tuple[BasisRef, ...] = ()
         if problem is None and command is not None:
-            problem, pending, holds = await self._flow_hold(space, plan, command)
+            problem, pending, holds, reduced = await self._flow_hold(space, plan, command)
+            if reduced is not None:
+                # A ``limited`` clearance (ADR-0033 decision 9): the step goes out with its
+                # values removed, and the refs name what it lost.
+                command = reduced
+                step = step.model_copy(update={"command": reduced})
+                flow_refs, holds = holds, ()
         if problem is None and command is not None:
             problem, holds = await self._holder_hold(space, plan, command)
 
@@ -360,9 +367,18 @@ class Timers:
             if issued.commands:
                 # Rule 13 again inside every attempt: a clearance, a label, a manifest or an
                 # entry may have changed since the check above, or since a stale attempt.
-                held, again, refs = await self._flow_hold(space, plan, command)
+                held, again, refs, narrowed = await self._flow_hold(space, plan, command)
                 if held is not None:
                     raise _HeldAtCommit(held, again, refs)
+                if narrowed is not None:
+                    # The pair became ``limited`` after the check above: the command about to be
+                    # committed still carries its values, and it cannot be rewritten here.
+                    raise _HeldAtCommit(
+                        f"{flow_check.RULE}: the owner now allows times and generic titles only, "
+                        "and this command was already approved with its values",
+                        again,
+                        refs,
+                    )
                 # Rule 15 again too: someone may have taken the work in the app meanwhile.
                 taken, refs = await self._holder_hold(space, plan, command)
                 if taken is not None:
@@ -370,7 +386,11 @@ class Timers:
             return decision(
                 decision_id,
                 rationale=rationale,
-                basis=(*basis, *(BasisRef("memory", entry) for entry in plan.about)),
+                basis=(
+                    *basis,
+                    *(BasisRef("memory", entry) for entry in plan.about),
+                    *flow_refs,
+                ),
                 deltas=deltas,
                 commands=issued.commands,
                 expected_version=version_,
@@ -400,13 +420,15 @@ class Timers:
 
     async def _flow_hold(
         self, space: str, plan: Plan, command: StepCommand
-    ) -> tuple[str | None, tuple[Delta, ...], tuple[BasisRef, ...]]:
+    ) -> tuple[str | None, tuple[Delta, ...], tuple[BasisRef, ...], StepCommand | None]:
         """Rule 13 for a firing effect step, read fresh: the reason it is held (``None`` when it
-        may go), its pending records and its ``flow_hold`` basis refs. The flow is the plan's
-        entries as they are now, plus what the decision that installed it carried
-        (``Plan.flow_sources``). A ``ui.*`` step to the inbox is never held (``to_owner``)."""
+        may go), its pending records, its ``flow_hold`` or ``flow_reduced`` basis refs, and the
+        reduced command a ``limited`` clearance issues (ADR-0033 decision 9; ``None`` otherwise).
+        The flow is the plan's entries as they are now, plus what the decision that installed it
+        carried (``Plan.flow_sources``). A ``ui.*`` step to the inbox is never held
+        (``to_owner``)."""
         if flow_check.to_owner(command.target, command.type, space):
-            return None, (), ()
+            return None, (), (), None
         manifests = await load_manifests(self._commit.state)
         entries = await self._commit.entries(space)
         policy = await flow_state.load(self._commit.state, space)
@@ -425,13 +447,28 @@ class Timers:
         )
         found = flow_check.holds(command.target, flow, policy)
         if not found:
-            return None, (), ()
+            return None, (), (), None
+        reduced = flow_check.reduce(found, command.target, command.type, command.args, manifests)
+        if reduced is not None:
+            # An already-reduced command reduces to itself (nothing removed), so the re-check
+            # inside the commit passes once the step has been rewritten here.
+            return (
+                None,
+                (),
+                flow_check.reduced_refs(found, reduced.removed),
+                (
+                    command.model_copy(update={"args": reduced.args})
+                    if reduced.args != command.args
+                    else None
+                ),
+            )
         pending = flow_check.pending(found, command.type)
         at = self._commit.clock()
         return (
             flow_check.reason(found),
             flow_state.pending_deltas(pending, policy, at=at),
             flow_check.hold_refs(found),
+            None,
         )
 
     async def plan_end(self, trigger: TimerTrigger) -> Handled:

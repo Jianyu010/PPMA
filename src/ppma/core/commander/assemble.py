@@ -33,7 +33,10 @@ user about it is the point (ADR-0032 amendment 1).
 
 Rule 13 (ADR-0033): a command whose flow carries a label its target is not cleared for is
 withheld as unmet, with the label, its source apps and the owner's answer named; an undecided
-pair is recorded as pending for the owner. A command's flow is that of the entries it binds and
+pair is recorded as pending for the owner. A pair the owner pinned to ``limited`` lets the
+command go with the arguments the tool's ``input_schema`` marks as values removed — only ``time``
+and ``title`` arguments stay — and the basis names what was taken out (ADR-0033 decision 9).
+A command's flow is that of the entries it binds and
 of the entries that woke the Commander, or of the whole external surface when it binds nothing.
 A ``ui.*`` command to an app the waking event came in is not checked: the user is told where
 they are (ADR-0033 amendment 1). Nor is a claim or release (a tool tagged ``holding``) whose args
@@ -94,9 +97,10 @@ notices.
 
 import logging
 import re
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from typing import Any
 
 from ppma.core import filters as intake
 from ppma.core.asking import Cost, Withheld
@@ -363,6 +367,17 @@ class Settings:
     effect the allowlist withholds does not hold back a notice about the same work (#1091)."""
 
 
+@dataclass(frozen=True, slots=True)
+class FlowVerdict:
+    """Rule 13's answer for one command: why it is held, or the reduced form it goes out in.
+
+    Neither is set when the flow is clear and the command goes out as written.
+    """
+
+    reason: str | None = None
+    limited: flow_check.Limited | None = None
+
+
 class _Assembly:
     def __init__(self, space_view: SpaceView, woke_by: WokeBy, settings: Settings) -> None:
         self._view = space_view
@@ -445,14 +460,34 @@ class _Assembly:
             also=self.answers,
         )
 
-    def _flow_note(self, target: str, type_: str, bound: Iterable[str]) -> str | None:
-        """Rule 13: why ``target`` may not receive this flow, or ``None`` when it may."""
+    def _flow_note(
+        self,
+        target: str,
+        type_: str,
+        bound: Iterable[str],
+        args: Mapping[str, Any],
+        *,
+        apply: bool = True,
+    ) -> FlowVerdict:
+        """Rule 13: why ``target`` may not receive this flow, or how it may.
+
+        A set of holds the owner pinned to ``limited`` (ADR-0033 decision 9) lets the command go
+        in the reduced form ``flow_check.reduce`` builds — its value-carrying arguments removed.
+        ``apply`` says whether the reduced form is what this call issues (a command now) or only
+        what a later call will issue (a plan step, checked again when it fires), in which case
+        nothing is recorded here.
+        """
         found = flow_check.holds(target, self.flow(bound), self._view.flow)
         if not found:
-            return None
+            return FlowVerdict()
+        limited = flow_check.reduce(found, target, type_, args, self._view.manifests)
+        if limited is not None:
+            if apply:
+                self.unmet_refs.extend(flow_check.reduced_refs(found, limited.removed))
+            return FlowVerdict(limited=limited)
         self.flow_pending.extend(flow_check.pending(found, type_))
         self.unmet_refs.extend(flow_check.hold_refs(found))
-        return flow_check.reason(found)
+        return FlowVerdict(reason=flow_check.reason(found))
 
     def _content_copied(self, args: dict[str, object], rationale: str = "") -> tuple[str, ...]:
         """The visible entries this outgoing text copies, kept as a dependency of the decision.
@@ -647,6 +682,7 @@ class _Assembly:
         )
         ref = f"{answered.target}.{answered.type}"
         to_user = answered.type.startswith(UI_PREFIX)
+        flow: FlowVerdict | None = None
         if reason is None:
             reason = self._premise_note(answered.premises, to_user=to_user)
         if reason is None and not to_user:
@@ -670,9 +706,13 @@ class _Assembly:
         if reason is None and answered.type == UI_ASK and not fixed_text:
             reason = self._asked_before(answered) or self._cannot_act_on(answered)
         if reason is None and not fixed_text and not self._skips_rule_13(answered):
-            reason = self._flow_note(
-                answered.target, answered.type, (*answered.about, *answered.premises)
+            flow = self._flow_note(
+                answered.target,
+                answered.type,
+                (*answered.about, *answered.premises),
+                answered.args,
             )
+            reason = flow.reason
         if reason is None and not fixed_text and answered.target != INBOX_APP:
             mission_flow = frozenset(("ppma", label) for label in self._view.missions.labels)
             mission_holds = flow_check.holds(answered.target, mission_flow, self._view.flow)
@@ -680,11 +720,17 @@ class _Assembly:
                 reason = flow_check.reason(mission_holds)
                 self.flow_pending.extend(flow_check.pending(mission_holds, answered.type))
                 self.unmet_refs.extend(flow_check.hold_refs(mission_holds))
+        # A ``limited`` clearance lets the command go with its values removed (ADR-0033
+        # decision 9): what the user's apps receive is the reduced form, and the basis says what
+        # was taken out. What that form carries is what the content check reads, below.
+        issued_args = (
+            dict(answered.args) if flow is None or flow.limited is None else dict(flow.limited.args)
+        )
         copied = (
             ()
             if fixed_text
             else self._content_copied(
-                answered.args, rationale if rationale is not None else answered.reason
+                issued_args, rationale if rationale is not None else answered.reason
             )
         )
         # Only the owner's inbox exempts the content check: the app the waking event came in
@@ -714,7 +760,7 @@ class _Assembly:
             CommandDraft(
                 target=answered.target,
                 type=answered.type,
-                args=dict(answered.args),
+                args=issued_args,
                 confidence=min(1.0, max(0.0, answered.confidence)),
                 calibrated=False,
                 rationale=rationale if rationale is not None else answered.reason,
@@ -1241,7 +1287,9 @@ class _Assembly:
             if step.kind == "effect" and step.command is not None:
                 if flow_check.to_owner(step.command.target, step.command.type, self._view.space):
                     continue
-                note = self._flow_note(step.command.target, step.command.type, op.about)
+                note = self._flow_note(
+                    step.command.target, step.command.type, op.about, step.command.args, apply=False
+                ).reason
                 if note is None:
                     note = self._content_note(
                         step.command.target,

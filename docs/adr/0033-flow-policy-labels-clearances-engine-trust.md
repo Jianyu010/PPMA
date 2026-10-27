@@ -110,7 +110,13 @@ Alternatives considered:
    Core feature. A held command is not re-sent when the owner clears its flow; the next wake
    decides again. *(Note, #437: clearing a held pair to `full` is itself that wake: the
    clearance's decision commits a `flow_cleared` wake record, so the Commander decides again
-   on the held work at once.)*
+   on the held work at once.)* *(Amendment, #446: the `limited` clearance lands as the additive
+   enum value this decision allowed. A command whose uncleared pairs are all `limited` is
+   issued without the arguments that carry values: a tool's `input_schema` property declaring
+   `x-ppma-carries: time` or `title` is kept, `value` or no declaration is dropped — the hint
+   fails closed — and a required property that would go, or any pair that is not `limited`,
+   holds the command whole. What was removed is a `flow_reduced` basis ref naming the
+   arguments, and the reduced form is what the content check reads.)*
 
 ## Consequences
 

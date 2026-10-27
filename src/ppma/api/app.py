@@ -441,8 +441,9 @@ async def set_clearance(
 ) -> Clearance:
     _check_app_id(target)
     clearance = await core.set_clearance(space, label, target, body.level)
-    if body.level is ClearanceLevel.FULL:
-        # A clearance to ``full`` on a held pair commits a wake record outside ``handle`` (#437).
+    if body.level in (ClearanceLevel.FULL, ClearanceLevel.LIMITED):
+        # A clearance to ``full`` (or ``limited``) on a held pair commits a wake record outside
+        # ``handle`` (#437, ADR-0033 decision 9).
         await runtime.wake_due(space, kind=FLOW_CLEARED)
     return clearance
 
