@@ -1,10 +1,32 @@
-# Strict redacted regression-metrics publisher (#1287)
+# Strict redacted regression-metrics producer and publisher (#1287)
 
-**Status: staging contract only — not a live Nightly producer.** The existing
-`scripts/ci_regression_actions.py` authenticates/imports GitHub Actions ZIPs.
-This paired tool prepares the narrow upload directory **from a runner-produced,
-complete** `run.json`; it cannot fabricate any successful measurements,
+**Status: offline producer and publisher — not wired into a live Nightly.** The
+existing `scripts/ci_regression_actions.py` authenticates/imports GitHub Actions
+ZIPs. The paired publisher prepares the narrow upload directory **from a
+runner-produced, complete** `run.json`, and the producer builds that file from
+trusted scenario reports; neither can fabricate a successful measurement,
 invoke models, or prove that a genuine runner has been executed.
+
+## The envelope producer
+
+`scripts/ci_regression_producer.py` writes the `run.json` the publisher needs,
+because the scenario runner writes a different report (`scenario-execution.json`)
+and the trusted vote layer (`tests/scenarios/report.py::render_scenario`)
+renders one report per scenario. Given one or more rendered reports plus the
+trusted run identity, it joins them into the single envelope and refuses every
+input that cannot be baseline evidence: a nightly cadence (one planned repeat),
+an SHA or Actions run/attempt mismatch, a non-PASS scenario or active case, an
+active case without exactly three contiguous green repeats, a retry row counted
+as a fourth sample, a provider token count the runner never observed (it stays
+absent instead of becoming a zero), `cost_usd` without a cost-model revision, an
+environment fingerprint with an unexpected key, and a case pin that disagrees
+with its scenario report. It projects only allowlisted fields, so a private
+prompt or transcript in an input report cannot reach the output, and it runs the
+publisher's own `extract()` before writing: a successful exit means the
+publisher accepts the file. It cannot prove a genuine runner ran or that the
+provider reported the tokens.
+
+## Publisher
 
 From a trusted main Nightly job *after* a real scenario runner has written a
 complete `run.json` with three completed PASS repeats per active case:

@@ -1,0 +1,379 @@
+"""Offline producer tests: a run.json exists only when the evidence is complete."""
+
+import json
+import tempfile
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+
+from scripts.ci_regression_metrics import MetricsError
+from scripts.ci_regression_producer import build_run, main, write_run
+from scripts.ci_regression_publish import stage_records
+from tests.scenarios.report import render_scenario as render_trusted_scenario
+from tests.scenarios.test_vote import PIN as TRUSTED_PIN
+from tests.scenarios.test_vote import TODAY as TRUSTED_TODAY
+from tests.scenarios.test_vote import case as trusted_case
+from tests.scenarios.vote import DEFAULT_HARD_INVARIANTS, vote_case, vote_scenario
+
+SHA = "a" * 40
+HASH = "b" * 64
+OTHER_SHA = "c" * 40
+RUN_ID = "actions-42-2"
+
+PIN = {
+    "sha": SHA,
+    "case_hash": HASH,
+    "platform": "linux",
+    "backend": "openai-compat",
+    "agent": "ppma",
+    "model": "deepseek-v4.1-flash-1017",
+    "prompt_version": "v3",
+    "judge_model": "judge-model",
+    "rubric_version": "rubric-4",
+    "judge_prompt_version": "judge-prompt-2",
+    "judge_min_score": 0.8,
+}
+ENVIRONMENT = {
+    "id": "cn-runner-1",
+    "os_version": "Ubuntu 24.04",
+    "architecture": "x86_64",
+    "runner_class": "self-hosted",
+}
+
+
+def attempt(
+    repeat: int,
+    *,
+    retry: int = 0,
+    verdict: str = "PASS",
+    metrics: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    return {
+        "repeat": repeat,
+        "retry": retry,
+        "verdict": verdict,
+        "metrics": {
+            "model_calls": 2,
+            "input_tokens": 1000 + repeat,
+            "output_tokens": 200 + repeat,
+            "wall_seconds": 4.0 + repeat,
+            "cost_usd": None,
+        }
+        if metrics is None
+        else metrics,
+    }
+
+
+def case(
+    case_id: str = "weekly-trace",
+    *,
+    status: str = "active",
+    verdict: str = "PASS",
+    attempts: list[dict[str, Any]] | None = None,
+    pin: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    return {
+        "id": case_id,
+        "evidence_pin": dict(PIN if pin is None else pin),
+        "status": status,
+        "differs_by": "state",
+        "verdict": verdict,
+        "attempts": [attempt(repeat) for repeat in (1, 2, 3)] if attempts is None else attempts,
+    }
+
+
+def report(
+    *,
+    cases: list[dict[str, Any]] | None = None,
+    verdict: str = "PASS",
+    sha: str = SHA,
+    tier: str = "weekly",
+    run_id: str = RUN_ID,
+    pin: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    return {
+        "run_id": run_id,
+        "sha": sha,
+        "tier": tier,
+        "assessed_on": "2026-10-27",
+        "evidence_pin": dict(PIN if pin is None else pin),
+        "verdict": verdict,
+        "cases": [case(pin=pin)] if cases is None else cases,
+    }
+
+
+def build(
+    reports: list[tuple[str, dict[str, Any]]] | None = None, **overrides: Any
+) -> tuple[dict[str, Any], int]:
+    arguments: dict[str, Any] = {
+        "sha": SHA,
+        "tier": "weekly",
+        "actions_run_id": 42,
+        "attempt": 2,
+        "started_at": "2026-10-27T10:00:00Z",
+        "finished_at": "2026-10-27T11:00:00Z",
+        "environment": ENVIRONMENT,
+    }
+    arguments.update(overrides)
+    return build_run([("core-confidence", report())] if reports is None else reports, **arguments)
+
+
+def test_a_complete_three_repeat_report_stages_one_redacted_record() -> None:
+    run, records = build()
+    assert records == 1
+    assert run["run_id"] == RUN_ID
+    assert run["sha"] == SHA
+    assert run["verdict"] == "PASS"
+    assert run["judge"] == {"model": "judge-model", "rubric_version": "rubric-4"}
+    with tempfile.TemporaryDirectory() as root:
+        source = Path(root) / "run.json"
+        source.write_text(json.dumps(run))
+        staged = stage_records(
+            source, Path(root) / "observe", expected_sha=SHA, actions_run_id=42, attempt=2
+        )
+        assert staged["state"] == "READY_FOR_UPLOAD"
+        assert staged["record_count"] == 1
+        stored = json.loads(next((Path(root) / "observe" / "records").iterdir()).read_text())
+        assert stored["record"]["medians"]["input_tokens"] == 1002
+        assert stored["record"]["repeat_count"] == 3
+
+
+def test_only_allowlisted_report_fields_reach_the_envelope() -> None:
+    leaky = report(cases=[case()])
+    leaky["private_prompt"] = "PRIVATE_PROMPT"
+    leaky["cases"][0]["transcript"] = "RAW_ANSWER"
+    leaky["cases"][0]["attempts"][0]["response"] = "RAW_ANSWER"
+    run, _ = build([("core-confidence", leaky)])
+    text = json.dumps(run)
+    assert "PRIVATE_PROMPT" not in text
+    assert "RAW_ANSWER" not in text
+
+
+def test_nightly_plans_one_repeat_and_is_refused() -> None:
+    with pytest.raises(MetricsError, match="nightly run plans one"):
+        build([("core-confidence", report(tier="nightly"))], tier="nightly")
+
+
+def test_a_report_from_another_commit_is_stale() -> None:
+    with pytest.raises(MetricsError, match="stale scenario report SHA"):
+        build([("core-confidence", report(sha=OTHER_SHA))])
+
+
+def test_a_report_from_another_run_is_refused() -> None:
+    with pytest.raises(MetricsError, match="not from the trusted Actions run"):
+        build([("core-confidence", report(run_id="actions-42-1"))])
+
+
+def test_a_non_green_scenario_is_never_publishable() -> None:
+    with pytest.raises(MetricsError, match="non-green scenario report"):
+        build([("core-confidence", report(verdict="FAIL"))])
+
+
+def test_a_green_active_case_needs_three_contiguous_repeats() -> None:
+    two = [attempt(1), attempt(2)]
+    with pytest.raises(MetricsError, match="exactly three contiguous"):
+        build([("core-confidence", report(cases=[case(attempts=two)]))])
+    gap = [attempt(1), attempt(2), attempt(4)]
+    with pytest.raises(MetricsError, match="exactly three contiguous"):
+        build([("core-confidence", report(cases=[case(attempts=gap)]))])
+
+
+def test_a_nightly_retry_row_never_becomes_a_fourth_sample() -> None:
+    attempts = [attempt(1), attempt(2), attempt(3), attempt(3, retry=1)]
+    run, records = build([("core-confidence", report(cases=[case(attempts=attempts)]))])
+    assert records == 1
+    assert len(run["scenarios"][0]["cases"][0]["attempts"]) == 3
+
+
+def test_an_unobserved_token_count_is_refused_not_zeroed() -> None:
+    metrics = {
+        "model_calls": 2,
+        "input_tokens": None,
+        "output_tokens": 200,
+        "wall_seconds": 4.0,
+        "cost_usd": None,
+    }
+    attempts = [attempt(repeat, metrics=dict(metrics)) for repeat in (1, 2, 3)]
+    with pytest.raises(MetricsError, match="missing from the real observation: input_tokens"):
+        build([("core-confidence", report(cases=[case(attempts=attempts)]))])
+
+
+def test_cost_needs_an_identified_cost_model_revision() -> None:
+    metrics = {
+        "model_calls": 2,
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "wall_seconds": 1.0,
+        "cost_usd": 0.01,
+    }
+    attempts = [attempt(repeat, metrics=dict(metrics)) for repeat in (1, 2, 3)]
+    with pytest.raises(MetricsError, match="cost_model revision"):
+        build([("core-confidence", report(cases=[case(attempts=attempts)]))])
+    run, _ = build(
+        [("core-confidence", report(cases=[case(attempts=attempts)]))],
+        cost_model_revision="pricing-2026-10",
+    )
+    assert run["cost_model"] == {"revision": "pricing-2026-10"}
+
+
+def test_a_case_pin_that_disagrees_with_its_report_is_refused() -> None:
+    other = {**PIN, "model": "different-model"}
+    with pytest.raises(MetricsError, match="disagrees with its scenario report"):
+        build([("core-confidence", report(cases=[case(pin=other)]))])
+
+
+def test_scenarios_in_one_run_must_share_the_run_identity() -> None:
+    other = {**PIN, "agent": "another-agent"}
+    with pytest.raises(MetricsError, match="disagree on the run identity pin"):
+        build(
+            [
+                ("core-confidence", report()),
+                ("linking-native-app", report(pin=other)),
+            ]
+        )
+
+
+def test_duplicate_scenario_identities_are_refused() -> None:
+    with pytest.raises(MetricsError, match="duplicate scenario identity"):
+        build([("core-confidence", report()), ("core-confidence", report())])
+
+
+def test_a_green_scenario_without_an_active_case_is_refused() -> None:
+    probation = case(status="probation", attempts=[attempt(1, verdict="FAIL")])
+    with pytest.raises(MetricsError, match="no active case metrics"):
+        build([("core-confidence", report(cases=[probation]))])
+
+
+def test_a_failed_active_case_is_refused_even_when_the_scenario_says_pass() -> None:
+    failed = case(verdict="FAIL")
+    with pytest.raises(MetricsError, match="non-green active case"):
+        build([("core-confidence", report(cases=[failed]))])
+
+
+def test_the_environment_fingerprint_refuses_unknown_keys() -> None:
+    with pytest.raises(MetricsError, match="environment fingerprint needs exactly"):
+        build(environment={**ENVIRONMENT, "extra": "typo"})
+
+
+def test_a_secret_in_a_case_identity_is_refused() -> None:
+    with pytest.raises(MetricsError, match="unsafe case identity"):
+        build([("core-confidence", report(cases=[case("sk-" + "a" * 40)]))])
+
+
+def test_a_stale_or_malformed_identity_never_reaches_only_part_of_the_run() -> None:
+    malformed = cast("dict[str, Any]", "not a report")
+    with pytest.raises(MetricsError):
+        build([("core-confidence", report()), ("broken", malformed)])
+
+
+def test_the_cli_writes_a_new_file_and_refuses_to_overwrite_it() -> None:
+    with tempfile.TemporaryDirectory() as root:
+        directory = Path(root)
+        source = directory / "core-confidence.json"
+        source.write_text(json.dumps(report()))
+        out = directory / "run.json"
+        argv = [
+            "--out",
+            str(out),
+            "--expected-sha",
+            SHA,
+            "--tier",
+            "weekly",
+            "--actions-run-id",
+            "42",
+            "--attempt",
+            "2",
+            "--started-at",
+            "2026-10-27T10:00:00Z",
+            "--finished-at",
+            "2026-10-27T11:00:00Z",
+            "--environment-id",
+            "cn-runner-1",
+            "--os-version",
+            "Ubuntu 24.04",
+            "--architecture",
+            "x86_64",
+            "--runner-class",
+            "self-hosted",
+            "--scenario",
+            "core-confidence",
+            str(source),
+        ]
+        assert main(argv) == 0
+        assert json.loads(out.read_text())["verdict"] == "PASS"
+        assert main(argv) == 2
+
+
+def test_the_cli_blocks_on_a_partial_report_without_writing_output() -> None:
+    with tempfile.TemporaryDirectory() as root:
+        directory = Path(root)
+        source = directory / "core-confidence.json"
+        source.write_text(json.dumps(report(cases=[case(attempts=[attempt(1)])])))
+        out = directory / "run.json"
+        assert (
+            main(
+                [
+                    "--out",
+                    str(out),
+                    "--expected-sha",
+                    SHA,
+                    "--tier",
+                    "weekly",
+                    "--actions-run-id",
+                    "42",
+                    "--attempt",
+                    "2",
+                    "--started-at",
+                    "2026-10-27T10:00:00Z",
+                    "--finished-at",
+                    "2026-10-27T11:00:00Z",
+                    "--environment-id",
+                    "cn-runner-1",
+                    "--os-version",
+                    "Ubuntu 24.04",
+                    "--architecture",
+                    "x86_64",
+                    "--runner-class",
+                    "self-hosted",
+                    "--scenario",
+                    "core-confidence",
+                    str(source),
+                ]
+            )
+            == 2
+        )
+        assert not out.exists()
+
+
+def test_write_run_never_replaces_an_existing_file() -> None:
+    with tempfile.TemporaryDirectory() as root:
+        out = Path(root) / "run.json"
+        out.write_text("{}")
+        with pytest.raises(MetricsError, match="must be a new file"):
+            write_run({}, out)
+        assert out.read_text() == "{}"
+
+
+def test_a_real_trusted_scenario_report_becomes_a_publishable_run() -> None:
+    """The producer consumes the actual render_scenario output, not a fixture only."""
+    original = trusted_case("held-out-world", (True, True, True))
+    vote = vote_case(original, TRUSTED_PIN, tier="weekly", today=TRUSTED_TODAY)
+    summary = vote_scenario((vote,), tier="weekly", expected_case_ids=(original.id,))
+    rendered = render_trusted_scenario(
+        summary,
+        (original,),
+        TRUSTED_PIN,
+        run_id=RUN_ID,
+        expected_case_ids=(original.id,),
+        required_invariants=DEFAULT_HARD_INVARIANTS,
+        assessed_on=TRUSTED_TODAY,
+        tier="weekly",
+    )
+    run, records = build([("core-confidence", rendered)], cost_model_revision="pricing-2026-10")
+    assert records == 1
+    assert run["agent"] == TRUSTED_PIN.agent
+    assert run["model"] == TRUSTED_PIN.model
+    assert run["scenarios"][0]["cases"][0]["case_hash"] == TRUSTED_PIN.case_hash
+    assert run["scenarios"][0]["cases"][0]["attempts"][0]["repeat"] == 1
+    assert len(run["scenarios"][0]["cases"][0]["attempts"]) == 3

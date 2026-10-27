@@ -1,0 +1,361 @@
+"""Build the strict ``run.json`` envelope from trusted per-scenario reports (#1287).
+
+The #1287 publisher (``scripts/ci_regression_publish.py``) accepts only a
+complete, three-repeat green ``run.json``; nothing in the repository wrote that
+envelope. The scenario runner writes a different report
+(``scenario-execution.json``) and the trusted vote layer
+(``tests/scenarios/report.py::render_scenario``) renders one report per
+scenario. This module joins those reports into the publisher's envelope,
+projecting only allowlisted fields and refusing every failed, partial or
+unmeasured input.
+
+No model or network call and no GitHub write. Nothing here proves that a
+genuine runner executed or that a provider reported the tokens: the values are
+whatever the trusted reports contain, and an absent token count stays absent
+instead of becoming a zero.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+from scripts.ci_regression_metrics import (
+    FORMAT,
+    HASH_RE,
+    METRICS,
+    SECRET_RE,
+    MetricsError,
+    _identifier,
+    _metric,
+    _nonempty,
+    _read_json,
+    _timestamp,
+    extract,
+)
+
+SHA_RE = re.compile(r"[0-9a-f]{40}\Z")
+SCENARIO_ID_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\Z")
+PUBLISHABLE_TIERS = ("weekly", "biweekly")
+ENVIRONMENT_FIELDS = ("id", "os_version", "architecture", "runner_class")
+CASE_STATUSES = ("active", "probation", "quarantined", "retired")
+CASE_VERDICTS = ("PASS", "FAIL", "BLOCKED", "STALE")
+REQUIRED_ATTEMPT_METRICS = ("model_calls", "input_tokens", "output_tokens", "wall_seconds")
+PLANNED_REPEATS = 3
+
+
+def _run_identity(actions_run_id: Any, attempt: Any) -> str:
+    if (
+        type(actions_run_id) is not int
+        or actions_run_id <= 0
+        or type(attempt) is not int
+        or attempt <= 0
+    ):
+        raise MetricsError("invalid trusted Actions run identity")
+    return f"actions-{actions_run_id}-{attempt}"
+
+
+def _environment(value: Any) -> dict[str, str]:
+    if not isinstance(value, Mapping) or set(value) != set(ENVIRONMENT_FIELDS):
+        raise MetricsError("environment fingerprint needs exactly " + ", ".join(ENVIRONMENT_FIELDS))
+    return {
+        field: _identifier(value[field], f"environment.{field}") for field in ENVIRONMENT_FIELDS
+    }
+
+
+def _pin_identity(pin: Any, sha: str) -> dict[str, str]:
+    """Validate one ``EvidencePin`` and return its run-level identity fields."""
+    if not isinstance(pin, Mapping):
+        raise MetricsError("scenario report row has no evidence pin")
+    if pin.get("sha") != sha:
+        raise MetricsError("stale scenario report SHA: evidence belongs to another commit")
+    identity = {
+        field: _identifier(pin.get(field), field)
+        for field in ("platform", "backend", "agent", "model")
+    }
+    # The judge is part of the baseline key: mixed judge identities in one run
+    # would silently compare two different rubrics.
+    if (pin.get("judge_model") is None) != (pin.get("rubric_version") is None):
+        raise MetricsError("scenario report row has a partial judge pin")
+    for field in ("judge_model", "rubric_version"):
+        marked = pin.get(field)
+        if marked is not None:
+            identity[field] = _identifier(marked, field)
+    return identity
+
+
+def _attempts(row: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Project the three planned attempts of an active case."""
+    attempts = row.get("attempts")
+    if not isinstance(attempts, list) or not attempts:
+        raise MetricsError("active case has no attempt evidence")
+    if any(not isinstance(attempt, Mapping) for attempt in attempts):
+        raise MetricsError("invalid attempt row in scenario report")
+    if any(attempt.get("retry") not in (0, 1) for attempt in attempts):
+        raise MetricsError("invalid retry marker in scenario report")
+    # A retry re-uses its repeat number, so only planned attempts are samples.
+    planned = [attempt for attempt in attempts if attempt.get("retry") == 0]
+    if any(type(attempt.get("repeat")) is not int for attempt in planned):
+        raise MetricsError("invalid repeat number in scenario report")
+    repeats = sorted(attempt["repeat"] for attempt in planned)
+    if len(planned) != PLANNED_REPEATS or repeats != list(range(1, PLANNED_REPEATS + 1)):
+        raise MetricsError("active case needs exactly three contiguous green repeats")
+    projected: list[dict[str, Any]] = []
+    for attempt in planned:
+        if attempt.get("verdict") != "PASS":
+            raise MetricsError("incomplete or non-passing repeat in a green case")
+        values = attempt.get("metrics")
+        if not isinstance(values, Mapping):
+            raise MetricsError("missing attempt metrics in scenario report")
+        metrics = {name: _metric(values.get(name), name) for name in METRICS}
+        absent = [name for name in REQUIRED_ATTEMPT_METRICS if metrics[name] is None]
+        if absent:
+            # Never invent a zero for a metric the runner did not observe.
+            raise MetricsError(
+                "required attempt metric missing from the real observation: " + ", ".join(absent)
+            )
+        projected.append({"repeat": attempt["repeat"], "verdict": "PASS", "metrics": metrics})
+    return projected
+
+
+def _case_row(row: Any, base: Mapping[str, str], sha: str, revision: str | None) -> dict[str, Any]:
+    """Project one rendered case row, keeping only envelope fields."""
+    if not isinstance(row, Mapping):
+        raise MetricsError("invalid case row in scenario report")
+    case_id = _nonempty(row.get("id"), "case.id")
+    if not SCENARIO_ID_RE.fullmatch(case_id) or SECRET_RE.search(case_id):
+        raise MetricsError("unsafe case identity in scenario report")
+    pin = row.get("evidence_pin")
+    if not isinstance(pin, Mapping) or _pin_identity(pin, sha) != base:
+        raise MetricsError("case evidence pin disagrees with its scenario report")
+    case_hash = pin.get("case_hash")
+    if not isinstance(case_hash, str) or not HASH_RE.fullmatch(case_hash):
+        raise MetricsError("case_hash must be SHA-256 of executable case and fixtures")
+    status = row.get("status")
+    if status not in CASE_STATUSES:
+        raise MetricsError("unknown case status in scenario report")
+    verdict = row.get("verdict")
+    if verdict not in CASE_VERDICTS:
+        raise MetricsError("unknown case verdict in scenario report")
+    attempts: list[dict[str, Any]] = []
+    if status == "active":
+        if verdict != "PASS":
+            raise MetricsError("non-green active case in completed run")
+        attempts = _attempts(row)
+        if revision is None and any(
+            attempt["metrics"]["cost_usd"] is not None for attempt in attempts
+        ):
+            raise MetricsError("cost_usd needs an identifiable cost_model revision")
+    return {
+        "case": {
+            "id": case_id,
+            "case_hash": case_hash,
+            "status": status,
+            "verdict": verdict,
+            "attempts": attempts,
+        },
+        "identity": dict(base),
+    }
+
+
+def _scenario(
+    scenario_id: Any, report: Any, *, sha: str, tier: str, run_id: str, revision: str | None
+) -> dict[str, Any]:
+    if not isinstance(report, Mapping):
+        raise MetricsError("scenario report must be a JSON object")
+    if not isinstance(scenario_id, str) or not SCENARIO_ID_RE.fullmatch(scenario_id):
+        raise MetricsError("invalid scenario identity")
+    if SECRET_RE.search(scenario_id):
+        raise MetricsError("unsafe scenario identity")
+    if report.get("sha") != sha:
+        raise MetricsError("stale scenario report SHA: evidence belongs to another commit")
+    if report.get("tier") != tier:
+        raise MetricsError("scenario report was assessed on a different cadence")
+    if report.get("run_id") != run_id:
+        raise MetricsError("scenario report is not from the trusted Actions run/attempt")
+    if report.get("verdict") != "PASS":
+        raise MetricsError("non-green scenario report is not publishable evidence")
+    base = _pin_identity(report.get("evidence_pin"), sha)
+    rows = report.get("cases")
+    if not isinstance(rows, list) or not rows:
+        raise MetricsError("green scenario report has no case evidence")
+    parsed = [_case_row(row, base, sha, revision) for row in rows]
+    seen: set[str] = set()
+    for item in parsed:
+        if item["case"]["id"] in seen:
+            raise MetricsError("duplicate case identity in scenario report")
+        seen.add(item["case"]["id"])
+    if not any(item["case"]["status"] == "active" for item in parsed):
+        raise MetricsError("green scenario has no active case metrics")
+    return {
+        "id": scenario_id,
+        "verdict": "PASS",
+        "cases": [item["case"] for item in parsed],
+        "identity": parsed[0]["identity"],
+    }
+
+
+def build_run(
+    reports: Sequence[tuple[str, Mapping[str, Any]]],
+    *,
+    sha: str,
+    tier: str,
+    actions_run_id: int,
+    attempt: int,
+    started_at: Any,
+    finished_at: Any,
+    environment: Mapping[str, Any],
+    cost_model_revision: str | None = None,
+) -> tuple[dict[str, Any], int]:
+    """Return the publisher's envelope and the count of publishable records.
+
+    Every disagreement between the trusted caller, the reports and the
+    publisher contract is a refusal, never a warning or a dropped row.
+    """
+    if not isinstance(sha, str) or not SHA_RE.fullmatch(sha):
+        raise MetricsError("requires a full lowercase commit SHA")
+    if tier not in PUBLISHABLE_TIERS:
+        raise MetricsError(
+            "only weekly/biweekly cadences plan three repeats per case; a nightly run plans one"
+        )
+    run_id = _run_identity(actions_run_id, attempt)
+    started, finished = _timestamp(started_at), _timestamp(finished_at)
+    if started > finished:
+        raise MetricsError("run finishes before it starts")
+    fingerprint = _environment(environment)
+    revision = (
+        None
+        if cost_model_revision is None
+        else _identifier(cost_model_revision, "cost_model.revision")
+    )
+    if not reports:
+        raise MetricsError("no scenario reports")
+    scenarios: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for scenario_id, report in reports:
+        scenario = _scenario(
+            scenario_id, report, sha=sha, tier=tier, run_id=run_id, revision=revision
+        )
+        if scenario["id"] in seen:
+            raise MetricsError("duplicate scenario identity")
+        seen.add(scenario["id"])
+        scenarios.append(scenario)
+    common = scenarios[0]["identity"]
+    if any(scenario["identity"] != common for scenario in scenarios[1:]):
+        raise MetricsError("scenario reports disagree on the run identity pin")
+    run: dict[str, Any] = {
+        "schema_version": FORMAT,
+        "run_id": run_id,
+        "sha": sha,
+        "started_at": started.isoformat(),
+        "finished_at": finished.isoformat(),
+        "platform": common["platform"],
+        "backend": common["backend"],
+        "agent": common["agent"],
+        "model": common["model"],
+        "judge": {
+            "model": common.get("judge_model"),
+            "rubric_version": common.get("rubric_version"),
+        },
+        "environment": fingerprint,
+        "cost_model": None if revision is None else {"revision": revision},
+        "verdict": "PASS",
+        "scenarios": [
+            {"id": scenario["id"], "verdict": "PASS", "cases": scenario["cases"]}
+            for scenario in scenarios
+        ],
+    }
+    # The publisher is the authority: refuse to emit an envelope it would
+    # reject even if a later edit adds a field the checks above do not know.
+    records = extract(run, sha)
+    if not records:
+        raise MetricsError("produced run.json has no publishable records")
+    return run, len(records)
+
+
+def write_run(run: Mapping[str, Any], out: Path) -> None:
+    """Write a new run.json without ever replacing an existing file."""
+    if out.is_symlink() or out.exists():
+        raise MetricsError("run.json output must be a new file")
+    try:
+        with out.open("x", encoding="utf-8") as stream:
+            json.dump(run, stream, indent=2, sort_keys=True, allow_nan=False)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+    except OSError as exc:
+        raise MetricsError(f"run.json could not be written ({type(exc).__name__})") from exc
+    except ValueError as exc:
+        raise MetricsError("run.json is not strict JSON") from exc
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Join trusted scenario reports into the publisher's envelope."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--expected-sha", required=True)
+    parser.add_argument("--tier", required=True)
+    parser.add_argument("--actions-run-id", type=int, required=True)
+    parser.add_argument("--attempt", type=int, required=True)
+    parser.add_argument("--started-at", required=True)
+    parser.add_argument("--finished-at", required=True)
+    parser.add_argument("--environment-id", required=True)
+    parser.add_argument("--os-version", required=True)
+    parser.add_argument("--architecture", required=True)
+    parser.add_argument("--runner-class", required=True)
+    parser.add_argument("--cost-model-revision")
+    parser.add_argument(
+        "--scenario",
+        nargs=2,
+        action="append",
+        required=True,
+        metavar=("ID", "REPORT"),
+        help="scenario slug and its render_scenario JSON file; repeatable",
+    )
+    args = parser.parse_args(argv)
+    try:
+        reports = [(scenario_id, _read_json(Path(path))) for scenario_id, path in args.scenario]
+        run, records = build_run(
+            reports,
+            sha=args.expected_sha,
+            tier=args.tier,
+            actions_run_id=args.actions_run_id,
+            attempt=args.attempt,
+            started_at=args.started_at,
+            finished_at=args.finished_at,
+            environment={
+                "id": args.environment_id,
+                "os_version": args.os_version,
+                "architecture": args.architecture,
+                "runner_class": args.runner_class,
+            },
+            cost_model_revision=args.cost_model_revision,
+        )
+        write_run(run, args.out)
+    except (MetricsError, TypeError, KeyError, ValueError, OSError, AttributeError) as exc:
+        print(f"BLOCKED: {exc}", file=sys.stderr)
+        return 2
+    print(
+        json.dumps(
+            {
+                "state": "READY",
+                "run_id": run["run_id"],
+                "sha": run["sha"],
+                "scenario_count": len(run["scenarios"]),
+                "record_count": records,
+                "mode": "advisory",
+            },
+            sort_keys=True,
+        )
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
