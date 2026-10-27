@@ -43,14 +43,17 @@ class RecordingAgent:
             options={"yes": 1.0, "no": 0.0} if isinstance(request.shape, OptionsShape) else None,
             calibrated=False,
             provenance=ModelProvenance(adapter=self.name, model="m", at=datetime.now(UTC)),
-            usage=Usage(input_tokens=10, output_tokens=2, cost_usd=0.005,
-                        cost_known=self.cost_known),
+            usage=Usage(
+                input_tokens=10, output_tokens=2, cost_usd=0.005, cost_known=self.cost_known
+            ),
         )
 
 
 def _request(task: str = "ingest.extract", *, options: bool = False) -> AskRequest:
     return AskRequest(
-        task=task, instructions="offline", question="offline",
+        task=task,
+        instructions="offline",
+        question="offline",
         shape=OptionsShape(("yes", "no")) if options else TextShape(),
         budget=AskBudget(effort="high"),
     )
@@ -124,8 +127,10 @@ def test_purpose_settings_are_optional_secretless_atomic_and_persisted(tmp_path:
     assert all(view.slot is None and view.asks == 0 for view in manager.purposes())
     manager.update("main", EngineUpdate(kind="claude-code"))
     manager.update(
-        "system1", EngineUpdate(kind="openai", base_url="https://models.example/v1",
-                                model="qwen", api_key="private-key")
+        "system1",
+        EngineUpdate(
+            kind="openai", base_url="https://models.example/v1", model="qwen", api_key="private-key"
+        ),
     )
     changed = manager.set_purpose(
         "extract", PurposeRouteUpdate(slot="system1", effort="low", thinking=False)
@@ -133,7 +138,9 @@ def test_purpose_settings_are_optional_secretless_atomic_and_persisted(tmp_path:
     assert (changed.slot, changed.effort, changed.thinking) == ("system1", "low", False)
     saved = path.read_text(encoding="utf-8")
     assert json.loads(saved)["purposes"]["extract"] == {
-        "slot": "system1", "effort": "low", "thinking": False,
+        "slot": "system1",
+        "effort": "low",
+        "thinking": False,
     }
     assert "private-key" not in saved
     reopened = EngineManager(path=path, secrets=keys)
@@ -159,14 +166,18 @@ def test_advanced_settings_api_is_owner_only_and_never_dials_a_model(tmp_path: P
         response = client.get("/_local/engines/purposes", headers=headers)
         assert response.status_code == 200
         assert len(response.json()) == 6
-        changed = client.put("/_local/engines/purposes/chat",
-                             headers={**headers, "Content-Type": "application/json"},
-                             json={"slot": "main", "effort": "low"})
+        changed = client.put(
+            "/_local/engines/purposes/chat",
+            headers={**headers, "Content-Type": "application/json"},
+            json={"slot": "main", "effort": "low"},
+        )
         assert changed.status_code == 200
         assert changed.json()["effort"] == "low"
-        invalid = client.put("/_local/engines/purposes/unknown",
-                             headers={**headers, "Content-Type": "application/json"},
-                             json={"slot": "main"})
+        invalid = client.put(
+            "/_local/engines/purposes/unknown",
+            headers={**headers, "Content-Type": "application/json"},
+            json={"slot": "main"},
+        )
         assert invalid.status_code == 422
 
 
