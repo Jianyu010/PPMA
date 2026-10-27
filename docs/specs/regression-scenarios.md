@@ -929,6 +929,41 @@ case's data is synthetic.
 - Every run uploads its results directory as an artifact (30 days), as the nightly does today
   (#900).
 
+### 15.1 Reruns, fix-forward and idempotency
+
+A cadence run is identified by its cadence, its exact SHA, `run_id` and `run_attempt`. Evidence
+naming another one of those is `STALE` (§13.1) and allows nothing, so a duplicate event can never
+be read as a second proof of the same night or week.
+
+- **A duplicate event repeats, never adds**: a redelivered `workflow_run`, a rerun, or a second
+  manual dispatch of the same cadence and SHA re-reads the same evidence and posts the same result.
+  It creates no second tag or checkpoint, and a rerun after a PASS does not move or rename the one
+  that exists.
+- **The newest completed attempt decides**: a green first attempt never outlives a red later one of
+  the same run. The nightly tag job reads every attempt of its run, each job's newest
+  (`scripts/ci_nightly_tag.py`, #1316), and a run whose state or attempt changed while its
+  artifacts were being verified is BLOCKED, not PASS.
+- **Tags and checkpoints are create-only**: the nightly tag and the weekly `weekly-YYYY-MM-DD`
+  rollback tag are created once (`POST /git/refs`) and never moved. A name that already exists on
+  another commit is left as it is with a warning; an ambiguous POST is re-read before any second
+  write (`scripts/ci_nightly_tag.py`, `scripts/ci_cadence_refs.py`). Creating a checkpoint is never
+  a `PATCH` or a `DELETE`.
+- **Out-of-order completion cannot regress the pointer**: the latest-pass pointer only moves
+  forward, so an older or lower run finishing last never overwrites a newer value, and the pointer
+  authorizes nothing by itself (`scripts/ci_cadence_pointer.py`).
+- **Fix forward, never relabel**: a red nightly or weekly is fixed by a later green run on the same
+  SHA or on a new SHA. An older PASS never replaces a newer FAIL, a red run's evidence is never
+  edited into a green one, and the previous checkpoint and tags stay in place until a green run
+  supersedes them. A failed vote is triaged (D6), not recast.
+- **No bypass**: a cadence workflow never runs PR code, never holds a live secret in a PR context,
+  and never writes a gate status. Promotion stays the release PR and its `merge-gate` (#527,
+  Amendment 4); no cadence lane merges, tags a stable release or selects a candidate on its own.
+
+`tests/ci/test_ci_cadence.py`, `test_ci_cadence_refs.py` and `test_ci_cadence_pointer.py` cover the
+offline negatives: a hidden red run, a duplicate or out-of-order write, an annotated or existing
+tag, and a lower pointer value after a higher one. None of these rules enables a tag by itself:
+`scripts/ci_cadence.py` stays report-only until #1284 wires a fully proved Weekly PASS in.
+
 ## 16. Build order
 
 1. `schema.py`, `check`, the dry run and their offline tests; seed reviewed and manually
