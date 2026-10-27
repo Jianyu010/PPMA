@@ -899,6 +899,16 @@ class Committer:
         )
         return result.entry
 
+    @staticmethod
+    def mission_deltas(plan: MissionCommit) -> tuple[Delta, ...]:
+        """Render lifecycle writes for the same atomic Commander decision commit.
+
+        Route approval needs the specialized boundary transaction and cannot use this seam.
+        """
+        if plan.pins_boundary:
+            raise ValueError("route approval requires commit_mission's ledger boundary")
+        return tuple(Delta(write.key, write.value) for write in plan.writes())
+
     async def commit_mission(
         self,
         space: str,

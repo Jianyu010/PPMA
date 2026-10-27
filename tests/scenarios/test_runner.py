@@ -20,12 +20,16 @@ from tests.scenarios.schema import Scenario
 
 
 def _case(
-    *, implementation: str = "documented", calls: int = 2, setup: dict[str, Any] | None = None
+    *,
+    implementation: str = "documented",
+    calls: int = 2,
+    status: str = "active",
+    setup: dict[str, Any] | None = None,
 ) -> Any:
     return SimpleNamespace(
         id="synthetic",
         tier="weekly",
-        status="active",
+        status=status,
         platforms=["linux"],
         backends=["openai-compat"],
         implementation=implementation,
@@ -87,6 +91,28 @@ def test_documented_cases_block_before_process_or_network(
     assert report["attempts_skipped"] == 3
     assert report["cases"][0]["repeat"] is None
     assert report["cases"][0]["attempted"] is False
+
+
+def test_probation_cases_run_but_are_never_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1283 D4: a probation case executes but cannot satisfy the counted-case bar."""
+    monkeypatch.setattr(
+        runner,
+        "_case_result",
+        lambda *args, **kwargs: {"state": "OBSERVED_PASS", "calls_used": 1},
+    )
+    report = _invoke(
+        tmp_path,
+        monkeypatch,
+        [_case(implementation="in-suite", status="probation")],
+        expected_exit=0,
+    )
+    assert [row["counts"] for row in report["cases"]] == [False, False, False]
+    assert all(row["state"] == "OBSERVED_PASS" for row in report["cases"])
+
+    documented = _invoke(tmp_path, monkeypatch, [_case()])
+    assert documented["cases"][0]["counts"] is True
 
 
 def test_over_budget_blocks_before_execution(

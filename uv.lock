@@ -13,6 +13,7 @@ members = [
     "ppma-connector-anki",
     "ppma-connector-code",
     "ppma-connector-eventkit",
+    "ppma-connector-feishu",
     "ppma-connector-obsidian",
     "ppma-connector-outlook",
     "ppma-contracts",
@@ -954,6 +955,7 @@ dev = [
     { name = "ppma-connector-anki" },
     { name = "ppma-connector-code" },
     { name = "ppma-connector-eventkit" },
+    { name = "ppma-connector-feishu" },
     { name = "ppma-connector-obsidian" },
     { name = "ppma-connector-outlook" },
     { name = "ppma-gcal" },
@@ -985,6 +987,7 @@ dev = [
     { name = "ppma-connector-anki", editable = "connectors/anki" },
     { name = "ppma-connector-code", editable = "connectors/code" },
     { name = "ppma-connector-eventkit", editable = "connectors/eventkit" },
+    { name = "ppma-connector-feishu", editable = "connectors/feishu" },
     { name = "ppma-connector-obsidian", editable = "connectors/obsidian" },
     { name = "ppma-connector-outlook", editable = "connectors/outlook" },
     { name = "ppma-gcal", editable = "connectors/gcal" },
@@ -1122,6 +1125,31 @@ requires-dist = [
     { name = "ppma-contracts", editable = "contracts" },
     { name = "pydantic", specifier = ">=2.9" },
     { name = "pyobjc-framework-eventkit", marker = "sys_platform == 'darwin'", specifier = ">=10" },
+    { name = "uvicorn", specifier = ">=0.32" },
+]
+
+[[package]]
+name = "ppma-connector-feishu"
+version = "0.1.0"
+source = { editable = "connectors/feishu" }
+dependencies = [
+    { name = "fastapi" },
+    { name = "httpx" },
+    { name = "keyring" },
+    { name = "ppma-bridge" },
+    { name = "ppma-contracts" },
+    { name = "pydantic" },
+    { name = "uvicorn" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "fastapi", specifier = ">=0.115" },
+    { name = "httpx", specifier = ">=0.27" },
+    { name = "keyring", specifier = ">=25" },
+    { name = "ppma-bridge", editable = "bridge" },
+    { name = "ppma-contracts", editable = "contracts" },
+    { name = "pydantic", specifier = ">=2.9" },
     { name = "uvicorn", specifier = ">=0.32" },
 ]
 

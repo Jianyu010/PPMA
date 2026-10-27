@@ -682,6 +682,23 @@ app's, so copied facts are still matched for a `ui.*` addressed to it.
 
 ### Local Missions supervision (#1030, #1152)
 
+With managed execution enabled, the Commander can inspect existing Missions and propose pause,
+resume or revoke from an ordinary owner request (#1560, part of #1492). Its `MISSIONS` context
+shows up to 32 recent tasks, prioritizing live tasks, with bounded goals, lifecycle, execution,
+revision and epoch. The context retains the original dispatch sensitivity, including on reduced
+surface retries; it cannot be copied to an uncleared app through the waking-app UI exemption.
+One lifecycle control is accepted per decision. The Core obtains authority from the committed
+view, rechecks it at commit time, and publishes the existing control/outbox with the decision
+atomically. Its inbox feedback says requested or refused, never claims an unconfirmed stop.
+Resume retains the existing budget, deadline, grant and confirmed-pause checks. Fast wakes and
+disabled managed execution cannot issue controls. This adds no public app command or HTTP route;
+scope grants, task specification changes and unknown-execution reconciliation remain separate
+follow-ups.
+
+The owner request box's immediate reply reads the same labelled, read-only task evidence. Status
+questions therefore receive current execution information before the later Commander wake, rather
+than relying on a duplicate notification that the answered-request rule would suppress.
+
 Managed execution and owner mutations require `PPMA_MISSIONS=on`; the default is off until
 live acceptance and a later owner rollout decision (#1477). Reads and persisted artifacts remain
 available with it off. Existing managed/unknown attempts are retained, never replayed through

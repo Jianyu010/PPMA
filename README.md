@@ -22,8 +22,8 @@ the south. Details: [`ARCHITECTURE.md`](ARCHITECTURE.md) §2.
 ## Apps
 
 PPMA learns from the apps you already use instead of asking you to move into new ones
-([#137](https://github.com/Jianyu010/PPMA/issues/137)). Six are connected today; more are tracked as
-issues, not promised.
+([#137](https://github.com/Jianyu010/PPMA/issues/137)). Seven are connected today; more are tracked
+as issues, not promised.
 
 Already connected — each connector's own README or directory says exactly what it reads and what it
 may change:
@@ -36,12 +36,12 @@ may change:
 | Calendar & Reminders, macOS (`eventkit`) | events, reminders, free time | blocks and reminders | `ppma-eventkit`, its own tool (macOS only) |
 | Git & GitHub (`code`) | local repository history and GitHub activity | draft review comments — only the author sees them | `ppma-code`, its own tool |
 | Obsidian (`obsidian`) | note changes in the vaults you name | read-only by default; opt-in note creation and updates | `ppma-obsidian`, its own tool |
+| Feishu / Lark (`feishu`) | text messages in the chats the app was added to | one plain-text message per approval, never as you | `ppma-feishu`, its own tool |
 
 Planned, each with the issue that carries its scope:
 
 | App | Scope | Issue |
 |---|---|---|
-| Feishu / Lark | workspace messages and activity; then approved outbound messages | [#995](https://github.com/Jianyu010/PPMA/issues/995), [#1524](https://github.com/Jianyu010/PPMA/issues/1524) |
 | Slack | channels, threads and mentions — read-only | [#997](https://github.com/Jianyu010/PPMA/issues/997) |
 | WeChat | personal chats — read-only, feasibility first | [#996](https://github.com/Jianyu010/PPMA/issues/996) |
 | QQ Mail | the inbox — read-only | [#994](https://github.com/Jianyu010/PPMA/issues/994) |
