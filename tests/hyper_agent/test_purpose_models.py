@@ -69,7 +69,7 @@ async def test_unconfigured_purposes_keep_one_main_agent_and_optional_legacy_s1(
 
 
 @pytest.mark.anyio
-async def test_explicit_route_uses_selected_engine_and_effort_without_modifying_other_tasks() -> None:
+async def test_explicit_route_preserves_other_tasks() -> None:
     runtime = RuntimeAgent()
     main, s1 = RecordingAgent("main"), RecordingAgent("openai", cost_known=True)
     runtime.replace("main", main)
