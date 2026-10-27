@@ -1015,15 +1015,21 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     `ui.ask` records that answer on its work (`WorkRecord.answers_to`) and in its basis (an
     `answer` ref, "the user's answer to it authorizes this mission"), so `explain` shows what
     the mission answers to. The answer authorizes the entries it showed: the entries the ask
-    and the dispatch are about, and the active entries the answer's own words name. From then
-    on, an effect that is decided on a wake whose only substance is that mission's report, or
-    that serves (in `about`) one of those entries, may only act on what the answer showed: a
-    value in its arguments that names a *different* active entry of the space — a recipient the
-    user never named — is withheld as unmet ("withheld by core rule 22: … which the user's
-    answer to ask … never named"). A plan with such a step is not installed, and the reason
-    names the step. A value no entry places is left alone, as rule 12 leaves an unplaced
-    premise, and a dispatch woken by anything else (a request, an app's event, a plan) grants
-    nothing: its effects are checked as they always were.
+    and the dispatch are about, and the active entries the answer's own words name (or the
+    option the user picked). A decision woken by an answered `ui.ask`, or one that shows a
+    dispatch still on record whose report followed an answer, may not act beyond that answer: a
+    value in an effect's arguments that names a *different* active entry of the space — a
+    recipient the user never named — is withheld as unmet ("withheld by core rule 22: … which
+    the user's answer to ask … never named"), on the mission's report wake and on any wake
+    while its work is still on record, so a widening cannot be moved one wake away or into a
+    plan installed before the report. A value in an identity argument (`to`, `recipient`, per
+    the tool's schema) may name an entry by its claim as well as by its id or handle, since a
+    tool writing to someone often takes the name. A plan with such a step is not installed, and
+    the reason names the step. A clause of the answer that refuses what it names ("not Jordan")
+    authorizes nothing, and neither does an option the user did not pick. A value no entry
+    places is left alone, as rule 12 leaves an unplaced premise, and a dispatch woken by
+    anything else (a request, an app's event) grants nothing: its effects are checked as they
+    always were.
 
 ## 15. Concurrency, ordering, failures
 
