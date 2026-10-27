@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal, Protocol
 
+from ppma.hyper_agent.ports.money import MoneyTerms
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
 
@@ -187,6 +188,12 @@ class AskRequest:
     """The caller has already put the shape instruction (``shape_instruction`` of ``shape``) in
     ``instructions``, so the rendered body closes with a short pointer to it instead of repeating
     it (ADR-0041 Amendment 1, #1009)."""
+    money: MoneyTerms | None = None
+    """The S2 ledger identity and ceilings this ask's paid attempts are admitted under (#157).
+
+    ``None``: the ask is not S2 monetary work (System-1 asks have no money budget, ADR-0028 §5;
+    replay, fake and uncapped asks spend nothing), and the engine edge reserves nothing. When it
+    is set, every physical attempt is reserved before it is sent and settled afterwards."""
 
 
 @dataclass(frozen=True, slots=True)
