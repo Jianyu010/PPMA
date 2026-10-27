@@ -152,6 +152,13 @@ class FilterOpAnswer(_Tolerant):
     """The user asked for this filter in the request or answer that woke the Commander (#1116)."""
 
 
+class MissionOpAnswer(_Tolerant):
+    """A lifecycle proposal; Core resolves task authority from the committed view."""
+
+    op: str = ""
+    task_id: str = ""
+
+
 class CommanderAnswer(_Tolerant):
     """The whole ``command.decide`` answer (prompts doc §5)."""
 
@@ -160,6 +167,7 @@ class CommanderAnswer(_Tolerant):
     dispatch: DispatchAnswer | None = None
     plans: list[PlanOpAnswer] = Field(default_factory=list)
     filters: list[FilterOpAnswer] = Field(default_factory=list)
+    missions: list[MissionOpAnswer] = Field(default_factory=list)
     unmet: list[str] = Field(default_factory=list)
     silence: str | None = None
 
