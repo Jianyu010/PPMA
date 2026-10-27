@@ -1,6 +1,7 @@
 """``Commander.wake``: one scripted ask becomes a proposal that follows the fixed rules."""
 
 import asyncio
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -18,6 +19,7 @@ from ppma.core.records import INBOX_APP, OWNER_SPACE
 from ppma.core.skeleton.nodes import NodeKind
 from ppma.core.surface.entry import EventSource, Unplaced
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+from ppma.hyper_agent.ports.ask import AskAnswer, AskRequest
 from ppma.hyper_agent.ports.errors import AnswerShapeError, TransientInferenceError
 from ppma.storage.adapters.memory import InMemoryStateStore
 from ppma_contracts.manifest import AppManifest, ToolDecl, ToolEffect
@@ -190,6 +192,40 @@ def test_a_suggested_answer_passes_the_copied_content_record() -> None:
     (draft,) = proposal.commands
     assert draft.args["options"] == ["Blood pressure 150/95 mmHg"]
     assert any(key.endswith("s2") for key in proposal.relied_on)
+
+
+class _Versioned:
+    """The fake agent's answers, carrying the engine version a real adapter reports (#156)."""
+
+    def __init__(self, inner: FakeAgent, version: str | None) -> None:
+        self._inner = inner
+        self._version = version
+
+    @property
+    def name(self) -> str:
+        return self._inner.name
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        answer = await self._inner.ask(request)
+        return replace(answer, provenance=replace(answer.provenance, model_version=self._version))
+
+
+def test_the_decide_answers_engine_version_is_stamped_on_the_drafts() -> None:
+    """#156, ADR-0006: a draft's self-rating is the answering version's, so a new S1 model
+    version can be told apart from the labels the old one earned."""
+
+    async def run(version: str | None) -> list[str | None]:
+        state = InMemoryStateStore(clock=clock)
+        await seed_system(state, (health_manifest(),), usage={HEALTH: "Health app."})
+        await seed(state, SPACE, [entry_delta(entry("s1"))])
+        fake = FakeAgent({"command.decide": decide(commands=[command()])}, clock=clock)
+        proposal = await commander(state, _Versioned(fake, version)).wake(
+            SPACE, woke(("surface_change",), ("s1",))
+        )
+        return [draft.model_version for draft in proposal.commands]
+
+    assert asyncio.run(run("claude-sonnet-5-5-20261001")) == ["claude-sonnet-5-5-20261001"]
+    assert asyncio.run(run(None)) == [None], "a source that names no engine stamps nothing"
 
 
 def test_about_binding_gives_memory_refs_and_drops_unknown_ids() -> None:

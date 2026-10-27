@@ -131,6 +131,12 @@ class CommandDraft:
     core_notice: bool = False
     """Whether the Core composed this notice's text and may still fill it before commit: a
     model-written draft is never marked, so ``rationale`` stays an explanation only (#1569 F3)."""
+    model_version: str | None = None
+    """The engine version whose self-rating ``confidence`` is (#156, ADR-0006): the answering
+    ask's reported model version, else its configured model. A version earns its own judged
+    labels before its self-rating moves an emitted confidence, so a model swap is a config change
+    that recalibrates instead of reusing the old version's fit. ``None``: the source named no
+    engine — a plan's step, a policy draft."""
 
 
 @dataclass(frozen=True, slots=True)
