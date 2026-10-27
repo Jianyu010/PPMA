@@ -129,6 +129,9 @@ async def check(
             context=blocks,
             budget=prompts.EXIT_BUDGET,
             deadline=now + timedelta(seconds=EXIT_SECONDS),
+            # The entry this question is about: the outcome that settles it joins its shadow by
+            # the entry's own id, which is the work id a command outcome names (#160, #1770 F11).
+            correlation=entry_id,
         )
     except Exception as exc:
         # A check that could not be answered — the pool refused it past its deadline (nothing was

@@ -67,6 +67,12 @@ def test_the_check_asks_a_closed_choice_with_its_own_deadline() -> None:
     assert request.deadline == NOW + timedelta(seconds=EXIT_SECONDS)
 
 
+def test_the_ask_names_the_entry_it_is_about() -> None:
+    """A shadow run of the exit check joins the outcome that settles its entry (#160, #1770 F11)."""
+    _, agent = asyncio.run(_check("keep_hour"))
+    assert agent.requests[0].correlation == "s1", "the entry id is the work id an outcome names"
+
+
 def test_keep_sets_the_horizon_the_option_names() -> None:
     verdict, agent = asyncio.run(_check("keep_day"))
     assert verdict.verdict == "keep"

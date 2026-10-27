@@ -1445,7 +1445,7 @@
     }
   }
   async function loadE2EHistory() {
-    if (STATE.tab !== 'tests' || !STATE.snap) return;
+    if (STATE.tab !== 'tests' || !STATE.snap || STATE.snap.sections?.tests?.data?.ppma_e2e) return;
     const queue = e2eRecords().filter(r => {
       const key = e2eDataKey(r);
       return !STATE.e2eSteps[key] && !STATE.e2eLoading.has(key) && !STATE.e2eErrors.has(key);
@@ -1472,6 +1472,48 @@
     }));
   }
 
+  // PPMA's Nightly is not the vendored ScienceDiscovery Playwright/Real E2E
+  // workflow. Keep every evidence class visible even when it has no results;
+  // a green synthetic-model job must never become a green real-app tile.
+  const PPMA_E2E_STATUS = {
+    PASS: ['通过', 'good'], FAIL: ['失败', 'bad'], BLOCKED: ['证据阻断', 'warn'],
+    NOT_RUN: ['未运行', 'warn'], UNVERIFIED: ['未核验', 'warn'],
+    STALE: ['证据错配', 'bad'], RUNNING: ['执行中', 'info'], UNKNOWN: ['未知', 'warn'],
+  };
+  const ppmaE2EBadge = (value) => {
+    const [label, tone] = PPMA_E2E_STATUS[value] || [value || '未知', 'warn'];
+    return badge(label, tone);
+  };
+  function ppmaE2ESection(view) {
+    const latest = view.latest;
+    let html = sectionHead('PPMA · Nightly E2E 实况', 'Actions 真实执行记录 · 默认分支 · 最近运行优先');
+    html += `<div class="banner warn"><div><div class="title">证据分层，不合并计算 E2E 通过率</div><div>Soak 和 live-model 使用真实模型但输入为受控/合成数据；GUI Fake 是模拟环境。只有经独立外部 App 事件、命令 ACK 和回读验证的 live-app-e2e 回执，才可计入真实 App E2E。没有回执时通过率为 N/A。</div></div></div>`;
+    if (!latest) return html + `<div class="card">${empty('当前采集窗口内没有默认分支的 Nightly。请检查 Nightly 工作流是否触发，以及看板 Actions 读取权限。')}</div>`;
+    const stages = latest.stages || [];
+    html += `<div class="card"><h3>最新 Nightly ${link(latest.url, `run ${n(latest.id)} / attempt ${n(latest.attempt)}`)}</h3>
+      <div class="sub">${esc(date(latest.created_at))} · ${ago(latest.created_at)} · <code>${esc((latest.sha || '').slice(0, 12))}</code> · ${esc(latest.event || '')} · 整体 ${conclusionBadge(latest.conclusion || latest.status)}</div></div>`;
+    html += tiles(stages.map(s => ({ label: s.title, value: ppmaE2EBadge(s.status),
+      sub: `${esc(s.reason)}${s.counts?.executed ? `<div>真实 App 用例 ${n(s.counts.passed)}/${n(s.counts.executed)} · ${pct(s.counts.pass_rate_pct)}</div>` : s.key === 'live_app' ? '<div>真实 App 用例 N/A（未核验）</div>' : ''}`,
+      tone: s.status === 'FAIL' ? 'bad' : s.status === 'PASS' ? 'good' : 'warn' })));
+    html += `<div class="card"><h3>本次运行的原始证据</h3>${table('ppma-e2e-latest', [
+      { key: 'title', label: '执行层' },
+      { key: 'status', label: '判定', render: s => ppmaE2EBadge(s.status) },
+      { key: 'reason', label: '依据', render: s => esc(s.reason) },
+      { key: 'links', label: '定位', render: s => [s.job_url && link(s.job_url, 'Job / 步骤'), s.artifact_url && link(s.artifact_url, '产物')].filter(Boolean).join(' · ') || '<span class="muted">无可核验链接</span>', sortable: false },
+    ], stages)}</div>`;
+    html += sectionHead('最近 Nightly 执行历史', `${n(view.history?.length)} 条带来源记录 · 未采集到 job 的日期标记未知`);
+    const keys = view.definitions || [];
+    html += `<div class="card">${table('ppma-e2e-history', [
+      { key: 'created_at', label: '时间 / Run', render: r => `${link(r.url, shortDateTime(r.created_at))}<div class="sub"><code>${esc((r.sha || '').slice(0, 7))}</code> · #${n(r.id)} / ${n(r.attempt)}</div>` },
+      { key: 'conclusion', label: 'Nightly', render: r => conclusionBadge(r.conclusion || r.status) },
+      ...keys.map((k, i) => ({ key: k.key, label: k.title, render: r => {
+        const stage = (r.stages || [])[i];
+        return stage ? `<span${tip(stage.reason)}>${ppmaE2EBadge(stage.status)}</span>` : ppmaE2EBadge('UNKNOWN');
+      }, sortable: false })),
+    ], view.history || [], { limit: 10, emptyText: '尚无运行历史' })}</div>`;
+    return html;
+  }
+
   function renderTests(sec, line) {
     const d = sec?.data;
     let html = sectionState(sec, 'E2E');
@@ -1479,15 +1521,21 @@
     const tree = d.tree;
     const ut = d.executed.find((e) => e.artifact.startsWith('ut'));
     const e2e = d.executed.find((e) => e.layer === 'e2e' && !e.artifact.startsWith('real-e2e-results'));
-    html += tiles([
+    const ppma = Boolean(d.ppma_e2e);
+    if (ppma) {
+      html += ppmaE2ESection(d.ppma_e2e);
+      html += `<details class="card" style="margin-top:16px"><summary>仓库测试结构（辅助信息，非 E2E 执行结果；测试相关文件 ${n(tree?.total)} 个）</summary>`;
+    } else {
+      html += tiles([
       { label: '测试文件（仓库树）', value: n(tree?.total), sub: tree ? `来源 ${esc(d.tree_source)}` : '文件树不可用' },
       { label: '有测试的包', value: tree ? `${d.inventory.filter((p) => p.tested).length}<small>/ ${d.inventory.length}</small>` : '—', tone: d.inventory.some((p) => !p.tested) ? 'warn' : 'good' },
       { label: 'CI 最近 UT 用例', value: n(ut?.totals?.tests), sub: ut?.totals ? `${ut.totals.passed} 通过 · ${ut.totals.failed} 失败 · ${ut.totals.skipped} 跳过` : ut ? '产物存在但没有解析出用例数' : '无产物', tone: ut?.totals?.failed ? 'bad' : ut?.totals ? 'good' : '' },
       { label: 'CI 最近 E2E 用例', value: n(e2e?.totals?.tests), sub: e2e?.totals ? `${e2e.totals.passed} 通过 · ${e2e.totals.failed} 失败/超时 · ${e2e.totals.skipped} 跳过 · ${e2e.totals.flaky} 重试通过` : e2e ? '产物存在但没有解析出用例数' : '无产物', tone: e2e?.totals?.failed ? 'bad' : e2e?.totals ? 'good' : '' },
-    ]);
-    html += e2eRecordsSection();
-    html += realScoresSection(d.executed, d.score_history, d.score_runs, d.mock_real_e2e, d.local_artifact_preview, d.score_report);
-    html += taggedSection(d.tagged, line);
+      ]);
+      html += e2eRecordsSection();
+      html += realScoresSection(d.executed, d.score_history, d.score_runs, d.mock_real_e2e, d.local_artifact_preview, d.score_report);
+      html += taggedSection(d.tagged, line);
+    }
 
     // Distribution ----------------------------------------------------------
     if (tree) {
@@ -1510,7 +1558,7 @@
       { key: 'layers', label: '层', render: (p) => Object.entries(p.layers).map(([k, v]) => `${k} ${v}`).join(' · '), sortable: false },
     ], d.inventory, { defaultSort: { key: 'ratio', dir: 'asc' } })}</div>`;
     if (Object.keys(d.test_scripts || {}).length) html += `<div class="card" style="margin-top:12px"><h3>根 package.json 测试脚本</h3>${kv(Object.entries(d.test_scripts).map(([k, v]) => [k, `<code>${esc(v)}</code>`]))}</div>`;
-    return html;
+    return html + (ppma ? '</details>' : '');
   }
 
   // ------------------------------------------------------------ nightly model performance
@@ -1926,7 +1974,7 @@
       window.GSBLocalBoard?.setSnapshot(doc);
       STATE.clientError = null;
       // Run records are optional: a missing index only hides that section.
-      STATE.e2e = await fetchJson('./data/e2e/index.json?ts='+Date.now()).catch(() => null);
+       STATE.e2e = doc.sections?.tests?.data?.ppma_e2e ? null : await fetchJson('./data/e2e/index.json?ts='+Date.now()).catch(() => null);
       STATE.e2eErrors.clear();
     } catch (err) {
       STATE.clientError = err.name === 'AbortError'
@@ -2121,3 +2169,4 @@
   STATE.tab = activeTab();
   load();
 })();
+

@@ -570,6 +570,7 @@ class Asks:
         budget: AskBudget = DEFAULT_BUDGET,
         deadline: datetime | None = None,
         reduction: Reduction | None = None,
+        correlation: str | None = None,
     ) -> tuple[T, AskAnswer]:
         """Ask for JSON in ``model``'s shape; the parsed model and the raw answer.
 
@@ -577,7 +578,9 @@ class Asks:
         rejection on top of that (a stricter enum, a cross-field rule) is an
         ``AnswerShapeError`` too, contained by the stage that asked. ``reduction`` lets one
         engine-clearance refusal be answered by the same ask with the part's permitted view
-        (#447); what it left out is recorded through ``reduction.record``.
+        (#447); what it left out is recorded through ``reduction.record``. ``correlation`` names
+        what the question is about — the event a gate question asks about, the entry an exit
+        check asks about — so the outcome that settles it joins the shadow run later (#160).
         """
         blocks = tuple(context)
         request = AskRequest(
@@ -592,6 +595,7 @@ class Asks:
             budget=budget,
             deadline=deadline,
             sensitivity=self._sensitivity,
+            correlation=correlation,
         )
         answer = await self._ask_or_less(request, blocks, reduction)
         try:
@@ -610,6 +614,7 @@ class Asks:
         context: Sequence[ContextBlock] = (),
         budget: AskBudget = DEFAULT_BUDGET,
         deadline: datetime | None = None,
+        correlation: str | None = None,
     ) -> tuple[str | None, AskAnswer]:
         """Ask for exactly one of ``shape.options``; the option chosen, and the raw answer.
 
@@ -621,7 +626,9 @@ class Asks:
 
         ``deadline`` is the ask's own absolute bound: past it the pool refuses to queue the ask
         and the call policy gives an attempt no more time, so a missed deadline surfaces here as
-        a ``BudgetExhaustedError`` (nothing sent) the task answers by rule.
+        a ``BudgetExhaustedError`` (nothing sent) the task answers by rule. ``correlation`` names
+        what the question is about, so the outcome that settles it joins the shadow run later
+        (#160).
         """
         request = AskRequest(
             task=task,
@@ -632,6 +639,7 @@ class Asks:
             budget=budget,
             deadline=deadline,
             sensitivity=self._sensitivity,
+            correlation=correlation,
         )
         answer = await self._ask(request)
         if answer.abstained:

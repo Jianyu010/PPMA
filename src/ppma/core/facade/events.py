@@ -68,6 +68,7 @@ from ppma.hyper_agent.ports.errors import (
     TransientInferenceError,
 )
 from ppma.hyper_agent.ports.harness import DispatchResult
+from ppma.hyper_agent.ports.shadow import OutcomeJoin
 from ppma.hyper_agent.ports.tasks import Task
 from ppma.storage.ports.read import EventLedgerReader, FileReader
 from ppma_contracts.converse import ConverseRequest
@@ -90,6 +91,45 @@ from ppma_contracts.standard import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+async def note_outcome(
+    join: OutcomeJoin | None,
+    work: WorkRecord | None,
+    command_id: str,
+    payload: CommandOutcomePayload,
+) -> None:
+    """Tell the shadow edge what settled this command, under every name a question may carry.
+
+    A shadow question is recorded under the Core's own name for what it is about
+    (``AskRequest.correlation``): the event a gate question asks about, the entry an exit check
+    asks about. One command outcome answers several of those names at once — its own entry, the
+    entries it serves, the decision that issued it and the events that decision woke on — so the
+    outcome is offered under each and the shadow log joins whichever one it was asked under. A
+    name nothing was shadowed under simply answers ``0``; a joiner that fails is logged, because
+    an unjoined label is a smaller loss than a failed outcome.
+    """
+    if join is None:
+        return
+    outcome = {"command": command_id, "status": payload.status.value, "path": payload.path.value}
+    for name in _answered_by(work, command_id):
+        try:
+            await join(name, outcome)
+        except Exception:
+            logger.warning("shadow: could not join the outcome of %s", command_id, exc_info=True)
+
+
+def _answered_by(work: WorkRecord | None, command_id: str) -> tuple[str, ...]:
+    """Every name a shadow question about this command's outcome may have been recorded under."""
+    names = [command_id]
+    if work is not None:
+        names.append(work.decision_id)
+        names.extend(work.event_ids)
+        # The entries the command serves: an exit check asks about its entry, and the outcome that
+        # settles it arrives on a command the Commander issued *about* that entry (#1770 F15).
+        names.extend(work.about)
+    return tuple(dict.fromkeys(name for name in names if name))
+
 
 PPMA_MISSION_REPORTED = "ppma.mission_reported"
 """PPMA-internal ledger event carrying a mission's report into the Ingestor (plan §12 dev. 3)."""
@@ -306,11 +346,17 @@ class Events:
         missions_enabled: bool = False,
         fast: bool = False,
         profiling: ProfilingWiring = NO_PROFILING,
+        join_outcome: OutcomeJoin | None = None,
     ) -> None:
         self._commit = commit
         self._profiling = profiling
         self._ingestor = ingestor
         self._ledger = ledger
+        self._join_outcome = join_outcome
+        """Told each command outcome under every name a shadow question about it may carry
+        (#160): the command's own entry, the decision that issued it and the events that decision
+        woke on. A question shadowed under any of them joins this outcome. ``None``: nothing is
+        joined."""
         self._artifacts = MissionArtifacts(commit.state, files)
         self._missions_enabled = missions_enabled
         self._reads = reads if reads is not None else IntakeReads(commit, ingestor)
@@ -892,6 +938,7 @@ class Events:
         decision_id = self._ids()
         work = (await self._commit.work(space)).get(command_id)
         command = await self._command(space, work)
+        await note_outcome(self._join_outcome, work, command_id, payload)
         manifests = await load_manifests(self._commit.state)
         shown = shown_only(payload, work)
         reason = stays_on_work(payload, work, manifests)

@@ -105,6 +105,27 @@ class ReportsTests(unittest.TestCase):
         self.assertEqual([t['artifact_id'] for t in run['tests']], [3])
         self.assertEqual(run['tests'][0]['counts']['tests'], 2)
 
+    def test_ppma_nightly_artifacts_are_linked_without_inventing_case_counts(self):
+        class GH:
+            def paginate(self, path, **kw):
+                if path.endswith('/jobs'):
+                    return []
+                return [
+                    dict(id=1, name='live-app-e2e-42-2', size_in_bytes=1200,
+                         created_at='2026-10-27T02:05:00Z', workflow_run={'id': 42, 'head_sha': 'abc'}),
+                    dict(id=2, name='soak-42-1', created_at='2026-10-26T02:05:00Z',
+                         workflow_run={'id': 42, 'head_sha': 'abc'}),
+                    dict(id=3, name='live-42-2', created_at='2026-10-27T02:05:00Z',
+                         workflow_run={'id': 42, 'head_sha': 'wrong'}),
+                ]
+        run = slim_run({'id': 42, 'run_attempt': 2, 'run_started_at': '2026-10-27T02:00:00Z',
+                        'head_sha': 'abc', 'html_url': 'https://github.com/example/repo/actions/runs/42'}, {})
+        run_details(GH(), Config(repo='example/repo'), run)
+        self.assertEqual([a['name'] for a in run['artifacts']], ['live-app-e2e-42-2'])
+        self.assertEqual(run['artifacts'][0]['url'],
+                         'https://github.com/example/repo/actions/runs/42/artifacts/1')
+        self.assertEqual(run['tests'], [])
+
     def test_corrupt_report_does_not_break_snapshot(self):
         class GH:
             def paginate(self,path,**kw):
@@ -119,3 +140,4 @@ class ReportsTests(unittest.TestCase):
         class GH:
             def get(self,*a): return {'private':True}
         with self.assertRaises(ValueError): build_project(GH(), 'example/private')
+

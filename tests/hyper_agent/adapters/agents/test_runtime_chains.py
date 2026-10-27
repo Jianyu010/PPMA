@@ -41,6 +41,15 @@ async def test_a_chain_asks_its_purposes_in_order() -> None:
     assert (main.calls, system1.calls) == (1, 0), "the second engine was tried needlessly"
 
 
+def test_a_purpose_has_a_route_only_when_the_owner_pinned_it() -> None:
+    runtime, _, _ = _runtime()
+    assert runtime.has_purpose("chat") is False, "an unpinned purpose has no route"
+    runtime.set_purpose("chat", "system1", None, None)
+    assert runtime.has_purpose("chat") is True
+    runtime.set_purpose("chat", None, None, None)
+    assert runtime.has_purpose("chat") is False, "an unpinned route is gone again"
+
+
 @pytest.mark.anyio
 async def test_a_chain_falls_through_a_purpose_with_no_configured_model() -> None:
     runtime = _runtime()[0]
