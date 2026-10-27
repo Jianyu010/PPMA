@@ -323,6 +323,23 @@ function selectedItem(list, slot) {
  * for that slot now — the settings sheet republishes views without redrawing rows — and
  * `props.view` is the fallback for a caller that has none.
  */
+/**
+ * Leaving a form ends its request and drops what was typed in it (#1464 F47).
+ *
+ * A key lives only in the open form, so opening the panel again is a new save — never a repaint of
+ * one the owner closed, which would show a secret they believed they had let go of. Both the Save as
+ * and the Manage button close whichever panel is open, so both call this before switching.
+ */
+function closeForms(slot) {
+  if (state.form[slot] !== null) {
+    state.form[slot] = null;
+    finishAction(`create:${slot}`);
+  }
+  state.rename = null;
+  state.update = null;
+  state.confirm = null;
+}
+
 export function savedConnectionsRow(props) {
   // The settings sheet redraws on every change, and the row it replaces is detached: dropping such
   // a row here (rather than only when the next repaint walks the map) keeps one row per slot, so a
@@ -387,10 +404,8 @@ function paint(element, props) {
       "data-profile-manage": slot,
       disabled: busy !== null || state.list === null,
       onclick: () => {
+        closeForms(slot);
         state.panel[slot] = state.panel[slot] === "manage" ? null : "manage";
-        state.rename = null;
-        state.update = null;
-        state.confirm = null;
         state.message[slot] = null;
         paintAll();
       },
@@ -403,8 +418,9 @@ function paint(element, props) {
       disabled: busy !== null || !isApiDraft,
       title: isApiDraft ? null : t("Choose the API backend first."),
       onclick: () => {
+        closeForms(slot);
         state.panel[slot] = state.panel[slot] === "save" ? null : "save";
-        state.form[slot] = state.form[slot] ?? formFor(slot, props);
+        if (state.panel[slot] === "save") state.form[slot] = formFor(slot, props);
         state.message[slot] = null;
         paintAll();
       },

@@ -1743,3 +1743,51 @@ def test_f43_a_re_read_asked_for_during_a_read_is_owed_not_dropped() -> None:
       console.log(JSON.stringify({lists}));
     """)
     assert data["lists"] == 2, "the second request was kept and answered"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_f47_closing_the_save_form_drops_the_key_it_was_holding() -> None:
+    """The Save as button closes the form like Cancel does, so the typed key leaves with it.
+
+    A form closed without Cancel used to keep `state.form[slot]`, so opening the panel again showed
+    the secret the owner believed they had closed the door on, and the request the idempotency map
+    still held came back with it (#1464 F47).
+    """
+    data = _run(
+        r"""
+      find('[data-profile-save="main"]').events.click[0]();
+      await wait();
+      const credential = find('[data-profile-credential="main"]');
+      credential.value = 'provided';
+      credential.events.change[0]({target: credential});
+      await wait();
+      const name = find('[data-profile-name="main"]');
+      name.value = 'Work API';
+      name.events.input[0]({target: name});
+      const key = find('[data-profile-key="main"]');
+      key.value = 'typed-key-1';
+      key.events.input[0]({target: key});
+      const typed = key.value;
+      // Closed with the button that opened it, never with Cancel.
+      find('[data-profile-save="main"]').events.click[0]();
+      await wait();
+      const closed = find('[data-profile-key="main"]') === null;
+      find('[data-profile-save="main"]').events.click[0]();
+      await wait();
+      const reopenedKey = find('[data-profile-key="main"]');
+      console.log(JSON.stringify({
+        typed,
+        closed,
+        key: reopenedKey === null ? null : reopenedKey.value,
+        name: find('[data-profile-name="main"]').value,
+        credential: find('[data-profile-credential="main"]').value,
+      }));
+    """,
+    )
+    assert data["typed"] == "typed-key-1", "the key really was typed into the open form"
+    assert data["closed"], "closing the form takes its fields away with it"
+    assert data["key"] in (None, ""), (
+        "reopening the form shows an empty key field, never the closed form's secret (#1464 F47)"
+    )
+    assert data["name"] == "", "the reopened form is a new one, not the closed one repainted"
+    assert data["credential"] != "provided", "and it does not come back in the typed-key state"
