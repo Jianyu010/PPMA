@@ -8,6 +8,10 @@ rather than replacing an edit nobody saw (``VaultWriter.update``). An update who
 read when it is asked fails closed: the question says so and offers no *Allow*, and an Allow that
 still arrives writes nothing (#1651 F1). A create whose path or vault cannot be checked is shown
 bounded and escaped, never through the generic question with the raw body (#1651 F4).
+
+Describing reads but records nothing: PPMA's Feed lists every pending question on each refresh
+(#1650), so the reviewed version travels on the question (:class:`NoteQuestion`) and is kept only
+when the question is actually put to the owner (:meth:`Describer.presented`, #1660 F1).
 """
 
 from __future__ import annotations
@@ -15,6 +19,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
+from dataclasses import dataclass
 
 from ppma_bridge.sdk import Confirmation, Refused
 from ppma_bridge.sdk.dialogs import ALLOW, DONT_ALLOW, Choice, Confirm, Why
@@ -39,12 +44,22 @@ def _quoted(value: object) -> str:
     return json.dumps(str(value), ensure_ascii=False)
 
 
+@dataclass(frozen=True)
+class NoteQuestion(Confirm):
+    """An update's question, with the version of the note it shows (``UNSHOWN`` for none)."""
+
+    version: str = UNSHOWN
+
+
 def _why(item: Confirmation) -> Why:
     return Why(space=item.space, decision_id=item.decision_id, rationale=item.rationale)
 
 
 class Describer:
-    """The SDK ``Confirmer``'s ``describe`` hook: word one asked Obsidian write, or ``None``."""
+    """The SDK ``Confirmer``'s ``describe`` hook: word one asked Obsidian write, or ``None``.
+
+    :meth:`presented` is its ``presented`` hook: it keeps the version an update's question showed.
+    """
 
     def __init__(self, writer: VaultWriter) -> None:
         self.writer = writer
@@ -56,7 +71,6 @@ class Describer:
             except Exception:
                 # Never the generic question for a replacement: it would show the new text but
                 # not the note it replaces, and an Allow would cover whatever is there by then.
-                self.writer.reviewed(item.command_id, UNSHOWN)
                 return self._unshown(item)
         try:
             if item.tool == "obsidian.create_note":
@@ -67,8 +81,13 @@ class Describer:
             return self._unchecked_create(item)
         return None
 
-    def _unshown(self, item: Confirmation) -> Confirm:
-        return Confirm(
+    def presented(self, item: Confirmation, question: Confirm) -> None:
+        """The owner is shown ``question``: an Allow now covers only the version it showed."""
+        if isinstance(question, NoteQuestion):
+            self.writer.reviewed(item.command_id, question.version)
+
+    def _unshown(self, item: Confirmation) -> NoteQuestion:
+        return NoteQuestion(
             heading="PPMA wants to: replace a note it cannot show you right now",
             prompt=(
                 "The note could not be read just now (it may not be scanned yet, or it is too "
@@ -77,6 +96,7 @@ class Describer:
             ),
             choices=(_NO,),
             why=_why(item),
+            version=UNSHOWN,
         )
 
     def _unchecked_create(self, item: Confirmation) -> Confirm:
@@ -97,26 +117,30 @@ class Describer:
             why=_why(item),
         )
 
-    def _update(self, item: Confirmation, args: UpdateNote) -> Confirm:
+    def _update(self, item: Confirmation, args: UpdateNote) -> NoteQuestion:
         scanner, note = self.writer.observed(args.vault_id, args.note_id)
         target, path = self.writer.path(scanner, note.path, require_existing=True)
         current = read_bounded(target, scanner.max_note_bytes)
-        self.writer.reviewed(item.command_id, hashlib.sha256(current).hexdigest())
+        version = hashlib.sha256(current).hexdigest()
         before = current.decode("utf-8", errors="replace").splitlines(keepends=True)
         after = args.content.splitlines(keepends=True)
         diff = "".join(
             difflib.unified_diff(before, after, f"{path} (now)", f"{path} (PPMA's version)")
         )
         label = scanner.root.name
-        return Confirm(
+        return NoteQuestion(
             heading=f"PPMA wants to: replace the note {path} in the vault {label}",
             prompt=(
                 "This replaces the whole note, and the old text is not kept. If the note "
                 "changes before you allow it, nothing is written.\n\n"
                 + _bounded(diff or "(no change to the text)")
+                # Names the whole note, so an answer from PPMA's Feed is tied to this version
+                # even where the diff above was cut short (#1650).
+                + f"\n\nVersion on disk: {version[:12]}"
             ),
             choices=(Choice(ALLOW, f"PPMA replaces {path} now with the version shown."), _NO),
             why=_why(item),
+            version=version,
         )
 
     def _create(self, item: Confirmation, args: CreateNote) -> Confirm:

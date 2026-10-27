@@ -12,7 +12,7 @@ import pytest
 from ppma_bridge.client import ContractClient
 from ppma_bridge.sdk import AppRuntime, Confirmation, accept
 from ppma_bridge.sdk.clock import ManualClock
-from ppma_bridge.sdk.confirmations import Confirmer
+from ppma_bridge.sdk.confirmations import Confirmer, NotOffered
 from ppma_bridge.sdk.dialogs import ALLOW, DONT_ALLOW, Choice, Confirm, NoAnswer, Why
 
 from ppma_contracts.envelope import Kind, Message, Source
@@ -86,8 +86,12 @@ async def _scenario(
     *,
     content: str = "# Plan\n\nShip on Friday.\n",
     during: Callable[[Path, Connector], Awaitable[None]] | None = None,
+    confirmers: list[Confirmer] | None = None,
 ) -> tuple[Path, FakeAsker, dict[str, Any]]:
-    """Ask the owner about one unsure update; return the note, the asker and the outcome."""
+    """Ask the owner about one unsure update; return the note, the asker and the outcome.
+
+    ``confirmers``, when given, receives the loop, so ``during`` can read the Feed's listing.
+    """
     vault = tmp_path / "Notes"
     vault.mkdir()
     note = vault / "plan.md"
@@ -114,7 +118,12 @@ async def _scenario(
             await hook(note, connector)
 
         asker.during = run_during
-    confirmer = Confirmer(runtime, asker, now=lambda: NOW, describe=Describer(writer))
+    describer = Describer(writer)
+    confirmer = Confirmer(
+        runtime, asker, now=lambda: NOW, describe=describer, presented=describer.presented
+    )
+    if confirmers is not None:
+        confirmers.append(confirmer)
     try:
         await connector.sync_once()
         await connector.sync_once()
@@ -236,6 +245,8 @@ def test_an_update_whose_note_cannot_be_shown_fails_closed(tmp_path: Path) -> No
             [item] = runtime.pending_confirmations()
             saved = connector.states.pop(scanner.vault_id)  # as before a restart's first scan
             question = describe(item)
+            assert question is not None
+            describe.presented(item, question)  # the owner is shown it, e.g. in a window
             connector.states[scanner.vault_id] = saved
             await runtime.confirm(item.command_id, accept)
             outcome = runtime.recorded_outcome(command.id)
@@ -310,3 +321,76 @@ def test_a_create_it_cannot_check_is_shown_bounded_and_escaped(tmp_path: Path) -
     assert len(question.prompt) < PREVIEW_CHARS + 500
     assert "more characters not shown" in question.prompt
     assert [choice.label for choice in question.choices] == [ALLOW, DONT_ALLOW]
+
+
+def test_listing_for_the_feed_never_moves_the_reviewed_version(tmp_path: Path) -> None:
+    """#1660 F1: the Feed lists pending questions on every refresh; only what the owner was
+    shown counts, so an edit after the window opened is never covered by its Allow."""
+
+    async def edit_then_list(note: Path, connector: Connector) -> None:
+        note.write_text("# Plan\n\nShip on Monday, says the owner.\n", encoding="utf-8")
+        await connector.sync_once()
+        await connector.sync_once()
+        listing.append(loop[0].listing())  # a Feed refresh while the window is open
+
+    listing: list[list[dict[str, Any]]] = []
+    loop: list[Confirmer] = []
+    note, _, outcome = asyncio.run(
+        _scenario(tmp_path, [ALLOW], during=edit_then_list, confirmers=loop)
+    )
+
+    assert "Monday" in listing[0][0]["prompt"]  # the Feed shows the new text...
+    # ...but the window's Allow covered only what it showed: nothing is overwritten.
+    assert note.read_text(encoding="utf-8") == "# Plan\n\nShip on Monday, says the owner.\n"
+    assert (outcome["status"], outcome["path"]) == ("failed", "asked")
+    assert "after you reviewed" in outcome["detail"]
+
+
+def test_a_feed_allow_to_a_question_without_allow_is_refused(tmp_path: Path) -> None:
+    """#1660 F2: an answer is matched to the question's choices, never to a button position."""
+
+    async def scenario() -> tuple[Path, list[str]]:
+        vault = tmp_path / "Notes"
+        vault.mkdir()
+        note = vault / "plan.md"
+        note.write_text("# Plan\n", encoding="utf-8")
+        client = ContractClient(
+            "http://127.0.0.1:8765",
+            "unpaired",
+            space="me",
+            app=APP,
+            app_version=VERSION,
+            trust_env=False,
+        )
+        runtime = AppRuntime(
+            manifest(allow_writes=True),
+            client,
+            tmp_path / "data" / "app.db",
+            clock=ManualClock(NOW),
+        )
+        scanner = Scanner(vault)
+        connector = Connector(runtime, [scanner])
+        describer = Describer(register(runtime, connector))
+        confirmer = Confirmer(
+            runtime, FakeAsker([]), describe=describer, presented=describer.presented
+        )
+        try:
+            await connector.sync_once()
+            await connector.sync_once()
+            observed = connector.states[scanner.vault_id].notes["plan.md"]
+            await runtime._handle_command(_update(scanner.vault_id, observed.note_id, "# New\n"))
+            connector.states.pop(scanner.vault_id)  # unreadable now: the question has no Allow
+            [listed] = confirmer.listing()
+            with pytest.raises(NotOffered):
+                await confirmer.decide(listed["command_id"], "allow", listed["digest"])
+            assert runtime.pending_confirmations() != []  # still waiting; nothing recorded
+            status = await confirmer.decide(listed["command_id"], "dont_allow", listed["digest"])
+            return note, [str(status)]
+        finally:
+            runtime.close()
+            await client.aclose()
+
+    note, statuses = asyncio.run(scenario())
+
+    assert statuses == ["rejected"]
+    assert note.read_text(encoding="utf-8") == "# Plan\n"

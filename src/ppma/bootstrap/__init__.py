@@ -481,7 +481,7 @@ def _app(
         ),
         engine_settings=engine_settings,
         setup_token=engine_settings.setup_token if engine_settings is not None else None,
-        apps=BridgeProxy(bridge.endpoint),
+        apps=BridgeProxy(bridge.endpoint, running=bridge.running),
         dismissed=data_dir.path / "inbox" / "dismissed.json" if data_dir is not None else None,
     )
 

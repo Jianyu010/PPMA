@@ -718,3 +718,105 @@ def test_request_box_spins_shows_the_request_at_once_and_keeps_text_on_failure()
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "ok"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_an_apps_confirmation_is_answered_in_the_feed_with_its_digest() -> None:
+    """#1650: an app's own confirmation needs the owner, shows its words, and posts the digest."""
+    feed = (ASSETS / "js" / "feed.js").as_uri()
+    client = (ASSETS / "js" / "client.js").as_uri()
+    script = """
+      import assert from "node:assert/strict";
+      class TestNode {
+        constructor(tag, text = null) {
+          this.tag = tag; this.text = text; this.children = []; this.attrs = {};
+          this.events = {}; this.dataset = {}; this.style = {}; this.className = "";
+        }
+        append(child) { this.children.push(child); }
+        replaceChildren() { this.children = []; }
+        setAttribute(k, v) { this.attrs[k] = v; }
+        addEventListener(k, fn) { this.events[k] = fn; }
+        flatten() { return [this, ...this.children.flatMap(c => c.flatten())]; }
+        get textContent() { return this.text ?? this.children.map(c => c.textContent).join(""); }
+        querySelectorAll(q) { if (q === ".free-text textarea") return []; throw Error(q); }
+        querySelector(q) { return null; }
+        scrollIntoView() {}
+      }
+      globalThis.Node = TestNode;
+      globalThis.document = {activeElement:null, createElement:t=>new TestNode(t),
+        createElementNS:(_,t)=>new TestNode(t), createTextNode:t=>new TestNode("text",t)};
+      globalThis.CSS = {escape:v=>v};
+      globalThis.window = {location:{search:""}, localStorage:{getItem:()=>"en"},
+        setTimeout, clearTimeout};
+      const asked = {id:"01ASKED",kind:"confirmation",app:"obsidian",status:"pending",
+        severity:"info",title:"PPMA wants to: replace the note plan.md in the vault Notes",
+        body:"-Ship on Thursday.\\n+Ship on Friday.",options:["Allow","Don't allow"],
+        choices:[{label:"Allow",effect:"PPMA replaces plan.md now."},
+                 {label:"Don't allow",effect:"Nothing is written."}],
+        allow_free_text:false,decision_id:"d1",digest:"d".repeat(64),
+        created_at:"2026-10-27T08:00:00Z"};
+      let upstream = [asked];
+      const posted = [];
+      globalThis.fetch = async (url, init = {}) => {
+        if (url === "/_local/feed") return Response.json(upstream);
+        if (url === "/_local/feed/events") return new Response(new ReadableStream({start(){}}),
+          {status:200,headers:{"Content-Type":"text/event-stream"}});
+        if (url === "/_local/feed/01ASKED/confirm") {
+          posted.push(JSON.parse(init.body)); upstream = [];
+          return Response.json({...asked, status:"executed"});
+        }
+        throw Error("Unexpected " + url);
+      };
+      const {setSetupToken} = await import(__CLIENT__); setSetupToken("owner");
+      const {renderFeed} = await import(__FEED__);
+      const root = new TestNode("root");
+      const app = renderFeed(root,{openApps:()=>{},linked:()=>1});
+      const flush = async () => { await new Promise(resolve => setImmediate(resolve)); };
+      const card = id => root.flatten().find(n=>n.tag==="article"&&n.dataset.item===id);
+      const button = (node,text) => node.flatten().find(n=>n.tag==="button"&&n.textContent===text);
+      await flush(); await flush();
+      assert.ok(root.textContent.includes("Needs you"), "it waits for the owner");
+      assert.ok(card("01ASKED").textContent.includes("obsidian asks first"));
+      const body = card("01ASKED").flatten().find(n=>n.className.includes("card-body"));
+      assert.ok(body.className.includes("card-body-exact"), "a diff keeps its columns");
+      assert.equal(button(card("01ASKED"),"Allow").attrs.title, "PPMA replaces plan.md now.");
+      assert.ok(button(card("01ASKED"),"Don't allow"));
+      assert.ok(button(card("01ASKED"),"Dismiss"));
+      button(card("01ASKED"),"Allow").events.click();
+      await flush(); await flush(); await flush();
+      assert.deepEqual(posted, [{action:"allow", digest:"d".repeat(64)}]);
+      assert.equal(card("01ASKED"), undefined, "settled: gone from the feed");
+      // #1660 F2: a question offering only "Don't allow" gets that button, and it says no.
+      upstream = [{...asked, id:"01NOALLOW", options:["Don't allow"],
+        choices:[{label:"Don't allow", effect:"Nothing is written."}]}];
+      globalThis.fetch = async (url, init = {}) => {
+        if (url === "/_local/feed") return Response.json(upstream);
+        if (url === "/_local/feed/events") return new Response(new ReadableStream({start(){}}),
+          {status:200,headers:{"Content-Type":"text/event-stream"}});
+        if (url === "/_local/feed/01NOALLOW/confirm") {
+          posted.push(JSON.parse(init.body)); upstream = [];
+          return Response.json({...asked, id:"01NOALLOW", status:"rejected"});
+        }
+        throw Error("Unexpected " + url);
+      };
+      app.dispose();
+      const again = renderFeed(root,{openApps:()=>{},linked:()=>1});
+      await flush(); await flush();
+      assert.equal(button(card("01NOALLOW"),"Allow"), undefined, "no Allow it does not offer");
+      const only = button(card("01NOALLOW"),"Don't allow");
+      assert.ok(only.className.includes("btn") && !only.className.includes("btn-primary"));
+      only.events.click();
+      await flush(); await flush(); await flush();
+      assert.deepEqual(posted.at(-1), {action:"dont_allow", digest:"d".repeat(64)});
+      again.dispose(); console.log("ok");
+    """.replace("__FEED__", json.dumps(feed)).replace("__CLIENT__", json.dumps(client))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"

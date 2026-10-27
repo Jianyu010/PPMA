@@ -143,3 +143,35 @@ again either way (#690), but PPMA kept it open and the feed kept it pending for 
    close, a question answered or dismissed in the feed, *Ask me later*, the "Received"
    auto-close and the app quitting each close the window without dismissing. A connector's
    question window dismisses the same way; its connector is told `{status: "dismissed"}`.
+
+## Amendment 4 (2026-10-27, owner in #1607/#1650): an app's own confirmation is in the feed too
+
+Context: point 5 kept an app's confirmation (its execution policy said "ask" before running a
+command PPMA sent) the app's alone, shown only in the connector's borrowed question window. On
+2026-10-27 an Obsidian update on Windows waited unseen until it expired: Obsidian had no
+confirmation loop, and off macOS no connector could ask at all (#1607). #1607 gave every connector
+the App SDK's one loop (`ppma_bridge.sdk.confirmations.Confirmer`) and the desktop window on every
+OS, but a window closed, timed out or never shown still left the owner no place to find the
+decision. Amendment 1's rule is that anything needing a choice is in the PPMA panel and pops up,
+in sync; confirmations were the one question outside it. The owner asked for it to be built
+(#1650).
+
+1. **Point 5 becomes:** app-side confirmations stay the app's *decision*; the feed shows them and
+   carries the owner's answer back to the app. The Core never sees or relays the answer, and
+   invariant 1 holds: the app's runtime records the outcome (`path: asked`), rechecking the
+   deadline and running the command at most once, as for a window's answer.
+2. **The route, with no north-contract change.** Every App SDK app serves its pending
+   confirmations on its pairing port (`GET /_ppma/confirmations`; `POST
+   /_ppma/confirmations/{id}` with `allow`, `dont_allow` or `dismiss`). The bridge, which holds
+   the pairing keys, relays them (`GET /confirmations`, `POST
+   /apps/{app}/confirmations/{id}`), as it does for watched folders (#663). The feed lists each as
+   a `confirmation` item naming its app, and `POST /_local/feed/{id}/confirm` (owner only) answers
+   it.
+3. **An answer is tied to the words the owner saw.** Each confirmation carries a digest of its
+   heading, text and buttons. An answer whose digest no longer matches is refused (409): the owner
+   looks again. An app that words its own question (Obsidian's diff) includes what the decision
+   depends on, so a change outside a shortened preview still changes the digest.
+4. **One answer closes every place.** A question window open for a confirmation settled some
+   other way (answered in the feed, expired) closes itself within a couple of seconds: the
+   connector gives up its request, which closes the window. A feed that cannot reach the bridge
+   lists no confirmations rather than stale ones.
