@@ -22,7 +22,6 @@ from tests.hyper_agent.adapters.agents.test_local_router import NOW, _router, _v
         {"verb": "observe", "args": {"record": True, "confidence": 1}},
         {"verb": "observe", "args": {"record": 2, "confidence": 1}},
         {"verb": "observe", "args": {"record": 0, "confidence": 1, "tier": "fact"}},
-        {"verb": "observe", "args": {"record": 0, "confidence": 1, "unknown": 1}},
     ],
 )
 def test_unbound_or_out_of_range_applications_do_not_satisfy_the_ask(
@@ -79,3 +78,17 @@ async def test_two_local_binding_failures_use_one_api_backup_before_any_commit()
 
 def test_unknown_applications_keep_the_tolerant_shape_for_isolated_core_rejection() -> None:
     jsonschema.validate({"apply": [{"verb": "unknown"}]}, schema(IntakeAnswer, BUILTIN_VERBS))
+
+
+def test_claimed_authority_metadata_still_reaches_the_core_for_event_owned_provenance() -> None:
+    jsonschema.validate(
+        {
+            "apply": [
+                {
+                    "verb": "observe",
+                    "args": {"record": 0, "confidence": 1, "origin": "user", "source_app": "notes"},
+                }
+            ]
+        },
+        schema(IntakeAnswer, BUILTIN_VERBS),
+    )

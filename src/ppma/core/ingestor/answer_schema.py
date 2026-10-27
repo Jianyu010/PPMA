@@ -42,7 +42,9 @@ def schema(
                         "type": "object",
                         "properties": {arg.name: dict(kinds[arg.type]) for arg in verb.args},
                         "required": [arg.name for arg in verb.args if arg.required],
-                        "additionalProperties": False,
+                        # Core ignores non-argument metadata (including claimed authority).
+                        # Preserve that tolerant path; the event alone determines provenance.
+                        "additionalProperties": True,
                     },
                     "reason": {"type": "string"},
                 },
