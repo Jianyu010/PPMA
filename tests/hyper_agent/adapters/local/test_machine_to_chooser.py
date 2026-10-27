@@ -64,6 +64,8 @@ def _machine(
     monkeypatch.setattr(platform, "machine", lambda: machine)
     monkeypatch.setattr(os, "sysconf", _sysconf(memory, broken=broken_memory))
     monkeypatch.setattr(shutil, "disk_usage", _free(free))
+    # This is a simulated healthy machine; real host pressure is tested separately.
+    monkeypatch.setattr(hardware, "_memory_pressure", lambda _memory: "normal")
     monkeypatch.setattr(pathlib.Path, "exists", lambda self: cuda)
     return hardware.probe()
 
