@@ -228,6 +228,26 @@ def test_disconnecting_a_routed_slot_stops_applying_its_route(tmp_path: Path) ->
     assert next(view for view in reopened.purposes() if view.purpose == "extract").slot is None
 
 
+def test_reconnecting_a_slot_restores_its_saved_route_without_a_new_save(tmp_path: Path) -> None:
+    """A route kept for the reconnect must be applied again, not silently dropped (#857 F8)."""
+    manager, path, keys = _routed_manager(tmp_path)
+    manager.update("system1", EngineUpdate(kind=None))
+    manager.update(
+        "system1",
+        EngineUpdate(
+            kind="openai", base_url="https://models.example/v1", model="qwen", api_key="private-key"
+        ),
+    )
+    route = next(view for view in manager.purposes() if view.purpose == "extract")
+    assert (route.slot, route.effort, route.thinking) == ("system1", "low", False)
+    # A save of another slot must not erase the kept route from the file.
+    manager.update("main", EngineUpdate(kind="claude-code"))
+    assert json.loads(path.read_text(encoding="utf-8"))["purposes"]["extract"]["slot"] == "system1"
+    reopened = EngineManager(path=path, secrets=keys)
+    route = next(view for view in reopened.purposes() if view.purpose == "extract")
+    assert (route.slot, route.effort, route.thinking) == ("system1", "low", False)
+
+
 def test_forgetting_a_routed_slot_erases_its_route(tmp_path: Path) -> None:
     manager, path, keys = _routed_manager(tmp_path)
     manager.update("system1", EngineUpdate(kind=None, forget=True))
