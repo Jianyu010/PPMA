@@ -18,7 +18,7 @@ def test_workflow_has_every_required_reconciliation_trigger() -> None:
         "workflow_run",
         "schedule",
     }
-    assert triggers["workflow_run"]["workflows"] == ["E2E evidence"]
+    assert triggers["workflow_run"]["workflows"] == ["Nightly"]
     assert "github.event.pull_request.merged == true" in source
     assert "github.event.pull_request.base.ref == 'main'" in source
     assert "github.ref == 'refs/heads/main'" in source
@@ -35,10 +35,21 @@ def test_workflow_has_only_the_minimal_write_permission() -> None:
 def test_workflow_never_checks_out_or_executes_pr_code() -> None:
     source = WORKFLOW.read_text(encoding="utf-8")
     assert "actions/checkout" not in source
-    assert "REF: ${{ github.workflow_sha }}" in source
+    assert "REF: ${{ github.event.workflow_run.head_sha || github.workflow_sha }}" in source
     assert "contents/scripts/$file?ref=$REF" in source
     assert "ci_api.py ci_e2e_closure.py ci_e2e_reconcile.py" in source
     assert "github.event.pull_request.head" not in source
+
+
+def test_nightly_evidence_is_compared_against_the_nightly_sha() -> None:
+    parsed = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    source = WORKFLOW.read_text(encoding="utf-8")
+    # A receipt's tested_sha is the Nightly's start commit. Comparing it with this event's later
+    # main HEAD marked every fresh PASS STALE, so a workflow_run binds to its triggering run —
+    # restricted to main so a non-main Nightly can never supply the trusted SHA (#988 F5).
+    assert parsed[True]["workflow_run"]["branches"] == ["main"]
+    assert "github.event.workflow_run.head_branch == 'main'" in source
+    assert source.count("${{ github.event.workflow_run.head_sha || github.workflow_sha }}") == 2
 
 
 def test_workflow_runs_on_the_trusted_self_hosted_pool() -> None:
