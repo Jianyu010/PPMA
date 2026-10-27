@@ -105,4 +105,13 @@ def test_windows_window_and_tray_use_the_colour_icon() -> None:
     # The window's taskbar icon would otherwise be electron.exe's own, and a template image is
     # recoloured only by macOS: on Windows the tray would show a black mark.
     assert "icon: APP_ICON" in main
-    assert 'process.platform === "darwin" ? "trayTemplate.png" : "icon.png"' in main
+    assert 'APP_ICON ?? path.join(__dirname, "trayTemplate.png")' in main
+    # An app directory an older installer filled has no icon.png (#1611 F1).
+    assert "fs.existsSync(COLOUR_ICON) ? COLOUR_ICON : undefined" in main
+
+
+def test_windows_installer_still_installs_a_ref_without_the_ico() -> None:
+    # Refs older than #850 have no desktop/icon.ico; the copy must not abort the install (#1611 F2).
+    script = INSTALLER.read_text(encoding="utf-8")
+    assert "if (Test-Path -LiteralPath $sourceIco) { 'ppma.ico' } else { 'PPMA.exe' }" in script
+    assert "(Join-Path $ProgramDir $shortcutIcon)" in script

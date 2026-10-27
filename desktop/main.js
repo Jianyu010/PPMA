@@ -84,8 +84,10 @@ const ORIGIN = `http://127.0.0.1:${PORT}`;
 const HOME_URL = `${ORIGIN}/app/`;
 const INSTALL = installInfo(config);
 // The colour app icon for windows and the Windows/Linux tray (#850): macOS takes the Dock icon from
-// the bundle's .icns and recolours the black tray template; elsewhere neither happens.
-const APP_ICON = process.platform === "darwin" ? undefined : path.join(__dirname, "icon.png");
+// the bundle's .icns and recolours the black tray template; elsewhere neither happens. An app
+// directory an older installer filled has no icon.png: keep Electron's icon and the template then.
+const COLOUR_ICON = path.join(__dirname, "icon.png");
+const APP_ICON = process.platform !== "darwin" && fs.existsSync(COLOUR_ICON) ? COLOUR_ICON : undefined;
 const INSTALLER = path.join(__dirname, process.platform === "win32" ? "install.ps1" : "install.sh");
 
 let win = null;
@@ -409,10 +411,9 @@ function showWindow() {
 }
 
 function createTray() {
-  const file = process.platform === "darwin" ? "trayTemplate.png" : "icon.png";
-  let icon = nativeImage.createFromPath(path.join(__dirname, file));
-  if (process.platform === "darwin") icon.setTemplateImage(true);
-  else if (!icon.isEmpty()) icon = icon.resize({ width: 32, height: 32, quality: "best" });
+  let icon = nativeImage.createFromPath(APP_ICON ?? path.join(__dirname, "trayTemplate.png"));
+  if (APP_ICON) icon = icon.resize({ width: 32, height: 32, quality: "best" });
+  else icon.setTemplateImage(true);
   tray = new Tray(icon);
   tray.setToolTip("PPMA");
   const refresh = () =>
