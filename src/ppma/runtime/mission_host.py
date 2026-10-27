@@ -20,7 +20,7 @@ from ppma.core.workers.keys import parse_worker, worker_record_key
 from ppma.core.workers.replay import history
 from ppma.hyper_agent.ports.ask import HistoryMessage
 from ppma.hyper_agent.ports.harness import ContextItem, DispatchEnvelope, DispatchResult, Harness
-from ppma.missions.checkout import approved_source, stage_source
+from ppma.missions.checkout import CheckoutHarness
 from ppma.missions.execution import StopRequest
 from ppma.missions.executor import MissionExecutor
 from ppma.missions.inbox import MissionProtocolInbox
@@ -67,10 +67,14 @@ class MissionHost:
     ) -> None:
         self.core, self.state, self.gateway = core, state, gateway
         self.sandbox, self.submit, self.clock = sandbox, submit, clock
-        self._mission_repos = dict(mission_repos or {})
         self.on_change: Callable[[], None] = lambda: None
+        # The checkout is prepared inside the dispatch, so an export that cannot be made reaches
+        # ``run_dispatch`` and becomes a FAILED proposal the Core reviews (#1661 F1).
         self.executor = MissionExecutor(
-            harness, self._result, clock=clock, on_finished=lambda: self.on_change()
+            CheckoutHarness(harness, mission_repos or {}, clock=clock),
+            self._result,
+            clock=clock,
+            on_finished=lambda: self.on_change(),
         )
         self.peers: dict[str, MissionPeer] = {}
         self.controls: dict[tuple[str, str, str], wire.CoreToMission] = {}
@@ -218,9 +222,6 @@ class MissionHost:
         if self.sandbox.path(workspace_id).is_symlink():
             raise ValueError("task workspace cannot be a symbolic link")
         workspace = await asyncio.to_thread(self.sandbox.reopen, workspace_id)
-        source = approved_source(request.work, self._mission_repos)
-        if source is not None:
-            await asyncio.to_thread(stage_source, source, workspace)
         context = request.context
         claimed = await self.state.get(message.space, records.dispatch_key(message.dispatch_id))
         for assignment_key in claimed.value.get("mission_context", []) if claimed else []:
@@ -264,6 +265,7 @@ class MissionHost:
             transcript=transcript,
             preferred_engine=request.preferred_engine,
             preferred_trust_generation=request.preferred_trust_generation,
+            work=request.work,
         )
         self.bindings[key] = (message.space, message, envelope)
         return envelope

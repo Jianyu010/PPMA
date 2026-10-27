@@ -590,12 +590,14 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
   (`{"owner/repo": "/absolute/worktree"}`), the Runtime stages its tracked `HEAD` at `repo/` in
   the workspace before the harness runs (`missions/checkout.py`). The agent reads and edits it in
   place and names changed files as artifacts; the checkout carries no `.git` directory and no
-  credentials, so it cannot commit or push, and the result is still a proposal. A resumed
-  attempt keeps the checkout it was working on; a staging failure becomes a failed result for
-  Core review.
+  credentials, so it cannot commit or push, and the result is still a proposal. The export runs
+  inside the dispatch under its own wall clock (300 s at most, 512 MiB at most) and is moved into
+  place only when complete, so a resumed attempt keeps the checkout it was working on and never
+  adopts a torn tree. A staging failure becomes a failed result for Core review on both the
+  managed and the legacy path.
 - **Envelope** — goal, completion criteria, allowed context, tool scope, budget, deadline, stop
-  conditions. The Core decides it; the Runtime assembles it. Missions get context as data in the
-  envelope and never read memory.
+  conditions, the Worker key the dispatch runs on. The Core decides it; the Runtime assembles it.
+  Missions get context as data in the envelope and never read memory.
 - **Workers (ADR-0041, on by default; `PPMA_WORKERS=off` disables):** a mission on one piece of
   work (an app's work URI, or a goal or commitment entry) runs on that work's Worker, a Core-owned
   checkpoint: the envelope's `transcript` replays its base, the deltas since, earlier inputs,

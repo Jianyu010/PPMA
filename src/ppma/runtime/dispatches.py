@@ -36,9 +36,9 @@ from ppma.core.workers.keys import parse_worker, worker_record_key
 from ppma.core.workers.replay import history
 from ppma.hyper_agent.ports.ask import HistoryMessage
 from ppma.hyper_agent.ports.harness import DispatchEnvelope, Harness
-from ppma.missions.checkout import approved_source, stage_source
+from ppma.missions.checkout import CheckoutHarness
 from ppma.missions.sandbox import Sandbox
-from ppma.missions.worker import failed_proposal, run_dispatch
+from ppma.missions.worker import run_dispatch
 from ppma.runtime.lanes import LaneItem, Lanes
 from ppma.runtime.timers.activation import Sleeper, default_sleep
 from ppma.storage.ports.read import StateReader
@@ -76,12 +76,13 @@ class DispatchRunner:
     ) -> None:
         self._core = core
         self._state = state
-        self._harness = harness
         self._sandbox = sandbox
         self._dispatches = lanes["dispatches"]
         self._clock = clock
         self._sleep = sleep
-        self._mission_repos = dict(mission_repos or {})
+        # The approved checkout is staged inside the dispatch, under its own budget, and a
+        # checkout that cannot be staged is a FAILED proposal like any other failed run (#1661).
+        self._harness = CheckoutHarness(harness, mission_repos or {}, clock=clock)
 
     async def start_dispatch(
         self, space: str, decision: ActivationDecision, dispatch_id: str
@@ -135,24 +136,9 @@ class DispatchRunner:
             transcript=await self._transcript(space, dispatch, dispatch_id),
             preferred_engine=dispatch.preferred_engine,
             preferred_trust_generation=dispatch.preferred_trust_generation,
+            work=dispatch.work,
         )
-        # The approval lookup is pure and runs here; only an actual export waits on a thread. A
-        # dispatch with no approved repository stages nothing and starts the harness at once.
-        checkout_failure: str | None = None
-        source = approved_source(dispatch.work, self._mission_repos)
-        if source is not None:
-            try:
-                await asyncio.to_thread(stage_source, source, workspace)
-            except Exception as exc:
-                # A checkout the owner approved but that cannot be staged is reviewed like any
-                # other failed run, never left as a dispatch that stays running forever.
-                logger.warning("dispatch %s: repository checkout failed: %s", dispatch_id, exc)
-                checkout_failure = f"{type(exc).__name__}: {exc}"
-        result = (
-            failed_proposal(self._harness.name, dispatch_id, checkout_failure, self._clock())
-            if checkout_failure is not None
-            else await run_dispatch(self._harness, envelope, clock=self._clock, sleep=self._sleep)
-        )
+        result = await run_dispatch(self._harness, envelope, clock=self._clock, sleep=self._sleep)
         await self._core.dispatch_status(space, dispatch_id, DispatchStatus.REVIEWING)
         review = self._dispatches.submit(
             LaneItem(
