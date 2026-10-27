@@ -1198,7 +1198,8 @@ def freebusy_uri(start: str = "2026-10-18T00:00:00Z", end: str = "2026-10-18T12:
 
 async def _availability(connector: CalendarConnector, uri: str | None = None) -> dict[str, Any]:
     answer = await connector.freebusy(uri or freebusy_uri())
-    return json.loads(answer["text"])
+    fact: dict[str, Any] = json.loads(answer["text"])
+    return fact
 
 
 @pytest.mark.anyio
