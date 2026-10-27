@@ -518,6 +518,11 @@ failure locally with the same target.
      (#1298): a maintainer merges it by hand once tier 1 is green.
 - **Issue first, PR next.** New work starts as an issue; every PR links one (`Closes #n` or
   `Part of #n`).
+- **Tick a tracker Issue's box only after the PRs it credits have merged** (#1671). Every body
+  edit of a linked Issue rescanned the relevance judgement of every PR that links it, so a lane
+  ticking its box while other lanes' PRs were open sent all of them back through the review. The
+  gate now ignores an edit that only ticks boxes (ADR-0043 Amendment 2), but one that also rewrites
+  requirements still counts: record progress when it is true, not in advance.
 - **Assign before you work** (#712): an agent assigns the issue to its developer and adds
   `status/claimed` before starting, and never starts an issue assigned to someone else (§16 rule 4).
 - Behavior change ⇒ update docs in the same PR: `docs/contract.md`, `ARCHITECTURE.md`, and a
