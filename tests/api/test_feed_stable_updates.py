@@ -156,7 +156,7 @@ globalThis.fetch = async (url, init = {}) => {
   if (url.startsWith("/_local/feed/") && url.endsWith("/why")) {
     return Response.json(globalThis.why ?? { rationale: "Because you said so.", basis: [] });
   }
-  if (url.startsWith("/_local/feed/")) return Response.json({}, { status: 204 });
+  if (url.startsWith("/_local/feed/")) return new Response(null, { status: 204 });
   throw Error("Unexpected " + url);
 };
 
@@ -203,6 +203,11 @@ globalThis.probe = {
   },
   reset() { writes = 0; writeLog.length = 0; },
 };
+// Re-entering the panel must not pile up subscriptions or listeners (#1528 §11).
+globalThis.listenerCounts = () => ({
+  page: [...pageEvents.values()].reduce((n, list) => n + list.length, 0),
+  window: [...windowEvents.values()].reduce((n, list) => n + list.length, 0),
+});
 globalThis.articles = (root) => root.flatten().filter((n) => n.tag === "article");
 globalThis.articleOf = (root, id) => articles(root).find((n) => n.dataset.item === id);
 globalThis.byText = (root, tag, text) =>
@@ -525,18 +530,21 @@ def test_the_relative_time_updates_without_a_new_card() -> None:
     """F15: a minute passing rewrites one text node, never the card."""
     run(
         r"""
+      // Pin the clock: the card's age text follows the wall clock, so a real clock would make
+      // this assertion depend on when the suite happened to run.
+      const realNow = Date.now;
+      const base = Date.parse("2026-10-26T10:00:00Z"); // one hour after the notice
+      Date.now = () => base;
       const { root, app } = await start([items.notice]);
       const card = articleOf(root, "n1");
-      assert.ok(card.textContent.includes("h ago") || card.textContent.includes("just now"),
-        "the card says when it arrived");
-      const realNow = Date.now;
-      Date.now = () => realNow() + 3 * 60 * 60 * 1000; // three hours later
+      assert.ok(card.textContent.includes("1 h ago"), "the card says when it arrived");
+      Date.now = () => base + 3 * 60 * 60 * 1000; // three hours later
       const structure = card.children.slice();
       probe.reset();
       document.dispatch("visibilitychange"); // the page wakes and the minute text catches up
       Date.now = realNow;
       assert.equal(articleOf(root, "n1"), card, "the card is the same node");
-      assert.ok(card.textContent.includes("20 h ago"), "the time follows");
+      assert.ok(card.textContent.includes("4 h ago"), "the time follows");
       assert.equal(card.children.length, structure.length, "the card kept its shape");
       card.children.forEach((node, index) => assert.equal(node, structure[index], "and its nodes"));
       assert.ok(probe.log.every((entry) => entry !== "insertBefore" && entry !== "remove"),
@@ -783,3 +791,256 @@ def test_card_projection_ignores_key_order_and_unknown_fields() -> None:
         timeout=20,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_a_sent_request_still_expires_while_identical_snapshots_arrive() -> None:
+    """F11: deduplication must not skip an expiry (#965 review F1, #1528 §5.3)."""
+    run(
+        r"""
+      let answerPost = null;
+      const realFetch = globalThis.fetch;
+      globalThis.fetch = async (url, init = {}) => {
+        if (url === "/_local/requests") return new Promise((r) => { answerPost = r; });
+        return realFetch(url, init);
+      };
+      const { root } = await start([items.notice]);
+      const box = () => root.flatten().find((n) => n.tag === "form"
+        && n.className === "request-box");
+      const input = () => box().flatten().find((n) => n.tag === "input");
+      const notice = articleOf(root, "n1");
+
+      input().dispatch("input", { target: { value: "Plan my week" } });
+      box().dispatch("submit", { preventDefault() {} });
+      answerPost(Response.json({ id: "01REQ", text: "Plan my week" }, { status: 202 }));
+      await settle();
+      assert.ok(articleOf(root, "01REQ"), "the sent request shows at once");
+
+      probe.reset();
+      await push([items.notice]);   // the same list, well inside the minute
+      assert.equal(probe.writes, 0, "an identical frame wrote nothing: " + probe.summary);
+      assert.ok(articleOf(root, "01REQ"), "and the request is still kept");
+
+      const realNow = Date.now;
+      Date.now = () => realNow() + 61000;
+      await push([items.notice]);   // still the same list, past the minute
+      Date.now = realNow;
+      assert.equal(articleOf(root, "01REQ"), undefined, "the minute is up, dedupe or not");
+      assert.equal(articleOf(root, "n1"), notice, "the other card keeps its node");
+      console.log("ok");
+    """
+    )
+
+
+def test_entering_the_panel_twenty_times_leaves_nothing_behind() -> None:
+    """§11: exit and re-enter 20 times; one subscription each, and a disposed panel is mute."""
+    run(
+        r"""
+      const realFetch = globalThis.fetch;
+      let opens = 0;
+      let reads = 0;
+      globalThis.fetch = async (url, init = {}) => {
+        if (url === "/_local/feed/events") opens += 1;
+        if (url === "/_local/feed") reads += 1;
+        return realFetch(url, init);
+      };
+      const before = listenerCounts();
+      for (let i = 0; i < 20; i++) {
+        const { root, app } = await start([items.notice]);
+        assert.ok(articleOf(root, "n1"), "the panel drew");
+        app.dispose();
+        await settle();
+      }
+      assert.equal(opens, 20, "one stream per entry, no reconnect after dispose: " + opens);
+      assert.equal(reads, 20, "one first read per entry: " + reads);
+      const after = listenerCounts();
+      assert.deepEqual(after, before, "listeners do not pile up: " + JSON.stringify(after));
+      probe.reset();
+      await push([items.notice]);
+      assert.equal(probe.writes, 0, "a disposed panel writes nothing: " + probe.summary);
+      console.log("ok");
+    """,
+        timeout=60,
+    )
+
+
+def test_a_dropped_stream_polls_and_reconnects_without_redrawing() -> None:
+    """F04: the stream drops, a poll answers the same list, the stream returns — nothing writes."""
+    run(
+        r"""
+      const scheduled = [];
+      const realTimeout = window.setTimeout;
+      window.setTimeout = (fn, ms) => {
+        if (ms === 5000) { scheduled.push(fn); return -2000 - scheduled.length; }
+        return realTimeout(fn, ms);
+      };
+      const { root, app } = await start([items.notice, items.question]);
+      const notice = articleOf(root, "n1");
+      const question = articleOf(root, "q1");
+      const first = stream.controller;
+      assert.ok(first, "the stream is open");
+      probe.reset();
+      first.close();                       // the connection drops
+      await settle();
+      await pause(20);
+      assert.equal(probe.writes, 0, "the poll after the drop wrote: " + probe.summary);
+      const reconnect = scheduled.find(Boolean);
+      assert.ok(reconnect, "a reconnect is scheduled");
+      reconnect();                          // five seconds later the stream comes back
+      await settle();
+      await pause(20);
+      assert.ok(stream.controller && stream.controller !== first, "a new stream is open");
+      await push([items.notice, items.question]);   // the same full list on the new stream
+      assert.equal(probe.writes, 0, "the reconnect wrote: " + probe.summary);
+      assert.equal(articleOf(root, "n1"), notice, "the same article");
+      assert.equal(articleOf(root, "q1"), question, "the same article");
+      assert.equal(articles(root).filter((n) => n.classList.contains("is-new")).length, 0,
+        "reconnecting is not news, so nothing animates");
+      // The control: a genuinely new item must still arrive through the reconnected stream, or
+      // the zero above would only prove the stream was dead.
+      await push([items.notice, items.question, items.other]);
+      assert.ok(articleOf(root, "n2"), "the reconnected stream still delivers frames");
+      app.dispose();
+      console.log("ok");
+    """
+    )
+
+
+def test_a_send_that_never_answers_still_warns_after_thirty_seconds() -> None:
+    """F11: the 30 s send wait expires even while identical snapshots keep arriving."""
+    run(
+        r"""
+      const timers = [];
+      const realTimeout = window.setTimeout;
+      window.setTimeout = (fn, ms) => {
+        if (ms === 30000 || ms === 90000) {
+          timers.push({ fn, ms });
+          return -3000 - timers.length;
+        }
+        return realTimeout(fn, ms);
+      };
+      const realFetch = globalThis.fetch;
+      globalThis.fetch = async (url, init = {}) => {
+        if (url === "/_local/feed/q1/answer") return new Promise(() => {});  // never lands
+        return realFetch(url, init);
+      };
+      const { root, app } = await start([items.question]);
+      const card = articleOf(root, "q1");
+      const area = card.querySelector("textarea");
+      area.value = "Thursday";
+      area.dispatch("input", { target: area });
+      card.querySelector("form.free-text").dispatch("submit", { preventDefault() {} });
+      await settle();
+      assert.ok(card.textContent.includes("Sending your reply"),
+        "the card says it is sending: " + card.textContent);
+      const armed = timers.find((t) => t.ms === 30000);
+      assert.ok(armed, "a 30 s send wait is armed");
+      await push([items.question]);        // identical frames while the POST hangs
+      await push([items.question]);
+      assert.equal(articleOf(root, "q1"), card, "the card is still the same node");
+      armed.fn();                          // the wait expires
+      await settle();
+      assert.ok(card.textContent.includes("Reply status unknown"),
+        "the wait expired: " + card.textContent);
+      assert.equal(card.querySelector("textarea")?.value, "Thursday",
+        "the typed answer is kept for a retry");
+      app.dispose();
+      console.log("ok");
+    """
+    )
+
+
+def test_an_accepted_reply_still_warns_after_ninety_seconds() -> None:
+    """F11: after the POST succeeds, the 90 s confirmation wait is armed and still expires."""
+    run(
+        r"""
+      const timers = [];
+      const realTimeout = window.setTimeout;
+      window.setTimeout = (fn, ms) => {
+        if (ms === 30000 || ms === 90000) {
+          timers.push({ fn, ms });
+          return -4000 - timers.length;
+        }
+        return realTimeout(fn, ms);
+      };
+      const realFetch = globalThis.fetch;
+      globalThis.fetch = async (url, init = {}) => {
+        if (url === "/_local/feed/q1/answer") return new Response(null, { status: 204 });
+        return realFetch(url, init);
+      };
+      const { root, app } = await start([items.question]);
+      const card = articleOf(root, "q1");
+      const area = card.querySelector("textarea");
+      area.value = "Thursday";
+      area.dispatch("input", { target: area });
+      card.querySelector("form.free-text").dispatch("submit", { preventDefault() {} });
+      await settle();
+      assert.ok(card.textContent.includes("Received. PPMA is acting on your reply"),
+        "the POST landed: " + card.textContent);
+      const waiting = timers.filter((t) => t.ms === 90000).at(-1);
+      assert.ok(waiting, "a 90 s confirmation wait is armed");
+      await push([items.question]);        // a frame still carrying the pending question
+      assert.equal(articleOf(root, "q1"), card, "the card is still the same node");
+      waiting.fn();
+      await settle();
+      assert.ok(card.textContent.includes("has not confirmed it"),
+        "the confirmation wait expired: " + card.textContent);
+      app.dispose();
+      console.log("ok");
+    """
+    )
+
+
+def test_a_card_that_leaves_the_feed_takes_its_controls_with_it() -> None:
+    """F12: an item that expires or is dismissed leaves no card and no stale controls."""
+    run(
+        r"""
+      const { root, app } = await start([items.notice, items.question]);
+      const notice = articleOf(root, "n1");
+      assert.ok(articleOf(root, "q1")?.querySelector("textarea"), "the question is actionable");
+      probe.reset();
+      await push([items.notice]);          // the question expired or was deleted server-side
+      assert.equal(articleOf(root, "q1"), undefined, "its card is gone");
+      assert.equal(articleOf(root, "n1"), notice, "the other card keeps its node");
+      assert.equal(probe.log.filter((entry) => entry === "remove").length, 1,
+        "exactly the departed card was removed: " + probe.summary);
+      assert.equal(articles(root).length, 1, "no card was re-created");
+      assert.ok(probe.log.every((entry) => entry !== "insertBefore"),
+        "no card moved: " + probe.summary);
+      await push([items.notice, { ...items.question, status: "dismissed" }]);
+      assert.equal(articleOf(root, "q1"), undefined, "a dismissed question has no card");
+      assert.equal(articleOf(root, "n1"), notice, "and the neighbour is still the same node");
+      assert.equal(root.flatten().filter((n) => n.dataset.draft === "q1").length, 0,
+        "no draft box for a card that is gone");
+      app.dispose();
+      console.log("ok");
+    """
+    )
+
+
+def test_dismissing_a_delivered_notice_keeps_its_neighbours_and_stays_gone() -> None:
+    """#647 + F07: the click removes one card; a stale "delivered" frame cannot revive it."""
+    run(
+        r"""
+      const notice = { ...items.notice, status: "delivered" };
+      const brief = { ...items.other, status: "delivered" };
+      const { root, app } = await start([notice, brief]);
+      const first = articleOf(root, "n1");
+      const second = articleOf(root, "n2");
+      assert.ok(first && second, "both delivered cards drew");
+      const dismiss = byText(first, "button", "Dismiss");
+      assert.ok(dismiss, "a delivered notice has Dismiss: " + first.textContent);
+      probe.reset();
+      dismiss.click();
+      await settle();
+      assert.equal(articleOf(root, "n1"), undefined, "the notice left the Feed");
+      assert.equal(articleOf(root, "n2"), second, "its neighbour kept its node");
+      assert.equal(probe.log.filter((entry) => entry === "remove").length, 1,
+        "exactly one card was removed: " + probe.summary);
+      await push([notice, brief]);         // a read that still carries it "delivered"
+      assert.equal(articleOf(root, "n1"), undefined, "a stale frame did not revive it");
+      assert.equal(articleOf(root, "n2"), second, "and the neighbour is still the same node");
+      assert.equal(articles(root).length, 1, "no card was re-created");
+      app.dispose();
+      console.log("ok");
+    """
+    )
