@@ -1,0 +1,271 @@
+"""Offline checks of the stable clean-install entrypoint (#1785).
+
+A stub release stands in for the pre-fetched ``ppma-vX.Y.0`` tree: its ``install.sh`` writes the
+``desktop.json`` and ``ppma`` command the real installer writes, and that ``ppma`` serves the
+three ``/_local`` reads on loopback. No model, no GitHub and no connection off loopback.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from tests.scenarios import install_entrypoint, runner
+from tests.scenarios.schema import Case, _read_yaml
+
+REPO = Path(__file__).resolve().parents[2]
+CASE_YAML = Path(__file__).parent / "install-clean/cases/linux-stable/case.yaml"
+TAG = "ppma-v0.4.0"
+SHA = "c" * 40
+LINUX_ONLY = pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="the worker runs the Linux-only case for real"
+)
+
+SERVE = """#!/usr/bin/env python3
+import http.server, json, sys
+if sys.argv[1:2] != ["serve"] or {fail!r}:
+    sys.exit(3)
+port = int(sys.argv[sys.argv.index("--port") + 1])
+BODIES = {{"/_local/status": {{"state": "idle"}}, "/_local/ledger": {{"entries": [], "head": 0}},
+          "/_local/feed": {{"items": []}}}}
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = BODIES.get(self.path.split("?")[0])
+        self.send_response(200 if body is not None else 404)
+        self.end_headers()
+        self.wfile.write(json.dumps(body or {{}}).encode())
+    def log_message(self, *args):
+        pass
+http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
+"""
+
+INSTALL = """#!/bin/sh
+set -eu
+env > "{dump}"
+[ "{fail}" = no ] || exit 1
+mkdir -p "$HOME/.config/ppma" "$HOME/.local/bin"
+cp "$PPMA_HANDOVER_SRC/ppma" "$HOME/.local/bin/ppma"
+chmod +x "$HOME/.local/bin/ppma"
+cat > "$HOME/.config/ppma/desktop.json" <<EOF
+{{"ppma": "$HOME/.local/bin/ppma", "install": {{"channel": "{channel}",
+  "ref": "$PPMA_HANDOVER_REF", "version": "0.4.0"}}}}
+EOF
+"""
+
+
+def _case() -> dict[str, Any]:
+    return Case.model_validate(_read_yaml(CASE_YAML)).model_dump(mode="json")
+
+
+def _release(
+    tmp_path: Path,
+    *,
+    serve_fails: bool = False,
+    install_fails: bool = False,
+    channel: str = "stable",
+    record: dict[str, Any] | None = None,
+) -> Path:
+    release = tmp_path / "release"
+    (release / "src" / "scripts").mkdir(parents=True)
+    (release / "src" / "scripts" / "install.sh").write_text(
+        INSTALL.format(
+            dump=tmp_path / "install-env.txt",
+            fail="yes" if install_fails else "no",
+            channel=channel,
+        )
+    )
+    (release / "src" / "ppma").write_text(SERVE.format(fail=serve_fails))
+    (release / "release.json").write_text(
+        json.dumps(record or {"channel": "stable", "ref": TAG, "sha": SHA})
+    )
+    return release
+
+
+@pytest.fixture
+def loopback_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Any connection off loopback fails the test (the stub server is on 127.0.0.1)."""
+    connect = socket.socket.connect
+
+    def guarded(self: socket.socket, address: Any) -> Any:
+        if isinstance(address, tuple) and address[0] not in ("127.0.0.1", "::1", "localhost"):
+            raise AssertionError(f"the install entrypoint tried to reach {address!r}")
+        return connect(self, address)
+
+    monkeypatch.setattr(socket.socket, "connect", guarded)
+    monkeypatch.setattr(install_entrypoint, "ON_LINUX", True)
+    return
+
+
+def _context(tmp_path: Path) -> dict[str, Any]:
+    return {"platform": "linux", "artifact_dir": str(tmp_path / "evidence")}
+
+
+def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, release: Path | None) -> dict[str, Any]:
+    if release is None:
+        monkeypatch.delenv(install_entrypoint.RELEASE_ENV, raising=False)
+    else:
+        monkeypatch.setenv(install_entrypoint.RELEASE_ENV, str(release))
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-live-row-key")
+    return install_entrypoint.run_case(_case(), _context(tmp_path))
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_clean_stable_install_that_starts_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    receipt = _run(tmp_path, monkeypatch, _release(tmp_path))
+    assert receipt == {"steps": [True], "predicates": [True], "hard_invariants": True,
+                       "calls_used": 0}  # fmt: skip
+    evidence = tmp_path / "evidence"
+    for name in ("ledger.json", "feed.json", "status.json", "log.txt"):
+        assert (evidence / name).is_file(), name
+    assert json.loads((evidence / "status.json").read_text()) == {"state": "idle"}
+    assert TAG in (evidence / "log.txt").read_text()
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_installer_runs_through_its_hand_over_without_runner_secrets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GH_TOKEN", "ghs_should_never_reach_the_installer")
+    _run(tmp_path, monkeypatch, _release(tmp_path))
+    seen = dict(
+        line.split("=", 1) for line in (tmp_path / "install-env.txt").read_text().splitlines()
+        if "=" in line
+    )  # fmt: skip
+    assert seen["PPMA_HANDOVER_CHANNEL"] == "stable"
+    assert seen["PPMA_HANDOVER_REF"] == TAG
+    assert seen["PPMA_HANDED_OVER"] == "1"
+    assert seen["PPMA_NO_OPEN"] == "1"
+    assert seen["HOME"] != os.environ.get("HOME")
+    assert "OPENAI_API_KEY" not in seen
+    assert "GH_TOKEN" not in seen
+    assert not any(key.startswith("PPMA_SCENARIO") for key in seen)
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_installed_ppma_that_does_not_start_fails_the_predicate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    receipt = _run(tmp_path, monkeypatch, _release(tmp_path, serve_fails=True))
+    assert receipt["steps"] == [True]
+    assert receipt["predicates"] == [False]
+    assert receipt["calls_used"] == 0
+    log = (tmp_path / "evidence" / "log.txt").read_text()
+    assert "did not start" in log
+    # No placeholder observation: nothing the server never answered is written (#1797 F1).
+    for name in ("status.json", "ledger.json", "feed.json"):
+        assert not (tmp_path / "evidence" / name).exists(), name
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_failed_installer_fails_the_step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    receipt = _run(tmp_path, monkeypatch, _release(tmp_path, install_fails=True))
+    assert receipt["steps"] == [False]
+    assert receipt["predicates"] == [False]
+    assert "calls_used" in receipt  # a real failure, not a missing release
+    assert (tmp_path / "evidence" / "log.txt").is_file()
+    assert not (tmp_path / "evidence" / "status.json").exists()
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_install_recorded_on_another_channel_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    receipt = _run(tmp_path, monkeypatch, _release(tmp_path, channel="main"))
+    assert receipt["predicates"] == [False]
+    assert "install.channel is 'main'" in (tmp_path / "evidence" / "log.txt").read_text()
+
+
+@pytest.mark.usefixtures("loopback_only")
+@pytest.mark.parametrize(
+    "record",
+    [
+        None,  # no pre-fetch at all
+        {"channel": "nightly", "ref": TAG, "sha": SHA},
+        {"channel": "stable", "ref": "ppma-v0.4.2", "sha": SHA},  # a nightly build, not stable
+        {"channel": "stable", "ref": "main", "sha": SHA},
+        {"channel": "stable", "ref": TAG, "sha": "abc"},
+    ],
+)
+def test_missing_or_wrong_prefetch_is_blocked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record: dict[str, Any] | None
+) -> None:
+    release = None if record is None else _release(tmp_path, record=record)
+    receipt = _run(tmp_path, monkeypatch, release)
+    assert "calls_used" not in receipt  # the runner records BLOCKED
+    assert not any(receipt["steps"] + receipt["predicates"])
+    assert not (tmp_path / "evidence" / "status.json").exists()
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_partial_prefetch_without_release_json_is_blocked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = _release(tmp_path)
+    (release / "release.json").unlink()
+    assert "calls_used" not in _run(tmp_path, monkeypatch, release)
+
+
+def test_other_case_shapes_are_refused(tmp_path: Path) -> None:
+    case = _case()
+    case["steps"] = [{"install": {"platform": "linux", "channel": "main"}}]
+    with pytest.raises(ValueError, match="unsupported install case"):
+        install_entrypoint.run_case(case, _context(tmp_path))
+
+
+def test_case_is_automated_through_this_entrypoint() -> None:
+    case = Case.model_validate(_read_yaml(CASE_YAML))
+    assert case.implementation == "automated"
+    assert case.status == "probation"
+    assert case.entrypoint == "tests/scenarios/install_entrypoint.py::run_case"
+    assert case.backends == ["any"]  # never selected on the fake row
+
+
+def _through_runner(tmp_path: Path) -> dict[str, Any]:
+    case = Case.model_validate(_read_yaml(CASE_YAML))
+    scenario = SimpleNamespace(id="install-clean", hard_invariants="default")
+    return runner._case_result(
+        REPO, scenario, case, "a" * 64,  # type: ignore[arg-type]  # a stand-in scenario
+        agent="openai", model="pinned", backend="openai-compat", platform="linux",
+        evidence_dir=tmp_path / "attempt",
+    )  # fmt: skip
+
+
+@LINUX_ONLY
+def test_runner_records_missing_prefetch_as_blocked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(install_entrypoint.RELEASE_ENV, raising=False)
+    result = _through_runner(tmp_path)
+    assert result["state"] == "BLOCKED"
+    assert result["reason"] == "incomplete or over-budget executable evidence"
+
+
+@LINUX_ONLY
+def test_runner_records_startup_failure_as_fail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(install_entrypoint.RELEASE_ENV, str(_release(tmp_path, serve_fails=True)))
+    result = _through_runner(tmp_path)
+    assert result["state"] == "FAIL"
+    assert result["reason"] == "declared predicate failed"
+
+
+@LINUX_ONLY
+def test_runner_observes_a_pass_and_hands_the_child_no_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(install_entrypoint.RELEASE_ENV, str(_release(tmp_path)))
+    monkeypatch.setenv("GH_TOKEN", "ghs_runner_token")
+    result = _through_runner(tmp_path)
+    assert result["state"] == "OBSERVED_PASS", result
+    assert result["calls_used"] == 0
+    assert "GH_TOKEN" not in (tmp_path / "install-env.txt").read_text()

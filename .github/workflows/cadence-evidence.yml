@@ -167,12 +167,67 @@ jobs:
         id: check
         run: make check BREAKING_ARGS="--tags-dir $RUNNER_TEMP/contract-tags"
 
+      # install-clean/linux-stable (#1785) installs the current stable release, but a case child
+      # gets no GitHub token (runner.py) and the repo is private. So the job token resolves the
+      # tag here with the installer's own rule (gh api, no git) and fetches its API tarball; the
+      # case gets only the directory. release.json is written last: a failed or partial pre-fetch
+      # leaves none and the case is BLOCKED, never a pass. Electron (the installer's one large
+      # download, ~40 KB/s from github.com on hp-laptop) comes from the runner's own installer
+      # cache or a mirror, checked against Electron's SHASUMS256.txt on github.com either way.
+      - name: Pre-fetch the stable release for the install case
+        id: stable
+        continue-on-error: true
+        timeout-minutes: 15
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ELECTRON_MIRROR: ${{ vars.ELECTRON_MIRROR || 'https://npmmirror.com/mirrors/electron/' }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/stable-release"
+          rm -rf "$dir"
+          mkdir -p "$dir/src" "$dir/electron"
+          read -r channel ref < <(PPMA_REPO="$GITHUB_REPOSITORY" sh scripts/install.sh --print-ref)
+          [[ "$channel" == stable && "$ref" =~ ^ppma-v[0-9]+\.[0-9]+\.0$ ]] || {
+            echo "::error::no stable ppma-vX.Y.0 release resolved ($channel $ref)"; exit 2; }
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$ref" --jq .sha)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || exit 2
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+            curl -fsSL --config - --connect-timeout 10 --max-time 120 --retry 3 \
+              -H "Accept: application/vnd.github+json" \
+              -o "$RUNNER_TEMP/stable-tree.tar.gz" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$sha"
+          tar -xzf "$RUNNER_TEMP/stable-tree.tar.gz" -C "$dir/src" --strip-components=1 --no-same-owner
+          rm -f "$RUNNER_TEMP/stable-tree.tar.gz"
+          version=$(sed -n 's/^ELECTRON_VERSION="\([0-9.]*\)"$/\1/p' "$dir/src/scripts/install.sh")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 2
+          case "$(uname -m)" in aarch64 | arm64) arch=arm64 ;; *) arch=x64 ;; esac
+          zip="electron-v$version-linux-$arch.zip"
+          curl -fsSL --connect-timeout 10 --max-time 60 --retry 3 -o "$RUNNER_TEMP/SHASUMS256.txt" \
+            "https://github.com/electron/electron/releases/download/v$version/SHASUMS256.txt"
+          want=$(grep " \*\{0,1\}$zip\$" "$RUNNER_TEMP/SHASUMS256.txt" | cut -d' ' -f1)
+          [[ "$want" =~ ^[0-9a-f]{64}$ ]] || exit 2
+          cache="${XDG_CACHE_HOME:-$HOME/.cache}/ppma"
+          mkdir -p "$cache"
+          if [ ! -f "$cache/$zip" ] || [ "$(sha256sum "$cache/$zip" | cut -d' ' -f1)" != "$want" ]; then
+            curl -fsSL --connect-timeout 10 --max-time 600 --retry 2 -o "$RUNNER_TEMP/$zip" \
+              "${ELECTRON_MIRROR%/}/v$version/$zip"
+            [ "$(sha256sum "$RUNNER_TEMP/$zip" | cut -d' ' -f1)" = "$want" ] || {
+              echo "::error::$zip does not match Electron's SHASUMS256.txt"; exit 2; }
+            mv "$RUNNER_TEMP/$zip" "$cache/$zip"
+          fi
+          cp "$cache/$zip" "$dir/electron/$zip"
+          printf '{"channel": "stable", "ref": "%s", "sha": "%s"}\n' "$ref" "$sha" > "$dir/release.json"
+          echo "Pre-fetched $ref ($sha) and $zip"
+
       # Runner blocks documented-only cases and cannot authorize promotion.
       - name: Execute every applicable Weekly scenario
         id: scenarios
         shell: bash
         env:
           PPMA_LIVE_AGENT: ${{ vars.SOAK_AGENT || 'openai' }}
+          # Only the directory; the install case is BLOCKED when it holds no release.json.
+          PPMA_SCENARIO_STABLE_RELEASE: ${{ runner.temp }}/stable-release
         run: |
           set -euo pipefail
           if [ -z "$SOAK_MODEL" ]; then
