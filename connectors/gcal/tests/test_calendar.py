@@ -10,6 +10,7 @@ import httpx
 import pytest
 from ppma_bridge.client import ContractClient
 from ppma_bridge.connector_specs import IncompleteSync
+from ppma_bridge.google.auth import AuthorizationError
 from ppma_bridge.google.http import GoogleHTTP, ProviderError
 from ppma_bridge.sdk import AppRuntime, ManualClock
 from ppma_bridge.sync import read_value, write_value
@@ -47,8 +48,15 @@ class Tokens:
         return FAKE_TOKEN
 
 
+class RevokedTokens:
+    """An account whose grant the provider now refuses with ``401``."""
+
+    async def token(self, *, force: bool = False) -> str:
+        return "offline-revoked-token"
+
+
 def build(
-    path: Path, north: North, upstream: FakeCalendar
+    path: Path, north: North, upstream: FakeCalendar, *, tokens: Any = None
 ) -> tuple[AppRuntime, ContractClient, CalendarConnector]:
     client = ContractClient(
         "http://127.0.0.1:8765",
@@ -62,7 +70,7 @@ def build(
     api = CalendarAPI(
         GoogleHTTP(
             "https://www.googleapis.com/calendar/v3",
-            Tokens(),
+            Tokens() if tokens is None else tokens,
             api_path="/calendar/v3",
             transport=httpx.MockTransport(upstream.respond),
         )
@@ -1178,6 +1186,201 @@ async def test_recovery_does_not_execute_a_move_of_an_event_ppma_did_not_create(
         assert outcome.payload["status"] == "failed"
         assert "not created by PPMA" in outcome.payload["detail"]
         assert upstream.records["personal"]["start"]["dateTime"] == "2026-10-18T10:00:00Z"
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+def freebusy_uri(start: str = "2026-10-18T00:00:00Z", end: str = "2026-10-18T12:00:00Z") -> str:
+    """One bounded availability read, addressed the way a resource command addresses it."""
+    return f"gcal://freebusy/{start}/{end}"
+
+
+async def _availability(connector: CalendarConnector, uri: str | None = None) -> dict[str, Any]:
+    answer = await connector.freebusy(uri or freebusy_uri())
+    return json.loads(answer["text"])
+
+
+@pytest.mark.anyio
+async def test_freebusy_reports_busy_windows_and_labels_the_free_time_inferred(
+    tmp_path: Path,
+) -> None:
+    """Only busy windows are observed; the gaps between them are reported as inferred (#1001)."""
+    north, upstream = North(), FakeCalendar()
+    upstream.edit(
+        "lecture",
+        summary="Lecture",
+        start={"dateTime": "2026-10-18T08:00:00Z"},
+        end={"dateTime": "2026-10-18T09:30:00Z"},
+    )
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        answer = await _availability(connector)
+        assert answer["calendar_id"] == "primary"
+        assert answer["busy"] == [
+            {"start": "2026-10-18T08:00:00+00:00", "end": "2026-10-18T09:30:00+00:00"}
+        ]
+        assert answer["free"] == [
+            {"start": "2026-10-18T00:00:00+00:00", "end": "2026-10-18T08:00:00+00:00"},
+            {"start": "2026-10-18T09:30:00+00:00", "end": "2026-10-18T12:00:00+00:00"},
+        ]
+        assert answer["free_is_inferred"] is True
+        assert answer["source"] == "google.freebusy"
+        # The selected calendar is the only one asked about.
+        assert ("POST", "/calendar/v3/freeBusy") in upstream.requests
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_freebusy_merges_overlaps_and_ignores_what_is_not_busy(tmp_path: Path) -> None:
+    """Overlapping blocks are one busy window; a cancelled or transparent block is not busy."""
+    north, upstream = North(), FakeCalendar()
+    upstream.edit(
+        "a",
+        summary="A",
+        start={"dateTime": "2026-10-18T08:00:00Z"},
+        end={"dateTime": "2026-10-18T09:00:00Z"},
+    )
+    upstream.edit(
+        "b",
+        summary="B",
+        start={"dateTime": "2026-10-18T08:30:00Z"},
+        end={"dateTime": "2026-10-18T10:00:00Z"},
+    )
+    upstream.edit(
+        "c",
+        summary="C",
+        transparency="transparent",
+        start={"dateTime": "2026-10-18T10:00:00Z"},
+        end={"dateTime": "2026-10-18T11:00:00Z"},
+    )
+    upstream.edit(
+        "d",
+        summary="D",
+        status="cancelled",
+        start={"dateTime": "2026-10-18T11:00:00Z"},
+        end={"dateTime": "2026-10-18T12:00:00Z"},
+    )
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        answer = await _availability(connector)
+        assert answer["busy"] == [
+            {"start": "2026-10-18T08:00:00+00:00", "end": "2026-10-18T10:00:00+00:00"}
+        ]
+        assert answer["free"] == [
+            {"start": "2026-10-18T00:00:00+00:00", "end": "2026-10-18T08:00:00+00:00"},
+            {"start": "2026-10-18T10:00:00+00:00", "end": "2026-10-18T12:00:00+00:00"},
+        ]
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_freebusy_treats_an_error_entry_as_unknown_not_free(tmp_path: Path) -> None:
+    """A calendar that reports an error has unknown availability: nothing is inferred free."""
+    north, upstream = North(), FakeCalendar()
+    upstream.freebusy_errors = [{"reason": "notFound"}]
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        with pytest.raises(ProviderError) as refused:
+            await connector.freebusy(freebusy_uri())
+        assert refused.value.status == 502
+        assert "free/busy" in str(refused.value)
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_freebusy_refuses_an_answer_naming_another_calendar(tmp_path: Path) -> None:
+    """Only the selected calendar may answer; a wider answer is refused, not narrowed."""
+    north, upstream = North(), FakeCalendar()
+    upstream.freebusy_extra = {"someone-else": {"busy": []}}
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        with pytest.raises(ProviderError) as refused:
+            await connector.freebusy(freebusy_uri())
+        assert refused.value.status == 502
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        ("2026-10-18T12:00:00Z", "2026-10-18T12:00:00Z"),
+        ("2026-10-18T12:00:00Z", "2026-10-18T09:00:00Z"),
+        ("2026-01-01T00:00:00Z", "2026-12-31T00:00:00Z"),
+        ("2026-10-18T00:00:00", "2026-10-18T12:00:00"),
+    ],
+    ids=["empty", "inverted", "over-long", "no-offset"],
+)
+async def test_freebusy_refuses_an_unbounded_or_naive_window(
+    tmp_path: Path, start: str, end: str
+) -> None:
+    """An unbounded, empty, inverted or offset-less range is refused before any request."""
+    north, upstream = North(), FakeCalendar()
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        with pytest.raises(ValueError, match="invalid availability window"):
+            await connector.freebusy(freebusy_uri(start, end))
+        assert not any(path.endswith("/freeBusy") for _, path in upstream.requests)
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_freebusy_does_not_read_a_refused_scope_as_an_empty_calendar(
+    tmp_path: Path,
+) -> None:
+    """A revoked grant raises; it never returns an empty list that would look like free time."""
+    north, upstream = North(), FakeCalendar()
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream, tokens=RevokedTokens())
+    try:
+        with pytest.raises(AuthorizationError):
+            await connector.freebusy(freebusy_uri())
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_refused_scope_rejects_a_move_without_writing(tmp_path: Path) -> None:
+    """A revoked grant is an explained no-write outcome; no PATCH is ever sent."""
+    north, upstream = North(), FakeCalendar()
+    runtime, client, _ = build(tmp_path / "app.db", north, upstream, tokens=RevokedTokens())
+    try:
+        request = move_command("anything")
+        await runtime._handle_command(request)
+        outcome = runtime.recorded_outcome(request.id)
+        assert outcome is not None
+        assert outcome.payload["status"] == "rejected"
+        assert "authorization was refused" in outcome.payload["detail"]
+        assert not any(method == "PATCH" for method, _ in upstream.requests)
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_refused_scope_rejects_an_add_without_creating_a_block(tmp_path: Path) -> None:
+    """A revoked grant refuses the add with an explanation and creates nothing upstream."""
+    north, upstream = North(), FakeCalendar()
+    runtime, client, _ = build(tmp_path / "app.db", north, upstream, tokens=RevokedTokens())
+    try:
+        request = command()
+        await runtime._handle_command(request)
+        outcome = runtime.recorded_outcome(request.id)
+        assert outcome is not None
+        assert outcome.payload["status"] == "rejected"
+        assert "authorization was refused" in outcome.payload["detail"]
+        assert upstream.inserts == []
     finally:
         runtime.close()
         await client.aclose()
