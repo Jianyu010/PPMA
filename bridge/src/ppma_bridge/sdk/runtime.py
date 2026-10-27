@@ -95,6 +95,8 @@ class Confirmation:
     decision_id: str | None = None
     """The issuing decision, so a UI can offer "Why?" (``explain``, #621)."""
     space: str | None = None
+    occurred_at: datetime | None = None
+    """When PPMA issued the command, so a list of confirmations can be ordered (#1650)."""
 
 
 @dataclass(frozen=True)
@@ -565,6 +567,7 @@ class AppRuntime:
                     expires_at=command.expires_at,
                     decision_id=command.decision_id,
                     space=command.space,
+                    occurred_at=command.occurred_at,
                 )
             )
         return confirmations

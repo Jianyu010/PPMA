@@ -1,7 +1,9 @@
-"""Local-only scripted chat-completions server for offline adapter conformance (#161).
+"""Local-only scripted engine for offline adapter conformance (#161).
 
-No provider SDKs, accounts, API keys, or outbound requests. The server binds
-127.0.0.1 on an ephemeral port; each POST consumes one scripted response.
+Two routes, both loopback-only: the OpenAI-compatible ``/v1/chat/completions`` and the
+typed-decision ``/v1/decide`` the HyperAgent contract describes. No provider SDKs, accounts, API
+keys, or outbound requests. The server binds 127.0.0.1 on an ephemeral port; each POST consumes
+one scripted response.
 """
 
 from __future__ import annotations
@@ -17,6 +19,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, NoReturn, cast
 
 MAX_REQUEST_BYTES = 256 * 1024
+CHAT_ROUTE = "/v1/chat/completions"
+DECISION_ROUTE = "/v1/decide"
+"""A typed decision: one option out of the request's own ``options``, not free text."""
+ROUTES = frozenset({CHAT_ROUTE, DECISION_ROUTE})
 
 
 def _reject_nonfinite(value: str) -> NoReturn:
@@ -42,6 +48,8 @@ class EngineReply:
     disconnect: bool = False
     malformed_json: bool = False
     finish_reason: str = "stop"
+    option: str | None = None
+    """The option a typed decision returns; it must be one the request offered."""
 
 
 class FakeEngine:
@@ -76,6 +84,14 @@ class FakeEngine:
             self._attempts += 1
             self._observed.notify_all()
             return self._replies[index] if index < len(self._replies) else None
+
+
+def _offered_options(body: dict[str, Any]) -> list[str] | None:
+    """The decision's offered options, or ``None`` when it offers none to choose from."""
+    options = body.get("options")
+    if not isinstance(options, list) or not all(isinstance(option, str) for option in options):
+        return None
+    return options or None
 
 
 class _Server(ThreadingHTTPServer):
@@ -121,7 +137,7 @@ class _Handler(BaseHTTPRequestHandler):
             raw = self.rfile.read(size)
             if len(raw) != size:
                 raise ValueError("incomplete body")
-            if self.path != "/v1/chat/completions":
+            if self.path not in ROUTES:
                 self.send_error(404)
                 return
             body = json.loads(
@@ -132,6 +148,10 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if not isinstance(body, dict):
             self.send_error(400)
+            return
+        if self.path == DECISION_ROUTE and _offered_options(body) is None:
+            # Refuse before consuming a scripted reply: a malformed probe proves nothing.
+            self.send_error(400, "a decision needs an options list")
             return
         reply = cast(_Server, self.server).engine.next_reply(body)
         if reply is None:
@@ -148,6 +168,20 @@ class _Handler(BaseHTTPRequestHandler):
             data = b'{"error":{"message":"scripted failure"}}'
         elif reply.malformed_json:
             data = b"{not json"
+        elif self.path == DECISION_ROUTE:
+            offered = _offered_options(body) or []
+            if reply.option is None or reply.option not in offered:
+                # A decision can only name an option the request offered.
+                self.send_error(422, "the scripted option is not offered")
+                return
+            data = json.dumps(
+                {
+                    "request_id": "fake-decision-1",
+                    "model": "fake-conformance-model",
+                    "option": reply.option,
+                    "calibrated": False,
+                }
+            ).encode("utf-8")
         else:
             data = json.dumps(
                 {

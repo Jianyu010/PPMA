@@ -162,6 +162,100 @@ async def test_rule_2_request_reaches_commander_when_intake_only_records_prefere
 
 
 @pytest.mark.anyio
+async def test_rule_12_the_waking_request_is_a_resolved_premise(tmp_path: Path) -> None:
+    """#1695: intake keeps a fact from the request, so rule 2's fallback episode never exists and
+    no work record holds the request; the Commander, shown the original request (#1606), can
+    only name its event id. A tool command premised on the waking request is issued."""
+    text = "Create a note titled Weekly review in my Notes vault."
+    request = v0.event("user.request", app="notes", payload={"text": text})
+
+    def decide(_: AskRequest) -> dict[str, Any]:
+        command = {
+            "target": "notes",
+            "type": ADD_BLOCK,
+            "args": {"title": "Weekly review"},
+            "about": [request.id],
+            "premises": [request.id],
+            "confidence": 0.9,
+            "reason": "the user asked for it",
+            "expires_at": None,
+        }
+        return v0.decide([command])
+
+    agent = FakeAgent(
+        {
+            "ingest.intake": v0.intake(
+                v0.record("The user's vault is called Notes"), apply=(v0.observe(),)
+            ),
+            "command.decide": decide,
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, request)
+        seen = await v0.stream_until(app, lambda m: m.type == ADD_BLOCK)
+        assert seen[-1].target == "notes"
+        texts = await _entries_by_text(app)
+        assert not any(t.startswith("User asked:") for t in texts), "no fallback episode"
+        assert seen[-1].decision_id is not None
+        decisions = await v0.records(app, "decisions/")
+        decision = decisions[f"decisions/{seen[-1].decision_id}"]
+        assert "premise" not in json.dumps(decision), decision
+        assert "names no entry" not in json.dumps(decision), decision
+
+
+@pytest.mark.anyio
+async def test_rule_12_only_the_waking_request_resolves_as_a_premise(tmp_path: Path) -> None:
+    """#1695: a request that is not among the waking events, and any other event id, are still
+    no premise: a command naming them is withheld with the premise named."""
+    request = v0.event("user.request", app="notes", payload={"text": "call mum"})
+    page = v0.event("notes.page_saved", payload={"title": "Plan"})
+
+    def decide(ask: AskRequest) -> dict[str, Any]:
+        if _event_type(ask) == "user.request":
+            return v0.SILENT_DECIDE
+        command = {
+            "target": "notes",
+            "type": ADD_BLOCK,
+            "args": {},
+            "about": v0.external_ids(ask)[:1],
+            "premises": [request.id, page.id],
+            "confidence": 0.9,
+            "reason": "act on it",
+            "expires_at": None,
+        }
+        return v0.decide([command])
+
+    agent = FakeAgent(
+        {
+            "ingest.intake": v0.intake(v0.record("Mum is to be called"), apply=(v0.observe(),)),
+            "ingest.extract": v0.extract_title,
+            "command.decide": decide,
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, request)
+        await v0.wait_for(lambda: v0.requests_for(agent, "command.decide"))
+        await v0.post(app, page)
+        await v0.wait_for(lambda: len(v0.requests_for(agent, "command.decide")) >= 2)
+
+        async def withheld() -> dict[str, Any] | None:
+            for decision in (await v0.records(app, "decisions/")).values():
+                if "names no live entry" in json.dumps(decision):
+                    return decision
+            return None
+
+        decision = await v0.wait_for(withheld)
+        named = json.dumps(decision)
+        assert request.id in named
+        assert page.id in named
+        assert not await v0.ledger_of_type(app, ADD_BLOCK)
+
+
+@pytest.mark.anyio
 async def test_rule_2_a_user_request_is_answered_when_every_stage_is_empty(
     tmp_path: Path,
 ) -> None:

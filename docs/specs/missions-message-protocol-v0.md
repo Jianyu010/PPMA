@@ -172,6 +172,26 @@ newer-epoch attempts are not stop targets. Missing target references or unverifi
 produce `unknown`, never a successful empty stop result. Unknown execution blocks a conflicting
 replacement until the committed recovery/inspection path resolves it.
 
+Core enforces the same line on the way back. A `control.result` is accepted only when its
+envelope carries the fenced epoch, so a result stamped with the current epoch cannot confirm a
+stop of the attempt the revoke replaced. Each disposition must also name an attempt of that same
+epoch: a task-wide control names no attempt, so the envelope alone cannot say which execution a
+disposition is confirming, and without the check a stale control could end the execution that
+took over. A control resolves once: a later result for a control that already ended is
+`invalid_message`, and the attempt it names is left alone, so a resolved control's state and
+dispositions are never regressed by a claim arriving after the fact. The single exception is an
+`unknown` left open for missing evidence, which a later result may still settle — but only by
+*proving* the stop, with every target of the control answered `stopped`. The aggregate `result`
+is the sender's word: a follow-up that names only some of the targets, or calls one of them
+`unknown`, is `invalid_message` rather than a weaker record replacing a proven one.
+
+`route.request` retirement is fenced the same way: the sender must hold the task's current owner
+epoch, because withdrawing a subscription is only safe as the decision of the owner that relies
+on it. The fence is the sender's epoch, not the route's own commit epoch, so an owner that
+reattached under a newer epoch can still retire a route an older epoch installed. Retirement is
+recorded once with the cause that ended it; a second retire is `invalid_message` and never
+replaces `owner revoke` or a lifecycle cause with a later claim.
+
 The internal `TaskSnapshot` projection carries up to 128 `retained_attempts`, each containing
 `owner_epoch`, `dispatch_id` and `attempt_id`, in addition to its legacy current-attempt fields.
 The Host adapter maps these references from committed recovery state; they are not a new wire

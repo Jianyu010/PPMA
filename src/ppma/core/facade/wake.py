@@ -439,6 +439,13 @@ class Wake:
                     refresh=partial(self._late_answers, space, woke_by, _events_of(wakes), wakes),
                     fast=phase == FAST,
                     events=original_events,
+                    # The waking request's own id is the one thing the model can cite for an
+                    # action intake kept no entry for (#1695): it resolves as a premise.
+                    waking_requests=tuple(
+                        message.id
+                        for message in original_events
+                        if message.id in waking_events and message.type == USER_REQUEST
+                    ),
                     receipt_text=receipt_text,
                     language=language,
                     # The 30-second budget is wake-relative, so it needs a wake record to measure

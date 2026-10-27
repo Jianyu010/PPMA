@@ -16,6 +16,7 @@ import plistlib
 import subprocess
 import sys
 import time
+import xml.parsers.expat
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -105,7 +106,8 @@ def load(label: str, home: Path | None = None) -> LoginAgent | None:
     """
     try:
         info = plistlib.loads(agent_path(label, home).read_bytes())
-    except (OSError, ValueError, plistlib.InvalidFileException):
+    except (OSError, ValueError, plistlib.InvalidFileException, xml.parsers.expat.ExpatError):
+        # A truncated XML plist is an ExpatError, not an InvalidFileException (#1700).
         return None
     if not isinstance(info, dict) or info.get("Label") != label:
         return None

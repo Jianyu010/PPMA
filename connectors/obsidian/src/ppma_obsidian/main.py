@@ -142,10 +142,13 @@ def build(
             if removed:
                 logger.info("removed %d leftover Obsidian write temp file(s)", removed)
         writer = register_tools(runtime, connector)
-        confirmer = Confirmer(runtime, asker, describe=Describer(writer))
+        describer = Describer(writer)
+        confirmer = Confirmer(runtime, asker, describe=describer, presented=describer.presented)
     pairing = NativePairing(
         runtime, active_manifest, data_dir / "app.db", address, kind="connector"
     )
+    if confirmer is not None:
+        pairing.confirmer = confirmer  # the Feed lists what the window asks (#1650)
     vaults = VaultList(
         data_dir,
         connector,

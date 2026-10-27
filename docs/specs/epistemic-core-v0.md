@@ -478,8 +478,11 @@ entry and is not a deterministic merge rule. Promotion, TTL, salience and pin po
 - `about` binds each command, dispatch and plan to the entries it serves. Answers come back to
   those entries' open work, and the next wake continues the plan instead of re-deriving it (#254).
 - `premises` names what must be true for a command to be right: entries or open work. Each must
-  resolve to an active, placed entry or a work record in view; a command with one that does not
-  is withheld as unmet with the premise named (#262).
+  resolve to an active, placed entry, a work record in view, an answered ask, or a `user.request`
+  among the events that woke the decision (#1695: the request is shown on its wake, §14 rule 2,
+  so its event id is a premise and an `about` even when intake kept a fact from it and no entry
+  or work record holds it); a command with one that does not is withheld as unmet with the
+  premise named (#262).
 - An `expires_at` the Commander sets for a `ui.ask` is capped at the expiry policy's lifetime for
   it (24 h by default, ADR-0011): the desktop question window closes at the expiry it is given
   even while the feed cannot be read, so a model may shorten a question's life, never stretch it
@@ -808,7 +811,8 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     about one, such an effect with no `about` is withheld too; and when no `ui.*` command names
     it on the wake of the commit that marked it, the Core adds a `ui.notify` to the app the
     event came in, once (an unregistered app is recorded as unmet, never replaced by another
-    app). A command whose `premises` do not resolve is withheld (§8.2).
+    app). A command whose `premises` do not resolve is withheld (§8.2); the id of a
+    `user.request` among the waking events resolves (#1695), any other event id does not.
 13. **A command never carries a label its target is not cleared for** (ADR-0033). Every entry
     records the `(app, type)` of the events that shaped it (`shaped_by`, never rendered). A
     command's flow is that of the entries it binds (`about`, `premises`, and what they link to)
