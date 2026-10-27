@@ -192,14 +192,21 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         "hard_invariants": False,
         "calls_used": 0,
     }
+    # Build the loop before the socket patches: Windows implements the event loop's self-pipe
+    # with `socket.socketpair()`, which calls `connect()` on a loopback socket, so the guard
+    # would refuse the loop itself and no step would ever run.
+    loop = asyncio.new_event_loop()
     try:
         with (
             patch.object(socket.socket, "connect", _refuse),
             patch.object(socket, "create_connection", _refuse),
         ):
-            receipt.update(asyncio.run(_rehearse(case)))
+            receipt.update(loop.run_until_complete(_rehearse(case)))
         receipt["hard_invariants"] = True
     except NetworkAttempt:
         # Leave every step and predicate False: an attempted connection is not a pass.
         pass
+    finally:
+        loop.run_until_complete(loop.shutdown_asyncgens())
+        loop.close()
     return receipt
