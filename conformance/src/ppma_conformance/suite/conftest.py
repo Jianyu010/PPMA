@@ -6,10 +6,15 @@ detected from the backend):
 - ``dev`` (default): every test uses one static token (``PPMA_TOKEN``) for every app and read.
 - ``strict``: the runner gives the owner token (``PPMA_OWNER_TOKEN``) and the suite mints app
   tokens itself. Only the strict-auth module and the route-requires-auth test run.
+
+``PPMA_CONFORMANCE_ROTATION_GRACE`` (seconds) tells the suite the backend was started with a
+shortened token-rotation grace, so the strict suite can watch a rotated token expire (#1503).
 """
 
+import math
 import os
 from collections.abc import Iterator
+from datetime import timedelta
 
 import pytest
 
@@ -71,6 +76,21 @@ def owner_token() -> str:
 def timeout() -> float:
     raw = os.environ.get("PPMA_CONFORMANCE_TIMEOUT")
     return float(raw) if raw else 10.0
+
+
+@pytest.fixture(scope="session")
+def rotation_grace() -> timedelta | None:
+    """The backend's shortened rotation grace, or ``None`` for the contract's five minutes."""
+    raw = os.environ.get("PPMA_CONFORMANCE_ROTATION_GRACE")
+    if not raw:
+        return None
+    try:
+        seconds = float(raw)
+    except ValueError:
+        seconds = math.nan
+    if not (math.isfinite(seconds) and seconds > 0):
+        raise pytest.UsageError(f"PPMA_CONFORMANCE_ROTATION_GRACE must be seconds > 0: {raw!r}")
+    return timedelta(seconds=seconds)
 
 
 @pytest.fixture(scope="session")

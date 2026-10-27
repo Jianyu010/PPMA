@@ -6,11 +6,12 @@ with stdout/stderr captured, waits until ``GET /v0/spaces/ready-probe/dispatches
 (SIGTERM, then SIGKILL after a grace period). Exits with pytest's status; on failure it prints the
 last 100 lines of the server log. Standard library only.
 
-``--auth strict`` (ADR-0030) starts the backend with ``--auth strict`` and a fresh owner token in
-``PPMA_OWNER_TOKEN``, and runs the suite with ``PPMA_CONFORMANCE_AUTH=strict`` and that token, so
-the suite mints its own app tokens. ``--profile default`` runs the real path on a fresh temporary
-``--data-dir`` (removed afterwards); ``fake`` is the in-memory mock. ``make conformance-fake``
-and ``make conformance-default`` run both auth modes on their profile.
+``--auth strict`` (ADR-0030) starts the backend with ``--auth strict``, a fresh owner token in
+``PPMA_OWNER_TOKEN`` and a rotation grace of ``ROTATION_GRACE`` seconds instead of five minutes,
+and runs the suite with ``PPMA_CONFORMANCE_AUTH=strict`` and that token, so the suite mints its
+own app tokens and can watch a rotated one turn 401 (#1503). ``--profile default`` runs the real
+path on a fresh temporary ``--data-dir`` (removed afterwards); ``fake`` is the in-memory mock.
+``make conformance-fake`` and ``make conformance-default`` run both auth modes on their profile.
 """
 
 from __future__ import annotations
@@ -39,6 +40,12 @@ READY_TIMEOUT = 20.0
 
 GRACE = 5.0
 """Seconds between SIGTERM and SIGKILL when tearing the server down."""
+
+ROTATION_GRACE = "2"
+"""Seconds a rotated app token stays valid in strict mode, so the suite can watch it end (#1503).
+
+The backend reads it from ``PPMA_ROTATION_GRACE_SECONDS``, the suite from
+``PPMA_CONFORMANCE_ROTATION_GRACE``; the contract's default is five minutes."""
 
 
 def _free_port() -> int:
@@ -155,6 +162,7 @@ def main(argv: list[str] | None = None) -> int:
     server_env["PYTHONUNBUFFERED"] = "1"
     if auth == "strict":
         server_env["PPMA_OWNER_TOKEN"] = owner
+        server_env["PPMA_ROTATION_GRACE_SECONDS"] = ROTATION_GRACE
 
     code = 1
     try:
@@ -176,6 +184,7 @@ def main(argv: list[str] | None = None) -> int:
                 env["PPMA_CONFORMANCE_AUTH"] = auth
                 if auth == "strict":
                     env["PPMA_OWNER_TOKEN"] = owner
+                    env["PPMA_CONFORMANCE_ROTATION_GRACE"] = ROTATION_GRACE
                 code = subprocess.call(
                     [sys.executable, "-m", "pytest", "--pyargs", "ppma_conformance.suite", "-q"],
                     env=env,
