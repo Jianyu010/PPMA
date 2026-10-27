@@ -150,9 +150,22 @@ jobs:
         id: install
         run: uv sync ${PPMA_UV_LOCK:---locked}
 
+      # The tarball has no git history, so the breaking-change gate reads its tags by API, as ci.yml does.
+      - name: Contract tags (API, no git)
+        id: tags
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 2
+          env -u PYTHONPATH -u PYTHONSAFEPATH python3 -I scripts/ci_api.py contract-tags \
+            --head "$CANDIDATE_SHA" --out "$RUNNER_TEMP/contract-tags"
+
       - name: Full offline gate (make check)
         id: check
-        run: make check
+        run: make check BREAKING_ARGS="--tags-dir $RUNNER_TEMP/contract-tags"
 
       # Runner blocks documented-only cases and cannot authorize promotion.
       - name: Execute every applicable Weekly scenario
