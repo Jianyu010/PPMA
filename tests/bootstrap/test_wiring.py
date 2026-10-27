@@ -269,6 +269,40 @@ def test_live_claude_code_runs_each_mission_in_a_confined_process(tmp_path: Path
     assert isinstance(build("fake", agent="fake").state.runtime._harness, AskHarness)
 
 
+def test_a_roster_mission_engine_sits_behind_the_same_call_policy_and_profiling(
+    tmp_path: Path,
+) -> None:
+    """#1667 F33: the wrap closure carries the profiling wiring, so a mission reports its calls.
+
+    ``RosterHarness`` wraps each dispatch's agent with this closure. Without the wiring a mission's
+    engine attempts — the longest and most retried calls there are — emitted no ``engine.attempt``
+    and no ``engine.retry_wait`` at all.
+    """
+    from datetime import UTC, datetime
+
+    from ppma.bootstrap.wiring import build_agent
+    from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
+    from ppma.hyper_agent.adapters.harnesses import RosterHarness
+    from tests.hyper_agent.test_engine_runtime import MemorySecrets
+
+    app = build(
+        "default",
+        data_dir=tmp_path / "data",
+        agent="configured",
+        # Keep the engine settings inside the test: the default location is the owner's
+        # ``~/.config/ppma``, which a CI runner's home cannot write (#1758).
+        engine_settings_path=tmp_path / "config" / "engines.json",
+        engine_secrets=MemorySecrets(),
+    )
+    harness = app.state.runtime._harness
+    assert isinstance(harness, RosterHarness)
+    wrap: Any = harness._wrap
+    counted: Any = wrap(build_agent("fake", clock=lambda: datetime.now(UTC)))
+    mission = counted._inner
+    assert isinstance(mission, CallPolicyAgent)
+    assert mission._profiling.profiler is app.state.profiling.profiler
+
+
 def test_only_a_live_agent_sits_behind_the_call_policy(tmp_path: Path) -> None:
     from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
     from ppma.hyper_agent.adapters.agents.tally import TallyAgent

@@ -498,3 +498,75 @@ def test_reported_usage_survives_a_terminal_failure_after_retry() -> None:
         )
     assert caught.value.calls == 2
     assert caught.value.usage == Usage(input_tokens=34, output_tokens=10)
+
+
+def _rate_limited(retry_after: float | None = None) -> TransientInferenceError:
+    error = TransientInferenceError("HTTP 429")
+    error.retry_after = retry_after
+    return error
+
+
+def test_a_rate_limit_then_an_answer_is_retried_within_the_cap() -> None:
+    clock = _Clock()
+    inner = _Flaky(_rate_limited(), _rate_limited())
+    policy = CallPolicy(max_attempts=5, base_delay=5.0, max_delay=30.0)
+    agent = CallPolicyAgent(inner, clock=clock, policy=policy, sleep=clock.sleep)
+    answer = asyncio.run(agent.ask(_request()))
+    assert answer.json == {"verdict": "noise"}
+    assert clock.slept == [5.0, 10.0]
+
+
+def test_a_rate_limit_that_never_clears_stops_at_the_attempt_cap() -> None:
+    clock = _Clock()
+    inner = _Flaky(*[_rate_limited() for _ in range(20)])
+    policy = CallPolicy(max_attempts=5, base_delay=5.0, max_delay=30.0)
+    agent = CallPolicyAgent(inner, clock=clock, policy=policy, sleep=clock.sleep)
+    with pytest.raises(TransientInferenceError):
+        asyncio.run(agent.ask(_request(deadline=NOW + timedelta(seconds=600))))
+    assert inner.calls == 5
+    assert sum(clock.slept) == 5.0 + 10.0 + 20.0 + 30.0
+
+
+def test_retry_after_raises_the_wait_but_never_above_its_cap() -> None:
+    clock = _Clock()
+    inner = _Flaky(_rate_limited(7.0), _rate_limited(500.0))
+    policy = CallPolicy(base_delay=2.0, max_delay=16.0, max_retry_after=30.0)
+    agent = CallPolicyAgent(inner, clock=clock, policy=policy, sleep=clock.sleep)
+    asyncio.run(agent.ask(_request(deadline=NOW + timedelta(seconds=600))))
+    assert clock.slept == [7.0, 30.0]
+
+
+def test_jitter_stretches_the_wait_by_at_most_its_fraction() -> None:
+    clock = _Clock()
+    inner = _Flaky(_rate_limited())
+    policy = CallPolicy(base_delay=4.0, jitter=0.25)
+    agent = CallPolicyAgent(inner, clock=clock, policy=policy, sleep=clock.sleep, roll=lambda: 0.5)
+    asyncio.run(agent.ask(_request()))
+    assert clock.slept == [4.5]
+
+
+def test_a_non_transient_error_is_not_retried_with_the_rate_limit_policy() -> None:
+    clock = _Clock()
+    inner = _Flaky(PermanentInferenceError("HTTP 401"))
+    policy = CallPolicy(max_attempts=5, base_delay=5.0, max_delay=30.0)
+    agent = CallPolicyAgent(inner, clock=clock, policy=policy, sleep=clock.sleep)
+    with pytest.raises(PermanentInferenceError):
+        asyncio.run(agent.ask(_request()))
+    assert inner.calls == 1
+    assert clock.slept == []
+
+
+def test_jitter_never_pushes_a_wait_past_its_cap() -> None:
+    policy = CallPolicy(base_delay=5.0, max_delay=30.0, jitter=0.25, max_retry_after=30.0)
+    assert policy.delay(5, roll=0.99) == 30.0
+    assert policy.delay(1, retry_after=30.0, roll=0.99) == 30.0
+
+
+def test_retry_after_is_ignored_by_default() -> None:
+    assert CallPolicy().delay(1, retry_after=30.0) == 2.0
+
+
+@pytest.mark.parametrize("retry_after", [0.0, 1.0])
+def test_a_small_retry_after_does_not_lift_the_backoff_ceiling(retry_after: float) -> None:
+    policy = CallPolicy(base_delay=2.0, max_delay=16.0, max_retry_after=30.0)
+    assert policy.delay(5, retry_after=retry_after) == 16.0

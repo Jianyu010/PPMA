@@ -938,6 +938,20 @@ export const memory = {
       return (await preview.memory.plans()).items ?? [];
     }
   },
+  /**
+   * Missions the Core decided but holds for the owner's answers (#839), or [] on a backend that
+   * doesn't serve the route yet. Like the plans, its own read beside the others.
+   */
+  heldMissions: async () => {
+    try {
+      const result = await call("GET", `/v0/spaces/${MEMORY_SPACE}/held-missions`);
+      return result?.items ?? [];
+    } catch (error) {
+      if (!(error instanceof Missing)) throw error;
+      if (error.status === 404 || error.status === 405) return [];
+      return (await preview.memory.heldMissions()).items ?? [];
+    }
+  },
 };
 
 

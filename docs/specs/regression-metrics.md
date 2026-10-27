@@ -59,6 +59,12 @@ test fixtures. All thresholds remain advisory; this change enables no gate.
 
 ## Evidence contract, version 1
 
+`scripts/ci_regression_producer.py` assembles this envelope from the trusted per-scenario
+reports (`tests/scenarios/report.py::render_scenario`), projecting only the fields below and
+refusing a nightly cadence, a foreign SHA or Actions run, a non-green scenario or active case,
+a repeat set that is not exactly 1–3, and a required metric the runner never observed. The
+sandboxed `scenario-execution.json` is not this envelope and is never imported as one.
+
 `scripts/ci_regression_metrics.py` consumes the scenario runner's `run.json`. The runner should
 write `schema_version: 1`, the full 40-character lowercase `sha`, `run_id`, UTC `started_at` and
 `finished_at`, `platform`, `backend`, `agent`, `model`, `judge: {model, rubric_version}` (values

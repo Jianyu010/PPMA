@@ -90,6 +90,7 @@ def test_an_app_token_is_refused_on_cross_app_reads_and_converse(
     _error("list_dispatches", app_client.list_dispatches(space), 403, FORBIDDEN)
     _error("get_dispatch", app_client.get_dispatch(space, new_ulid()), 403, FORBIDDEN)
     _error("list_plans", app_client.list_plans(space), 403, FORBIDDEN)
+    _error("list_held_missions", app_client.list_held_missions(space), 403, FORBIDDEN)
     _error("explain", app_client.explain_decision(space, new_ulid()), 403, FORBIDDEN)
     with app_client.converse(space, ConverseRequest(app=APP, text="hi")) as response:
         _error("converse", response, 403, FORBIDDEN)
