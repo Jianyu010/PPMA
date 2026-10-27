@@ -56,7 +56,8 @@ component map cannot show are drawn there:
   scopes and binding; Missions' `task_manager` executes it and only caches committed state, and
   the Worker holds the work checkpoint and transcript, so there is no second source of truth.
   The two boxes the plan called "proxy" are named for their jobs: Missions mailbox and Core
-  facade, with the missions lifecycle running in `task_manager`.
+  facade. `task_manager` runs lifecycle transitions against that committed record; the lifecycle
+  it transitions belongs to the `MissionTask`, not to Missions.
 
 ### 2.1 The four directions
 
