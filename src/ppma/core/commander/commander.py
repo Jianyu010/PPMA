@@ -232,6 +232,12 @@ class Commander:
         )
         if refresh is not None:
             woke_by = await refresh()
+        # What the ask carried is what it declared, less whatever a clearance reduction took out on
+        # a retry: the blocks and their coverage move together, so an entry the retry dropped is
+        # never evidence that the model read it (handoff §6.1 A17, #1767).
+        coverage = part.coverage if part is not None else None
+        if coverage is not None:
+            coverage = coverage.without([entry for left in withheld for entry in left.entries])
         with self._profiling.profiler.span("commander.assemble", component=Component.COMMANDER):
             return assemble.assemble(
                 space_view,
@@ -240,6 +246,7 @@ class Commander:
                 cost=Cost().plus(raw),
                 settings=settings,
                 withheld=tuple(withheld),
+                coverage=coverage,
             )
 
     async def _context(

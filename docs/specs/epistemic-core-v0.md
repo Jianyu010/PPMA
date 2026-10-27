@@ -483,6 +483,15 @@ entry and is not a deterministic merge rule. Promotion, TTL, salience and pin po
   so its event id is a premise and an `about` even when intake kept a fact from it and no entry
   or work record holds it); a command with one that does not is withheld as unmet with the
   premise named (#262).
+- **A menu line is a pointer, not the entry** (#1767 A10–A12). When the ask can say what it put
+  in front of the model — the read set of the menu reading, `PPMA_SURFACE_MENU` on — an effect
+  whose `about` or `premises` name an entry that was only listed in the menu is withheld as unmet
+  with the entry named: the decision neither reads the preview as the entry nor turns the gap into
+  a second business ask, and the work is reported as not done. Only ids the ask *listed* are
+  refused; one it never mentioned keeps the rules above. A `ui.*` command is not refused for it:
+  asking or telling the user changes nothing in an app, and the user is the authority on their own
+  memory. A whole or sliced surface declares no read set, and then nothing is withheld on these
+  grounds — the absence of a declaration is not evidence either way.
 - An `expires_at` the Commander sets for a `ui.ask` is capped at the expiry policy's lifetime for
   it (24 h by default, ADR-0011): the desktop question window closes at the expiry it is given
   even while the feed cannot be read, so a model may shorten a question's life, never stretch it

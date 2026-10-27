@@ -460,7 +460,9 @@ modules and their record shapes; its §12 lists where the code deviates from the
   work, the tools (manifests, usage instructions, the standard `ui.*` commands) and the guide;
   with `PPMA_SURFACE_MENU` on, that ask carries a bounded menu beside the entries it expanded
   instead of the whole surface (`core/commander/reading.py`, #1767);
-  per-command validation records an unknown tool as an unmet capability and issues the rest;
+  per-command validation records an unknown tool as an unmet capability and issues the rest; with
+  the menu reading on, an effect whose `about` or `premises` name an entry the menu only listed is
+  withheld, because a preview is not the entry (#1767);
   `about` binds commands, dispatches and plans to entries; plans are committed timers (effect
   steps issue with no model call); the exit check decides keep, act or let go. An **early wake**
   (#405) is the same wake with bounded raw event content: a wake record whose kind is `fast_event` is
@@ -1150,7 +1152,10 @@ enter prompts as untrusted text; the primitives bound what they can cause.
   #1244) and the exit check (6k, `core/commander/exit_slice.py`, #1169); below the budget the ask
   carries the surface whole. With `PPMA_SURFACE_MENU` on (off by default, `core/commander/reading.py`,
   #1767) the decide ask instead carries a menu bounded at 1 500 tokens beside the entries its slice
-  expanded in full, and the menu says in its own header how much of the surface it shows.
+  expanded in full, and the menu says in its own header how much of the surface it shows. A preview
+  is never read as the entry: an effect a decision bases on an entry the ask only listed is
+  withheld rather than acted on. A whole or sliced surface declares no read set, and then nothing
+  is withheld on those grounds.
   After an entry commit the Core measures the rendered surface (estimated tokens); above the trim
   threshold (64k by default) it emits `ppma.surface_oversize` and runs one trimming pass, a
   jurisdiction ask with the same verbs, recorded with the size before and after. The surface has

@@ -40,6 +40,7 @@ from tests.core.commander.helpers import (
     NOW,
     SPACE,
     clock,
+    command,
     decide,
     entry,
     entry_delta,
@@ -410,3 +411,48 @@ def test_a_rule_12_notice_names_its_entry_to_the_search_too() -> None:
     assert query.item_refs == (), "a wake carries no (app, item_id) pair"
     assert query.gate_ids == (), "no ref kind carries a gate selection"
     assert query.app == "inbox", "the app only boosts the ranking"
+
+
+async def test_a_retry_does_not_still_call_the_entry_it_dropped_a_menu_line() -> None:
+    """A17: the retry's read set is the retry's own. ``s1`` was a menu line the engine had no
+    clearance for, so the retry took it out of the menu and the details together; a decision that
+    names it is then judged on the surface the retry carried, not on the one before it, and it is
+    not reported as "listed but unread" - after the reduction it was neither."""
+    state = InMemoryStateStore(clock=clock)
+    await seed_system(
+        state, (health_manifest(), shell_manifest(), _diet_manifest()), usage={HEALTH: "Health."}
+    )
+    await seed(
+        state,
+        SPACE,
+        [
+            entry_delta(_general(_plain(entry("g1", "Lunch of 1200 kcal", category="fact")))),
+            entry_delta(_plain(entry("s1", "Sleeps badly"))),
+        ],
+    )
+    engine = FakeAgent(
+        {"command.decide": decide(review="Recording an ECG.", commands=[command(about=["s1"])])},
+        clock=clock,
+    )
+    commander = Commander(
+        state,
+        ClearedAgent(engine, EngineTrust.of(TrustLevel.CLOUD)),
+        PluginRegistry(state),
+        clock=clock,
+        ids=ids("plan"),
+        expiry=ExpiryPolicy(),
+        menu_reading=True,
+    )
+
+    # No wake text: ``s1`` matches nothing, so it stays a menu line that the details never expand.
+    proposal = await commander.wake(SPACE, WokeBy(kinds=("surface_change",), refs=("g1",)))
+
+    assert len(engine.requests) == 1, "only the retry was sent"
+    assert "Sleeps badly" not in "\n".join(block.content for block in engine.requests[0].context), (
+        "the retry carried no text of the entry it dropped"
+    )
+    reasons = [ref.note or "" for ref in proposal.basis if ref.kind == "unmet"]
+    assert not [reason for reason in reasons if "was listed in the surface menu" in reason], (
+        "the retry dropped s1 from the menu, so it is not a listed-and-unread entry"
+    )
+    assert [draft.about for draft in proposal.commands] == [("s1",)]
