@@ -9,6 +9,7 @@ facade over the shared stores; ``load_plugin_dir`` reads a suite's plug-ins (``*
 per mission, confined to its workspace (#164).
 """
 
+import contextlib
 import json
 import logging
 import math
@@ -16,6 +17,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -153,9 +155,12 @@ def seed_engine_home(home: Path, source: Path | None = None) -> Path:
     an older one is not, so a mission's own saves survive. The login itself is not copied: it
     stays in ``~/.claude``, which the sandbox binds writable.
 
-    The copy is written beside the file and renamed into place, so a crash mid-copy cannot leave a
-    truncated config whose newer mtime then keeps it from being seeded again; concurrent missions
-    each see one whole file (review of #450). No file, or an unreadable one, is not an error.
+    The copy is made in a temporary file and renamed into place, so a crash mid-copy cannot leave
+    a truncated config whose newer mtime then keeps it from being seeded again, and concurrent
+    missions each see one whole file. That temporary file is made by ``mkstemp``, under a random
+    name and with ``O_EXCL``: the home is the mission's own writable ``$HOME``, so a fixed name
+    there could be a link PPMA, outside the sandbox, would write through, and two seeds could
+    share (and tear) one file (review of #450). No file, or an unreadable one, is not an error.
     """
     seeded = home / CLAUDE_GLOBAL_CONFIG
     owner = Path.home() / CLAUDE_GLOBAL_CONFIG if source is None else source
@@ -169,9 +174,20 @@ def seed_engine_home(home: Path, source: Path | None = None) -> Path:
             seeded_at = -1
         if owner.stat().st_mtime_ns <= seeded_at:
             return home
-        temporary = seeded.with_name(seeded.name + ".seed")
-        shutil.copy2(owner, temporary)
-        os.replace(temporary, seeded)
+        descriptor, temporary = tempfile.mkstemp(dir=home, prefix=seeded.name + ".", suffix=".seed")
+        renamed = False
+        try:
+            with os.fdopen(descriptor, "wb") as copy, owner.open("rb") as source_file:
+                shutil.copyfileobj(source_file, copy)
+                copy.flush()
+                os.fsync(copy.fileno())
+            shutil.copystat(owner, temporary)
+            os.replace(temporary, seeded)
+            renamed = True
+        finally:
+            if not renamed:
+                with contextlib.suppress(OSError):
+                    os.unlink(temporary)
     except OSError as exc:
         raise SandboxUnavailable(f"could not seed the engine home {home}: {exc}") from exc
     return home
@@ -325,9 +341,13 @@ def mission_sandbox(
 
 
 def _config_dir(path: Path) -> Path:
-    """``path``, the owner's configured engine config dir, made if the CLI has not yet (#450)."""
+    """``path``, the owner's configured engine config dir, made if the CLI has not yet (#450).
+
+    Made ``0o700`` like the engine home: the CLI keeps its config, and with the variable set
+    possibly its credentials, there, and an existing directory keeps the mode its owner gave it.
+    """
     try:
-        path.mkdir(parents=True, exist_ok=True)
+        path.mkdir(parents=True, exist_ok=True, mode=0o700)
     except OSError as exc:
         raise SandboxUnavailable(f"could not use the engine config dir {path}: {exc}") from exc
     return path

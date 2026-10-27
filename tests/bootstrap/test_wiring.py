@@ -1,6 +1,7 @@
 """``build()`` wiring: plug-in seeds across restarts, live retry, the agent, the defaults."""
 
 import os
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -369,14 +370,42 @@ def test_a_seed_that_fails_keeps_the_copy_and_fails_closed(
     seeded.write_text("old", encoding="utf-8")
     os.utime(seeded, ns=(1, 1))  # the owner's copy is unambiguously the newer one
 
-    def half_copy(source: object, target: object) -> None:
-        Path(str(target)).write_text("half")
+    def half_copy(source: object, target: Any, length: int = 0) -> None:
+        target.write(b"half")
         raise OSError("disk full")
 
-    monkeypatch.setattr("ppma.bootstrap.wiring.shutil.copy2", half_copy)
+    monkeypatch.setattr("ppma.bootstrap.wiring.shutil.copyfileobj", half_copy)
     with pytest.raises(SandboxUnavailable, match="could not seed"):
         wiring.seed_engine_home(home, config)
     assert (home / ".claude.json").read_text(encoding="utf-8") == "old"
+    assert not list(home.glob("*.seed")), "the failed copy is removed"
+
+
+def test_a_seed_never_writes_through_a_link_planted_in_the_engine_home(
+    tmp_path: Path,
+) -> None:
+    """The engine home is the mission's own writable ``$HOME``. A link planted there under the
+    temporary name must not redirect PPMA's copy, which runs outside the sandbox; ``mkstemp``
+    makes a fresh file under a random name instead (#450 review)."""
+    import ppma.bootstrap.wiring as wiring
+
+    victim = tmp_path / "victim"
+    victim.write_text("untouched", encoding="utf-8")
+    home = tmp_path / "engine-home"
+    home.mkdir()
+    planted = home / ".claude.json.seed"
+    try:
+        planted.symlink_to(victim)
+    except OSError as exc:
+        pytest.skip(f"no symlinks here: {exc}")
+    config = tmp_path / "owner.json"
+    config.write_text('{"hasCompletedOnboarding": true}', encoding="utf-8")
+
+    wiring.seed_engine_home(home, config)
+
+    assert victim.read_text(encoding="utf-8") == "untouched"
+    assert (home / ".claude.json").read_text(encoding="utf-8") == config.read_text(encoding="utf-8")
+    assert planted.is_symlink(), "the mission's file is left where it left it"
 
 
 def test_a_mission_sandbox_binds_the_seeded_home_only_on_linux(
@@ -436,6 +465,9 @@ def test_a_configured_config_dir_is_the_engines_own_state(
     assert seen[0]["home"] is None, "the seeded home is not where the CLI looks"
     assert config_dir in seen[0]["writable"]
     assert config_dir.is_dir(), "the CLI's config dir is made for it"
+    if os.name == "posix":
+        # The CLI keeps its config, and possibly its credentials, there (#450 review).
+        assert stat.S_IMODE(config_dir.stat().st_mode) == 0o700
     assert not home.exists(), "nothing is seeded into a home the CLI never reads"
 
 
